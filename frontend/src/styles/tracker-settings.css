@@ -109,8 +109,6 @@ body.settings-app {
 .settings-app .chip:focus-visible { outline: none; background-color: var(--border); }
 
 .settings-field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 16px; margin-block: 16px; }
-.settings-link { color: var(--white); text-decoration: underline; text-underline-offset: 3px; }
-.settings-link:hover, .settings-link:focus-visible { color: var(--blue); }
 .settings-app .settings-content .button-primary { color: #fff; background: color-mix(in srgb, var(--blue) 42%, #000); }
 .settings-app .settings-content .button-primary:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--blue) 46%, #000); outline: none; }
 .settings-app .settings-destructive-action { color: #fff; background: #b91c36; }
@@ -131,7 +129,6 @@ body.settings-app {
 :is([data-import-option], [data-export-option]):focus-visible { outline: none; background: var(--border); }
 .settings-notice { margin-block: 8px 0; color: var(--text); }
 #push-notifications-toggle { min-width: min(100%, 180px); }
-.settings-content :is(#watch-state-sync-settings, #sync-reviews) .settings-link { display: inline-block; margin-top: 12px; }
 @media (max-width: 800px) {
   .settings-shell { grid-template-columns: 160px minmax(0, 1fr); column-gap: var(--content-column-gap); margin-top: 32px; }
   .settings-stack > section { padding: 24px; }

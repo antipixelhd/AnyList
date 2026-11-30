@@ -1,32 +1,29 @@
 ---
 import ImportAdmissionNotice from "./ImportAdmissionNotice.astro";
 import type { ActiveImport } from "../../lib/import-admission";
-import Icon from "../Icon.astro";
+import ImportProviderSummary from "./ImportProviderSummary.astro";
+import { connectionIconHtml } from "../../lib/connectionIcons";
 import StreamingImport from "./StreamingImport.astro";
-interface Props { hasTmdbKey: boolean; activeImport: ActiveImport | null; metadataKeyUrl: string }
-const { hasTmdbKey, activeImport, metadataKeyUrl } = Astro.props;
+interface Props { hasTmdbKey: boolean; activeImport: ActiveImport | null }
+const { hasTmdbKey, activeImport } = Astro.props;
 const resuming = !!activeImport?.import_id && Astro.url.searchParams.get("import") === activeImport.import_id;
 ---
 
-<section>
-<div class="mb-4 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
-  <h2 class="section-headline">Watch history and lists</h2>
-  <a class="settings-link text-sm" href="/settings#export-data">Export your data</a>
-</div>
+<section aria-labelledby="history-import-heading">
+<h2 id="history-import-heading" class="section-headline">Watch history and lists</h2>
 <ImportAdmissionNotice active={activeImport} />
-<div class="space-y-3">{(["netflix", "amazon"] as const).map(service => <details data-import-start-service open={resuming && Astro.url.searchParams.get("source") === service} hidden={!!activeImport && !(resuming && Astro.url.searchParams.get("source") === service)} data-motion-details class="streaming-disclosure streaming-service rounded-2xl bg-zinc-900/60" data-service={service}>
-<summary class="streaming-disclosure-trigger flex cursor-pointer list-none items-center gap-4 rounded-2xl px-5 py-5 text-lg font-semibold transition-colors hover:bg-zinc-800/50">
-<span class="shrink-0" aria-hidden="true">{service === "netflix" ? <svg class="h-9 w-9 text-red-600" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 2h4l8 20h-4L6 2Zm0 0h4v20H6V2Zm8 0h4v20h-4V2Z"/></svg> : <svg class="h-9 w-9 text-sky-400" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9 4 11 6-11 6V4Z" fill="currentColor"/><path d="M3 18c5 4 12 4 18-1m-4 0h4v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>}</span>
-<span>{service === "netflix" ? "Netflix" : "Amazon Prime Video"}</span><Icon name="chevron-down" class="streaming-disclosure-arrow ml-auto text-zinc-500" /></summary>
+<div class="space-y-3">{(["netflix", "amazon"] as const).map(service => <details data-import-start-service open={resuming && Astro.url.searchParams.get("source") === service} hidden={!!activeImport && !(resuming && Astro.url.searchParams.get("source") === service)} data-motion-details class="streaming-disclosure import-provider streaming-service" data-service={service}>
+<ImportProviderSummary label={service === "netflix" ? "Netflix" : "Amazon Prime Video"}>
+{service === "netflix" ? <svg class="h-9 w-9 text-red-600" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 2h4l8 20h-4L6 2Zm0 0h4v20H6V2Zm8 0h4v20h-4V2Z"/></svg> : <svg class="h-9 w-9 text-sky-400" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9 4 11 6-11 6V4Z" fill="currentColor"/><path d="M3 18c5 4 12 4 18-1m-4 0h4v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>}
+</ImportProviderSummary>
 <div class="px-4 pb-5 sm:px-5">
-  {!hasTmdbKey && <p class="settings-notice mb-4">A TMDB Read Access Token is required. <a class="settings-link" href={metadataKeyUrl}>Open metadata settings</a></p>}
   <StreamingImport hasTmdbKey={hasTmdbKey} service={service} />
 </div></details>)}
 
-  <details data-motion-details class="streaming-disclosure rounded-2xl bg-zinc-900/60">
-    <summary class="streaming-disclosure-trigger flex cursor-pointer list-none items-center rounded-2xl px-5 py-5 text-lg font-semibold">
-      <span>AnyList</span><Icon name="chevron-down" class="streaming-disclosure-arrow ml-auto text-zinc-500" />
-    </summary>
+  <details data-motion-details class="streaming-disclosure import-provider">
+    <ImportProviderSummary label="AnyList">
+      <img src="/brand-mark.png" width="36" height="36" alt="" />
+    </ImportProviderSummary>
     <div data-import-panel="scrob" class="px-4 pb-5 sm:px-5">
     <input type="file" id="scrob_export_file" accept=".zip" class="hidden" />
     <div
@@ -57,12 +54,12 @@ const resuming = !!activeImport?.import_id && Astro.url.searchParams.get("import
     </div>
   </details>
 
-  <details data-motion-details class="streaming-disclosure rounded-2xl bg-zinc-900/60">
-    <summary class="streaming-disclosure-trigger flex cursor-pointer list-none items-center rounded-2xl px-5 py-5 text-lg font-semibold">
-      <span>Trakt</span><Icon name="chevron-down" class="streaming-disclosure-arrow ml-auto text-zinc-500" />
-    </summary>
+  <details data-motion-details class="streaming-disclosure import-provider">
+    <ImportProviderSummary label="Trakt">
+      <Fragment set:html={connectionIconHtml("trakt")} />
+    </ImportProviderSummary>
     <div data-import-panel="trakt" class="px-4 pb-5 sm:px-5">
-      {!hasTmdbKey && <p class="settings-notice mb-4">A TMDB Read Access Token is required. <a class="settings-link" href={metadataKeyUrl}>Open metadata settings</a></p>}
+      {!hasTmdbKey && <p class="settings-notice mb-4">A TMDB Read Access Token is required.</p>}
     <input type="file" id="trakt_export_file" accept=".zip" class="hidden" disabled={!hasTmdbKey} />
     <div
       id="trakt-import-dropzone"
@@ -95,12 +92,13 @@ const resuming = !!activeImport?.import_id && Astro.url.searchParams.get("import
     </div>
   </details>
 
-  <details data-motion-details class="streaming-disclosure rounded-2xl bg-zinc-900/60">
-    <summary class="streaming-disclosure-trigger flex cursor-pointer list-none items-center rounded-2xl px-5 py-5 text-lg font-semibold">
-      <span>Yamtrack / Floppy</span><Icon name="chevron-down" class="streaming-disclosure-arrow ml-auto text-zinc-500" />
-    </summary>
+  <details data-motion-details class="streaming-disclosure import-provider">
+    <ImportProviderSummary label="Yamtrack / Floppy">
+      <img src="/yamtrack.png" width="16" height="16" alt="" />
+      <img src="/floppy.png" width="16" height="16" alt="" />
+    </ImportProviderSummary>
     <div data-import-panel="yamtrack" class="px-4 pb-5 sm:px-5">
-      {!hasTmdbKey && <p class="settings-notice mb-4">A TMDB Read Access Token is required. <a class="settings-link" href={metadataKeyUrl}>Open metadata settings</a></p>}
+      {!hasTmdbKey && <p class="settings-notice mb-4">A TMDB Read Access Token is required.</p>}
     <input type="file" id="yamtrack_export_file" accept=".csv" class="hidden" disabled={!hasTmdbKey} />
     <div
       id="yamtrack-import-dropzone"

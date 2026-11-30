@@ -58,7 +58,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       </section>
       {(['stremio', 'nuvio'] as const).map(service => <template data-connection-import-template={service}><StreamingImport hasTmdbKey={hasTmdbKey} service={service} connectionId={-1} connectionPending={true} /></template>)}
       {!me.is_admin && <MetadataConnections settings={settings} />}
-      <section id="synchronization" class="space-y-3">
+      <section class="space-y-3">
         <h2 class="section-headline">Synchronization</h2>
         <div class="flex flex-wrap items-center gap-3">
           <button type="button" data-action="sync_account" disabled={!hasTmdbKey} data-sync-available={String(hasTmdbKey)} class="js-action-btn bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg cursor-pointer disabled:opacity-50">Sync now</button>
@@ -71,10 +71,6 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
           </select>
           <button type="button" data-action="save_pull_schedule" class="js-action-btn text-sm bg-zinc-800 hover:bg-zinc-700 px-4 py-2 rounded-lg cursor-pointer">Save</button>
           <span id="account-sync-status" role="status" class="text-sm text-zinc-400"></span>
-        </div>
-        <div class="flex flex-wrap gap-x-5 gap-y-2 text-sm">
-          <a class="settings-link" href="/settings/lists#watch-state-sync-settings">Watch state settings</a>
-          <a class="settings-link" href="/settings/notifications#sync-reviews">Sync reviews</a>
         </div>
       </section>
       <section>
@@ -852,7 +848,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       </section>
 
       <div class="settings-stack" hidden={section !== "imports"}>
-        <DataImportSettings hasTmdbKey={hasTmdbKey} activeImport={activeImport} metadataKeyUrl={me.is_admin ? "/admin#metadata-settings" : "/connections#metadata-settings"} />
+        <DataImportSettings hasTmdbKey={hasTmdbKey} activeImport={activeImport} />
         {section === 'imports' && me.can_access_games && <BackloggdImport />}
       </div>
 

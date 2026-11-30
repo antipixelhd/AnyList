@@ -182,7 +182,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         <label class="setting-switch-row" for="show-games"><span><strong>Games</strong></span><input id="show-games" type="checkbox" checked={trackingPrefs.show_games}/></label>
 
       </section>
-      <section id="watch-state-sync-settings">
+      <section>
         <div class="mb-4 border-b border-zinc-800 pb-2"><h2 class="section-headline">Watch state sync</h2></div>
         <div class="settings-inline-grid settings-single-column">
           <label>Automatically set Watching
@@ -192,7 +192,6 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
             </select>
           </label>
         </div>
-        <a class="settings-link text-sm" href="/connections#synchronization">Media sync schedule</a>
       </section>
       <!-- List presentation -->
       <section>
@@ -219,13 +218,12 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
 
       </div>}
       {category === "notifications" && <div class="settings-stack">
-      <section id="sync-reviews">
+      <section>
         <h2 class="section-headline">Sync reviews</h2>
         <label class="setting-switch-row" for="auto-approve-uncertain-resume">
           <span><strong>Automatically accept resume positions that need review</strong></span>
           <input id="auto-approve-uncertain-resume" type="checkbox" checked={notificationPrefs?.auto_approve_uncertain_resume} />
         </label>
-        <a class="settings-link text-sm" href="/connections#synchronization">Media sync schedule</a>
       </section>
       <!-- Device notifications -->
       <section>

@@ -1,6 +1,4 @@
 [data-backloggd-import] [hidden] { display:none; }
-.backloggd-trigger:is(:hover,:focus-visible) { background:var(--field); }
-.backloggd-trigger img { border-radius:8px; }
 .backloggd-content .backloggd-upload {
   display:grid;
   place-content:center;
