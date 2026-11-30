@@ -93,13 +93,14 @@
   font:inherit;
   cursor:pointer;
 }
-#backloggd-retired-status:is(:hover,:focus-visible) {
+#backloggd-retired-status:focus-visible {
   outline:none;
-  background-color:color-mix(in srgb,var(--blue) 12%,var(--panel));
+  color:var(--white);
 }
 @supports (appearance:base-select) {
   .backloggd-status-controls select,
   .backloggd-status-controls select::picker(select) { appearance:base-select; }
+  #backloggd-retired-status { background-image:none; }
   .backloggd-status-controls select { align-items:center; }
   .backloggd-status-controls select::picker(select) {
     inline-size:max-content;
