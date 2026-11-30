@@ -225,7 +225,7 @@ async def upcoming_seasons(db: AsyncSession = Depends(get_db, scope="function"),
     return {'results': results}
 
 
-from core.notification_feed import review_priority, connection_failure_events, review_data
+from core.notification_feed import review_priority, connection_failure_events, review_feed_data
 
 
 def group_outbound_delivery(stream_actions, cloud_actions, review_rows, markers, connection_names,
@@ -373,7 +373,7 @@ async def recent_events(db: AsyncSession = Depends(get_db, scope="function"), vi
     outbound=group_outbound_delivery(actions,cloud_actions,outbound_review_rows,markers,connection_names,
         library_actions,watch_intents)
     from core.watch_removal_reviews import project_watch_reviews
-    results = await project_watch_reviews(db, rows, [review_data(r,m) for r,m in rows],
+    results = await project_watch_reviews(db, rows, await review_feed_data(db, viewer.id, rows),
         {row.id: row.type for row in connections})
     pending = sum(event['state'] == 'pending' for event in results) + len(failure_events) + len(import_events)
     return {'pending':pending,'outbound':outbound,'results':import_events+failure_events+results}
@@ -471,11 +471,21 @@ async def resolve_event(event_id:int,body:ReviewResolution,background_tasks:Back
     if event.kind in {'new_season_release_date','new_season_release'}:
         if event.kind != 'new_season_release' or body.action not in {'add_watching','add_planning'}:
             raise HTTPException(422,'Dismiss this season notice or choose a release action')
-        target_status = TrackingStatus.watching if body.action == 'add_watching' else TrackingStatus.planning
-        event.state='confirmed'
-        event.dismissed_at=datetime.utcnow()
-        await save_entry(event.media_id, EntryPatch(status=target_status), background_tasks, db, viewer)
-        return {'state':event.state}
+        from core.notification_feed import season_release_actions
+        media = await db.get(Media, event.media_id) if event.media_id else None
+        actions = await season_release_actions(db, viewer.id, [(event, media)])
+        if body.action not in actions.get(event.id, []):
+            raise HTTPException(409, 'This season action is no longer available. Refresh notifications and try again.')
+        context = await series_editor_context(db, media, viewer.id)
+        if context.order != 'tmdb:aired':
+            raise HTTPException(409, 'The episode order changed. Refresh notifications and try again.')
+        status = 'watching' if body.action == 'add_watching' else 'planning'
+        patch = SeriesEditorPatch(order=context.order, revision=context.revision,
+                                  season_statuses={event.season_number: status})
+        event.state = 'confirmed'
+        event.dismissed_at = datetime.utcnow()
+        entry = await save_entry(media.id, EntryPatch(series_editor=patch), background_tasks, db, viewer)
+        return {'state': event.state, 'season_entry': entry}
     dispatch_hidden_status = False
     if body.action in {'add_watching','add_planning'}:
         raise HTTPException(422,'Release actions are only available on a new season notice')

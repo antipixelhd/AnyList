@@ -29,7 +29,7 @@ import {
   historyChanges,
   historyLabel,
   historyValue,
-  isNewSeasonRelease,
+  canUseSeasonAction,
   isSeasonReleaseNotification,
   notificationVersion,
   outboundKey,
@@ -40,6 +40,7 @@ import {
   statusLabel,
 } from "./notification-presentation";
 
+import { editorStore } from './editor-store';
 import { setLocalDateTime } from './date-time-dom';
 let pageListeners: AbortController | undefined;
 
@@ -413,13 +414,11 @@ function mountInbox(
       const ignore = match.querySelector<HTMLElement>('[data-action="ignore"]');
       if (ignore) bindEventAction(ignore, event);
     }
-    const seasonRelease =
-      isNewSeasonRelease(event) && event.state === "pending";
-    visible("season-watching", seasonRelease);
-    visible("season-planning", seasonRelease);
+    visible("season-watching", canUseSeasonAction(event, "add_watching"));
+    visible("season-planning", canUseSeasonAction(event, "add_planning"));
     ["season-watching", "season-planning"].forEach((name) => {
       const control = action(name);
-      if (control && seasonRelease) bindEventAction(control, event);
+      if (control && !control.hidden) bindEventAction(control, event);
     });
     const pending =
       event.state === "pending" &&
@@ -850,7 +849,7 @@ function mountInbox(
           `[data-status-for="${CSS.escape(id)}"]`,
         )?.value;
         try {
-          await request(`recent-events/${id}`, {
+          const result = await request(`recent-events/${id}`, {
             action:
               button.dataset.action === "confirm" &&
               button.dataset.statusChoice === "true" &&
@@ -865,11 +864,20 @@ function mountInbox(
                 : undefined,
             related_review_ids: card?.dataset.relatedReviewIds?.split(",").filter(Boolean).map(Number),
           });
+          if (result.season_entry) {
+            const title = result.season_entry;
+            editorStore.invalidateSubject({kind:'series', media_id:title.id});
+            document.dispatchEvent(new CustomEvent('anylist:editor-committed', {detail:{title}}));
+            document.dispatchEvent(new Event('anylist:cache-invalidated'));
+          }
           button.blur();
           flushDeferred();
         } catch (exception) {
           fail(exception);
           button.disabled = false;
+          if (button.dataset.action === 'add_watching' || button.dataset.action === 'add_planning') {
+            void refreshNotifications({force:true});
+          }
         }
         return;
       }

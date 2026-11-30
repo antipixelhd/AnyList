@@ -37,6 +37,56 @@ def review_data(review, media):
         'created_at': review.created_at}
 
 
+async def season_release_actions(db, user_id, notices):
+    """Offer actions for the season's current list placement, including inferred rows."""
+    from core import screen_list
+    from core.episode_order import normalize_order_key
+    from models import TrackedEntry, UserShowEpisodeOrder
+    from models.base import MediaType
+
+    pending = [(review, media) for review, media in notices
+               if review.kind == 'new_season_release' and review.state == 'pending'
+               and media is not None and media.media_type == MediaType.series
+               and review.season_number and review.season_number > 0]
+    if not pending:
+        return {}
+    titles = {media.id: media for _, media in pending}
+    entries = {entry.media_id: (entry, normalize_order_key(order)) for entry, order in (
+        await db.execute(select(TrackedEntry, UserShowEpisodeOrder.episode_order)
+            .join(Media, Media.id == TrackedEntry.media_id)
+            .outerjoin(UserShowEpisodeOrder, (UserShowEpisodeOrder.user_id == user_id)
+                & (UserShowEpisodeOrder.series_tmdb_id == Media.tmdb_id))
+            .where(TrackedEntry.user_id == user_id, TrackedEntry.media_id.in_(titles)))).all()}
+    placements = await screen_list.series_placements(db, user_id, [
+        (media_id, entry, titles[media_id].tmdb_data or {}, titles[media_id].tvdb_air_schedule)
+        for media_id, (entry, order) in entries.items() if order == 'tmdb:aired'
+        and (screen_list.can_detach(entry) or entry.progress > 0)])
+    result = {}
+    for review, media in pending:
+        entry, order = entries.get(media.id, (None, None))
+        # Release notices use aired season numbers, which may have different
+        # meanings in another episode order.
+        if entry is None or order != 'tmdb:aired':
+            continue
+        placement = placements.get(media.id)
+        status = (entry.season_list_statuses or {}).get(order, {}).get(str(review.season_number))
+        if status is None and placement:
+            status = next((state for season, state in placement.active
+                           if season.order == order and season.number == review.season_number), None)
+        result[review.id] = ([] if status == 'watching' else ['add_watching'] if status == 'planning'
+                             else ['add_watching', 'add_planning'])
+    return result
+
+
+async def review_feed_data(db, user_id, rows):
+    actions = await season_release_actions(db, user_id, rows)
+    events = [review_data(review, media) for review, media in rows]
+    for event in events:
+        if event['kind'] == 'new_season_release':
+            event['season_actions'] = actions.get(event['id'], [])
+    return events
+
+
 async def notification_feed(db, user_id, prefs):
     """Only user notifications: never hydrate delivery queues or sync statistics."""
     now = datetime.utcnow()
@@ -63,7 +113,7 @@ async def notification_feed(db, user_id, prefs):
     sources = {source for review, _ in rows for source in watch_removal_sources(review)}
     connection_types = dict((await db.execute(select(MediaServerConnection.id, MediaServerConnection.type)
         .where(MediaServerConnection.user_id == user_id, MediaServerConnection.id.in_(sources)))).all()) if sources else {}
-    events = await project_watch_reviews(db, rows, [review_data(r, m) for r, m in rows], connection_types)
+    events = await project_watch_reviews(db, rows, await review_feed_data(db, user_id, rows), connection_types)
     return {'pending': sum(event['state'] == 'pending' for event in events) + len(failures) + len(imports),
         'results': imports + failures + events, 'outbound': []}
 

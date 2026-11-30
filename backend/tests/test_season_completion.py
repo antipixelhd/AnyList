@@ -10,6 +10,7 @@ import test_statistics_pg as fixture
 from core.season_completion import check_release_boundaries, clear_unavailable_jobs, completion_evidence, reconcile, run_batch
 from models import Media, PlaybackProgress, Rating, Show, TrackedEntry, TrackingActivity, WatchEvent, ShowEpisodePosition, UserShowEpisodeOrder
 from models.base import MediaType
+from models.tracking import SyncReview
 from models.seasons import SeasonTracking, SeasonReconcileJob, SeriesSeason
 from core.tracking_projection import activity_data
 from core.screen_list import season_row_id
@@ -297,6 +298,44 @@ class SeasonDatabaseTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         page = (await self.client.get(f'{root}/list')).json()
         self.assertEqual(page['group_counts'], {'completed': 1, 'paused': 1, 'planning': 1})
+
+    async def test_release_notice_saves_only_the_named_season_and_filters_stale_actions(self):
+        async with self.Session() as db:
+            entry = await db.scalar(select(TrackedEntry).where(TrackedEntry.media_id == self.series_id,
+                TrackedEntry.user_id == self.user_id))
+            entry.progress = 2
+            await db.execute(delete(WatchEvent).where(WatchEvent.media_id.in_(self.episode_ids[2:])))
+            notices = [SyncReview(user_id=self.user_id, media_id=self.series_id, season_number=2,
+                kind='new_season_release', message='Season 2 is releasing') for _ in range(3)]
+            db.add_all(notices)
+            await db.flush()
+            first, second, third = [notice.id for notice in notices]
+            await db.commit()
+
+        inbox = '/tracking/recent-events'
+        root = f'/tracking/profile/{self.viewer.username}/series'
+        editor = f'/tracking/entry/{self.series_id}/series-editor'
+        async def actions(notice_id):
+            events = (await self.client.get(inbox)).json()['results']
+            return next(item['season_actions'] for item in events if item['id'] == notice_id)
+
+        self.assertEqual(await actions(first), ['add_watching', 'add_planning'])
+        for notice_id, status in ((first, 'planning'), (second, 'watching')):
+            response = await self.client.post(f'{inbox}/{notice_id}', json={'action': f'add_{status}'})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['season_entry']['status'], 'completed')
+            seasons = (await self.client.get(editor)).json()['seasons']
+            self.assertEqual(seasons[1]['status'], status)
+            rows = (await self.client.get(f'{root}/list', params={'status': status})).json()['results']
+            self.assertEqual([(row['list_season']['number'], row['status']) for row in rows], [(2, status)])
+            if status == 'planning':
+                self.assertEqual(await actions(second), ['add_watching'])
+                self.assertEqual((await self.client.post(f'{inbox}/{second}',
+                    json={'action': 'add_planning'})).status_code, 409)
+
+        self.assertEqual(await actions(third), [])
+        for action in ('add_watching', 'add_planning'):
+            self.assertEqual((await self.client.post(f'{inbox}/{third}', json={'action': action})).status_code, 409)
 
     async def test_batch_progress_preserves_watch_evidence_and_requires_a_current_revision(self):
         first, second, third, fourth = self.episode_ids
