@@ -37,8 +37,10 @@
   background:color-mix(in srgb,var(--blue) 12%,var(--field));
   color:var(--bright);
 }
-.backloggd-group > summary .ui-icon { color:var(--muted); }
-.backloggd-group[open] > summary .ui-icon { transform:rotate(180deg); }
+.backloggd-group > summary .ui-icon, .backloggd-retired-toggle .ui-icon { color:var(--muted); }
+.backloggd-group[open] > summary .ui-icon, .backloggd-retired-toggle[aria-expanded="true"] .ui-icon {
+  transform:rotate(180deg);
+}
 .backloggd-groups > :is(.backloggd-updates,.backloggd-scores) > summary {
   min-height:48px;
   background:var(--dropdown-bg,var(--field));
@@ -50,28 +52,39 @@
 }
 .backloggd-ignored > summary { background:transparent; color:var(--muted); }
 .backloggd-groups strong { font-variant-numeric:tabular-nums; }
-.backloggd-retired {
-  display:grid;
-  grid-template-columns:minmax(0,1fr);
-  align-items:start;
-}
-.backloggd-retired > .backloggd-group { grid-area:1 / 1; }
-.backloggd-retired summary [data-label] { opacity:0; }
 .backloggd-status-controls {
-  grid-area:1 / 1;
-  z-index:1;
-  justify-self:start;
-  display:flex;
+  display:grid;
+  grid-template-columns:auto auto auto minmax(0,1fr) auto;
   align-items:center;
-  gap:8px;
-  min-height:44px;
-  padding-inline-start:12px;
+  column-gap:6px;
+  border-radius:8px;
+  background:var(--field);
   color:var(--text);
   font-size:1.3rem;
 }
+.backloggd-retired-toggle {
+  display:grid;
+  grid-template-columns:auto 16px;
+  justify-content:end;
+  align-items:center;
+  gap:12px;
+  min-width:44px;
+  min-height:44px;
+  padding-inline:8px 12px;
+  border-start-end-radius:8px;
+  border-end-end-radius:8px;
+  font-size:1.35rem;
+  cursor:pointer;
+}
+.backloggd-retired-toggle:is(:hover,:focus-visible) {
+  outline:none;
+  background:color-mix(in srgb,var(--blue) 12%,var(--field));
+  color:var(--bright);
+}
 .backloggd-status-arrow { color:var(--muted); }
 .backloggd-status-controls select {
-  inline-size:max(112px,13ch);
+  inline-size:min(100%,max(112px,13ch));
+  min-inline-size:0;
   min-height:36px;
   padding-inline:9px;
   border-radius:6px;
@@ -123,11 +136,14 @@
   .backloggd-content { padding-inline:8px; }
 }
 @container (width < 340px) {
-  .backloggd-retired { background:var(--field); border-radius:8px; }
-  .backloggd-retired > .backloggd-group { grid-area:2 / 1; }
-  .backloggd-retired summary [data-label] { opacity:1; }
-  .backloggd-status-controls { max-inline-size:100%; flex-wrap:wrap; gap:3px; padding-inline-start:8px; }
-  .backloggd-status-controls select { inline-size:max(116px,13ch); }
+  .backloggd-status-controls { column-gap:3px; }
+  .backloggd-warning button { width:30px; }
+  .backloggd-status-controls select { padding-inline:4px; gap:4px; }
+  @supports (appearance:base-select) {
+    /* The customizable picker can use compact text despite the mobile form font override. */
+    #backloggd-retired-status { font-size:1.3rem!important; }
+  }
+  .backloggd-retired-toggle { gap:8px; padding-inline:4px 8px; }
   .backloggd-group > summary { gap:8px; padding-inline:8px; }
 }
 #backloggd-retired-help {
@@ -203,5 +219,5 @@
 .backloggd-error { margin-block:10px; color:#ef9696; }
 @media (prefers-reduced-motion:no-preference) {
   .backloggd-group > summary, .backloggd-actions button { transition:background-color .16s,color .16s; }
-  .backloggd-group > summary .ui-icon { transition:transform .16s; }
+  .backloggd-group > summary .ui-icon, .backloggd-retired-toggle .ui-icon { transition:transform .16s; }
 }

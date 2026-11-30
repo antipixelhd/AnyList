@@ -41,14 +41,8 @@ const {categories} = defaultGameCategories();
     </details>
   </template>
   <template data-backloggd-retired-template>
-    <div class="backloggd-retired">
+    <div class="backloggd-retired backloggd-group">
       <div class="backloggd-status-controls">
-        <label for="backloggd-retired-status">Retired</label>
-        <span class="backloggd-status-arrow" aria-hidden="true">→</span>
-        <select id="backloggd-retired-status" name="retired_status" data-native-select
-          aria-label="Status for retired games" aria-describedby="backloggd-retired-help">
-          {categories.map(({id, label}) => <option value={id} selected={id === 'played'}>{label}</option>)}
-        </select>
         <div class="backloggd-warning">
           <button type="button" aria-label="About retired games" aria-expanded="false"
             popovertarget="backloggd-retired-help" popovertargetaction="show">
@@ -58,7 +52,17 @@ const {categories} = defaultGameCategories();
             Retired games are imported as Played by default. Choose another status to change this.
           </div>
         </div>
+        <label for="backloggd-retired-status">Retired</label>
+        <span class="backloggd-status-arrow" aria-hidden="true">→</span>
+        <select id="backloggd-retired-status" name="retired_status" data-native-select
+          aria-label="Status for retired games" aria-describedby="backloggd-retired-help">
+          {categories.map(({id, label}) => <option value={id} selected={id === 'played'}>{label}</option>)}
+        </select>
+        <button type="button" class="backloggd-retired-toggle" aria-expanded="false" aria-controls="backloggd-retired-games">
+          <strong data-count></strong><Icon name="chevron-down" />
+        </button>
       </div>
+      <ul id="backloggd-retired-games" hidden></ul>
     </div>
   </template>
   <template data-backloggd-score-template>

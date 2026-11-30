@@ -72,9 +72,7 @@ export function mountBackloggdImport(root: HTMLElement) {
     row.prepend(slot);
   }
 
-  groups.addEventListener('toggle', event => {
-    const group = event.target;
-    if (!(group instanceof HTMLDetailsElement) || !group.open) return;
+  function loadPosters(group: HTMLElement) {
     for (const slot of group.querySelectorAll<HTMLElement>('[data-poster]')) {
       const img = document.createElement('img');
       img.alt = '';
@@ -87,6 +85,11 @@ export function mountBackloggdImport(root: HTMLElement) {
       slot.append(img);
       delete slot.dataset.poster;
     }
+  }
+
+  groups.addEventListener('toggle', event => {
+    const group = event.target;
+    if (group instanceof HTMLDetailsElement && group.open) loadPosters(group);
   }, {capture: true, signal});
 
   function setDetails(detail: HTMLElement, values: string[]) {
@@ -124,10 +127,15 @@ export function mountBackloggdImport(root: HTMLElement) {
 
   function addRetiredGroup(games: Game[], container: HTMLElement, signal: AbortSignal) {
     const row = retiredTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
-    const controls = row.firstElementChild!;
-    const {group, list} = addGroup('Games', games.length, row);
-    group.querySelector('summary')!.setAttribute('aria-label', `Retired games ${games.length}`);
-    row.append(controls);
+    const list = row.querySelector('ul')!;
+    const toggle = row.querySelector<HTMLButtonElement>('.backloggd-retired-toggle')!;
+    toggle.querySelector('[data-count]')!.textContent = String(games.length);
+    toggle.setAttribute('aria-label', `Retired games: ${games.length}`);
+    toggle.addEventListener('click', () => {
+      list.hidden = !list.hidden;
+      toggle.setAttribute('aria-expanded', String(!list.hidden));
+      if (!list.hidden) loadPosters(list);
+    }, {signal});
     for (const game of games) appendTitle(list, game, detailsFor(game));
     const warning = row.querySelector<HTMLElement>('.backloggd-warning')!;
     const button = warning.querySelector('button')!;
