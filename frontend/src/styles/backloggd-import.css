@@ -117,6 +117,19 @@
   .backloggd-status-controls option:is(:hover,:focus-visible) { background:var(--dropdown-hover,var(--field)); }
   .backloggd-status-controls option:checked { color:var(--blue); }
 }
+@media (width > 650px) {
+  .backloggd-status-controls {
+    grid-template-columns:auto auto auto auto minmax(44px,1fr);
+    column-gap:0;
+  }
+  .backloggd-status-controls > label,
+  .backloggd-status-arrow { margin-inline-end:6px; }
+  .backloggd-status-controls select {
+    inline-size:auto;
+    field-sizing:content;
+    gap:8px;
+  }
+}
 .backloggd-warning button {
   display:grid;
   place-items:center;
