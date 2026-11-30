@@ -130,12 +130,6 @@
   flex:none;
   margin-left:auto;
 }
-.entry-annotations .unwatched-indicator {
-  display:inline;
-  flex:none;
-  margin:0;
-  white-space:nowrap;
-}
 .entry-rewatch,.entry-note {
   position:relative;
   display:inline-grid;
@@ -251,10 +245,6 @@
     grid-template-rows:minmax(22px,auto) minmax(22px,auto);
     align-items:start
   }
-  :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-row:has(.unwatched-indicator) {
-    grid-template-areas:"cover title score" "cover progress score" "cover tag score";
-    grid-template-rows:minmax(22px,auto) minmax(22px,auto) minmax(18px,auto)
-  }
   :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-head.combined-row,
   :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-row.combined-row {
     grid-template-columns:var(--list-cover-column-width) minmax(0,3fr) minmax(44px,1fr) minmax(48px,1fr);
@@ -262,9 +252,6 @@
   }
   :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-row.combined-row {
     grid-template-areas:"cover title score type" "cover progress score type"
-  }
-  :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-row.combined-row:has(.unwatched-indicator) {
-    grid-template-areas:"cover title score type" "cover progress score type" "cover tag score type"
   }
   :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-type {
     grid-area:type;
@@ -279,9 +266,6 @@
   }
   :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-thumbnail {
     grid-area:cover
-  }
-  :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-row:has(.unwatched-indicator) .entry-thumbnail {
-    align-self:center
   }
   :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-thumbnail .entry-availability {
     left:-9px;
@@ -307,23 +291,8 @@
     align-self:center;
     gap:8px
   }
-  :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-title:has(.unwatched-indicator) .entry-annotations {
-    grid-area:tag;
-    align-self:center;
-    justify-self:start;
-    margin-left:0
-  }
-  :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-title:has(.unwatched-indicator) {
-    display:contents
-  }
-  :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-title:has(.unwatched-indicator) > .entry-title-link {
-    grid-area:title
-  }
   :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-row:has(.entry-annotations) .entry-progress {
     padding-right:44px
-  }
-  :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-row:has(.unwatched-indicator) .entry-progress {
-    padding-right:0
   }
   :is(#entry-groups,[data-loading-entry-groups]):not(.grid-view) .entry-head>span:not(.entry-cover-column) {
     padding:0;

@@ -1,7 +1,6 @@
 import type {EditorTitle} from './editor-store';
 import {entryId,type ListState} from './profile-list-index';
 import {applyResponsiveArtwork} from './responsive-artwork';
-import {releaseAnnotation} from './release-annotation';
 import {compactListProgress,scoreLabel} from './tracker';
 import {setFeedbackText} from './state-feedback';
 import {paintEntryAvailability} from './entry-availability';
@@ -26,7 +25,7 @@ export function screenListEditorTitle(state:ListState):EditorTitle{
   const entry=state.listed===false?null:{...state.entry, status:state.status,progress:state.progress,
     released_episodes:state.released_episodes,season_position:state.season_position,score:state.score,
     rating_mode:state.rating_mode,updated_at:state.updated_at,availability_dot:state.availability_dot,
-    availability_reason:state.availability_reason,new_seasons:state.new_seasons,new_episodes:state.new_episodes};
+    availability_reason:state.availability_reason};
   if(entry&&type==='series'&&state.entry)Object.assign(entry,{
     status:state.entry.status,progress:state.entry.progress,season_position:state.entry.season_position,score:state.entry.score,
   });
@@ -60,7 +59,7 @@ export function paintScreenListRow(container:HTMLElement,state:ListState,templat
     cover.dataset.artworkPath=cover.dataset.previewSrc=path;
   }
   const dot=cover.querySelector<HTMLElement>('.entry-availability')!;
-  paintEntryAvailability(dot,state.availability_dot===true,state.availability_reason);
+  paintEntryAvailability(dot,state.availability_dot===true&&state.availability_reason!=='new_season',state.availability_reason);
   const edit=cover.querySelector<HTMLButtonElement>('[data-edit-entry]');
   if(edit){
     edit.dataset.editEntry=String(id);edit.setAttribute('aria-label',`Edit ${title}`);
@@ -99,21 +98,19 @@ export function paintScreenListRow(container:HTMLElement,state:ListState,templat
 }
 
 function paintAnnotations(row:HTMLElement,state:ListState,template:HTMLTemplateElement){
-  const release=state.status==='completed'?releaseAnnotation(state.new_seasons,state.new_episodes):null;
   const rewatch=state.rewatch_count>0?`${state.rewatch_count} ${state.rewatch_count===1?'rewatch':'rewatches'}`:null;
   const note=state.notes?.trim()?state.notes:null;
   let annotations=row.querySelector<HTMLElement>('.entry-annotations');
-  if(!release&&!rewatch&&!note){annotations?.remove();return;}
+  if(!rewatch&&!note){annotations?.remove();return;}
   if(!annotations){
     annotations=document.createElement('span');annotations.className='entry-annotations';
     row.querySelector('.entry-title')!.append(annotations);
   }
-  for(const [selector,value] of [['.unwatched-indicator',release],['.entry-rewatch',rewatch],['.entry-note',note]]){
+  for(const [selector,value] of [['.entry-rewatch',rewatch],['.entry-note',note]]){
     let node=annotations.querySelector<HTMLElement>(selector);
     if(!value){node?.remove();continue;}
     if(!node){node=template.content.querySelector<HTMLElement>(selector)!.cloneNode(true) as HTMLElement;annotations.append(node);}
-    if(selector==='.unwatched-indicator')node.textContent=value;
-    else if(selector==='.entry-rewatch'){node.setAttribute('aria-label',value);node.dataset.rewatchLabel=value;}
+    if(selector==='.entry-rewatch'){node.setAttribute('aria-label',value);node.dataset.rewatchLabel=value;}
     else{node.setAttribute('aria-label',`Note: ${value}`);node.querySelector('.entry-note-tooltip')!.textContent=value;}
   }
 }
