@@ -137,8 +137,13 @@ class ChronologicalTests(unittest.IsolatedAsyncioTestCase):
             if '/discover/' in url:
                 self.assertTrue('first_air_date.gte' in params or 'air_date.gte' in params)
                 self.assertEqual(params['sort_by'], 'popularity.desc')
-                return {'total_pages': 1, 'results': [{'id': 1, 'name': 'Later', 'popularity': 90}, {'id': 2, 'name': 'Earlier', 'popularity': 80}]}
+                return {'total_pages': 1, 'results': [
+                    {'id': 1, 'name': 'Later', 'popularity': 90},
+                    {'id': 2, 'name': 'Earlier', 'popularity': 80},
+                    {'id': 91555, 'name': 'All Elite Wrestling: Dynamite', 'popularity': 90},
+                ]}
             identifier = int(url.rsplit('/', 1)[1])
+            self.assertNotEqual(identifier, 91555)
             return {'id': identifier, 'name': 'Later' if identifier == 1 else 'Earlier', 'popularity': 90,
                 'first_air_date': '2020-01-01', 'seasons': [{'season_number': 2, 'air_date': '2099-03-01' if identifier == 1 else '2099-02-01'}]}
         with patch('core.tmdb._get', AsyncMock(side_effect=provider)) as fetch:

@@ -1382,6 +1382,29 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get("/tracking/browse", params=filters)
             self.assertEqual(response.status_code, 422, response.text)
 
+    async def test_wrestling_programs_are_hidden_in_browse_but_searchable(self):
+        events = {'popularity': 90, 'vote_count': 500, 'first_air_date': '2019-10-02',
+                  'seasons': [{'season_number': 9, 'air_date': '2099-01-02'}]}
+        dynamite = Media(title='All Elite Wrestling: Dynamite', tmdb_id=91555,
+                        media_type=MediaType.series, release_date='2019-10-02', tmdb_data=events)
+        scripted = Media(title='The Wrestler', tmdb_id=12093, media_type=MediaType.movie,
+                         release_date='2008-09-07', tmdb_data={'vote_count': 500})
+        self.db.add_all([dynamite, scripted])
+        await self.db.flush()
+        for unfiltered in ('false', 'true'):
+            params = {'media_type': 'series', 'sort': 'upcoming', 'source': 'local', 'unfiltered': unfiltered}
+            response = await self.client.get('/tracking/browse', params=params)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertFalse(any(row['id'] == dynamite.id for row in response.json()['results']))
+            response = await self.client.get('/tracking/browse', params={**params, 'q': dynamite.title})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIn(dynamite.id, [row['id'] for row in response.json()['results']])
+        response = await self.client.get('/tracking/browse', params={
+            'source': 'local', 'sort': 'title', 'start': '2008-01-01', 'end': '2008-12-31',
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn(scripted.id, [row['id'] for row in response.json()['results']])
+
     async def test_cached_upcoming_events_page_beyond_500_titles_without_loading_catalogue(self):
         from datetime import timedelta
         titles = [Media(title=f'Return {i:04}', media_type=MediaType.series, tmdb_id=700000+i,

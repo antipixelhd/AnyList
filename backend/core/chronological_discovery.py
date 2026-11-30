@@ -11,6 +11,7 @@ import hashlib
 from datetime import date, timedelta
 
 from core import tmdb
+from core.browse_programming import wrestling_program
 from core.release_events import events, window
 from core.release_snapshots import ReleaseSnapshots, FRESH_SECONDS
 from core.config import settings
@@ -33,6 +34,8 @@ def selection_identity(media_type, filters, lower, upper, show_anime, term):
         require_release=False, require_poster=False, cinema=False, audience_curation=True,
         include_returning=True, include_rereleases=False, cinema_country=None)
     values.update(filters, start=lower, end=upper)
+    if not term:
+        values['exclude_wrestling_programs'] = True
     values['include_rereleases'] = bool(values['include_rereleases'])
     for name in ('genres', 'excluded_genres'):
         values[name] = tuple(sorted(values[name]))
@@ -129,7 +132,8 @@ async def _selection(media_type, key, filters, lower, upper, show_anime, term=''
     cheap = {**predicate, 'start': None, 'end': None, 'status': '', 'cinema': False, 'provider': None}
     def pool(groups):
         return {item['id']: item for batch in groups for item in batch.get('results', [])
-                if matches(item, media_type=media_type, **cheap) and anime_visible(item, show_anime)}
+                if (term or not wrestling_program(item))
+                and matches(item, media_type=media_type, **cheap) and anime_visible(item, show_anime)}
     candidates = pool(batches)
     gate = asyncio.Semaphore(6)
     failed = False
@@ -147,6 +151,8 @@ async def _selection(media_type, key, filters, lower, upper, show_anime, term=''
                 return {}
     rows = []
     def project(item):
+        if not term and wrestling_program(item):
+            return
         if not anime_visible(item, show_anime):
             return
         if filters.get('audience_curation', True) and not audience_relevant(item, filters.get('region')):
