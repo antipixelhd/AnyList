@@ -40,10 +40,13 @@ const {categories} = defaultGameCategories();
       <ul></ul>
     </details>
   </template>
-  <template data-backloggd-unknown-template>
-    <div class="backloggd-unknown">
+  <template data-backloggd-retired-template>
+    <div class="backloggd-retired">
       <div class="backloggd-status-controls">
-        <select data-backloggd-retired-status aria-label="Status for retired games" aria-describedby="backloggd-retired-help">
+        <label for="backloggd-retired-status">Retired</label>
+        <span class="backloggd-status-arrow" aria-hidden="true">→</span>
+        <select id="backloggd-retired-status" name="retired_status" data-native-select
+          aria-label="Status for retired games" aria-describedby="backloggd-retired-help">
           {categories.map(({id, label}) => <option value={id} selected={id === 'played'}>{label}</option>)}
         </select>
         <div class="backloggd-warning">

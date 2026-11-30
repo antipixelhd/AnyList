@@ -4,12 +4,22 @@ import {applyResponsiveArtwork} from '../lib/responsive-artwork';
 import {formatDate} from '../lib/date-time';
 
 type Game = {work_id: number; title: string; status: string; score: number | null; total_seconds: number | null;
-  start_date: string | null; finish_date: string | null; image_url: string | null; existing: boolean;
+  completion_seconds?: number | null; start_date: string | null; finish_date: string | null;
+  image_url: string | null; existing: boolean;
   source_status?: 'retired' | null};
 type IgnoredGame = {title: string; reason: string; image_url: string | null};
 type Summary = {games: Game[]; ignored: IgnoredGame[]};
 const endpoint = '/api/proxy/tracking/games/import/backloggd';
 const categories = defaultGameCategories().categories;
+const hourFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1, style: 'unit', unit: 'hour'});
+const updateFields = [
+  ['completion_seconds', 'First completion'],
+  ['total_seconds', 'Playtime'],
+  ['start_date', 'Start date'],
+  ['finish_date', 'Finish date'],
+  ['score', 'Score'],
+] as const;
+const updateCategory = (game: Game) => updateFields.findIndex(([field]) => game[field] != null);
 
 export function mountBackloggdImport(root: HTMLElement) {
   const lifecycle = new AbortController();
@@ -24,7 +34,7 @@ export function mountBackloggdImport(root: HTMLElement) {
   const reset = root.querySelector<HTMLButtonElement>('[data-backloggd-reset]')!;
   const save = root.querySelector<HTMLButtonElement>('[data-backloggd-save]')!;
   const groupTemplate = root.querySelector<HTMLTemplateElement>('[data-backloggd-group-template]')!;
-  const unknownTemplate = root.querySelector<HTMLTemplateElement>('[data-backloggd-unknown-template]')!;
+  const retiredTemplate = root.querySelector<HTMLTemplateElement>('[data-backloggd-retired-template]')!;
   const scoreTemplate = root.querySelector<HTMLTemplateElement>('[data-backloggd-score-template]')!;
   let reviewBindings: AbortController | undefined;
   let summary: Summary | undefined;
@@ -50,16 +60,8 @@ export function mountBackloggdImport(root: HTMLElement) {
     trigger.querySelector('[data-label]')!.textContent = label;
     const countNode = trigger.querySelector('[data-count]')!;
     countNode.textContent = String(count);
-    // Empty categories keep their count without offering an empty disclosure.
-    if (!count) {
-      const row = document.createElement('div');
-      row.className = 'backloggd-empty-group';
-      row.append(trigger.querySelector('[data-label]')!, countNode);
-      container.append(row);
-      return null;
-    }
     container.append(group);
-    return {list: group.querySelector('ul')!, countNode};
+    return {group, list: group.querySelector('ul')!, countNode};
   }
 
   function addPoster(row: HTMLElement, imageUrl: string | null) {
@@ -91,27 +93,31 @@ export function mountBackloggdImport(root: HTMLElement) {
     const row = document.createElement('li');
     const text = document.createElement('span');
     text.textContent = game.title;
-    if (reason) {
-      const detail = document.createElement('small');
-      detail.textContent = reason;
-      text.append(detail);
-    }
+    const detail = document.createElement('small');
+    detail.textContent = reason ?? '';
+    detail.hidden = !reason;
+    text.append(detail);
     row.append(text);
     addPoster(row, game.image_url);
     list.append(row);
+    return detail;
   }
 
-  function detailsFor(game: Game) {
-    return [game.existing && game.score !== null ? `Score ${game.score} / 10` : '',
-      game.existing && game.total_seconds !== null ? 'Playtime' : '',
-      game.start_date ? `Started ${formatDate(game.start_date)}` : '',
-      game.finish_date ? `Finished ${formatDate(game.finish_date)}` : ''].filter(Boolean).join(' · ');
+  function detailsFor(game: Game, score = game.score) {
+    return updateFields.flatMap(([field, label]) => {
+      if (field === 'score' && !game.existing) return [];
+      const value = field === 'score' ? score : game[field];
+      if (value == null) return [];
+      const formatted = typeof value === 'string' ? formatDate(value)
+        : field === 'score' ? `${value} / 10` : hourFormat.format(value / 3600);
+      return [`${label} ${formatted}`];
+    }).join(' · ');
   }
 
-  function addUnknownGroup(games: Game[], signal: AbortSignal) {
-    const row = unknownTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
+  function addRetiredGroup(games: Game[], container: HTMLElement, signal: AbortSignal) {
+    const row = retiredTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
     const controls = row.firstElementChild!;
-    const {list} = addGroup('Unknown', games.length, row)!;
+    const {list} = addGroup('Retired games', games.length, row);
     row.append(controls);
     for (const game of games) appendTitle(list, game, detailsFor(game));
     const warning = row.querySelector<HTMLElement>('.backloggd-warning')!;
@@ -136,7 +142,7 @@ export function mountBackloggdImport(root: HTMLElement) {
     } else {
       button.title = help.textContent!.trim();
     }
-    groups.append(row);
+    container.append(row);
   }
 
   function render(result: Summary, saved: boolean) {
@@ -150,19 +156,36 @@ export function mountBackloggdImport(root: HTMLElement) {
     const updates = games.filter(game => game.existing);
     heading.textContent = saved ? updates.length ? `${number - updates.length} added · ${updates.length} updated` : `${gameCount} imported`
       : number ? `${gameCount} ready to import` : 'No games ready to import';
-    for (const category of categories) {
-      const matches = games.filter(game => !game.existing && !game.source_status && game.status === category.id);
-      const group = addGroup(category.label, matches.length);
-      if (group) for (const game of matches) appendTitle(group.list, game, detailsFor(game));
+    const additions = games.filter(game => !game.existing);
+    if (additions.length) {
+      const section = document.createElement('section');
+      section.className = 'backloggd-additions';
+      const title = document.createElement('h4');
+      title.textContent = saved ? 'Games added' : 'New games';
+      section.append(title);
+      for (const category of categories) {
+        const matches = additions.filter(game => (saved || !game.source_status) && game.status === category.id);
+        if (!matches.length) continue;
+        const {list} = addGroup(category.label, matches.length, section);
+        for (const game of matches) appendTitle(list, game, detailsFor(game));
+      }
+      const retired = additions.filter(game => game.source_status === 'retired');
+      if (!saved && retired.length) addRetiredGroup(retired, section, reviewBindings.signal);
+      groups.append(section);
     }
-    const unknown = games.filter(game => !game.existing && game.source_status === 'retired');
-    if (!saved && unknown.length) addUnknownGroup(unknown, reviewBindings.signal);
+    const updateDetails = new Map<number, {game: Game; detail: HTMLElement}>();
     if (updates.length) {
-      const group = addGroup(saved ? 'Existing games updated' : 'Existing games to update', updates.length)!;
-      for (const game of updates) appendTitle(group.list, game, detailsFor(game));
+      const {group, list} = addGroup(saved ? 'Existing games updated' : 'Existing games to update', updates.length);
+      group.classList.add('backloggd-updates');
+      updates.sort((a, b) => updateCategory(a) - updateCategory(b) || a.title.localeCompare(b.title));
+      for (const game of updates) {
+        const detail = appendTitle(list, game, detailsFor(game));
+        if (!saved && game.score != null) updateDetails.set(game.work_id, {game, detail});
+      }
     }
     const rated = games.filter(game => game.score !== null);
-    const scores = addGroup(saved ? 'Scores imported' : 'Scores to import', rated.length);
+    const scores = rated.length ? addGroup(saved ? 'Scores imported' : 'Review scores', rated.length) : null;
+    scores?.group.classList.add('backloggd-scores');
     if (scores) for (const game of rated) {
       if (saved) {
         appendTitle(scores.list, game, `${game.score} / 10`);
@@ -180,12 +203,21 @@ export function mountBackloggdImport(root: HTMLElement) {
       addPoster(row, game.image_url);
       scores.list.append(row);
     }
-    const skipped = addGroup('Ignored games', ignored.length);
-    if (skipped) for (const game of ignored) appendTitle(skipped.list, game, game.reason);
+    if (ignored.length) {
+      const {group, list} = addGroup('Ignored games', ignored.length);
+      group.classList.add('backloggd-ignored');
+      for (const game of ignored) appendTitle(list, game, game.reason);
+    }
     if (!saved && scores) {
       const inputs = [...scores.list.querySelectorAll<HTMLInputElement>('input')];
-      scores.list.addEventListener('input', () => {
+      scores.list.addEventListener('input', event => {
         scores.countNode.textContent = String(inputs.filter(input => input.validity.valid && input.valueAsNumber > 0).length);
+        const input = event.target as HTMLInputElement;
+        const update = updateDetails.get(Number(input.dataset.workId));
+        if (update && input.validity.valid) {
+          update.detail.textContent = detailsFor(update.game, input.valueAsNumber || null);
+          update.detail.hidden = !update.detail.textContent;
+        }
       }, {signal: reviewBindings.signal});
       setupScoreSteppers(scores.list, reviewBindings.signal);
     }
@@ -260,10 +292,10 @@ export function mountBackloggdImport(root: HTMLElement) {
       return;
     }
     const scores = new Map(inputs.map(input => [Number(input.dataset.workId), input.valueAsNumber || null]));
-    const retiredStatus = groups.querySelector<HTMLSelectElement>('[data-backloggd-retired-status]');
-    const games = summary.games.map(({work_id, status, source_status, total_seconds, start_date, finish_date, existing}) => ({
+    const retiredStatus = groups.querySelector<HTMLSelectElement>('#backloggd-retired-status');
+    const games = summary.games.map(({work_id, status, source_status, total_seconds, completion_seconds, start_date, finish_date, existing}) => ({
       work_id, status: source_status === 'retired' ? retiredStatus?.value || status : status,
-      total_seconds, start_date, finish_date, existing, score: scores.get(work_id) ?? null,
+      total_seconds, completion_seconds, start_date, finish_date, existing, score: scores.get(work_id) ?? null,
     }));
     const ignored = summary.ignored;
     busy = true;

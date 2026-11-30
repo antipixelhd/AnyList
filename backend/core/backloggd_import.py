@@ -36,6 +36,7 @@ class ImportFacts(BaseModel):
 
     score: Annotated[float, Field(ge=0, le=10, allow_inf_nan=False), AfterValidator(normalize_score)] | None = None
     total_seconds: Seconds | None = None
+    completion_seconds: Seconds | None = None
     start_date: date | None = None
     finish_date: date | None = None
 
@@ -104,13 +105,13 @@ def score_for(value):
     return max(.5, float((Decimal(str(value)) * 2).quantize(Decimal('1'), rounding=ROUND_HALF_UP) / 2))
 
 
-def total_seconds(log):
-    hours, minutes = log.get('total_hours', 0), log.get('total_minutes', 0)
+def duration_seconds(record, hours_key, minutes_key):
+    hours, minutes = record.get(hours_key, 0), record.get(minutes_key, 0)
     if all(type(value) is int and value >= 0 for value in (hours, minutes)):
         seconds = hours * 3600 + minutes * 60
         if 0 < seconds < 2**53:
             return seconds
-    return None
+    return 0
 
 
 def play_date(value):
@@ -126,10 +127,20 @@ def play_date(value):
 def import_facts(item, log):
     playthroughs = item.get('playthroughs')
     dates = {'start_date': [], 'finish_date': []}
+    played = 0
+    first = {}
     if isinstance(playthroughs, dict):
-        for playthrough in playthroughs.values():
-            if not isinstance(playthrough, dict):
-                continue
+        runs = [(key, run) for key, run in playthroughs.items() if isinstance(run, dict)]
+        # Match Toolkittd's first playthrough, which enumerates numeric IDs in ascending order.
+        _, first = min(runs, key=lambda pair: int(pair[0]) if pair[0].isascii()
+            and pair[0].isdecimal() and len(pair[0]) <= 10 else 2**53, default=('', {}))
+        for _, playthrough in runs:
+            playtime = duration_seconds(playthrough, 'hours_played', 'mins_played')
+            sessions = playthrough.get('play_dates')
+            if not playtime and playthrough.get('sync_sessions') is True and isinstance(sessions, list):
+                playtime = sum(duration_seconds(session, 'hours', 'minutes')
+                               for session in sessions if isinstance(session, dict))
+            played += playtime
             start = play_date(playthrough.get('start_date'))
             finish = play_date(playthrough.get('finish_date'))
             if start and finish and finish < start:
@@ -138,7 +149,12 @@ def import_facts(item, log):
                 dates['start_date'].append(start)
             if finish:
                 dates['finish_date'].append(finish)
-    return ImportFacts(score=score_for(log.get('rating')), total_seconds=total_seconds(log),
+    status = log.get('status')
+    completion = duration_seconds(first, 'hours_finished', 'mins_finished') if (
+        isinstance(status, str) and STATUSES.get(status.strip().lower()) == 'completed') else 0
+    total = played if 0 < played < 2**53 else duration_seconds(log, 'total_hours', 'total_minutes')
+    return ImportFacts(score=score_for(log.get('rating')), total_seconds=total or None,
+        completion_seconds=completion or None,
         **{name: min(values, default=None) for name, values in dates.items()})
 
 
@@ -197,7 +213,8 @@ async def existing_entries(db, user_id, work_ids):
     if not work_ids:
         return {}
     rows = await db.scalars(select(GameEntry).options(load_only(GameEntry.work_id, GameEntry.status,
-        GameEntry.score, GameEntry.total_seconds, GameEntry.start_date, GameEntry.finish_date, GameEntry.revision))
+        GameEntry.score, GameEntry.total_seconds, GameEntry.completion_seconds,
+        GameEntry.start_date, GameEntry.finish_date, GameEntry.revision))
         .where(GameEntry.user_id == user_id, GameEntry.work_id.in_(work_ids)))
     return {row.work_id: row for row in rows}
 
@@ -348,15 +365,18 @@ async def apply(db, user_id, games):
         if entry is None and game.existing:
             continue
         additions = missing_facts(game, entry)
+        completion_source = 'backloggd' if 'completion_seconds' in additions else None
         if entry is not None:
             if not additions:
                 continue
             for name, value in additions.items():
                 setattr(entry, name, value)
+            if completion_source:
+                entry.completion_source = completion_source
             entry.revision += 1
         else:
             db.add(GameEntry(user_id=user_id, work_id=work.id, status=game.status, **additions,
-                completion_source='unknown' if game.status == 'completed' else None))
+                completion_source=completion_source or ('unknown' if game.status == 'completed' else None)))
         summary.games.append(result_game(work, entry.status if entry else game.status, additions, existing=entry is not None))
     if any(not game.existing for game in summary.games):
         await list_categories.restore_populated(db, user_id)

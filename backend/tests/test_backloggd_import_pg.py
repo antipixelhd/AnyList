@@ -10,7 +10,7 @@ from sqlalchemy import select
 import test_games_pg as fixture
 from core import backloggd_import
 from core.catalogue_providers import ProviderError
-from models.catalogue import CatalogueIdentity
+from models.catalogue import CatalogueEntity, CatalogueIdentity
 from models.games import GameEntry
 
 
@@ -43,6 +43,11 @@ class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
             row(8112, 'Abandoned Game', 'abandoned', is_play=True),
             row(8113, 'Another Retired Game', ' Retired ', is_play=True),
         ]
+        records[0]['playthroughs'] = {
+            '20': {'hours_played': 10, 'hours_finished': 3},
+            '10': {'hours_played': 24, 'mins_played': 30, 'hours_finished': 20, 'mins_finished': 12},
+            '30': {'sync_sessions': True, 'play_dates': [{'hours': 2}, {'minutes': 15}]},
+        }
         provider = {int(r['id']): {'id': int(r['id']), 'name': r['name'], 'game_type': 0} for r in records[:6]}
         provider.update({8107: {'id': 8107, 'name': 'Different Name', 'game_type': 0},
             8108: {'id': 8108, 'name': 'Mobile Game', 'game_type': 0, 'platforms': [{'id': 34, 'name': 'Android'}]},
@@ -74,8 +79,9 @@ class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
             db.add(GameEntry(user_id=self.user.id, work_id=second, status='planning', score=5))
             await db.commit()
 
-        selected = [{key: g[key] for key in ('work_id', 'status', 'score', 'total_seconds')} for g in result['games']]
-        self.assertEqual(selected[0]['total_seconds'], 371160)
+        selected = [{key: g[key] for key in ('work_id', 'status', 'score', 'total_seconds', 'completion_seconds')}
+                    for g in result['games']]
+        self.assertEqual((selected[0]['total_seconds'], selected[0]['completion_seconds']), (132480, 72720))
         selected[0]['score'] = 8.5
         selected[-1]['status'] = 'paused'
         response = await self.client.post(PATH, json={'games': selected})
@@ -88,8 +94,8 @@ class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.Session() as db:
             first = await db.scalar(select(GameEntry).where(GameEntry.work_id == selected[0]['work_id']))
-            self.assertEqual((first.score, first.total_seconds, first.finish_date, first.completion_source),
-                             (8.5, 371160, None, 'unknown'))
+            self.assertEqual((first.score, first.total_seconds, first.finish_date, first.completion_seconds,
+                              first.completion_source), (8.5, 132480, None, 72720, 'backloggd'))
             existing = await db.scalar(select(GameEntry).where(GameEntry.work_id == second))
             self.assertEqual((existing.status, existing.score), ('planning', 5))
             for title, expected_status in [('Fourth Game', 'played'), ('Another Retired Game', 'paused')]:
@@ -106,7 +112,6 @@ class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_existing_entries_only_fill_missing_facts(self):
         from datetime import date
-        from models.catalogue import CatalogueEntity
 
         async with self.Session() as db:
             cover = 'https://images.igdb.com/igdb/image/upload/t_cover_big/front.jpg'
@@ -156,6 +161,30 @@ class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
                     row(8202, 'PC Port', 'played'), row(8201, 'Phone Original', 'completed')])
             self.assertEqual([(g.title, g.status) for g in result.games], [('Phone Original', 'played')])
             self.assertEqual([r.title for r in result.ignored], ['Phone Original'])
+
+    async def test_existing_playtime_does_not_block_first_completion(self):
+        async with self.Session() as db:
+            db.add_all([
+                CatalogueIdentity(entity_id=self.base, namespace='igdb.game', external_id='8401', source='igdb'),
+                GameEntry(user_id=self.user.id, work_id=self.base, status='completed', total_seconds=144000,
+                          completion_source='unknown'),
+            ])
+            await db.commit()
+            entry = await db.scalar(select(GameEntry).where(GameEntry.work_id == self.base))
+            work = await db.get(CatalogueEntity, self.base)
+            game = row(8401, work.name, 'completed', total_hours=60)
+            game['playthroughs'] = {'1': {'hours_finished': 19, 'finish_date': '2024-05-03'}}
+            result = await backloggd_import.preview(db, self.user.id, [game])
+            picked, = result.games
+            self.assertEqual((picked.total_seconds, picked.completion_seconds, picked.finish_date.isoformat()),
+                             (None, 68400, '2024-05-03'))
+            selection = backloggd_import.ImportGame.model_validate(
+                picked.model_dump(exclude={'title', 'image_url', 'source_status'}))
+            applied = await backloggd_import.apply(db, self.user.id, [selection])
+            self.assertEqual(applied.games[0].completion_seconds, 68400)
+            self.assertEqual((entry.total_seconds, entry.completion_seconds, entry.completion_source),
+                             (144000, 68400, 'backloggd'))
+            self.assertEqual((await backloggd_import.apply(db, self.user.id, [selection])).games, [])
 
     async def test_rejects_invalid_files_and_reports_provider_outage(self):
         response = await self.client.post(f'{PATH}/preview', content=b'not json')
