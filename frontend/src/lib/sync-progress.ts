@@ -26,6 +26,10 @@ export function createSyncProgressRenderer(
       dropzone?.classList.remove("hidden");
       return;
     }
+    if (isImport && progress.classList.contains("hidden")) {
+      const disclosure = progress.closest("details");
+      if (disclosure && !disclosure.closest("[hidden]")) disclosure.open = true;
+    }
     progress.classList.remove("hidden");
     dropzone?.classList.add("hidden");
 

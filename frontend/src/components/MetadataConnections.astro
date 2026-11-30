@@ -3,7 +3,7 @@ import ConnectionSecretInput from './ConnectionSecretInput.astro';
 import Icon from './Icon.astro';
 const { settings } = Astro.props;
 ---
-<section>
+<section id="metadata-settings">
   <h2 class="section-headline border-b border-zinc-800 pb-2 mb-4">Metadata providers</h2>
   <form autocomplete="off" id="metadata-settings-form" class="space-y-6 max-w-xl">
           <!-- TMDB Read Access Token -->
@@ -112,10 +112,10 @@ const { settings } = Astro.props;
             </div>
           </div>
     <button type="submit" class="button-primary">Save metadata keys</button>
-    <p data-metadata-feedback role="status" aria-live="polite"></p>
   </form>
 </section>
 <script>
+  import { errorMessage, showMessage } from '../lib/settings-feedback';
   document.addEventListener('astro:page-load', () => {
     const form = document.querySelector<HTMLFormElement>('#metadata-settings-form');
     if (!form || form.dataset.initialized) return;
@@ -124,13 +124,12 @@ const { settings } = Astro.props;
     const fields = ['tmdb_api_key', 'tvdb_api_key', 'tvdb_subscriber_pin'];
     // Use server-rendered defaults so autofill cannot become the saved baseline.
     const saved = Object.fromEntries(fields.map(field => [field, (form.elements.namedItem(field) as HTMLInputElement).defaultValue.trim() || null]));
-    const feedback = form.querySelector<HTMLElement>('[data-metadata-feedback]')!;
     const headers = { 'Content-Type': 'application/json' };
     form.addEventListener('submit', async event => {
       event.preventDefault();
       const button = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
       button.disabled = true;
-      feedback.textContent = 'Saving…';
+      button.textContent = 'Saving…';
       try {
         const data = new FormData(form);
         const changes: Record<string, string | null> = {};
@@ -142,11 +141,12 @@ const { settings } = Astro.props;
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || 'Failed to save metadata keys');
         Object.assign(saved, changes);
-        feedback.textContent = 'Metadata keys saved.';
+        showMessage('Metadata keys saved.');
       } catch (error) {
-        feedback.textContent = error instanceof Error ? error.message : 'Failed to save metadata keys';
+        showMessage(errorMessage(error), 'error');
       } finally {
         button.disabled = false;
+        button.textContent = 'Save metadata keys';
       }
     });
     form.querySelectorAll<HTMLButtonElement>('.metadata-test-btn').forEach(button => {
@@ -159,9 +159,9 @@ const { settings } = Astro.props;
           const response = await fetch(`/api/proxy/auth/test-${provider}`, { method: 'POST', headers, body: JSON.stringify({ key: api_key, ...(provider === 'tvdb' ? { pin } : {}) }) });
           const result = await response.json();
           if (!response.ok) throw new Error(result.detail || 'Connection test failed');
-          feedback.textContent = result.message || 'Connection test successful.';
+          showMessage(result.message || 'Connection test successful.');
         } catch (error) {
-          feedback.textContent = error instanceof Error ? error.message : 'Connection test failed';
+          showMessage(errorMessage(error), 'error');
         } finally {
           button.disabled = false;
         }

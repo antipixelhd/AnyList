@@ -1,9 +1,11 @@
+import { connectionSections } from "./settings-navigation.ts";
+
 /** Public labels only: never derive a login preview from arbitrary return-path text. */
 const generalPages: Record<string, string> = {
   '/': 'Welcome', '/login': 'Welcome', '/home': 'Home', '/browse': 'Browse',
   '/about': 'About', '/settings': 'Account', '/user-settings': 'Profile',
   '/settings/media': 'Movies & series', '/settings/lists': 'Lists',
-  '/settings/notifications': 'Notifications', '/connections': 'Connections',
+  '/settings/notifications': 'Notifications', '/connections': connectionSections.connections,
   '/recent-events': 'Notifications', '/requests': 'Requests',
   '/admin': 'Administration', '/admin/data-health': 'Data health', '/register': 'Register',
   '/movies': 'Movies', '/shows': 'Series', '/trending/movies': 'Trending movies',
@@ -25,7 +27,7 @@ export function generalSharePage(pathname: string, search = ''): {path: string; 
   if (!Object.hasOwn(generalPages, path)) return null;
   if (path === '/connections') {
     const section = new URLSearchParams(search).get('section');
-    const sections: Record<string, string> = {imports: 'Import data', apps: 'Connected apps', developer: 'Developer'};
+    const sections: Record<string, string> = {imports: connectionSections.imports, apps: connectionSections.apps, developer: connectionSections.developer};
     if (section && Object.hasOwn(sections, section)) return {path: `${path}?section=${section}`, title: sections[section]};
   }
   return {path: path === '/login' ? '/' : path, title: generalPages[path]};

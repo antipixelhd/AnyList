@@ -22,8 +22,6 @@ function chooseOptions(format: ImportFormat, filename: string, signal: AbortSign
         const active = selected.has(option.dataset.importOption!);
         option.setAttribute("aria-pressed", String(active));
         option.querySelector(".check-icon")?.classList.toggle("invisible", !active);
-        option.classList.toggle(option.dataset.secret === "true" ? "border-amber-500" : borderColors[format.color], active);
-        option.classList.toggle("border-transparent", !active);
       });
       confirm.disabled = selected.size === 0;
     };
@@ -57,20 +55,6 @@ export function mountDataImports(onStarted: (format: ImportFormat["id"], jobId?:
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const uploaders: ReturnType<typeof createImportUploader>[] = [];
-  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>(".import-tab-btn"));
-  const activate = (name: string) => {
-    tabs.forEach(tab => {
-      const active = tab.dataset.importTab === name;
-      for (const cls of ["bg-blue-600", "text-white", "font-semibold"]) tab.classList.toggle(cls, active);
-      for (const cls of ["text-zinc-400", "font-medium"]) tab.classList.toggle(cls, !active);
-    });
-    document.querySelectorAll<HTMLElement>("[data-import-panel]").forEach(panel => {
-      panel.classList.toggle("hidden", panel.dataset.importPanel !== name);
-    });
-  };
-  tabs.forEach(tab => tab.addEventListener("click", () => activate(tab.dataset.importTab!), { signal }));
-  if (tabs[0]) activate(tabs[0].dataset.importTab!);
-
   for (const format of importFormats) {
     const dropzone = document.getElementById(`${format.id}-import-dropzone`);
     const input = document.querySelector<HTMLInputElement>(`#${format.id}_export_file`);

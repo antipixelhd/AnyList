@@ -31,7 +31,7 @@ test('general previews retain public page labels through the login redirect', ()
     assert.ok(!redirect.href.includes('secret'));
   }
   assert.deepEqual(generalSharePage('/connections', '?section=apps&token=secret'),
-    {path: '/connections?section=apps', title: 'Connected apps'});
+    {path: '/connections?section=apps', title: 'Device access'});
 });
 
 test('login previews never disclose arbitrary paths or replace dedicated cards', () => {

@@ -17,9 +17,10 @@ import { api } from "../lib/api";
 import type { DeviceGrant } from "../lib/api";
 import { connectionIconHtml } from "../lib/connectionIcons";
 
-const requestedSection = Astro.url.searchParams.get('section');
-const section = ['imports', 'apps', 'developer'].includes(requestedSection ?? '') ? requestedSection : 'connections';
-const title = section === 'imports' ? 'Import data' : section === 'apps' ? 'Connected apps' : section === 'developer' ? 'Developer' : 'Connections';
+import { connectionSection, connectionSections } from "../lib/settings-navigation";
+
+const section = connectionSection(Astro.url);
+const title = connectionSections[section];
 const { token } = Astro.locals;
 const [settings, me, connections, scrobbleConnections, seasonOverrides, deviceGrants, pullSchedule] = await Promise.all([
   api.auth.getSettings(token!),
@@ -57,11 +58,11 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       </section>
       {(['stremio', 'nuvio'] as const).map(service => <template data-connection-import-template={service}><StreamingImport hasTmdbKey={hasTmdbKey} service={service} connectionId={-1} connectionPending={true} /></template>)}
       {!me.is_admin && <MetadataConnections settings={settings} />}
-      <section class="space-y-3">
-        <h2 class="section-headline border-b border-zinc-800 pb-2">Synchronization</h2>
+      <section id="synchronization" class="space-y-3">
+        <h2 class="section-headline">Synchronization</h2>
         <div class="flex flex-wrap items-center gap-3">
           <button type="button" data-action="sync_account" disabled={!hasTmdbKey} data-sync-available={String(hasTmdbKey)} class="js-action-btn bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg cursor-pointer disabled:opacity-50">Sync now</button>
-          <label for="account-pull-interval" class="text-sm text-zinc-400">Pull interval</label>
+          <label for="account-pull-interval" class="text-sm text-zinc-400">Sync from services</label>
           <select id="account-pull-interval" class="bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100">
             <option value="" selected={pullSchedule.interval === null}>Disabled</option>
             {AUTO_SYNC_INTERVAL_OPTIONS.map(({ value, label }) => (
@@ -70,6 +71,10 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
           </select>
           <button type="button" data-action="save_pull_schedule" class="js-action-btn text-sm bg-zinc-800 hover:bg-zinc-700 px-4 py-2 rounded-lg cursor-pointer">Save</button>
           <span id="account-sync-status" role="status" class="text-sm text-zinc-400"></span>
+        </div>
+        <div class="flex flex-wrap gap-x-5 gap-y-2 text-sm">
+          <a class="settings-link" href="/settings/lists#watch-state-sync-settings">Watch state settings</a>
+          <a class="settings-link" href="/settings/notifications#sync-reviews">Sync reviews</a>
         </div>
       </section>
       <section>
@@ -515,8 +520,8 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
           <!-- ======== SCROBBLE-ONLY CONNECTIONS SECTION ======== -->
           <div class="space-y-3 mt-8">
-            <h2 class="section-headline border-b border-zinc-800 pb-2">Scrobble-only</h2>
-            <p class="text-sm text-zinc-500">Webhook-only connections for scrobbling. No URL or token needed — just pick your server type and enter your username or user ID so events can be attributed to you.</p>
+            <h2 class="section-headline">Playback webhooks</h2>
+            <p class="text-sm text-zinc-500">Log playback without connecting to a server. No server URL or token needed — just pick your server type and enter your username or user ID so events can be attributed to you.</p>
 
             <div id="scrobble-connections-list" class="space-y-2">
             {scrobbleConnections.map((conn) => {
@@ -815,15 +820,13 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
       <!-- Connected Apps -->
       <section hidden={section !== "apps"}>
-        <h2 class="section-headline mb-4 border-b border-zinc-800 pb-2">Connected Apps</h2>
         <div class="space-y-4 max-w-xl">
           <p class="text-sm text-zinc-400">
-            Apps and devices you've linked with a one-time code (for example the Umbrella Kodi add-on). Each holds a
-            token limited to its approved scope. Revoking takes effect immediately.
+            Manage apps and devices linked with a one-time code. Revoking access takes effect immediately.
           </p>
           <ul id="device-grants-list" class="space-y-2">
             {deviceGrants.length === 0 && (
-              <li class="text-sm text-zinc-500 border border-zinc-800 rounded-lg px-4 py-3">No connected apps.</li>
+              <li class="text-sm text-zinc-500 border border-zinc-800 rounded-lg px-4 py-3">No linked apps or devices.</li>
             )}
             {deviceGrants.map((g) => (
               <li
@@ -849,7 +852,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       </section>
 
       <div class="settings-stack" hidden={section !== "imports"}>
-        <DataImportSettings hasTmdbKey={hasTmdbKey} activeImport={activeImport} />
+        <DataImportSettings hasTmdbKey={hasTmdbKey} activeImport={activeImport} metadataKeyUrl={me.is_admin ? "/admin#metadata-settings" : "/connections#metadata-settings"} />
         {section === 'imports' && me.can_access_games && <BackloggdImport />}
       </div>
 
@@ -913,7 +916,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       <p id="confirm-action-body" class="text-zinc-400 mb-8 text-sm leading-relaxed"></p>
       <div class="flex gap-3">
         <button type="button" id="cancel-action" class="flex-1 px-6 py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-bold rounded-xl transition-all cursor-pointer">Cancel</button>
-        <button type="button" id="confirm-action" class="flex-1 px-6 py-3 bg-blue-600 hover:bg-blue-500 text-zinc-100 font-bold rounded-xl transition-all cursor-pointer"></button>
+        <button type="button" id="confirm-action" class="button-primary flex-1 px-6 py-3 font-bold rounded-xl cursor-pointer"></button>
       </div>
     </div>
   </div>
@@ -1579,7 +1582,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               body: JSON.stringify({ interval: value ? Number(value) : null }),
             });
             if (!response.ok) throw new Error('Could not save pull interval');
-            showMessage('Pull interval saved.');
+            showMessage('Sync schedule saved.');
             return;
           } else if (action === 'sync_account') {
             url = '/api/proxy/sync/account';
@@ -3017,7 +3020,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
           row?.remove();
           const list = document.getElementById('device-grants-list');
           if (list && list.querySelectorAll('li[data-grant-id]').length === 0) {
-            list.innerHTML = '<li class="text-sm text-zinc-500 border border-zinc-800 rounded-lg px-4 py-3">No connected apps.</li>';
+            list.innerHTML = '<li class="text-sm text-zinc-500 border border-zinc-800 rounded-lg px-4 py-3">No linked apps or devices.</li>';
           }
           showMessage('Connected app revoked.');
         } catch {

@@ -1,21 +1,40 @@
+export const connectionSections = {
+  connections: 'Media connections',
+  apps: 'Device access',
+  imports: 'Import data',
+  developer: 'Developer',
+} as const;
+
+export function connectionSection(url: URL): keyof typeof connectionSections {
+  const section = url.searchParams.get('section');
+  return section && Object.hasOwn(connectionSections, section)
+    ? section as keyof typeof connectionSections
+    : 'connections';
+}
+
 export const settingsGroups = [
   {
-    label: 'Settings',
+    label: 'Personal',
     links: [
       { href: '/user-settings', label: 'Profile' },
       { href: '/settings', label: 'Account' },
-      { href: '/settings/media', label: 'Media' },
-      { href: '/settings/lists', label: 'Lists' },
       { href: '/settings/notifications', label: 'Notifications' },
-      { href: '/connections?section=imports', label: 'Import data' },
     ],
   },
   {
-    label: 'Apps',
+    label: 'Library',
     links: [
-      { href: '/connections', label: 'Connections' },
-      { href: '/connections?section=apps', label: 'Connected apps' },
-      { href: '/connections?section=developer', label: 'Developer' },
+      { href: '/settings/media', label: 'Media' },
+      { href: '/settings/lists', label: 'Lists' },
+      { href: '/connections?section=imports', label: connectionSections.imports },
+    ],
+  },
+  {
+    label: 'Integrations',
+    links: [
+      { href: '/connections', label: connectionSections.connections },
+      { href: '/connections?section=apps', label: connectionSections.apps },
+      { href: '/connections?section=developer', label: connectionSections.developer },
     ],
   },
 ];
@@ -24,8 +43,5 @@ export function isSettingsLinkActive(href: string, current: URL): boolean {
   const target = new URL(href, current);
   if (target.pathname !== current.pathname) return false;
   if (target.pathname !== '/connections') return true;
-  // Unknown connection sections fall back to the Connections view.
-  const requested = current.searchParams.get('section');
-  const section = ['imports', 'apps', 'developer'].includes(requested ?? '') ? requested : null;
-  return target.searchParams.get('section') === section;
+  return connectionSection(target) === connectionSection(current);
 }
