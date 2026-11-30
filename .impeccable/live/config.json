@@ -1,0 +1,11 @@
+{
+  "files": [
+    "frontend/src/layouts/Base.astro",
+    "frontend/src/layouts/Legal.astro",
+    "frontend/src/layouts/Tracker.astro",
+    "frontend/src/layouts/TrackerSettings.astro"
+  ],
+  "insertBefore": "</body>",
+  "commentSyntax": "html",
+  "cspChecked": true
+}
