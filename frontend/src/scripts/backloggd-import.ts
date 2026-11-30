@@ -4,7 +4,8 @@ import {applyResponsiveArtwork} from '../lib/responsive-artwork';
 import {formatDate} from '../lib/date-time';
 
 type Game = {work_id: number; title: string; status: string; score: number | null; total_seconds: number | null;
-  start_date: string | null; finish_date: string | null; image_url: string | null; existing: boolean};
+  start_date: string | null; finish_date: string | null; image_url: string | null; existing: boolean;
+  source_status?: 'retired' | null};
 type IgnoredGame = {title: string; reason: string; image_url: string | null};
 type Summary = {games: Game[]; ignored: IgnoredGame[]};
 const endpoint = '/api/proxy/tracking/games/import/backloggd';
@@ -23,8 +24,9 @@ export function mountBackloggdImport(root: HTMLElement) {
   const reset = root.querySelector<HTMLButtonElement>('[data-backloggd-reset]')!;
   const save = root.querySelector<HTMLButtonElement>('[data-backloggd-save]')!;
   const groupTemplate = root.querySelector<HTMLTemplateElement>('[data-backloggd-group-template]')!;
+  const unknownTemplate = root.querySelector<HTMLTemplateElement>('[data-backloggd-unknown-template]')!;
   const scoreTemplate = root.querySelector<HTMLTemplateElement>('[data-backloggd-score-template]')!;
-  let scoreBindings: AbortController | undefined;
+  let reviewBindings: AbortController | undefined;
   let summary: Summary | undefined;
   let busy = false;
 
@@ -42,7 +44,7 @@ export function mountBackloggdImport(root: HTMLElement) {
     return payload as Summary;
   }
 
-  function addGroup(label: string, count: number) {
+  function addGroup(label: string, count: number, container = groups) {
     const group = groupTemplate.content.firstElementChild!.cloneNode(true) as HTMLDetailsElement;
     const trigger = group.querySelector('summary')!;
     trigger.querySelector('[data-label]')!.textContent = label;
@@ -53,10 +55,10 @@ export function mountBackloggdImport(root: HTMLElement) {
       const row = document.createElement('div');
       row.className = 'backloggd-empty-group';
       row.append(trigger.querySelector('[data-label]')!, countNode);
-      groups.append(row);
+      container.append(row);
       return null;
     }
-    groups.append(group);
+    container.append(group);
     return {list: group.querySelector('ul')!, countNode};
   }
 
@@ -106,11 +108,42 @@ export function mountBackloggdImport(root: HTMLElement) {
       game.finish_date ? `Finished ${formatDate(game.finish_date)}` : ''].filter(Boolean).join(' · ');
   }
 
+  function addUnknownGroup(games: Game[], signal: AbortSignal) {
+    const row = unknownTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
+    const controls = row.firstElementChild!;
+    const {list} = addGroup('Unknown', games.length, row)!;
+    row.append(controls);
+    for (const game of games) appendTitle(list, game, detailsFor(game));
+    const warning = row.querySelector<HTMLElement>('.backloggd-warning')!;
+    const button = warning.querySelector('button')!;
+    const help = warning.querySelector<HTMLElement>('[popover]')!;
+    if (typeof help.showPopover === 'function') {
+      warning.addEventListener('pointerenter', event => {
+        if (event.pointerType !== 'touch') help.showPopover();
+      }, {signal});
+      warning.addEventListener('pointerleave', () => {
+        if (!button.matches(':focus-visible')) help.hidePopover();
+      }, {signal});
+      button.addEventListener('focus', () => {
+        if (button.matches(':focus-visible')) help.showPopover();
+      }, {signal});
+      button.addEventListener('blur', () => {
+        if (!warning.matches(':hover')) help.hidePopover();
+      }, {signal});
+      help.addEventListener('toggle', () => {
+        button.setAttribute('aria-expanded', String(help.matches(':popover-open')));
+      }, {signal});
+    } else {
+      button.title = help.textContent!.trim();
+    }
+    groups.append(row);
+  }
+
   function render(result: Summary, saved: boolean) {
     summary = result;
     const {games, ignored} = result;
-    scoreBindings?.abort();
-    scoreBindings = new AbortController();
+    reviewBindings?.abort();
+    reviewBindings = new AbortController();
     groups.replaceChildren();
     const number = games.length;
     const gameCount = `${number} ${number === 1 ? 'game' : 'games'}`;
@@ -118,10 +151,12 @@ export function mountBackloggdImport(root: HTMLElement) {
     heading.textContent = saved ? updates.length ? `${number - updates.length} added · ${updates.length} updated` : `${gameCount} imported`
       : number ? `${gameCount} ready to import` : 'No games ready to import';
     for (const category of categories) {
-      const matches = games.filter(game => !game.existing && game.status === category.id);
+      const matches = games.filter(game => !game.existing && !game.source_status && game.status === category.id);
       const group = addGroup(category.label, matches.length);
       if (group) for (const game of matches) appendTitle(group.list, game, detailsFor(game));
     }
+    const unknown = games.filter(game => !game.existing && game.source_status === 'retired');
+    if (!saved && unknown.length) addUnknownGroup(unknown, reviewBindings.signal);
     if (updates.length) {
       const group = addGroup(saved ? 'Existing games updated' : 'Existing games to update', updates.length)!;
       for (const game of updates) appendTitle(group.list, game, detailsFor(game));
@@ -151,8 +186,8 @@ export function mountBackloggdImport(root: HTMLElement) {
       const inputs = [...scores.list.querySelectorAll<HTMLInputElement>('input')];
       scores.list.addEventListener('input', () => {
         scores.countNode.textContent = String(inputs.filter(input => input.validity.valid && input.valueAsNumber > 0).length);
-      }, {signal: scoreBindings.signal});
-      setupScoreSteppers(scores.list, scoreBindings.signal);
+      }, {signal: reviewBindings.signal});
+      setupScoreSteppers(scores.list, reviewBindings.signal);
     }
     zone.hidden = true;
     form.hidden = false;
@@ -206,7 +241,7 @@ export function mountBackloggdImport(root: HTMLElement) {
   }, {signal});
   reset.addEventListener('click', () => {
     summary = undefined;
-    scoreBindings?.abort();
+    reviewBindings?.abort();
     groups.replaceChildren();
     form.hidden = true;
     zone.hidden = false;
@@ -225,12 +260,15 @@ export function mountBackloggdImport(root: HTMLElement) {
       return;
     }
     const scores = new Map(inputs.map(input => [Number(input.dataset.workId), input.valueAsNumber || null]));
-    const games = summary.games.map(({work_id, status, total_seconds, start_date, finish_date, existing}) => ({
-      work_id, status, total_seconds, start_date, finish_date, existing, score: scores.get(work_id) ?? null,
+    const retiredStatus = groups.querySelector<HTMLSelectElement>('[data-backloggd-retired-status]');
+    const games = summary.games.map(({work_id, status, source_status, total_seconds, start_date, finish_date, existing}) => ({
+      work_id, status: source_status === 'retired' ? retiredStatus?.value || status : status,
+      total_seconds, start_date, finish_date, existing, score: scores.get(work_id) ?? null,
     }));
     const ignored = summary.ignored;
     busy = true;
     save.disabled = reset.disabled = true;
+    if (retiredStatus) retiredStatus.disabled = true;
     for (const input of inputs) input.disabled = true;
     save.textContent = 'Importing…';
     try {
@@ -244,12 +282,13 @@ export function mountBackloggdImport(root: HTMLElement) {
     } finally {
       busy = false;
       save.disabled = reset.disabled = false;
+      if (retiredStatus) retiredStatus.disabled = false;
       for (const input of inputs) input.disabled = false;
     }
   }, {signal});
 
   return () => {
     lifecycle.abort();
-    scoreBindings?.abort();
+    reviewBindings?.abort();
   };
 }

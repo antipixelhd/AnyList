@@ -38,6 +38,66 @@
 .backloggd-group[open] > summary .ui-icon { transform:rotate(180deg); }
 .backloggd-empty-group { color:var(--muted); }
 .backloggd-groups strong { font-variant-numeric:tabular-nums; }
+.backloggd-unknown {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:start;
+}
+.backloggd-unknown > .backloggd-group { grid-column:1; grid-row:1; }
+.backloggd-unknown > .backloggd-group > summary { border-start-end-radius:0; border-end-end-radius:0; }
+.backloggd-status-controls {
+  grid-column:2;
+  grid-row:1;
+  display:flex;
+  align-items:center;
+  gap:4px;
+  min-height:44px;
+  padding-inline:4px 6px;
+  border-start-end-radius:8px;
+  border-end-end-radius:8px;
+  background:var(--field);
+  font-size:1.3rem;
+}
+.backloggd-status-controls select {
+  min-height:36px;
+  padding-inline:6px;
+  border-radius:6px;
+  background:var(--field);
+  color:var(--text);
+  cursor:pointer;
+}
+.backloggd-status-controls select:focus-visible { outline:none; color:var(--bright); }
+.backloggd-warning button {
+  display:grid;
+  place-items:center;
+  width:36px;
+  height:36px;
+  color:#facc15;
+  cursor:help;
+  anchor-name:--backloggd-retired-warning;
+}
+.backloggd-warning button:is(:hover,:focus-visible) { color:#fef08a; outline:none; }
+#backloggd-retired-help {
+  inline-size:min(24rem,80vw);
+  padding:8px 12px;
+  border:0;
+  border-radius:8px;
+  background:var(--field);
+  color:var(--bright);
+  box-shadow:0 4px 20px #0008;
+}
+@supports (position-area: block-start) {
+  #backloggd-retired-help {
+    position-anchor:--backloggd-retired-warning;
+    position-area:block-start span-inline-start;
+    position-try-fallbacks:flip-block, flip-inline, flip-block flip-inline;
+    inset:auto;
+    margin:0;
+  }
+}
+@supports not selector(:popover-open) {
+  #backloggd-retired-help { display:none; }
+}
 .backloggd-group ul {
   max-block-size:min(36rem,50vh);
   overflow:auto;

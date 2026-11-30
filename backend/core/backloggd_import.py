@@ -2,7 +2,7 @@
 import json
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -27,7 +27,7 @@ BATCH_SIZE = 50
 FIELDS = candidate_fields(BASE_FIELDS + ',alternative_names.name,external_games.uid,external_games.url,external_games.external_game_source.name')
 STATUSES: dict[str, GameStatus] = {
     'completed': 'completed', 'mastered': 'completed', 'played': 'played',
-    'shelved': 'paused', 'abandoned': 'dropped', 'retired': 'dropped',
+    'shelved': 'paused', 'abandoned': 'dropped',
 }
 
 
@@ -53,6 +53,7 @@ class ImportSelection(BaseModel):
 class ImportResultGame(ImportGame):
     title: str
     image_url: str | None = None
+    source_status: Literal['retired'] | None = None
 
 
 class IgnoredGame(BaseModel):
@@ -82,17 +83,18 @@ def parse_export(data):
     return rows
 
 
-def status_for(log):
+def status_for(log) -> GameStatus | Literal['retired'] | None:
+    status = log.get('status')
+    source_status = status.strip().lower() if isinstance(status, str) else None
+    if source_status == 'retired':
+        return 'retired'
     if log.get('is_playing') is True:
         return 'playing'
-    status = log.get('status')
-    if log.get('is_play') is True and isinstance(status, str):
-        return STATUSES.get(status.strip().lower())
+    if log.get('is_play') is True and source_status is not None:
+        return STATUSES.get(source_status)
     if log.get('is_backlog') is True or log.get('is_wishlist') is True:
         return 'planning'
-    if isinstance(status, str):
-        return STATUSES.get(status.strip().lower())
-    return None
+    return STATUSES.get(source_status) if source_status is not None else None
 
 
 def score_for(value):
@@ -153,9 +155,9 @@ def missing_facts(game, entry):
     return facts
 
 
-def result_game(work, status, facts, *, existing=False):
+def result_game(work, status, facts, *, existing=False, source_status=None):
     return ImportResultGame(work_id=work.id, title=work.name, image_url=work.image_url,
-        status=status, existing=existing, **facts)
+        status=status, existing=existing, source_status=source_status, **facts)
 
 
 def matches_title(title, raw):
@@ -312,7 +314,10 @@ async def preview(db, user_id, rows):
                     summary.ignore(title, 'Same AnyList game as another export entry', work.image_url)
                 continue
             seen.add(work.id)
-            summary.games.append(result_game(work, entry.status if entry else status, additions, existing=entry is not None))
+            retired = entry is None and status == 'retired'
+            destination = entry.status if entry else 'played' if retired else status
+            summary.games.append(result_game(work, destination, additions, existing=entry is not None,
+                source_status='retired' if retired else None))
     await db.commit()
     return summary
 

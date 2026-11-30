@@ -41,12 +41,14 @@ class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
             row(8110, 'Missing Game', 'completed'),
             row(8111, 'Unknown Status', 'unknown'),
             row(8112, 'Abandoned Game', 'abandoned', is_play=True),
+            row(8113, 'Another Retired Game', ' Retired ', is_play=True),
         ]
         provider = {int(r['id']): {'id': int(r['id']), 'name': r['name'], 'game_type': 0} for r in records[:6]}
         provider.update({8107: {'id': 8107, 'name': 'Different Name', 'game_type': 0},
             8108: {'id': 8108, 'name': 'Mobile Game', 'game_type': 0, 'platforms': [{'id': 34, 'name': 'Android'}]},
             8109: {'id': 8109, 'name': 'Expansion', 'game_type': 2},
-            8112: {'id': 8112, 'name': 'Abandoned Game', 'game_type': 0}})
+            8112: {'id': 8112, 'name': 'Abandoned Game', 'game_type': 0},
+            8113: {'id': 8113, 'name': 'Another Retired Game', 'game_type': 0}})
 
         async def catalogue_rows(endpoint, query):
             self.assertEqual(endpoint, 'games')
@@ -59,7 +61,10 @@ class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
         igdb.assert_awaited_once()
         result = response.json()
         self.assertEqual(Counter(g['status'] for g in result['games']),
-            {'completed': 1, 'played': 1, 'paused': 1, 'dropped': 2, 'playing': 1, 'planning': 1})
+            {'completed': 1, 'played': 3, 'paused': 1, 'dropped': 1, 'playing': 1, 'planning': 1})
+        self.assertEqual({g['title']: g['status'] for g in result['games'] if g['source_status'] == 'retired'},
+                         {'Fourth Game': 'played', 'Another Retired Game': 'played'})
+        self.assertEqual(next(g['status'] for g in result['games'] if g['title'] == 'Abandoned Game'), 'dropped')
         self.assertEqual(len(result['ignored']), 6)
 
         async with self.Session() as db:
@@ -72,9 +77,10 @@ class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
         selected = [{key: g[key] for key in ('work_id', 'status', 'score', 'total_seconds')} for g in result['games']]
         self.assertEqual(selected[0]['total_seconds'], 371160)
         selected[0]['score'] = 8.5
+        selected[-1]['status'] = 'paused'
         response = await self.client.post(PATH, json={'games': selected})
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(len(response.json()['games']), 6)
+        self.assertEqual(len(response.json()['games']), 7)
         self.assertEqual(response.json()['ignored'], [])
         repeated = await self.client.post(PATH, json={'games': selected})
         self.assertEqual(repeated.json()['games'], [])
@@ -86,6 +92,10 @@ class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
                              (8.5, 371160, None, 'unknown'))
             existing = await db.scalar(select(GameEntry).where(GameEntry.work_id == second))
             self.assertEqual((existing.status, existing.score), ('planning', 5))
+            for title, expected_status in [('Fourth Game', 'played'), ('Another Retired Game', 'paused')]:
+                work_id = next(g['work_id'] for g in result['games'] if g['title'] == title)
+                self.assertEqual(await db.scalar(select(GameEntry.status).where(GameEntry.work_id == work_id)),
+                                 expected_status)
 
         with patch.object(backloggd_import.GameBrowseSources, 'igdb', new_callable=AsyncMock) as igdb:
             response = await self.client.post(f'{PATH}/preview', json=records[:6])
@@ -108,19 +118,21 @@ class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
                                   start_date=date(2023, 1, 1)),
                         GameEntry(user_id=self.user.id, work_id=self.unknown, status='played', score=9)])
             await db.commit()
-            game = row(8301, work.name, 'completed', rating=8, total_hours=5)
+            game = row(8301, work.name, 'retired', rating=8, total_hours=5)
             game['playthroughs'] = {'1': {'start_date': '2022-12-12', 'finish_date': '2023-01-17'}}
             full = row(8302, 'No Steam fixture', 'completed', rating=6)
             result = await backloggd_import.preview(db, self.user.id, [game, full, full])
             self.assertEqual(result.ignored, [])
             self.assertEqual(len(result.games), 1)
             picked = result.games[0]
+            self.assertIsNone(picked.source_status)
             self.assertEqual((picked.existing, picked.status, picked.score, picked.start_date, picked.finish_date,
                 picked.total_seconds, picked.image_url), (True, 'playing', 8, None, date(2023, 1, 17), None, cover))
             entry = await db.scalar(select(GameEntry).where(GameEntry.work_id == self.base))
             entry.score = 6.5  # A score saved after the preview is no longer missing.
             await db.commit()
-            selection = backloggd_import.ImportGame.model_validate(picked.model_dump(exclude={'title', 'image_url'}))
+            selection = backloggd_import.ImportGame.model_validate(
+                picked.model_dump(exclude={'title', 'image_url', 'source_status'}))
             applied = await backloggd_import.apply(db, self.user.id, [selection])
             self.assertIsNone(applied.games[0].score)
             self.assertEqual((entry.status, entry.score, entry.total_seconds, entry.start_date, entry.finish_date, entry.revision),

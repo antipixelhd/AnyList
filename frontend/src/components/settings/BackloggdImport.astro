@@ -2,8 +2,11 @@
 import Icon from '../Icon.astro';
 import NumberStepper from '../NumberStepper.astro';
 import GameImportLoading from './GameImportLoading.astro';
+import {defaultGameCategories} from '../../lib/list-categories';
 import '../../styles/profile-image-settings.css';
 import '../../styles/backloggd-import.css';
+
+const {categories} = defaultGameCategories();
 ---
 <section data-backloggd-import aria-labelledby="game-import-heading">
   <h2 id="game-import-heading" class="section-headline mb-5">Games</h2>
@@ -36,6 +39,24 @@ import '../../styles/backloggd-import.css';
       <summary><span data-label></span><strong data-count></strong><Icon name="chevron-down" /></summary>
       <ul></ul>
     </details>
+  </template>
+  <template data-backloggd-unknown-template>
+    <div class="backloggd-unknown">
+      <div class="backloggd-status-controls">
+        <select data-backloggd-retired-status aria-label="Status for retired games" aria-describedby="backloggd-retired-help">
+          {categories.map(({id, label}) => <option value={id} selected={id === 'played'}>{label}</option>)}
+        </select>
+        <div class="backloggd-warning">
+          <button type="button" aria-label="About retired games" aria-expanded="false"
+            popovertarget="backloggd-retired-help" popovertargetaction="show">
+            <Icon name="warning" />
+          </button>
+          <div id="backloggd-retired-help" popover="auto" role="tooltip">
+            Retired games are imported as Played by default. Choose another status to change this.
+          </div>
+        </div>
+      </div>
+    </div>
   </template>
   <template data-backloggd-score-template>
     <li class="backloggd-score">
