@@ -89,13 +89,21 @@ export function mountBackloggdImport(root: HTMLElement) {
     }
   }, {capture: true, signal});
 
-  function appendTitle(list: HTMLElement, game: {title: string; image_url: string | null}, reason?: string) {
+  function setDetails(detail: HTMLElement, values: string[]) {
+    detail.replaceChildren(...values.map(value => {
+      const item = document.createElement('span');
+      item.textContent = value;
+      return item;
+    }));
+    detail.hidden = values.length === 0;
+  }
+
+  function appendTitle(list: HTMLElement, game: {title: string; image_url: string | null}, values: string[] = []) {
     const row = document.createElement('li');
     const text = document.createElement('span');
     text.textContent = game.title;
     const detail = document.createElement('small');
-    detail.textContent = reason ?? '';
-    detail.hidden = !reason;
+    setDetails(detail, values);
     text.append(detail);
     row.append(text);
     addPoster(row, game.image_url);
@@ -111,13 +119,14 @@ export function mountBackloggdImport(root: HTMLElement) {
       const formatted = typeof value === 'string' ? formatDate(value)
         : field === 'score' ? `${value} / 10` : hourFormat.format(value / 3600);
       return [`${label} ${formatted}`];
-    }).join(' · ');
+    });
   }
 
   function addRetiredGroup(games: Game[], container: HTMLElement, signal: AbortSignal) {
     const row = retiredTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
     const controls = row.firstElementChild!;
-    const {list} = addGroup('Retired games', games.length, row);
+    const {group, list} = addGroup('Games', games.length, row);
+    group.querySelector('summary')!.setAttribute('aria-label', `Retired games ${games.length}`);
     row.append(controls);
     for (const game of games) appendTitle(list, game, detailsFor(game));
     const warning = row.querySelector<HTMLElement>('.backloggd-warning')!;
@@ -188,7 +197,7 @@ export function mountBackloggdImport(root: HTMLElement) {
     scores?.group.classList.add('backloggd-scores');
     if (scores) for (const game of rated) {
       if (saved) {
-        appendTitle(scores.list, game, `${game.score} / 10`);
+        appendTitle(scores.list, game, [`${game.score} / 10`]);
         continue;
       }
       const row = scoreTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
@@ -206,7 +215,7 @@ export function mountBackloggdImport(root: HTMLElement) {
     if (ignored.length) {
       const {group, list} = addGroup('Ignored games', ignored.length);
       group.classList.add('backloggd-ignored');
-      for (const game of ignored) appendTitle(list, game, game.reason);
+      for (const game of ignored) appendTitle(list, game, [game.reason]);
     }
     if (!saved && scores) {
       const inputs = [...scores.list.querySelectorAll<HTMLInputElement>('input')];
@@ -215,8 +224,7 @@ export function mountBackloggdImport(root: HTMLElement) {
         const input = event.target as HTMLInputElement;
         const update = updateDetails.get(Number(input.dataset.workId));
         if (update && input.validity.valid) {
-          update.detail.textContent = detailsFor(update.game, input.valueAsNumber || null);
-          update.detail.hidden = !update.detail.textContent;
+          setDetails(update.detail, detailsFor(update.game, input.valueAsNumber || null));
         }
       }, {signal: reviewBindings.signal});
       setupScoreSteppers(scores.list, reviewBindings.signal);
