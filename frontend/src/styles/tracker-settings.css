@@ -127,8 +127,8 @@ body.settings-app {
 .settings-privacy-option:has(:focus-visible) { background: var(--border); }
 .settings-checkmark { width: 9px; height: 5px; border: solid var(--white); border-width: 0 0 2px 2px; rotate: -45deg; visibility: hidden; }
 .settings-privacy-option:has(:checked) .settings-checkmark { visibility: visible; }
-[data-import-option][aria-pressed="true"] { color: var(--white); font-weight: 700; }
-[data-import-option]:focus-visible { outline: none; background: var(--border); }
+:is([data-import-option], [data-export-option])[aria-pressed="true"] { color: var(--white); font-weight: 700; }
+:is([data-import-option], [data-export-option]):focus-visible { outline: none; background: var(--border); }
 .settings-notice { margin-block: 8px 0; color: var(--text); }
 #push-notifications-toggle { min-width: min(100%, 180px); }
 .settings-content :is(#watch-state-sync-settings, #sync-reviews) .settings-link { display: inline-block; margin-top: 12px; }
