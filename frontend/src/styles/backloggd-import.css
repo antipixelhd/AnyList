@@ -82,20 +82,20 @@
   color:var(--bright);
 }
 .backloggd-status-arrow { color:var(--muted); }
-.backloggd-status-controls select {
+#backloggd-retired-status {
   inline-size:min(100%,max(112px,13ch));
   min-inline-size:0;
   min-height:36px;
   padding-inline:9px;
   border-radius:6px;
-  background:var(--dropdown-bg,var(--field));
+  background-color:var(--panel);
   color:var(--bright);
   font:inherit;
   cursor:pointer;
 }
-.backloggd-status-controls select:is(:hover,:focus-visible) {
+#backloggd-retired-status:is(:hover,:focus-visible) {
   outline:none;
-  background:color-mix(in srgb,var(--blue) 12%,var(--dropdown-bg,var(--field)));
+  background-color:color-mix(in srgb,var(--blue) 12%,var(--panel));
 }
 @supports (appearance:base-select) {
   .backloggd-status-controls select,
@@ -115,9 +115,25 @@
     scrollbar-color:var(--dropdown-scrollbar,var(--muted)) transparent;
   }
   .backloggd-status-controls select::picker-icon { color:var(--muted); }
+  .backloggd-status-controls select:open::picker-icon { transform:rotate(180deg); }
   .backloggd-status-controls option { padding:8px 10px; white-space:nowrap; }
   .backloggd-status-controls option:is(:hover,:focus-visible) { background:var(--dropdown-hover,var(--field)); }
   .backloggd-status-controls option:checked { color:var(--blue); }
+  @media (prefers-reduced-motion:no-preference) {
+    .backloggd-status-controls select::picker-icon { transition:transform .16s ease; }
+    @supports (transition-behavior:allow-discrete) {
+      .backloggd-status-controls select::picker(select) {
+        opacity:0;
+        scale:.98;
+        transition:opacity .16s ease,scale .16s ease,display .16s,overlay .16s;
+        transition-behavior:allow-discrete;
+      }
+      .backloggd-status-controls select:open::picker(select) { opacity:1; scale:1; }
+      @starting-style {
+        .backloggd-status-controls select:open::picker(select) { opacity:0; scale:.98; }
+      }
+    }
+  }
 }
 .backloggd-warning button {
   display:grid;
@@ -138,7 +154,7 @@
 @container (width < 340px) {
   .backloggd-status-controls { column-gap:3px; }
   .backloggd-warning button { width:30px; }
-  .backloggd-status-controls select { padding-inline:4px; gap:4px; }
+  #backloggd-retired-status { padding-inline:4px; gap:4px; }
   @supports (appearance:base-select) {
     /* The customizable picker can use compact text despite the mobile form font override. */
     #backloggd-retired-status { font-size:1.3rem!important; }
