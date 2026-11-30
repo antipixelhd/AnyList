@@ -356,7 +356,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         </div>
         <div class="space-y-2">
           <label for="minimum-popularity" class="block text-sm font-medium text-zinc-400">Minimum popularity</label>
-          <input id="minimum-popularity" type="number" min="0" max="1000000" step="0.1" value={trackingPrefs.minimum_popularity ?? 25} class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:bg-zinc-800 transition-colors" />
+          <input id="minimum-popularity" type="number" min="0" max="1000000" step="0.1" value={trackingPrefs.minimum_popularity ?? 14} class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:bg-zinc-800 transition-colors" />
         </div>
         </div>
         <label class="setting-switch-row" for="include-rereleases">

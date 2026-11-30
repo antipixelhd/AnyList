@@ -15,9 +15,9 @@ from core import chronological_discovery as discovery
 class PolicyTests(unittest.TestCase):
     def test_surface_and_kind_tuning_are_independent_and_zero_disables(self):
         preferences = {'discovery_tuning': {'newest': {'movie': {'min_votes': 10, 'min_popularity': 30}}}}
-        self.assertEqual(tuning(preferences, 'movie', 'newest'), DiscoveryPolicy(10, 25))
-        self.assertEqual(tuning(preferences, 'series', 'newest'), DiscoveryPolicy(250, 25))
-        self.assertEqual(tuning(preferences, 'movie', 'search', 250), DiscoveryPolicy(250, 25))
+        self.assertEqual(tuning(preferences, 'movie', 'newest'), DiscoveryPolicy(10, 14))
+        self.assertEqual(tuning(preferences, 'series', 'newest'), DiscoveryPolicy(250, 14))
+        self.assertEqual(tuning(preferences, 'movie', 'search', 250), DiscoveryPolicy(250, 14))
         self.assertEqual(tuning({'minimum_popularity': 0}, 'movie', 'upcoming', 0), DiscoveryPolicy())
 
     def test_votes_or_popularity_qualify_inclusive_boundaries_and_disabled_thresholds(self):
@@ -37,10 +37,15 @@ class PolicyTests(unittest.TestCase):
     def test_account_popularity_applies_to_search_and_browse_and_zero_disables(self):
         for kind in ('movie', 'series'):
             for surface in ('search', 'newest', 'upcoming', 'popular', 'score'):
-                self.assertEqual(tuning({}, kind, surface).min_popularity, 25)
+                self.assertEqual(tuning({}, kind, surface).min_popularity, 14)
                 self.assertEqual(tuning({'minimum_popularity': 30}, kind, surface).min_popularity, 30)
                 self.assertEqual(tuning({'minimum_popularity': 0}, kind, surface).min_popularity, 0)
                 self.assertEqual(tuning({}, kind, surface).min_votes, 250)
+
+    def test_upcoming_series_with_mighty_nein_popularity_qualifies_by_default(self):
+        evidence = {'vote_count': 150, 'popularity': 14.5907}
+        self.assertTrue(tuning({}, 'series', 'upcoming').accepts(evidence))
+        self.assertFalse(tuning({'minimum_popularity': 25}, 'series', 'upcoming').accepts(evidence))
 
     def test_provider_counts_missing_values_and_popularity_thresholds(self):
         self.assertFalse(DiscoveryPolicy(250).accepts({'imdb_votes': 100_000, 'vote_count': 249}))

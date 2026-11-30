@@ -1311,7 +1311,7 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         settings.preferences = {}
         await self.db.flush()
         response = await self.client.get('/tracking/preferences')
-        self.assertEqual(response.json()['minimum_popularity'], 25)
+        self.assertEqual(response.json()['minimum_popularity'], 14)
         for value in (30, 0):
             saved = await self.client.patch('/tracking/preferences', json={'minimum_popularity': value})
             self.assertEqual(saved.status_code, 200, saved.text)

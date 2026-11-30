@@ -1,13 +1,16 @@
 """One projection for tracking preferences and the authenticated page context."""
 
+from core.discovery_policy import DEFAULT_MIN_POPULARITY
+
 
 def preference_data(row, settings):
     from core.list_categories import resolve
     from core.game_browse_policy import preferences as game_preferences
+    preferences = (settings.preferences or {}) if settings else {}
     return {
         'list_categories': {'game': resolve(preferences=settings.preferences if settings else None)},
         **game_preferences(settings.preferences if settings else None),
-        'minimum_popularity': (settings.preferences or {}).get('minimum_popularity', 25) if settings else 25,
+        'minimum_popularity': preferences.get('minimum_popularity', DEFAULT_MIN_POPULARITY),
         'include_rereleases': bool(settings and (settings.preferences or {}).get('include_rereleases', False)),
         'auto_confirm': bool(row and row.auto_confirm),
         'auto_approve_uncertain_resume': bool(settings and (settings.preferences or {}).get('auto_approve_uncertain_resume') is True),

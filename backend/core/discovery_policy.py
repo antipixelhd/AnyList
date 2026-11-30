@@ -3,6 +3,9 @@ from dataclasses import dataclass
 import math
 
 
+DEFAULT_MIN_POPULARITY = 14
+
+
 def numeric(value):
     try:
         result = float(value)
@@ -52,9 +55,9 @@ def tuning(preferences, media_type, surface, minimum_votes=250):
     if not isinstance(config, dict):
         config = {}
     votes = numeric(config.get('min_votes', minimum_votes)) or 0
-    popularity = numeric(preferences.get('minimum_popularity', 25) if isinstance(preferences, dict) else 25)
+    popularity = numeric(preferences.get('minimum_popularity')) if isinstance(preferences, dict) else None
     if popularity is None:
-        popularity = 25
+        popularity = DEFAULT_MIN_POPULARITY
     return DiscoveryPolicy(int(min(votes, 10_000_000)), min(popularity, 1_000_000))
 
 
