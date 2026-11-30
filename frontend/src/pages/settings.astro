@@ -422,7 +422,7 @@ if (me.totp_enabled) {
   </dialog>
 </TrackerSettings>
 <script>
-  import { errorMessage, showMessage } from '../lib/settings-feedback';
+  import { errorMessage, showMessage, showSettingsSaved } from '../lib/settings-feedback';
   import { showToast } from '../lib/toasts';
   import type { PersonalDataSelection } from '../lib/api';
   import { showOverlay, hideOverlay, showDialog, closeDialog } from '../lib/ui-motion';
@@ -497,7 +497,7 @@ if (me.totp_enabled) {
   function setupActions() {
     const pageUrl = new URL(window.location.href);
     if (['movies', 'series', 'games'].includes(pageUrl.searchParams.get('deleted-list') || '')) {
-      showToast('List data permanently deleted.', 'success');
+      showToast('List data permanently deleted.');
       pageUrl.searchParams.delete('deleted-list');
       history.replaceState(history.state, '', pageUrl);
     }
@@ -647,7 +647,7 @@ if (me.totp_enabled) {
         });
         const result = await res.json();
         if (!res.ok) throw new Error(result.detail || 'Could not change email');
-        showMessage(result.message);
+        showSettingsSaved(result.message || 'Email updated.');
         form.reset();
       } catch (error) {
         showMessage(errorMessage(error), 'error');

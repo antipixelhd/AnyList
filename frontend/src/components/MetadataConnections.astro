@@ -115,7 +115,7 @@ const { settings } = Astro.props;
   </form>
 </section>
 <script>
-  import { errorMessage, showMessage } from '../lib/settings-feedback';
+  import { errorMessage, showMessage, showSettingsSaved } from '../lib/settings-feedback';
   document.addEventListener('astro:page-load', () => {
     const form = document.querySelector<HTMLFormElement>('#metadata-settings-form');
     if (!form || form.dataset.initialized) return;
@@ -141,7 +141,7 @@ const { settings } = Astro.props;
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || 'Failed to save metadata keys');
         Object.assign(saved, changes);
-        showMessage('Metadata keys saved.');
+        showSettingsSaved('Metadata keys saved.');
       } catch (error) {
         showMessage(errorMessage(error), 'error');
       } finally {

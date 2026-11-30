@@ -989,7 +989,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
   import { formatDateTime, timestamp } from '../lib/date-time';
   import { canStartImport } from "../lib/import-admission";
   import { launchConnectionImport } from "../scripts/streaming-import";
-  import { escapeHtml as esc, errorMessage, showMessage } from '../lib/settings-feedback';
+  import { escapeHtml as esc, errorMessage, showMessage, showSettingsSaved } from '../lib/settings-feedback';
   import {showActionFailure} from '../lib/action-failure';
   import { readTrackingServiceSettings } from '../lib/tracking-service-settings';
   import { wireCancelButton, resetCancelButton } from '../lib/sync-controls';
@@ -1582,7 +1582,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               body: JSON.stringify({ interval: value ? Number(value) : null }),
             });
             if (!response.ok) throw new Error('Could not save pull interval');
-            showMessage('Sync schedule saved.');
+            showSettingsSaved('Sync schedule saved.');
             return;
           } else if (action === 'sync_account') {
             url = '/api/proxy/sync/account';
@@ -1697,7 +1697,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               }
             }
             connectionSaveSucceeded = true;
-            showMessage('Connection saved!');
+            showSettingsSaved('Connection saved!');
             return;
           } else if (action === 'save_scrobble_connection') {
             const connId = newBtn.getAttribute('data-conn-id');
@@ -1717,7 +1717,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               const err = await res.json();
               throw new Error(err.detail || 'Failed to save');
             }
-            showMessage('Saved.');
+            showSettingsSaved('Saved.');
             return;
           } else if (trackingSettings) {
             const response = await fetch('/api/proxy/auth/settings', {
@@ -1729,7 +1729,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               const err = await response.json();
               throw new Error(err.detail || `Failed to save ${trackingSettings.name} settings`);
             }
-            showMessage(`${trackingSettings.name} settings saved.`);
+            showSettingsSaved(`${trackingSettings.name} settings saved.`);
             return;
           } else if (action === 'push_bingebase') {
             const pushRes = await fetch('/api/proxy/bingebase/push', {
@@ -1753,7 +1753,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               const data = await response.json().catch(() => ({}));
               throw new Error(typeof data.detail === 'string' ? data.detail : `Failed to save ${name} settings`);
             }
-            showMessage(`${name} settings saved.`);
+            showSettingsSaved(`${name} settings saved.`);
             return;
           } else if (action === 'delete_scrobble_connection') {
             const connId = newBtn.getAttribute('data-conn-id');

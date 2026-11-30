@@ -392,7 +392,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
   </div>
 
 <script>
-  import { showMessage } from '../../lib/settings-feedback';
+  import { showMessage, showSettingsSaved } from '../../lib/settings-feedback';
   function setup() {
     const page = document.querySelector<HTMLElement>('[data-preference-settings]');
     if (!page || page.dataset.initialized) return;
@@ -404,8 +404,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
 
 
 
-    function setStatus(group: string, message: string, state: 'saving' | 'saved' | 'error' = 'saved') {
-      if (state === 'saving' || !message) return;
+    function notifySaved(group: string) {
       const names: Record<string, string> = {
         'profile-appearance': 'Profile appearance', background: 'Profile background', bio: 'Bio',
         'remove-specials-seasons': 'Seasons',
@@ -418,7 +417,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         'watch-state-sync': 'Watch state sync', 'minimum-popularity': 'Minimum popularity',
         'include-rereleases': 'Re-release preference', privacy_level: 'Profile visibility',
       };
-      showMessage(state === 'error' ? message : `${names[group] || 'Setting'} saved.`, state === 'error' ? 'error' : 'success');
+      showSettingsSaved(`${names[group] || 'Setting'} saved.`);
     }
 
     // Avatar upload
@@ -458,13 +457,12 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         const requested = bio.value;
         bioSaving = true;
         updateBio();
-        setStatus('bio', 'Saving…', 'saving');
         try {
           await patchProfile({ bio: requested || null });
           savedBio = requested;
-          setStatus('bio', 'Saved');
+          notifySaved('bio');
         } catch (error) {
-          setStatus('bio', error instanceof Error ? error.message : 'Could not save bio.', 'error');
+          showMessage(error instanceof Error ? error.message : 'Could not save bio.', 'error');
         } finally {
           bioSaving = false;
           updateBio();
@@ -474,17 +472,16 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
     function queueSave(group: string, value: Record<string, unknown>, rollback?: (previous: Record<string, unknown>) => void, afterSave?: () => void) {
       const revision = (revisions.get(group) || 0) + 1;
       revisions.set(group, revision);
-      setStatus(group, 'Saving…', 'saving');
       const pending = (chains.get(group) || Promise.resolve()).catch(() => {}).then(async () => {
         try {
           await patchProfile(value);
           document.dispatchEvent(new Event('anylist:cache-invalidated'));
           committed.set(group, value);
-          if (revisions.get(group) === revision) { afterSave?.(); setStatus(group, 'Saved'); }
+          if (revisions.get(group) === revision) { afterSave?.(); notifySaved(group); }
         } catch (error) {
           if (revisions.get(group) === revision) {
             rollback?.(committed.get(group) || {});
-            setStatus(group, error instanceof Error ? error.message : 'Could not save this setting.', 'error');
+            showMessage(error instanceof Error ? error.message : 'Could not save this setting.', 'error');
           }
         }
       });
@@ -618,7 +615,6 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       const statusKey = control.hasAttribute('data-game-browse-preference') ? 'game-browse' : field === 'watch_state_sync' ? 'watch-state-sync' : field === 'auto_approve_uncertain_resume' ? 'auto-approve-uncertain-resume' : field === 'minimum_popularity' ? 'minimum-popularity' : field === 'include_rereleases' ? 'include-rereleases' : field === 'remove_specials_seasons' ? 'remove-specials-seasons' : 'combine-lists';
       if (field === 'combine_lists') publishCombinePreference(requestedValue === 'true');
       if(field.startsWith('show_'))document.dispatchEvent(new CustomEvent('anylist:media-domains-changed',{detail:{[field]:requestedValue==='true'}}));
-      setStatus(statusKey, 'Saving…', 'saving');
       const pending = (trackingChains.get(field) || Promise.resolve()).catch(() => {}).then(async () => {
         try {
           const response = await fetch('/api/proxy/tracking/preferences', {
@@ -632,7 +628,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           // a newer change is already queued behind this request.
           control.dataset.savedValue = String(saved[field] ?? requestedValue);
           document.dispatchEvent(new Event('anylist:cache-invalidated'));
-          if (trackingRevisions.get(field) === revision) setStatus(statusKey, 'Saved');
+          if (trackingRevisions.get(field) === revision) notifySaved(statusKey);
         } catch (error) {
           if (trackingRevisions.get(field) === revision) {
             const savedValue = control.dataset.savedValue ?? '';
@@ -640,7 +636,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
             else control.value = savedValue;
             if (field === 'combine_lists') publishCombinePreference(savedValue === 'true');
             if(field.startsWith('show_'))document.dispatchEvent(new CustomEvent('anylist:media-domains-changed',{detail:{[field]:savedValue==='true'}}));
-            setStatus(statusKey, error instanceof Error ? error.message : 'Could not update your preferences.', 'error');
+            showMessage(error instanceof Error ? error.message : 'Could not update your preferences.', 'error');
           }
         }
       });
@@ -711,7 +707,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           const response = await fetch('/api/proxy/push/subscriptions', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(subscriptionBody(subscription)) });
           if (!response.ok) { await subscription.unsubscribe(); throw new Error('Could not enable notifications for this device.'); }
         }
-        showMessage(current ? 'Rating reminders disabled.' : 'Rating reminders enabled.');
+        showSettingsSaved(current ? 'Rating reminders disabled.' : 'Rating reminders enabled.');
       } catch (cause) {
         showMessage(cause instanceof Error ? cause.message : 'Could not change notification settings.', 'error');
       } finally {

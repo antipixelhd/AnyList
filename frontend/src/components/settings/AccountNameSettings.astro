@@ -13,14 +13,14 @@ const { username } = Astro.props;
           </div>
 </section>
 <script>
-  import { showMessage } from '../../lib/settings-feedback';
+  import { showMessage, showSettingsSaved } from '../../lib/settings-feedback';
   function setup() {
     const section = document.getElementById('account-name')?.closest('section');
     if (!section || section.dataset.initialized) return;
     section.dataset.initialized = 'true';
 
     function setStatus(_group: string, message: string, state = 'saved') {
-      if (state === 'saved' && message) showMessage('Username saved.');
+      if (state === 'saved' && message) showSettingsSaved('Username saved.');
       else if (state === 'error') showMessage(message, 'error');
     }
     const accountName = document.getElementById('account-name') as HTMLInputElement | null;
