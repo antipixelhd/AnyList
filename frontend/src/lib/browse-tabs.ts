@@ -16,11 +16,22 @@ function screenGenres(value: string, tab: 'movie'|'series') {
   return [...new Set(ids)].slice(0,12).join(',');
 }
 
+function screenStatus(value: string, tab: 'movie'|'series') {
+  if (value === 'upcoming') return value;
+  if (value === 'released' || value === 'finished') return tab === 'movie' ? 'released' : 'finished';
+  return tab === 'series' ? value : '';
+}
+
+export function sortAfterBrowseStatus(sort: string, status: string) {
+  return sort === 'upcoming' && status !== 'upcoming' ? 'newest' : sort;
+}
+
 /** One search/layout across all media, and compatible facets across screen media. */
 export function createBrowseTabContext(region = '') {
   const common = new URLSearchParams(), screen = new URLSearchParams();
   if (region) screen.set('region', region);
   let moreOpen: boolean | undefined;
+  let status: string | undefined;
   const copy = (names: string[], input: URLSearchParams, output: URLSearchParams) => {
     for (const name of names) output.set(name, input.get(name) || '');
   };
@@ -29,6 +40,9 @@ export function createBrowseTabContext(region = '') {
       copy(commonFields, values, common);
       common.set('q',values.get('q')?.trim() || '');
       if (tab==='game') return;
+      const selectedStatus = values.get('status') ?? (values.get('sort') === 'upcoming' ? 'upcoming' : '');
+      // An unfiltered Movies tab may be showing the projection of a Series-only status.
+      if (status === undefined || screenStatus(status, tab) !== selectedStatus) status = selectedStatus;
       const previous = screen.get('genres') || '';
       copy(screenFields, values, screen);
       const selected = (screen.get('genres') || '').split(',').filter(Boolean);
@@ -45,6 +59,7 @@ export function createBrowseTabContext(region = '') {
       if (tab!=='game') {
         for (const [name,value] of screen) values.set(name,value);
         if (values.has('genres')) values.set('genres',screenGenres(values.get('genres') || '',tab));
+        if (status !== undefined) values.set('status', screenStatus(status, tab));
       }
       return {values, moreOpen:tab==='game'?undefined:moreOpen};
     },
@@ -58,6 +73,8 @@ export function browseTabHref(tab: BrowseTab, values: URLSearchParams, current?:
     if (value && !(name==='view' && value==='grid') && !(name==='min_score' && value==='0')) old.set(name,value);
     else old.delete(name);
   }
+  const status = values.get('status'), sort = old.get('sort');
+  if (tab !== 'game' && status !== null && sort) old.set('sort', sortAfterBrowseStatus(sort, status));
   if (tab==='series') old.set('type','series');
   return `${tab==='game'?'/browse/games':'/browse'}${old.size?'?'+old:''}`;
 }

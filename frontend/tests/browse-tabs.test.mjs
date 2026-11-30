@@ -63,6 +63,43 @@ test('cold and retained tabs share live search and layout with compatible screen
   assert.equal(movie.moreOpen,true);
 });
 
+test('upcoming carries across screen tabs without changing the Games status',()=>{
+  const context = createBrowseTabContext();
+  context.capture('movie', new URLSearchParams('sort=upcoming&view=timeline'));
+  const series = new URL(browseTabHref('series', context.forTab('series').values), 'https://example.test');
+  assert.equal(series.searchParams.get('status'), 'upcoming');
+  assert.equal(browseRequestParams(series.searchParams).get('sort'), 'upcoming');
+  context.capture('series', series.searchParams);
+  assert.equal(context.forTab('movie').values.get('status'), 'upcoming');
+
+  const game = new URL(browseTabHref('game', context.forTab('game').values, '/browse/games?status=released'), 'https://example.test');
+  assert.equal(game.searchParams.get('status'), 'released');
+  context.capture('game', game.searchParams);
+  assert.equal(context.forTab('series').values.get('status'), 'upcoming');
+});
+
+test('released and finished map both ways, including over a retained upcoming sort',()=>{
+  const context = createBrowseTabContext();
+  context.capture('movie', new URLSearchParams('status=released'));
+  const series = new URL(browseTabHref('series', context.forTab('series').values, '/browse?type=series&sort=upcoming&status=upcoming'), 'https://example.test');
+  assert.equal(series.searchParams.get('status'), 'finished');
+  assert.equal(browseRequestParams(series.searchParams).get('sort'), 'newest');
+  context.capture('series', new URLSearchParams('status=finished'));
+  assert.equal(context.forTab('movie').values.get('status'), 'released');
+  context.capture('series', new URLSearchParams('status='));
+  const movie = new URL(browseTabHref('movie', context.forTab('movie').values, '/browse?status=released'), 'https://example.test');
+  assert.equal(movie.searchParams.has('status'), false);
+});
+
+test('a Series-only status survives a round trip through Movies',()=>{
+  const context = createBrowseTabContext();
+  context.capture('series', new URLSearchParams('status=airing'));
+  const movie = context.forTab('movie').values;
+  assert.equal(movie.get('status'), '');
+  context.capture('movie', movie);
+  assert.equal(context.forTab('series').values.get('status'), 'airing');
+});
+
 test('a retained tab is returned synchronously and warming shares the demand load',async()=>{
   const controller=new AbortController();let finish,calls=0;
   const tabs=createBrowseTabs(()=>{calls++;return new Promise(resolve=>{finish=resolve;});},controller.signal);
