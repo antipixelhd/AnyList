@@ -1,5 +1,4 @@
 [data-backloggd-import] [hidden] { display:none; }
-.backloggd-trigger:is(:hover,:focus-visible) { background:var(--field); }
 .backloggd-trigger img { border-radius:8px; }
 .backloggd-content .backloggd-upload {
   display:grid;
@@ -32,10 +31,11 @@
 }
 .backloggd-group > summary { list-style:none; cursor:pointer; background:var(--field); }
 .backloggd-group > summary::-webkit-details-marker { display:none; }
-.backloggd-group > summary:focus-visible { outline:none; }
-.backloggd-group > summary:is(:hover,:focus-visible) {
-  background:color-mix(in srgb,var(--blue) 12%,var(--field));
-  color:var(--bright);
+:is(.backloggd-trigger,.backloggd-group > summary,.backloggd-retired-toggle):hover { color:var(--white); }
+:is(.backloggd-trigger,.backloggd-group > summary,.backloggd-retired-toggle):focus-visible {
+  outline:none;
+  color:var(--white);
+  text-decoration:underline;
 }
 .backloggd-group > summary .ui-icon, .backloggd-retired-toggle .ui-icon { color:var(--muted); }
 .backloggd-group[open] > summary .ui-icon, .backloggd-retired-toggle[aria-expanded="true"] .ui-icon {
@@ -46,9 +46,6 @@
   background:var(--dropdown-bg,var(--field));
   color:var(--bright);
   font-weight:600;
-}
-.backloggd-groups > :is(.backloggd-updates,.backloggd-scores) > summary:is(:hover,:focus-visible) {
-  background:color-mix(in srgb,var(--blue) 12%,var(--dropdown-bg,var(--field)));
 }
 .backloggd-ignored > summary { background:transparent; color:var(--muted); }
 .backloggd-groups strong { font-variant-numeric:tabular-nums; }
@@ -75,11 +72,6 @@
   border-end-end-radius:8px;
   font-size:1.35rem;
   cursor:pointer;
-}
-.backloggd-retired-toggle:is(:hover,:focus-visible) {
-  outline:none;
-  background:color-mix(in srgb,var(--blue) 12%,var(--field));
-  color:var(--bright);
 }
 .backloggd-status-arrow { color:var(--muted); }
 #backloggd-retired-status {
@@ -118,7 +110,7 @@
   .backloggd-status-controls select::picker-icon { color:var(--muted); }
   .backloggd-status-controls select:open::picker-icon { transform:rotate(180deg); }
   .backloggd-status-controls option { padding:8px 10px; white-space:nowrap; }
-  .backloggd-status-controls option:is(:hover,:focus-visible) { background:var(--dropdown-hover,var(--field)); }
+  .backloggd-status-controls option:is(:hover,:focus-visible) { color:var(--white); }
   .backloggd-status-controls option:checked { color:var(--blue); }
   @media (prefers-reduced-motion:no-preference) {
     .backloggd-status-controls select::picker-icon { transition:transform .16s ease; }
