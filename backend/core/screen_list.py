@@ -122,7 +122,7 @@ async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=N
         return entries
     if placements is None:
         candidates = [(media.id, tracked, media.tmdb_data or {}, media.tvdb_air_schedule) for tracked, media, *_ in loaded
-                      if media.media_type == MediaType.series and can_detach(tracked)]
+                      if media.media_type == MediaType.series and (can_detach(tracked) or tracked.progress > 0)]
         placements = await series_placements(db, user_id, candidates, history=history)
     detached_ids = {identifier for identifier in ids if identifier < 0}
     season_display = await displayed_seasons(db, [
@@ -311,10 +311,18 @@ async def series_placements(db, user_id, candidates, *, history=None):
         summaries.setdefault(row.media_id, []).append(row)
     if history is None:
         history = await episode_history(db, user_id, [data for identifier, entry, data, _ in candidates
-            if entry.progress and identifier not in summaries])
-    return {identifier: place_series(entry, data, summaries.get(identifier, []),
-        history(data) if identifier not in summaries and entry.progress else (), EpisodeRelease(schedule))
-        for identifier, entry, data, schedule in candidates}
+            if can_detach(entry) and entry.progress and identifier not in summaries])
+    placements = {}
+    for identifier, entry, data, schedule in candidates:
+        summary = summaries.get(identifier, [])
+        legacy_completed = entry.status == 'completed' and not entry.season_list_statuses
+        if legacy_completed and not summary:
+            continue
+        placement = place_series(entry, data, summary,
+            history(data) if not summary and entry.progress else (), EpisodeRelease(schedule))
+        if not legacy_completed or placement.active:
+            placements[identifier] = placement
+    return placements
 
 
 def place_series(entry, data, reconciled, episodes, release):
@@ -352,6 +360,16 @@ def place_series(entry, data, reconciled, episodes, release):
         selected = latest or next(iter(ordered), None)
     statuses = (entry.season_list_statuses or {}).get(order, {})
     active = [(season, statuses[str(season.number)]) for season in ordered if str(season.number) in statuses]
+    if entry.status == 'completed' and completed:
+        # Legacy entries can stay Completed after a later season gains partial progress.
+        # Recover only the unfinished tail, never gaps in the completed history.
+        tail = [season for season in ordered if season.number > completed[-1].number]
+        started = [season for season in tail if season.watched and season.watched < season.total]
+        if started:
+            active.extend((season, 'watching') for season in started if str(season.number) not in statuses)
+            following = next((season for season in tail if season.number > started[-1].number), None)
+            if following and not following.watched and str(following.number) not in statuses:
+                active.append((following, 'planning'))
     if selected and not active and entry.status != 'completed':
         if selected.completed and entry.status in ('watching', 'planning'):
             selected = next((season for season in ordered if season.number > selected.number and not season.completed), None)
@@ -507,7 +525,7 @@ async def members(db, user_id, scope: ScreenScope, *, progress=False, cap=None, 
     history = await episode_history(db, user_id, [data for row, data in inputs if row.media_type == MediaType.series
         and (data.get('tracking_catalogue_refreshed_at') or can_detach(row))]) if progress else None
     projected = await series_placements(db, user_id,
-        [(row.id, row, data, row.tvdb_air_schedule) for row, data in inputs if row.media_type == MediaType.series and can_detach(row)],
+        [(row.id, row, data, row.tvdb_air_schedule) for row, data in inputs if row.media_type == MediaType.series and (can_detach(row) or row.progress > 0)],
         history=history)
     if placements is not None:
         placements.update(projected)

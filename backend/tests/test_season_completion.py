@@ -261,6 +261,43 @@ class SeasonDatabaseTests(unittest.IsolatedAsyncioTestCase):
         started = (await self.client.get(f'{root}/rows', params={'ids': upcoming['list_id']})).json()[0]
         self.assertEqual((started['availability_dot'], started['availability_reason']), (True, 'new_season'))
 
+    async def test_completed_series_recovers_later_seasons_without_status_overrides(self):
+        async with self.Session() as db:
+            media = await db.get(Media, self.series_id)
+            media.tmdb_data = {**media.tmdb_data, 'seasons': [
+                {'season_number': n, 'episode_count': 2} for n in (1, 2, 3, 4)]}
+            entry = await db.scalar(select(TrackedEntry).where(TrackedEntry.media_id == self.series_id,
+                TrackedEntry.user_id == self.user_id))
+            entry.progress = 3
+            await db.execute(delete(WatchEvent).where(WatchEvent.media_id == self.episode_ids[-1]))
+            for number, watched in ((1, 2), (2, 1), (3, 0), (4, 0)):
+                season = SeriesSeason(media_id=self.series_id, episode_order='tmdb:aired', season_number=number,
+                    membership_key=str(number), episode_ids=self.episode_ids[2*(number-1):2*number],
+                    metadata_payload={'episode_count': 2})
+                db.add(season)
+                await db.flush()
+                db.add(SeasonTracking(user_id=self.user_id, season_id=season.id, watched_episodes=watched,
+                    completed=number == 1, current=True))
+            await db.commit()
+
+        root = f'/tracking/profile/{self.viewer.username}/series'
+        watching, planning = (season_row_id(self.series_id, n) for n in (2, 3))
+        page = (await self.client.get(f'{root}/list')).json()
+        self.assertEqual(page['group_counts'], {'completed': 1, 'watching': 1, 'planning': 1})
+        index = (await self.client.get(f'{root}/index')).json()['results']
+        self.assertEqual({(row[0], row[2]) for row in index},
+            {(self.series_id, 'completed'), (watching, 'watching'), (planning, 'planning')})
+        rows = (await self.client.get(f'{root}/rows', params=[('ids', watching), ('ids', planning)])).json()
+        self.assertEqual([(row['list_season']['number'], row['status']) for row in rows],
+            [(2, 'watching'), (3, 'planning')])
+
+        async with self.Session() as db:
+            await db.execute(update(TrackedEntry).where(TrackedEntry.media_id == self.series_id,
+                TrackedEntry.user_id == self.user_id).values(season_list_statuses={'tmdb:aired': {'2': 'paused'}}))
+            await db.commit()
+        page = (await self.client.get(f'{root}/list')).json()
+        self.assertEqual(page['group_counts'], {'completed': 1, 'paused': 1, 'planning': 1})
+
     async def test_batch_progress_preserves_watch_evidence_and_requires_a_current_revision(self):
         first, second, third, fourth = self.episode_ids
         async with self.Session() as db:
