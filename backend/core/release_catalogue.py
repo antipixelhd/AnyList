@@ -14,9 +14,10 @@ from models import Media
 
 async def page(db, media_type, filters, *, show_anime=True, lower=None, upper=None, offset=0, size=24, term=''):
     from core.browse import local_query
-    from core.chronological_discovery import audience_relevant
+    from core.chronological_discovery import regional_event_relevant, upcoming_request
 
-    upcoming = filters['sort'] == 'upcoming' or filters.get('status') == 'upcoming'
+    upcoming = upcoming_request(filters)
+    only_local_dates = upcoming and media_type == 'movie' and filters.get('region') and filters.get('audience_curation', True)
     # Premiere dates cannot prefilter season returns or later country releases.
     eligible = local_query(media_type, term=term, show_anime=show_anime,
         **{**filters, 'start': None, 'end': None, 'status': '' if upcoming else filters.get('status', ''),
@@ -24,6 +25,7 @@ async def page(db, media_type, filters, *, show_anime=True, lower=None, upper=No
     # All SQL is static; provider/country values remain bound parameters.
     candidate = text("""
         SELECT COALESCE(NULLIF(release_titles.tmdb_data->>:date_field, ''), release_titles.release_date) AS value
+        WHERE :include_primary
         UNION
         SELECT COALESCE(NULLIF(season->>'air_date', ''), season->>'year')
         FROM jsonb_array_elements(CASE WHEN :include_seasons AND jsonb_typeof(release_titles.tmdb_data->'seasons')='array'
@@ -43,6 +45,7 @@ async def page(db, media_type, filters, *, show_anime=True, lower=None, upper=No
             THEN territory->'release_dates' ELSE '[]'::jsonb END) release
         WHERE territory->>'iso_3166_1' = :country
     """).bindparams(date_field='first_air_date' if media_type == 'series' else 'release_date',
+        include_primary=not only_local_dates,
         include_seasons=media_type == 'series' and filters.get('include_returning', True),
         country=filters.get('cinema_country') or filters.get('region') or '').columns(value=String).lateral('release_candidates')
     value = candidate.c.value
@@ -82,8 +85,6 @@ async def page(db, media_type, filters, *, show_anime=True, lower=None, upper=No
                    'status': (media.tmdb_data or {}).get('status') or media.status}
             field = 'first_air_date' if media_type == 'series' else 'release_date'
             raw[field] = raw.get(field) or media.release_date
-            if filters.get('audience_curation', True) and not audience_relevant(raw, filters.get('region')):
-                continue
             for event in events(raw, media_type, upcoming_only=upcoming,
                     include_returning=filters.get('include_returning', True),
                     country=filters.get('cinema_country') or filters.get('region'), cinema=filters.get('cinema', False),
@@ -94,6 +95,8 @@ async def page(db, media_type, filters, *, show_anime=True, lower=None, upper=No
                 if not bounds or (lower and bounds[1].isoformat() < lower) or (upper and bounds[0].isoformat() > upper):
                     continue
                 if not upcoming and bounds[1] > date.today():
+                    continue
+                if not regional_event_relevant(raw, event, media_type, filters, upcoming):
                     continue
                 seen.add(event['release_event'])
                 output.append((media, event, consumed))

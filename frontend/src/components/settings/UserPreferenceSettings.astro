@@ -40,7 +40,6 @@ const prefs: UserPreferences = {
   bio: null,
   country: null,
   minimum_movie_runtime: 30,
-  minimum_votes: 250,
   excluded_categories: RESULT_CATEGORIES.map(([id]) => id),
   streaming_services: [],
   metadata_language: null,
@@ -345,18 +344,10 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           <span><strong title="Mature age ratings remain visible.">Hide erotic games</strong></span>
           <input id="hide-erotic-games" type="checkbox" checked={trackingPrefs.hide_erotic_games !== false}/>
         </label>
-        <div class="settings-field-grid" title="Movies and series qualify with enough votes or enough popularity.">
+        <div class="settings-field-grid">
         <div class="space-y-2">
           <div class="setting-label-line"><label for="minimum_movie_runtime" class="block text-sm font-medium text-zinc-400">Minimum movie runtime (minutes)</label></div>
           <input id="minimum_movie_runtime" name="minimum_movie_runtime" type="number" min="0" max="1440" step="1" value={prefs.minimum_movie_runtime} class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:bg-zinc-800 transition-colors" />
-        </div>
-        <div class="space-y-2">
-          <label for="minimum_votes" class="block text-sm font-medium text-zinc-400">Minimum votes</label>
-          <input id="minimum_votes" name="minimum_votes" type="number" min="0" max="10000000" step="1" value={prefs.minimum_votes} class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:bg-zinc-800 transition-colors" />
-        </div>
-        <div class="space-y-2">
-          <label for="minimum-popularity" class="block text-sm font-medium text-zinc-400">Minimum popularity</label>
-          <input id="minimum-popularity" type="number" min="0" max="1000000" step="0.1" value={trackingPrefs.minimum_popularity ?? 14} class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:bg-zinc-800 transition-colors" />
         </div>
         </div>
         <label class="setting-switch-row" for="include-rereleases">
@@ -409,10 +400,9 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         'auto-approve-uncertain-resume': 'Resume reviews',
         'game-browse': 'Games Browse preferences',
         minimum_movie_runtime: 'Minimum movie runtime', excluded_categories: 'Excluded categories',
-        minimum_votes: 'Minimum votes',
         country: 'Country', metadata_language: 'Metadata language',
         'combine-lists': 'List preferences', streaming_services: 'Streaming services',
-        'watch-state-sync': 'Watch state sync', 'minimum-popularity': 'Minimum popularity',
+        'watch-state-sync': 'Watch state sync',
         'include-rereleases': 'Re-release preference', privacy_level: 'Profile visibility',
       };
       showSettingsSaved(`${names[group] || 'Setting'} saved.`);
@@ -526,14 +516,13 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       saveAppearance();
     });
     siteWideToggle?.addEventListener('change', saveAppearance);
-    for (const [field, fallback] of [['minimum_movie_runtime', 30], ['minimum_votes', 250]] as const) {
-      const input = document.getElementById(field) as HTMLInputElement | null;
-      if (!input) continue;
-      committed.set(field, { [field]: Number(input.value) });
-      input.addEventListener('change', () => {
-        if (!input.reportValidity()) return;
-        queueSave(field, { [field]: Number(input.value) }, previous => {
-          input.value = String(previous[field] ?? fallback);
+    const minimumRuntime = document.getElementById('minimum_movie_runtime') as HTMLInputElement | null;
+    if (minimumRuntime) {
+      committed.set('minimum_movie_runtime', { minimum_movie_runtime: Number(minimumRuntime.value) });
+      minimumRuntime.addEventListener('change', () => {
+        if (!minimumRuntime.reportValidity()) return;
+        queueSave('minimum_movie_runtime', { minimum_movie_runtime: Number(minimumRuntime.value) }, previous => {
+          minimumRuntime.value = String(previous.minimum_movie_runtime ?? 30);
         });
       });
     }
@@ -584,11 +573,6 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
     const rereleases = document.getElementById('include-rereleases') as HTMLInputElement | null;
     if (rereleases) rereleases.dataset.savedValue = String(rereleases.checked);
     rereleases?.addEventListener('change', () => saveTrackingPreferences({ include_rereleases: rereleases.checked }, rereleases, 'include_rereleases'));
-    const popularity = document.getElementById('minimum-popularity') as HTMLInputElement | null;
-    if (popularity) popularity.dataset.savedValue = popularity.value;
-    popularity?.addEventListener('change', () => {
-      if (popularity.reportValidity()) saveTrackingPreferences({ minimum_popularity: Number(popularity.value) }, popularity, 'minimum_popularity');
-    });
     const trackingChains = new Map<string, Promise<void>>();
     const trackingRevisions = new Map<string, number>();
     for (const control of document.querySelectorAll<HTMLInputElement>('[data-game-browse-preference]')) {
@@ -610,7 +594,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       const revision = (trackingRevisions.get(field) || 0) + 1;
       trackingRevisions.set(field, revision);
       const requestedValue = control instanceof HTMLInputElement && control.type === 'checkbox' ? String(control.checked) : control.value;
-      const statusKey = control.hasAttribute('data-game-browse-preference') ? 'game-browse' : field === 'watch_state_sync' ? 'watch-state-sync' : field === 'auto_approve_uncertain_resume' ? 'auto-approve-uncertain-resume' : field === 'minimum_popularity' ? 'minimum-popularity' : field === 'include_rereleases' ? 'include-rereleases' : field === 'remove_specials_seasons' ? 'remove-specials-seasons' : 'combine-lists';
+      const statusKey = control.hasAttribute('data-game-browse-preference') ? 'game-browse' : field === 'watch_state_sync' ? 'watch-state-sync' : field === 'auto_approve_uncertain_resume' ? 'auto-approve-uncertain-resume' : field === 'include_rereleases' ? 'include-rereleases' : field === 'remove_specials_seasons' ? 'remove-specials-seasons' : 'combine-lists';
       if (field === 'combine_lists') publishCombinePreference(requestedValue === 'true');
       if(field.startsWith('show_'))document.dispatchEvent(new CustomEvent('anylist:media-domains-changed',{detail:{[field]:requestedValue==='true'}}));
       const pending = (trackingChains.get(field) || Promise.resolve()).catch(() => {}).then(async () => {

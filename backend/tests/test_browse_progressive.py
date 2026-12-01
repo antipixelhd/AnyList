@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock, patch
 os.environ.setdefault('SECRET_KEY', 'progressive-tests-only')
 os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://test:test@localhost/test')
 from core import browse, chronological_discovery as discovery
-from core.discovery_policy import DiscoveryPolicy
 from core.release_snapshots import ReleaseSnapshots, FRESH_SECONDS
 
 
@@ -204,9 +203,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
                 except asyncio.CancelledError:cancelled.set();raise
             return {},[]
         async def compose(*args,**kwargs):return {'results':[]}
-        policies={sort:DiscoveryPolicy() for _,values in browse.section_specs() for sort in [values['sort']]}
-        with patch('core.discovery_policy.viewer_policies',AsyncMock(return_value=policies)), \
-             patch.object(browse,'remote_page',side_effect=remote), \
+        with patch.object(browse,'remote_page',side_effect=remote), \
              patch.object(browse,'browse_page',side_effect=compose), \
              patch('core.tracking_editor.attach_editor_context',AsyncMock()):
             stream=browse.iter_browse_sections(AsyncMock(),None,media_type='series',region='DE',show_anime=True,key='fixture')

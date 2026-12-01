@@ -34,6 +34,8 @@ def selection_identity(media_type, filters, lower, upper, show_anime, term):
         require_release=False, require_poster=False, cinema=False, audience_curation=True,
         include_returning=True, include_rereleases=False, cinema_country=None)
     values.update(filters, start=lower, end=upper)
+    if upcoming_request(values) and values['audience_curation']:
+        values['regional_release_only'] = True
     if not term:
         values['exclude_wrestling_programs'] = True
     values['include_rereleases'] = bool(values['include_rereleases'])
@@ -44,7 +46,11 @@ def selection_identity(media_type, filters, lower, upper, show_anime, term):
     return (media_type, repr(sorted(values.items())), lower, upper, show_anime, term)
 
 
-def audience_relevant(item, country, *, global_floor=60):
+def upcoming_request(filters):
+    return filters.get('status') == 'upcoming' or filters.get('sort') == 'upcoming'
+
+
+def audience_relevant(item, country, *, global_floor=60, allow_global=True):
     """Positive local distribution/broadcast evidence or strong global interest.
 
     Original language and production origin are deliberately not exclusions.
@@ -70,13 +76,22 @@ def audience_relevant(item, country, *, global_floor=60):
     # A high score alone can describe a domestic hit (e.g. AIBOU with offers
     # only in Japan). Broad distribution supports the global exception. When
     # distribution is unknown, keep anticipated titles eligible on attention.
-    return float(item.get('popularity') or 0) >= global_floor and (not markets or len(markets) >= 3)
+    return allow_global and float(item.get('popularity') or 0) >= global_floor and (not markets or len(markets) >= 3)
+
+
+def regional_event_relevant(item, event, media_type, filters, upcoming):
+    country = filters.get('region')
+    if not country or not filters.get('audience_curation', True):
+        return True
+    if upcoming and media_type == 'movie':
+        return event.get('release_country') == country
+    return audience_relevant(item, country, allow_global=not upcoming)
 
 
 async def _selection(media_type, key, filters, lower, upper, show_anime, term='', *, publish=None):
     from core.browse import anime_visible, matches, remote_params
     kind = 'movie' if media_type == 'movie' else 'tv'
-    upcoming = filters.get('status') == 'upcoming' or filters['sort'] == 'upcoming'
+    upcoming = upcoming_request(filters)
     # Personal curation must not change which provider pages define the pool:
     # otherwise broadening genres can displace a previously visible title past
     # the budget boundary and make Show all *remove* results.
@@ -155,8 +170,6 @@ async def _selection(media_type, key, filters, lower, upper, show_anime, term=''
             return
         if not anime_visible(item, show_anime):
             return
-        if filters.get('audience_curation', True) and not audience_relevant(item, filters.get('region')):
-            return
         for event in events(item, media_type, upcoming_only=upcoming,
                 include_returning=filters.get('include_returning', True),
                 country=filters.get('cinema_country') or filters.get('region'), cinema=filters.get('cinema', False),
@@ -165,6 +178,8 @@ async def _selection(media_type, key, filters, lower, upper, show_anime, term=''
             if not bounds or (lower and bounds[1].isoformat() < lower) or (upper and bounds[0].isoformat() > upper):
                 continue
             if not upcoming and bounds[1] > date.today():
+                continue
+            if not regional_event_relevant(item, event, media_type, filters, upcoming):
                 continue
             # Date precision eligibility was resolved by events, not string
             # comparisons against a fabricated first day of a month/year.
@@ -226,7 +241,7 @@ async def close():
 
 
 async def page(media_type, key, filters, *, offset=0, show_anime=True, size=24, term='', preview=False, cached_only=False):
-    upcoming = filters.get('status') == 'upcoming' or filters['sort'] == 'upcoming'
+    upcoming = upcoming_request(filters)
     window_index, position = divmod(max(offset, 0), CURSOR_STRIDE)
     upper = filters.get('end')
     lower = filters.get('start')

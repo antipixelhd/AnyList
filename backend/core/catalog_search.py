@@ -30,12 +30,6 @@ async def result_filters(db, viewer):
     return dict(min_runtime=row.minimum_movie_runtime, excluded_genres=row.excluded_categories or [])
 
 
-async def browse_preferences(db, viewer, media_type='movie', surface='popular', *, unfiltered=False):
-    from core.discovery_policy import viewer_policy
-    policy = await viewer_policy(db, viewer, media_type, surface, unfiltered=unfiltered)
-    return {'min_votes': policy.min_votes, 'min_popularity': policy.min_popularity}
-
-
 def title_runtime(item):
     try:
         value = float(item.get('runtime') or 0)

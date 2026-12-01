@@ -25,7 +25,7 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
             app.dependency_overrides.pop(dependency, None)
         self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.owner)
         self.db.add(UserSettings(user_id=self.owner.id, blur_explicit=False,
-            preferences={'minimum_popularity': 19}, trakt_access_token='private-provider-token'))
+            preferences={'include_rereleases': True}, trakt_access_token='private-provider-token'))
         self.db.add(TrackingPreferences(user_id=self.owner.id, combine_lists=False))
         await self.db.commit()
         self.statements = []

@@ -11,6 +11,7 @@ from core.browse_programming import exclude_wrestling_programs, wrestling_progra
 from core.browse_series_seasons import attach_ranked_seasons, shows_seasons
 from core.catalog_search import matches_result_filters, apply_result_filters, has_release, release_clause, enrich_release_evidence
 from core.cinema_releases import theatrical_dates, theatrical_country_dates, has_cinema_release
+from core.discovery_policy import screen_thresholds
 from models import Media
 from models.base import MediaType
 
@@ -152,12 +153,8 @@ async def iter_browse_sections(
     filters = [section_filters(region, min_score, min_runtime, excluded_genres,
         min_votes=min_votes, min_popularity=min_popularity, require_release=require_release,
         require_poster=require_poster, **values) for _, values in specs]
-    from core.discovery_policy import viewer_policies
-    policies = await viewer_policies(db, viewer, media_type,
-        tuple(values['sort'] for values in filters), unfiltered=unfiltered)
     for values in filters:
-        policy = policies[values['sort']]
-        values.update(min_votes=policy.min_votes, min_popularity=policy.min_popularity)
+        values.update(screen_thresholds(values['sort'], unfiltered=unfiltered))
     # The feeds use the resolved policy values while the request waits.
     await db.commit()
     # Fetch remote feeds concurrently, but use the shared database session sequentially.
@@ -766,7 +763,7 @@ async def browse_page(
     show_season = shows_seasons(media_type, filters) if season_context_size != 0 and media_type == 'series' else None
     if (not term and filters['sort'] in ('newest', 'upcoming')) or filters.get('status') == 'upcoming' or (term and event_view):
         from core.release_browse import page as release_page
-        if term:
+        if term and filters.get('status') != 'upcoming':
             filters = {**filters, 'audience_curation': False}
         if any(isinstance(value, str) for value in filters.get('genres', [])):
             source = 'local'

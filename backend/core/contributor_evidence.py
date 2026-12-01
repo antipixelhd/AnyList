@@ -109,23 +109,19 @@ def _work_summary(payload, section, filters, show_anime, *, existence_only=False
 async def verification_policy(db, viewer):
     """One request-owned policy read for people and studios; no private cache."""
     from sqlalchemy import Integer, literal
-    from core.discovery_policy import tuning
+    from core.discovery_policy import DEFAULT_MIN_POPULARITY
     from core.result_categories import default_excluded_categories
     from models import GlobalSettings
     from models.profile import UserProfileData
-    from models.users import UserSettings
 
     owner = select(literal(viewer.id if viewer else None, Integer).label('id')).subquery()
     row = (await db.execute(select(UserProfileData.user_id, UserProfileData.minimum_movie_runtime,
-        UserProfileData.excluded_categories, UserProfileData.minimum_votes, UserSettings.preferences,
+        UserProfileData.excluded_categories,
         select(GlobalSettings.show_anime).where(GlobalSettings.id == 1).scalar_subquery().label('show_anime'))
-        .select_from(owner).outerjoin(UserProfileData, UserProfileData.user_id == owner.c.id)
-        .outerjoin(UserSettings, UserSettings.user_id == owner.c.id))).one()
+        .select_from(owner).outerjoin(UserProfileData, UserProfileData.user_id == owner.c.id))).one()
     filters = (dict(min_runtime=row.minimum_movie_runtime, excluded_genres=row.excluded_categories or [])
         if row.user_id is not None else dict(min_runtime=30, excluded_genres=default_excluded_categories()))
-    policy = tuning(row.preferences or {}, 'movie', 'search',
-        row.minimum_votes if row.minimum_votes is not None else 250)
-    return {'filters': filters, 'studio_filters': {**filters, 'min_popularity': policy.min_popularity},
+    return {'filters': filters, 'studio_filters': {**filters, 'min_popularity': DEFAULT_MIN_POPULARITY},
         'show_anime': row.show_anime is not False}
 
 

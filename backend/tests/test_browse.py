@@ -514,7 +514,6 @@ class BrowseFilterApiTests(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides[get_current_user_or_api_key] = lambda: User(id=1, username='browse-test', password_hash='unused')
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
         for target, value in [
-            ("routers.tracking.browse_preferences", {"min_votes": 0, "min_popularity": 0}),
             ("routers.tracking.catalog_access", None),
             ("routers.tracking.anime_is_visible", True),
             ("core.settings_store.get_user_tmdb_key", "key"),
@@ -551,14 +550,12 @@ class BrowseFilterApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_quick_search_broadening_only_relaxes_personal_curation(self):
         with patch('core.browse.browse_page', AsyncMock(return_value={'results': [], 'has_more': False})) as browse, \
              patch('routers.tracking.result_filters', AsyncMock(return_value={'min_runtime': 30, 'excluded_genres': [99]})), \
-             patch('routers.tracking.browse_preferences', AsyncMock(side_effect=lambda *args, unfiltered=False: {
-                 'min_votes': 0, 'min_popularity': 0 if unfiltered else 25,
-             })), patch('routers.tracking.anime_is_visible', AsyncMock(return_value=False)):
+             patch('routers.tracking.anime_is_visible', AsyncMock(return_value=False)):
             await self.client.get('/tracking/catalog', params={'q': 'Specific', 'region': 'DE'})
             curated = browse.await_args.kwargs
             await self.client.get('/tracking/catalog', params={'q': 'Specific', 'region': 'DE', 'unfiltered': 'true'})
             broad = browse.await_args.kwargs
-        self.assertEqual((curated['min_runtime'], curated['excluded_genres'], curated['min_popularity']), (30, [99], 25))
+        self.assertEqual((curated['min_runtime'], curated['excluded_genres'], curated['min_popularity']), (30, [99], 14))
         self.assertEqual((broad['min_runtime'], broad['excluded_genres'], broad['min_popularity']), (0, [], 0))
         self.assertFalse(broad['audience_curation'])
         self.assertFalse(broad['show_anime'])
@@ -595,13 +592,13 @@ class BrowseFilterApiTests(unittest.IsolatedAsyncioTestCase):
                     response = await self.client.get(f"/tracking/{endpoint}", params={"min_score": value})
                     self.assertEqual(response.status_code, 422)
 
-    async def test_quick_search_retains_low_vote_and_unknown_titles(self):
+    async def test_show_all_quick_search_retains_low_vote_and_unknown_titles(self):
         with patch("core.tmdb.search_movies", AsyncMock(return_value={"results": [
             {"id": 1, "title": "Low vote title", "vote_count": 249},
             {"id": 2, "title": "Qualified title", "vote_count": 250},
             {"id": 3, "title": "Unknown vote title"},
         ]})):
-            response = await self.client.get("/tracking/catalog", params={"q": "title"})
+            response = await self.client.get("/tracking/catalog", params={"q": "title", "unfiltered": "true"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual({row["tmdb_id"] for row in response.json()["results"]}, {1, 2, 3})
         query = self.db.execute.await_args_list[0].args[0]
@@ -740,18 +737,6 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                     for page in (1,2,3)]
         self.assertEqual(sum(map(len,all_rows)),55)
 
-    async def test_vote_floor_patch_preserves_other_profile_fields(self):
-        from routers.profile import update_profile
-        from schemas import UserProfileUpdate
-        profile = UserProfileData(user_id=self.owner.id, country='DE', minimum_movie_runtime=90)
-        self.db.add(profile)
-        await self.db.flush()
-        updated = await update_profile(UserProfileUpdate(minimum_votes=500), current_user=self.owner, db=self.db)
-        self.assertEqual(updated.minimum_votes, 500)
-        self.assertEqual(updated.country, 'DE')
-        self.assertEqual(updated.minimum_movie_runtime, 90)
-
-
     async def test_exact_series_title_is_findable_in_catalog_and_browse(self):
         series = Media(title='War', media_type=MediaType.series, release_date='2026-10-01',
                        tmdb_data={'vote_count': 500})
@@ -782,19 +767,15 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('War Stories', titles)
 
     async def test_votes_or_popularity_match_for_local_and_provider_titles_without_bypassing_other_filters(self):
-        from models.users import UserSettings
         from routers.profile import update_profile
         from schemas import UserProfileUpdate
-        from sqlalchemy import select
-        settings = await self.db.scalar(select(UserSettings).where(UserSettings.user_id == self.owner.id))
-        settings.preferences = {'minimum_popularity': 25}
-        await update_profile(UserProfileUpdate(minimum_votes=250, minimum_movie_runtime=30,
+        await update_profile(UserProfileUpdate(minimum_movie_runtime=30,
                                              excluded_categories=[99]), current_user=self.owner, db=self.db)
         for kind in ('movie', 'series'):
             raw = []
             for index, (votes, popularity, genres, runtime) in enumerate([
-                (10000, 21.886, [18], 150), (0, 25, [18], 150),
-                (249, 24.9, [18], 150), (10000, 100, [99], 150),
+                (10000, 2, [18], 150), (0, 14, [18], 150),
+                (249, 13.9, [18], 150), (10000, 100, [99], 150),
                 *(([(10000, 100, [18], 10)]) if kind == 'movie' else []),
             ]):
                 row = {'id': 730000 + index, 'title': f'Threshold regression {index}',
@@ -817,22 +798,6 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                         expected = {720000, 720001} | ({730000, 730001} if key else set())
                         self.assertEqual({row['tmdb_id'] for row in response.json()['results']}, expected,
                                          (kind, key, endpoint, response.text))
-
-    async def test_saved_vote_floor_applies_to_browse_and_search_when_popularity_is_disabled(self):
-        from routers.profile import update_profile
-        from schemas import UserProfileUpdate
-        await update_profile(UserProfileUpdate(minimum_votes=5000), current_user=self.owner, db=self.db)
-        response = await self.client.get('/tracking/browse', params={'sort':'title'})
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()['results'], [])
-        response = await self.client.get('/tracking/browse', params={'q':'Browse Film 00'})
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()['results'], [])
-        response = await self.client.get('/tracking/browse/sections')
-        self.assertTrue(all(not section['results'] for section in response.json()['sections']))
-        await update_profile(UserProfileUpdate(minimum_votes=0), current_user=self.owner, db=self.db)
-        response = await self.client.get('/tracking/browse', params={'sort':'title'})
-        self.assertEqual(len(response.json()['results']), 24)
 
     async def asyncSetUp(self):
         self.engine = create_async_engine(os.environ["TRACKING_TEST_DATABASE_URL"])
@@ -878,11 +843,6 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
             )
             for i in range(55)
         ]
-        # These pagination/ranking fixtures intentionally exercise the complete
-        # catalogue. Popularity policy has dedicated default/override tests.
-        from models.users import UserSettings
-        self.db.add_all([UserSettings(user_id=user.id, preferences={'minimum_popularity': 0})
-                         for user in (self.owner, self.other)])
         self.db.add_all(self.movies)
         await self.db.flush()
         self.db.add_all(
@@ -1303,25 +1263,12 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
             broad=await self.client.get('/tracking/browse',params={'q':'Public search match','unfiltered':'true'})
             self.assertEqual([row['id'] for row in broad.json()['results']],[self.movies[2].id])
 
-    async def test_popularity_preference_defaults_persists_and_show_all_bypasses(self):
-        from core.discovery_policy import viewer_policy
-        from models.users import UserSettings
-        from sqlalchemy import select
-        settings = await self.db.scalar(select(UserSettings).where(UserSettings.user_id == self.owner.id))
-        settings.preferences = {}
-        await self.db.flush()
+    async def test_retired_threshold_settings_are_not_exposed(self):
         response = await self.client.get('/tracking/preferences')
-        self.assertEqual(response.json()['minimum_popularity'], 14)
-        for value in (30, 0):
-            saved = await self.client.patch('/tracking/preferences', json={'minimum_popularity': value})
-            self.assertEqual(saved.status_code, 200, saved.text)
-            await self.db.refresh(settings)  # This fixture retains one session across requests.
-            self.assertEqual((await self.client.get('/tracking/preferences')).json()['minimum_popularity'], value)
-            self.assertEqual((await viewer_policy(self.db, self.owner, 'movie', 'search')).min_popularity, value)
-            self.assertEqual((await viewer_policy(self.db, self.owner, 'series', 'newest')).min_popularity, value)
-            self.assertEqual((await viewer_policy(self.db, self.owner, 'movie', 'search', unfiltered=True)).min_popularity, 0)
-        invalid = await self.client.patch('/tracking/preferences', json={'minimum_popularity': -1})
-        self.assertEqual(invalid.status_code, 422)
+        self.assertNotIn('minimum_popularity', response.json())
+        from schemas import UserProfileResponse, UserProfileUpdate
+        self.assertNotIn('minimum_votes', UserProfileResponse.model_fields)
+        self.assertNotIn('minimum_votes', UserProfileUpdate.model_fields)
 
     async def test_search_runtime_and_categories_are_bypassed_only_by_show_all(self):
         from routers.profile import update_profile
@@ -1349,7 +1296,8 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_text_query_in_upcoming_finds_a_dated_return_instead_of_testing_the_original_premiere(self):
         from core.chronological_discovery import _cache
         _cache._store.clear()
-        raw={'id':990011,'name':'Silo','first_air_date':'2020-01-01','popularity':80,'vote_count':500,'genre_ids':[18]}
+        raw={'id':990011,'name':'Silo','first_air_date':'2020-01-01','popularity':80,'vote_count':500,
+             'genre_ids':[18], 'networks':[{'origin_country':'US'}]}
         cached=Media(title='Silo',media_type=MediaType.series,tmdb_id=990011,release_date='2020-01-01',
             tmdb_data={**raw,'seasons':[{'season_number':2,'air_date':'2098'}]})
         self.db.add(cached);await self.db.flush()
@@ -1382,8 +1330,36 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get("/tracking/browse", params=filters)
             self.assertEqual(response.status_code, 422, response.text)
 
+    async def test_upcoming_requires_local_release_evidence_instead_of_attention(self):
+        release = '2099-01-03'
+        local_movie = Media(title='Regional test film', media_type=MediaType.movie, tmdb_id=700301,
+            release_date=release, runtime=15, tmdb_data={'vote_count': 0, 'popularity': 1,
+                'theatrical_release_dates_by_country': {'DE': [release]}})
+        worldwide_movie = Media(title='Worldwide test film', media_type=MediaType.movie, tmdb_id=700302,
+            release_date=release, tmdb_data={'vote_count': 900, 'popularity': 135})
+        local_series = Media(title='Regional test series', media_type=MediaType.series, tmdb_id=700303,
+            release_date='2020-01-01', tmdb_data={'seasons': [{'season_number': 2, 'air_date': release}],
+                'watch_providers': {'DE': {'flatrate': [{'provider_id': 8}]}}})
+        worldwide_series = Media(title='Worldwide test series', media_type=MediaType.series, tmdb_id=700304,
+            release_date=release, tmdb_data={'popularity': 135})
+        self.db.add_all([local_movie, worldwide_movie, local_series, worldwide_series])
+        await self.db.flush()
+        for kind, local, worldwide in (('movie', local_movie, worldwide_movie),
+                                        ('series', local_series, worldwide_series)):
+            params = {'media_type': kind, 'sort': 'upcoming', 'source': 'local', 'region': 'DE'}
+            response = await self.client.get('/tracking/browse', params=params)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual({row['id'] for row in response.json()['results']}, {local.id})
+            response = await self.client.get('/tracking/browse', params={**params, 'unfiltered': 'true'})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual({row['id'] for row in response.json()['results']}, {local.id, worldwide.id})
+            response = await self.client.get('/tracking/browse', params={**params, 'q': worldwide.title})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertNotIn(worldwide.id, [row['id'] for row in response.json()['results']])
+
     async def test_wrestling_programs_are_hidden_in_browse_but_searchable(self):
         events = {'popularity': 90, 'vote_count': 500, 'first_air_date': '2019-10-02',
+                  'networks': [{'origin_country': 'US'}],
                   'seasons': [{'season_number': 9, 'air_date': '2099-01-02'}]}
         dynamite = Media(title='All Elite Wrestling: Dynamite', tmdb_id=91555,
                         media_type=MediaType.series, release_date='2019-10-02', tmdb_data=events)
@@ -1409,7 +1385,7 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         from datetime import timedelta
         titles = [Media(title=f'Return {i:04}', media_type=MediaType.series, tmdb_id=700000+i,
             release_date='2020-01-01', tmdb_data={'popularity':80, 'vote_count':500, 'first_air_date':'2020-01-01',
-                'seasons':[{'season_number':2,'air_date':(date(2090,1,1)+timedelta(days=i)).isoformat()}]})
+                'networks': [{'origin_country': 'US'}], 'seasons':[{'season_number':2,'air_date':(date(2090,1,1)+timedelta(days=i)).isoformat()}]})
             for i in range(505)]
         self.db.add_all(titles);await self.db.flush()
         found=[]; cursor=None
@@ -1429,6 +1405,7 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         from core.browse_cursor import decode_search_cursor
         shows=[Media(title=f'Cached {i}',media_type=MediaType.series,tmdb_id=800000+i,
             release_date='2020-01-01',tmdb_data={'popularity':80,'first_air_date':'2020-01-01',
+                'networks': [{'origin_country': FILTERS['region']}],
                 'seasons':[{'season_number':2,'year':2090+i}]}) for i in range(31)]
         self.db.add_all(shows);await self.db.flush()
         provider=[{'id':900000+i,'title':f'Provider {i}','release_date':f'{2090+i}-06-01',

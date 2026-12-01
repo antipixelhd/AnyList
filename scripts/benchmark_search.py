@@ -4,7 +4,7 @@ Uses real routes/SQL and controlled provider payloads, not production credential
 Example (PowerShell): set STATISTICS_TEST_DATABASE_URL to an anylist_test database;
 python scripts/benchmark_search.py --output .local-design/search-browse/before.json
 Provider delay is simulated; this is not a VPS or browser latency benchmark.
-Profiles keep popularity 25, disable only that floor, or bypass personal curation.
+Profiles use standard curation, disable game relevance floors, or bypass personal curation.
 --skip-contributor-relevance isolates the cost of bounded work verification;
 it is a benchmark-only control, not an account preference.
 """
@@ -1097,10 +1097,9 @@ async def main(args):
                 async with fixture.Session() as db:
                     for reader in search_viewers:
                         saved = await db.scalar(select(UserSettings).where(UserSettings.user_id == reader.id))
-                        saved.preferences = {'minimum_popularity': 25 if mode == 'curated' else 0,
-                            **({'game_min_ratings': 0, 'game_min_follows': 0, 'game_upcoming_min_follows': 0} if mode == 'floor_disabled' else {})}
+                        saved.preferences = ({'game_min_ratings': 0, 'game_min_follows': 0, 'game_upcoming_min_follows': 0}
+                            if mode == 'floor_disabled' else {})
                         profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == reader.id))
-                        profile.minimum_votes = 0 if mode == 'show_all' else 250
                         profile.minimum_movie_runtime = 0 if mode == 'show_all' else 30
                         profile.excluded_categories = exclusions
                     await db.commit()

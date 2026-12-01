@@ -2,7 +2,8 @@
 from core.api_roles import reader
 from core.profile_images import background_url as profile_background_url
 import asyncio
-from core.catalog_search import result_filters, browse_preferences
+from core.catalog_search import result_filters
+from core.discovery_policy import screen_thresholds
 from core.contributor_browse import StaffJob
 from core import settings_store, season_releases, tracking_projection
 import base64
@@ -146,7 +147,6 @@ class PreferencePatch(BaseModel):
     new_season_releases: bool | None = None
     remove_specials_seasons: bool | None = None
     include_rereleases: bool | None = None
-    minimum_popularity: float | None = Field(None, ge=0, le=1000000, allow_inf_nan=False)
     game_min_ratings: int | None = Field(None, ge=0, le=10_000_000, strict=True)
     game_min_follows: int | None = Field(None, ge=0, le=10_000_000, strict=True)
     game_upcoming_min_follows: int | None = Field(None, ge=0, le=10_000_000, strict=True)
@@ -172,7 +172,7 @@ async def set_preferences(body: PreferencePatch, background_tasks: BackgroundTas
     from core.game_browse_policy import AI_KEYWORDS, DEFAULTS
     from models.users import UserSettings
 
-    json_fields = {'show_list_counts','include_rereleases','minimum_popularity','hide_erotic_games','watch_state_sync',
+    json_fields = {'show_list_counts','include_rereleases','hide_erotic_games','watch_state_sync',
         'auto_approve_uncertain_resume',*DEFAULTS,*AI_KEYWORDS}
     changes = body.model_dump(exclude_unset=True)
     for name, value in changes.items():
@@ -1584,6 +1584,7 @@ async def browse(q: str = Query('', max_length=200), media_type: Literal['movie'
                  cursor: Annotated[str | None, Query(max_length=160)] = None,
                  db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from core.browse import browse_page, MOVIE_GENRES, TV_GENRES
+    from core.chronological_discovery import upcoming_request
     from core.external_scores import effective_mdblist_key
     from core.browse_cursor import decode_search_cursor
     try:
@@ -1607,13 +1608,14 @@ async def browse(q: str = Query('', max_length=200), media_type: Literal['movie'
     mdblist_key = await effective_mdblist_key(db, None) or (
         await effective_mdblist_key(db, viewer.id) if viewer else None
     )
+    upcoming = upcoming_request({'status': status, 'sort': sort})
     try:
         return await browse_page(db, viewer, term=q.strip(), media_type=media_type, page=page, source=source, cursor=positions, event_view=timeline,
             season_context_size=None,
             show_anime=await anime_is_visible(db), key=key, mdblist_key=mdblist_key, genres=genre_ids,
             start=start.isoformat() if start else None, end=end.isoformat() if end else None,
-            status=status, provider=provider, region=region, sort=sort, **({'min_runtime': 0, 'excluded_genres': []} if unfiltered else await result_filters(db, viewer)),
-            **(await browse_preferences(db, viewer, media_type, 'search' if q.strip() else 'upcoming' if status == 'upcoming' else sort, unfiltered=unfiltered)),
+            status=status, provider=provider, region=region, sort=sort, **({'min_runtime': 0, 'excluded_genres': []} if unfiltered or upcoming else await result_filters(db, viewer)),
+            **screen_thresholds('upcoming' if upcoming else 'search' if q.strip() else sort, unfiltered=unfiltered),
             min_score=min_score, cinema=cinema and media_type=='movie', audience_curation=not unfiltered,
             include_returning=include_returning, include_rereleases=include_rereleases,
             cinema_country=country if cinema and media_type=='movie' else None)
@@ -1635,7 +1637,7 @@ async def catalog(q: str = "", media_type: Literal["movie", "series"] = "movie",
         genres=[], start=None, end=None, status='', provider=None, region=region or 'US',
         sort='popular' if term else 'title', audience_curation=not unfiltered,
         **({'min_runtime': 0, 'excluded_genres': []} if unfiltered else await result_filters(db, viewer)),
-        **(await browse_preferences(db, viewer, media_type, 'search', unfiltered=unfiltered)))
+        **screen_thresholds('search', unfiltered=unfiltered))
     result = await browse_page(db, viewer, page=1, source='' if term else 'local', **filters)
     if scan_empty and term:
         from core.browse_cursor import decode_search_cursor

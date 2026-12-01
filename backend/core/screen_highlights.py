@@ -10,7 +10,7 @@ from sqlalchemy.orm import aliased
 from core import browse, catalogue, chronological_discovery, settings_store
 from core.catalog_search import result_filters
 from core.catalogue_providers import CatalogueProviders, ProviderError, ProviderHTTP
-from core.discovery_policy import viewer_policies
+from core.discovery_policy import screen_thresholds
 from core.game_work import Priority, work_context
 from core.media_credits import credits_projected, fill_screen_credits
 from db import AsyncSessionLocal
@@ -29,12 +29,10 @@ async def cached_highlights(db, *, key, mdblist_key, show_anime, region='US'):
     specs = browse.section_specs()
     sections = {}
     for kind in ('movie', 'series'):
-        policies = await viewer_policies(db, None, kind, [values['sort'] for _, values in specs])
         for _, values in specs:
             sort = values['sort']
-            policy = policies[sort]
             filters = browse.section_filters(region, 0, **settings, **values,
-                min_votes=policy.min_votes, min_popularity=policy.min_popularity)
+                **screen_thresholds(sort))
             if sort == 'newest':
                 prefetched = await chronological_discovery.page(
                     kind, key, filters, show_anime=show_anime, size=browse.PAGE_SIZE, cached_only=True)
