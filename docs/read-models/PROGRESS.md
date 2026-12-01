@@ -77,6 +77,14 @@
 - `db3663b6` shipped to beta in [Preview Deploy 46741161053](https://github.com/antipixelhd/AnyList/actions/runs/46741161053). Signed-in repeat Critical Role and Inception Overviews made zero automatic People, Scores or Seasons requests. Direct Chernobyl Seasons loaded five episodes in one fragment with zero artwork lookup requests. Direct Critical Role Seasons loaded all 424 episodes in one fragment and made one successful lookup for its three missing stills. Inception showed eight portraits and Critical Role showed four campaigns at desktop and mobile widths. Anonymous movie and series both returned 200 with `private, no-store` and no viewer state. Checksummed route SQL, paired workload and browser evidence are in `~/.local/share/anylist-stress-evidence/read-models/detail-warm-sql/`.
 - Owner inspection starts signed in at [Chernobyl Seasons](https://beta.anylist.win/title/34116?tab=seasons). Expand Season 1 and expect five episodes with stills. Visit [Critical Role](https://beta.anylist.win/title/10732), select Seasons and expand Season 1. Expect the four campaigns and the current watch controls. Open [Inception Cast & crew](https://beta.anylist.win/title/457?tab=people) and check the portraits. After explicit owner approval, record the approval, close 2.3 and the 2.2 follow-up, and start 2.4 Games.
 
+## Remaining detail reads design review
+
+**Status** Design evaluation complete. Implementation planned in the owning steps.
+
+- Reviewed deployed `db3663b6` and the SQL evidence recorded in `8b92aef2`. Normal title SSR does server-side `/auth/page-context` and the title API validates again. The HTML Seasons fragment is also eligible for full page context. Measure request consolidation and narrower fragment context in [2.7.6](2.7-home.md), keeping current session revocation and access checks. [2.6.5](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state) already owns reusable viewer data. Other accounts' scores still require current follow and profile visibility.
+- [2.3.3.4](2.3-series.md#implementation-steps) owns the prepared release index and Seasons manifest comparison. [2.5.6](2.5-discovery.md) owns related-candidate preparation. Sol approved the proposed evaluations in two GPT-6.2-Sol rounds. S1 specified binding, membership, episode, and schedule revisions, consistent reads and live fallback. S2 specified edge and target invalidation, immediate removals, and filtering before the result limit. Source and trace inspection and scoped whitespace checks passed. This changed the plan only.
+- No new approval was granted. Next action is the existing 2.3 and 2.2 delivery owner gate above. Prototype the follow-ups when their owning steps are reached and compare total journey work before choosing an implementation.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.
