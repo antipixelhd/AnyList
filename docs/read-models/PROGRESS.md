@@ -22,7 +22,7 @@
 
 ## 2.2 Movie detail
 
-**Status** Awaiting manual approval.
+**Status** Complete.
 
 - Starts from the deployed foundation at `327ec669`. Trace the existing title assembler and sibling section requests, then add a versioned movie first-screen document with a local fallback.
 - Implemented the [numbered movie-detail steps](2.2-movies.md) using the existing assemblers and provider freshness policies. The first screen and People use [the prepared movie projection](../../backend/core/movie_read_model.py). The rollout defaults on for beta and supports `MOVIE_DETAIL_READ_MODEL=false`.
@@ -38,6 +38,8 @@
 - [Beta deployment of `b9405a42`](https://github.com/antipixelhd/AnyList/actions/runs/46706473396) passed. Every sampled frame containing a date showed `15.07.2010` on first navigation and repeated desktop and mobile reloads, including with deferred scripts held back and with the cache warm. Back/forward and restoration at 350 px passed. An explicit US preference took precedence over the Berlin time zone, and the fallback rendered with JavaScript disabled. Before/after traces are in `~/.local/share/anylist-stress-evidence/read-models/movie-mt109/date-automatic/`. Next action is owner reinspection of [Inception](https://beta.anylist.win/title/457), then explicit 2.2 approval.
 - Owner reinspection found white portrait frames on direct People refresh. The reference tab rendered 19 portrait image elements before client scripts, with no server-rendered loading slots. The fix gives initially rendered screen actors, crew and studio portraits the same candidate-loading path as expanded credits. It reserves each slot, waits for decoding, and reveals slow portraits with the existing short opacity transition. The 41 focused tests, production build and Astro typecheck passed. Next action is the deployed direct-tab, reduced-motion and expansion check.
 - [Beta deployment of `f430b40a`](https://github.com/antipixelhd/AnyList/actions/runs/46707725069) passed. Direct signed-in People navigation showed 19 loading slots and zero image elements before scripts. Under held portrait requests, the empty image stayed at opacity zero. The decoded portrait faded with normal motion and appeared immediately with reduced motion. Warm reload, crew portraits and Show more passed. Screenshots and probe logs are in `~/.local/share/anylist-stress-evidence/read-models/movie-mt109/portraits/`. Next action is owner reinspection of [Inception's Cast & crew tab](https://beta.anylist.win/title/457?tab=people) and explicit 2.2 approval.
+
+- The owner explicitly approved 2.2 on 2026-12-01 and asked to stop at this checkpoint. [2.3 Series](2.3-series.md) is pending. When the owner asks to continue, read the 2.3 milestone and its linked references, then begin with 2.3.1.
 
 ## 2.6.5 Viewer-state cache evaluation
 
