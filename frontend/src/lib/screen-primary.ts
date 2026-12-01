@@ -2,6 +2,7 @@ import {detailBrowseHref,detailInformationRows,detailSynopsis,mobileFactRows,pre
 import {mountContributorBiography,unmountContributorBiography} from './contributor-biography';
 import {type DetailLoadState} from './detail-background';
 import {episodeCountdownLabel} from './episode-countdown';
+import {setLocalDateTime} from './date-time-dom';
 
 /** Public-only reconciliation. Editors, season progress and selected art keep their owners. */
 export function publishScreenPrimary(root:HTMLElement,data:Record<string,any>,id:number,status:DetailLoadState,signal:AbortSignal) {
@@ -42,6 +43,10 @@ export function publishScreenPrimary(root:HTMLElement,data:Record<string,any>,id
         time.textContent=episodeCountdownLabel(row.airing.position,row.airing.dateTime);
         countdown.append(time);value.append(countdown);
       }
+    }else if(row.date){
+      const time=document.createElement('time');
+      setLocalDateTime(time,row.date);
+      value.append(time);
     }else value.textContent=row.value||'';
     node.append(term,value);return node;
   };

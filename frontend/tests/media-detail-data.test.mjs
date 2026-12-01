@@ -54,6 +54,13 @@ test('mobile facts prioritize useful fields without duplicating the release stat
   assert.equal(api.mobileFactRows(upcoming,'more','movie').find(row=>row.label==='Status').value,'Post Production');
 });
 
+test('screen release rows carry the same ISO date regardless of the display locale',()=>{
+  const media=api.prepareDetail({type:'movie',release_date:'2010-07-15'});
+  const row=label=>api.detailInformationRows(media,false,[{label:'Released',value:label}])[0];
+  assert.equal(row('07/15/2010').date,'2010-07-15');
+  assert.equal(JSON.stringify(row('07/15/2010')),JSON.stringify(row('15.07.2010')));
+});
+
 test('first and later airing seasons show the same status and the known episode position',()=>{
   const status=(data)=>api.detailInformationRows(api.prepareDetail({type:'series',...data})).find(row=>row.label==='Status');
   for(const season of [1,3]){

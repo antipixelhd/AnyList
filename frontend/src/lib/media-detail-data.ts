@@ -185,7 +185,7 @@ export function gameMobilePlatforms(media: Pick<DetailMedia, 'platforms' | 'rele
   return [...new Map(platforms.filter((value): value is string => typeof value === 'string' && !!value.trim())
     .map(value => { const name = shortName(value); return [name.toLowerCase(),name]; })).values()];
 }
-export type DetailInformationRow={label:string;value?:string;items?:{name:string;url?:string|null}[];pending?:boolean;
+export type DetailInformationRow={label:string;value?:string;date?:string;items?:{name:string;url?:string|null}[];pending?:boolean;
   airing?:{position:string;dateTime:string}};
 export type MobileFactGroup = 'airing' | 'glance' | 'more';
 
@@ -193,7 +193,7 @@ export function mobileFactRows(rows: DetailInformationRow[], group: MobileFactGr
   const priorities = kind === 'series' ? ['Status', 'Seasons', 'Episode runtime'] : ['Releases', 'Released', 'Runtime'];
   if (group === 'airing') return rows.filter(row => row.airing);
   if (group === 'glance') return priorities.flatMap(label => rows.filter(row => row.label === label && !row.airing));
-  const datedMovie = kind === 'movie' && rows.some(row => row.label === 'Released' && row.value);
+  const datedMovie = kind === 'movie' && rows.some(row => row.label === 'Released' && (row.date || row.value));
   return rows.filter(row => !row.airing && !priorities.includes(row.label)
     && !(datedMovie && row.label === 'Status' && row.value === 'Released'));
 }
@@ -209,6 +209,8 @@ export function detailInformationRows(media:DetailMedia,pending=false,facts=deta
   }
   for(const group of detailOrganizationFacts(media))values.set(group.label,{label:group.label,items:group.rows});
   const release=values.has('Releases')?'Releases':'Released';
+  // Keep the row signature independent of where the date is formatted.
+  if(media.release_date && values.has(release))values.set(release,{label:release,date:media.release_date.slice(0,10)});
   const order=[release,'Status',...(media.type==='series'?['Episode runtime','Seasons','Episodes','Created by','Network']:['Runtime']),
     'Language','Country',...(media.type==='movie'?['Budget','Box office']:[]),'Studios'];
   return order.flatMap(label=>values.has(label)?[values.get(label)!]:pending?[{label,pending:true}]:[]);
