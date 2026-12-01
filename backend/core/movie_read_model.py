@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from core.config import settings
 from core.game_source_cache import session_factory
+from core.media_credits import credit_delivery
 from core.media_details import screen_work, work_details
 from core.media_images import screen_images
 from core.read_models import DocumentKey, Source, available_document, observe_sources, publish, read_document
@@ -33,7 +34,7 @@ def movie_key(media_id):
 
 
 def screen_key(media_id, kind):
-    return DocumentKey(f'{kind.value}_detail', str(media_id), 'original', 1)
+    return DocumentKey(f'{kind.value}_detail', str(media_id), 'original', 2)
 
 
 async def read(db, media_id, authorize):
@@ -99,6 +100,7 @@ async def build(engine, media_id, kind=MediaType.movie):
             'primary': primary,
             'artwork': {field: images.get(field) for field in _ARTWORK_FIELDS},
             'ready_until': ready_until.isoformat() if ready_until else None,
+            'credit_readiness': await credit_delivery(db, media, work),
         }
         if kind == MediaType.series:
             payload['airing_fallback'] = schedule_fields

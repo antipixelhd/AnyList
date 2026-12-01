@@ -213,6 +213,24 @@ export class EditorStore {
     if(record.title.type==='series')this.rememberSeries(saved.id,saved.series_editor);
     this.changed(record.title);
   }
+  queueEpisodeWrite(title: EditorTitle, write:()=>Promise<Record<string,any>|undefined>) {
+    const record=this.record(title)!;
+    const viewer=this.viewer;
+    const task=record.tail.catch(()=>{}).then(async()=>{
+      if(viewer!==this.viewer||this.record(title)!==record)return;
+      const saved=await write();
+      if(!saved||viewer!==this.viewer||this.record(title)!==record)return;
+      const {series_editor:summary,...entry}=saved;
+      record.committed={...entry,released_episodes:entry.released_episodes??record.committed?.released_episodes};
+      this.seriesCacheRevision++;
+      this.seriesCache.delete(saved.id);
+      this.rememberSeries(saved.id,summary);
+      this.paint(record);
+      return saved;
+    });
+    record.tail=task;
+    return task;
+  }
   async resolveId(title: EditorTitle): Promise<number> {
     const record = this.record(title)!;
     if(title.type==='game') {

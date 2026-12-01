@@ -309,6 +309,7 @@ export function mountDetailCast(root: HTMLElement, signal: AbortSignal, info:any
     }
     status();
   },{selected:()=>!gamePage&&mode==='characters',needed:()=>metadataPending,
+    creditsReady:!gamePage&&!info.screenPrimaryPending&&info.creditsPending===false,
     ...(gamePage?{source:{people:`/api/proxy/tracking/games/works/${info.id}/credits`}}:{}),
     primaryReady:()=>waitForDetailPortraits([...root.querySelectorAll<HTMLImageElement>('[data-credit-preview] img')],signal),warm});
   if(backgroundAvailable)background.start(!!info.gameCredits||!!info.screenPrimaryPending||!root.querySelector('[data-credit-preview] [data-person-id]'));
@@ -323,4 +324,5 @@ export function mountDetailCast(root: HTMLElement, signal: AbortSignal, info:any
     transitions.forEach((transition,container)=>void transition(()=>paint(container,selected)));
     status();
   },{signal});
+  return ()=>{if(backgroundAvailable&&screenPage&&info.creditsExtensionPending)void background.credits();};
 }

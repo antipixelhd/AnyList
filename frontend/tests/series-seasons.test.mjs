@@ -72,3 +72,18 @@ test('a local stale refresh immediately joins publication with its known revisio
     assert.deepEqual(revisions,[undefined,'one']);assert.equal(applies,2);
   }finally{lifetime.abort();globalThis.setTimeout=original;}
 });
+
+test('hidden seasons skip the initial request, retries and editor refresh until shown',async()=>{
+  const original=globalThis.setTimeout,timers=[],lifetime=new AbortController();
+  globalThis.setTimeout=callback=>{timers.push(callback);return timers.length;};
+  let visible=false,reads=0,applies=0;
+  try{
+    const stale=ready();stale.data.season_status={ready:true,pending:true,retry_after:2};
+    const loader=createSeasonLoader(async()=>++reads===1?stale:ready(),()=>{applies++;return true;},
+      lifetime.signal,()=>{},()=>0,()=>visible);
+    await loader.load();assert.equal(reads,0);
+    visible=true;await loader.load();assert.equal(reads,1);assert.equal(applies,1);
+    visible=false;timers[0]();await loader.retry();assert.equal(reads,1);
+    visible=true;await loader.load();assert.equal(reads,2);assert.equal(applies,2);
+  }finally{lifetime.abort();globalThis.setTimeout=original;}
+});

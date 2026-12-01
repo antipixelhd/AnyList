@@ -4,6 +4,7 @@ from sqlalchemy import select
 from core.countries import screen_countries
 from core.episode_release import EpisodeRelease
 from core.movie_financials import movie_financials
+from core.screen_metadata_policy import screen_sources
 from core.season_releases import current_airing_episode
 from core.tracking_metadata import released_episodes
 from core.tracking_projection import media_data
@@ -45,11 +46,8 @@ async def screen_primary(db, media, work, *, include_cutoff=False, deferred_sche
             data['series_airing'] = await series_airing(db, media, data['release_status'])
         return data, None if include_cutoff else status
     attrs = work.attributes or {}
-    provider = ('tvdb' if (media.tmdb_data or {}).get('tracking_catalogue_provider') == 'tvdb'
-                or (media.tmdb_data or {}).get('source') == 'tvdb' else
-                (work.field_sources or {}).get('name', 'tmdb'))
-    if provider not in ('tmdb', 'tvdb'):
-        provider = 'tmdb' if media.tmdb_id else 'tvdb'
+    sources = await screen_sources(db, media)
+    provider, native = next(((source, identifier) for source, identifier in sources if identifier), sources[0])
     # Credits enrichment also caches provider episode pointers for series that
     # have not loaded their tracking catalogue yet.
     schedule_fields = ()
@@ -58,10 +56,13 @@ async def screen_primary(db, media, work, *, include_cutoff=False, deferred_sche
         schedule_fields = tuple(field for field in EPISODE_POINTERS if field not in metadata)
         if not metadata.get('seasons'):
             schedule_fields += ('seasons',)
-    row = (await db.execute(select(MetadataSnapshot.coverage, MetadataSnapshot.expires_at,
+    snapshot = select(MetadataSnapshot.coverage, MetadataSnapshot.expires_at,
         *[MetadataSnapshot.payload[field].label(field) for field in (*SNAPSHOT_FIELDS, *schedule_fields)]).where(
         MetadataSnapshot.entity_id == work.id, MetadataSnapshot.kind == media.media_type.value,
-        MetadataSnapshot.provider == provider).order_by(MetadataSnapshot.fetched_at.desc().nullslast()).limit(1))).first()
+        MetadataSnapshot.provider == provider)
+    if native:
+        snapshot = snapshot.where(MetadataSnapshot.external_id == str(native))
+    row = (await db.execute(snapshot.order_by(MetadataSnapshot.fetched_at.desc().nullslast()).limit(1))).first()
     raw = dict(row._mapping) if row else {}
     from core.media_credits import VERSION
     ready_until = row.expires_at if row and (row.coverage or {}).get('detail_credits_version', 0) >= VERSION else None

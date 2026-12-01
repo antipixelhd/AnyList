@@ -274,6 +274,22 @@ test('commit notifications follow successful writes and removals, never optimist
   assert.deepEqual(commits[1],{entry:null,patch:null});
 });
 
+test('episode writes and entry deletion commit in the same order',async()=>{
+  const pending=deferred(),calls=[];
+  const store=new EditorStore(async()=>{calls.push('delete');return {};});
+  const title=store.seed({...draft(),id:42,type:'series',entry:{status:'watching',progress:1,updated_at:'2026-01-01T10:00:00'}});
+  const watching=store.queueEpisodeWrite(title,()=>{calls.push('watch');return pending.promise;});
+  const deleting=store.remove(title);
+  await turn();
+  assert.deepEqual(calls,['watch']);
+  pending.resolve({id:42,status:'watching',progress:2,updated_at:'2026-01-01T10:01:00'});
+  await Promise.all([watching,deleting]);
+  assert.equal(title.entry,null);
+  assert.deepEqual(calls,['watch','delete']);
+  await store.queueEpisodeWrite(title,async()=>({id:42,status:'watching',progress:3,updated_at:'2026-01-01T10:00:00'}));
+  assert.equal(title.entry.progress,3);
+});
+
 test('seeded editor snapshots open without reads, preserve all fields and share the displayed poster', async () => {
   const calls=[];
   const store=new EditorStore(path => {calls.push(path);throw Error('unexpected read');});

@@ -25,7 +25,7 @@ import {mountGameOffers} from './game-offers';
 import {mountGameRatings} from './game-ratings';
 import {mountGameInfo} from './game-info';
 import {mountGameMetadata} from './game-metadata';
-import {localizeDateTimes,setLocalDateTime} from './date-time-dom';
+import {localizeDateTimes} from './date-time-dom';
 import {confirmEntryAction,episodeRollbackWarning} from './entry-confirmation';
 import {mountSeriesSeasons} from './series-seasons';
 import {mountDetailNote} from './detail-note';
@@ -84,9 +84,9 @@ export function mountMediaDetail() {
   const loadDlc=mountDetailDlc(root,info.id,signal);
   const loadAchievements=mountDetailAchievements(root,info.id,signal);
   const deferArtwork=observeDeferredArtwork(root,signal);
-  mountDetailCast(root,signal,info);
+  const loadExtendedCredits=mountDetailCast(root,signal,info);
   if(root.dataset.mediaKind==='game'){mountGameEditions(root,info.id,signal,info.gamePrimaryPending);mountGameMetadata(root,info.id,signal);mountGameTimeToBeat(root,info.id,signal,info.gameEstimateStatus);mountGameOffers(root,info.id,signal,info.gameOffers);mountGameRatings(root,info.id,signal,info.gameRatingStatus);}
-  if(info.backgroundAvailable&&root.dataset.mediaKind!=='game'){
+  if(info.backgroundAvailable&&info.scoresPending&&root.dataset.mediaKind!=='game'){
     const scoreStatus=root.querySelector<HTMLElement>('[data-detail-score-status]');
     const scores=detailBackground<Record<string,any>>(`/api/proxy/tracking/title/${info.id}/scores`,signal,data=>{
       root.querySelectorAll<HTMLElement>('[data-detail-score]').forEach(node=>{
@@ -178,6 +178,7 @@ export function mountMediaDetail() {
 
   let loadDetailImages=()=>Promise.resolve();
   let loadSeasonDetails=(_refresh=false)=>Promise.resolve();
+  let markSeasonsDirty=()=>Promise.resolve();
   let episodeImagesPending:Promise<void>|undefined;
   let episodeImagesLoaded=false;
   const loadEpisodeImages=()=>{
@@ -282,6 +283,7 @@ export function mountMediaDetail() {
     if (id === 'overview') url.searchParams.delete('tab'); else url.searchParams.set('tab',id);
     history.replaceState(history.state,'',url);
     if(id==='artwork')void loadDetailImages();
+    if(id==='people')loadExtendedCredits?.();
     if(id==='seasons')void loadSeasonDetails();
     if(id==='social')loadSocial();
     if(id==='dlc')loadDlc();
@@ -339,7 +341,13 @@ export function mountMediaDetail() {
   let displayedProgress = title?.entry?.progress ?? null;
   let projectedSeasons:DetailSeason[] | null = null;
   let seasonRevision=0;
-  let requestSeasonRefresh = () => {};
+  let pendingEpisodeWrites=0, seasonWriteNeedsRefresh=false;
+  const refreshAfterSeasonWrites=()=>{
+    if(signal.aborted||pendingEpisodeWrites||!title||editorStore.hasPendingWrites(title))return;
+    if(!seasonWriteNeedsRefresh)return;
+    seasonWriteNeedsRefresh=false;
+    void markSeasonsDirty();
+  };
   const paint = (state: EditorTitle) => {
     title = state;
     const acknowledge = editorStore.hasPendingEntryWrites(state);
@@ -411,7 +419,7 @@ export function mountMediaDetail() {
   };
   document.addEventListener('anylist:editor-state', event => {
     const state = (event as CustomEvent<EditorTitle>).detail;
-    if (state.type===info.type&&state.id===info.id) { seasonRevision++;paint(state); requestSeasonRefresh(); }
+    if (state.type===info.type&&state.id===info.id) { seasonRevision++;paint(state); refreshAfterSeasonWrites(); }
   }, {signal});
   if (title) paint(title);
   root.querySelector<HTMLButtonElement>('[data-quick-rate-game]')?.addEventListener('click',event=>{
@@ -483,68 +491,36 @@ export function mountMediaDetail() {
       catch(error){if(!signal.aborted)showActionFailure('rating',title?.title,error);}
       finally{input.disabled=false;}
     },{signal});
-    let seasonReadVersion=0;
-    const refreshSeasonState=async()=>{
-      const version=++seasonReadVersion;
-      const response=await fetch(`/api/proxy/tracking/title/${info.id}`,{signal});
-      if(!response.ok)throw new Error('Unable to refresh episode state. Reload to see your saved change.');
-      const data=await response.json();if(signal.aborted||version!==seasonReadVersion)return;
-      if (title && editorStore.hasPendingEntryWrites(title)) { seasonRefreshNeeded = true; return; }
-      projectedSeasons = null;
-      paint(editorStore.seed({...data,editor_library:title?.editor_library}));
-      const seasons: DetailSeason[] = data.seasons || [];
-      for(const season of seasons){
-        const number=season.season_number;
-        for(const episode of season.episodes||[]){
-          const row=root.querySelector<HTMLElement>(`[data-episode-row="${episode.id}"]`);if(!row)continue;
-          row.dataset.watched=String(episode.watched);
-          const airDate = row.querySelector<HTMLElement>('[data-episode-air-date]');
-          const airTime = airDate?.querySelector('time');
-          if (airDate && airTime) {
-            const value = episode.air_at || episode.air_date;
-            airDate.hidden = !value;
-            if (!episode.air_at) airTime.removeAttribute('title');
-            setLocalDateTime(airTime, value, episode.air_at ? 'datetime' : 'date');
-          }
-          const button=row.querySelector<HTMLButtonElement>('[data-watch-episode]');
-          if(button){button.setAttribute('aria-pressed',String(episode.watched));button.setAttribute('aria-label',`Mark season ${number} episode ${episode.episode_number} ${episode.watched?'unwatched':'watched'}`);button.disabled=!episode.released||season.released_count==null;
-            if (button.disabled) button.title = !episode.released ? 'Not released yet' : 'Refresh episode metadata';
-            else button.removeAttribute('title');}
-        }
-      }
-      paintEpisodeTitles();
-    };
-    let seasonRefreshNeeded = false;
-    requestSeasonRefresh = () => {
-      if (!seasonRefreshNeeded || signal.aborted || !title || editorStore.hasPendingEntryWrites(title)) return;
-      seasonRefreshNeeded = false;
-      void refreshSeasonState().catch(()=>{if(!signal.aborted)location.reload();});
-    };
-    document.addEventListener('anylist:editor-committed',event=>{
-      const {title:saved,patch}=(event as CustomEvent<{title:EditorTitle;patch:Record<string,unknown>|null}>).detail;
-      if(saved.type!==info.type||saved.id!==info.id||info.type!=='series'||(patch&&!['status','progress','rewatch_count'].some(key=>key in patch)))return;
-      seasonRefreshNeeded = true;
-      requestSeasonRefresh();
-    },{signal});
     root.querySelectorAll<HTMLButtonElement>('[data-watch-episode]').forEach(button=>button.addEventListener('click',async()=>{
+      if(!title)return;
       const watched=button.getAttribute('aria-pressed')!=='true';button.disabled=true;button.setAttribute('aria-busy','true');
+      pendingEpisodeWrites++;
       try{
-        const id=Number(button.dataset.watchEpisode);
-        const save=(confirmed=false)=>fetch(`/api/proxy/tracking/entry/${info.id}/episode/${id}`,{signal,method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({watched,confirm_rollback:confirmed})});
-        let response=await save();
-        if(response.status===409&&!watched){
-          const error=await response.clone().json().catch(()=>({}));
-          if(error.detail?.code==='watch_rollback_required'){
-            if(!await confirmEntryAction(episodeRollbackWarning,signal)||signal.aborted)return;
-            response=await save(true);
+        const saved=await editorStore.queueEpisodeWrite(title,async()=>{
+          if(pageSignal.aborted)return;
+          const id=Number(button.dataset.watchEpisode);
+          const save=(confirmed=false)=>fetch(`/api/proxy/tracking/entry/${info.id}/episode/${id}`,{signal:pageSignal,method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({watched,confirm_rollback:confirmed})});
+          let response=await save();
+          if(response.status===409&&!watched){
+            const error=await response.clone().json().catch(()=>({}));
+            if(error.detail?.code==='watch_rollback_required'){
+              if(!await confirmEntryAction(episodeRollbackWarning,pageSignal)||pageSignal.aborted)return;
+              response=await save(true);
+            }
           }
-        }
-        const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(typeof result.detail==='string'?result.detail:'Unable to update this episode.');
-        if(signal.aborted)return;
-        setFeedbackPressed(button,watched,true,signal);
-        await refreshSeasonState().catch(()=>{if(!signal.aborted)location.reload();});
-      }catch(error){if(!signal.aborted)showActionFailure('progress',title?.title,error);}
-      finally{button.disabled=false;button.removeAttribute('aria-busy');}
+          const result=await response.json().catch(()=>({}));
+          if(!response.ok||result.id!==info.id)throw new Error(typeof result.detail==='string'?result.detail:'Unable to update this episode.');
+          return result;
+        });
+        if(!saved||pageSignal.aborted)return;
+        seasonWriteNeedsRefresh=true;
+        setFeedbackPressed(button,watched,true,pageSignal);
+      }catch(error){if(!pageSignal.aborted)showActionFailure('progress',title?.title,error);}
+      finally{
+        pendingEpisodeWrites--;
+        button.disabled=false;button.removeAttribute('aria-busy');
+        refreshAfterSeasonWrites();
+      }
     },{signal}));
     const request=async(path:string)=>{
       const response=await fetch(`/api/proxy/tracking/${path}`,{signal,method:'POST'});
@@ -598,7 +574,7 @@ export function mountMediaDetail() {
   if(info.type==='series'&&title){
     const host=root.querySelector<HTMLElement>('[data-detail-panel="seasons"]')!;
     const loader=mountSeriesSeasons(root,info.id,signal,(data,source)=>{
-      if(!title||editorStore.hasPendingWrites(title)||document.querySelector('#quick-rating[open],#season-mode[open]'))return false;
+      if(!title||pendingEpisodeWrites||editorStore.hasPendingWrites(title)||document.querySelector('#quick-rating[open],#season-mode[open]'))return false;
       const content=source.querySelector('[data-season-details]');
       const mode=source.querySelector('#season-mode');
       if(!content||!mode)return false;
@@ -608,21 +584,29 @@ export function mountMediaDetail() {
       const focus=active&&host.contains(active)?['data-season-toggle','data-open-season-score','data-watch-episode']
         .flatMap(name=>active.hasAttribute(name)?[[name,active.getAttribute(name)!]]:[])[0]:undefined;
       host.replaceChildren(document.importNode(content,true),document.importNode(mode,true));
+      localizeDateTimes(host);
       host.querySelectorAll<HTMLDetailsElement>('[data-season-disclosure]').forEach(details=>{
         if(open.has(details.id)){details.open=open.get(details.id)!;details.dataset.userToggled='true';}
       });
       projectedSeasons=null;
-      const positions=data.seasons.flatMap(season=>(season.episodes||[]).filter((episode:any)=>episode.released)
-        .map((episode:any)=>`S${season.season_number}E${episode.episode_number}`));
+      const positions=data.progress_positions??title.progress_positions;
+      const entry=data.entry===undefined?title.entry:data.entry;
       paint(editorStore.seed({...title,seasons:data.seasons,episodes_loaded:true,progress_positions:positions,
-        entry:title.entry?{...title.entry,released_episodes:positions.length}:null}));
+        entry:entry&&positions?{...entry,released_episodes:positions.length}:entry}));
       bindSeasonControls();
       host.querySelectorAll<HTMLImageElement>('img[data-deferred-src]').forEach(image=>deferArtwork(image));
       episodeImagesLoaded=false;
       if(!host.hidden)loadEpisodeImages();
       if(focus)host.querySelector<HTMLElement>(`[${focus[0]}="${focus[1]}"]`)?.focus({preventScroll:true});
       return true;
-    },()=>seasonRevision);
+    },()=>seasonRevision,()=>!host.hidden);
+    markSeasonsDirty=()=>loader.retry();
+    document.addEventListener('anylist:editor-committed',event=>{
+      const {title:saved,patch}=(event as CustomEvent<{title:EditorTitle;patch:Record<string,unknown>|null}>).detail;
+      if(saved.type!==info.type||saved.id!==info.id||(patch&&!['status','progress','rewatch_count','series_editor'].some(key=>key in patch)))return;
+      seasonWriteNeedsRefresh=true;
+      refreshAfterSeasonWrites();
+    },{signal});
     loadSeasonDetails=async(refresh=false)=>{
       if(refresh)await loader.retry();else await loader.load();
       if(!host.hidden&&host.querySelector('[data-episode-row]'))loadEpisodeImages();

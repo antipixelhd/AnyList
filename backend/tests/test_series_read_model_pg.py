@@ -15,7 +15,8 @@ from core.read_models import DocumentKey, read_document
 from core import series_changes
 from core.tracking_episode_persistence import reconcile_native_episodes
 from dependencies import get_current_user
-from models import Media, MediaTranslation, MediaType, Show, WatchEvent
+from models import CatalogueEntity, CatalogueLegacyLink, Media, MediaTranslation, MediaType, Show, WatchEvent
+from models.catalogue import MetadataSnapshot
 from models.episode_order import EpisodeOrderMapping, ShowEpisodePosition
 import test_statistics_pg as fixture
 
@@ -104,6 +105,38 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(seasons[2]['episodes'][0]['air_date'])
         self.assertEqual((await self.season_document(1)).revision, 2)
         self.assertEqual((await self.season_document(2)).revision, 1)
+
+    async def test_season_response_preserves_progress_for_imports_outside_visible_seasons(self):
+        async with self.Session.begin() as db:
+            series = await db.get(Media, self.series_id)
+            imported = Media(media_type=MediaType.episode, title='Imported episode', show_id=self.show_id,
+                season_number=9, episode_number=1, release_date='2024-01-01')
+            db.add(imported)
+            await db.flush()
+            series.tmdb_data = {**series.tmdb_data, 'tracking_import_episode_media_ids': [imported.id]}
+        overview = await self.get('?episodes=false')
+        seasons = await self.get('/seasons')
+        self.assertEqual(overview['progress_positions'], ['S1E1', 'S9E1'])
+        self.assertEqual(seasons['progress_positions'], overview['progress_positions'])
+        self.assertNotIn(9, [row['season_number'] for row in seasons['seasons']])
+
+    async def test_primary_readiness_uses_existing_native_order_despite_a_legacy_marker(self):
+        async with self.Session.begin() as db:
+            series = await db.get(Media, self.series_id)
+            series.tmdb_id = 42442
+            series.tmdb_data = {**series.tmdb_data, 'tracking_catalogue_provider': 'tmdb'}
+            work = CatalogueEntity(kind='series', name=series.title, field_sources={'name':'tmdb'})
+            db.add(work)
+            await db.flush()
+            db.add(CatalogueLegacyLink(media_id=series.id, entity_id=work.id))
+            db.add(MetadataSnapshot(provider='tvdb', kind='series', external_id='44321', entity_id=work.id,
+                expires_at=(datetime.now(timezone.utc)+timedelta(hours=1)).replace(tzinfo=None), payload={},
+                coverage={'detail_credits_version':3,'detail_credit_groups':['cast','crew','organizations']}))
+        first = await self.get('?episodes=false')
+        warm = await self.get('?episodes=false')
+        for result in (first, warm):
+            self.assertFalse(result['primary_status']['pending'])
+            self.assertFalse(result['credits_pending'])
 
     async def test_native_refresh_moves_watched_identity_and_retires_confirmed_removal(self):
         await self.get('/seasons')

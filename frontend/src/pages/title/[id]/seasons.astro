@@ -3,6 +3,7 @@ import MediaDetailSeasons from '../../../components/MediaDetailSeasons.astro';
 import {localMediaId,prepareDetail} from '../../../lib/media-detail-data';
 import {tracker} from '../../../lib/tracker';
 import {viewerMediaPreferences} from '../../../lib/viewer-media-preferences';
+import type {DetailSeason} from '../../../lib/season-detail-data';
 const id=localMediaId(Astro.params.id);
 Astro.response.headers.set('Cache-Control','private, no-store');
 let data=null;
@@ -14,5 +15,10 @@ else try{
 catch{Astro.response.status=503;}
 const removeSpecials=(await viewerMediaPreferences(Astro.locals)).remove_specials_seasons!==false;
 const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
+const payload=data&&{id:data.id,type:data.type,season_status:data.season_status,
+  catalogue_revision:data.catalogue_revision,entry:data.entry,progress_positions:data.progress_positions,
+  seasons:(data.seasons as DetailSeason[]).map(season=>({season_number:season.season_number,
+    episode_count:season.episode_count,released_count:season.released_count,watched_count:season.watched_count,
+    episodes:season.episodes?.map(({id,episode_number,title,watched,released})=>({id,episode_number,title,watched,released}))}))};
 ---
-{data&&<><MediaDetailSeasons title={prepareDetail(data)} signedIn={!!Astro.locals.user} {removeSpecials}/><script type="application/json" data-season-payload set:html={encode(data)}/></>}
+{data&&<><MediaDetailSeasons title={prepareDetail(data)} signedIn={!!Astro.locals.user} {removeSpecials}/><script type="application/json" data-season-payload set:html={encode(payload)}/></>}

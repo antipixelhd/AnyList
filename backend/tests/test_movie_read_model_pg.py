@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from alembic.migration import MigrationContext
@@ -101,6 +102,27 @@ class MovieReadModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.document()).stale)
         await self.hit()
         self.assertEqual((await self.hit())['people'][0]['image'], 'https://example.test/portrait.jpg')
+
+    async def test_warm_movie_readiness_requires_complete_credits_and_reuses_checked_empty_scores(self):
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        async with self.Session.begin() as db:
+            movie = await db.get(Media, self.media_id)
+            movie.external_scores_updated_at = now
+            movie.imdb_rating = None
+            db.add(MetadataSnapshot(provider='tmdb', kind='movie', external_id='75831', entity_id=self.work_id,
+                expires_at=now + timedelta(hours=1), payload={},
+                coverage={'detail_credits_version': 3, 'detail_credit_groups': ['cast']}))
+        with patch('core.external_scores.effective_mdblist_key', side_effect=AssertionError('Scores are fresh')):
+            self.assertTrue((await self.hit())['credits_pending'])
+            self.assertFalse((await self.hit())['scores_pending'])
+        async with self.Session.begin() as db:
+            snapshot = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.external_id == '75831'))
+            snapshot.coverage = {'detail_credits_version': 3, 'detail_credit_groups': ['cast', 'crew', 'organizations']}
+        await self.hit()
+        warm = await self.hit()
+        self.assertFalse(warm['credits_pending'])
+        self.assertTrue(warm['credits_extension_pending'])
+        self.assertIsNone(warm['imdb_score'])
 
     async def test_parallel_builds_coalesce_and_racing_correction_cannot_publish(self):
         started = asyncio.Event()

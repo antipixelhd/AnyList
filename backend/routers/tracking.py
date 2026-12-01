@@ -1773,11 +1773,14 @@ async def title_seasons(media_id: Annotated[int, Path(gt=0)], db: Annotated[Asyn
     await db.refresh(media)
     entry = await db.scalar(select(TrackedEntry).where(TrackedEntry.user_id == viewer.id,
         TrackedEntry.media_id == media.id)) if viewer else None
+    editor_entry = tracking_projection.entry_data(entry, media, True) if entry else None
+    from core.tracking_editor import progress_context
+    progress = await progress_context(db, media, editor_entry) if status['ready'] else {}
     return {**tracking_projection.media_data(media), 'season_status': status,
         'catalogue_revision': (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at'),
         'episodes_loaded': status['ready'], 'seasons': await detail_seasons(db, media, viewer,
             include_episodes=status['ready'], background_tasks=background_tasks),
-        'entry': tracking_projection.entry_data(entry, media, True) if entry else None}
+        'entry': editor_entry, **progress}
 
 
 @router.get("/title/{media_id}")
@@ -1810,15 +1813,17 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     seasons = await detail_seasons(db, media, viewer, include_episodes=episodes, background_tasks=background_tasks)
     from core import movie_read_model, series_read_model
     from core.media_details import screen_work, work_details
+    from core.media_credits import credit_delivery
     from core.media_related import catalogue_related, screen_related
     from models.catalogue import CatalogueEntity
     from core.countries import screen_countries
-    from core.screen_primary import screen_primary
+    from core.screen_primary import screen_primary, snapshot_status
     model = movie_read_model if media.media_type == MediaType.movie else series_read_model
     use_prepared = model.enabled()
     document = await model.read(db, media.id, lambda: catalog_access(db, viewer)) if use_prepared else None
     artwork = {}
     if document:
+        credit_readiness = document.payload['credit_readiness']
         if model is series_read_model:
             details, primary, primary_status, artwork = await series_read_model.unpack(db, media, document)
         else:
@@ -1831,8 +1836,14 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
         primary, primary_status = await screen_primary(db, media, work)
         # The signed-in page already loads People progressively. A local
         # title and its artwork can paint before that projection completes.
-        details = await work_details(db, work,
-            include_people=not (model is movie_read_model and use_prepared and viewer and not episodes))
+        include_people = not (model is movie_read_model and use_prepared and viewer and not episodes)
+        details = await work_details(db, work, include_people=include_people)
+        credit_readiness = await credit_delivery(db, media, work) if viewer and include_people else {}
+    cutoff = credit_readiness.get('ready_until')
+    details['credits_pending'] = bool(viewer and snapshot_status(datetime.fromisoformat(cutoff) if cutoff else None)['pending'])
+    extension_cutoff = credit_readiness.get('extension_ready_until')
+    details['credits_extension_pending'] = bool(viewer and credit_readiness.get('extension') and
+        snapshot_status(datetime.fromisoformat(extension_cutoff) if extension_cutoff else None)['pending'])
     details['countries'] = details.get('countries') or screen_countries(media.tmdb_data or {})['countries']
     details = await screen_related(db, media, details, **(await result_filters(db, viewer)))
     from core.media_images import screen_images
@@ -1840,8 +1851,9 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     details.update(artwork)
     from core.screen_character_art import cached_character_status
     details['character_status'] = await cached_character_status(db, media.id)
-    from core.external_scores import effective_mdblist_key
-    details['scores_pending'] = bool(viewer and await effective_mdblist_key(db, viewer.id))
+    from core.external_scores import effective_mdblist_key, scores_are_fresh
+    details['scores_pending'] = bool(viewer and media.tmdb_id and not scores_are_fresh(media)
+                                     and await effective_mdblist_key(db, viewer.id))
     favorite = bool(entry and entry.favorite) or bool(viewer and await db.get(MediaFavorite, (viewer.id, media_id)) is not None)
     editor_entry = tracking_projection.entry_data(entry, media, True, favorite=favorite) if entry else None
     from core.tracking_editor import progress_context

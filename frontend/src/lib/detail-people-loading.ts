@@ -6,7 +6,7 @@ type PeopleData = {people:{kind:string}[];credits_status?:string;character_statu
 export function detailPeopleLoading<T extends PeopleData>(id:number, signal:AbortSignal,
   apply:(data:T)=>DetailLoadState|void, status:(state:'loading'|'ready'|'retry',error?:string)=>void,
   options:{selected:()=>boolean;needed:()=>boolean;primaryReady:()=>Promise<void>;warm:()=>void;
-    source?:{people:string;characters?:string}}) {
+    creditsReady?:boolean;source?:{people:string;characters?:string}}) {
   let primarySettled=false;
   const path=options.source?.people||`/api/proxy/tracking/title/${id}/people`;
   const separateCharacters=!options.source||!!options.source.characters;
@@ -28,22 +28,22 @@ export function detailPeopleLoading<T extends PeopleData>(id:number, signal:Abor
   }):credits;
   const loadCharacters=async()=>{
     if(!separateCharacters){await credits.retry();return;}
-    await credits.load();
+    if(!options.creditsReady)await credits.load();
     if(separateCharacters&&!signal.aborted&&options.selected()&&options.needed())await characters.load();
   };
   const start=async(missing:boolean)=>{
     if(!missing)await options.primaryReady();
     if(signal.aborted)return;
-    await credits.load();
+    if(!options.creditsReady)await credits.load();
     if(signal.aborted)return;
     await options.primaryReady();
     if(signal.aborted)return;
     primarySettled=true;
     options.warm();
-    if(separateCharacters&&options.needed())await characters.load();
+    if(separateCharacters&&options.selected()&&options.needed())await characters.load();
   };
   return {start:(missing:boolean)=>void start(missing),
-    characters:loadCharacters,retry:()=>options.selected()?characters.retry():credits.retry()};
+    credits:()=>credits.load(),characters:loadCharacters,retry:()=>options.selected()?characters.retry():credits.retry()};
 }
 
 /** Never let a stalled portrait indefinitely block lower-priority enrichment. */

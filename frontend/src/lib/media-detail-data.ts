@@ -66,6 +66,8 @@ export type DetailMedia = EditorTitle & {
   artwork_preview?:{image?:string|null;thumbnail?:string|null};
   artwork_thumbnails?:Record<string,string>;
   scores_pending?: boolean;
+  credits_pending?: boolean;
+  credits_extension_pending?: boolean;
   sources: {name: string; url: string}[]; editions: any[]; releases: any[]; prices: any[];
   platforms?:string[];
   countries: string[]; pages?: number; creators?: {name: string}[]; networks?: {name: string}[];

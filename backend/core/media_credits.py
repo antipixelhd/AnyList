@@ -33,6 +33,30 @@ def credits_projected(snapshot, work_id, groups=SCREEN_GROUPS):
             coverage.get('detail_credits_version') == VERSION and groups.issubset(projected))
 
 
+async def credit_delivery(db, media, work):
+    """Record first-view coverage and remaining source checks for the People tab."""
+    if work is None:
+        return {}
+    (provider, native), (secondary, secondary_id) = await screen_sources(db, media)
+    fields = select(MetadataSnapshot.entity_id, MetadataSnapshot.coverage, MetadataSnapshot.expires_at).where(
+        MetadataSnapshot.kind == media.media_type.value, MetadataSnapshot.payload.is_not(None))
+    snapshots = {(source, str(identifier)): (await db.execute(fields.where(
+        MetadataSnapshot.provider == source, MetadataSnapshot.external_id == str(identifier)))).one_or_none()
+        for source, identifier in ((provider, native), (secondary, secondary_id)) if identifier}
+    primary = snapshots.get((provider, str(native)))
+    delivery = {}
+    if primary and primary.expires_at and credits_projected(primary, work.id):
+        delivery['ready_until'] = primary.expires_at.isoformat()
+        if secondary_id or (secondary == 'tvdb' and media.media_type == MediaType.movie):
+            groups, missing_metadata = await metadata_gaps(db, work)
+            if groups or missing_metadata:
+                alternate = snapshots.get((secondary, str(secondary_id)))
+                delivery['extension'] = True
+                if alternate and alternate.expires_at and credits_projected(alternate, work.id, groups):
+                    delivery['extension_ready_until'] = alternate.expires_at.isoformat()
+    return delivery
+
+
 async def _publish_credits(db, media_id, work, snapshot, groups):
     link = await db.get(CatalogueLegacyLink, media_id, populate_existing=True)
     if link and link.entity_id != work.id:

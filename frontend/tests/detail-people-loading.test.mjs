@@ -86,7 +86,7 @@ for(const reason of ['navigation','actor selection'])test(`${reason} during cred
   }finally{controller.abort();globalThis.fetch=nativeFetch;}
 });
 
-test('secondary character enrichment starts after primary portraits settle without selection',async()=>{
+test('secondary character enrichment waits for character selection',async()=>{
   const nativeFetch=globalThis.fetch,controller=new AbortController(),calls=[];
   let release,warmed=0;
   const ready=new Promise(resolve=>release=resolve);
@@ -97,8 +97,24 @@ test('secondary character enrichment starts after primary portraits settle witho
     resource.start(false);
     await Promise.resolve();assert.equal(calls.length,0);assert.equal(warmed,0);
     release();await new Promise(resolve=>setImmediate(resolve));
-    assert.deepEqual(calls,['/api/proxy/tracking/title/7/people','/api/proxy/tracking/title/7/people?characters=true']);
-    assert.equal(warmed,2);
+    assert.deepEqual(calls,['/api/proxy/tracking/title/7/people']);
+    assert.equal(warmed,1);
+  }finally{controller.abort();globalThis.fetch=nativeFetch;}
+});
+
+test('warm screen credits require only the character read when character art is selected',async()=>{
+  const nativeFetch=globalThis.fetch,controller=new AbortController(),calls=[];
+  let selected=false;
+  globalThis.fetch=async path=>{calls.push(path);return Response.json({people:[],character_status:{state:'ready'}});};
+  try{
+    const resource=detailPeopleLoading(7,controller.signal,data=>data.character_status,()=>{},
+      {creditsReady:true,selected:()=>selected,needed:()=>true,primaryReady:async()=>{},warm:()=>{}});
+    resource.start(false);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(calls,[]);
+    selected=true;
+    await resource.characters();
+    assert.deepEqual(calls,['/api/proxy/tracking/title/7/people?characters=true']);
   }finally{controller.abort();globalThis.fetch=nativeFetch;}
 });
 
