@@ -9,7 +9,7 @@ const preferredRegion = dateRegion(Astro.cookies.get(DATE_REGION_COOKIE)?.value)
 const text = formatDateTime(value, style, { locale: requestDateLocale(Astro.request.headers.get('accept-language'), preferredRegion), timeZone: 'UTC' }) || fallback;
 const automaticDate = resolveDeviceOnRender && !preferredRegion && style === 'date' ? calendarDate(value)?.getTime() : undefined;
 ---
-<time datetime={datetime} data-local-date-time={style} data-date-fallback={fallback || undefined} class={className} hidden={hidden} title={instant && datetime ? `${datetime} (UTC)` : undefined}>{text}</time>
+<time datetime={datetime} data-local-date-time={style} data-date-fallback={fallback || undefined} class={className} hidden={hidden} title={instant && datetime ? `${datetime} (UTC)` : undefined}>{automaticDate === undefined ? text : <noscript>{text}</noscript>}</time>
 {automaticDate !== undefined && <script define:vars={{ automaticDate, DEVICE_REGIONS, CALENDAR_DATE_OPTIONS }} data-astro-rerun>
   // The server cannot infer the device zone from Accept-Language. Resolve it
   // as this time element is parsed, before the deferred page scripts mount.
