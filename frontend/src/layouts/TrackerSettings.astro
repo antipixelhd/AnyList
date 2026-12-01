@@ -60,7 +60,9 @@ const pathname = Astro.url.pathname;
     <div class="settings-shell">
       <header class="settings-heading">
         <h1>Settings</h1>
-        <button type="button" class="settings-menu-toggle" aria-label="Show settings categories" aria-expanded="false" aria-controls="settings-categories"><Icon name="ellipsis" /></button>
+        <button type="button" class="settings-menu-toggle" aria-expanded="false" aria-controls="settings-categories">
+          Categories <Icon name="chevron-down" />
+        </button>
       </header>
       <nav id="settings-categories" class="settings-nav" aria-label="Settings categories">
         {settingsGroups.map(group => <div class="settings-nav-group">
@@ -97,18 +99,19 @@ const pathname = Astro.url.pathname;
     const button = document.querySelector<HTMLButtonElement>('.settings-menu-toggle');
     document.querySelector('.settings-shell')?.removeAttribute('data-menu-open');
     button?.setAttribute('aria-expanded', 'false');
-    button?.setAttribute('aria-label', 'Show settings categories');
     if (focus) button?.focus();
   }
   document.addEventListener('click', event => {
     const target = event.target;
     if (!(target instanceof Element)) return;
     const button = target.closest<HTMLButtonElement>('.settings-menu-toggle');
-    if (!button) return;
+    if (!button) {
+      if (!target.closest('#settings-categories') || target.closest('a[href]')) closeCategories();
+      return;
+    }
     const open = button.getAttribute('aria-expanded') !== 'true';
     document.querySelector('.settings-shell')?.toggleAttribute('data-menu-open', open);
     button.setAttribute('aria-expanded', String(open));
-    button.setAttribute('aria-label', `${open ? 'Hide' : 'Show'} settings categories`);
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && document.querySelector('.settings-shell[data-menu-open]')) closeCategories(true);

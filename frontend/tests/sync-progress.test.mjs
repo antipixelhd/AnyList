@@ -5,12 +5,14 @@ import { createSyncProgressRenderer } from '../src/lib/sync-progress.ts';
 function controls(t, widget) {
   const prefix = widget.endsWith('-import') ? widget : `${widget}-job`;
   const elements = new Map();
+  const disclosure = { open: false, closest: () => null };
   const get = id => {
     if (!elements.has(id)) {
       const classes = new Set(['hidden']);
       elements.set(id, {
         style: {}, textContent: '', disabled: false, onclick: null, classes,
-        classList: { add: c => classes.add(c), remove: c => classes.delete(c) },
+        closest: selector => selector === "details" ? disclosure : null,
+        classList: { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c) },
       });
     }
     return elements.get(id);
@@ -21,7 +23,7 @@ function controls(t, widget) {
   };
   t.after(() => delete globalThis.document);
   return {
-    progress: get(`${widget}-progress`), dropzone: get(`${widget}-dropzone`),
+    disclosure, progress: get(`${widget}-progress`), dropzone: get(`${widget}-dropzone`),
     ...Object.fromEntries(['bar', 'pct', 'label', 'items', 'status', 'cancel'].map(key => [key, get(`${prefix}-${key}`)])),
   };
 }
@@ -56,10 +58,13 @@ test('import errors and completion keep dropzones hidden until the monitor expir
   render(job({ status: 'failed', error_message: 'Invalid export' }));
   assert.equal(ui.items.textContent, '');
   assert.equal(ui.status.textContent, 'Invalid export');
+  assert.equal(ui.disclosure.open, true);
+  ui.disclosure.open = false;
   assert.equal(ui.dropzone.classes.has('hidden'), true);
   render(job({ status: 'completed' }));
   assert.equal(ui.status.textContent, '');
   assert.equal(ui.items.textContent, '4 / 10 items');
+  assert.equal(ui.disclosure.open, false);
   assert.match(ui.bar.className, /bg-blue-500$/);
   render(null);
   assert.equal(ui.progress.classes.has('hidden'), true);

@@ -19,7 +19,7 @@ const selected = dateRegion(Astro.cookies.get(DATE_REGION_COOKIE)?.value) || '';
 </style>
 <script>
   import { DATE_REGION_COOKIE, dateRegion } from '../../lib/date-region';
-  import { showMessage } from '../../lib/settings-feedback';
+  import { showSettingsSaved } from '../../lib/settings-feedback';
   let listeners: AbortController | undefined;
   function mount() {
     listeners?.abort(); listeners = new AbortController();
@@ -29,7 +29,7 @@ const selected = dateRegion(Astro.cookies.get(DATE_REGION_COOKIE)?.value) || '';
       const value = dateRegion(select.value) || '';
       document.cookie = `${DATE_REGION_COOKIE}=${value}; Path=/; Max-Age=${value ? 31536000 : 0}; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`;
       document.dispatchEvent(new Event('anylist:date-region-change'));
-      showMessage('Date and time setting saved.');
+      showSettingsSaved('Date and time setting saved.');
     }, { signal });
     document.addEventListener('astro:before-swap', () => listeners?.abort(), {signal, once:true});
   }

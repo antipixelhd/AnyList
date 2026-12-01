@@ -239,27 +239,23 @@ class EvidenceDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(row.payload['complete'])
 
     async def test_shared_policy_read_matches_existing_policies_and_is_request_scoped(self):
-        from core.catalog_search import result_filters, browse_preferences
+        from core.catalog_search import result_filters
+        from core.discovery_policy import DEFAULT_MIN_POPULARITY
         from models import GlobalSettings, User
         from models.profile import UserProfileData
-        from models.users import UserSettings
         statements = []
         def record(conn, cursor, statement, parameters, context, many):
             statements.append(statement)
         async with self.Session() as db:
             reader = User(email='policy-reader@example.test', username='policy-reader', api_key='policy-reader-key')
             db.add(reader); await db.flush()
-            db.add(UserSettings(user_id=reader.id, preferences={'minimum_popularity': 12}))
             profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.user_id))
             profile.minimum_movie_runtime = 99
             profile.excluded_categories = [16, 99]
-            db.add(UserSettings(user_id=self.user_id, preferences={'minimum_popularity': 65,
-                'discovery_tuning': {'search': {'movie': {'min_votes': 0}}}}))
             (await db.get(GlobalSettings, 1)).show_anime = False
             await db.commit()
             for viewer in (None, SimpleNamespace(id=self.user_id), reader):
                 filters = await result_filters(db, viewer)
-                preferences = await browse_preferences(db, viewer, 'movie', 'search')
                 statements.clear()
                 event.listen(self.engine.sync_engine, 'before_cursor_execute', record)
                 try:
@@ -268,7 +264,7 @@ class EvidenceDatabaseTests(unittest.IsolatedAsyncioTestCase):
                     event.remove(self.engine.sync_engine, 'before_cursor_execute', record)
                 self.assertEqual(len(statements), 1)
                 self.assertEqual(policy, {'filters': filters,
-                    'studio_filters': {**filters, 'min_popularity': preferences['min_popularity']}, 'show_anime': False})
+                    'studio_filters': {**filters, 'min_popularity': DEFAULT_MIN_POPULARITY}, 'show_anime': False})
             profile.minimum_movie_runtime = 10
             (await db.get(GlobalSettings, 1)).show_anime = True
             await db.commit()

@@ -1,5 +1,6 @@
 """Group reviewed studios and read work evidence without provider fan-out."""
-from core.catalog_search import result_filters, browse_preferences
+from core.catalog_search import result_filters
+from core.discovery_policy import DEFAULT_MIN_POPULARITY
 from core.studio_groups import studio_root, studio_companies, studio_display_name, studio_members
 from core.contributor_evidence import cached_evidence, evidence_key, local_evidence, work_summary
 from models import GlobalSettings
@@ -12,8 +13,7 @@ async def verified_studios(db, viewer, rows, api_key, *, policy=None):
         return [], False
     if policy is None:
         filters = await result_filters(db, viewer)
-        preferences = await browse_preferences(db, viewer, 'movie', 'search')
-        filters = {**filters, 'min_popularity': preferences['min_popularity']}
+        filters = {**filters, 'min_popularity': DEFAULT_MIN_POPULARITY}
         settings = await db.get(GlobalSettings, 1)
         show_anime = settings is None or settings.show_anime
     else:

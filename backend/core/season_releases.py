@@ -471,6 +471,23 @@ async def _upsert_season_notice(
         existing.message = message
 
 
+async def completed_notice_seasons(db, observations):
+    """Batch current aired-order completion evidence for series with observed premieres."""
+    from models.seasons import SeasonTracking, SeriesSeason
+
+    completed = {}
+    pairs = sorted({(user_id, media_id) for user_id, media_id, _ in observations})
+    for offset in range(0, len(pairs), 500):
+        rows = (await db.execute(select(SeasonTracking.user_id, SeriesSeason.media_id, SeriesSeason.season_number)
+            .select_from(SeasonTracking).join(SeriesSeason, SeriesSeason.id == SeasonTracking.season_id)
+            .where(tuple_(SeasonTracking.user_id, SeriesSeason.media_id).in_(pairs[offset:offset + 500]),
+                SeriesSeason.episode_order == 'tmdb:aired', SeriesSeason.season_number > 0,
+                SeasonTracking.current.is_(True), SeasonTracking.completed.is_(True)))).all()
+        for user_id, media_id, season_number in rows:
+            completed.setdefault((user_id, media_id), set()).add(season_number)
+    return completed
+
+
 async def refresh_season_release_notifications(db: AsyncSession, today: date | None = None) -> dict[str, int]:
     """Observe newly confirmed season dates and create per-user inbox cards.
 
@@ -555,6 +572,7 @@ async def refresh_season_release_notifications(db: AsyncSession, today: date | N
                                          release_day.isoformat() if release_day else None))
 
     observations = await _ensure_observations(db, observation_keys)
+    completed_seasons = await completed_notice_seasons(db, observations)
     date_notices = 0
     release_notices = 0
 
@@ -583,11 +601,18 @@ async def refresh_season_release_notifications(db: AsyncSession, today: date | N
                 observation.release_processed,
                 today,
             )
-            observation.release_date = release_day.isoformat()
+            previous_season = season_number - 1
+            aired_statuses = (entry.season_list_statuses or {}).get('tmdb:aired', {})
+            caught_up = (previous_season in completed_seasons.get(pair, ())
+                         or aired_statuses.get(str(previous_season)) == 'watching')
+            # Leave a future date unacknowledged while the viewer is behind.
+            # A later scan can announce it once their earlier seasons are complete.
+            if caught_up or release_day <= today:
+                observation.release_date = release_day.isoformat()
             observation.seen_upcoming = transition["seen_upcoming"]
 
             if transition["send_date_notice"]:
-                if eligible and date_enabled:
+                if eligible and date_enabled and caught_up:
                     await _upsert_season_notice(
                         db, user_id=entry.user_id, media=media, season=season,
                         kind=SEASON_RELEASE_DATE_KIND,
@@ -597,7 +622,7 @@ async def refresh_season_release_notifications(db: AsyncSession, today: date | N
             if transition["send_release_notice"]:
                 # An exact premiere-day first scan or a previously seen future
                 # date that passed during a delayed sweep can trigger release.
-                if eligible and release_enabled:
+                if eligible and release_enabled and caught_up:
                     await _upsert_season_notice(
                         db, user_id=entry.user_id, media=media, season=season,
                         kind=SEASON_RELEASE_KIND,

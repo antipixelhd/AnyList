@@ -18,7 +18,7 @@ def candidate(native, name, **kwargs):
 class StudioDiscoveryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         search._candidate_cache._store.clear()
-        policy = patch.object(discovery, 'browse_preferences', AsyncMock(return_value={'min_popularity': 0}))
+        policy = patch.object(discovery, 'DEFAULT_MIN_POPULARITY', 0)
         policy.start(); self.addCleanup(policy.stop)
         self.filters = {'min_runtime':30, 'excluded_genres':[]}
         self.db = SimpleNamespace(get=AsyncMock(return_value=None))
@@ -108,7 +108,7 @@ class StudioDiscoveryTests(unittest.IsolatedAsyncioTestCase):
         key=evidence_key('studio',12,self.filters,True)[0]
         self.cached.return_value=({key:{'works':[{'id':1,'media_type':'movie','release_date':'2025-01-01',
                     'runtime':100,'popularity':5}], 'complete':True,'_fresh':True}},False)
-        with patch.object(discovery,'browse_preferences',AsyncMock(return_value={'min_popularity':25})):
+        with patch.object(discovery, 'DEFAULT_MIN_POPULARITY', 14):
             rows,_=await discovery.verified_studios(self.db,self.viewer,[candidate(12,'Obscure')],'key')
             self.assertEqual(rows,[])
         rows,_=await discovery.verified_studios(self.db,self.viewer,[candidate(12,'Obscure')],'key')

@@ -1798,7 +1798,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         initial=await self.client.get('/tracking/preferences')
         self.assertEqual(initial.status_code,200,initial.text)
         expected={
-            'minimum_popularity':25,'include_rereleases':False,
+            'include_rereleases':False,
             'auto_confirm':False,'combine_lists':True,
             'watch_state_sync':'conservative',
             'show_movies_series':True,'show_games':True,'show_game_achievements':True,'hide_erotic_games':True,

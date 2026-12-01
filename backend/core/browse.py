@@ -7,9 +7,11 @@ from sqlalchemy import Boolean, Float, and_, case, func, literal, or_, select, t
 from sqlalchemy.dialects.postgresql import JSONB
 
 from core import mdblist_discovery, tmdb, tracking_projection
+from core.browse_programming import exclude_wrestling_programs, wrestling_program
 from core.browse_series_seasons import attach_ranked_seasons, shows_seasons
 from core.catalog_search import matches_result_filters, apply_result_filters, has_release, release_clause, enrich_release_evidence
 from core.cinema_releases import theatrical_dates, theatrical_country_dates, has_cinema_release
+from core.discovery_policy import screen_thresholds
 from models import Media
 from models.base import MediaType
 
@@ -151,12 +153,8 @@ async def iter_browse_sections(
     filters = [section_filters(region, min_score, min_runtime, excluded_genres,
         min_votes=min_votes, min_popularity=min_popularity, require_release=require_release,
         require_poster=require_poster, **values) for _, values in specs]
-    from core.discovery_policy import viewer_policies
-    policies = await viewer_policies(db, viewer, media_type,
-        tuple(values['sort'] for values in filters), unfiltered=unfiltered)
     for values in filters:
-        policy = policies[values['sort']]
-        values.update(min_votes=policy.min_votes, min_popularity=policy.min_popularity)
+        values.update(screen_thresholds(values['sort'], unfiltered=unfiltered))
     # The feeds use the resolved policy values while the request waits.
     await db.commit()
     # Fetch remote feeds concurrently, but use the shared database session sequentially.
@@ -309,6 +307,8 @@ def local_query(
     query = select(Media).where(
         Media.media_type == MediaType(media_type), Media.adult.is_(False)
     )
+    if not term:
+        query = exclude_wrestling_programs(query, Media)
     data = Media.tmdb_data
     if require_release:
         query = query.where(release_clause(data, media_type))
@@ -561,7 +561,8 @@ async def imdb_page(
     candidates = [
         dict(row)
         for row in rows
-        if matches(row, media_type=media_type, **basic)
+        if not wrestling_program(row)
+        and matches(row, media_type=media_type, **basic)
         and anime_visible(row, show_anime)
         and (filters.get('status') not in ('airing', 'returning') or row.get('status') in (None, 'Returning Series'))
     ]
@@ -571,7 +572,7 @@ async def imdb_page(
             raw = await get(row["id"], api_key=key)
             item = {**row, **raw}
             item = {**item, "imdb_votes": row["imdb_votes"]}
-            if not matches(
+            if wrestling_program(item) or not matches(
                 item, media_type=media_type, **{**predicate, 'require_release': False}
             ) or not anime_visible(item, show_anime):
                 return None
@@ -683,13 +684,13 @@ async def remote_page(
                     if item['id'] in seen:
                         continue
                     seen.add(item['id'])
-                    if matches(item, media_type=media_type, **cheap) and anime_visible(item, show_anime):
+                    if not wrestling_program(item) and matches(item, media_type=media_type, **cheap) and anime_visible(item, show_anime):
                         batch.append(dict(item))
             if needs_details:
                 batch = await asyncio.gather(*(detail(item) for item in batch))
             if filters.get('require_release'):
                 await enrich_release_evidence(batch, media_type, key)
-            items.extend(item for item in batch if matches(item, media_type=media_type, **predicate))
+            items.extend(item for item in batch if not wrestling_program(item) and matches(item, media_type=media_type, **predicate))
             if len(items) >= PAGE_SIZE or not data['has_more']:
                 break
         return data, items
@@ -762,7 +763,7 @@ async def browse_page(
     show_season = shows_seasons(media_type, filters) if season_context_size != 0 and media_type == 'series' else None
     if (not term and filters['sort'] in ('newest', 'upcoming')) or filters.get('status') == 'upcoming' or (term and event_view):
         from core.release_browse import page as release_page
-        if term:
+        if term and filters.get('status') != 'upcoming':
             filters = {**filters, 'audience_curation': False}
         if any(isinstance(value, str) for value in filters.get('genres', [])):
             source = 'local'

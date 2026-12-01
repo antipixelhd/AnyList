@@ -1,4 +1,4 @@
-import {browseElement,browsePanelActive,setBrowsePanelUrl} from './browse-tabs';
+import {browseElement,browsePanelActive,setBrowsePanelUrl,sortAfterBrowseStatus} from './browse-tabs';
 import { bindBrowseCardActions, bindBrowseCardTouch, paintBrowseCardState, restoreBrowseItemState, type BrowseItem } from './browse-card-actions';
 import { formatDate } from './date-time';
 import { wireSearchWordCapitalization } from './search-word-capitalization';
@@ -595,7 +595,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   }
   function changed(event?: Event) {
     if (sort.value === 'upcoming' && field('status').value !== 'upcoming') {
-      if (event?.target === field('status')) sort.value = 'newest';
+      if (event?.target === field('status')) sort.value = sortAfterBrowseStatus(sort.value, field('status').value);
       else {
         field('status').value = 'upcoming';
         refreshSelect(field('status') as HTMLSelectElement);
@@ -845,6 +845,13 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       control.value = next;
       if (control instanceof HTMLSelectElement) refreshSelect(control);
       changedValues = true;
+    }
+    if (values.has('status')) {
+      const nextSort = sortAfterBrowseStatus(sort.value, field('status').value);
+      if (sort.value !== nextSort) {
+        sort.value = nextSort;
+        changedValues = true;
+      }
     }
     if (!changedValues) return;
     const genres = field('genres').value.split(',');

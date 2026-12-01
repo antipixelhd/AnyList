@@ -752,9 +752,3 @@ button:disabled {
     grid-template-columns:repeat(2,minmax(0,1fr))
   }
 }
-.unwatched-indicator {
-  display:block;
-  font-size:var(--type-caption-size);
-  color:var(--blue);
-  margin-top:4px
-}

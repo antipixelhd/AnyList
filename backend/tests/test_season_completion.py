@@ -10,6 +10,7 @@ import test_statistics_pg as fixture
 from core.season_completion import check_release_boundaries, clear_unavailable_jobs, completion_evidence, reconcile, run_batch
 from models import Media, PlaybackProgress, Rating, Show, TrackedEntry, TrackingActivity, WatchEvent, ShowEpisodePosition, UserShowEpisodeOrder
 from models.base import MediaType
+from models.tracking import SyncReview
 from models.seasons import SeasonTracking, SeasonReconcileJob, SeriesSeason
 from core.tracking_projection import activity_data
 from core.screen_list import season_row_id
@@ -260,6 +261,129 @@ class SeasonDatabaseTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         started = (await self.client.get(f'{root}/rows', params={'ids': upcoming['list_id']})).json()[0]
         self.assertEqual((started['availability_dot'], started['availability_reason']), (True, 'new_season'))
+
+    async def test_completed_series_recovers_later_seasons_without_status_overrides(self):
+        async with self.Session() as db:
+            media = await db.get(Media, self.series_id)
+            media.tmdb_data = {**media.tmdb_data, 'seasons': [
+                {'season_number': n, 'episode_count': 2} for n in (1, 2, 3, 4)]}
+            entry = await db.scalar(select(TrackedEntry).where(TrackedEntry.media_id == self.series_id,
+                TrackedEntry.user_id == self.user_id))
+            entry.progress = 3
+            await db.execute(delete(WatchEvent).where(WatchEvent.media_id == self.episode_ids[-1]))
+            for number, watched in ((1, 2), (2, 1), (3, 0), (4, 0)):
+                season = SeriesSeason(media_id=self.series_id, episode_order='tmdb:aired', season_number=number,
+                    membership_key=str(number), episode_ids=self.episode_ids[2*(number-1):2*number],
+                    metadata_payload={'episode_count': 2})
+                db.add(season)
+                await db.flush()
+                db.add(SeasonTracking(user_id=self.user_id, season_id=season.id, watched_episodes=watched,
+                    completed=number == 1, current=True))
+            await db.commit()
+
+        root = f'/tracking/profile/{self.viewer.username}/series'
+        watching, planning = (season_row_id(self.series_id, n) for n in (2, 3))
+        page = (await self.client.get(f'{root}/list')).json()
+        self.assertEqual(page['group_counts'], {'completed': 1, 'watching': 1, 'planning': 1})
+        index = (await self.client.get(f'{root}/index')).json()['results']
+        self.assertEqual({(row[0], row[2]) for row in index},
+            {(self.series_id, 'completed'), (watching, 'watching'), (planning, 'planning')})
+        rows = (await self.client.get(f'{root}/rows', params=[('ids', watching), ('ids', planning)])).json()
+        self.assertEqual([(row['list_season']['number'], row['status']) for row in rows],
+            [(2, 'watching'), (3, 'planning')])
+
+        async with self.Session() as db:
+            await db.execute(update(TrackedEntry).where(TrackedEntry.media_id == self.series_id,
+                TrackedEntry.user_id == self.user_id).values(season_list_statuses={'tmdb:aired': {'2': 'paused'}}))
+            await db.commit()
+        page = (await self.client.get(f'{root}/list')).json()
+        self.assertEqual(page['group_counts'], {'completed': 1, 'paused': 1, 'planning': 1})
+
+    async def test_season_notices_require_watching_or_completed_previous_season(self):
+        from core.season_releases import refresh_season_release_notifications
+
+        premiere = date(2027, 1, 10)
+        before = premiere - timedelta(days=1)
+        async with self.Session() as db:
+            media = await db.get(Media, self.series_id)
+            media.tmdb_data = {**media.tmdb_data, 'seasons': [
+                {'season_number': 1, 'episode_count': 2, 'air_date': '2020-01-01'},
+                {'season_number': 2, 'episode_count': 2, 'air_date': premiere.isoformat()}]}
+            season = SeriesSeason(media_id=self.series_id, episode_order='tmdb:aired', season_number=1,
+                membership_key='first-season', episode_ids=self.episode_ids[:2])
+            db.add(season)
+            await db.flush()
+            tracking = SeasonTracking(user_id=self.user_id, season_id=season.id, watched_episodes=1,
+                completed=False, current=True)
+            db.add(tracking)
+            await db.execute(delete(WatchEvent).where(WatchEvent.media_id.in_(self.episode_ids[1:])))
+            await db.commit()
+            self.assertEqual(await refresh_season_release_notifications(db, before),
+                {'date_notices': 0, 'release_notices': 0})
+            entry = await db.scalar(select(TrackedEntry).where(TrackedEntry.media_id == self.series_id,
+                TrackedEntry.user_id == self.user_id))
+            entry.season_list_statuses = {'tmdb:aired': {'1': 'watching'}}
+            await db.commit()
+            self.assertEqual(await refresh_season_release_notifications(db, before),
+                {'date_notices': 1, 'release_notices': 0})
+            entry.season_list_statuses = None
+            tracking.watched_episodes, tracking.completed = 2, True
+            db.add(WatchEvent(user_id=self.user_id, media_id=self.episode_ids[1], completed=True,
+                watched_at=datetime(2024, 1, 1)))
+            await db.commit()
+            self.assertEqual(await refresh_season_release_notifications(db, before),
+                {'date_notices': 0, 'release_notices': 0})
+            self.assertEqual(await refresh_season_release_notifications(db, premiere),
+                {'date_notices': 0, 'release_notices': 1})
+            self.assertEqual(await refresh_season_release_notifications(db, premiere),
+                {'date_notices': 0, 'release_notices': 0})
+
+            next_premiere = premiere + timedelta(days=7)
+            media.tmdb_data = {**media.tmdb_data, 'seasons': [*media.tmdb_data['seasons'],
+                {'season_number': 3, 'episode_count': 2, 'air_date': next_premiere.isoformat()}]}
+            await db.commit()
+            self.assertEqual(await refresh_season_release_notifications(db, next_premiere - timedelta(days=1)),
+                {'date_notices': 0, 'release_notices': 0})
+            self.assertEqual(await refresh_season_release_notifications(db, next_premiere),
+                {'date_notices': 0, 'release_notices': 0})
+
+    async def test_release_notice_saves_only_the_named_season_and_filters_stale_actions(self):
+        async with self.Session() as db:
+            entry = await db.scalar(select(TrackedEntry).where(TrackedEntry.media_id == self.series_id,
+                TrackedEntry.user_id == self.user_id))
+            entry.progress = 2
+            await db.execute(delete(WatchEvent).where(WatchEvent.media_id.in_(self.episode_ids[2:])))
+            notices = [SyncReview(user_id=self.user_id, media_id=self.series_id, season_number=2,
+                kind='new_season_release', message='Season 2 is releasing') for _ in range(3)]
+            db.add_all(notices)
+            await db.flush()
+            first, second, third = [notice.id for notice in notices]
+            await db.commit()
+
+        inbox = '/tracking/recent-events'
+        root = f'/tracking/profile/{self.viewer.username}/series'
+        editor = f'/tracking/entry/{self.series_id}/series-editor'
+        async def actions(notice_id):
+            events = (await self.client.get(inbox)).json()['results']
+            return next(item['season_actions'] for item in events if item['id'] == notice_id)
+
+        self.assertEqual(await actions(first), ['add_watching', 'add_planning'])
+        for notice_id, status in ((first, 'planning'), (second, 'watching')):
+            response = await self.client.post(f'{inbox}/{notice_id}', json={'action': f'add_{status}'})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['season_entry']['status'], 'completed')
+            seasons = (await self.client.get(editor)).json()['seasons']
+            self.assertEqual(seasons[1]['status'], status)
+            rows = (await self.client.get(f'{root}/list', params={'status': status})).json()['results']
+            self.assertEqual([(row['list_season']['number'], row['status']) for row in rows], [(2, status)])
+            if status == 'planning':
+                self.assertEqual(await actions(second), ['add_watching'])
+                self.assertEqual((await self.client.post(f'{inbox}/{second}',
+                    json={'action': 'add_planning'})).status_code, 409)
+
+        self.assertEqual(await actions(third), [])
+        for action in ('add_watching', 'add_planning'):
+            self.assertEqual((await self.client.post(f'{inbox}/{third}', json={'action': action})).status_code, 409)
 
     async def test_batch_progress_preserves_watch_evidence_and_requires_a_current_revision(self):
         first, second, third, fourth = self.episode_ids

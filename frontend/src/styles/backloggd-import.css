@@ -1,5 +1,5 @@
 [data-backloggd-import] [hidden] { display:none; }
-.backloggd-trigger img { border-radius:8px; }
+[data-backloggd-import] .import-provider-mark img { border-radius:8px; }
 .backloggd-content .backloggd-upload {
   display:grid;
   place-content:center;
@@ -126,6 +126,19 @@
         .backloggd-status-controls select:open::picker(select) { opacity:0; scale:.98; }
       }
     }
+  }
+}
+@media (width > 650px) {
+  .backloggd-status-controls {
+    grid-template-columns:auto auto auto auto minmax(44px,1fr);
+    column-gap:0;
+  }
+  .backloggd-status-controls > label,
+  .backloggd-status-arrow { margin-inline-end:6px; }
+  .backloggd-status-controls select {
+    inline-size:auto;
+    field-sizing:content;
+    gap:8px;
   }
 }
 .backloggd-warning button {

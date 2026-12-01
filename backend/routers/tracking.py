@@ -2,7 +2,8 @@
 from core.api_roles import reader
 from core.profile_images import background_url as profile_background_url
 import asyncio
-from core.catalog_search import result_filters, browse_preferences
+from core.catalog_search import result_filters
+from core.discovery_policy import screen_thresholds
 from core.contributor_browse import StaffJob
 from core import settings_store, season_releases, tracking_projection
 import base64
@@ -146,7 +147,6 @@ class PreferencePatch(BaseModel):
     new_season_releases: bool | None = None
     remove_specials_seasons: bool | None = None
     include_rereleases: bool | None = None
-    minimum_popularity: float | None = Field(None, ge=0, le=1000000, allow_inf_nan=False)
     game_min_ratings: int | None = Field(None, ge=0, le=10_000_000, strict=True)
     game_min_follows: int | None = Field(None, ge=0, le=10_000_000, strict=True)
     game_upcoming_min_follows: int | None = Field(None, ge=0, le=10_000_000, strict=True)
@@ -172,7 +172,7 @@ async def set_preferences(body: PreferencePatch, background_tasks: BackgroundTas
     from core.game_browse_policy import AI_KEYWORDS, DEFAULTS
     from models.users import UserSettings
 
-    json_fields = {'show_list_counts','include_rereleases','minimum_popularity','hide_erotic_games','watch_state_sync',
+    json_fields = {'show_list_counts','include_rereleases','hide_erotic_games','watch_state_sync',
         'auto_approve_uncertain_resume',*DEFAULTS,*AI_KEYWORDS}
     changes = body.model_dump(exclude_unset=True)
     for name, value in changes.items():
@@ -225,7 +225,7 @@ async def upcoming_seasons(db: AsyncSession = Depends(get_db, scope="function"),
     return {'results': results}
 
 
-from core.notification_feed import review_priority, connection_failure_events, review_data
+from core.notification_feed import review_priority, connection_failure_events, review_feed_data
 
 
 def group_outbound_delivery(stream_actions, cloud_actions, review_rows, markers, connection_names,
@@ -373,7 +373,7 @@ async def recent_events(db: AsyncSession = Depends(get_db, scope="function"), vi
     outbound=group_outbound_delivery(actions,cloud_actions,outbound_review_rows,markers,connection_names,
         library_actions,watch_intents)
     from core.watch_removal_reviews import project_watch_reviews
-    results = await project_watch_reviews(db, rows, [review_data(r,m) for r,m in rows],
+    results = await project_watch_reviews(db, rows, await review_feed_data(db, viewer.id, rows),
         {row.id: row.type for row in connections})
     pending = sum(event['state'] == 'pending' for event in results) + len(failure_events) + len(import_events)
     return {'pending':pending,'outbound':outbound,'results':import_events+failure_events+results}
@@ -471,11 +471,21 @@ async def resolve_event(event_id:int,body:ReviewResolution,background_tasks:Back
     if event.kind in {'new_season_release_date','new_season_release'}:
         if event.kind != 'new_season_release' or body.action not in {'add_watching','add_planning'}:
             raise HTTPException(422,'Dismiss this season notice or choose a release action')
-        target_status = TrackingStatus.watching if body.action == 'add_watching' else TrackingStatus.planning
-        event.state='confirmed'
-        event.dismissed_at=datetime.utcnow()
-        await save_entry(event.media_id, EntryPatch(status=target_status), background_tasks, db, viewer)
-        return {'state':event.state}
+        from core.notification_feed import season_release_actions
+        media = await db.get(Media, event.media_id) if event.media_id else None
+        actions = await season_release_actions(db, viewer.id, [(event, media)])
+        if body.action not in actions.get(event.id, []):
+            raise HTTPException(409, 'This season action is no longer available. Refresh notifications and try again.')
+        context = await series_editor_context(db, media, viewer.id)
+        if context.order != 'tmdb:aired':
+            raise HTTPException(409, 'The episode order changed. Refresh notifications and try again.')
+        status = 'watching' if body.action == 'add_watching' else 'planning'
+        patch = SeriesEditorPatch(order=context.order, revision=context.revision,
+                                  season_statuses={event.season_number: status})
+        event.state = 'confirmed'
+        event.dismissed_at = datetime.utcnow()
+        entry = await save_entry(media.id, EntryPatch(series_editor=patch), background_tasks, db, viewer)
+        return {'state': event.state, 'season_entry': entry}
     dispatch_hidden_status = False
     if body.action in {'add_watching','add_planning'}:
         raise HTTPException(422,'Release actions are only available on a new season notice')
@@ -1574,6 +1584,7 @@ async def browse(q: str = Query('', max_length=200), media_type: Literal['movie'
                  cursor: Annotated[str | None, Query(max_length=160)] = None,
                  db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from core.browse import browse_page, MOVIE_GENRES, TV_GENRES
+    from core.chronological_discovery import upcoming_request
     from core.external_scores import effective_mdblist_key
     from core.browse_cursor import decode_search_cursor
     try:
@@ -1597,13 +1608,14 @@ async def browse(q: str = Query('', max_length=200), media_type: Literal['movie'
     mdblist_key = await effective_mdblist_key(db, None) or (
         await effective_mdblist_key(db, viewer.id) if viewer else None
     )
+    upcoming = upcoming_request({'status': status, 'sort': sort})
     try:
         return await browse_page(db, viewer, term=q.strip(), media_type=media_type, page=page, source=source, cursor=positions, event_view=timeline,
             season_context_size=None,
             show_anime=await anime_is_visible(db), key=key, mdblist_key=mdblist_key, genres=genre_ids,
             start=start.isoformat() if start else None, end=end.isoformat() if end else None,
-            status=status, provider=provider, region=region, sort=sort, **({'min_runtime': 0, 'excluded_genres': []} if unfiltered else await result_filters(db, viewer)),
-            **(await browse_preferences(db, viewer, media_type, 'search' if q.strip() else 'upcoming' if status == 'upcoming' else sort, unfiltered=unfiltered)),
+            status=status, provider=provider, region=region, sort=sort, **({'min_runtime': 0, 'excluded_genres': []} if unfiltered or upcoming else await result_filters(db, viewer)),
+            **screen_thresholds('upcoming' if upcoming else 'search' if q.strip() else sort, unfiltered=unfiltered),
             min_score=min_score, cinema=cinema and media_type=='movie', audience_curation=not unfiltered,
             include_returning=include_returning, include_rereleases=include_rereleases,
             cinema_country=country if cinema and media_type=='movie' else None)
@@ -1625,7 +1637,7 @@ async def catalog(q: str = "", media_type: Literal["movie", "series"] = "movie",
         genres=[], start=None, end=None, status='', provider=None, region=region or 'US',
         sort='popular' if term else 'title', audience_curation=not unfiltered,
         **({'min_runtime': 0, 'excluded_genres': []} if unfiltered else await result_filters(db, viewer)),
-        **(await browse_preferences(db, viewer, media_type, 'search', unfiltered=unfiltered)))
+        **screen_thresholds('search', unfiltered=unfiltered))
     result = await browse_page(db, viewer, page=1, source='' if term else 'local', **filters)
     if scan_empty and term:
         from core.browse_cursor import decode_search_cursor

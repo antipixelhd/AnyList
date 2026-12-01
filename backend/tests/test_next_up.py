@@ -400,6 +400,19 @@ class ApplyShowMetadataSnapshotTests(unittest.TestCase):
         self.assertIsNotNone(refreshed.tzinfo)
         self.assertLess((datetime.now(timezone.utc) - refreshed).total_seconds(), 60)
 
+    def test_show_refresh_distinguishes_missing_and_empty_provider_offers(self):
+        from core.show_metadata import apply_show_metadata
+
+        show = self._Show()
+        apply_show_metadata(show, {'watch/providers': {'results': {
+            'DE': {'flatrate': [{'provider_id': 350}]}, 'US': {'link': 'link-only'},
+        }}})
+        self.assertEqual(show.tmdb_data['watch_provider_countries'], ['DE'])
+        apply_show_metadata(show, {})
+        self.assertEqual(show.tmdb_data['watch_provider_countries'], ['DE'])
+        apply_show_metadata(show, {'watch/providers': {'results': {}}})
+        self.assertEqual(show.tmdb_data['watch_provider_countries'], [])
+
     def test_snapshot_always_has_seasons_key(self):
         # The finals branch of _next_up_needs_live_fetch uses "seasons" being
         # absent as "never snapshotted, fetch once" - so a rebuild for a show

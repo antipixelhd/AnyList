@@ -9,6 +9,9 @@ export type NotificationSnapshot = {
 
 export const isNewSeasonReleaseDate = (event: any) => event.kind === 'new_season_release_date';
 export const isNewSeasonRelease = (event: any) => event.kind === 'new_season_release';
+export const canUseSeasonAction = (event: any, action: 'add_watching' | 'add_planning') =>
+  isNewSeasonRelease(event) && event.state === 'pending' && event.season_actions?.includes(action) === true;
+
 export const isSeasonReleaseNotification = (event: any) => isNewSeasonReleaseDate(event) || isNewSeasonRelease(event);
 export const isSeasonRating = (event:any) => event.kind==='rating_needed' && Number(event.season_number)>0;
 // Keep each request independently actionable while presenting a final season
@@ -153,7 +156,7 @@ export function notificationVersion(value: any, kind: 'event' | 'outbound') {
         id: value.id, kind: value.kind, state: value.state, provider: value.provider,
         message: value.message, previous_status: value.previous_status, proposed_status: value.proposed_status,
         previous_score: value.previous_score, proposed_score: value.proposed_score, season_number: value.season_number,
-        priority: value.priority, dismissible: value.dismissible, payload: value.payload, series_rating_request:value.series_rating_request,
+        priority: value.priority, dismissible: value.dismissible, season_actions: value.season_actions, payload: value.payload, series_rating_request:value.series_rating_request,
         media: value.media && { id: value.media.id, title: value.media.title, type: value.media.type, poster: value.media.poster,
           runtime:value.media.runtime,year:value.media.year,season_count:value.media.season_count,episode_count:value.media.episode_count },
       }

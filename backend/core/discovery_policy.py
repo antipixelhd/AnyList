@@ -3,6 +3,10 @@ from dataclasses import dataclass
 import math
 
 
+DEFAULT_MIN_POPULARITY = 14
+DEFAULT_MIN_VOTES = 250
+
+
 def numeric(value):
     try:
         result = float(value)
@@ -40,40 +44,7 @@ class DiscoveryPolicy:
         return or_(*clauses) if clauses else true()
 
 
-def tuning(preferences, media_type, surface, minimum_votes=250):
-    """Votes OR popularity qualify on every surface; zero disables that threshold.
-
-    discovery_tuning: {newest: {series: {min_votes: 0}}}
-    Missing evidence cannot satisfy an enabled threshold. Both disabled allows all.
-    """
-    config = preferences.get('discovery_tuning', {}) if isinstance(preferences, dict) else {}
-    config = config.get(surface, {}) if isinstance(config, dict) else {}
-    config = config.get(media_type, {}) if isinstance(config, dict) else {}
-    if not isinstance(config, dict):
-        config = {}
-    votes = numeric(config.get('min_votes', minimum_votes)) or 0
-    popularity = numeric(preferences.get('minimum_popularity', 25) if isinstance(preferences, dict) else 25)
-    if popularity is None:
-        popularity = 25
-    return DiscoveryPolicy(int(min(votes, 10_000_000)), min(popularity, 1_000_000))
-
-
-async def viewer_policy(db, viewer, media_type, surface, *, unfiltered=False):
-    return (await viewer_policies(db, viewer, media_type, (surface,), unfiltered=unfiltered))[surface]
-
-
-async def viewer_policies(db, viewer, media_type, surfaces, *, unfiltered=False):
-    """Read one policy context for all sections, without caching private state."""
-    if unfiltered:
-        return {surface: DiscoveryPolicy() for surface in surfaces}
-    from sqlalchemy import select
-    from models.profile import UserProfileData
-    from models.users import User, UserSettings
-    votes, preferences = 250, {}
-    if viewer:
-        row = (await db.execute(select(UserProfileData.minimum_votes, UserSettings.preferences)
-            .select_from(User).outerjoin(UserProfileData, UserProfileData.user_id == User.id)
-            .outerjoin(UserSettings, UserSettings.user_id == User.id).where(User.id == viewer.id))).first()
-        if row:
-            votes, preferences = row[0] if row[0] is not None else 250, row[1] or {}
-    return {surface: tuning(preferences, media_type, surface, votes) for surface in surfaces}
+def screen_thresholds(surface, *, unfiltered=False):
+    if unfiltered or surface == 'upcoming':
+        return {'min_votes': 0, 'min_popularity': 0}
+    return {'min_votes': DEFAULT_MIN_VOTES, 'min_popularity': DEFAULT_MIN_POPULARITY}
