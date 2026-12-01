@@ -4,6 +4,10 @@ The owner approved the Phase 1 handoff. Implementation can begin on beta with th
 
 Resume from the latest checkpoint in the [progress log](PROGRESS.md).
 
+## Goal
+
+Maximize the number of concurrent active users the current VPS can support at the agreed responsiveness, reliability, correctness and privacy thresholds. Use the [capacity criteria](1.3-acceptance.md) to compare successful journeys per second and the highest usable concurrency. Treat the 3× throughput target as a minimum. Consider changes to both delivery and API design when they reduce total work for the same user journey.
+
 | Phase | Required reference | Exit |
 | --- | --- | --- |
 | 1. Define boundaries and hand off | [1.1 Route decisions](1.1-routes.md), [1.2 Refresh rules](1.2-refresh.md), [1.3 Acceptance](1.3-acceptance.md) | Owner approves coverage, route-and-method dispositions, field policies, budgets and milestones. |
@@ -13,3 +17,5 @@ Resume from the latest checkpoint in the [progress log](PROGRESS.md).
 | 5. Optional image delivery study | Deferred until earlier phases demonstrate the benefits on beta | Decide then whether to investigate image-byte caching, mobile/desktop resolutions and WebP. This plan covers metadata and URLs only. |
 
 Use each milestone file independently. The route inventory identifies the owning milestone. Expand a package into numbered child steps before implementation.
+
+Apply the [shared delivery rules](1.1-routes.md#delivery-for-page-milestones) across page milestones. Every milestone requiring manual verification uses the [Sol loop and owner sign-off](1.3-acceptance.md#manual-verification) before it can close.
