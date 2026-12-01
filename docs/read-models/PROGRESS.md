@@ -43,4 +43,4 @@
 
 **Status** Planned.
 
-- Owner requested a [disposable stress comparison and decision](2.6-profile.md#265-evaluate-reuse-of-the-viewers-favorites-and-list-state) before adopting a favorites or list cache. Test the value of removing detail reads first. Evaluate reload and TTL revalidation only if the savings justify it. Cross-device messaging is out of scope. No benchmark or implementation has started. Run this work when 2.6 is reached.
+- Owner requested a [disposable stress comparison and decision](2.6-profile.md#265-evaluate-reuse-of-the-viewers-favorites-and-list-state) before adopting a viewer-state cache. Start with favorites and measure the value of removing detail reads. If reload and TTL revalidation prove worthwhile, evaluate followed-account IDs and the viewer's own on-demand scores separately. Keep follow and visibility checks current when delivering other people's scores. Cross-device messaging is out of scope. No benchmark or implementation has started. Run this work when 2.6 is reached.
