@@ -1,0 +1,180 @@
+import { browser } from 'k6/browser';
+import { SharedArray } from 'k6/data';
+import exec from 'k6/execution';
+import http from 'k6/http';
+import { Counter, Rate, Trend } from 'k6/metrics';
+import { sleep } from 'k6';
+
+const origin = 'http://127.0.0.1:57641';
+const fixture = JSON.parse(open(__ENV.STRESS_FIXTURE));
+const accounts = new SharedArray('synthetic accounts', () => fixture.users);
+const media = new SharedArray('screen IDs', () => fixture.media);
+const users = Number(__ENV.STRESS_VUS);
+const seconds = Number(__ENV.STRESS_SECONDS);
+const coldStart = Number(__ENV.STRESS_COLD_START);
+const probeStart = Number(__ENV.STRESS_PROBE_START);
+const journeys = [
+  'detail_warm', 'browse', 'detail_warm', 'search', 'detail_warm',
+  'profile', 'detail_warm', 'edit', 'detail_warm', 'detail_cold',
+  'browse', 'detail_warm', 'search', 'detail_warm', 'profile',
+  'detail_warm', 'edit', 'detail_warm', 'search', 'browse',
+];
+const probeJourneys = ['detail_warm', 'search', 'browse', 'profile', 'edit', 'detail_cold'];
+const httpStarted = new Counter('journey_started');
+const httpFailed = new Rate('journey_failed');
+const httpTime = new Trend('journey_ms', true);
+const browserFailed = new Rate('browser_failed');
+const firstContent = new Trend('first_content_ms', true);
+const coldComplete = new Trend('cold_complete_ms', true);
+
+export const options = {
+  scenarios: {
+    load: {
+      executor: 'constant-vus', exec: 'load', vus: users,
+      duration: seconds + 's', gracefulStop: '20s',
+    },
+    probe: {
+      executor: 'constant-vus', exec: 'probe', vus: 1,
+      duration: seconds + 's', gracefulStop: '20s', options: { browser: { type: 'chromium' } },
+    },
+  },
+  systemTags: ['scenario', 'status', 'method', 'name'],
+  summaryTrendStats: ['count', 'med', 'p(95)', 'max'],
+  thresholds: Object.fromEntries(probeJourneys.flatMap(journey => [
+    [`journey_started{journey:${journey}}`, ['count>0']],
+    [`journey_failed{journey:${journey}}`, ['rate<0.01']],
+    [`journey_ms{journey:${journey}}`, ['p(95)>=0']],
+    [`browser_failed{journey:${journey}}`, ['rate<0.01']],
+    [`first_content_ms{journey:${journey}}`, ['p(95)>0']],
+  ])),
+};
+
+function request(user, name, path, body = null) {
+  const headers = { Cookie: 'token=' + user.token, Origin: origin, Referer: origin + '/browse' };
+  if (body) headers['Content-Type'] = 'application/json';
+  return http.request(body ? 'PATCH' : 'GET', origin + path, body && JSON.stringify(body), {
+    headers, tags: { name }, timeout: '8s', redirects: 0,
+  });
+}
+
+function expectedTitle(index) {
+  return 'Stress Atlas ' + (8000000 + index);
+}
+
+function warmIndex(turn) {
+  return Math.floor(turn / journeys.length + turn) % 12;
+}
+
+function searchIndex(turn) {
+  // Only movies, separate from the detail, edit and browser cold pools.
+  return 60 + (turn % 12) + Math.floor((turn % 12) / 4);
+}
+
+function listPath(user) {
+  return '/user/' + user.username + '/movies';
+}
+
+function exercise(user, journey, turn) {
+  const proxy = '/api/proxy/tracking';
+  if (journey === 'detail_warm' || journey === 'detail_cold') {
+    const index = journey === 'detail_cold' ? coldStart + Math.floor(turn / journeys.length) : warmIndex(turn);
+    if (journey === 'detail_cold' && index >= probeStart) throw new Error('HTTP cold pool exhausted');
+    const id = media[index];
+    const page = request(user, journey, '/title/' + id);
+    if (page.status !== 200 || !page.body.includes(expectedTitle(index))) return false;
+    const people = request(user, 'detail_people', proxy + '/title/' + id + '/people');
+    return people.status === 200 && people.json() !== null;
+  }
+  if (journey === 'browse' || journey === 'search') {
+    const search = journey === 'search' ? expectedTitle(searchIndex(turn)) : '';
+    const query = '&sort=popular' + (search ? '&q=' + encodeURIComponent(search) : '');
+    if (request(user, journey + '_shell', '/browse?type=movie' + query).status !== 200) return false;
+    const response = request(user, journey, proxy + '/browse?media_type=movie&region=US' + query);
+    return response.status === 200 && response.json('results').some(row =>
+      search ? row.title === search : row.title?.startsWith('Stress Atlas'));
+  }
+  if (journey === 'profile') {
+    const response = request(user, journey, listPath(user));
+    return response.status === 200 && /data-list-title-label>Stress Atlas /.test(response.body);
+  }
+  const index = 5000 + (exec.vu.idInTest * 13 % 1000);
+  const notes = 'Baseline edit ' + turn;
+  const response = request(user, journey, proxy + '/entry/' + media[index], {
+    notes, manual_score: 7.5, status: 'planning',
+  });
+  return response.status === 200 && response.json('notes') === notes;
+}
+
+export function load() {
+  const turn = exec.scenario.iterationInTest;
+  const journey = journeys[turn % journeys.length];
+  const tags = { journey };
+  const user = accounts[exec.vu.idInTest - 1];
+  const started = Date.now();
+  httpStarted.add(1, tags);
+  let success = false;
+  try {
+    success = exercise(user, journey, turn);
+  } finally {
+    httpTime.add(Date.now() - started, tags);
+    httpFailed.add(!success, tags);
+    sleep(3.5);
+  }
+}
+
+export async function probe() {
+  const turn = exec.scenario.iterationInTest;
+  const journey = probeJourneys[turn % probeJourneys.length];
+  const user = accounts[accounts.length - 1];
+  const page = await browser.newPage();
+  const context = page.context();
+  const tags = { journey };
+  let success = false;
+  try {
+    await context.addCookies([{ name: 'token', value: user.token, url: origin }]);
+    let path, selector, expected;
+    if (journey === 'detail_warm' || journey === 'detail_cold') {
+      const index = journey === 'detail_cold' ? probeStart + Math.floor(turn / probeJourneys.length) : warmIndex(turn);
+      if (journey === 'detail_cold' && index >= probeStart + 32) throw new Error('Browser cold pool exhausted');
+      path = '/title/' + media[index];
+      selector = '[data-media-detail] .detail-heading h1';
+      expected = expectedTitle(index);
+    } else if (journey === 'profile' || journey === 'edit') {
+      path = listPath(user);
+      selector = '#entry-groups .entry-title-link';
+    } else {
+      const search = journey === 'search' ? expectedTitle(searchIndex(turn)) : '';
+      path = '/browse?type=movie&sort=popular' + (search ? '&q=' + encodeURIComponent(search) : '');
+      selector = '[data-browse-region] .browse-card-title-row a';
+      expected = search || 'Stress Atlas';
+    }
+    let started = Date.now();
+    const response = await page.goto(origin + path, { waitUntil: 'domcontentloaded', timeout: 8000 });
+    if (!response || response.status() !== 200) throw new Error('Navigation failed');
+    const content = page.locator(selector).nth(0);
+    await content.waitFor({ state: 'visible', timeout: 8000 });
+    if (expected && !(await content.textContent()).includes(expected)) throw new Error('Wrong visible content');
+    if (journey === 'edit') {
+      started = Date.now();
+      await page.locator('#entry-groups [data-edit-entry]').nth(0).click({ timeout: 8000 });
+      await page.locator('#tracking-editor[open] textarea[name="notes"]').waitFor({ state: 'visible', timeout: 8000 });
+    }
+    firstContent.add(Date.now() - started, tags);
+    if (journey === 'detail_cold') {
+      await page.locator('#detail-synopsis:not([aria-busy="true"])').waitFor({ state: 'visible', timeout: 8000 });
+      await page.locator('[data-credit-preview] .detail-person-skeleton').nth(0).waitFor({ state: 'hidden', timeout: 8000 });
+      coldComplete.add(Date.now() - started);
+    }
+    success = true;
+  } catch (error) {
+    console.warn(journey + ': ' + String(error));
+  } finally {
+    browserFailed.add(!success, tags);
+    await page.close();
+    sleep(0.5);
+  }
+}
+
+export function handleSummary(data) {
+  return { [__ENV.STRESS_K6_SUMMARY]: JSON.stringify(data) };
+}

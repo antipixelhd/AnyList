@@ -2,6 +2,8 @@
 
 The owner approved the Phase 1 handoff. Implementation can begin on beta with the [pre-migration baseline](1.3-acceptance.md), followed by [2.1 Foundation](2.2-movies.md). Resolve measurement-dependent choices in their owning milestone. All implementation and publication run on the current VPS. Existing sessions, access settings, appearance, interactions and canonical identities remain part of every milestone's acceptance criteria.
 
+Resume from the latest checkpoint in the [progress log](PROGRESS.md).
+
 | Phase | Required reference | Exit |
 | --- | --- | --- |
 | 1. Define boundaries and hand off | [1.1 Route decisions](1.1-routes.md), [1.2 Refresh rules](1.2-refresh.md), [1.3 Acceptance](1.3-acceptance.md) | Owner approves coverage, route-and-method dispositions, field policies, budgets and milestones. |

@@ -109,3 +109,50 @@ before starting updated workers. Regression tests retain transaction cutoffs,
 private viewer state, cancellation and migrated expression-index compatibility.
 
 [Recorded results and verification limits](RESULTS.md)
+
+## Read-model capacity baseline
+
+The [migration plan](../../docs/read-models/1.3-acceptance.md) uses the same
+isolated runner, synthetic providers, host guard and production Astro entry
+points. Provision the reference app at `7dd0439c` with its frozen Python
+lockfile and `npm ci`. Overlay this workload and runner when using the pinned
+reference. Use k6 v2.3.0 and Playwright's Chromium headless shell from
+`playwright@1.58.2` (Chromium revision 1208). Set `STRESS_K6` and
+`K6_BROWSER_EXECUTABLE_PATH` to their absolute paths. On the VPS pass
+`K6_BROWSER_ARGS=no-sandbox,disable-dev-shm-usage,host-resolver-rules=MAP * ~NOTFOUND`
+inside the unprivileged, private network systemd unit. The resolver rule fails
+synthetic CDN names immediately while the lab uses a loopback IP. For Linux arm64 the
+[k6 release archive](https://github.com/grafana/k6/releases/tag/v2.3.0) has
+SHA-256 `5ca3433e8201da72a284aaa241a1bb5fb47f4abb4e384d39410ddd8062f49b90`.
+
+Use the systemd limits in the example with 2,001 synthetic accounts, 200
+screen entries per account, 24 game entries per account, ranking evidence,
+two readers and an external catalogue owner. Keep the 10+10 connection pools
+and one sync slot. Run `--split-catalogue --read-model-baseline`. Add
+`--smoke` with at least five accounts to calibrate the driver on a disposable
+fixture before measurement. Retain the full-run `seed.dump` and fixture
+manifest privately. Restore the logical dump to a freshly initialized private
+PostgreSQL instance before the candidate arm, then use `STRESS_REUSE=1` and
+`STRESS_MIGRATE=1` to refresh sessions and apply candidate migrations. The
+fixture manifest contains synthetic credentials.
+
+Each measured level lasts 60 seconds with a 30-second cooldown and 3.5
+seconds of think time after each HTTP journey. A repeatable 20-iteration
+sequence assigns nine warm screen details (movie and series), one cold
+screen detail, three browse, three direct search, two profile lists and two
+edits. Cold IDs have local metadata, are first visits to their detail route,
+and come from disjoint pools for each level and the browser. The browser
+probes the corresponding visible results and editor controls from a
+dedicated account. It measures the cold detail overview and cast preview
+separately. The one-user sample is a serial HTTP reference with one browser
+probe in parallel. Optional galleries and real CDN transfer are outside the
+measurement.
+
+Use per-journey failure below 1%, first-content p95 below 2 seconds and
+return to the pre-stage sync backlog after cooldown as escalation criteria.
+Report first-content p95 over one second and cold completion p95 over three
+and five seconds separately. The capacity goal is 3x successful journeys/s
+at equal responsiveness and reliability with the same VPS resource limits.
+Capture the paired stage JSONL and host monitor before comparing. SQL bytes
+report PostgreSQL buffer work and WAL, and HTTP timings measure an entire
+journey. Report browser first-content and cold completion independently.

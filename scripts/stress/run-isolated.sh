@@ -31,6 +31,11 @@ if (( split_catalogue )); then
 else
     export CATALOGUE_WORKER_MODE=embedded
 fi
+baseline=0
+if [[ ${1:-} == '--read-model-baseline' ]]; then
+    baseline=1
+    shift
+fi
 if [[ ${STRESS_REUSE:-0} == 1 ]]; then
     test -f "$state/fixture.json"
 else
@@ -69,6 +74,9 @@ else
     (cd "$root/backend" && "$python" -m alembic upgrade head) >"$state/migrations.log" 2>&1
     "$pg/psql" -X -q -d anylist_test_stress -c 'CREATE SCHEMA stress_metrics; CREATE EXTENSION pg_stat_statements WITH SCHEMA stress_metrics;'
     "$python" "$root/scripts/stress/fixture.py" "$state/fixture.json" "${STRESS_ACCOUNTS:-400}"
+    if (( baseline )) && [[ ${1:-} != '--smoke' ]]; then
+        "$pg/pg_dump" -Fc -d anylist_test_stress -f "$state/seed.dump"
+    fi
 fi
 "$python" "$root/scripts/stress/server.py" jellyfin >"$state/jellyfin.log" 2>&1 &
 fixture_pid=$!
@@ -94,6 +102,12 @@ for attempt in $(seq 1 40); do
 done
 test "$ready" = 1
 "$python" "$root/scripts/stress/load.py" "$state/fixture.json" "$state/unused.jsonl" --smoke
+if (( baseline )); then
+    "$python" "$root/scripts/stress/read-model-baseline.py" "$state" "$@" &
+    load_pid=$!
+    wait "$load_pid"
+    exit
+fi
 if [[ ${1:-} == '--smoke' ]]; then exit 0; fi
 "$pg/psql" -X -q -d anylist_test_stress -c 'SELECT stress_metrics.pg_stat_statements_reset();' >/dev/null
 
