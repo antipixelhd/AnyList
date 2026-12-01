@@ -18,7 +18,7 @@ _MEDIA = ('media_type', 'tmdb_id', 'tvdb_id', 'imdb_id', 'title', 'original_titl
           'rt_critic_score', 'rt_audience_score', 'tagline', 'status', 'adult',
           "tmdb_data - ARRAY['tracking_catalogue_refreshed_at', 'tracking_episode_ids', "
           "'tracking_episode_details_version', 'tracking_tvdb_airtime_checked', "
-          "'tracking_import_episode_media_ids', 'tracking_catalogue_removed_ids']")
+          "'tracking_import_episode_media_ids', 'tracking_special_episode_ids', 'tracking_tmdb_overview']")
 _EPISODE = ('media_type', 'show_id', 'season_number', 'episode_number', 'title', 'release_date',
             'runtime', 'poster_path', 'tmdb_id', 'tvdb_id', "tmdb_data -> 'tracking_import_released'",
             "tmdb_data -> 'still_path'")

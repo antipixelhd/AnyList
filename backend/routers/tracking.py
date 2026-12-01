@@ -2116,6 +2116,7 @@ async def title_images(media_id: Annotated[int, Path(gt=0)], db: Annotated[Async
 
 @router.post('/title/{media_id}/refresh-episodes')
 async def refresh_episodes(media_id: int, db: AsyncSession = Depends(get_db, scope="function"), viewer: User = Depends(get_current_user)):
+    from core.series_read_model import enabled
     from core.tracking_metadata import hydrate_tracking_episodes
     media = await db.get(Media, media_id)
     if not media or media.media_type != MediaType.series:
@@ -2125,7 +2126,7 @@ async def refresh_episodes(media_id: int, db: AsyncSession = Depends(get_db, sco
     if not key and not tvdb_key:
         raise HTTPException(409, 'Add a metadata provider key in Settings, or ask your administrator, to load episodes')
     try:
-        count = await hydrate_tracking_episodes(db, media, key, tvdb_key)
+        count = await hydrate_tracking_episodes(db, media, key, tvdb_key, force=enabled())
         await db.commit()
     except ValueError as exc:
         await db.rollback()

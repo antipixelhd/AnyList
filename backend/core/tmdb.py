@@ -464,12 +464,25 @@ async def get_show_aggregate_credits(tmdb_id: int, api_key: str = None) -> dict:
     return await _get(f"{TMDB_BASE}/tv/{tmdb_id}/aggregate_credits", headers=get_headers(api_key))
 
 
-async def get_show_light(tmdb_id: int, api_key: str = None, language: str | None = None) -> dict:
+async def get_show_light(tmdb_id: int, api_key: str = None, language: str | None = None,
+                         cache_ttl: float | None = DEFAULT_CACHE_TTL) -> dict:
     """Fetch base show details (includes last_episode_to_air / next_episode_to_air)."""
     params: dict = {}
     if language:
         params["language"] = language
-    return await _get(f"{TMDB_BASE}/tv/{tmdb_id}", headers=get_headers(api_key), params=params or None)
+    return await _get(f"{TMDB_BASE}/tv/{tmdb_id}", headers=get_headers(api_key), params=params or None,
+                      cache_ttl=cache_ttl)
+
+
+async def series_change_page(day, page, api_key):
+    return await _get(f'{TMDB_BASE}/tv/changes', headers=get_headers(api_key),
+                      params={'start_date': day, 'end_date': day, 'page': page}, cache_ttl=None)
+
+
+async def series_change_history(native, first, last, api_key, *, season=False, page=1):
+    path = f'/tv/season/{native}/changes' if season else f'/tv/{native}/changes'
+    return await _get(TMDB_BASE + path, headers=get_headers(api_key),
+                      params={'start_date': first, 'end_date': last, 'page': page}, cache_ttl=None)
 
 
 async def get_movie_light(tmdb_id: int, api_key: str = None, language: str | None = None) -> dict:

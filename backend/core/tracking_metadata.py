@@ -1,6 +1,7 @@
 """Load and refresh complete regular-episode catalogues for tracked series."""
 import asyncio
 import weakref
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 import httpx
 from sqlalchemy import and_, desc, or_, select
@@ -8,7 +9,7 @@ from core import tmdb, tvdb
 from core.descriptive_metadata import tvdb_fields, tmdb_fields
 from core.episode_release import EpisodeRelease, tvdb_schedule
 from core.identity import external_ids_from_tmdb
-from core.tracking_episode_persistence import persist_tmdb_episodes
+from core.tracking_episode_persistence import persist_tmdb_episodes, reconcile_native_episodes
 from models import Media, Show
 from models.base import MediaType
 from models.tracking import TrackedEntry
@@ -19,7 +20,7 @@ EPISODE_DETAILS_VERSION = 1
 _season_slots = weakref.WeakKeyDictionary()
 
 
-async def fetch_tmdb_seasons(tmdb_id, seasons, api_key):
+async def fetch_tmdb_seasons(tmdb_id, seasons, api_key, *, include_specials=False, uncached=False):
     """Acquire complete seasons in order, with four shared provider reads per loop."""
     loop = asyncio.get_running_loop()
     reference = _season_slots.get(loop)
@@ -33,7 +34,8 @@ async def fetch_tmdb_seasons(tmdb_id, seasons, api_key):
     async def fetch(season):
         async with slots:
             number = season['season_number']
-            data = await tmdb.get_season(tmdb_id, number, api_key=api_key)
+            data = await tmdb.get_season(tmdb_id, number, api_key=api_key,
+                                         **({'cache_ttl': None} if uncached else {}))
             episodes = data.get('episodes')
             if not isinstance(episodes, list) or len(episodes) != season.get('episode_count'):
                 raise ValueError('Episode metadata is incomplete; try refreshing again later')
@@ -42,7 +44,7 @@ async def fetch_tmdb_seasons(tmdb_id, seasons, api_key):
             return [(number, episode) for episode in episodes]
 
     tasks = [asyncio.create_task(fetch(season)) for season in seasons
-        if isinstance(season.get('season_number'), int) and season['season_number'] > 0]
+        if isinstance(season.get('season_number'), int) and season['season_number'] >= (0 if include_specials else 1)]
     try:
         return [episode for batch in await asyncio.gather(*tasks) for episode in batch]
     finally:
@@ -157,29 +159,37 @@ def tracking_catalogue_is_fresh(media, show_status: str | None, now: datetime | 
         refreshed_at = refreshed_at.replace(tzinfo=timezone.utc)
     now = now or datetime.now(timezone.utc)
     max_age = timedelta(days=30) if show_status in FINAL_SHOW_STATUSES else timedelta(hours=20)
+    if max_age.days == 0:
+        dates = {(now.date() + timedelta(days=offset)).isoformat() for offset in range(-2, 4)}
+        if any(isinstance(data.get(key), dict) and data[key].get('air_date') in dates
+               for key in ('last_episode_to_air', 'next_episode_to_air')):
+            max_age = timedelta(hours=4)
     return now - refreshed_at < max_age and not airtime_cache_needs_refresh(media, show_status, now)
 
 
-async def hydrate_tracking_episodes(db, media, api_key=None, tvdb_api_key=None):
+async def hydrate_tracking_episodes(db, media, api_key=None, tvdb_api_key=None, *, force=False):
     if media.media_type != MediaType.series or not (media.tmdb_id or media.tvdb_id):
         raise ValueError('A series provider identity is required')
     # Serialize catalogue refreshes independently of any user's tracking state.
-    await db.execute(select(Media.id).where(Media.id == media.id).with_for_update())
-    identities = []
-    if media.tmdb_id:
-        identities.append(Show.tmdb_id == media.tmdb_id)
-    if media.tvdb_id:
-        identities.append(Show.tvdb_id == media.tvdb_id)
-    show = (await db.execute(select(Show).where(or_(*identities)))).scalars().first()
+    media = await db.scalar(select(Media).where(Media.id == media.id).with_for_update()
+                            .execution_options(populate_existing=True))
+    show = await db.scalar(select(Show).where(Show.id == native_show_query(media).scalar_subquery()))
+    from core.series_read_model import enabled
+    migrate = enabled()
+    previous = media.tmdb_data or {}
     if show and show.canonical_source == 'tvdb':
         if not show.tvdb_id or not tvdb_api_key:
             raise ValueError('A TVDB key is required to refresh this show in its original episode order')
         raw = await tvdb.get_series(show.tvdb_id, tvdb_api_key, cache_ttl=None)
         details = tvdb.format_series(raw)
-        raw_episodes = await tvdb.get_series_episodes(
-            show.tvdb_id, None, tvdb_api_key, season_type='official', cache_ttl=None,
-        )
+        raw_episodes = await tvdb.get_series_episodes(show.tvdb_id, None, tvdb_api_key, season_type='official',
+            cache_ttl=None, **({'complete': True} if migrate else {}))
         fetched = [tvdb.format_episode(item) for item in raw_episodes]
+        if migrate:
+            if any(type(item['season_number']) is not int or item['season_number'] < 0 for item in fetched):
+                raise ValueError('Episode season identities are incomplete')
+            media.tvdb_air_schedule = tvdb_schedule(show.tvdb_id, raw)
+            return await _publish_tvdb_catalogue(db, media, show, details, fetched, previous)
         fetched = [item for item in fetched if (item.get('season_number') or 0) > 0]
         if any(not item.get('tvdb_id') or not item.get('episode_number') for item in fetched):
             raise ValueError('Episode identities are incomplete')
@@ -229,28 +239,104 @@ async def hydrate_tracking_episodes(db, media, api_key=None, tvdb_api_key=None):
         return len(fetched)
     if not media.tmdb_id or not api_key:
         raise ValueError('A TMDB key is required to refresh this show')
-    details = await tmdb.get_show(media.tmdb_id, api_key=api_key)
+    details = await tmdb.get_show(media.tmdb_id, api_key=api_key, **({'cache_ttl': None} if force else {}))
     seasons = details.get('seasons')
     if not isinstance(seasons, list):
         raise ValueError('The provider did not return a complete season catalogue')
     # Fetch everything before persisting: one failed season must not make a
     # partial catalogue look like a complete show.
-    fetched = await fetch_tmdb_seasons(media.tmdb_id, seasons, api_key)
+    if migrate:
+        if details.get('id') not in (None, media.tmdb_id):
+            raise ValueError('Provider returned a different show identity')
+        numbers = [season.get('season_number') for season in seasons if isinstance(season, dict)]
+        if len(set(numbers)) != len(seasons) or any(type(number) is not int or number < 0 for number in numbers):
+            raise ValueError('Season identities are incomplete')
+        if not numbers and previous.get('tracking_episode_ids'):
+            if details.get('number_of_episodes') != 0:
+                raise ValueError('The provider did not confirm empty season membership')
+    fetched = await fetch_tmdb_seasons(media.tmdb_id, seasons, api_key, include_specials=migrate, uncached=force)
     media.tvdb_air_schedule = await refresh_air_schedule(media.tvdb_air_schedule, details, tvdb_api_key)
     if show is None:
         show = Show(tmdb_id=media.tmdb_id, title=media.title, canonical_source='tmdb')
         db.add(show)
         await db.flush()
-    await persist_tmdb_episodes(db, show.id, fetched)
+    if migrate:
+        await reconcile_native_episodes(db, show, 'tmdb', fetched, _prior_ids(previous, 'tmdb'))
+        specials = [row['id'] for number, row in fetched if number == 0]
+        fetched = [(number, row) for number, row in fetched if number > 0]
+    else:
+        await persist_tmdb_episodes(db, show.id, fetched)
     air_metadata = {key: details[key] for key in ('status', 'last_episode_to_air', 'next_episode_to_air') if key in details}
+    if migrate:
+        by_native = {episode['id']: (number, episode) for number, episode in fetched}
+        for key in ('last_episode_to_air', 'next_episode_to_air'):
+            pointer = details.get(key) or {}
+            if candidate := by_native.get(pointer.get('id')):
+                number, episode = candidate
+                air_metadata[key] = {**pointer, 'season_number': number,
+                    'episode_number': episode['episode_number'], 'air_date': episode.get('air_date')}
+            else:
+                air_metadata[key] = None
     media.status = details.get('status') or media.status
     media.tmdb_data = {**(media.tmdb_data or {}), **tmdb_fields(details, media.tmdb_data), **air_metadata, 'seasons': seasons,
         'tracking_episode_ids': [data['id'] for _, data in fetched],
         'tracking_episode_details_version': EPISODE_DETAILS_VERSION,
         'tracking_tvdb_airtime_checked': True,
         'tracking_catalogue_refreshed_at': datetime.now(timezone.utc).isoformat()}
+    if migrate:
+        media.tmdb_data = {**media.tmdb_data, 'tracking_catalogue_provider': 'tmdb',
+                           'tracking_special_episode_ids': specials, 'number_of_episodes': len(fetched),
+                           'number_of_seasons': sum(number > 0 for number in numbers)}
     await db.flush()
     return len(fetched)
+
+
+def _prior_ids(previous, provider):
+    if previous.get('tracking_catalogue_provider', 'tmdb') != provider:
+        return []
+    return (previous.get('tracking_episode_ids') or []) + (previous.get('tracking_special_episode_ids') or [])
+
+
+async def _publish_tvdb_catalogue(db, media, show, details, fetched, previous):
+    if details.get('tvdb_id') not in (None, show.tvdb_id):
+        raise ValueError('Provider returned a different show identity')
+    if any(not item['tvdb_id'] or type(item['episode_number']) is not int or item['episode_number'] < 1
+           for item in fetched):
+        raise ValueError('Episode identities are incomplete')
+    counts = Counter(item['season_number'] for item in fetched)
+    official = {season['season_number']: season for season in details.get('seasons', [])}
+    if not official or counts.keys() - official.keys():
+        raise ValueError('TVDB did not confirm official season membership')
+    if any(season.get('episode_count') and not counts[number] for number, season in official.items()):
+        raise ValueError('TVDB did not confirm an empty season')
+    batches = [(row['season_number'], {**row, 'id': row['tvdb_id'], 'still_path': row['image_url']}) for row in fetched]
+    await reconcile_native_episodes(db, show, 'tvdb', batches, _prior_ids(previous, 'tvdb'))
+    release = EpisodeRelease(media.tvdb_air_schedule)
+    dates = [(row['air_date'], row['season_number'], row['episode_number']) for row in fetched
+             if row['season_number'] > 0 and row['air_date']]
+    latest = max((pointer for pointer in dates if release.is_released(pointer[0])), default=None)
+    upcoming = min((pointer for pointer in dates if not release.is_released(pointer[0])), default=None)
+
+    def air_pointer(value):
+        return dict(zip(('air_date', 'season_number', 'episode_number'), value)) if value else None
+
+    premieres = {}
+    for day, season, episode in dates:
+        if episode == 1:
+            premieres[season] = day
+    media.status = details.get('status') or media.status
+    media.tmdb_data = {**previous, **tvdb_fields(details, previous),
+        'seasons': [{**season, 'episode_count': counts[number],
+                     'air_date': premieres.get(number) or season.get('air_date')} for number, season in official.items()],
+        'last_episode_to_air': air_pointer(latest), 'next_episode_to_air': air_pointer(upcoming),
+        'number_of_episodes': sum(count for number, count in counts.items() if number > 0),
+        'number_of_seasons': sum(number > 0 for number in official),
+        'tracking_episode_ids': [row['tvdb_id'] for row in fetched if row['season_number'] > 0],
+        'tracking_special_episode_ids': [row['tvdb_id'] for row in fetched if row['season_number'] == 0],
+        'tracking_catalogue_provider': 'tvdb', 'tracking_episode_details_version': EPISODE_DETAILS_VERSION,
+        'tracking_catalogue_refreshed_at': datetime.now(timezone.utc).isoformat()}
+    await db.flush()
+    return sum(count for number, count in counts.items() if number > 0)
 
 
 async def refresh_tracked_catalogues(db, api_key, now: datetime | None = None, tvdb_api_key=None):

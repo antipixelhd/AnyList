@@ -887,6 +887,7 @@ async def background_jobs():
     from core.season_completion import scheduler as season_completion
     from core.statistics_snapshots import scheduler as statistics_scheduler
     from core.screen_highlights import scheduler as screen_highlights
+    from core.series_changes import scheduler as series_changes
 
     catalogue = (run_catalogue_worker,) if settings.catalogue_worker_mode == "embedded" else ()
     async with running_jobs(
@@ -900,6 +901,7 @@ async def background_jobs():
         _manual_session_completer,
         _emby_progress_poller,
         _show_metadata_refresher,
+        series_changes,
         screen_highlights,
     ):
         yield

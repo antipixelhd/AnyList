@@ -11,6 +11,8 @@ request for that key picks it up.
 """
 import asyncio
 import time
+from urllib.parse import parse_qs, urlsplit
+
 import httpx
 
 TVDB_BASE = "https://api4.thetvdb.com/v4"
@@ -318,6 +320,8 @@ async def get_series_episodes(
     language: str | None = None,
     cache_ttl: float | None = DEFAULT_CACHE_TTL,
     season_type: str = "official",
+    *,
+    complete: bool = False,
 ) -> list[dict]:
     """Fetch episodes for a specific season in the given season type
     ("official" = aired order; also "dvd", "absolute", "alternate", "regional",
@@ -346,7 +350,21 @@ async def get_series_episodes(
             params=params,
             cache_ttl=cache_ttl,
         )
-        batch = (data.get("data") or {}).get("episodes") or []
+        batch = (data.get("data") or {}).get("episodes")
+        if complete:
+            if not isinstance(batch, list) or not isinstance(data.get('links'), dict):
+                raise ValueError('TVDB did not return a complete episode page')
+            episodes.extend(batch)
+            next_page = linked_page(data['links'].get('next'), path, page)
+            if next_page is None:
+                total = data['links'].get('total_items')
+                if type(total) is not int or len(episodes) != total:
+                    raise ValueError('TVDB returned an incomplete episode catalogue')
+                break
+            if not batch:
+                raise ValueError('TVDB returned an empty intermediate episode page')
+            page = next_page
+            continue
         if not batch:
             break
         episodes.extend(batch)
@@ -357,6 +375,33 @@ async def get_series_episodes(
     if season_number is None:
         return episodes
     return [e for e in episodes if e.get("seasonNumber") == season_number]
+
+
+def linked_page(link, path, current):
+    if not link:
+        return None
+    parsed = urlsplit(link)
+    base = urlsplit(TVDB_BASE)
+    if parsed.netloc not in ('', base.netloc) or parsed.path not in ('', path, base.path + path):
+        raise ValueError('TVDB returned an unexpected paging link')
+    page, = parse_qs(parsed.query).get('page', [])
+    number = int(page)
+    if number != current + 1:
+        raise ValueError('TVDB returned a nonconsecutive paging link')
+    return number
+
+
+async def get_episode_update(episode_id, api_key):
+    result = await _get(f'/episodes/{episode_id}', api_key, cache_ttl=None)
+    return result.get('data')
+
+
+async def episode_update_page(api_key, since, page):
+    result = await _get('/updates', api_key, {'type': 'episodes', 'since': since, 'page': page}, cache_ttl=None)
+    updates, links = result.get('data'), result.get('links')
+    if not isinstance(updates, list) or not isinstance(links, dict):
+        raise ValueError('TVDB did not return a complete episode update page')
+    return updates, linked_page(links.get('next'), '/updates', page), links.get('total_items')
 
 
 def format_series(raw: dict, language: str | None = None) -> dict:

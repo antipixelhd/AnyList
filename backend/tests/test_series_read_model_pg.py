@@ -2,16 +2,21 @@
 
 import importlib
 import unittest
-from datetime import datetime, timezone
-from unittest.mock import patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from sqlalchemy import select
 
 from core.config import settings
 from core.movie_read_model import screen_key
 from core.read_models import DocumentKey, read_document
-from models import Media, MediaType, Show, WatchEvent
+from core import series_changes
+from core.tracking_episode_persistence import reconcile_native_episodes
+from dependencies import get_current_user
+from models import Media, MediaTranslation, MediaType, Show, WatchEvent
+from models.episode_order import EpisodeOrderMapping, ShowEpisodePosition
 import test_statistics_pg as fixture
 
 
@@ -49,6 +54,7 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
             db.add(WatchEvent(user_id=self.user_id, media_id=first.id, completed=True))
         self.addCleanup(patch.stopall)
         patch.object(settings, 'series_detail_read_model', True).start()
+        self.app.dependency_overrides[get_current_user] = lambda: self.viewer
         self.path = f'/tracking/title/{self.series_id}'
 
     async def asyncTearDown(self):
@@ -98,3 +104,113 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(seasons[2]['episodes'][0]['air_date'])
         self.assertEqual((await self.season_document(1)).revision, 2)
         self.assertEqual((await self.season_document(2)).revision, 1)
+
+    async def test_native_refresh_moves_watched_identity_and_retires_confirmed_removal(self):
+        await self.get('/seasons')
+        raw = {'id': 44321, 'status': {'name': 'Ended'}, 'seasons': [
+            {'number': number, 'type': {'type': 'official'}} for number in (0, 1, 2)]}
+        rows = [
+            {'id': 8000, 'seasonNumber': 0, 'number': 1, 'name': 'Special'},
+            {'id': 7523, 'seasonNumber': 1, 'number': 1, 'name': 'New episode'},
+            {'id': 7521, 'seasonNumber': 2, 'number': 2, 'name': 'Moved episode', 'aired': '2099-12-01',
+             'image': '/late.jpg'},
+        ]
+        with (patch('core.settings_store.get_user_tvdb_key', AsyncMock(return_value='fixture')),
+              patch('core.tvdb.get_series', AsyncMock(return_value=raw)),
+              patch('core.tvdb.get_series_episodes', AsyncMock(side_effect=[TimeoutError(), rows]))):
+            self.assertEqual((await self.client.post(self.path + '/refresh-episodes')).status_code, 502)
+            self.assertEqual((await self.get('/seasons'))['seasons'][1]['episodes'][0]['id'], self.first_id)
+            response = await self.client.post(self.path + '/refresh-episodes')
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {'episodes': 2})
+        data = await self.get('/seasons')
+        specials, first, second = data['seasons']
+        self.assertEqual(specials['episode_count'], 1)
+        self.assertEqual(specials['episodes'], [])
+        self.assertIsNone(first['episodes'][0]['air_date'])
+        moved = second['episodes'][0]
+        self.assertEqual((moved['id'], moved['episode_number'], moved['air_date']), (self.first_id, 2, '2099-12-01'))
+        self.assertTrue(moved['watched'])
+        self.assertFalse(moved['released'])
+        self.assertTrue(moved['image'].endswith('/late.jpg'))
+        async with self.Session() as db:
+            retired = await db.scalar(select(Media).where(Media.tvdb_id == 7522))
+            self.assertIsNone(retired.season_number)
+            self.assertEqual(retired.tmdb_data['tracking_last_native_position'], [2, 1])
+
+    async def test_tmdb_renumbering_keeps_alternate_order_identity(self):
+        async with self.Session.begin() as db:
+            show = Show(tmdb_id=42441, canonical_source='tmdb', title='Alternate order')
+            db.add(show)
+            await db.flush()
+            episodes = [Media(media_type=MediaType.episode, title=f'Episode {n}', show_id=show.id,
+                tmdb_id=1230 + n, season_number=1, episode_number=n) for n in (1, 2)]
+            db.add_all(episodes)
+            await db.flush()
+            db.add(WatchEvent(user_id=self.user_id, media_id=episodes[0].id, completed=True))
+            for n in (1, 2):
+                db.add(EpisodeOrderMapping(series_tmdb_id=42441, tmdb_season_number=1, tmdb_episode_number=n,
+                    tmdb_episode_id=1230 + n, tvdb_id=630 + n, tvdb_season_number=3, tvdb_episode_number=n))
+                db.add(ShowEpisodePosition(series_tmdb_id=42441, order_key='tvdb:dvd', display_season=3,
+                    display_episode=n, tmdb_episode_id=1230 + n, tmdb_season_number=1, tmdb_episode_number=n))
+            await db.flush()
+            await reconcile_native_episodes(db, show, 'tmdb', [(1, {'id': 1231, 'episode_number': 2}),
+                (1, {'id': 1232, 'episode_number': 1})], [1231, 1232])
+            self.assertEqual((episodes[0].tmdb_id, episodes[0].episode_number), (1231, 2))
+            self.assertEqual(await db.scalar(select(WatchEvent.media_id).where(
+                WatchEvent.media_id == episodes[0].id)), episodes[0].id)
+            self.assertEqual((await db.scalar(select(ShowEpisodePosition).where(
+                ShowEpisodePosition.display_episode == 1))).tmdb_episode_number, 2)
+            self.assertEqual((await db.scalar(select(EpisodeOrderMapping).where(
+                EpisodeOrderMapping.tvdb_id == 631))).tmdb_episode_number, 2)
+
+    async def test_tvdb_cursor_rejects_partial_pages_and_coalesces_replayed_updates(self):
+        now = datetime.now(timezone.utc)
+        stamp = int(now.timestamp()) - 90
+        event = {'recordId': 7521, 'timeStamp': stamp, 'methodInt': 2}
+        with patch('core.tvdb.episode_update_page', AsyncMock(side_effect=[([event], 1, 2), TimeoutError()])):
+            with self.assertRaises(TimeoutError):
+                async with self.Session.begin() as db:
+                    await series_changes.poll_tvdb(db, 'fixture', now)
+        async with self.Session() as db:
+            cursor = await db.scalar(series_changes._snapshot(series_changes._CURSOR, 'tvdb', 'series'))
+            self.assertIsNone(cursor)
+        with (patch('core.tvdb.episode_update_page', AsyncMock(side_effect=[
+                    ([event], 1, 2), ([event], None, 2), ([event], None, 1)])),
+              patch('core.tvdb.get_episode_update', AsyncMock(return_value={'id': 7521, 'seriesId': 44321})) as detail):
+            async with self.Session.begin() as db:
+                self.assertEqual(await series_changes.poll_tvdb(db, 'fixture', now), 1)
+            async with self.Session.begin() as db:
+                self.assertEqual(await series_changes.poll_tvdb(db, 'fixture', now + timedelta(seconds=10)), 0)
+            detail.assert_awaited_once_with(7521, 'fixture')
+        async with self.Session() as db:
+            job = await db.scalar(series_changes._snapshot(series_changes._QUEUE, 'tracking', self.series_id))
+            self.assertEqual(job.coverage, {'native': True})
+
+    async def test_tmdb_feed_updates_stored_locale_without_changing_native_numbering(self):
+        now = datetime.now(timezone.utc)
+        async with self.Session.begin() as db:
+            series = await db.get(Media, self.series_id)
+            series.tmdb_id = 42442
+            series.tmdb_data = {**series.tmdb_data, 'tracking_tmdb_overview': 'Local synopsis'}
+            db.add(MediaTranslation(media_id=series.id, language='de-DE', overview='Vorher'))
+            await series_changes._enqueue(db, {self.series_id}, {'native': True})
+        poll = {'page': 1, 'total_pages': 1, 'results': [{'id': 42442}, {'id': 245025}]}
+        with patch('core.tmdb.series_change_page', AsyncMock(return_value=poll)):
+            async with self.Session.begin() as db:
+                self.assertEqual(await series_changes.poll_tmdb(db, 'fixture', now), 1)
+        history = {'changes': [{'key': 'overview', 'items': []}]}
+        with (patch('core.tmdb.get_show_light', AsyncMock(side_effect=[
+                    {'id': 42442, 'overview': 'Corrected overview'}, {'id': 42442, 'overview': 'Danach'}])) as details,
+              patch('core.tmdb.series_change_history', AsyncMock(return_value=history)),
+              patch('core.series_changes.hydrate_tracking_episodes', AsyncMock(side_effect=TimeoutError()))):
+            async with self.Session.begin() as db:
+                await series_changes._drain_one(db, 'fixture', 'tvdb-fixture', now)
+            self.assertEqual([call.kwargs['language'] for call in details.await_args_list], [None, 'de-DE'])
+        self.assertEqual((await self.get('?episodes=false'))['overview'], 'Corrected overview')
+        async with self.Session() as db:
+            localized = await db.scalar(select(MediaTranslation).where(MediaTranslation.media_id == self.series_id))
+            self.assertEqual(localized.overview, 'Danach')
+            job = await db.scalar(series_changes._snapshot(series_changes._QUEUE, 'tracking', self.series_id))
+            self.assertEqual(job.coverage, {'native': True})
+            self.assertEqual(job.error_code, 'TimeoutError')
