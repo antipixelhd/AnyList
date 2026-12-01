@@ -12,7 +12,7 @@ from datetime import date, timedelta
 
 from core import tmdb
 from core.browse_programming import wrestling_program
-from core.release_events import events, window
+from core.release_events import events, offer_countries, window
 from core.release_snapshots import ReleaseSnapshots, FRESH_SECONDS
 from core.config import settings
 
@@ -59,10 +59,8 @@ def audience_relevant(item, country, *, global_floor=60, allow_global=True):
     if not country:
         return True
     offers = ((item.get('watch/providers') or {}).get('results') or item.get('watch_providers') or {})
-    markets = {code for code, values in offers.items() if isinstance(values, dict)
-        and any(values.get(kind) for kind in ('flatrate', 'free', 'ads', 'buy', 'rent'))}
-    local = offers.get(country) or {}
-    if any(local.get(kind) for kind in ('flatrate', 'free', 'ads', 'buy', 'rent')):
+    markets = offer_countries(offers)
+    if country in markets:
         return True
     if any(network.get('origin_country') == country for network in item.get('networks', []) if isinstance(network, dict)):
         return True
@@ -79,12 +77,14 @@ def audience_relevant(item, country, *, global_floor=60, allow_global=True):
     return allow_global and float(item.get('popularity') or 0) >= global_floor and (not markets or len(markets) >= 3)
 
 
-def regional_event_relevant(item, event, media_type, filters, upcoming):
+def regional_event_relevant(item, event, media_type, filters, upcoming, *, series_region_verified=False):
     country = filters.get('region')
     if not country or not filters.get('audience_curation', True):
         return True
     if upcoming and media_type == 'movie':
         return event.get('release_country') == country
+    if series_region_verified:
+        return True
     return audience_relevant(item, country, allow_global=not upcoming)
 
 

@@ -4,6 +4,11 @@ import re
 from datetime import date
 
 
+def offer_countries(offers):
+    return {country for country, values in offers.items() if isinstance(values, dict)
+            and any(values.get(kind) for kind in ('flatrate', 'free', 'ads', 'buy', 'rent'))}
+
+
 def window(value):
     if not isinstance(value, str) or not re.fullmatch(r'\d{4}(?:-\d{2}(?:-\d{2})?)?', value):
         return None

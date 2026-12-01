@@ -1331,6 +1331,9 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 422, response.text)
 
     async def test_upcoming_requires_local_release_evidence_instead_of_attention(self):
+        from core.show_metadata import apply_show_metadata
+        from models import Show
+
         release = '2099-01-03'
         local_movie = Media(title='Regional test film', media_type=MediaType.movie, tmdb_id=700301,
             release_date=release, runtime=15, tmdb_data={'vote_count': 0, 'popularity': 1,
@@ -1338,11 +1341,12 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         worldwide_movie = Media(title='Worldwide test film', media_type=MediaType.movie, tmdb_id=700302,
             release_date=release, tmdb_data={'vote_count': 900, 'popularity': 135})
         local_series = Media(title='Regional test series', media_type=MediaType.series, tmdb_id=700303,
-            release_date='2020-01-01', tmdb_data={'seasons': [{'season_number': 2, 'air_date': release}],
-                'watch_providers': {'DE': {'flatrate': [{'provider_id': 8}]}}})
+            release_date='2020-01-01', tmdb_data={'seasons': [{'season_number': 2, 'air_date': release}]})
+        show = Show(title=local_series.title, tmdb_id=local_series.tmdb_id)
+        apply_show_metadata(show, {'watch/providers': {'results': {'DE': {'flatrate': [{'provider_id': 8}]}}}})
         worldwide_series = Media(title='Worldwide test series', media_type=MediaType.series, tmdb_id=700304,
             release_date=release, tmdb_data={'popularity': 135})
-        self.db.add_all([local_movie, worldwide_movie, local_series, worldwide_series])
+        self.db.add_all([local_movie, worldwide_movie, local_series, worldwide_series, show])
         await self.db.flush()
         for kind, local, worldwide in (('movie', local_movie, worldwide_movie),
                                         ('series', local_series, worldwide_series)):
@@ -1356,6 +1360,11 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get('/tracking/browse', params={**params, 'q': worldwide.title})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertNotIn(worldwide.id, [row['id'] for row in response.json()['results']])
+        response = await self.client.get('/tracking/browse', params={
+            'media_type': 'series', 'sort': 'upcoming', 'source': 'local', 'region': 'US',
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn(local_series.id, [row['id'] for row in response.json()['results']])
 
     async def test_wrestling_programs_are_hidden_in_browse_but_searchable(self):
         events = {'popularity': 90, 'vote_count': 500, 'first_air_date': '2019-10-02',

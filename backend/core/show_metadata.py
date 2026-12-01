@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from core import tmdb
 from core.descriptive_metadata import tmdb_fields as descriptive_fields
 from core.identity import coerce_id, link_show_ids, show_tvdb_id_is_free
+from core.release_events import offer_countries
 from models.show import Show
 
 
@@ -31,8 +32,13 @@ def apply_show_metadata(show: Show, data: dict) -> None:
     show.tagline = data.get("tagline")
     show.first_air_date = data.get("first_air_date")
     show.last_air_date = data.get("last_air_date")
+    provider_results = (data.get("watch/providers") or {}).get("results")
+    previous = show.tmdb_data or {}
+    watch_provider_countries = (sorted(offer_countries(provider_results)) if isinstance(provider_results, dict)
+                                else previous.get("watch_provider_countries"))
     show.tmdb_data = {
-        **descriptive_fields(data, show.tmdb_data),
+        **descriptive_fields(data, previous),
+        "watch_provider_countries": watch_provider_countries,
         "genres": [g["name"] for g in data.get("genres", [])],
         "external_ids": data.get("external_ids", {}),
         "original_language": data.get("original_language"),

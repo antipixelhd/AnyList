@@ -5,11 +5,11 @@ ordered candidate stream, including cached year/month-only season metadata.
 """
 from datetime import date
 
-from sqlalchemy import String, case, func, select, text, true
+from sqlalchemy import String, case, false, func, or_, select, text, true
 
 from core import tracking_projection
 from core.release_events import events, window
-from models import Media
+from models import Media, Show
 
 
 async def page(db, media_type, filters, *, show_anime=True, lower=None, upper=None, offset=0, size=24, term=''):
@@ -17,7 +17,9 @@ async def page(db, media_type, filters, *, show_anime=True, lower=None, upper=No
     from core.chronological_discovery import regional_event_relevant, upcoming_request
 
     upcoming = upcoming_request(filters)
-    only_local_dates = upcoming and media_type == 'movie' and filters.get('region') and filters.get('audience_curation', True)
+    region = filters.get('region')
+    regional_upcoming = upcoming and region and filters.get('audience_curation', True)
+    only_local_dates = regional_upcoming and media_type == 'movie'
     # Premiere dates cannot prefilter season returns or later country releases.
     eligible = local_query(media_type, term=term, show_anime=show_anime,
         **{**filters, 'start': None, 'end': None, 'status': '' if upcoming else filters.get('status', ''),
@@ -70,7 +72,15 @@ async def page(db, media_type, filters, *, show_anime=True, lower=None, upper=No
     # Read candidates in chronological batches. A title can contribute multiple
     # distinct events; consumed SQL positions, not a catalogue cap, paginate.
     ordering = candidates.c.event_order.asc() if upcoming else candidates.c.event_order.desc()
-    query = select(Media, candidates.c.value).join(candidates, candidates.c.media_id == Media.id).order_by(ordering, Media.id)
+    series_region = false()
+    if regional_upcoming and media_type == 'series':
+        # The daily Show refresh already requests this evidence from TMDB.
+        series_region = select(Show.id).where(Show.tmdb_id == Media.tmdb_id, or_(
+            Show.tmdb_data['watch_provider_countries'].contains([region]),
+            Show.tmdb_data['networks'].contains([{'origin_country': region}]),
+        )).correlate(Media).exists()
+    query = select(Media, candidates.c.value, series_region).join(
+        candidates, candidates.c.media_id == Media.id).order_by(ordering, Media.id)
     output, seen = [], set()
     consumed = offset
     exhausted = False
@@ -79,7 +89,7 @@ async def page(db, media_type, filters, *, show_anime=True, lower=None, upper=No
         if not batch:
             exhausted = True
             break
-        for media, value in batch:
+        for media, value, series_region_verified in batch:
             consumed += 1
             raw = {**(media.tmdb_data or {}), 'id': media.tmdb_id or media.id, 'title': media.title,
                    'status': (media.tmdb_data or {}).get('status') or media.status}
@@ -96,7 +106,8 @@ async def page(db, media_type, filters, *, show_anime=True, lower=None, upper=No
                     continue
                 if not upcoming and bounds[1] > date.today():
                     continue
-                if not regional_event_relevant(raw, event, media_type, filters, upcoming):
+                if not regional_event_relevant(raw, event, media_type, filters, upcoming,
+                                               series_region_verified=series_region_verified):
                     continue
                 seen.add(event['release_event'])
                 output.append((media, event, consumed))
