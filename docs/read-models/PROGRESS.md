@@ -45,7 +45,7 @@
 
 ## 2.3 Series detail
 
-**Status** Awaiting manual approval.
+**Status** Complete. Owner approved on 2026-12-01.
 
 - Resumed from the [owner approval checkpoint](https://github.com/antipixelhd/AnyList/commit/6adb7f41c919c2b3512e6ae050210f557a626654). Local and remote beta matched. The [route inventory and implementation steps](2.3-series.md#implementation-steps) distinguish the canonical series page and its Seasons tab from compatibility redirects and the order-aware provider APIs.
 - The [projection checkpoint](https://github.com/antipixelhd/AnyList/commit/18035316) prepares the shared series first screen and native season episodes behind `SERIES_DETAIL_READ_MODEL`. Watch state and release timing resolve at request time. Disposable PostgreSQL reached `mt110_series_detail_sources`. All 17 focused series, movie compatibility and episode acquisition tests passed. The route checks cover cold/warm parity, anonymous watch isolation, date-only and unknown dates, clock-only refreshes and single-season still invalidation. The logs are in `~/.local/share/anylist-stress-evidence/read-models/series-mt110/`. The checkpoint kept the prior beta deployment while provider work continued.
@@ -68,7 +68,7 @@
 
 ## 2.3.3.3 Warm detail SQL and episode artwork
 
-**Status** Awaiting manual approval for 2.3 and the 2.2 delivery follow-up.
+**Status** Complete for 2.3 and the 2.2 delivery follow-up. Owner approved on 2026-12-01.
 
 - Resumes the SQL attribution from `9f5d85f4`. The implementation batches current viewer and title readiness reads, uses the prepared title's canonical ID to read its relationships, shares canonical release rows for airing and progress, and avoids a second parent query for a fresh Seasons fragment. The legacy episode-artwork endpoint selects only missing artwork. A Seasons fragment with artwork on every episode triggers no artwork request.
 - Three measured warm reads agreed per route. Movie Overview used five SQL statements, down from ten. Active series Overview used six, down from thirteen, with all 423 authoritative progress positions. Seasons used seven, down from nine. A direct image endpoint read used three, down from four, and returned no episode rows for the all-stills fixture. The prepared response sizes matched the previous implementation. Local 51 frontend checks, Astro typecheck, production build, Ruff, whitespace checks and 70 targeted backend checks against disposable PostgreSQL passed. No ownership approval was given for the earlier deployment.
@@ -79,14 +79,20 @@
 
 ## Remaining detail reads and owner gate
 
-**Status** Technical checks complete for the 2.2 delivery follow-up and 2.3. Awaiting manual approval. Further optimizations are planned in the owning steps below.
+**Status** Complete for the 2.2 delivery follow-up and 2.3. Further optimizations are planned in their owning steps.
 
 - Reviewed deployed `db3663b6` and the SQL evidence recorded in `8b92aef2`. Normal title SSR does server-side `/auth/page-context` and the title API validates again. The HTML Seasons fragment is also eligible for full page context. Measure request consolidation and narrower fragment context in [2.7.6](2.7-home.md), keeping current session revocation and access checks. [2.6.5](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state) already owns reusable viewer data. Other accounts' scores still require current follow and profile visibility.
 - Sol approved the proposed evaluations in two GPT-6.2-Sol rounds at `fc3b2b3a`. S1 specified binding, membership, episode, and schedule revisions, consistent reads and live fallback. S2 specified edge and target invalidation, immediate removals, and filtering before the result limit. The prepared release index and Seasons manifest are assigned to [2.7.7](2.7-home.md), where they can be measured with the complete delivery path. [2.5.6](2.5-discovery.md) owns related-candidate preparation. Current 2.2 and 2.3 acceptance covers the deployed detail routes, their existing relationship behavior, and measured SQL and browser behavior. Each future optimization measures its own savings before adoption.
 - Rechecked the private archive checksums and compared both raw route traces for the [deployed candidate `db3663b6`](https://github.com/antipixelhd/AnyList/actions/runs/46741161053) and its reference. Movie 10→5, active series Overview 13→6, Seasons 9→7 and episode-images 4→3 SQL statements, repeated three times per route on the same disposable fixture. Measured response sizes and 423 canonical series progress positions matched. The paired 12-user run's 48 successful journeys per arm used 3,210→2,502 statements and 52,015→26,299 SQL result rows. The route and journey measurements cover the shipped scope only. No deployment was needed for this plan update.
 - Password reset already revokes existing browser tokens by incrementing `session_version`. [2.7.6](2.7-home.md) compares one server validation for the whole page with the current repeated check first, then an alternative server-side version lookup if the residual cost warrants it. Preserve rejection of revoked tokens across workers and restarts.
 - If 2.6.5 establishes safe browser reuse of the required viewer state, 2.7.6 also measures a warm public title visit with zero session validations across Astro and the title API. Preserve current public access policy and authenticate private refreshes and writes. This is a future delivery comparison. The current owner gate still covers the deployed implementation.
-- No new approval was granted. Next action is the existing 2.3 and 2.2 delivery owner gate above. After approval, record it, close the delivery gate and start 2.4 Games. Prototype the remaining work when its owning milestone is reached.
+- The owner explicitly signed off on the current work on 2026-12-01, closing 2.3 and the 2.2 delivery follow-up for deployed `db3663b6`. Continue with 2.4 Games. Prototype the remaining detail optimizations when their owning milestones are reached.
+
+## 2.4 Game detail
+
+**Status** In progress.
+
+- Start from the approved movie and series delivery checkpoint. Next action is to inventory the current game detail route and section requests, verify which documented game behaviors already ship, and record the baseline and numbered implementation steps before changing the route.
 
 ## 2.6.5 Viewer-state cache evaluation
 
