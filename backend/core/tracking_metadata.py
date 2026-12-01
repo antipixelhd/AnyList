@@ -3,7 +3,7 @@ import asyncio
 import weakref
 from datetime import date, datetime, timedelta, timezone
 import httpx
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, desc, or_, select
 from core import tmdb, tvdb
 from core.descriptive_metadata import tvdb_fields, tmdb_fields
 from core.episode_release import EpisodeRelease, tvdb_schedule
@@ -60,18 +60,25 @@ def retain_episode_runtime(episode, data):
         episode.runtime = value
 
 
+def native_show_query(media):
+    data = media.tmdb_data or {}
+    preferred = data.get('tracking_catalogue_provider') or data.get('source') or 'tmdb'
+    providers = ('tvdb', 'tmdb') if preferred == 'tvdb' else ('tmdb', 'tvdb')
+    terms = [getattr(Show, f'{provider}_id') == native for provider in providers
+             if (native := getattr(media, f'{provider}_id'))]
+    if not terms:
+        return None
+    query = select(Show.id).where(or_(*terms)).limit(1)
+    return query.order_by(desc(terms[0]).nulls_last()) if len(terms) > 1 else query
+
+
 async def released_episodes(db, media, *, include_unreleased=False, positions_only=False, release_details_only=False):
     """Read the same regular-episode catalogue for edits and reconciliation."""
     if media.media_type == MediaType.movie:
         return [media] if not media.release_date or media.release_date[:10] <= date.today().isoformat() else []
-    terms = []
-    if media.tmdb_id:
-        terms.append(Show.tmdb_id == media.tmdb_id)
-    if media.tvdb_id:
-        terms.append(Show.tvdb_id == media.tvdb_id)
-    if not terms:
+    show_query = native_show_query(media)
+    if show_query is None:
         return []
-    show_query = select(Show.id).where(or_(*terms)).limit(1)
     show_id = show_query.scalar_subquery() if release_details_only else await db.scalar(show_query)
     if show_id is None:
         return []

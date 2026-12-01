@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     catalogue_worker_mode: Literal["embedded", "external"] = "embedded"
     api_read_workers: int = Field(default=0, ge=0, le=8)
     movie_detail_read_model: Optional[bool] = None
+    series_detail_read_model: Optional[bool] = None
     sync_concurrency: int = Field(default=1, ge=1, le=8)
     registration_max_allowed_users: int = 0
 

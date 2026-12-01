@@ -1720,7 +1720,11 @@ async def editor_context(media_id: int, db: Annotated[AsyncSession, Depends(get_
     return rows[0]
 
 
-async def detail_seasons(db, media, viewer, *, include_episodes=True):
+async def detail_seasons(db, media, viewer, *, include_episodes=True, background_tasks=None):
+    from core import series_read_model
+    if media.media_type == MediaType.series and series_read_model.enabled():
+        return await series_read_model.seasons(db, media, viewer, include_episodes=include_episodes,
+                                               background_tasks=background_tasks)
     seasons = [dict(s) for s in (media.tmdb_data or {}).get('seasons', [])]
     if not include_episodes:
         return [{**season, 'episodes': [], 'released_count': None, 'watched_count': 0} for season in seasons]
@@ -1752,6 +1756,7 @@ async def detail_seasons(db, media, viewer, *, include_episodes=True):
 @reader
 async def title_seasons(media_id: Annotated[int, Path(gt=0)], db: Annotated[AsyncSession, Depends(get_db, scope="function")],
         viewer: Annotated[User | None, Depends(get_optional_user_or_api_key)], response: Response,
+        background_tasks: BackgroundTasks,
         revision: Annotated[str | None, Query(max_length=80)] = None):
     await catalog_access(db, viewer)
     media = await db.get(Media, media_id)
@@ -1771,7 +1776,7 @@ async def title_seasons(media_id: Annotated[int, Path(gt=0)], db: Annotated[Asyn
     return {**tracking_projection.media_data(media), 'season_status': status,
         'catalogue_revision': (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at'),
         'episodes_loaded': status['ready'], 'seasons': await detail_seasons(db, media, viewer,
-            include_episodes=status['ready']),
+            include_episodes=status['ready'], background_tasks=background_tasks),
         'entry': tracking_projection.entry_data(entry, media, True) if entry else None}
 
 
@@ -1802,18 +1807,22 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
                 friends.append({"id": user.id, "username": user.username, "display_name": profile.display_name,
                     "has_avatar": bool(profile.avatar_path), "score": score, "status": e.status})
         friends.sort(key=lambda person: (-person['score'], (person['display_name'] or person['username']).casefold()))
-    seasons = await detail_seasons(db, media, viewer, include_episodes=episodes)
-    from core import movie_read_model
+    seasons = await detail_seasons(db, media, viewer, include_episodes=episodes, background_tasks=background_tasks)
+    from core import movie_read_model, series_read_model
     from core.media_details import screen_work, work_details
     from core.media_related import catalogue_related, screen_related
     from models.catalogue import CatalogueEntity
     from core.countries import screen_countries
     from core.screen_primary import screen_primary
-    use_prepared = media.media_type == MediaType.movie and movie_read_model.enabled()
-    document = await movie_read_model.read(db, media.id, lambda: catalog_access(db, viewer)) if use_prepared else None
+    model = movie_read_model if media.media_type == MediaType.movie else series_read_model
+    use_prepared = model.enabled()
+    document = await model.read(db, media.id, lambda: catalog_access(db, viewer)) if use_prepared else None
     artwork = {}
     if document:
-        details, primary, primary_status, artwork = movie_read_model.unpack(document)
+        if model is series_read_model:
+            details, primary, primary_status, artwork = await series_read_model.unpack(db, media, document)
+        else:
+            details, primary, primary_status, artwork = movie_read_model.unpack(document)
         work_id = details.get('catalogue_id')
         work = await db.get(CatalogueEntity, work_id) if work_id else None
         details = {**details, **await catalogue_related(db, work)}
@@ -1822,7 +1831,8 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
         primary, primary_status = await screen_primary(db, media, work)
         # The signed-in page already loads People progressively. A local
         # title and its artwork can paint before that projection completes.
-        details = await work_details(db, work, include_people=not (use_prepared and viewer and not episodes))
+        details = await work_details(db, work,
+            include_people=not (model is movie_read_model and use_prepared and viewer and not episodes))
     details['countries'] = details.get('countries') or screen_countries(media.tmdb_data or {})['countries']
     details = await screen_related(db, media, details, **(await result_filters(db, viewer)))
     from core.media_images import screen_images
@@ -1837,7 +1847,7 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     from core.tracking_editor import progress_context
     progress = await progress_context(db, media, editor_entry) if not episodes else {}
     if use_prepared and not document:
-        movie_read_model.schedule(background_tasks, db.bind, media.id)
+        movie_read_model.schedule(background_tasks, db.bind, media.id, media.media_type)
     return {**tracking_projection.media_data(media), **details, **primary, **progress, 'primary': primary, 'primary_status': primary_status, "favorite": favorite, "entry": editor_entry,
             "seasons": seasons, 'episodes_loaded': episodes, "friends": friends,
             "friends_average": sum(f["score"] for f in friends) / len(friends) if friends else None}
@@ -2008,21 +2018,25 @@ async def title_people(media_id: Annotated[int, Path(gt=0)], db: Annotated[Async
     from core.media_credits import fill_screen_credits
     from core.screen_character_art import cached_character_status, fill_character_art
     from core.media_details import screen_work, work_details
-    from core import movie_read_model
+    from core import movie_read_model, series_read_model
     credits = await fill_screen_credits(db, media, viewer.id)
     # Actor credits must not wait for optional TVDB role-art enrichment.
     status = await fill_character_art(db, media, viewer.id) if characters else await cached_character_status(db, media.id)
     from core.screen_primary import screen_primary
-    use_prepared = media.media_type == MediaType.movie and movie_read_model.enabled()
-    document = await movie_read_model.read(db, media_id, lambda: catalog_access(db, viewer)) if use_prepared else None
+    model = movie_read_model if media.media_type == MediaType.movie else series_read_model
+    use_prepared = model.enabled()
+    document = await model.read(db, media_id, lambda: catalog_access(db, viewer)) if use_prepared else None
     if document:
-        details, primary, readiness, _ = movie_read_model.unpack(document)
+        if model is series_read_model:
+            details, primary, readiness, _ = await series_read_model.unpack(db, media, document)
+        else:
+            details, primary, readiness, _ = movie_read_model.unpack(document)
     else:
         work = await screen_work(db, media)
         details = await work_details(db, work, extras=False)
         primary, readiness = await screen_primary(db, media, work)
         if use_prepared and background_tasks is not None:
-            movie_read_model.schedule(background_tasks, db.bind, media_id)
+            movie_read_model.schedule(background_tasks, db.bind, media_id, media.media_type)
     primary_status = ({'state': 'deferred', 'pending': True, 'error': 'unavailable', 'retry_after': 60}
         if credits in ('failed', 'deferred') or (readiness['pending'] and credits != 'unavailable')
         else {'state': 'unavailable' if credits == 'unavailable' else 'ready', 'pending': False})

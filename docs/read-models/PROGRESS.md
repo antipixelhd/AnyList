@@ -41,6 +41,14 @@
 
 - The owner explicitly approved 2.2 on 2026-12-01 and asked to stop at this checkpoint. [2.3 Series](2.3-series.md) is pending. When the owner asks to continue, read the 2.3 milestone and its linked references, then begin with 2.3.1.
 
+## 2.3 Series detail
+
+**Status** In progress.
+
+- Resumed from the [owner approval checkpoint](https://github.com/antipixelhd/AnyList/commit/6adb7f41c919c2b3512e6ae050210f557a626654). Local and remote beta matched. The [route inventory and implementation steps](2.3-series.md#implementation-steps) distinguish the canonical series page and its Seasons tab from compatibility redirects and the order-aware provider APIs.
+- TVDB's current exercise-video policy allows qualifying videos under specific criteria. Retain the P90X case as a coverage check, and verify its current record independently of the policy wording. No implementation or deployment has shipped at this checkpoint. The next action is to prepare the series and season projections in 2.3.1.2, then test through the tracking routes with disposable PostgreSQL.
+- 2.3.1.2 prepares the shared series first screen and native season episodes behind `SERIES_DETAIL_READ_MODEL`. Watch state and release timing still resolve at request time. The migration reached `mt110_series_detail_sources` on disposable PostgreSQL. All 17 focused series, movie compatibility and episode acquisition tests passed. The two new route tests cover cold/warm parity, anonymous watch isolation, date-only and unknown dates, clock-only refreshes and single-season still invalidation. The logs are in `~/.local/share/anylist-stress-evidence/read-models/series-mt110/`. This checkpoint retains the prior beta deployment while the provider work is in progress. No manual gate applies yet. Next action is 2.3.2.1: reconcile provider moves and confirmed removals while preserving watch history and alternate order maps.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.

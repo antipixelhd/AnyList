@@ -34,14 +34,14 @@ def snapshot_status(ready_until=None):
     return {'state': 'ready' if ready else 'pending', 'pending': not ready}
 
 
-async def screen_primary(db, media, work, *, include_cutoff=False):
+async def screen_primary(db, media, work, *, include_cutoff=False, deferred_schedule=None):
     """Reuse normalized metadata and focused snapshot fields without full credits."""
     base = media_data(media)
     data = {field: base.get(field) for field in FIELDS}
     data['countries'] = screen_countries(media.tmdb_data or {})['countries']
     status = {'state': 'pending', 'pending': True}
     if work is None:
-        if data['type'] == 'series':
+        if data['type'] == 'series' and deferred_schedule is None:
             data['series_airing'] = await series_airing(db, media, data['release_status'])
         return data, None if include_cutoff else status
     attrs = work.attributes or {}
@@ -86,6 +86,9 @@ async def screen_primary(db, media, work, *, include_cutoff=False):
             data[field] = value
     if data['type'] == 'series':
         schedule = {field: raw[field] for field in schedule_fields if raw.get(field) is not None}
-        data['series_airing'] = await series_airing(db, media, data['release_status'], schedule)
+        if deferred_schedule is None:
+            data['series_airing'] = await series_airing(db, media, data['release_status'], schedule)
+        else:
+            deferred_schedule.update(schedule)
     data['year'] = (data.get('release_date') or '')[:4]
     return data, ready_until if include_cutoff else snapshot_status(ready_until)

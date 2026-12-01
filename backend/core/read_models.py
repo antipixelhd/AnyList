@@ -63,8 +63,8 @@ _PUBLISH = text("""
     WHERE (read_model_documents.payload, read_model_documents.dependencies)
        IS DISTINCT FROM (EXCLUDED.payload, EXCLUDED.dependencies)
 """).bindparams(bindparam('payload', type_=JSONB), bindparam('dependencies', type_=JSONB))
-_READ = text("""
-    SELECT document.payload, document.revision, validity.stale
+_READ_QUERY = """
+    SELECT document.payload, document.revision, validity.stale, document.variant
     FROM read_model_documents AS document
     CROSS JOIN LATERAL (
         SELECT bool_or(coalesce(source.revision, 0) <> dep.revision) AS stale,
@@ -72,10 +72,13 @@ _READ = text("""
         FROM jsonb_to_recordset(document.dependencies) AS dep(scope text, source_id bigint, revision bigint)
         LEFT JOIN read_model_source_revisions AS source USING (scope, source_id)
     ) AS validity
-    WHERE (document.namespace, document.identity, document.variant, document.schema_version)
-        = (:namespace, :identity, :variant, :schema_version)
+    WHERE (document.namespace, document.identity, document.schema_version)
+        = (:namespace, :identity, :schema_version)
       AND NOT validity.deleted
-""")
+"""
+_READ = text(_READ_QUERY + ' AND document.variant = :variant')
+_READ_VARIANTS = text(_READ_QUERY + ' AND NOT validity.stale AND document.variant IN :variants').bindparams(
+    bindparam('variants', expanding=True))
 
 
 async def observe_sources(db: AsyncSession, sources: Iterable[Source]) -> dict[Source, SourceRevision]:
@@ -125,3 +128,11 @@ async def read_document(db: AsyncSession, key: DocumentKey, *, allow_stale: bool
     if row is None or row.stale and not allow_stale:
         return None
     return Document(row.payload, row.revision, row.stale)
+
+
+async def read_current_variants(db: AsyncSession, namespace: str, identity: str, schema_version: int,
+                                variants: Iterable[str]) -> dict[str, Document]:
+    """Load related current documents after the route has checked access."""
+    rows = await db.execute(_READ_VARIANTS, dict(namespace=namespace, identity=identity,
+        schema_version=schema_version, variants=tuple(variants)))
+    return {row.variant: Document(row.payload, row.revision, row.stale) for row in rows}
