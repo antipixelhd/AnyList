@@ -1,0 +1,122 @@
+"""Transactional storage for shared documents derived from local authority."""
+
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import asdict, dataclass
+
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+@dataclass(frozen=True)
+class DocumentKey:
+    namespace: str
+    identity: str
+    variant: str
+    schema_version: int
+
+
+@dataclass(frozen=True, order=True)
+class Source:
+    scope: str
+    source_id: int
+
+
+@dataclass(frozen=True)
+class SourceRevision:
+    revision: int
+    deleted: bool = False
+
+
+@dataclass(frozen=True)
+class Document:
+    payload: dict
+    revision: int
+    stale: bool
+
+
+_OBSERVE = """
+    SELECT keys.scope, keys.source_id, coalesce(source.revision, 0) AS revision,
+           coalesce(source.deleted, false) AS deleted
+    FROM jsonb_to_recordset(:sources) AS keys(scope text, source_id bigint)
+    {join} read_model_source_revisions AS source USING (scope, source_id)
+    ORDER BY keys.scope, keys.source_id
+"""
+_READ_REVISIONS = text(_OBSERVE.format(join='LEFT JOIN')).bindparams(bindparam('sources', type_=JSONB))
+_LOCK_REVISIONS = text(
+    _OBSERVE.format(join='JOIN') + ' FOR SHARE OF source'
+).bindparams(bindparam('sources', type_=JSONB))
+_REGISTER_SOURCES = text("""
+    INSERT INTO read_model_source_revisions (scope, source_id)
+    SELECT scope, source_id
+    FROM jsonb_to_recordset(:sources) AS keys(scope text, source_id bigint)
+    ORDER BY scope, source_id
+    ON CONFLICT (scope, source_id) DO NOTHING
+""").bindparams(bindparam('sources', type_=JSONB))
+_PUBLISH = text("""
+    INSERT INTO read_model_documents (namespace, identity, variant, schema_version, payload, dependencies)
+    VALUES (:namespace, :identity, :variant, :schema_version, :payload, :dependencies)
+    ON CONFLICT (namespace, identity, variant, schema_version) DO UPDATE SET
+        revision = read_model_documents.revision + 1,
+        payload = EXCLUDED.payload,
+        dependencies = EXCLUDED.dependencies
+    WHERE (read_model_documents.payload, read_model_documents.dependencies)
+       IS DISTINCT FROM (EXCLUDED.payload, EXCLUDED.dependencies)
+""").bindparams(bindparam('payload', type_=JSONB), bindparam('dependencies', type_=JSONB))
+_READ = text("""
+    SELECT document.payload, document.revision, validity.stale
+    FROM read_model_documents AS document
+    CROSS JOIN LATERAL (
+        SELECT bool_or(coalesce(source.revision, 0) <> dep.revision) AS stale,
+               bool_or(coalesce(source.deleted, false)) AS deleted
+        FROM jsonb_to_recordset(document.dependencies) AS dep(scope text, source_id bigint, revision bigint)
+        LEFT JOIN read_model_source_revisions AS source USING (scope, source_id)
+    ) AS validity
+    WHERE (document.namespace, document.identity, document.variant, document.schema_version)
+        = (:namespace, :identity, :variant, :schema_version)
+      AND NOT validity.deleted
+""")
+
+
+async def observe_sources(db: AsyncSession, sources: Iterable[Source]) -> dict[Source, SourceRevision]:
+    """Capture each revision before reading the corresponding projection inputs."""
+    keys = [asdict(source) for source in sorted(set(sources))]
+    result = await db.execute(_READ_REVISIONS, {'sources': keys})
+    return {Source(scope, identifier): SourceRevision(revision, deleted)
+            for scope, identifier, revision, deleted in result}
+
+
+async def publish(
+    db: AsyncSession, key: DocumentKey, expected: Mapping[Source, SourceRevision], payload: dict,
+) -> bool:
+    """Stage an atomic replacement. The caller owns commit and transaction retries."""
+    if not expected:
+        raise ValueError('A shared document requires an authoritative dependency')
+    if any(revision.deleted for revision in expected.values()):
+        return False
+    sources = [asdict(source) for source in sorted(expected)]
+    # Register untouched pre-migration keys so a concurrent writer and
+    # publication always serialize on the same row, even on a first build.
+    await db.execute(_REGISTER_SOURCES, {'sources': sources})
+    current = await db.execute(_LOCK_REVISIONS, {'sources': sources})
+    revisions = {Source(scope, identifier): SourceRevision(revision, deleted)
+                 for scope, identifier, revision, deleted in current}
+    if revisions != expected:
+        return False
+    dependencies = [{**asdict(source), 'revision': expected[source].revision} for source in sorted(expected)]
+    await db.execute(_PUBLISH, {**asdict(key), 'payload': payload, 'dependencies': dependencies})
+    return True
+
+
+async def available_document(
+    db: AsyncSession, key: DocumentKey, *, authorize: Callable[[], Awaitable[None]],
+    enabled: bool, allow_stale: bool = True,
+) -> Document | None:
+    """Check current access before serving shared data or allowing live fallback."""
+    await authorize()
+    if not enabled:
+        return None
+    row = (await db.execute(_READ, asdict(key))).one_or_none()
+    if row is None or row.stale and not allow_stale:
+        return None
+    return Document(row.payload, row.revision, row.stale)
