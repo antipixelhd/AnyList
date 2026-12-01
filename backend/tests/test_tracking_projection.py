@@ -1,7 +1,7 @@
 import copy
 import unittest
 from unittest.mock import AsyncMock, Mock
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from core import tracking_projection
@@ -17,9 +17,11 @@ class EditorArtworkTests(unittest.IsolatedAsyncioTestCase):
         result.scalars.return_value.all.return_value=[]
         result.first.return_value=None
         db=SimpleNamespace(execute=AsyncMock(return_value=result),scalars=AsyncMock(return_value=[]))
+        expires_at = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
         for media in (_media(media_type=MediaType.movie,imdb_id='tt1663202',backdrop_path='/legacy.jpg'),
                       _media(backdrop_path='/legacy.jpg',tmdb_data={'_anylist_backdrop':{
-                          'version':BACKGROUND_POLICY_VERSION,'image':'https://image.tmdb.org/t/p/original/selected.jpg'}})):
+                          'version':BACKGROUND_POLICY_VERSION,'image':'https://image.tmdb.org/t/p/original/selected.jpg',
+                          'expires_at':expires_at}})):
             row=tracking_projection.media_data(media)
             expected=row['backdrop']
             await attach_editor_context(db,SimpleNamespace(id=1),[row],media_rows=[media])
