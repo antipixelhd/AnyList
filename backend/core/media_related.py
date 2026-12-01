@@ -41,31 +41,31 @@ def unique(rows, excluded=()):
     return result
 
 
-async def catalogue_related(db, work):
-    if work is None:
+async def catalogue_related(db, work_id, kind):
+    if work_id is None:
         return {'relations': [], 'similar': []}
     edges = list(await db.scalars(select(CatalogueRelationship).where(or_(
-        CatalogueRelationship.source_id == work.id, CatalogueRelationship.target_id == work.id))
+        CatalogueRelationship.source_id == work_id, CatalogueRelationship.target_id == work_id))
         .order_by(CatalogueRelationship.id)))
-    ids = {edge.target_id if edge.source_id == work.id else edge.source_id for edge in edges}
+    ids = {edge.target_id if edge.source_id == work_id else edge.source_id for edge in edges}
     targets = {row.id: row for row in await db.scalars(select(CatalogueEntity).where(CatalogueEntity.id.in_(ids)))} if ids else {}
     release_bundles = await release_original_ids(db, {target.id for target in targets.values()
-        if target.kind == 'game' and (target.attributes or {}).get('game_class') == 'bundle'}) if work.kind == 'game' else {}
+        if target.kind == 'game' and (target.attributes or {}).get('game_class') == 'bundle'}) if kind == 'game' else {}
     groups = {row.id: row for row in targets.values() if row.kind in ('book_series', 'game_collection')}
     memberships = list(await db.scalars(select(CatalogueRelationship).where(
         CatalogueRelationship.target_id.in_(groups), CatalogueRelationship.relation == 'series_member',
-        CatalogueRelationship.source_id != work.id).order_by(CatalogueRelationship.id))) if groups else []
+        CatalogueRelationship.source_id != work_id).order_by(CatalogueRelationship.id))) if groups else []
     member_ids = {edge.source_id for edge in memberships}
     if member_ids:
         targets.update({row.id: row for row in await db.scalars(select(CatalogueEntity).where(CatalogueEntity.id.in_(member_ids)))})
     # Books without provider recommendations can use other cached works by the
     # same author. This never crosses into screen adaptations or games.
     author_books = []
-    if work.kind == 'book':
-        authors = select(CatalogueCredit.contributor_id).where(CatalogueCredit.work_id == work.id, CatalogueCredit.role == 'author')
+    if kind == 'book':
+        authors = select(CatalogueCredit.contributor_id).where(CatalogueCredit.work_id == work_id, CatalogueCredit.role == 'author')
         author_books = list(await db.scalars(select(CatalogueEntity).join(CatalogueCredit,
             CatalogueCredit.work_id == CatalogueEntity.id).where(CatalogueEntity.kind == 'book',
-            CatalogueEntity.id != work.id, CatalogueCredit.role == 'author', CatalogueCredit.contributor_id.in_(authors))
+            CatalogueEntity.id != work_id, CatalogueCredit.role == 'author', CatalogueCredit.contributor_id.in_(authors))
             .distinct().order_by(CatalogueEntity.id.desc()).limit(40)))
         targets.update({row.id: row for row in author_books})
     links = dict((await db.execute(select(CatalogueLegacyLink.entity_id, CatalogueLegacyLink.media_id)
@@ -84,9 +84,9 @@ async def catalogue_related(db, work):
                 runtimes[by_native[media.tmdb_id]] = media.runtime or (media.tmdb_data or {}).get("runtime")
 
     def card(target):
-        if target.kind not in ('movie', 'series', 'game', 'book') or target.id == work.id or (target.attributes or {}).get('adult'):
+        if target.kind not in ('movie', 'series', 'game', 'book') or target.id == work_id or (target.attributes or {}).get('adult'):
             return None
-        if work.kind=='game' and target.kind=='game':
+        if kind=='game' and target.kind=='game':
             from core.game_types import capabilities
             caps = capabilities(target.attributes)
             if not caps.independent or caps.game_class == 'port' or target.id in release_bundles:
@@ -114,20 +114,20 @@ async def catalogue_related(db, work):
     for edge in edges:
         if edge.relation == 'version' and edge.attributes.get('edition_type') == RELEASE_BUNDLE_EDITION:
             continue
-        if work.kind=='game' and edge.relation=='port':
+        if kind=='game' and edge.relation=='port':
             continue
-        if work.kind=='game' and edge.target_id==work.id and edge.relation in ('dlc','expansion'):
+        if kind=='game' and edge.target_id==work_id and edge.relation in ('dlc','expansion'):
             continue  # Playable children have their own bounded DLC projection.
-        target = targets.get(edge.target_id if edge.source_id == work.id else edge.source_id)
+        target = targets.get(edge.target_id if edge.source_id == work_id else edge.source_id)
         row = card(target) if target else None
-        reverse = edge.target_id == work.id
+        reverse = edge.target_id == work_id
         if not row or (target.id, edge.relation, reverse) in seen:
             continue
         seen.add((target.id, edge.relation, reverse))
         row.update(relation=edge.relation, reverse=reverse)
         if edge.relation == 'recommendation':
             if not reverse:
-                (similar if target.kind == work.kind else relations).append(row)
+                (similar if target.kind == kind else relations).append(row)
         else:
             relations.append(row)
     for edge in memberships:

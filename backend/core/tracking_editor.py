@@ -10,13 +10,13 @@ from models.streaming_library import StreamingLibraryIntent
 from models.tracking import MediaFavorite, TrackedEntry
 
 
-async def progress_context(db, media, entry):
+async def progress_context(db, media, entry, *, release_rows=None):
     """Read cached progress positions without episode descriptions/artwork payloads."""
     if media.media_type.value != 'series' or not (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at'):
         return {}
-    from core.tracking_metadata import released_episodes
-    positions = [f'S{season}E{episode}' for season, episode in
-        await released_episodes(db, media, positions_only=True)]
+    from core.tracking_metadata import SeriesReleaseRows
+    release_rows = release_rows or SeriesReleaseRows(media)
+    positions = [f'S{season}E{episode}' for season, episode in await release_rows.positions(db)]
     if entry is not None:
         entry['released_episodes'] = len(positions)
         progress = entry.get('progress') or 0

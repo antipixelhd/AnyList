@@ -30,6 +30,10 @@ def result(row, status, now=None):
 async def cached_character_status(db, media_id):
     row = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.provider == 'tvdb',
         MetadataSnapshot.kind == KIND, MetadataSnapshot.external_id == str(media_id)))
+    return character_readiness(row)
+
+
+def character_readiness(row):
     if row:
         state = catalogue.cached_refresh_status(row, datetime.now(timezone.utc).replace(tzinfo=None))
         if state=='cached' and (row.coverage or {}).get('version')!=VERSION:

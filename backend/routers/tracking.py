@@ -2,7 +2,7 @@
 from core.api_roles import reader
 from core.profile_images import background_url as profile_background_url
 import asyncio
-from core.catalog_search import result_filters
+from core.catalog_search import result_filter_values, result_filters
 from core.discovery_policy import screen_thresholds
 from core.contributor_browse import StaffJob
 from core import settings_store, season_releases, tracking_projection
@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, delete, or_, func, case
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from db import get_db
 from dependencies import get_current_user, get_current_user_or_api_key, get_tracking_write_user, get_optional_user, get_optional_user_or_api_key
@@ -1765,12 +1766,15 @@ async def title_seasons(media_id: Annotated[int, Path(gt=0)], db: Annotated[Asyn
     if tracking_projection.is_anime(media) and not await anime_is_visible(db):
         raise HTTPException(404, 'Series not found')
     response.headers['Cache-Control'] = 'private, no-store'
-    from core.tracking_episode_loading import ensure
+    from core.tracking_episode_loading import ensure, fresh
     from core.tracking_metadata import airtime_cache_needs_refresh
-    status = await ensure(db, media, viewer.id if viewer else None,
-        wait_for_refresh=airtime_cache_needs_refresh(media, media.status) or
-        bool(revision and revision == (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at')))
-    await db.refresh(media)
+    if fresh(media):
+        status = {'state': 'ready', 'ready': True, 'pending': False}
+    else:
+        status = await ensure(db, media, viewer.id if viewer else None,
+            wait_for_refresh=airtime_cache_needs_refresh(media, media.status) or
+            bool(revision and revision == (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at')))
+        await db.refresh(media)
     entry = await db.scalar(select(TrackedEntry).where(TrackedEntry.user_id == viewer.id,
         TrackedEntry.media_id == media.id)) if viewer else None
     editor_entry = tracking_projection.entry_data(entry, media, True) if entry else None
@@ -1789,17 +1793,36 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
         db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key),
         episodes: Annotated[bool, Query()] = True):
     await catalog_access(db, viewer)
-    media = await db.get(Media, media_id)
-    if not media or media.media_type not in (MediaType.movie, MediaType.series):
+    from core.screen_character_art import KIND as character_kind, character_readiness
+    from models.catalogue import MetadataSnapshot
+    query = select(Media, MetadataSnapshot).select_from(Media).outerjoin(MetadataSnapshot,
+        (MetadataSnapshot.provider == 'tvdb') & (MetadataSnapshot.kind == character_kind) &
+        (MetadataSnapshot.external_id == str(media_id))).where(
+        Media.id == media_id, Media.media_type.in_((MediaType.movie, MediaType.series))).options(
+        load_only(MetadataSnapshot.coverage, MetadataSnapshot.fetched_at, MetadataSnapshot.expires_at,
+            MetadataSnapshot.error_code, MetadataSnapshot.next_attempt_at, MetadataSnapshot.lease_token,
+            MetadataSnapshot.lease_until))
+    if viewer:
+        query = query.add_columns(TrackedEntry, MediaFavorite.media_id, UserProfileData.minimum_movie_runtime,
+            UserProfileData.excluded_categories).outerjoin(TrackedEntry,
+            (TrackedEntry.media_id == Media.id) & (TrackedEntry.user_id == viewer.id)).outerjoin(MediaFavorite,
+            (MediaFavorite.media_id == Media.id) & (MediaFavorite.user_id == viewer.id)).outerjoin(
+            UserProfileData, UserProfileData.user_id == viewer.id)
+    row = (await db.execute(query)).one_or_none()
+    if row is None:
         raise HTTPException(404, "Title not found")
+    media, character_snapshot = row[:2]
     if tracking_projection.is_anime(media) and not await anime_is_visible(db):
         raise HTTPException(404,"Title not found")
     # First render reads local metadata only. Optional provider enrichment is
     # requested separately after the page becomes interactive.
     entry = None
+    favorite = False
+    minimum_runtime, excluded_categories = None, None
     friends = []
     if viewer:
-        entry = (await db.execute(select(TrackedEntry).where(TrackedEntry.user_id == viewer.id, TrackedEntry.media_id == media.id))).scalar_one_or_none()
+        entry, favorite_id, minimum_runtime, excluded_categories = row[2:]
+        favorite = bool(entry and entry.favorite) or favorite_id is not None
         rows = (await db.execute(select(TrackedEntry, User, UserProfileData).join(User, User.id == TrackedEntry.user_id)
             .join(UserProfileData, UserProfileData.user_id == User.id)
             .join(Follow, Follow.following_id == User.id)
@@ -1815,25 +1838,25 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     from core.media_details import screen_work, work_details
     from core.media_credits import credit_delivery
     from core.media_related import catalogue_related, screen_related
-    from models.catalogue import CatalogueEntity
     from core.countries import screen_countries
     from core.screen_primary import screen_primary, snapshot_status
+    from core.tracking_metadata import SeriesReleaseRows
     model = movie_read_model if media.media_type == MediaType.movie else series_read_model
+    release_rows = SeriesReleaseRows(media) if model is series_read_model and not episodes else None
     use_prepared = model.enabled()
     document = await model.read(db, media.id, lambda: catalog_access(db, viewer)) if use_prepared else None
     artwork = {}
     if document:
         credit_readiness = document.payload['credit_readiness']
         if model is series_read_model:
-            details, primary, primary_status, artwork = await series_read_model.unpack(db, media, document)
+            details, primary, primary_status, artwork = await series_read_model.unpack(db, media, document,
+                release_rows=release_rows)
         else:
             details, primary, primary_status, artwork = movie_read_model.unpack(document)
-        work_id = details.get('catalogue_id')
-        work = await db.get(CatalogueEntity, work_id) if work_id else None
-        details = {**details, **await catalogue_related(db, work)}
+        details = {**details, **await catalogue_related(db, details.get('catalogue_id'), media.media_type.value)}
     else:
         work = await screen_work(db, media)
-        primary, primary_status = await screen_primary(db, media, work)
+        primary, primary_status = await screen_primary(db, media, work, release_rows=release_rows)
         # The signed-in page already loads People progressively. A local
         # title and its artwork can paint before that projection completes.
         include_people = not (model is movie_read_model and use_prepared and viewer and not episodes)
@@ -1845,19 +1868,17 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     details['credits_extension_pending'] = bool(viewer and credit_readiness.get('extension') and
         snapshot_status(datetime.fromisoformat(extension_cutoff) if extension_cutoff else None)['pending'])
     details['countries'] = details.get('countries') or screen_countries(media.tmdb_data or {})['countries']
-    details = await screen_related(db, media, details, **(await result_filters(db, viewer)))
+    details = await screen_related(db, media, details, **result_filter_values(minimum_runtime, excluded_categories))
     from core.media_images import screen_images
     details.update(screen_images(media, details))
     details.update(artwork)
-    from core.screen_character_art import cached_character_status
-    details['character_status'] = await cached_character_status(db, media.id)
+    details['character_status'] = character_readiness(character_snapshot)
     from core.external_scores import effective_mdblist_key, scores_are_fresh
     details['scores_pending'] = bool(viewer and media.tmdb_id and not scores_are_fresh(media)
                                      and await effective_mdblist_key(db, viewer.id))
-    favorite = bool(entry and entry.favorite) or bool(viewer and await db.get(MediaFavorite, (viewer.id, media_id)) is not None)
     editor_entry = tracking_projection.entry_data(entry, media, True, favorite=favorite) if entry else None
     from core.tracking_editor import progress_context
-    progress = await progress_context(db, media, editor_entry) if not episodes else {}
+    progress = await progress_context(db, media, editor_entry, release_rows=release_rows) if not episodes else {}
     if use_prepared and not document:
         movie_read_model.schedule(background_tasks, db.bind, media.id, media.media_type)
     return {**tracking_projection.media_data(media), **details, **primary, **progress, 'primary': primary, 'primary_status': primary_status, "favorite": favorite, "entry": editor_entry,
@@ -1878,7 +1899,9 @@ async def title_related(media_id: Annotated[int, Path(gt=0)], db: Annotated[Asyn
     from core.media_related import catalogue_related, fill_screen_related, screen_related
     key = await settings_store.get_user_tmdb_key(db, viewer.id)
     await fill_screen_related(db, media, key)
-    data = await screen_related(db, media, await catalogue_related(db, await screen_work(db, media)), **(await result_filters(db, viewer)))
+    work = await screen_work(db, media)
+    data = await screen_related(db, media, await catalogue_related(db, work.id if work else None, media.media_type.value),
+        **(await result_filters(db, viewer)))
     if not key:
         data['related_status'] = {'state':'unavailable','retry_after':0,'error':'missing_key'}
     return data
@@ -1895,9 +1918,8 @@ async def title_episode_images(media_id: Annotated[int, Path(gt=0)],
         raise HTTPException(404, 'Series not found')
     if tracking_projection.is_anime(media) and not await anime_is_visible(db):
         raise HTTPException(404, 'Series not found')
-    from core.tracking_metadata import released_episodes as catalogue_episodes
-    episodes = await catalogue_episodes(db, media, include_unreleased=True)
-    missing = [episode for episode in episodes if not episode.poster_path and not (episode.tmdb_data or {}).get('still_path')]
+    from core.tracking_metadata import episodes_missing_stills
+    missing = await episodes_missing_stills(db, media)
     if not missing:
         return {'images': {}}
     catalogue_provider = (media.tmdb_data or {}).get('tracking_catalogue_provider', 'tmdb')

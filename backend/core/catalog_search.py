@@ -20,14 +20,17 @@ async def result_filters(db, viewer):
     """Read all account result filters together; never partition provider caches."""
     from sqlalchemy import select
     from models.profile import UserProfileData
-    defaults = dict(min_runtime=30, excluded_genres=default_excluded_categories())
     if viewer is None:
-        return defaults
+        return result_filter_values(None, None)
     row = (await db.execute(select(UserProfileData.minimum_movie_runtime,
                                   UserProfileData.excluded_categories).where(UserProfileData.user_id == viewer.id))).first()
-    if row is None:
-        return defaults
-    return dict(min_runtime=row.minimum_movie_runtime, excluded_genres=row.excluded_categories or [])
+    return result_filter_values(row.minimum_movie_runtime, row.excluded_categories) if row else result_filter_values(None, None)
+
+
+def result_filter_values(minimum_runtime, excluded_categories):
+    if minimum_runtime is None:
+        return dict(min_runtime=30, excluded_genres=default_excluded_categories())
+    return dict(min_runtime=minimum_runtime, excluded_genres=excluded_categories or [])
 
 
 def title_runtime(item):

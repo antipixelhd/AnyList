@@ -5,6 +5,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 import httpx
 from sqlalchemy import and_, desc, or_, select
+from sqlalchemy.orm import load_only
 from core import tmdb, tvdb
 from core.descriptive_metadata import tvdb_fields, tmdb_fields
 from core.episode_release import EpisodeRelease, tvdb_schedule
@@ -74,38 +75,76 @@ def native_show_query(media):
     return query.order_by(desc(terms[0]).nulls_last()) if len(terms) > 1 else query
 
 
-async def released_episodes(db, media, *, include_unreleased=False, positions_only=False, release_details_only=False):
-    """Read the same regular-episode catalogue for edits and reconciliation."""
-    if media.media_type == MediaType.movie:
-        return [media] if not media.release_date or media.release_date[:10] <= date.today().isoformat() else []
+def catalogue_episode_query(media):
     show_query = native_show_query(media)
     if show_query is None:
-        return []
-    show_id = show_query.scalar_subquery() if release_details_only else await db.scalar(show_query)
-    if show_id is None:
-        return []
+        return None
     imported_release = Media.tmdb_data["tracking_import_released"].as_boolean().is_(True)
     query = select(Media).where(
-        Media.show_id == show_id,
+        Media.show_id == show_query.scalar_subquery(),
         Media.media_type == MediaType.episode,
         Media.season_number > 0,
     )
-    if not include_unreleased:
-        query = query.where(EpisodeRelease(media.tvdb_air_schedule).sql_clause(Media.release_date, imported_release))
     catalogue_ids = (media.tmdb_data or {}).get('tracking_episode_ids')
     imported_ids = (media.tmdb_data or {}).get('tracking_import_episode_media_ids') or []
     if catalogue_ids is not None:
         provider = (media.tmdb_data or {}).get('tracking_catalogue_provider', 'tmdb')
         identity = Media.tvdb_id if provider == 'tvdb' else Media.tmdb_id
         query = query.where(or_(identity.in_(catalogue_ids), Media.id.in_(imported_ids), imported_release))
-    query = query.order_by(Media.season_number, Media.episode_number)
+    return query.order_by(Media.season_number, Media.episode_number), imported_release
+
+
+async def released_episodes(db, media, *, include_unreleased=False, positions_only=False,
+                            release_details_only=False, release=None):
+    """Read the same regular-episode catalogue for edits and reconciliation."""
+    if media.media_type == MediaType.movie:
+        return [media] if not media.release_date or media.release_date[:10] <= date.today().isoformat() else []
+    catalogue = catalogue_episode_query(media)
+    if catalogue is None:
+        return []
+    query, imported_release = catalogue
+    release = release or EpisodeRelease(media.tvdb_air_schedule)
+    released = release.sql_clause(Media.release_date, imported_release)
+    if not include_unreleased:
+        query = query.where(released)
     if positions_only:
         return (await db.execute(query.with_only_columns(Media.season_number, Media.episode_number))).all()
     if release_details_only:
         return (await db.execute(query.with_only_columns(
-            Media.season_number, Media.release_date, Media.id, imported_release, Media.episode_number,
+            Media.season_number, Media.release_date, Media.id, imported_release, Media.episode_number, released,
         ))).all()
     return (await db.execute(query)).scalars().all()
+
+
+class SeriesReleaseRows:
+    """Share release rows between airing and editor progress within one title response."""
+
+    def __init__(self, media):
+        self.media = media
+        self.release = EpisodeRelease(media.tvdb_air_schedule)
+        self.rows = None
+
+    async def details(self, db):
+        if self.rows is None:
+            self.rows = await released_episodes(db, self.media, include_unreleased=True,
+                release_details_only=True, release=self.release)
+        return self.rows
+
+    async def positions(self, db):
+        if self.rows is None:
+            return await released_episodes(db, self.media, positions_only=True, release=self.release)
+        return [(season, number) for season, _, _, _, number, released in self.rows if released]
+
+
+async def episodes_missing_stills(db, media):
+    catalogue = catalogue_episode_query(media)
+    if catalogue is None:
+        return []
+    query, _ = catalogue
+    still = Media.tmdb_data['still_path'].astext
+    return (await db.scalars(query.where(
+        or_(Media.poster_path.is_(None), Media.poster_path == ''), or_(still.is_(None), still == ''),
+    ).options(load_only(Media.id, Media.tvdb_id, Media.season_number, Media.episode_number, Media.poster_path)))).all()
 
 
 async def refresh_air_schedule(previous, tmdb_details, tvdb_api_key):

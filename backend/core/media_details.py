@@ -259,7 +259,7 @@ async def work_details(db, work, *, extras=True, include_related=True, include_p
         if url := homepage or public_url(snapshot.url):
             sources.append(source_link(snapshot.provider, url, homepage=bool(homepage)))
     from core.media_related import catalogue_related
-    related = await catalogue_related(db, work) if include_related else {}
+    related = await catalogue_related(db, work.id, work.kind) if include_related else {}
     return {'catalogue_id': work.id, **credits,
         'posters': unique_images(posters), 'artwork': unique_images(artwork,limit=None if work.kind=='game' else 10), **related,
         **(movie_financials(attrs, *({'budget': row.budget, 'revenue': row.revenue}

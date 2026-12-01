@@ -182,7 +182,8 @@ export function mountMediaDetail() {
   let episodeImagesPending:Promise<void>|undefined;
   let episodeImagesLoaded=false;
   const loadEpisodeImages=()=>{
-    if(info.type!=='series'||episodeImagesLoaded||episodeImagesPending)return;
+    if(info.type!=='series'||episodeImagesLoaded||episodeImagesPending||
+        !root.querySelector('[data-episode-row] .lab-episode-placeholder'))return;
     episodeImagesPending=(async()=>{
       const response=await fetch(`/api/proxy/tracking/title/${info.id}/episode-images`,{signal});
       if(!response.ok)throw new Error('Episode artwork is temporarily unavailable.');

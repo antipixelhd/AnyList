@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from core.config import settings
 from core.movie_read_model import screen_key
@@ -119,6 +119,54 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(overview['progress_positions'], ['S1E1', 'S9E1'])
         self.assertEqual(seasons['progress_positions'], overview['progress_positions'])
         self.assertNotIn(9, [row['season_number'] for row in seasons['seasons']])
+
+    async def test_active_overview_uses_one_release_query_for_airing_and_complete_progress(self):
+        future = (datetime.now(timezone.utc).date() + timedelta(days=2)).isoformat()
+        async with self.Session.begin() as db:
+            series = await db.get(Media, self.series_id)
+            series.status = 'Continuing'
+            series.tmdb_data = {**series.tmdb_data, 'seasons': [
+                {'season_number': 1, 'episode_count': 2, 'air_date': '2024-01-01'}],
+                'tracking_episode_ids': [7521, 7523]}
+            db.add_all((
+                Media(media_type=MediaType.episode, title='Upcoming', tvdb_id=7523, show_id=self.show_id,
+                      season_number=1, episode_number=2, release_date=future),
+                Media(media_type=MediaType.episode, title='Imported', show_id=self.show_id,
+                      season_number=9, episode_number=1, tmdb_data={'tracking_import_released': True}),
+            ))
+        await self.get('?episodes=false')
+        releases = []
+
+        def capture(conn, cursor, statement, params, context, executemany):
+            if 'media.show_id =' in statement:
+                releases.append(statement)
+
+        event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+        try:
+            overview = await self.get('?episodes=false')
+        finally:
+            event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(overview['series_airing']['air_date'], future)
+        self.assertEqual(overview['progress_positions'], ['S1E1', 'S9E1'])
+
+    async def test_image_read_requests_only_missing_stills_from_current_catalogue(self):
+        async with self.Session.begin() as db:
+            episode = await db.get(Media, self.first_id)
+            episode.tmdb_data = {'still_path': '/existing.jpg'}
+        with (patch('core.settings_store.get_user_tvdb_key', return_value='test-key'),
+              patch('core.tvdb.get_series_episodes', return_value=[
+                  {'id': 7521, 'image': 'https://artworks.thetvdb.com/replacement.jpg'},
+                  {'id': 7522, 'image': 'https://artworks.thetvdb.com/missing.jpg'},
+              ]) as provider):
+            images = (await self.get('/episode-images'))['images']
+            self.assertEqual(list(images.values()), ['https://artworks.thetvdb.com/missing.jpg'])
+            self.assertEqual(await self.get('/episode-images'), {'images': {}})
+            provider.assert_awaited_once()
+        async with self.Session() as db:
+            episode = await db.get(Media, self.first_id)
+            self.assertIsNone(episode.poster_path)
+            self.assertEqual(episode.tmdb_data['still_path'], '/existing.jpg')
 
     async def test_primary_readiness_uses_existing_native_order_despite_a_legacy_marker(self):
         async with self.Session.begin() as db:

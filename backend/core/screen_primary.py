@@ -2,11 +2,10 @@
 from datetime import datetime, timezone
 from sqlalchemy import select
 from core.countries import screen_countries
-from core.episode_release import EpisodeRelease
 from core.movie_financials import movie_financials
 from core.screen_metadata_policy import screen_sources
 from core.season_releases import current_airing_episode
-from core.tracking_metadata import released_episodes
+from core.tracking_metadata import SeriesReleaseRows
 from core.tracking_projection import media_data
 from models.catalogue import MetadataSnapshot
 
@@ -17,13 +16,14 @@ SNAPSHOT_FIELDS = ('original_title', 'original_name', 'tagline', 'status', 'numb
                    'number_of_episodes', 'episode_run_time', 'created_by', 'networks', 'averageRuntime', 'budget', 'revenue')
 EPISODE_POINTERS = ('last_episode_to_air', 'next_episode_to_air')
 
-async def series_airing(db, media, status, schedule_fields=None) -> dict | None:
+async def series_airing(db, media, status, schedule_fields=None, *, release_rows=None) -> dict | None:
     metadata = {**(media.tmdb_data or {}), **(schedule_fields or {})}
     status = str(metadata.get('status') or status or '').strip().casefold()
     if status not in ('returning series', 'airing', 'continuing'):
         return None
-    release = EpisodeRelease(media.tvdb_air_schedule)
-    episodes = await released_episodes(db, media, include_unreleased=True, release_details_only=True)
+    release_rows = release_rows or SeriesReleaseRows(media)
+    release = release_rows.release
+    episodes = await release_rows.details(db)
     airing, episode = current_airing_episode({**metadata, 'status': 'Returning Series'}, episodes, release=release)
     if episode:
         return {**episode, 'air_at': release.air_at(episode['air_date'])}
@@ -35,7 +35,7 @@ def snapshot_status(ready_until=None):
     return {'state': 'ready' if ready else 'pending', 'pending': not ready}
 
 
-async def screen_primary(db, media, work, *, include_cutoff=False, deferred_schedule=None):
+async def screen_primary(db, media, work, *, include_cutoff=False, deferred_schedule=None, release_rows=None):
     """Reuse normalized metadata and focused snapshot fields without full credits."""
     base = media_data(media)
     data = {field: base.get(field) for field in FIELDS}
@@ -43,7 +43,7 @@ async def screen_primary(db, media, work, *, include_cutoff=False, deferred_sche
     status = {'state': 'pending', 'pending': True}
     if work is None:
         if data['type'] == 'series' and deferred_schedule is None:
-            data['series_airing'] = await series_airing(db, media, data['release_status'])
+            data['series_airing'] = await series_airing(db, media, data['release_status'], release_rows=release_rows)
         return data, None if include_cutoff else status
     attrs = work.attributes or {}
     sources = await screen_sources(db, media)
@@ -88,7 +88,7 @@ async def screen_primary(db, media, work, *, include_cutoff=False, deferred_sche
     if data['type'] == 'series':
         schedule = {field: raw[field] for field in schedule_fields if raw.get(field) is not None}
         if deferred_schedule is None:
-            data['series_airing'] = await series_airing(db, media, data['release_status'], schedule)
+            data['series_airing'] = await series_airing(db, media, data['release_status'], schedule, release_rows=release_rows)
         else:
             deferred_schedule.update(schedule)
     data['year'] = (data.get('release_date') or '')[:4]

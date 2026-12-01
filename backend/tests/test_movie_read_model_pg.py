@@ -15,6 +15,7 @@ from core.read_models import read_document
 from dependencies import get_current_user
 from models import CatalogueCredit, CatalogueEntity, CatalogueLegacyLink, GlobalSettings, Media
 from models.catalogue import CatalogueIdentity, MetadataSnapshot
+from models.tracking import MediaFavorite, TrackedEntry
 import test_statistics_pg as fixture
 import unittest
 
@@ -102,6 +103,23 @@ class MovieReadModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.document()).stale)
         await self.hit()
         self.assertEqual((await self.hit())['people'][0]['image'], 'https://example.test/portrait.jpg')
+
+    async def test_warm_movie_reads_updates_to_independent_favorite_and_character_readiness(self):
+        await self.hit()
+        async with self.Session.begin() as db:
+            await db.execute(TrackedEntry.__table__.delete().where(TrackedEntry.user_id == self.user_id,
+                TrackedEntry.media_id == self.media_id))
+            db.add(MediaFavorite(user_id=self.user_id, media_id=self.media_id))
+            db.add(MetadataSnapshot(provider='tvdb', kind='character_art', external_id=str(self.media_id),
+                entity_id=self.work_id, coverage={'version': 3, 'images': 2},
+                expires_at=(datetime.now(timezone.utc) + timedelta(hours=1)).replace(tzinfo=None)))
+        warm = await self.hit()
+        self.assertIsNone(warm['entry'])
+        self.assertTrue(warm['favorite'])
+        self.assertEqual(warm['character_status']['state'], 'ready')
+        self.assertEqual(warm['character_status']['images'], 2)
+        self.viewer = None
+        self.assertFalse((await self.hit())['favorite'])
 
     async def test_warm_movie_readiness_requires_complete_credits_and_reuses_checked_empty_scores(self):
         now = datetime.now(timezone.utc).replace(tzinfo=None)
