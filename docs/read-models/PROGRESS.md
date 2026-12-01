@@ -22,9 +22,12 @@
 
 ## 2.2 Movie detail
 
-**Status** In progress.
+**Status** Awaiting manual approval.
 
 - Starts from the deployed foundation at `327ec669`. Trace the existing title assembler and sibling section requests, then add a versioned movie first-screen document with a local fallback.
 - Implemented the [numbered movie-detail steps](2.2-movies.md) using the existing assemblers and provider freshness policies. The first screen and People use [the prepared movie projection](../../backend/core/movie_read_model.py). The rollout defaults on for beta and supports `MOVIE_DETAIL_READ_MODEL=false`.
 - Disposable PostgreSQL applied mt109. Ten [movie](../../backend/tests/test_movie_read_model_pg.py), [foundation](../../backend/tests/test_read_models_pg.py), and People checks passed. The four-user production-style k6 smoke completed 46 HTTP journeys without failures and passed all six browser categories. The cold completion p95 was 1.18 s from three browser samples. The same run verified a missing-title 404, a visible correction in 29.5 ms, and isolation of concurrent viewer edits. Ruff and whitespace checks passed.
-- The manual owner gate applies after the deployed movie checks. The next action is to verify the beta deployment and mt109, compare the deployed desktop and mobile examples, and open the approval gate.
+- Shipped in `ef8b7980`. The [beta deployment](https://github.com/antipixelhd/AnyList/actions/runs/46697922945) passed. The VPS reported the correct checkout, database revision `mt109_movie_detail_sources`, healthy backend and a 200 frontend login response.
+- Signed-in browser comparisons matched heading dimensions and ordered cast preview on [Inception at 1440 × 900](https://beta.anylist.win/title/457) and [Interstellar at 390 × 844](https://beta.anylist.win/title/451). Both loaded their poster and overview. Inception's list editor opened and closed. Interstellar's gallery images received sources only after opening Artwork, and the lightbox opened. Returning to Inception matched the first result.
+- Anonymous [Fight Club](https://beta.anylist.win/title/234) returned public title data with private state empty and `private, no-store`. A missing title returned 404. Current prepared documents exist for all three examples. Interstellar republished from revision 1 to 2 after the artwork source changed, and no document contained entry or friends data. The raw checks and comparisons are archived at `~/.local/share/anylist-stress-evidence/read-models/movie-mt109/`.
+- The owner can open Inception signed in on desktop and Interstellar on mobile. Check that the title, poster, overview and cast preview are usable. Open the list editor on Inception and Artwork on Interstellar. Expect the editor to open normally and the artwork to load on selection. After explicit owner approval, record the approval here, mark 2.2 complete, and start [2.3 Series](2.3-series.md).
