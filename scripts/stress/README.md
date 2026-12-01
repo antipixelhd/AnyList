@@ -119,9 +119,10 @@ lockfile and `npm ci`. Overlay this workload and runner when using the pinned
 reference. Use k6 v2.3.0 and Playwright's Chromium headless shell from
 `playwright@1.58.2` (Chromium revision 1208). Set `STRESS_K6` and
 `K6_BROWSER_EXECUTABLE_PATH` to their absolute paths. On the VPS pass
-`K6_BROWSER_ARGS=no-sandbox,disable-dev-shm-usage,host-resolver-rules=MAP * ~NOTFOUND`
-inside the unprivileged, private network systemd unit. The resolver rule fails
-synthetic CDN names immediately while the lab uses a loopback IP. For Linux arm64 the
+`K6_BROWSER_ARGS=no-sandbox,disable-dev-shm-usage` inside the unprivileged,
+private network systemd unit. The browser probe aborts external HTTPS requests
+so failed requests to synthetic CDN names cannot delay the lab's HTTP pages.
+For Linux arm64 the
 [k6 release archive](https://github.com/grafana/k6/releases/tag/v2.3.0) has
 SHA-256 `5ca3433e8201da72a284aaa241a1bb5fb47f4abb4e384d39410ddd8062f49b90`.
 
@@ -130,7 +131,8 @@ screen entries per account, 24 game entries per account, ranking evidence,
 two readers and an external catalogue owner. Keep the 10+10 connection pools
 and one sync slot. Run `--split-catalogue --read-model-baseline`. Add
 `--smoke` with at least five accounts to calibrate the driver on a disposable
-fixture before measurement. Retain the full-run `seed.dump` and fixture
+fixture before measurement. Use `--controls` to repeat only the missing-title,
+local-correction and concurrent-viewer checks. Retain the full-run `seed.dump` and fixture
 manifest privately. Restore the logical dump to a freshly initialized private
 PostgreSQL instance before the candidate arm, then use `STRESS_REUSE=1` and
 `STRESS_MIGRATE=1` to refresh sessions and apply candidate migrations. The

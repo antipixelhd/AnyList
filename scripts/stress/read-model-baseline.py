@@ -82,6 +82,8 @@ def summarize(stats, users, started, duration, finished, code, before, after, sq
     cold = counts['detail_cold']['attempts']
     detail_total = cold + counts['detail_warm']['attempts']
     result['cold_share'] = round(cold / detail_total, 5) if detail_total else None
+    if users >= 100 and (not detail_total or abs(cold / detail_total - .10) > .01):
+        stops.append('first-visit screen detail share outside 9–11%')
     result['successful_journeys_per_second'] = round(successes / (duration + result['drain_seconds']), 2)
     result['cold_completion_ms'] = values('cold_complete_ms')
     if after['pending'] > before['pending'] or after['running'] > before['running'] or after['failed'] > before['failed']:
@@ -91,12 +93,48 @@ def summarize(stats, users, started, duration, finished, code, before, after, sq
     return result
 
 
-async def run(state, smoke):
+async def verify_local_visibility(state, client, db, fixture):
+    """Keep control writes out of the measured stages and the retained seed."""
+    media_id = fixture['media'][-2]
+    title_url = f'/api/proxy/tracking/title/{media_id}?episodes=false'
+    viewers = [{'Cookie': 'token=' + user['token'], 'Origin': FRONTEND, 'Referer': FRONTEND + '/browse'}
+               for user in fixture['users'][:2]]
+    absent = await client.get('/api/proxy/tracking/title/2147483647', headers=viewers[0])
+    assert absent.status_code == 404, absent.status_code
+
+    before = (await client.get(title_url, headers=viewers[0])).raise_for_status().json()
+    correction = before['title'] + ' corrected'
+    await db.execute("""
+        UPDATE media SET title=$2::text, tmdb_data=jsonb_set(tmdb_data, '{title}', to_jsonb($2::text))
+        WHERE id=$1
+    """, media_id, correction)
+    started = time.perf_counter()
+    corrected = (await client.get(title_url, headers=viewers[0])).raise_for_status().json()
+    assert corrected['title'] == correction
+    correction_ms = round((time.perf_counter() - started) * 1000, 1)
+
+    notes = ['Read-model control A', 'Read-model control B']
+    writes = await asyncio.gather(*(client.patch(
+        f'/api/proxy/tracking/entry/{media_id}', headers=headers, json={'status': 'planning', 'notes': note},
+    ) for headers, note in zip(viewers, notes, strict=True)))
+    for response, note in zip(writes, notes, strict=True):
+        assert response.raise_for_status().json()['notes'] == note
+    reads = await asyncio.gather(*(client.get(title_url, headers=headers) for headers in viewers))
+    for response, note in zip(reads, notes, strict=True):
+        assert response.raise_for_status().json()['entry']['notes'] == note
+    result = {'missing_title_status': absent.status_code, 'correction_visible_ms': correction_ms,
+              'concurrent_viewer_edits_isolated': True}
+    (state / 'read-model-controls.json').write_text(json.dumps(result) + '\n')
+    print(json.dumps(result), flush=True)
+
+
+async def run(state, mode):
     check_environment()
+    smoke = mode == '--smoke'
     accounts = state / 'fixture.json'
     fixture = json.loads(accounts.read_text())
     levels, duration, cooldown = ((4,), 40, 5) if smoke else (LEVELS, STAGE_SECONDS, COOLDOWN_SECONDS)
-    if len(fixture['users']) <= max(levels):
+    if mode != '--controls' and len(fixture['users']) <= max(levels):
         raise SystemExit('A dedicated browser account is required in addition to the load accounts.')
 
     db = await asyncpg.connect(host='127.0.0.1', port=57639, user='anylist_stress', database='anylist_test_stress')
@@ -104,6 +142,9 @@ async def run(state, smoke):
     cold_start = 1100
     try:
         async with httpx.AsyncClient(base_url=FRONTEND, trust_env=False, timeout=8) as client:
+            if mode == '--controls':
+                await verify_local_visibility(state, client, db, fixture)
+                return
             prime = Stage(client, db, fixture, 0, 1, duration, 3.5, calibration=True)
             for index in range(12):
                 await prime.journey(fixture['users'][0], 'screen', None, hot_index=index)
@@ -149,9 +190,11 @@ async def run(state, smoke):
                         raise RuntimeError('The read-model workload smoke failed.')
                     break
                 cold_start = probe_start + 32
+            if smoke:
+                await verify_local_visibility(state, client, db, fixture)
     finally:
         await db.close()
 
 
 if __name__ == '__main__':
-    asyncio.run(run(Path(sys.argv[1]), '--smoke' in sys.argv[2:]))
+    asyncio.run(run(Path(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else None))

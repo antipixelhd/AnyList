@@ -74,7 +74,7 @@ else
     (cd "$root/backend" && "$python" -m alembic upgrade head) >"$state/migrations.log" 2>&1
     "$pg/psql" -X -q -d anylist_test_stress -c 'CREATE SCHEMA stress_metrics; CREATE EXTENSION pg_stat_statements WITH SCHEMA stress_metrics;'
     "$python" "$root/scripts/stress/fixture.py" "$state/fixture.json" "${STRESS_ACCOUNTS:-400}"
-    if (( baseline )) && [[ ${1:-} != '--smoke' ]]; then
+    if (( baseline )) && [[ $# == 0 ]]; then
         "$pg/pg_dump" -Fc -d anylist_test_stress -f "$state/seed.dump"
     fi
 fi

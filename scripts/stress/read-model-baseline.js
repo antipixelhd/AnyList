@@ -6,9 +6,8 @@ import { Counter, Rate, Trend } from 'k6/metrics';
 import { sleep } from 'k6';
 
 const origin = 'http://127.0.0.1:57641';
-const fixture = JSON.parse(open(__ENV.STRESS_FIXTURE));
-const accounts = new SharedArray('synthetic accounts', () => fixture.users);
-const media = new SharedArray('screen IDs', () => fixture.media);
+const accounts = new SharedArray('synthetic accounts', () => JSON.parse(open(__ENV.STRESS_FIXTURE)).users);
+const media = new SharedArray('screen IDs', () => JSON.parse(open(__ENV.STRESS_FIXTURE)).media);
 const users = Number(__ENV.STRESS_VUS);
 const seconds = Number(__ENV.STRESS_SECONDS);
 const coldStart = Number(__ENV.STRESS_COLD_START);
@@ -132,6 +131,9 @@ export async function probe() {
   let success = false;
   try {
     await context.addCookies([{ name: 'token', value: user.token, url: origin }]);
+    // The local lab uses plain HTTP. Fail synthetic CDN requests immediately
+    // so DNS retries outside the namespace never affect the timed browser work.
+    await page.route(/^https:\/\//, async (route) => route.abort());
     let path, selector, expected;
     if (journey === 'detail_warm' || journey === 'detail_cold') {
       const index = journey === 'detail_cold' ? probeStart + Math.floor(turn / probeJourneys.length) : warmIndex(turn);
