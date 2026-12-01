@@ -83,9 +83,7 @@ async def detail_snapshots(db, entity_id, fields):
         .order_by(scoped.c.fetched_at.desc().nullslast()).limit(6))).all()
 
 
-async def work_details(db, work, *, extras=True):
-    if work is None:
-        return {'people': [], 'organizations': [], 'posters': [], 'artwork': [], 'relations': [], 'similar': [], 'sources': []}
+async def _work_credits(db, work, projection_sources):
     if work.kind=='game':
         from core.game_credit_projection import displayed_credits
         credits=await displayed_credits(db,work.id)
@@ -108,6 +106,10 @@ async def work_details(db, work, *, extras=True):
     alternative_images = {}
     from core.person_identities import canonical_people
     canonical = await canonical_people(db, [person for _, person in credits])
+    if projection_sources is not None:
+        from core.read_models import Source
+        projection_sources.update(Source('entity', person.id) for _, person in credits)
+        projection_sources.update(Source('entity', person.id) for person in canonical.values())
     if work.kind=='game':
         from core.game_credit_roles import CAST_VARIANTS
         from core.game_imdb_snapshot import DATASET
@@ -151,8 +153,10 @@ async def work_details(db, work, *, extras=True):
         if work.kind in ('movie','series') and credit.role == 'actor' and art_counts.get(person.id, 0) < 8:
             image_roles.append(credit)
             art_counts[person.id] = art_counts.get(person.id, 0) + 1
-    images = await character_images(db, {credit.screen_character_id for credit in image_roles
-        if credit.screen_character_id})
+    character_ids = {credit.screen_character_id for credit in image_roles if credit.screen_character_id}
+    if projection_sources is not None:
+        projection_sources.update(Source('cast_character', identifier) for identifier in character_ids)
+    images = await character_images(db, character_ids)
     image_role_ids = {credit.id for credit in image_roles}
     for credit, contributor in credits:
         contributor = canonical.get(contributor.id, contributor)
@@ -222,9 +226,19 @@ async def work_details(db, work, *, extras=True):
             total = positive((work.attributes or {}).get('episode_count'))
             if total:
                 row['episode_total'] = total
+    return {'people': list(people.values()), 'organizations': list(organizations.values()),
+            **({'game_characters': game_characters, 'game_character_status': game_character_status}
+               if work.kind == 'game' else {})}
+
+
+async def work_details(db, work, *, extras=True, include_related=True, include_people=True, projection_sources=None):
+    credits = await _work_credits(db, work, projection_sources) if work and include_people else {
+        'people': [], 'organizations': [],
+    }
+    if work is None:
+        return {**credits, 'posters': [], 'artwork': [], 'relations': [], 'similar': [], 'sources': []}
     if not extras:
-        return {'catalogue_id':work.id, 'people':list(people.values()), 'organizations':list(organizations.values()),
-            **({'game_characters':game_characters,'game_character_status':game_character_status} if work.kind=='game' else {})}
+        return {'catalogue_id': work.id, **credits}
     attrs = work.attributes or {}
     artwork = [url for value in [*(attrs.get('artwork') or []),
         *((attrs.get('scene_artwork') or []) if work.kind=='game' else [])] if (url := image(value))]
@@ -245,9 +259,8 @@ async def work_details(db, work, *, extras=True):
         if url := homepage or public_url(snapshot.url):
             sources.append(source_link(snapshot.provider, url, homepage=bool(homepage)))
     from core.media_related import catalogue_related
-    related = await catalogue_related(db, work)
-    return {'catalogue_id': work.id, 'people': list(people.values()), 'organizations': list(organizations.values()),
-        **({'game_characters':game_characters,'game_character_status':game_character_status} if work.kind=='game' else {}),
+    related = await catalogue_related(db, work) if include_related else {}
+    return {'catalogue_id': work.id, **credits,
         'posters': unique_images(posters), 'artwork': unique_images(artwork,limit=None if work.kind=='game' else 10), **related,
         **(movie_financials(attrs, *({'budget': row.budget, 'revenue': row.revenue}
             for row in snapshots if row.provider == 'tmdb')) if work.kind == 'movie' else {}),

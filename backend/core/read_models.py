@@ -116,6 +116,11 @@ async def available_document(
     await authorize()
     if not enabled:
         return None
+    return await read_document(db, key, allow_stale=allow_stale)
+
+
+async def read_document(db: AsyncSession, key: DocumentKey, *, allow_stale: bool = True) -> Document | None:
+    """Read shared data after access is checked, or from a local builder."""
     row = (await db.execute(_READ, asdict(key))).one_or_none()
     if row is None or row.stale and not allow_stale:
         return None

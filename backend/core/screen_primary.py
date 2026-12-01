@@ -29,7 +29,12 @@ async def series_airing(db, media, status, schedule_fields=None) -> dict | None:
     return {} if airing or status == 'airing' else None
 
 
-async def screen_primary(db, media, work):
+def snapshot_status(ready_until=None):
+    ready = bool(ready_until and ready_until > datetime.now(timezone.utc).replace(tzinfo=None))
+    return {'state': 'ready' if ready else 'pending', 'pending': not ready}
+
+
+async def screen_primary(db, media, work, *, include_cutoff=False):
     """Reuse normalized metadata and focused snapshot fields without full credits."""
     base = media_data(media)
     data = {field: base.get(field) for field in FIELDS}
@@ -38,7 +43,7 @@ async def screen_primary(db, media, work):
     if work is None:
         if data['type'] == 'series':
             data['series_airing'] = await series_airing(db, media, data['release_status'])
-        return data, status
+        return data, None if include_cutoff else status
     attrs = work.attributes or {}
     provider = ('tvdb' if (media.tmdb_data or {}).get('tracking_catalogue_provider') == 'tvdb'
                 or (media.tmdb_data or {}).get('source') == 'tvdb' else
@@ -59,9 +64,7 @@ async def screen_primary(db, media, work):
         MetadataSnapshot.provider == provider).order_by(MetadataSnapshot.fetched_at.desc().nullslast()).limit(1))).first()
     raw = dict(row._mapping) if row else {}
     from core.media_credits import VERSION
-    if row and row.expires_at and row.expires_at > datetime.now(timezone.utc).replace(tzinfo=None) and (
-            row.coverage or {}).get('detail_credits_version', 0) >= VERSION:
-        status = {'state': 'ready', 'pending': False}
+    ready_until = row.expires_at if row and (row.coverage or {}).get('detail_credits_version', 0) >= VERSION else None
     runtime = attrs.get('episode_run_time') or raw.get('episode_run_time') or []
     release_status = attrs.get('status') or raw.get('status')
     if isinstance(release_status, dict):
@@ -85,4 +88,4 @@ async def screen_primary(db, media, work):
         schedule = {field: raw[field] for field in schedule_fields if raw.get(field) is not None}
         data['series_airing'] = await series_airing(db, media, data['release_status'], schedule)
     data['year'] = (data.get('release_date') or '')[:4]
-    return data, status
+    return data, ready_until if include_cutoff else snapshot_status(ready_until)
