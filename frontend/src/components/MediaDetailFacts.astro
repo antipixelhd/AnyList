@@ -27,7 +27,7 @@ const platforms=gameSummary?gameMobilePlatforms(title):[];
   {rows.map(row=><div data-detail-fact={row.label} data-fact-signature={JSON.stringify(row)} data-fact-pending={row.pending?'true':undefined}><dt>{row.label}</dt><dd>
     {row.airing?<><span class="media-airing-status">{row.value}</span>{row.airing.dateTime&&
       <episode-countdown data-position={row.airing.position} role="timer"><time datetime={row.airing.dateTime}>{episodeCountdownLabel(row.airing.position,row.airing.dateTime)}</time></episode-countdown>}</>
-      :row.pending?<span class="detail-value-skeleton" aria-hidden="true"/>:row.items?row.items.map(person=><span class="media-fact-entry">{person.url?<a href={person.url}>{person.name}</a>:person.name}</span>):row.date?<LocalDateTime value={row.date}/>:row.value}
+      :row.pending?<span class="detail-value-skeleton" aria-hidden="true"/>:row.items?row.items.map(person=><span class="media-fact-entry">{person.url?<a href={person.url}>{person.name}</a>:person.name}</span>):row.date?<LocalDateTime value={row.date} resolveDeviceOnRender/>:row.value}
   </dd></div>)}
 </dl>{!group&&<p class="detail-load-status" data-detail-people-status hidden/>}</>:gameSummary?<dl class="game-mobile-facts lab-module" aria-label="Game information">
   <div data-mobile-game-release hidden={!gameRelease&&!gameStatus}><dt>{(gameRelease||gameStatus)?.label}</dt><dd>{gameRelease&&!quarterRelease?<LocalDateTime value={title.release_date} fallback={gameRelease.value}/>:gameRelease?.value||gameStatus?.value}</dd></div>

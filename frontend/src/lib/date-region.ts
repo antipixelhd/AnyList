@@ -24,7 +24,7 @@ export function browserDateRegion(): string | undefined {
 // The browser exposes its time zone, but not the operating system's short-date
 // pattern. Use unambiguous, supported zones as a local hint when no region was
 // chosen explicitly; unknown zones fall back to the browser locale.
-const DEVICE_REGIONS: Record<string, string> = {
+export const DEVICE_REGIONS: Readonly<Record<string, string>> = {
   'Europe/Berlin': 'de-DE', 'Europe/Busingen': 'de-DE',
   'Europe/Vienna': 'de-DE', 'Europe/Zurich': 'de-DE',
   'Europe/London': 'en-GB', 'Europe/Paris': 'fr-FR',

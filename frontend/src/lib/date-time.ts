@@ -4,8 +4,9 @@ import { browserDateRegion, dateRegion, deviceDateRegion } from './date-region.t
 export type DateTimeStyle = 'date' | 'timestamp-date' | 'time' | 'datetime' | 'datetime-precise' | 'month' | 'month-short' | 'month-name' | 'month-name-short' | 'month-day';
 export type DateTimeContext = { locale?: string | string[]; timeZone?: string };
 const formatters = new Map<string, Intl.DateTimeFormat>();
+export const CALENDAR_DATE_OPTIONS = { day: '2-digit', month: '2-digit', year: 'numeric' } as const;
 const styles: Record<DateTimeStyle, Intl.DateTimeFormatOptions> = {
-  date: { day: '2-digit', month: '2-digit', year: 'numeric' },
+  date: CALENDAR_DATE_OPTIONS,
   'timestamp-date': { day: '2-digit', month: '2-digit', year: 'numeric' },
   time: { hour: 'numeric', minute: '2-digit' },
   datetime: { day: '2-digit', month: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit' },

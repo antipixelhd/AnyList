@@ -1,9 +1,24 @@
 ---
-import { formatDateTime, requestDateLocale, timestamp, type DateTimeStyle } from '../lib/date-time';
-interface Props { value?: string | null; style?: DateTimeStyle; fallback?: string; class?: string; hidden?: boolean }
-const { value, style = 'date', fallback = '', class: className, hidden } = Astro.props;
+import { CALENDAR_DATE_OPTIONS, calendarDate, formatDateTime, requestDateLocale, timestamp, type DateTimeStyle } from '../lib/date-time';
+import { DATE_REGION_COOKIE, DEVICE_REGIONS, dateRegion } from '../lib/date-region';
+interface Props { value?: string | null; style?: DateTimeStyle; fallback?: string; class?: string; hidden?: boolean; resolveDeviceOnRender?: boolean }
+const { value, style = 'date', fallback = '', class: className, hidden, resolveDeviceOnRender = false } = Astro.props;
 const instant = style === 'time' || style === 'datetime' || style === 'timestamp-date';
 const datetime = instant ? timestamp(value)?.toISOString() : value || undefined;
-const text = formatDateTime(value, style, { locale: requestDateLocale(Astro.request.headers.get('accept-language'), Astro.cookies.get('anylist_date_region')?.value), timeZone: 'UTC' }) || fallback;
+const preferredRegion = dateRegion(Astro.cookies.get(DATE_REGION_COOKIE)?.value);
+const text = formatDateTime(value, style, { locale: requestDateLocale(Astro.request.headers.get('accept-language'), preferredRegion), timeZone: 'UTC' }) || fallback;
+const automaticDate = resolveDeviceOnRender && !preferredRegion && style === 'date' ? calendarDate(value)?.getTime() : undefined;
 ---
 <time datetime={datetime} data-local-date-time={style} data-date-fallback={fallback || undefined} class={className} hidden={hidden} title={instant && datetime ? `${datetime} (UTC)` : undefined}>{text}</time>
+{automaticDate !== undefined && <script define:vars={{ automaticDate, DEVICE_REGIONS, CALENDAR_DATE_OPTIONS }} data-astro-rerun>
+  // The server cannot infer the device zone from Accept-Language. Resolve it
+  // as this time element is parsed, before the deferred page scripts mount.
+  const time = document.currentScript?.previousElementSibling;
+  if (time instanceof HTMLTimeElement) {
+    const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const locale = DEVICE_REGIONS[zone];
+    time.textContent = new Intl.DateTimeFormat(locale, {
+      ...CALENDAR_DATE_OPTIONS, calendar: 'gregory', timeZone: 'UTC',
+    }).format(automaticDate);
+  }
+</script>}
