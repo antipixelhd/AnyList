@@ -9,7 +9,7 @@ from core.catalogue_providers import CatalogueProviders, ProviderHTTP, ProviderE
 from core.game_source_cache import GameSourceCache
 from core.game_types import igdb_game_class, mobile_only
 from core.game_release_dates import game_release
-from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueRelationship
+from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueRelationship, MetadataSnapshot
 
 KINDS={'expanded_games':'expanded_game','remasters':'remaster','remakes':'remake'}
 FIELDS='id,name,first_release_date,game_type.type,version_parent,parent_game.id,platforms.id,cover.url'
@@ -33,6 +33,33 @@ def candidates(raw,stamp=None):
             if parent and (not isinstance(parent,dict) or parent.get('id')!=raw['id']):continue
             result[native]={'native':str(native),'name':row['name'],'year':datetime.fromtimestamp(day,timezone.utc).year,'released_at':day,'kind':kind,'poster':image(row.get('cover'))}
     return sorted(result.values(),key=lambda row:(-row['year'],int(row['native'])))
+
+
+async def project(db, work_id, values):
+    editions = []
+    if values:
+        rows = (await db.execute(select(CatalogueEntity.id, CatalogueEntity.name, CatalogueEntity.image_url,
+            CatalogueIdentity.external_id).join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+            .where(CatalogueIdentity.namespace == 'igdb.game',
+                   CatalogueIdentity.external_id.in_([row['native'] for row in values])))).all()
+        known = {native: {'id': identifier, 'title': title, 'poster': poster}
+                 for identifier, title, poster, native in rows if identifier != work_id}
+        editions = [{**known[row['native']], 'year': row['year']} for row in values if row['native'] in known]
+    return {'editions': editions, 'status': {'state': 'ready'}}
+
+
+async def cached_editions(db, work, identities):
+    """Use a complete, unexpired edition observation, including verified empties."""
+    from core.game_source_cache import utcnow
+    from core.game_metadata import native_id
+
+    native = await native_id(db, work, identities)
+    if not native:
+        return None
+    values = await db.scalar(GameSourceCache.query('igdb', 'game_newer_editions', native)
+        .with_only_columns(MetadataSnapshot.payload['rows']).where(MetadataSnapshot.fetched_at.is_not(None),
+        MetadataSnapshot.expires_at > utcnow(), MetadataSnapshot.error_code.is_(None)))
+    return await project(db, work.id, values) if isinstance(values, list) else None
 
 
 class GameEditions:
@@ -67,12 +94,5 @@ class GameEditions:
             return {'rows':values}
         cached=await self.cache.get('igdb','game_newer_editions',native,load,ttl=timedelta(days=7),max_stale=timedelta(days=14))
         values=cached['data']['rows']
-        if not values:return {'editions':[],'status':{'state':'ready'}}
         async with self.sessions() as db:
-            rows=(await db.execute(select(CatalogueEntity.id,CatalogueEntity.name,CatalogueEntity.image_url,CatalogueIdentity.external_id).join(CatalogueIdentity,
-                CatalogueIdentity.entity_id==CatalogueEntity.id).where(CatalogueIdentity.namespace=='igdb.game',
-                CatalogueIdentity.external_id.in_([row['native'] for row in values])))).all()
-        known={native:{'id':identifier,'title':title,'poster':poster} for identifier,title,poster,native in rows}
-        return {'editions':[{**known[value['native']],'year':value['year']}
-            for value in values if value['native'] in known and known[value['native']]['id']!=work_id],
-            'status':{'state':'ready'}}
+            return await project(db, work_id, values)

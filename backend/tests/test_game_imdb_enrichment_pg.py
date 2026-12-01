@@ -84,24 +84,19 @@ class IMDbEnrichmentTests(unittest.IsolatedAsyncioTestCase):
         header = await title_with_fallback(self.Session, AsyncMock(side_effect=forbidden), 'tt123')
         self.assertEqual(header['titleText']['text'], 'Local title')
         self.source.credits.side_effect = forbidden
-        for attempt in range(1, 4):
-            self.assertEqual(await self.service.run(self.work_id), 'retry')
+        self.assertEqual(await self.service.run(self.work_id), 'retry')
+        for _ in range(3):
             async with self.Session() as db:
                 job = await db.scalar(snapshot(JOB, self.work_id))
-                self.assertEqual(job.attempts, attempt)
+                self.assertEqual(job.attempts, 1)
                 state = await request(db, self.work_id)
                 self.assertEqual((state['state'], state['pending'], state['complete'], state['error']),
                     ('ready', False, False, None))
-                if attempt < 3:
-                    self.assertIsNotNone(job.next_attempt_at)
-                else:
-                    self.assertIsNone(job.next_attempt_at)
-                    self.assertGreater(job.expires_at, now() + timedelta(days=29))
+                self.assertIsNone(job.next_attempt_at)
+                self.assertIsNone(job.expires_at)
                 await db.commit()
             self.assertEqual(await self.service.run(self.work_id), 'cached')
-            if attempt < 3:
-                await self.due()
-        self.assertEqual(self.source.credits.await_count, 3)
+        self.source.credits.assert_awaited_once()
         async with self.Session() as db:
             details = await work_details(db, await db.get(CatalogueEntity, self.work_id), extras=False)
         self.assertEqual(actor_card('Exact namesake', details)['characters'], ['Local hero'])
@@ -244,6 +239,8 @@ class IMDbEnrichmentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_settled_unmatched_job_clears_old_error_and_uses_age_based_demand(self):
         async with self.Session() as db:
+            work = await db.get(CatalogueEntity, self.work_id)
+            work.created_at = now() - timedelta(days=90)
             job=await db.scalar(snapshot(JOB,self.work_id))
             job.error_code='rate_limited';job.attempts=9
             job.coverage={'mapping_revalidation':'current'};await db.commit()
@@ -255,6 +252,75 @@ class IMDbEnrichmentTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(job.error_code);self.assertIsNone(job.next_attempt_at)
             self.assertEqual(job.attempts,0)
             self.assertGreater(job.expires_at,now()+timedelta(days=89))
+
+    async def test_newly_discovered_old_game_gets_an_early_demand_only_recheck(self):
+        self.bindings.resolve.return_value = {'status': 'unmapped'}
+        self.assertEqual(await self.service.run(self.work_id), 'unmapped')
+        async with self.Session() as db:
+            job = await db.scalar(snapshot(JOB, self.work_id))
+            self.assertIsNotNone(job.fetched_at)
+            self.assertIsNone(job.next_attempt_at)
+            self.assertLessEqual(job.expires_at, now() + timedelta(days=1))
+            self.assertFalse((await request(db, self.work_id))['pending'])
+
+    async def test_explicit_title_credit_denial_is_shared_and_recheck_requires_access_revision(self):
+        from core.config import settings
+        from core.game_imdb_enrichment import ACCESS
+
+        self.source.credits.side_effect = ProviderError('not_entitled')
+        self.assertEqual(await self.service.run(self.work_id), 'retry')
+        async with self.Session.begin() as db:
+            other = CatalogueEntity(kind='game', name='Another game')
+            db.add(other)
+            await db.flush()
+            other_id = other.id
+            await request(db, other_id)
+            self.assertIsNotNone(await db.scalar(snapshot(ACCESS, 'web-title-credits:v1')))
+        self.assertEqual(await self.service.run(other_id), 'retry')
+        self.source.credits.assert_awaited_once()
+        async with self.Session.begin() as db:
+            self.assertFalse((await request(db, self.work_id))['pending'])
+            with patch.object(settings, 'imdb_title_credit_access_revision', 2):
+                self.assertTrue((await request(db, self.work_id))['pending'])
+
+    async def test_expired_raw_credit_denial_stays_parked_but_mapping_denial_retries(self):
+        from core.config import settings
+        from core.game_imdb_enrichment import ACCESS
+
+        self.bindings.resolve.side_effect = ProviderError('forbidden')
+        self.assertEqual(await self.service.run(self.work_id), 'retry')
+        async with self.Session() as db:
+            job = await db.scalar(snapshot(JOB, self.work_id))
+            self.assertIsNotNone(job.next_attempt_at)
+            self.assertNotIn('access_revision', job.coverage)
+        self.source.credits.assert_not_awaited()
+
+        self.bindings.resolve.side_effect = None
+        self.source.credits.side_effect = ProviderError('forbidden')
+        await self.due()
+        self.assertEqual(await self.service.run(self.work_id), 'retry')
+        async with self.Session.begin() as db:
+            job = await db.scalar(snapshot(JOB, self.work_id))
+            self.assertIsNone(job.expires_at)
+            self.assertIsNone(job.next_attempt_at)
+            self.assertIsNone(await db.scalar(snapshot(ACCESS, 'web-title-credits:v1')))
+        from core.game_background import GameBackground
+        background = GameBackground(self.Session)
+        try:
+            deadline = await background.canonical_job('imdb', JOB, self.work_id, self.work_id, self.service)
+            self.assertGreater(deadline, now() + timedelta(hours=23))
+        finally:
+            await background.close()
+        async with self.Session.begin() as db:
+            job = await db.scalar(snapshot(JOB, self.work_id))
+            job.expires_at = now() - timedelta(days=1)
+        async with self.Session.begin() as db:
+            self.assertFalse((await request(db, self.work_id))['pending'])
+        self.assertEqual(await self.service.run(self.work_id), 'cached')
+        self.source.credits.assert_awaited_once()
+        async with self.Session.begin() as db:
+            with patch.object(settings, 'imdb_title_credit_access_revision', 2):
+                self.assertTrue((await request(db, self.work_id))['pending'])
 
     async def test_repeated_identity_failure_waits_for_demand_and_new_binding_recovers(self):
         self.bindings.resolve.side_effect=ProviderError('identity_conflict')

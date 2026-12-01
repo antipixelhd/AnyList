@@ -181,7 +181,7 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(opening,return_exceptions=True)
             await self.finish()
 
-    async def test_new_intent_admits_cast_after_root_publish_without_click_or_optional_characters(self):
+    async def test_new_intent_defers_imdb_cast_until_a_detail_click(self):
         from core.game_imdb_enrichment import JOB
         response=await self.client.post('/tracking/games/warm/igdb/401')
         self.assertEqual(response.status_code,204,response.text)
@@ -192,9 +192,14 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(identity)
             job=await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.kind==JOB,
                 MetadataSnapshot.external_id==str(identity.entity_id)))
-            self.assertIsNotNone(job)
-            self.assertIsNotNone(job.next_attempt_at)
+            self.assertIsNone(job)
             self.assertIsNone(await db.scalar(select(GameEntry).where(GameEntry.work_id==identity.entity_id)))
+        response = await self.client.get(f'/catalogue/entities/{identity.entity_id}/details')
+        self.assertEqual(response.status_code, 200, response.text)
+        async with self.Session() as db:
+            job = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.kind == JOB,
+                MetadataSnapshot.external_id == str(identity.entity_id)))
+            self.assertIsNotNone(job.next_attempt_at)
         self.provider.release.set()
         await _flights[(id(self.engine),'401')].task
 

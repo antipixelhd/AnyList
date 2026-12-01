@@ -23,13 +23,13 @@ async def release_context(db, entity_id):
         return None
     from sqlalchemy import select
     from models.catalogue import CatalogueEntity
-    row=(await db.execute(select(CatalogueEntity.kind,*(CatalogueEntity.attributes[key].astext.label(key)
+    row=(await db.execute(select(CatalogueEntity.kind, CatalogueEntity.created_at, *(CatalogueEntity.attributes[key].astext.label(key)
         for key in ('release_date','release_date_precision','release_quarter','status')))
         .where(CatalogueEntity.id==entity_id))).mappings().one_or_none()
     attrs=dict(row or {})
     if attrs.get('release_quarter') in ('1','2','3','4'):
         attrs['release_quarter']=int(attrs['release_quarter'])
-    return SimpleNamespace(kind=attrs.pop('kind',None),attributes=attrs)
+    return SimpleNamespace(kind=attrs.pop('kind',None), created_at=attrs.pop('created_at', None), attributes=attrs)
 
 
 def requested_coverage(stamp):

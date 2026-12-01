@@ -1,8 +1,13 @@
 """Game details reuse explicitly linked edition sources without rebinding games."""
 import unittest
+import importlib
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import event, select
 
 import test_games_pg as fixture
 from core import catalogue
@@ -92,6 +97,74 @@ class WorksBundleEvidenceTests(unittest.IsolatedAsyncioTestCase):
 class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = fixture.GamesDatabaseTests.asyncSetUp
     cleanup = fixture.GamesDatabaseTests.cleanup
+
+    async def test_prepared_detail_preserves_viewer_state_and_invalidates_changed_artwork(self):
+        from core import game_read_model
+        from core.config import settings
+        from core.game_metadata import GameMetadata
+        from core.read_models import read_document
+
+        def migrate(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                for version in ('mt108_read_model_foundation', 'mt111_game_detail_sources'):
+                    importlib.import_module('migrations.versions.' + version).upgrade()
+
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
+        work_id = self.base
+        path = f'/catalogue/entities/{work_id}/details'
+        async with self.Session.begin() as db:
+            db.add(GameEntry(user_id=self.user.id, work_id=work_id, status='played'))
+            db.add(MetadataSnapshot(provider='igdb', kind='game', external_id='101', entity_id=work_id,
+                                    payload={'homepage': 'https://example.test/first'}))
+        with (
+            patch.object(GameMetadata, 'ensure', AsyncMock(return_value=({'primary_ready': True}, False))),
+            patch('core.game_background.observe_work', AsyncMock()),
+            patch.object(settings, 'game_detail_read_model', True),
+        ):
+            await self.client.get(path)
+            before = (await self.client.get(path)).raise_for_status().json()
+            self.maxDiff = None
+            counts = {False: [], True: []}
+            for enabled in counts:
+                def capture(conn, cursor, statement, params, context, executemany):
+                    counts[enabled].append(statement)
+
+                event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+                try:
+                    with patch.object(settings, 'game_detail_read_model', enabled):
+                        self.assertEqual((await self.client.get(path)).raise_for_status().json(), before)
+                finally:
+                    event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+            self.assertLess(len(counts[True]), len(counts[False]))
+            print(f'Warm game detail statements: live={len(counts[False])}, prepared={len(counts[True])}')
+            with patch('core.media_details._work_credits', side_effect=AssertionError('Rebuilt warm credits')):
+                warm = (await self.client.get(path)).raise_for_status().json()
+                self.assertEqual(warm, before)
+                self.viewer = self.other
+                self.assertIsNone((await self.client.get(path)).raise_for_status().json()['entry'])
+                self.viewer = None
+                self.assertEqual((await self.client.get(path)).status_code, 403)
+            self.viewer = self.user
+            async with self.Session.begin() as db:
+                snapshot = await db.scalar(select(MetadataSnapshot).where(
+                    MetadataSnapshot.entity_id == work_id, MetadataSnapshot.provider == 'igdb'))
+                snapshot.payload = {'homepage': 'https://example.test/corrected'}
+            async with self.Session() as db:
+                self.assertIsNone(await read_document(db, game_read_model.key(work_id), allow_stale=False))
+            corrected = (await self.client.get(path)).raise_for_status().json()
+            self.assertIn('https://example.test/corrected', {row['url'] for row in corrected['sources']})
+            async with self.Session() as db:
+                document = await read_document(db, game_read_model.key(work_id), allow_stale=False)
+                self.assertEqual(document.revision, 2)
+                self.assertNotIn('entry', document.payload)
+            from core.game_source_cache import SCHEMA_VERSION
+            async with self.Session.begin() as db:
+                db.add(CatalogueIdentity(entity_id=work_id, namespace='igdb.game', external_id='101', source='igdb'))
+                db.add(MetadataSnapshot(provider='igdb', kind='game_newer_editions', external_id=f'{SCHEMA_VERSION}:101',
+                    payload={'rows': []}, fetched_at=now(), expires_at=now()+timedelta(days=7)))
+            ready = (await self.client.get(path)).raise_for_status().json()
+            self.assertEqual(ready['game_newer_editions'], {'editions': [], 'status': {'state': 'ready'}})
 
     async def publish_edition(self):
         providers = CatalogueProviders()

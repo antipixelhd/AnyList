@@ -161,19 +161,17 @@ class GameMetadata:
         self.providers=providers or CatalogueProviders(ProviderHTTP(session_factory=factory))
 
     async def warm(self,db,native):
-        """Admit public intent work; clicks join/promote this same canonical job."""
+        """Speculative intent warms IGDB. The detail request admits IMDb credits."""
         identity=await catalogue.resolve_identity(db,'igdb.game',native)
         if identity:
             from models.catalogue import CatalogueEntity
             work=await db.get(CatalogueEntity,identity.entity_id)
-            from core.game_imdb_enrichment import request as request_credits
-            await request_credits(db,work.id)
             await self.ensure(db,work,wait_seconds=0)
             return
         from core.game_work import demand,job_key
         await demand(db,job_key('igdb','game',native))
         await db.commit()
-        self.start(native,None,prepare_cast=True)
+        self.start(native,None)
 
     def start(self,native,expected,*,prepare_cast=False,primary_only=False):
         key=(id(self.scope),native)

@@ -85,7 +85,7 @@ export function mountMediaDetail() {
   const loadAchievements=mountDetailAchievements(root,info.id,signal);
   const deferArtwork=observeDeferredArtwork(root,signal);
   const loadExtendedCredits=mountDetailCast(root,signal,info);
-  if(root.dataset.mediaKind==='game'){mountGameEditions(root,info.id,signal,info.gamePrimaryPending);mountGameMetadata(root,info.id,signal);mountGameTimeToBeat(root,info.id,signal,info.gameEstimateStatus);mountGameOffers(root,info.id,signal,info.gameOffers);mountGameRatings(root,info.id,signal,info.gameRatingStatus);}
+  if(root.dataset.mediaKind==='game'){mountGameEditions(root,info.id,signal,info.gamePrimaryPending,info.gameNewerEditions);mountGameMetadata(root,info.id,signal);mountGameTimeToBeat(root,info.id,signal,info.gameEstimateStatus);mountGameOffers(root,info.id,signal,info.gameOffers);mountGameRatings(root,info.id,signal,info.gameRatingStatus);}
   if(info.backgroundAvailable&&info.scoresPending&&root.dataset.mediaKind!=='game'){
     const scoreStatus=root.querySelector<HTMLElement>('[data-detail-score-status]');
     const scores=detailBackground<Record<string,any>>(`/api/proxy/tracking/title/${info.id}/scores`,signal,data=>{

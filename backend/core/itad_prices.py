@@ -1,7 +1,7 @@
 """Validate the regional, Steam-only portion of an ITAD price response."""
 import math
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -47,6 +47,18 @@ def shop_record(rows,native,field):
     return items[0] if items else {}
 
 
+def offer_expiry(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        if re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+            return datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+        stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return stamp.astimezone(timezone.utc) if stamp.tzinfo else None
+    except (ValueError, OverflowError):
+        return None
+
+
 def normalized(native,prices,lows):
     current=shop_record(prices,native,'deals');historical=shop_record(lows,native,'lows')
     price=money(current.get('price'));low=money(historical.get('price'))
@@ -63,4 +75,7 @@ def normalized(native,prices,lows):
             parsed=urlsplit(url)
             if parsed.scheme!='https' or not parsed.hostname or parsed.username or parsed.password:raise ValueError()
         except ValueError:raise ProviderError('bad_response') from None
+    expiry = offer_expiry(current.get('expiry'))
+    if expiry and price is not None:
+        price['expires_at'] = expiry.isoformat()
     return {'itad_id':native,'current':price,'historical_low':low,'historical_low_at':timestamp,'url':url}

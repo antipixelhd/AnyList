@@ -128,20 +128,10 @@ async def _work_credits(db, work, projection_sources):
     game_character_status=None
     if work.kind=='game':
         from core.game_credit_projection import character_projection
-        game_performances,game_characters=await character_projection(db,work.id,[(credit,canonical[person.id]) for credit,person in credits])
-        character_header=(await db.execute(select(MetadataSnapshot.coverage['characters_complete'].as_boolean(),
-            MetadataSnapshot.fetched_at,MetadataSnapshot.lease_until,MetadataSnapshot.next_attempt_at,MetadataSnapshot.error_code).where(MetadataSnapshot.entity_id==work.id,
-                MetadataSnapshot.provider=='igdb',MetadataSnapshot.kind=='game')
-            .order_by(MetadataSnapshot.fetched_at.desc().nullslast(),MetadataSnapshot.id.desc()).limit(1))).one_or_none()
-        game_character_status={'complete':bool(character_header and character_header[0]),'source':'igdb',
-            'coverage':'retrieved_connection','fetched_at':character_header[1] if character_header else None}
-        if character_header:
-            from core.game_imdb_enrichment import now
-            active=bool(character_header[2] and character_header[2]>now())
-            game_character_status.update(pending=bool(active or character_header[3]),
-                complete=game_character_status['complete'] and not active and not character_header[3] and not character_header[4],
-                retry_after=max(2,min(3600,int((character_header[3]-now()).total_seconds())+1)) if character_header[3] else 2,
-                error=character_header[4])
+        game_performances,game_characters=await character_projection(db,work.id,
+            [(credit,canonical[person.id]) for credit,person in credits], projection_sources=projection_sources)
+        if projection_sources is None:
+            game_character_status = await game_character_readiness(db, work.id)
     studio_ids = {canonical[person.id].id for c, person in credits if c.role == 'producer'}
     from core.screen_cast import complete_cast_works, preferred_cast
     if work.kind in ('movie', 'series'):
@@ -267,6 +257,25 @@ async def work_details(db, work, *, extras=True, include_related=True, include_p
         'sources': list({source['url']: source for source in sources}.values()), 'countries': attrs.get('countries') or []}
 
 
+async def game_character_readiness(db, work_id):
+    from core.game_imdb_enrichment import now
+
+    header = (await db.execute(select(MetadataSnapshot.coverage['characters_complete'].as_boolean(),
+        MetadataSnapshot.fetched_at, MetadataSnapshot.lease_until, MetadataSnapshot.next_attempt_at,
+        MetadataSnapshot.error_code).where(MetadataSnapshot.entity_id == work_id,
+            MetadataSnapshot.provider == 'igdb', MetadataSnapshot.kind == 'game')
+        .order_by(MetadataSnapshot.fetched_at.desc().nullslast(), MetadataSnapshot.id.desc()).limit(1))).one_or_none()
+    result = {'complete': False, 'source': 'igdb', 'coverage': 'retrieved_connection', 'fetched_at': None}
+    if header:
+        complete, fetched_at, lease_until, next_attempt, error = header
+        stamp = now()
+        pending = bool((lease_until and lease_until > stamp) or next_attempt)
+        result.update(fetched_at=fetched_at, pending=pending, complete=bool(complete and not pending and not error),
+            retry_after=max(2, min(3600, int((next_attempt - stamp).total_seconds()) + 1)) if next_attempt else 2,
+            error=error)
+    return result
+
+
 def primary_details(work,artwork=None):
     """Canonical primary presentation only: no credits, jobs or viewer state."""
     attrs=work.attributes or {}
@@ -297,7 +306,7 @@ def primary_details(work,artwork=None):
             else row.get('name') for row in attrs.get('platforms') or [] if isinstance(row,dict) and row.get('name'))) if work.kind=='game' else []}
 
 
-async def game_releases(db, work):
+async def game_releases(db, work, *, projection_sources=None):
     from core.game_release_dates import public_release
     legacy_game_date = ((work.attributes or {}).get('release_date_projection') != GAME_RELEASE_VERSION
         and (work.field_sources or {}).get('attributes.release_date') == 'igdb')
@@ -306,6 +315,9 @@ async def game_releases(db, work):
         CatalogueEntity.id == GameRelease.entity_id).where(GameRelease.work_id == work.id,
         GameRelease.platform_namespace == 'igdb.platform')
         .order_by(GameRelease.release_date.asc().nullslast(), GameRelease.entity_id))).all()
+    if projection_sources is not None:
+        from core.read_models import Source
+        projection_sources.update(Source('entity', release.entity_id) for release, _ in release_rows)
     seen_platforms = set()
     for release, attributes in release_rows:
         if not public_release(attributes or {}):
@@ -360,8 +372,14 @@ async def game_primary_details(db, work):
         'sources':game_source_links(work,sources,identities,app=app), 'releases':await game_releases(db, work)}
 
 
-async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enqueue_offers=False,enqueue_ratings=False,enqueue_info=False,identities=None):
-    details = await work_details(db, work)
+async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enqueue_offers=False,enqueue_ratings=False,
+                          enqueue_info=False,identities=None, game_document=None):
+    if game_document is None:
+        details = await work_details(db, work)
+    else:
+        from core.media_related import catalogue_related
+        details = {**game_document['details'], **await catalogue_related(db, work.id, work.kind),
+                   'game_character_status': await game_character_readiness(db, work.id)}
     attrs = work.attributes or {}
     legacy_game_date = (work.kind=='game' and attrs.get('release_date_projection')!=GAME_RELEASE_VERSION
         and (work.field_sources or {}).get('attributes.release_date')=='igdb')
@@ -404,6 +422,10 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
         if viewer_id and personal['tracking_available']:
             from core.game_activity import social_people
             friends = await social_people(db, viewer_id, work.id, rated_following=True)
+        if game_document is not None:
+            from core.game_editions import cached_editions
+            if edition_data := await cached_editions(db, work, identities):
+                personal['game_newer_editions'] = edition_data
         from core.game_ratings import view as ratings_view
         store=await steam_store(db,work,identities)
         ratings=await ratings_view(db,work,identities=identities,enqueue=enqueue_ratings,store=store)
@@ -417,7 +439,7 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
             'pages': edition.pages} for edition, entity in rows]
         details['posters'] = unique_images([*details['posters'], *(row['image'] for row in editions)])
     if work.kind == 'game':
-        releases = await game_releases(db, work)
+        releases = game_document['releases'] if game_document is not None else await game_releases(db, work)
         from core.game_offers import view as offers_view
         offers=await offers_view(db,work,viewer_id,hint=store_country,enqueue=enqueue_offers,store=store)
         prices=offers['offers'];personal['game_offer_context']={key:value for key,value in offers.items() if key!='offers'}
@@ -431,7 +453,11 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
         elif identity.namespace == 'steam.app' and native.isdecimal():
             details['sources'].append({'name': 'Steam', 'url': f'https://store.steampowered.com/app/{native}/'})
     if work.kind=='game':details['sources']=game_source_links(work,details['sources'],identities,app=store[1])
-    primary=primary_details(work,details['artwork'])
+    if game_document is None:
+        primary = primary_details(work, details['artwork'])
+    else:
+        from core.game_artwork import background_status
+        primary = {**game_document['primary'], 'background_status': background_status(work)}
     return {**details, 'id': work.id, 'type': work.kind, 'title': work.name, 'overview': work.description,
         'poster':primary['poster'],'backdrop':primary['backdrop'],
         **({key:primary[key] for key in ('backdrop_mobile','artwork','artwork_preview','backdrop_fallbacks','background_status','preview_status')} if work.kind=='game' else {}),

@@ -994,6 +994,12 @@ async def refresh_prices(db, providers, work_id, appid, country):
             state.coverage=retain_demand(state,{'state':'complete','complete':True,'steam_app_id':appid,'country':country})
             state.fetched_at = datetime.now(timezone.utc).replace(tzinfo=None)
             state.expires_at = state.fetched_at + timedelta(hours=6)
+            from core.itad_prices import offer_expiry
+            expiry = offer_expiry((prices['current'] or {}).get('expires_at'))
+            if expiry:
+                # Give the provider a short propagation window before retrying an ended price.
+                refresh_at = max(state.fetched_at, expiry.replace(tzinfo=None)) + timedelta(minutes=5)
+                state.expires_at = min(state.expires_at, refresh_at)
             state.error_code = None
             state.next_attempt_at = None
             state.attempts = 0

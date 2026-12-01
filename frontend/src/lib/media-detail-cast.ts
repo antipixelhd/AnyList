@@ -3,7 +3,7 @@ import { createContentTransition } from './content-motion';
 import { detailCastPresentation, detailCredits, detailCreators, detailCreditEpisodes, detailCreditText, detailCreditDescription, gameCrewPreview, gameStudioPreview, gamePreviewCreditTitle, type DetailPerson, type DetailMedia } from './media-detail-data';
 import { responsiveArtwork } from './responsive-artwork';
 import { type DetailLoadState } from './detail-background';
-import { detailPeopleLoading, waitForDetailPortraits } from './detail-people-loading';
+import { detailPeopleLoading, gameCreditsReady, waitForDetailPortraits } from './detail-people-loading';
 import {createProgressiveCredits} from './progressive-credits';
 import {visibleArtwork} from './visible-artwork';
 import {gameCastData,keepCachedGameCredits,type GameCastData} from './game-cast-data';
@@ -309,7 +309,8 @@ export function mountDetailCast(root: HTMLElement, signal: AbortSignal, info:any
     }
     status();
   },{selected:()=>!gamePage&&mode==='characters',needed:()=>metadataPending,
-    creditsReady:!gamePage&&!info.screenPrimaryPending&&info.creditsPending===false,
+    creditsReady:gamePage?gameCreditsReady(info.gamePrimaryPending,info.characterStatus,info.gameCharacterStatus):
+      !info.screenPrimaryPending&&info.creditsPending===false,
     ...(gamePage?{source:{people:`/api/proxy/tracking/games/works/${info.id}/credits`}}:{}),
     primaryReady:()=>waitForDetailPortraits([...root.querySelectorAll<HTMLImageElement>('[data-credit-preview] img')],signal),warm});
   if(backgroundAvailable)background.start(!!info.gameCredits||!!info.screenPrimaryPending||!root.querySelector('[data-credit-preview] [data-person-id]'));

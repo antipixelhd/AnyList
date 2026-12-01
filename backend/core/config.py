@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     api_read_workers: int = Field(default=0, ge=0, le=8)
     movie_detail_read_model: Optional[bool] = None
     series_detail_read_model: Optional[bool] = None
+    game_detail_read_model: Optional[bool] = None
+    imdb_title_credit_access_revision: int = Field(default=1, ge=1)
     sync_concurrency: int = Field(default=1, ge=1, le=8)
     registration_max_allowed_users: int = 0
 

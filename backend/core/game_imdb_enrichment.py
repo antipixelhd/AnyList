@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from core import catalogue
 from core.catalogue_providers import ProviderError
+from core.config import settings
 from core.enrichment_retry import (CONTENT_FAILURES, content_recheck, schedule_failure,
     requested_coverage, pause_unused, retain_demand, release_context)
 from core.game_imdb_bindings import GameIMDbBindings, context
@@ -21,6 +22,7 @@ from models.catalogue import CatalogueCredit, CharacterPerformance, MetadataSnap
 JOB='game_credit_job'
 COMPONENT='game_credits'
 PAGE='game_credit_page'
+ACCESS='game_credit_access'
 DATASET_RETRY_LIMIT = 3
 DATASET_RECHECK_LIMIT = timedelta(days=30)
 _flights={}
@@ -49,6 +51,12 @@ async def request(db,work_id,*,kind=JOB,entity_id=None,provider='imdb'):
     row=await header(db,work_id,kind=kind,provider=provider)
     view=status_view(row)
     from core.game_work import demand, job_key
+    if kind == JOB and provider == 'imdb' and row and row.access_revision and not view['pending']:
+        if row.access_revision == settings.imdb_title_credit_access_revision:
+            return usable_credit_status(row, view)
+        await demand(db, job_key(provider, kind, work_id), reset=True)
+        await retry_unmapped(db, work_id)
+        return await status(db, work_id)
     if not row or view['pending'] or not row.expires_at or row.expires_at <= stamp:
         await demand(db, job_key(provider, kind, work_id),reset=not row or not view['pending'])
     if kind==JOB and provider=='imdb' and row and row.coverage=='unmapped' and not view['pending']:
@@ -98,7 +106,8 @@ async def header(db,work_id,*,kind=JOB,provider='imdb'):
     if kind == JOB and provider == 'imdb':
         dataset_status = (case((MetadataSnapshot.error_code.in_(FALLBACK_ERRORS)
             & MetadataSnapshot.coverage['principal_generation'].astext.is_not(None),
-            active_principals(work_id)), else_=False).label('usable_principals'),)
+            active_principals(work_id)), else_=False).label('usable_principals'),
+            MetadataSnapshot.coverage['access_revision'].as_integer().label('access_revision'))
     return (await db.execute(snapshot(kind,work_id,provider=provider).with_only_columns(
         MetadataSnapshot.coverage['state'].astext.label('coverage'),
         MetadataSnapshot.coverage['complete'].as_boolean().label('complete'),
@@ -206,10 +215,11 @@ class GameIMDbEnrichment:
         token,state=claimed
         expected_request=state.get('_mapping_request')
         try:
-            binding=await self.bindings.resolve(work_id)
+            miss = state.get('local_miss')
+            binding=await self.bindings.resolve(work_id, **({'previous_miss': miss} if miss else {}))
             if binding['status']!='bound':
                 await self.finish_unmatched(work_id,token,binding['status'],expected_request=expected_request,
-                    checked_no_connection=binding.get('checked_no_connection', False))
+                    checked_no_connection=binding.get('checked_no_connection', False), local_miss=binding.get('local_miss'))
                 return binding['status']
             title_id=binding['binding']['id']
             binding_revision=(binding['binding'].get('evidence') or {}).get('evidence_revision')
@@ -227,11 +237,29 @@ class GameIMDbEnrichment:
                 await self.publish_principals(work_id, token, title_id, binding_revision)
             except catalogue.IdentityConflict:
                 log.warning('IMDb dataset credits could not be attached to game %s', work_id)
+            access_key = f'web-title-credits:v{settings.imdb_title_credit_access_revision}'
+            async with self.sessions() as db:
+                entitlement_denial = await db.scalar(snapshot(ACCESS, access_key).with_only_columns(
+                    MetadataSnapshot.error_code))
+            if entitlement_denial:
+                await self.fail(work_id, token, entitlement_denial, access_denied=True)
+                return 'retry'
             deadline=monotonic()+55
             for _ in range(self.page_budget):
                 async with asyncio.timeout(max(1,deadline-monotonic())):
                     size=await self.page_size(work_id,state)
-                    page=await self.source.credits(title_id,state['cursor'],**({'page_size':size} if size!=100 else {}))
+                    try:
+                        page=await self.source.credits(title_id,state['cursor'],**({'page_size':size} if size!=100 else {}))
+                    except ProviderError as error:
+                        if error.code not in ('forbidden', 'not_entitled'):
+                            raise
+                        if error.code == 'not_entitled':
+                            async with self.sessions.begin() as db:
+                                await db.execute(insert(MetadataSnapshot).values(provider='imdb', kind=ACCESS,
+                                    external_id=access_key, error_code=error.code, fetched_at=now())
+                                    .on_conflict_do_nothing(constraint='uq_catalogue_snapshot'))
+                        await self.fail(work_id, token, error.code, access_denied=True, retry_after=error.retry_after)
+                        return 'retry'
                     if page.get('page_size_fallback'):state['page_size_fallback']=True
                 if state['total'] is not None and page['total']!=state['total']:
                     # A changing connection cannot be certified from mixed pages.
@@ -418,8 +446,11 @@ class GameIMDbEnrichment:
                 job.next_attempt_at=now()
                 await db.commit()
 
-    async def finish_unmatched(self,work_id,token,state,*,expected_request=None,checked_no_connection=False):
+    async def finish_unmatched(self,work_id,token,state,*,expected_request=None,checked_no_connection=False,local_miss=None):
         async with self.sessions() as db:
+            if local_miss:
+                # Dataset publication and settled misses must observe each other.
+                await catalogue.write_lock(db)
             job=await db.scalar(snapshot(JOB,work_id).with_for_update())
             if job and job.lease_token==token:
                 marker=(job.coverage or {}).get('mapping_revalidation')
@@ -428,15 +459,28 @@ class GameIMDbEnrichment:
                     job.next_attempt_at=now()
                     job.expires_at=None
                     await db.commit();return
-                job.payload={'state':state,'complete':False}
+                job.payload={'state':state,'complete':False, **({'local_miss':local_miss} if local_miss else {})}
                 job.coverage=retain_demand(job,{'state':state,'complete':False,'retry_mode':'on_demand',
-                    **({'checked_no_connection': True} if checked_no_connection else {})})
+                    **({'checked_no_connection': True} if checked_no_connection else {}),
+                    **({'lookup_names':local_miss['names'], 'dataset_generation':local_miss['dataset_generation']}
+                       if local_miss else {})})
                 job.lease_token=job.lease_until=job.next_attempt_at=None
-                job.expires_at=content_recheck(await release_context(db,work_id),now())
+                stamp = now()
+                release = await release_context(db,work_id)
+                job.expires_at=content_recheck(release,stamp)
+                if getattr(release, 'created_at', None) and release.created_at + timedelta(days=30) > stamp:
+                    job.expires_at = min(job.expires_at, stamp + timedelta(days=1 if not job.fetched_at else 7))
+                if local_miss:
+                    from models.game_mapping import GameMappingGeneration
+                    generation = await db.scalar(select(GameMappingGeneration.id).where(
+                        GameMappingGeneration.source == 'imdb', GameMappingGeneration.active.is_(True)))
+                    if generation != local_miss['dataset_generation']:
+                        job.expires_at = stamp
+                job.fetched_at = stamp
                 job.error_code=None;job.attempts=0
                 await db.commit()
 
-    async def fail(self,work_id,token,code,*,restart=False,retry_after=None):
+    async def fail(self,work_id,token,code,*,restart=False,retry_after=None,access_denied=False):
         async with self.sessions() as db:
             job=await db.scalar(snapshot(JOB,work_id).with_for_update())
             if job and job.lease_token==token:
@@ -447,13 +491,17 @@ class GameIMDbEnrichment:
                 release=await release_context(db,work_id) if code in CONTENT_FAILURES else None
                 stamp = now()
                 schedule_failure(job,code,stamp,work=release,retry_after=retry_after)
-                if (code in FALLBACK_ERRORS and job.attempts >= DATASET_RETRY_LIMIT
-                        and job.coverage.get('principal_generation') and await db.scalar(select(active_principals(work_id)))):
-                    recheck = content_recheck(await release_context(db,work_id), stamp)
-                    job.expires_at = max(min(recheck, stamp + DATASET_RECHECK_LIMIT),
-                        stamp + timedelta(seconds=retry_after or 0))
+                if (access_denied or (code in FALLBACK_ERRORS and job.attempts >= DATASET_RETRY_LIMIT
+                        and job.coverage.get('principal_generation') and await db.scalar(select(active_principals(work_id))))):
                     job.next_attempt_at = None
                     job.coverage = {**job.coverage, 'retry_mode': 'on_demand', 'pending': False}
+                    if access_denied:
+                        job.coverage['access_revision'] = settings.imdb_title_credit_access_revision
+                        job.expires_at = None
+                    else:
+                        recheck = content_recheck(await release_context(db,work_id), stamp)
+                        job.expires_at = max(min(recheck, stamp + DATASET_RECHECK_LIMIT),
+                            stamp + timedelta(seconds=retry_after or 0))
                 await db.commit()
 
     async def release(self,work_id,token):

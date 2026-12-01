@@ -28,11 +28,14 @@ async def displayed_credits(db,work_id):
         attributes={'languages':row.languages,'game_role':row.game_role,'uncredited':row.uncredited}),row.CatalogueEntity) for row in rows]
 
 
-async def character_projection(db,work_id,credits):
+async def character_projection(db,work_id,credits,*,projection_sources=None):
     appearances=(await db.execute(select(CharacterAppearance.id,CharacterAppearance.character_id,
         CharacterAppearance.provider,CatalogueEntity.name,CatalogueEntity.image_url).join(
             CatalogueEntity,CatalogueEntity.id==CharacterAppearance.character_id)
         .where(CharacterAppearance.work_id==work_id).order_by(CharacterAppearance.id))).all()
+    if projection_sources is not None:
+        from core.read_models import Source
+        projection_sources.update(Source('entity', row.character_id) for row in appearances)
     characters={};by_appearance={}
     for row in appearances:
         character=characters.setdefault(row.character_id,{'id':row.character_id,'name':row.name,

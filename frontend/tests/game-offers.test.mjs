@@ -25,6 +25,10 @@ test('regional offer selection refuses another country or app and never shows un
   assert.equal(selectedGameOffer({...data,country_source:'fallback'},true),null);
   assert.equal(selectedGameOffer({...data,steam_app_id:null}),null);
   assert.equal(selectedGameOffer({...data,offers:[{...row,current:null}]}),null);
+  const expiring={...data,offers:[{...row,current:{...row.current,expires_at:'2030-01-05T00:00:00+00:00'}}]};
+  const boundary=Date.parse(expiring.offers[0].current.expires_at);
+  assert.ok(selectedGameOffer(expiring,false,boundary-1));
+  assert.equal(selectedGameOffer(expiring,false,boundary),null);
   assert.equal(moneyLabel(selectedGameOffer({...data,offers:[{...row,current:{currency:'USD',amountInt:0}}]}).current),'$0.00');
 });
 

@@ -433,9 +433,13 @@ class MappingIndexTests(unittest.IsolatedAsyncioTestCase):
         previous = {'status': 'unmapped'}
         self.assertEqual(await service.reverse_lookup(self.base, '10', previous), previous)
         await self.generation()
-        result = await service.reverse_lookup(self.base, '10', previous)
+        result = await service.reverse_lookup(self.base, '10', previous, local_revision='root-revision')
         self.assertEqual(result['status'], 'unmapped')
         self.assertTrue(result['checked_no_connection'])
+        repeated = await service.reverse_lookup(self.base, '10', previous, local_revision='root-revision',
+            previous_miss=result['local_miss'])
+        self.assertEqual(repeated['local_miss'], result['local_miss'])
+        wiki.sources.igdb.assert_awaited_once()
         async with self.Session() as db:
             await request(db, self.base)
             await db.commit()
@@ -444,6 +448,20 @@ class MappingIndexTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             job = await db.scalar(snapshot(JOB, self.base))
             self.assertTrue(job.coverage['checked_no_connection'])
+            original_expiry = job.expires_at
+        for name in ('Unrelated title', 'Absent game'):
+            generation = await index.begin(self.Session, 'imdb')
+            await index.write(self.Session, generation, [{'id': 'tt987', 'title': name,
+                'data': {'id': 'tt987', 'title': name}}])
+            await index.publish(self.Session, generation, {'complete': True, 'rows': 1})
+            async with self.Session() as db:
+                job = await db.scalar(snapshot(JOB, self.base))
+                self.assertIsNone(job.next_attempt_at)
+                if name == 'Unrelated title':
+                    self.assertEqual(job.expires_at, original_expiry)
+                else:
+                    self.assertLessEqual(job.expires_at, now())
+                    self.assertTrue((await request(db, self.base))['pending'])
 
     async def test_reverse_lookup_can_verify_a_game_when_direct_imdb_returns_forbidden(self):
         from core.catalogue_providers import ProviderError

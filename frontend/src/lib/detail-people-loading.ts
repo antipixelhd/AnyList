@@ -2,6 +2,10 @@ import {detailBackground, type DetailLoadState} from './detail-background.ts';
 
 type PeopleData = {people:{kind:string}[];credits_status?:string;character_status:DetailLoadState;primary_status?:DetailLoadState;game_credit_status?:DetailLoadState;credit_updates?:{revision:string;waitable:boolean}};
 
+export function gameCreditsReady(primaryPending:boolean, credits?:DetailLoadState, characters?:DetailLoadState) {
+  return !primaryPending&&credits?.state==='ready'&&!credits.pending&&!credits.error&&!characters?.pending;
+}
+
 /** Repair credits independently; optional role artwork follows the usable preview. */
 export function detailPeopleLoading<T extends PeopleData>(id:number, signal:AbortSignal,
   apply:(data:T)=>DetailLoadState|void, status:(state:'loading'|'ready'|'retry',error?:string)=>void,

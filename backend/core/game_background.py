@@ -386,11 +386,13 @@ class GameBackground:
         from core.catalogue_normalize import normalize_igdb
         from core.game_company_works import prepare_primary_game
         from core.game_company_source import FIELDS
+        from core.game_browse_policy import accepts, evidence, policy
         from core.game_types import capabilities, mobile_only
         from core.game_imdb_enrichment import JOB, snapshot
         async def load():
-            return {'rows':await self.sources.igdb('games',f'fields {FIELDS},involved_companies.publisher,involved_companies.company.name,involved_companies.company.logo.url; where id={int(item.native)}; limit 1;')}
-        cached=await self.sources.cache.get('igdb','game_mapper_primary',item.native,load,ttl=timedelta(days=7),max_stale=timedelta(days=30))
+            return {'rows':await self.sources.igdb('games',f'fields {FIELDS},rating_count,hypes,involved_companies.publisher,involved_companies.company.name,involved_companies.company.logo.url; where id={int(item.native)}; limit 1;'), 'engagement_version': 1}
+        cached=await self.sources.cache.get('igdb','game_mapper_primary',item.native,load,ttl=timedelta(days=7),
+            max_stale=timedelta(days=30),accept=lambda data: data.get('engagement_version') == 1)
         rows=cached['data']['rows']
         if not rows:return now()+timedelta(days=7)
         doc=normalize_igdb(rows[0])
@@ -415,8 +417,17 @@ class GameBackground:
                 stored=await db.get(GameMapperItem,item.key);stored.entity_id=work.id
                 item.entity_id=work.id
                 await db.commit()
-        deadline=await self.canonical_job('imdb',JOB,item.entity_id,item.entity_id,self.credits)
         primary_due=now()+timedelta(minutes=1) if cached.get('stale') else datetime.fromisoformat(cached['fetched_at'])+timedelta(days=7)
+        if not accepts(evidence(rows[0]), policy({})):
+            from core.game_imdb_bindings import verified_bindings
+            bindings = verified_bindings().subquery()
+            async with self.sessions() as db:
+                verified = await db.scalar(select(select(bindings.c.work_id).where(
+                    bindings.c.work_id == item.entity_id).exists()))
+            if not verified:
+                # Direct detail admission owns demand for below-threshold titles.
+                return primary_due
+        deadline=await self.canonical_job('imdb',JOB,item.entity_id,item.entity_id,self.credits)
         deadline=min(deadline,primary_due)
         async with self.sessions() as db:
             await feed_lock(db)

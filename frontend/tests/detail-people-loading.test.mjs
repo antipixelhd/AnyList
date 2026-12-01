@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {detailPeopleLoading,waitForDetailPortraits} from '../src/lib/detail-people-loading.ts';
+import {detailPeopleLoading,gameCreditsReady,waitForDetailPortraits} from '../src/lib/detail-people-loading.ts';
+
+test('warm game credits can reuse delivered credits while pending sources still trigger a read',()=>{
+  const ready={state:'ready',pending:false};
+  assert.equal(gameCreditsReady(false,ready,{pending:false}),true);
+  assert.equal(gameCreditsReady(false,ready,{pending:true}),false);
+  assert.equal(gameCreditsReady(false,{...ready,error:'unavailable'}),false);
+  assert.equal(gameCreditsReady(true,ready),false);
+  assert.equal(gameCreditsReady(false,undefined),false);
+});
 
 test('settled game crew does not wait or show an error for optional character retry',async()=>{
   const nativeFetch=globalThis.fetch,controller=new AbortController(),states=[];

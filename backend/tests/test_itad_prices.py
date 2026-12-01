@@ -11,6 +11,16 @@ NATIVE='018d937f-1212-7232-b23f-a046f6fd4a57'
 
 
 class ItadPriceTests(unittest.TestCase):
+    def test_expiry_preserves_calendar_dates_and_zoned_instants(self):
+        deal = {'shop': {'id': 61}, 'price': {'currency': 'EUR', 'amountInt': 799}}
+        for value, expected in (
+            ('2030-01-05', '2030-01-05T00:00:00+00:00'),
+            ('2030-01-05T18:00:00-05:00', '2030-01-05T23:00:00+00:00'),
+            ('2030-01-05T18:00:00', None),
+        ):
+            result = normalized(NATIVE, [{'id': NATIVE, 'deals': [{**deal, 'expiry': value}]}], [])
+            self.assertEqual(result['current'].get('expires_at'), expected)
+
     def test_verified_lookup_and_steam_shop_only_preserve_money_and_link(self):
         self.assertEqual(game_id({'found':True,'game':{'id':NATIVE}}),NATIVE)
         price={'currency':'JPY','amount':0,'amountInt':0}

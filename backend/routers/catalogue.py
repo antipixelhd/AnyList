@@ -331,6 +331,7 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
     await authorize_entity(db, work, current_user)
     response.headers['Cache-Control']='private, no-store'
     identities=None;metadata_status=None
+    game_document = None
     if work.kind=='game':
         from core.game_edition_sources import original_game
         from core.game_imdb_enrichment import request as request_credits
@@ -356,7 +357,15 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
         else:
             raise HTTPException(404, 'Game not found')
         background.add_task(observe_work,work.id,db.bind,current_user.id if current_user else None)
-    try:data=await catalogue_title(db, work, current_user.id if current_user else None,store_country=country,enqueue_offers=True,enqueue_ratings=True,enqueue_info=True,identities=identities)
+        from core import game_read_model
+        from core.read_models import read_document
+        if game_read_model.enabled():
+            document = await read_document(db, game_read_model.key(work.id), allow_stale=False)
+            if document:
+                game_document = document.payload
+            else:
+                game_read_model.schedule(background, db.bind, work.id)
+    try:data=await catalogue_title(db, work, current_user.id if current_user else None,store_country=country,enqueue_offers=True,enqueue_ratings=True,enqueue_info=True,identities=identities,game_document=game_document)
     except ProviderError as error:raise safe_error(error) from None
     if work.kind=='game':
         if bundle_redirect:data['game_bundle_redirect']=True

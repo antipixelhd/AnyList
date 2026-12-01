@@ -1,5 +1,5 @@
 import {detailBackground} from './detail-background';
-import {selectedGameOffer,offerLink,offerRegionMatches,type GameOffers} from './game-offer-data';
+import {selectedGameOffer,offerExpiry,offerLink,offerRegionMatches,type GameOffers} from './game-offer-data';
 import {moneyLabel} from './media-detail-data';
 import {setLocalDateTime} from './date-time-dom';
 import {deviceStoreCountry,rememberDeviceCountry} from './store-country';
@@ -11,12 +11,25 @@ export function mountGameOffers(root:HTMLElement,id:number,signal:AbortSignal,in
   const section=root.querySelector<HTMLElement>('[data-game-offer]');if(!section)return;
   const node=<T extends HTMLElement=HTMLElement>(selector:string)=>section.querySelector<T>(selector)!;
   let lifetime:AbortController|undefined,resource:ReturnType<typeof detailBackground<GameOffers>>|undefined,hint='';
+  let expiresAt=NaN,expiryTimer:ReturnType<typeof setTimeout>|undefined;
+  const checkExpiry=()=>{
+    clearTimeout(expiryTimer);
+    if(!Number.isFinite(expiresAt))return;
+    if(expiresAt>Date.now()){
+      expiryTimer=setTimeout(checkExpiry,Math.min(expiresAt-Date.now(),2_147_483_647));
+      return;
+    }
+    expiresAt=NaN;
+    paintGameSection(section,false,{state:'unavailable'});
+    node('[data-game-offer-low]').hidden=true;node('[data-game-offer-link]').hidden=true;
+  };
   function start() {
     const detected=deviceStoreCountry();rememberDeviceCountry(undefined,detected);
     if(resource&&hint===detected)return resource;
     lifetime?.abort();lifetime=new AbortController();hint=detected;
     const matches=offerRegionMatches(section!.dataset.gameOfferSource,section!.dataset.gameOfferRegion,detected);
     if(!matches){
+      expiresAt=NaN;clearTimeout(expiryTimer);
       paintGameSection(section!,false,{pending:true});
       node('[data-game-offer-low]').hidden=true;node('[data-game-offer-link]').hidden=true;
     }
@@ -32,17 +45,20 @@ export function mountGameOffers(root:HTMLElement,id:number,signal:AbortSignal,in
         const url=offerLink(price.url),link=node<HTMLAnchorElement>('[data-game-offer-link]');link.hidden=!url;if(url)link.href=url;else link.removeAttribute('href');
         if(entering)reveal(section!);
       }
+      expiresAt=offerExpiry(price);checkExpiry();
       return data.status;
     },(state,error)=>gameSectionFailure(section!,state,error));
     if(!matches||gameSectionPending(initial?.status,root.dataset.gamePrimaryPending==='true')||initial?.status.error)resource.start();
     return resource;
   }
+  expiresAt=offerExpiry(selectedGameOffer(initial,true,0));checkExpiry();
   start();
   const visibility=startVisibleRefresh({intervalMs:15*60_000,wakeIntervalMs:15*60_000,refresh:async()=>{await start()?.retry();}});
   window.addEventListener('languagechange',()=>{start();},{signal});
+  document.addEventListener('visibilitychange',checkExpiry,{signal});
   const needsPrimary=gameSectionPending(initial?.status,root.dataset.gamePrimaryPending==='true')||!initial?.steam_app_id;
   root.addEventListener('anylist:game-primary',()=>{if(needsPrimary)void start()?.retry(true);},{signal});
   root.addEventListener('anylist:game-primary-unavailable',()=>void start()?.retry(true),{signal});
   section.querySelector('[data-game-section-retry]')?.addEventListener('click',()=>void start()?.retry(),{signal});
-  signal.addEventListener('abort',()=>{lifetime?.abort();visibility.stop();},{once:true});
+  signal.addEventListener('abort',()=>{lifetime?.abort();visibility.stop();clearTimeout(expiryTimer);},{once:true});
 }

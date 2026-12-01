@@ -15,6 +15,7 @@ from core.catalogue_providers import ProviderError
 from core.countries import country_code
 from core.game_edition_sources import steam_store
 from core.game_types import capabilities
+from core.itad_prices import offer_expiry
 from models import UserProfileData
 from models.catalogue import CatalogueEntity,MetadataSnapshot,SteamPriceSnapshot
 
@@ -91,7 +92,13 @@ async def view(db,work,user_id,*,hint=None,identities=None,enqueue=False,store=N
         SteamPriceSnapshot.historical_low,SteamPriceSnapshot.historical_low_at,SteamPriceSnapshot.url,
         SteamPriceSnapshot.fetched_at).where(SteamPriceSnapshot.work_id==owner.id,
             SteamPriceSnapshot.steam_app_id==app,SteamPriceSnapshot.country==effective['country']))).mappings()
-    base['offers']=[{**dict(row),'url':public_link(row['url'])} for row in rows]
+    stamp = now()
+    for row in rows:
+        price = row['current']
+        expiry = offer_expiry(price.get('expires_at')) if isinstance(price, dict) else None
+        if expiry and expiry.replace(tzinfo=None) <= stamp:
+            price = None
+        base['offers'].append({**dict(row), 'current': price, 'url':public_link(row['url'])})
     key=f'{app}:{effective["country"]}'
     if enqueue and settings.itad_api_key and effective['source']!='fallback':
         state=await admit(db,key,owner.id)

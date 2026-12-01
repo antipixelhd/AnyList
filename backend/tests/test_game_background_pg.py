@@ -19,6 +19,33 @@ from models.game_runner import GameMapperEdge, GameMapperItem, GameMapperInteres
 class BackgroundMappingTests(unittest.IsolatedAsyncioTestCase):
     cleanup=fixture.GamesDatabaseTests.cleanup
 
+    async def test_passive_below_threshold_titles_do_not_enqueue_imdb_matches(self):
+        from core.game_imdb_enrichment import JOB, request, snapshot
+
+        service = GameBackground(self.Session)
+        service.sources.cache.get = AsyncMock(side_effect=[
+            {'data': {'rows': [{'id': native, 'name': f'Obscure {native}', 'game_type': {'id': 0},
+                'platforms': [{'id': 6, 'name': 'PC'}], 'rating_count': 1}]}, 'fetched_at': now().isoformat()}
+            for native in range(5130, 5136)
+        ])
+        service.canonical_job = AsyncMock(side_effect=AssertionError('Passive IMDb admission'))
+        try:
+            async with self.Session() as db:
+                for category, source, native in ((1, 'list:imported', 5130),
+                        (3, 'browse:observed', 5132), (4, 'catalogue', 5134)):
+                    await observe(db, [(str(native), None), (str(native + 1), None)], category=category, source=source)
+                await db.commit()
+                active = list(await db.scalars(select(GameMapperItem).where(
+                    GameMapperItem.native.in_([str(native) for native in range(5130, 5136)])).order_by(GameMapperItem.native)))
+            for item in active:
+                await service.game(item)
+            service.canonical_job.assert_not_awaited()
+            async with self.Session() as db:
+                self.assertIsNone(await db.scalar(snapshot(JOB, active[0].entity_id)))
+                self.assertTrue((await request(db, active[0].entity_id))['pending'])
+        finally:
+            await service.close()
+
     async def test_release_scan_filters_the_week_and_shortens_only_qualified_jobs(self):
         from datetime import datetime, timezone
         from test_game_imdb_discovery_source import raw

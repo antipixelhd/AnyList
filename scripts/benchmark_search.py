@@ -134,6 +134,14 @@ async def main(args):
         return
     fixture = StatisticsDatabaseTests()
     await fixture.asyncSetUp()
+    if not args.case or {'game_details_cold', 'game_credits'}.intersection(args.case):
+        async with fixture.engine.begin() as conn:
+            def game_detail_setup(sync):
+                with Operations.context(MigrationContext.configure(sync)):
+                    for version in ('mt108_read_model_foundation', 'mt111_game_detail_sources'):
+                        importlib.import_module('migrations.versions.' + version).upgrade()
+
+            await conn.run_sync(game_detail_setup)
     if args.case and any(name.startswith('game_title_mapping') for name in args.case):
         # Mapping generations use the legacy metadata registry, so the common
         # statistics fixture's Base.create_all does not create these tables.

@@ -125,7 +125,7 @@ class GameIMDbBindings:
         self.wiki=wiki or GameCreditSources(GameBrowseSources(sessions))
         self.cache=self.wiki.sources.cache
 
-    async def resolve(self,work_id):
+    async def resolve(self,work_id, *, previous_miss=None):
         async with self.sessions() as db:
             try:
                 work,native,binding,items=await context(db,work_id,participation=True)
@@ -184,7 +184,9 @@ class GameIMDbBindings:
         if cached.get('stale'):return {'status':'unresolved','reason':'mapping_support_stale'}
         mapped={**mapped,'_support':{'check_wikidata_generation':True,'wikidata_generation':wiki_generation,
             'wiki_snapshots':[{'kind':'game_imdb_mapping','key':key,'fetched_at':cached['fetched_at']}] if cached.get('fetched_at') else []}}
-        if mapped['status']!='verified':return await self.reverse_lookup(work_id,native,mapped)
+        if mapped['status']!='verified':
+            return await self.reverse_lookup(work_id,native,mapped,previous_miss=previous_miss,
+                local_revision=work.updated_at.isoformat())
         title_id=mapped['imdb_id']
         cached_header = {}
 
@@ -221,7 +223,7 @@ class GameIMDbBindings:
         header = await title_with_fallback(self.sessions, live, title_id, reference)
         return header, observed_at
 
-    async def reverse_lookup(self,work_id,native,previous):
+    async def reverse_lookup(self,work_id,native,previous,*,previous_miss=None,local_revision=None):
         from core.game_mapping_index import lookup,wikidata_generation
         from core.game_title_candidates import FIELDS,retrieve
         from core.game_title_match import decide
@@ -233,6 +235,10 @@ class GameIMDbBindings:
             generation=await db.scalar(select(GameMappingGeneration.id).where(GameMappingGeneration.source=='imdb',
                 GameMappingGeneration.active.is_(True),GameMappingGeneration.observed_at>=now()-timedelta(days=2)))
         if not generation:return previous
+        if (previous_miss and previous['status'] == 'unmapped' and
+                previous_miss.get('dataset_generation') == generation and
+                previous_miss.get('local_revision') == local_revision):
+            return {'status': 'unmapped', 'checked_no_connection': True, 'local_miss': previous_miss}
         rows=await self.wiki.sources.igdb('games',f'fields {FIELDS}; where id={int(native)}; limit 1;')
         if len(rows)!=1 or str(rows[0].get('id'))!=native:raise ProviderError('identity_conflict')
         raw=rows[0];names=[raw['name'],*[row['name'] for row in raw.get('alternative_names',[]) if isinstance(row.get('name'),str)]]
@@ -248,8 +254,14 @@ class GameIMDbBindings:
                 if title['value'].get('year') is None or not decision['evidence']['candidates'][0]['years']:uncertain=True
         if not accepted and len(possible)==1:accepted=possible;uncertain=False
         if len(accepted)!=1 or uncertain:
+            checked_no_connection = previous['status'] == 'unmapped' and not accepted and not possible
+            miss = {}
+            if checked_no_connection and local_revision is not None:
+                from core.game_title_match import spelling
+                miss = {'local_miss': {'dataset_generation': generation, 'local_revision': local_revision,
+                    'names': sorted({spelling(name) for name in names if spelling(name)})}}
             return {'status': 'unresolved' if accepted or uncertain else 'unmapped', 'reason': 'local_title_candidates',
-                'checked_no_connection': previous['status'] == 'unmapped' and not accepted and not possible}
+                'checked_no_connection': checked_no_connection, **miss}
         title,decision=accepted[0];title_id=title['native']
         from core.wikidata_claims import snak_value
         for mapping in previous.get('mappings',[]):

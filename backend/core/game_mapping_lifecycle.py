@@ -121,7 +121,9 @@ async def changed_generation(db, generation):
     async for batch in stream.partitions(500):
         conditions=[]
         parent_keys=[];parent_titles=[]
+        changed_names=set()
         for native,new_names,old_names,new_imdb,old_imdb,new_claims,old_native in batch:
+            changed_names.update([*(new_names or []), *(old_names or [])])
             keys=[f'{generation.source}:{native}']
             keys.extend(f'{generation.source}-name:{name}' for name in [*(new_names or []),*(old_names or [])])
             parent_keys.extend(keys)
@@ -146,5 +148,11 @@ async def changed_generation(db, generation):
         await invalidate(db,identity_ids=select(CatalogueIdentity.id).where(or_(*conditions)))
         await invalidate_parents(db,parent_keys,title_ids=parent_titles)
         await invalidate_deferred(db,parent_keys)
+        if generation.source == 'imdb' and changed_names:
+            await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.provider == 'imdb',
+                MetadataSnapshot.kind == 'game_credit_job', MetadataSnapshot.coverage['state'].astext == 'unmapped',
+                MetadataSnapshot.next_attempt_at.is_(None), MetadataSnapshot.expires_at > now(),
+                MetadataSnapshot.coverage['lookup_names'].op('?|')(array(sorted(changed_names))))
+                .values(expires_at=now()))
     # Marked evidence is not available for new verified participation; old public
     # credits are retained until a worker establishes a real contradiction.
