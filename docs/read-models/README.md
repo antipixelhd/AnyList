@@ -1,6 +1,6 @@
 # AnyList read-model migration
 
-Beta design record. Phase 1 is in progress. Entries marked proposed need a scope decision. All implementation and publication run on the current VPS. Existing sessions, access settings, appearance, interactions and canonical identities remain part of every milestone's acceptance criteria.
+The owner approved the Phase 1 handoff. Implementation can begin on beta with the [pre-migration baseline](1.3-acceptance.md), followed by [2.1 Foundation](2.2-movies.md). Resolve measurement-dependent choices in their owning milestone. All implementation and publication run on the current VPS. Existing sessions, access settings, appearance, interactions and canonical identities remain part of every milestone's acceptance criteria.
 
 | Phase | Required reference | Exit |
 | --- | --- | --- |
