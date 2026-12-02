@@ -1,12 +1,10 @@
 """Read one authorized movie-list window and its live viewer overlay."""
 from datetime import datetime
-from types import SimpleNamespace
 
-from fastapi import HTTPException
 from sqlalchemy import text
 
 from core import list_categories, screen_list, tracking_projection
-from core.profile_images import configured_background_url
+from core.tracking_access import SCREEN_WINDOW_AUTHORITY, authorized_screen_window_header
 from core.tracking_editor import apply_editor_context
 from models import Media, MediaType, TrackedEntry
 
@@ -33,20 +31,8 @@ _MEMBERS = """
         EXISTS (SELECT FROM jsonb_array_elements(coalesce(nullif(m.tmdb_data->'production_countries','null'),'[]')) c WHERE upper(c->>'iso_3166_1')='JP'))))
 """
 
-_QUERY = """
-WITH target AS (
-    SELECT u.id, u.username, u.id=:viewer AS owner, p.privacy_level='public' AS public, p.bio,
-        p.profile_color, p.avatar_path IS NOT NULL AS has_avatar,p.background_url,p.background_crop,
-        coalesce(g.enable_logged_out_navigation,false) AS guest_access,coalesce(g.show_anime,false) AS show_anime,
-        g.image_cache_enabled
-    FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id LEFT JOIN global_settings g ON g.id=1
-    WHERE u.username=:username
-), allowed AS (
-    SELECT * FROM target WHERE (owner OR public) AND (:viewer<>-1 OR guest_access)
-), prefs AS (
-    SELECT s.preferences->'list_categories'->'screen' AS categories FROM allowed a
-    LEFT JOIN user_settings s ON s.user_id=a.id
-), members AS ({members}), filtered AS (
+_QUERY = SCREEN_WINDOW_AUTHORITY + """
+members AS ({members}), filtered AS (
     SELECT * FROM members WHERE (CAST(:status AS text) IS NULL OR status=:status)
     AND strpos(title,:search)>0 AND (:genre='' OR :genre=ANY(genres))
     AND (CAST(:year AS text) IS NULL OR year=:year) AND (NOT :favorites OR favorite)
@@ -104,12 +90,7 @@ async def window(db, username, viewer, *, status, sort, q, genre, year, favorite
     row = (await db.execute(text(sql), dict(username=username, viewer=viewer.id if viewer else -1, status=status,
         search=q.strip().lower(), genre=genre, year=year, favorites=favorites, offset=offset, limit=limit,
         defaults=list(screen_list.SCREEN_STATUSES), sort_progress=sort=='progress'))).mappings().one_or_none()
-    if row is None:
-        raise HTTPException(404, 'Profile not found')
-    if not row.owner and not row.public:
-        raise HTTPException(403, 'This profile is private')
-    if not viewer and not row.guest_access:
-        raise HTTPException(401, 'Sign in to browse')
+    header = authorized_screen_window_header(row, viewer)
     results = []
     for card in row.cards or []:
         media = Media(media_type=MediaType.movie, **card['media'])
@@ -124,11 +105,6 @@ async def window(db, username, viewer, *, status, sort, q, genre, year, favorite
             apply_editor_context(item, media, entry, card['favorite'], available=row.available,
                                  desired=card['desired'], include_background=True)
         results.append({k:v for k,v in item.items() if k in screen_list.ROW_FIELDS})
-    profile = SimpleNamespace(user_id=row.id, background_url=row.background_url)
-    header = dict(id=row.id, username=row.username, display_name=row.username, bio=row.bio, owner=row.owner,
-        following=row.following, follows_you=row.follows_you, combine_lists=row.combine_lists is not False,
-        background_crop=row.background_crop, profile_color=row.profile_color or '#3db4f2', has_avatar=row.has_avatar,
-        background_url=configured_background_url(profile,row))
     presentation = list_categories.resolve('screen',preferences={'list_categories':{'screen':row.categories}})
     return dict(results=results, profile=header, category_presentation=presentation, total=row.total, offset=offset,
                 status_counts=row.counts or {}, group_counts=row.groups or {}, genres=sorted(row.genres),

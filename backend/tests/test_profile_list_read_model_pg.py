@@ -438,6 +438,61 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
                                      dict(owner=self.user_id))
         self.assertEqual(status, 'dropped')
 
+    async def test_indexed_window_reads_alternate_season_and_editor_overlay_in_one_statement(self):
+        from sqlalchemy import event
+
+        from core import indexed_profile_placements as indexed
+        from models import MediaServerConnection, Show, ShowEpisodePosition
+        from models.seasons import SeasonTracking, SeriesSeason
+        from models.streaming_library import StreamingLibraryIntent
+
+        async with self.Session.begin() as db:
+            show = Show(title='Indexed alternate', tmdb_id=9121)
+            series = Media(title=show.title, media_type=MediaType.series, tmdb_id=show.tmdb_id,
+                tmdb_data={'tracking_episode_ids': [912101, 912102], 'tracking_catalogue_refreshed_at':'2025-01-01'})
+            db.add_all([show, series])
+            await db.flush()
+            episodes = [Media(title=f'Episode {n}', media_type=MediaType.episode, show_id=show.id,
+                tmdb_id=912100+n, season_number=1, episode_number=n, release_date='2020-01-01') for n in (1, 2)]
+            season = SeriesSeason(media_id=series.id, episode_order='tvdb:dvd', season_number=3,
+                membership_key='alternate', episode_ids=[912101, 912102], metadata_payload={'name':'Alternate'})
+            db.add_all([*episodes, season, TrackedEntry(user_id=self.user_id, media_id=series.id, status='watching', progress=1),
+                MediaServerConnection(user_id=self.user_id, type='stremio', name='Library',
+                                      url='https://example.test', token='fixture'),
+                StreamingLibraryIntent(user_id=self.user_id, media_id=series.id, desired=True)])
+            for n in (1, 2):
+                db.add(ShowEpisodePosition(series_tmdb_id=show.tmdb_id, order_key='tvdb:dvd', display_season=3,
+                    display_episode=n, tmdb_episode_id=912100+n, tmdb_season_number=1, tmdb_episode_number=n))
+            await db.flush()
+            db.add(WatchEvent(user_id=self.user_id, media_id=episodes[0].id, completed=True))
+            db.add(SeasonTracking(user_id=self.user_id, season_id=season.id, watched_episodes=1))
+            series_id = series.id
+        self.assertEqual(await indexed.refresh_batch(self.engine, self.user_id), 2)
+        url = f'{self.root.rsplit("/", 1)[0]}/all/list'
+        for viewer in (self.viewer, None):
+            self.viewer = viewer
+            params = {'status':'watching','limit':1}
+            expected = (await self.client.get(url, params=params)).json()
+            calls = []
+            def capture(conn, cursor, statement, parameters, context, many):
+                calls.append(statement)
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+            try:
+                with patch.object(profile_list_read_model, 'indexed_enabled', return_value=True):
+                    response = await self.client.get(url, params=params)
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), expected)
+            self.assertEqual(len(calls), 1)
+            card = response.json()['results'][0]
+            self.assertEqual(card['list_id'], screen_list.season_row_id(series_id, 3))
+            self.assertEqual(card['list_season']['order'], 'tvdb:dvd')
+            if viewer:
+                self.assertEqual(card['editor_library'], {'available':True, 'desired':True})
+            else:
+                self.assertNotIn('editor_library', card)
+
     async def test_game_windows_match_live_and_unlisted_children_disappear(self):
         self.app.include_router(games_router)
         self.app.dependency_overrides[approved_games_viewer] = lambda: self.viewer

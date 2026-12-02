@@ -274,6 +274,15 @@
 - The initial 1,000-playback write arm increased median transaction time from 112 to 196 ms and WAL from 518,192 to 792,072 B. A batched upsert reduced time to 146 ms with the same WAL. The candidate now compares exact committed episode evidence on read. The repeat measured 118 ms and the reference WAL, with no placement revision rows from playback.
 - Next apply and verify schema `mt118_profile_placement_sources` on beta with capture disabled. Complete dense-history readiness benchmarks and compose the authorized context and selected card evidence into the settled page statement before activation. The migration remains below the four-list owner gate.
 
+### 2.6.1.7 One-statement indexed Series and combined windows
+
+**Status** In progress. No owner approval is due.
+
+- [Beta deployed `1c326dec`](https://github.com/antipixelhd/AnyList/actions/runs/46994276154). PostgreSQL reported `mt118_profile_placement_sources`, an empty activation table and all 18 capture triggers disabled. Both preview services were active.
+- The indexed candidate now reads current access, list settings, the selected page, card and episode facts, and live owner overlays in one statement. It reuses the canonical presenters. The cold or stale path uses live rows. Fifteen targeted PostgreSQL tests passed, including alternate season ordering, owner streaming-library state and a one-statement count through the route. Sol reviewed the context, card composition and query-plan revisions and found no open correctness issues.
+- The first dense-history composition came in at about 3 s per single-reader request. PostgreSQL was comparing the same watch history for each placement. Materializing episode evidence once reduced the dense Series owner median to 217 ms in a follow-up against 220 ms live. Bounded detached-season lookups further reduced avoidable work on the 400-title combined fixture. Large combined visitor windows measured 68 ms median with one statement and matching JSON. The smaller 400-title combined visitor measured 37 ms versus 33 ms live.
+- Initial replay, plans, regression results and playback write costs are archived in `~/.local/share/anylist-stress-evidence/read-models/indexed-profile-1c326dec/qualification.tar.gz`, SHA-256 `164438c17b597f1ee5bba9f37d2e737e6e069f737af6b28755d7e10e321940f4`. Next verify the deployed gated code, compare the completed optimized plans and transferred bytes, and measure publication and cold recovery under concurrent edits before enabling capture and delivery. Keep 2.6.1.8 open for the final browser checks and owner inspection.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.

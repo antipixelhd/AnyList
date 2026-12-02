@@ -10,9 +10,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.types import Integer
 
-from core import read_models, screen_list, tracking_projection
+from core import indexed_profile_cards, list_categories, read_models, screen_list, tracking_projection
 from core.episode_release import EpisodeRelease
 from core.game_source_cache import session_factory
+from core.tracking_access import SCREEN_WINDOW_AUTHORITY, authorized_screen_window_header
 from models import MediaType
 
 
@@ -106,33 +107,37 @@ async def refresh_requested_owner(engine, owner):
         _pending.discard(key)
 
 
-_INDEXED_PAGE = """
-WITH tracked AS MATERIALIZED (
-    SELECT e.media_id FROM tracked_entries e JOIN media m ON m.id = e.media_id
-    WHERE e.user_id = :owner AND (m.media_type = 'series' OR :combined AND m.media_type = 'movie')
+_INDEXED_PAGE = SCREEN_WINDOW_AUTHORITY + """
+tracked AS MATERIALIZED (
+    SELECT e.media_id FROM tracked_entries e
+    WHERE e.user_id = (SELECT id FROM allowed) AND (SELECT m.media_type FROM media m WHERE m.id = e.media_id)
+        IN ('series'::mediatype, CASE WHEN :combined THEN 'movie'::mediatype ELSE 'series'::mediatype END)
 ), covered AS MATERIALIZED (
     SELECT t.media_id, p.user_id, p.base_title, p.anime, p.valid_until, p.dependencies, p.episode_ids, p.watched_ids
-    FROM tracked t LEFT JOIN screen_profile_placements p ON p.user_id = :owner AND p.media_id = t.media_id
+    FROM tracked t LEFT JOIN screen_profile_placements p ON p.user_id = (SELECT id FROM allowed) AND p.media_id = t.media_id
 ), dependencies AS MATERIALIZED (
     SELECT DISTINCT d.* FROM covered p
     CROSS JOIN LATERAL jsonb_to_recordset(p.dependencies) d(scope text, source_id bigint, revision bigint)
 ), watched AS MATERIALIZED (
-    SELECT DISTINCT media_id FROM watch_events WHERE user_id = :owner AND completed
+    SELECT DISTINCT media_id FROM watch_events WHERE user_id = (SELECT id FROM allowed) AND completed
+), episode_evidence AS MATERIALIZED (
+    SELECT e.id, e.id = ANY(p.watched_ids) AS completed
+    FROM covered p CROSS JOIN LATERAL unnest(p.episode_ids) AS e(id)
 ), readiness AS MATERIALIZED (
     SELECT EXISTS (SELECT FROM screen_profile_placement_activation)
-        AND NOT EXISTS (SELECT FROM covered WHERE user_id IS NULL OR valid_until <= now())
+        AND NOT EXISTS (SELECT FROM covered WHERE user_id IS NULL OR valid_until <= statement_timestamp())
         AND NOT EXISTS (
             SELECT FROM dependencies d LEFT JOIN read_model_source_revisions s USING (scope, source_id)
             WHERE coalesce(s.revision, 0) <> d.revision OR s.deleted
         ) AND NOT EXISTS (
-            SELECT FROM covered p CROSS JOIN LATERAL unnest(p.episode_ids) AS e(id)
+            SELECT FROM episode_evidence e
             LEFT JOIN watched w ON w.media_id = e.id
-            WHERE (w.media_id IS NOT NULL) IS DISTINCT FROM (e.id = ANY(p.watched_ids))
+            WHERE (w.media_id IS NOT NULL) IS DISTINCT FROM e.completed
         ) AS ready
 ), members AS MATERIALIZED (
     SELECT r.*, p.base_title FROM readiness gate JOIN covered p ON gate.ready
     JOIN screen_profile_placement_rows r ON r.user_id = p.user_id AND r.media_id = p.media_id
-    WHERE :anime OR NOT p.anime
+    WHERE (SELECT show_anime FROM allowed) OR NOT p.anime
 ), filtered AS MATERIALIZED (
     SELECT * FROM members WHERE (CAST(:status AS text) IS NULL OR status = :status)
         AND strpos(title, :needle) > 0 AND (:genre = '' OR :genre = ANY(genres))
@@ -141,37 +146,41 @@ WITH tracked AS MATERIALIZED (
     SELECT row_id, media_id, row_number() OVER (ORDER BY {order}) AS position FROM filtered
     ORDER BY {order} LIMIT :limit OFFSET :offset
 )
-SELECT ready,
+""" + indexed_profile_cards.CARD_FACTS + """
+SELECT t.*, ready, EXISTS (SELECT FROM screen_profile_placement_activation) AS active,
+    (SELECT categories FROM prefs) AS categories,
+    EXISTS (SELECT FROM follows WHERE follower_id = :viewer AND following_id = t.id) AS following,
+    EXISTS (SELECT FROM follows WHERE follower_id = t.id AND following_id = :viewer) AS follows_you,
+    (SELECT combine_lists FROM tracking_preferences WHERE user_id = t.id) AS combine_lists,
     ARRAY(SELECT row_id FROM page ORDER BY position) AS ids,
-    (SELECT jsonb_object_agg(p.media_id, p.placement) FROM screen_profile_placements p WHERE p.user_id = :owner
-        AND p.placement IS NOT NULL AND p.media_id IN (SELECT media_id FROM page)) AS placements,
+    (SELECT jsonb_agg(to_jsonb(cards)) FROM cards) AS cards,
+    (SELECT jsonb_agg(to_jsonb(detailed_episodes) ORDER BY episode_number) FROM detailed_episodes) AS detailed,
     (SELECT count(*) FROM filtered) AS total,
     (SELECT jsonb_object_agg(status, n) FROM (SELECT status, count(*) n FROM members GROUP BY status) s) AS status_counts,
     (SELECT jsonb_object_agg(status, n) FROM (SELECT status, count(*) n FROM filtered GROUP BY status) s) AS group_counts,
     ARRAY(SELECT DISTINCT unnest(genres) FROM members) AS genres,
     ARRAY(SELECT DISTINCT year FROM members WHERE year IS NOT NULL) AS years
-FROM readiness
+FROM target t CROSS JOIN readiness
 """
 
 
-async def select_page(db, owner, scope, *, show_anime, status_order, status, sort, q, genre, year, favorites, offset, limit):
+async def select_page(db, username, viewer, scope, *, status, sort, q, genre, year, favorites, offset, limit):
     primary = {'title': 'base_title, media_id, ordinal', 'progress': 'progress DESC, row_id',
                'score': 'score DESC NULLS LAST, row_id', 'updated': 'updated_at DESC NULLS LAST, row_id'}[sort]
-    ordering = 'array_position(CAST(:status_order AS text[]), status), ' + primary
-    row = (await db.execute(text(_INDEXED_PAGE.replace('{order}', ordering)), dict(owner=owner,
-        combined=scope == 'all', anime=show_anime, status_order=status_order, status=status, needle=q.strip().lower(),
-        genre=genre, year=year, favorites=favorites, offset=offset, limit=limit))).one()
+    ordering = """coalesce((SELECT min(ord) FROM prefs,jsonb_array_elements_text(
+        categories->'order') WITH ORDINALITY AS item(key,ord) WHERE item.key=filtered.status),
+        1000000+array_position(CAST(:defaults AS text[]),status)), """ + primary
+    row = (await db.execute(text(_INDEXED_PAGE.replace('{order}', ordering)), dict(username=username, viewer=viewer.id if viewer else -1,
+        combined=scope == 'all', defaults=list(screen_list.SCREEN_STATUSES), status=status, needle=q.strip().lower(),
+        genre=genre, year=year, favorites=favorites, offset=offset, limit=limit))).one_or_none()
+    header = authorized_screen_window_header(row, viewer)
+    presentation = list_categories.resolve('screen', preferences={'list_categories': {'screen': row.categories}})
     if not row.ready:
-        return None
-    placements = {}
-    for media_id, placement in (row.placements or {}).items():
-        if placement:
-            placements[int(media_id)] = screen_list.SeriesPlacement(
-                placement['parent_status'], [screen_list.ListSeason(**season) for season in placement['completed']],
-                [(screen_list.ListSeason(**season), status) for season, status in placement['active']])
+        return header, presentation, row.show_anime, row.active, None
     summary = dict(offset=offset, total=row.total, status_counts=row.status_counts or {}, group_counts=row.group_counts or {},
                    genres=sorted(row.genres), years=sorted(row.years, reverse=True))
-    return row.ids, summary, placements
+    results = indexed_profile_cards.present(row.cards, row.detailed, row.ids, row.owner)
+    return header, presentation, row.show_anime, row.active, {**summary, 'results': results}
 
 
 def _pair(owner, identifier):

@@ -116,28 +116,15 @@ async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=N
         show_anime = await anime_is_visible(db)
     if not show_anime:
         loaded = [row for row in loaded if not tracking_projection.is_anime(row[1])]
-    entries = []
-    for row in loaded:
-        tracked, media, favorite = row[:3]
-        entry = tracking_projection.entry_data(tracked, media, owner, favorite=bool(tracked.favorite or favorite))
-        if not owner and media.media_type == MediaType.series:
-            entry['has_season_ratings'] = bool(row.has_season_ratings or any(
-                int(number) > 0 and score and score > 0 for number, score in (tracked.season_scores or {}).items()))
-        entries.append(entry)
     if ids is None:
         watched_movies = await completed_movies(db, user_id, [row[1].id for row in loaded if row[1].media_type == MediaType.movie])
     else:
         watched_movies = {row[1].id for row in loaded if row.movie_completed} if scope != 'series' else set()
     history = await episode_history(db, user_id, [row[1].tmdb_data or {} for row in loaded if row[1].media_type == MediaType.series])
     today = date.today()
-    for entry, row in zip(entries, loaded):
-        media = row[1]
-        entry['availability_dot'], entry['availability_reason'] = False, None
-        if media.media_type == MediaType.movie:
-            entry['progress'] = int(bool(entry['progress'] or entry['status'] == 'completed' or media.id in watched_movies))
-        else:
-            project_series(entry, media, history(media.tmdb_data or {}), today, owner,
-                           latest_activity=row[0].latest_episode_activity)
+    entries = [profile_entry(row[0], row[1], row[2], owner, history(row[1].tmdb_data or {}),
+                             row[1].id in watched_movies, False if owner else row.has_season_ratings, today)
+               for row in loaded]
     if owner:
         from core.tracking_editor import apply_editor_context, attach_editor_context
         if ids is None:
@@ -165,6 +152,23 @@ async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=N
     last_unwatched_season = {media.id: max((episode.season_number for episode in
         released_episodes(history(media.tmdb_data or {}), EpisodeRelease(media.tvdb_air_schedule))
         if not episode.watched), default=0) for _, media, *_ in loaded if media.id in placements}
+    return present_window_rows(entries, ids, placements, season_display, last_unwatched_season)
+
+
+def profile_entry(tracked, media, favorite, owner, episodes, movie_completed, season_ratings, today):
+    entry = tracking_projection.entry_data(tracked, media, owner, favorite=bool(tracked.favorite or favorite))
+    entry['availability_dot'], entry['availability_reason'] = False, None
+    if media.media_type == MediaType.movie:
+        entry['progress'] = int(bool(entry['progress'] or entry['status'] == 'completed' or movie_completed))
+    else:
+        if not owner:
+            entry['has_season_ratings'] = bool(season_ratings or any(
+                int(number) > 0 and score and score > 0 for number, score in (tracked.season_scores or {}).items()))
+        project_series(entry, media, episodes, today, owner, latest_activity=tracked.latest_episode_activity)
+    return entry
+
+
+def present_window_rows(entries, ids, placements, season_display, last_unwatched_season):
     projected = (row for entry in entries for row in
                  list_rows(entry, placements.get(entry['id']), season_display, last_unwatched_season.get(entry['id'])))
     by_id = {entry.get('list_id', entry['id']): {key: value for key, value in entry.items() if key in ROW_FIELDS}
@@ -451,15 +455,22 @@ async def read_displayed_season_members(db, candidates):
 
 
 async def displayed_seasons(db, candidates, history):
-    from core.series_editor import season_progress_total
+    detailed = detailed_season_candidates(candidates)
+    by_media = await read_displayed_season_members(db, detailed)
+    return season_display_from_evidence(candidates, history, by_media)
 
+
+def detailed_season_candidates(candidates):
     # Aired rows can reuse the batch's existing history. Alternate orders need
     # mapped membership. The progress-total heuristic also needs placeholders.
-    detailed = [(media, season) for media, season in candidates if season.order != 'tmdb:aired'
+    return [(media, season) for media, season in candidates if season.order != 'tmdb:aired'
                 or media.tvdb_air_schedule or (media.tmdb_id
                     and ((media.tmdb_data or {}).get('status') or media.status) == 'Returning Series')]
-    detailed_keys = {(media.id, season.number) for media, season in detailed}
-    by_media = await read_displayed_season_members(db, detailed)
+
+def season_display_from_evidence(candidates, history, by_media):
+    from core.series_editor import season_progress_total
+
+    detailed_keys = {(media.id, season.number) for media, season in detailed_season_candidates(candidates)}
     display = {}
     for media, season in candidates:
         data = media.tmdb_data or {}

@@ -1226,32 +1226,32 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
         response.headers['Cache-Control'] = 'private, no-store'
         return await movie_profile_window.window(db, username, viewer, status=status, sort=sort, q=q, genre=genre,
                                                year=year, favorites=favorites, offset=offset, limit=limit)
-    header, preferences, show_anime = await screen_window_context(db, username, viewer)
-    user_id, owner = header['id'], header['owner']
     response.headers['Cache-Control'] = 'private, no-store'
-    presentation = list_categories.resolve('screen', preferences=preferences)
-    status_order = {category.id: index for index, category in enumerate(presentation.categories)}
     filters = dict(status=status, sort=sort, q=q, genre=genre, year=year, favorites=favorites, offset=offset, limit=limit)
     prepared = None
     if profile_list_read_model.indexed_enabled() and media_type != 'movie':
         from core import indexed_profile_placements
-        prepared = await indexed_profile_placements.select_page(db, user_id, media_type, show_anime=show_anime,
-                                                                  status_order=list(status_order), **filters)
-        if prepared is None:
-            background_tasks.add_task(indexed_profile_placements.refresh_requested_owner, db.bind, user_id)
-    if prepared is not None:
-        ids, page, placements = prepared
+        header, presentation, show_anime, active, prepared = await indexed_profile_placements.select_page(
+            db, username, viewer, media_type, **filters)
+        if active and prepared is None:
+            background_tasks.add_task(indexed_profile_placements.refresh_requested_owner, db.bind, header['id'])
     else:
-        placements = {}
-        if profile_list_read_model.enabled():
-            show_anime, members = await profile_list_read_model.screen_members(db, background_tasks, user_id, media_type,
-                progress=sort == 'progress', placements=placements, show_anime=show_anime)
-        else:
-            members = None
-        if members is None:
-            members = await screen_list.members(db, user_id, media_type, progress=sort == 'progress', placements=placements,
-                show_anime=show_anime)
-        ids, page = screen_list.select_page(members, status_order=status_order, **filters)
+        header, preferences, show_anime = await screen_window_context(db, username, viewer)
+        presentation = list_categories.resolve('screen', preferences=preferences)
+    user_id, owner = header['id'], header['owner']
+    if prepared is not None:
+        return {**prepared, 'profile': header, 'category_presentation': presentation}
+    placements = {}
+    if profile_list_read_model.enabled():
+        show_anime, members = await profile_list_read_model.screen_members(db, background_tasks, user_id, media_type,
+            progress=sort == 'progress', placements=placements, show_anime=show_anime)
+    else:
+        members = None
+    if members is None:
+        members = await screen_list.members(db, user_id, media_type, progress=sort == 'progress', placements=placements,
+            show_anime=show_anime)
+    status_order = {category.id: index for index, category in enumerate(presentation.categories)}
+    ids, page = screen_list.select_page(members, status_order=status_order, **filters)
     results = await screen_list.rows_for_profile(db, user_id, viewer, owner, media_type, ids, placements=placements,
         show_anime=show_anime)
     return {**page, 'results': results, 'profile': header,

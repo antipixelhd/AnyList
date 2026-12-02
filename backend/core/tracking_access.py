@@ -12,6 +12,36 @@ from models.base import PrivacyLevel
 from core.settings_store import get_global_settings
 
 
+SCREEN_WINDOW_AUTHORITY = """
+WITH target AS (
+    SELECT u.id, u.username, u.id=:viewer AS owner, p.privacy_level='public' AS public, p.bio,
+        p.profile_color, p.avatar_path IS NOT NULL AS has_avatar,p.background_url,p.background_crop,
+        coalesce(g.enable_logged_out_navigation,false) AS guest_access,coalesce(g.show_anime,false) AS show_anime,
+        g.image_cache_enabled
+    FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id LEFT JOIN global_settings g ON g.id=1
+    WHERE u.username=:username
+), allowed AS (
+    SELECT * FROM target WHERE (owner OR public) AND (:viewer<>-1 OR guest_access)
+), prefs AS (
+    SELECT s.preferences->'list_categories'->'screen' AS categories FROM allowed a
+    LEFT JOIN user_settings s ON s.user_id=a.id
+),
+"""
+
+def authorized_screen_window_header(row, viewer):
+    if row is None:
+        raise HTTPException(404, 'Profile not found')
+    if not row.owner and not row.public:
+        raise HTTPException(403, 'This profile is private')
+    if not viewer and not row.guest_access:
+        raise HTTPException(401, 'Sign in to browse')
+    profile = SimpleNamespace(user_id=row.id, background_url=row.background_url)
+    return dict(id=row.id, username=row.username, display_name=row.username, bio=row.bio, owner=row.owner,
+        following=row.following, follows_you=row.follows_you, combine_lists=row.combine_lists is not False,
+        background_crop=row.background_crop, profile_color=row.profile_color or '#3db4f2', has_avatar=row.has_avatar,
+        background_url=configured_background_url(profile, row))
+
+
 async def profile_header(db, user, owner, viewer):
     """Focused shared header; neither personal entries nor provider payloads."""
     from models.follows import Follow
