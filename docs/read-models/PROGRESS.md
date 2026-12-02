@@ -90,7 +90,9 @@
 
 ## 2.4 Game detail
 
-**Status** Awaiting manual approval after the on-demand tabs and loading-motion follow-ups.
+**Status** Complete. Owner approved the deployed Games milestone on 2026-12-02 and asked to pause before 2.5.
+
+- The approval covers the deployed Games detail work, including the on-demand tabs, loading motion and Metacritic follow-up verified on beta at `817b198d`. Checks and evidence are recorded below. Next action when the owner asks to resume is [2.5 Browse and search](2.5-discovery.md). It has not been started.
 
 - Started from approved beta `b7a1443f`. [Implementation steps](2.4-games.md#implementation-steps) preserve current access and edition redirects, build public credit, artwork and release projections, and leave the viewer and regional offer decisions in the route.
 - The pre-deployment [Elden Ring](https://beta.anylist.win/games/194) trace showed credits and editions requests on a repeat visit after the primary view had settled. The candidate uses confirmed delivery readiness to avoid both requests. Pending provider sections and the achievement catalogue retain their existing behavior. The candidate keeps observed app/country price rows, retires expired prices, and rechecks after a short provider propagation window. Date-only ITAD expiry is treated as the beginning of that date in UTC. The six-hour maximum recheck remains in force. A bulk Steam app-list polling change requires evidence that it pays for itself at actual price demand.
@@ -135,7 +137,7 @@
 
 ### 2.4.9.7 Release Metacritic checks
 
-**Status** Awaiting manual approval. Deployed verification passed.
+**Status** Complete. Covered by the owner's 2.4 approval on 2026-12-02. Deployed verification passed.
 
 - GTA VI had no Steam or RAWG binding and no stored Metacritic link. The existing Steam critic TTL was 30 days and did not apply. Added release-window checks through the existing catalogue worker and cache, including daily missing-score rechecks and delivery from already-loaded catalogue data. The live Wikidata query matched exact IGDB identity 52189 and returned a platform-specific Metacritic reference and score of 99/100. All 15 disposable PostgreSQL and 9 focused frontend checks and Astro check passed. Next action is deployed verification of the scheduled update and the beta detail page.
 - Two GPT-6.2-Sol rounds approved. S1 retires contradicted links and scores after successful authoritative checks while preserving them through provider failures. S2 makes the verified game link authoritative over raw snapshot URLs and rejects references to other games. The affected 15 disposable PostgreSQL tests passed again and the production frontend build passed.
