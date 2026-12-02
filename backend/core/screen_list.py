@@ -80,7 +80,7 @@ async def completed_movies(db, user_id, ids):
         WatchEvent.media_id == any_(literal(ids, type_=ARRAY(Integer))), WatchEvent.completed.is_(True)).distinct())) if ids else set()
 
 
-async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=None, placements=None):
+async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=None, placements=None, *, show_anime=None):
     query = membership(user_id, scope, (TrackedEntry, Media, MediaFavorite.media_id))
     if not owner:
         rated = select(Rating.id).where(Rating.user_id == user_id, Rating.media_id == Media.id,
@@ -91,7 +91,9 @@ async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=N
             return []
         query = query.where(Media.id.in_({media_id_for_row(identifier) for identifier in ids}))
     loaded = (await db.execute(query.order_by(Media.title, Media.id))).all()
-    if not await anime_is_visible(db):
+    if show_anime is None:
+        show_anime = await anime_is_visible(db)
+    if not show_anime:
         loaded = [row for row in loaded if not tracking_projection.is_anime(row[1])]
     entries = []
     for row in loaded:
@@ -114,7 +116,8 @@ async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=N
                            latest_activity=row[0].latest_episode_activity)
     if owner:
         from core.tracking_editor import attach_editor_context
-        await attach_editor_context(db, viewer, entries, media_rows=[row[1] for row in loaded])
+        await attach_editor_context(db, viewer, entries, media_rows=[row[1] for row in loaded],
+            tracked_rows={media.id: (tracked, favorite is not None) for tracked, media, favorite in loaded})
         for entry in entries:
             if entry['type'] == 'series' and entry['entry']:
                 entry['entry'].update(progress=entry['progress'], season_position=entry.get('season_position'))
@@ -493,10 +496,13 @@ class Member:
             self.genres, self.favorite, None, self.rank)
 
 
-async def members(db, user_id, scope: ScreenScope, *, progress=False, cap=None, placements=None):
-    show_anime = await anime_is_visible(db)
+async def members(db, user_id, scope: ScreenScope, *, progress=False, cap=None, placements=None, show_anime=None,
+                  anime_ids=None):
+    if show_anime is None:
+        show_anime = await anime_is_visible(db)
     metadata = Media.tmdb_data
-    anime_keys = () if show_anime else ('origin_country', 'production_countries', 'original_language')
+    anime_keys = (() if show_anime and anime_ids is None
+                 else ('origin_country', 'production_countries', 'original_language'))
     history_keys = ('tracking_episode_ids', 'tracking_import_episode_media_ids',
         'tracking_catalogue_provider', 'tracking_catalogue_refreshed_at') if scope != 'movie' else ()
     season_keys = ('seasons',) if scope != 'movie' else ()
@@ -519,6 +525,8 @@ async def members(db, user_id, scope: ScreenScope, *, progress=False, cap=None, 
     if cap is not None and len(rows) > cap:
         return None
     inputs = [(row, {key: row._mapping[key] for key in keys if row._mapping[key] is not None}) for row in rows]
+    if anime_ids is not None:
+        anime_ids.update(row.id for row, data in inputs if tracking_projection.is_anime_data(data))
     if not show_anime:
         inputs = [(row, data) for row, data in inputs if not tracking_projection.is_anime_data(data)]
     movies = await completed_movies(db, user_id, [row.id for row, _ in inputs if row.media_type == MediaType.movie]) if progress else set()

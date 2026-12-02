@@ -24,7 +24,7 @@ async def progress_context(db, media, entry, *, release_rows=None):
     return {'released_episodes': len(positions), 'progress_positions': positions}
 
 
-async def attach_editor_context(db, viewer, results, *, media_rows=None):
+async def attach_editor_context(db, viewer, results, *, media_rows=None, tracked_rows=None):
     if not viewer or not results:
         return
     ids = {row["id"] for row in results if row.get("id")}
@@ -35,11 +35,14 @@ async def attach_editor_context(db, viewer, results, *, media_rows=None):
     by_id = {row.id: row for row in media}
     by_external = {(row.media_type.value, row.tmdb_id): row for row in media}
     ids = set(by_id)
-    entries = {row.media_id: row for row in (await db.execute(select(TrackedEntry).where(
-        TrackedEntry.user_id == viewer.id, TrackedEntry.media_id.in_(ids),
-    ))).scalars().all()} if ids else {}
-    favorites = set(await db.scalars(select(MediaFavorite.media_id).where(
-        MediaFavorite.user_id == viewer.id, MediaFavorite.media_id.in_(ids)))) if ids else set()
+    # Owner list rows already contain the viewer's authoritative tracking and favorites.
+    if tracked_rows is None:
+        entries = {row.media_id: row for row in (await db.execute(select(TrackedEntry).where(
+            TrackedEntry.user_id == viewer.id, TrackedEntry.media_id.in_(ids),
+        ))).scalars().all()} if ids else {}
+        favorites = set(await db.scalars(select(MediaFavorite.media_id).where(
+            MediaFavorite.user_id == viewer.id, MediaFavorite.media_id.in_(ids)))) if ids else set()
+        tracked_rows = {media_id: (entries.get(media_id), media_id in favorites) for media_id in ids}
     available = bool((await db.execute(select(MediaServerConnection.id).where(
         MediaServerConnection.user_id == viewer.id,
         MediaServerConnection.type.in_(("stremio", "nuvio")),
@@ -67,8 +70,8 @@ async def attach_editor_context(db, viewer, results, *, media_rows=None):
                 status = background["background_status"]
                 row["background_status"] = {key: value for key, value in status.items() if value}
             row["poster"] = row.get("poster") or cached.poster_path
-        entry = entries.get(row.get("id"))
-        row['favorite'] = row.get('id') in favorites or bool(entry and entry.favorite)
+        entry, favorite = tracked_rows.get(row.get('id'), (None, False))
+        row['favorite'] = favorite or bool(entry and entry.favorite)
         row["entry"] = {
             "status": entry.status, "progress": entry.progress,
             "manual_score": entry.manual_score, "rating_mode": entry.rating_mode,

@@ -1214,22 +1214,29 @@ ScreenListScope = Literal['movie', 'series', 'all']
 @router.get('/profile/{username}/{media_type}/list')
 @reader
 async def profile_list_page(username: str, media_type: ScreenListScope, db: ScreenListDB,
-        viewer: ScreenListViewer, response: Response, status: TrackingStatus | None = None,
+        viewer: ScreenListViewer, response: Response, background_tasks: BackgroundTasks, status: TrackingStatus | None = None,
         sort: Literal['title', 'score', 'progress', 'updated'] = 'title',
         q: Annotated[str, Query(max_length=200)] = '', genre: Annotated[str, Query(max_length=200)] = '',
         year: Annotated[str | None, Query(pattern=r'^\d{4}$')] = None, favorites: bool = False,
         offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 100):
-    from core import list_categories, screen_list
+    from core import list_categories, profile_list_read_model, screen_list
     from core.tracking_access import profile_header
     user, owner = await profile_access(db, username, viewer)
     response.headers['Cache-Control'] = 'private, no-store'
     placements = {}
-    members = await screen_list.members(db, user.id, media_type, progress=sort == 'progress', placements=placements)
+    if media_type == 'movie' and profile_list_read_model.enabled():
+        show_anime, members = await profile_list_read_model.movie_members(db, background_tasks, user.id)
+    else:
+        show_anime, members = await anime_is_visible(db), None
+    if members is None:
+        members = await screen_list.members(db, user.id, media_type, progress=sort == 'progress', placements=placements,
+            show_anime=show_anime)
     presentation = await list_categories.read(db, user.id, domain='screen')
     ids, page = screen_list.select_page(members, status=status, sort=sort, q=q, genre=genre, year=year,
         favorites=favorites, offset=offset, limit=limit,
         status_order={category.id: index for index, category in enumerate(presentation.categories)})
-    results = await screen_list.rows_for_profile(db, user.id, viewer, owner, media_type, ids, placements=placements)
+    results = await screen_list.rows_for_profile(db, user.id, viewer, owner, media_type, ids, placements=placements,
+        show_anime=show_anime)
     return {**page, 'results': results, 'profile': await profile_header(db, user, owner, viewer),
         'category_presentation': presentation}
 
@@ -1237,12 +1244,17 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
 @router.get('/profile/{username}/{media_type}/index')
 @reader
 async def profile_list_index(username: str, media_type: ScreenListScope, db: ScreenListDB,
-        viewer: ScreenListViewer, response: Response):
-    from core import list_categories
+        viewer: ScreenListViewer, response: Response, background_tasks: BackgroundTasks):
+    from core import list_categories, profile_list_read_model
     from core.screen_list import members
     user, _ = await profile_access(db, username, viewer)
     response.headers['Cache-Control'] = 'private, no-store'
-    result = await members(db, user.id, media_type, progress=True, cap=10000)
+    if media_type == 'movie' and profile_list_read_model.enabled():
+        show_anime, result = await profile_list_read_model.movie_members(db, background_tasks, user.id)
+    else:
+        show_anime, result = await anime_is_visible(db), None
+    if result is None:
+        result = await members(db, user.id, media_type, progress=True, cap=10000, show_anime=show_anime)
     return {'complete': result is not None, 'results': [row.index_row() for row in result or []],
         'category_presentation': await list_categories.read(db, user.id, domain='screen')}
 
