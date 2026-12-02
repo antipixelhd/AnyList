@@ -32,7 +32,8 @@ def enabled():
 
 
 def indexed_enabled():
-    return enabled() and settings.profile_indexed_placements
+    return enabled() and (settings.profile_indexed_placements is True or (
+        settings.profile_indexed_placements is None and os.getenv('PREVIEW_SLOT') == 'beta'))
 
 
 def movie_key(owner_id):
@@ -48,7 +49,7 @@ def screen_key(owner_id, scope, progress):
                                    f'{scope}:{"progress" if progress else "default"}', 1)
 
 
-async def screen_members(db, background, owner_id, scope, *, progress, cap=None, placements=None, show_anime=None):
+async def screen_members(db, background, owner_id, scope, *, progress, cap=None, placements=None, show_anime=None, schedule_build=True):
     current = read_models.current_document(screen_key(owner_id, scope, progress)).subquery()
     if show_anime is None:
         visible = select(GlobalSettings.id).where(GlobalSettings.id == 1, GlobalSettings.show_anime.is_(True)).exists()
@@ -56,7 +57,8 @@ async def screen_members(db, background, owner_id, scope, *, progress, cap=None,
     else:
         payload = await db.scalar(select(current.c.payload))
     if payload is None:
-        background.add_task(_run_build, db.bind, owner_id, scope, progress)
+        if schedule_build:
+            background.add_task(_run_build, db.bind, owner_id, scope, progress)
         return show_anime, None
     if scope != 'movie':
         if (inputs := payload['inputs']) is None:

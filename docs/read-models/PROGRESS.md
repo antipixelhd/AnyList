@@ -283,6 +283,17 @@
 - The first dense-history composition came in at about 3 s per single-reader request. PostgreSQL was comparing the same watch history for each placement. Materializing episode evidence once reduced the dense Series owner median to 217 ms in a follow-up against 220 ms live. Bounded detached-season lookups further reduced avoidable work on the 400-title combined fixture. Large combined visitor windows measured 68 ms median with one statement and matching JSON. The smaller 400-title combined visitor measured 37 ms versus 33 ms live.
 - Initial replay, plans, regression results and playback write costs are archived in `~/.local/share/anylist-stress-evidence/read-models/indexed-profile-1c326dec/qualification.tar.gz`, SHA-256 `164438c17b597f1ee5bba9f37d2e737e6e069f737af6b28755d7e10e321940f4`. Next verify the deployed gated code, compare the completed optimized plans and transferred bytes, and measure publication and cold recovery under concurrent edits before enabling capture and delivery. Keep 2.6.1.8 open for the final browser checks and owner inspection.
 
+### 2.6.1.7 Recovery and beta rollout
+
+**Status** In progress. No owner approval is due.
+
+- [Beta deployed `7082bacf`](https://github.com/antipixelhd/AnyList/actions/runs/46998111329). Signed-in Series and combined pages showed the expected 12 and 23 entries at both viewport sizes with zero idle reads. Capture was still disabled for these visits.
+- Dense Series at 1,500 titles and 24,000 completed episodes used one statement, preserved JSON parity and reduced four-reader p95 from 802 to 488 ms. At 400 titles, 20-row owner SQL JSON measured 189,153 → 40,766 B for Series and 178,277 → 40,913 B for combined. Gzipped API bytes were 1,251 → 1,251 and 1,263 → 1,261. The SQL measurement sums PostgreSQL row-to-JSON representations and approximates transfer size.
+- Set-based worker recovery and suppression of the duplicate legacy publisher reduced median commit-to-fallback-and-publication time for 1, 16 and 100 titles from 536/490/978 to 220/223/449 ms on a 1,500-title synthetic list. Eight concurrent updates and four readers converged to a one-statement window after 832 ms in one run. Fourteen PostgreSQL tests passed and Sol approved in one round. The synthetic 1,000-row tracking update measured 526 → 535 ms and 582,816 → 711,424 B WAL. Playback adds no placement revisions.
+- Beta defaults to the candidate route after deployment, with PostgreSQL activation still required. `PROFILE_INDEXED_PLACEMENTS=false` forces the prior route. Next enable the capture triggers transactionally only in the beta schema, verify a cold and settled page with owner/visitor views, and record the 2.6.1.8 request ledger and owner inspection.
+
+- Replay, browser trace and benchmark data are in `~/.local/share/anylist-stress-evidence/read-models/indexed-profile-1c326dec/rollout.tar.gz`, SHA-256 `c6ef62f125fd502e12b08352350f78066740813cd31101e563f13f4199fecf68`.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.

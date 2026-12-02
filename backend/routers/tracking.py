@@ -1229,6 +1229,7 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
     response.headers['Cache-Control'] = 'private, no-store'
     filters = dict(status=status, sort=sort, q=q, genre=genre, year=year, favorites=favorites, offset=offset, limit=limit)
     prepared = None
+    active = False
     if profile_list_read_model.indexed_enabled() and media_type != 'movie':
         from core import indexed_profile_placements
         header, presentation, show_anime, active, prepared = await indexed_profile_placements.select_page(
@@ -1244,7 +1245,7 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
     placements = {}
     if profile_list_read_model.enabled():
         show_anime, members = await profile_list_read_model.screen_members(db, background_tasks, user_id, media_type,
-            progress=sort == 'progress', placements=placements, show_anime=show_anime)
+            progress=sort == 'progress', placements=placements, show_anime=show_anime, schedule_build=not active)
     else:
         members = None
     if members is None:

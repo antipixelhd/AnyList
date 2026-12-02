@@ -45,21 +45,28 @@ VALUES (:owner, :media, :row_id, :ordinal, :title, :status, :score, :progress, :
 _STALE_TITLES = text("""
 WITH tracked AS (
     SELECT e.media_id FROM tracked_entries e JOIN media m ON m.id = e.media_id
-    WHERE e.user_id = :owner AND m.media_type IN ('movie', 'series')
+    WHERE e.user_id = :owner AND e.media_id > :after AND m.media_type IN ('movie', 'series')
+), candidates AS MATERIALIZED (
+    SELECT coalesce(t.media_id, p.media_id) AS media_id, p.dependencies, p.valid_until,
+           p.episode_ids, p.watched_ids, t.media_id IS NULL OR p.media_id IS NULL AS missing
+    FROM tracked t FULL JOIN (
+        SELECT * FROM screen_profile_placements WHERE user_id = :owner AND media_id > :after
+    ) p USING (media_id)
+), episode_evidence AS MATERIALIZED (
+    SELECT c.media_id, e.id, e.id = ANY(c.watched_ids) AS completed
+    FROM candidates c CROSS JOIN LATERAL unnest(c.episode_ids) AS e(id)
+), watched AS MATERIALIZED (
+    SELECT DISTINCT media_id FROM watch_events WHERE user_id = :owner AND completed
 )
-SELECT coalesce(t.media_id, p.media_id)
-FROM tracked t FULL JOIN (
-    SELECT * FROM screen_profile_placements WHERE user_id = :owner
-) p USING (media_id)
-WHERE coalesce(t.media_id, p.media_id) > :after AND (
-    t.media_id IS NULL OR p.media_id IS NULL OR p.valid_until <= :now OR p.watched_ids <> ARRAY(
-        SELECT DISTINCT media_id FROM watch_events v WHERE v.user_id = :owner AND v.completed
-          AND v.media_id = ANY(p.episode_ids) ORDER BY media_id
-    ) OR EXISTS (
-    SELECT FROM jsonb_to_recordset(p.dependencies) d(scope text, source_id bigint, revision bigint)
-    LEFT JOIN read_model_source_revisions s USING (scope, source_id)
-    WHERE coalesce(s.revision, 0) <> d.revision OR s.deleted
-))
+SELECT media_id FROM candidates WHERE missing OR valid_until <= :now
+UNION
+SELECT c.media_id FROM candidates c
+CROSS JOIN LATERAL jsonb_to_recordset(c.dependencies) d(scope text, source_id bigint, revision bigint)
+LEFT JOIN read_model_source_revisions s USING (scope, source_id)
+WHERE coalesce(s.revision, 0) <> d.revision OR s.deleted
+UNION
+SELECT e.media_id FROM episode_evidence e LEFT JOIN watched w ON w.media_id = e.id
+WHERE (w.media_id IS NOT NULL) IS DISTINCT FROM e.completed
 ORDER BY 1 LIMIT :limit
 """)
 
