@@ -1,13 +1,30 @@
 ---
-import MediaDetailDlcCard from './MediaDetailDlcCard.astro';
-import type {GameDlcPage} from '../lib/media-detail-dlc';
-interface Props {page?:GameDlcPage}
-const {page}=Astro.props;
+import Icon from './Icon.astro';
+import DetailTabSkeleton from './DetailTabSkeleton.astro';
 ---
 <section class="seasons-section lab-season-panel game-dlc" data-game-dlc>
   <div class="lab-section-title"><h2>DLC</h2></div>
   <p class="section-empty" data-game-dlc-status role="status" hidden></p>
-  <div class="lab-season-cards" data-game-dlc-rows>{page?.results.map(game=><MediaDetailDlcCard {game}/>)}</div>
-  <button type="button" class="lab-text-button" data-game-dlc-more hidden={!page?.has_more}>Show more</button>
-  <template data-game-dlc-card><MediaDetailDlcCard/></template>
+  <DetailTabSkeleton label="Loading DLC"/>
+  <div class="lab-season-cards" data-game-dlc-rows></div>
+  <button type="button" class="lab-text-button" data-game-dlc-more hidden>Show more</button>
+  <template data-game-dlc-card>
+    <article class="lab-season-card game-dlc-card">
+      <details>
+        <summary class="game-dlc-head">
+          <img alt="" loading="lazy" width="64" height="85" hidden/>
+          <div class="game-dlc-copy"><h3></h3><p><span data-dlc-kind></span><span data-dlc-date hidden></span></p></div>
+          <Icon name="chevron-down"/>
+        </summary>
+        <div class="game-dlc-body">
+          <p data-dlc-overview></p>
+          <a class="lab-text-button" data-dlc-link hidden>View expansion</a>
+          <div class="game-dlc-actions">
+            <strong class="game-dlc-score" aria-label="Your rating" hidden></strong>
+            <button type="button" class="lab-text-button" data-dlc-editor>Edit</button>
+          </div>
+        </div>
+      </details>
+    </article>
+  </template>
 </section>

@@ -82,7 +82,7 @@ export function mountMediaDetail() {
   root.dataset.mobileDisclosuresReady='';
   const info = JSON.parse(root.querySelector('#media-detail-data')!.textContent!);
   const deferArtwork=observeDeferredArtwork(root,signal);
-  const loadDlc=mountDetailDlc(root,info.id,signal,info.gameDlc,deferArtwork);
+  const loadDlc=mountDetailDlc(root,info.id,signal,deferArtwork);
   const loadAchievements=mountDetailAchievements(root,info.id,signal,info.gameAchievementCatalogue);
   const loadExtendedCredits=mountDetailCast(root,signal,info);
   if(root.dataset.mediaKind==='game'){mountGameEditions(root,info.id,signal,info.gamePrimaryPending,info.gameNewerEditions);mountGameMetadata(root,info.id,signal);mountGameTimeToBeat(root,info.id,signal,info.gameEstimateStatus);mountGameOffers(root,info.id,signal,info.gameOffers);mountGameRatings(root,info.id,signal,info.gameRatingStatus);}

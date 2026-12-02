@@ -55,7 +55,6 @@ export type DetailMedia = EditorTitle & {
   game_ratings?:import('./game-ratings-data').GameRatings|null;
   game_metadata_status?:{primary_ready:boolean;primary_revision?:string|null;state:string;pending?:boolean;error?:string|null;retry_after?:number};
   game_newer_editions?:{editions:{id:number;title:string;year:number;poster?:string|null}[];status:{state:string}};
-  game_dlc?:import('./media-detail-dlc').GameDlcPage;
   game_achievement_catalogue?:import('./game-achievement-catalogue').AchievementCatalogueResponse;
   game_info?:import('./game-info-data').GameInfo|null;
   image_status?: {state:string;error?:string|null;retry_after?:number};

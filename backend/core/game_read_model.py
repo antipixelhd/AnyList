@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
 
 from core.config import settings
-from core.game_children import child_cards
+from core.game_children import has_children
 from core.game_source_cache import session_factory
 from core.media_details import game_releases, primary_details, work_details
 from core.media_related import relationship_edges
@@ -34,7 +34,7 @@ def enabled():
 
 
 def key(work_id):
-    return DocumentKey('game_detail', str(work_id), 'original', 3)
+    return DocumentKey('game_detail', str(work_id), 'original', 2)
 
 
 async def read_inputs(db, work_id):
@@ -101,8 +101,7 @@ async def build(engine, work_id):
         details = await work_details(db, work, include_related=False, projection_sources=sources, include_game_characters=False)
         primary = primary_details(work, details['artwork'])
         primary.pop('background_status', None)
-        dlc = await child_cards(db, work)
-        payload = {'details': details, 'primary': primary, 'dlc': dlc,
+        payload = {'details': details, 'primary': primary, 'has_game_children': await has_children(db, work),
                    'releases': await game_releases(db, work, projection_sources=sources)}
         revisions = await observe_sources(db, sources)
         return await publish(db, document_key, revisions, payload)

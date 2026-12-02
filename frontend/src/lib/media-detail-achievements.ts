@@ -2,7 +2,7 @@ import {editorStore,type EditorTitle} from './editor-store';
 import {watchAchievementCatalogue,type AchievementCatalogue,type AchievementCatalogueResponse} from './game-achievement-catalogue';
 import {gameProgress} from './game-progress';
 import {mountDetailsMotion} from './content-motion';
-import {LOADING_REVEAL_WAIT_MS} from './loading-reveal';
+import {beginDetailTabLoading} from './detail-tab-loading';
 
 /** Catalogue evidence is shared; unlocked rows are fetched only for this viewer. */
 export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortSignal,initial?:AchievementCatalogueResponse){
@@ -17,7 +17,6 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   let request:AbortController|undefined,generation=0,needsReset=false;
   let rowApp:string|null|undefined;
   let definitionError='',sourceStatus:AchievementCatalogueResponse['status']|undefined;
-  let loadingVisible=false,loadingTimer:ReturnType<typeof setTimeout>|undefined;
   const definitions=new Map<number,any>();
   const resetRows=(clear=false)=>{
     request?.abort();generation++;busy=false;loaded=false;needsReset=true;
@@ -25,13 +24,9 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   };
   const paintStatus=()=>{
     const loading=visible()&&!loaded&&(!!sourceStatus?.pending||busy);
-    if(!loading){clearTimeout(loadingTimer);loadingTimer=undefined;loadingVisible=false;}
-    else if(!loadingVisible&&loadingTimer===undefined){
-      loadingTimer=setTimeout(()=>{loadingTimer=undefined;loadingVisible=true;paintStatus();},LOADING_REVEAL_WAIT_MS);
-    }
     status.textContent=definitionError||
       (sourceStatus?.error?'Some achievement data is temporarily unavailable.':
-      loading?(loadingVisible?'Loading achievements…':''):
+      loading?'':
       loaded&&!total?(catalogue?.total===0?'No achievements available.':'Achievement definitions are unavailable.'):
       catalogue?.availability==='partial'?'Achievement data is partial.':
       catalogue&&catalogue.total==null?'Achievement availability is unknown.':'');
@@ -62,14 +57,15 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
     if(row.global_percentage!=null){const global=document.createElement('span');global.className='game-achievement-global';global.textContent=`${Number(row.global_percentage.toFixed(1))}%`;global.title='Global unlock percentage';body.append(global);}
     card.append(body);rows.append(card);
   };
-  async function load(){
+  const load=async()=>{
     if(signal.aborted||busy||!visible())return;
     busy=true;more.disabled=true;request=new AbortController();const active=generation,reset=needsReset;paintStatus();
+    const finishLoading=!loaded&&!definitions.size?beginDetailTabLoading(host,request.signal):undefined;
     try{
       const query=new URLSearchParams({offset:String(reset?0:offset),limit:'50',include_store:'true'});
       const response=await fetch(`/api/proxy/tracking/games/works/${id}/achievements?${query}`,{signal:request.signal,cache:'no-store'});
       if(!response.ok)throw new Error('Achievements are temporarily unavailable.');
-      const page=await response.json();if(signal.aborted||active!==generation)return;
+      const page=await response.json();if(finishLoading)await finishLoading();if(signal.aborted||active!==generation)return;
       if(!reset&&offset>0&&page.steam_app_id!==rowApp){resetRows(true);void load();return;}
       if(reset){rows.replaceChildren();definitions.clear();offset=0;needsReset=false;}
       rowApp=page.steam_app_id;
@@ -77,9 +73,9 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
       total=page.total;offset+=page.results.length;loaded=true;more.hidden=offset>=total||!page.results.length;
       definitionError='';more.textContent='Show more';paint();paintStatus();
       if(page.achievement_catalogue)catalogueWatch.accept(page.achievement_catalogue);
-    }catch(error){if(!signal.aborted&&active===generation&&(error as Error).name!=='AbortError'){definitionError='Achievements are temporarily unavailable.';paintStatus();more.hidden=false;more.textContent='Retry';}}
+    }catch(error){if(finishLoading)await finishLoading();if(!signal.aborted&&active===generation&&(error as Error).name!=='AbortError'){definitionError='Achievements are temporarily unavailable.';paintStatus();more.hidden=false;more.textContent='Retry';}}
     finally{if(active===generation){busy=false;more.disabled=false;paintStatus();}}
-  }
+  };
   const catalogueWatch=watchAchievementCatalogue(id,signal,(data,source)=>{
     const appChanged=!!catalogue&&catalogue.steam_app_id!==data.steam_app_id;
     const refreshed=sourceStatus?.pending&&!source.pending&&!source.error;
@@ -97,7 +93,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
     }
     paintStatus();
     paint();if(visible()&&!loaded)void load();
-  },root,{includeStore:true,initial,shouldPoll:data=>data.total==null||visible()});
+  },root,{includeStore:true,initial,shouldPoll:data=>visible()?loaded:data.total==null});
   more.addEventListener('click',()=>void load(),{signal});
   document.addEventListener('anylist:editor-state',event=>{
     const next=(event as CustomEvent<EditorTitle>).detail;if(next.type!=='game'||next.id!==id)return;
@@ -107,6 +103,6 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
     const saved=(event as CustomEvent).detail;if(saved.subject?.kind!=='game'||saved.subject.catalogue_id!==id)return;
     resetRows();if(visible())void load();
   },{signal});
-  signal.addEventListener('abort',()=>{clearTimeout(loadingTimer);request?.abort();},{once:true});
-  paint();return ()=>{catalogueWatch.resume();if(!loaded)void load();};
+  signal.addEventListener('abort',()=>request?.abort(),{once:true});
+  paint();return ()=>{if(!loaded)void load();else catalogueWatch.resume();};
 }

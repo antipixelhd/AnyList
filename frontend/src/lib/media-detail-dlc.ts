@@ -4,11 +4,9 @@ import {mountDetailsMotion} from './content-motion';
 import {responsiveArtwork} from './responsive-artwork';
 import {formatDate} from './date-time';
 import {scoreLabel} from './tracker';
-import {LOADING_REVEAL_WAIT_MS} from './loading-reveal';
+import {beginDetailTabLoading} from './detail-tab-loading';
 
-export type GameDlcPage={results:EditorTitle[];offset:number;limit:number;has_more:boolean;total?:number;coverage?:string};
-
-export function mountDetailDlc(root:HTMLElement,id:number,signal:AbortSignal,initial?:GameDlcPage,deferArtwork?:(image:HTMLImageElement)=>void){
+export function mountDetailDlc(root:HTMLElement,id:number,signal:AbortSignal,deferArtwork?:(image:HTMLImageElement)=>void){
   const host=root.querySelector<HTMLElement>('[data-game-dlc]');
   if(!host)return ()=>{};
   const tab=root.querySelector<HTMLButtonElement>('[data-detail-tab="dlc"]');
@@ -22,8 +20,7 @@ export function mountDetailDlc(root:HTMLElement,id:number,signal:AbortSignal,ini
   const rows=host.querySelector<HTMLElement>('[data-game-dlc-rows]')!;
   const status=host.querySelector<HTMLElement>('[data-game-dlc-status]')!;
   const more=host.querySelector<HTMLButtonElement>('[data-game-dlc-more]')!;
-  const limit=initial?.limit||24;
-  let offset=initial?.results.length||0,busy=false,started=!!initial,hasMore=initial?.has_more??true;
+  let offset=0,busy=false,started=false,hasMore=true;
   const cards=new Map<number,{title:EditorTitle;button:HTMLButtonElement;score:HTMLElement}>();
   const paint=(title:EditorTitle)=>{
     const card=cards.get(title.id!);if(!card)return;
@@ -47,10 +44,6 @@ export function mountDetailDlc(root:HTMLElement,id:number,signal:AbortSignal,ini
     mountDetailsMotion(card.querySelector('details')!,signal);
     return title;
   };
-  for(const title of initial?.results||[]){
-    const card=rows.querySelector<HTMLElement>(`[data-dlc-card="${title.id}"]`);
-    if(card)paint(bind(title,card));
-  }
   const append=(title:EditorTitle)=>{
     if(cards.has(title.id!))return;
     const card=host.querySelector<HTMLTemplateElement>('[data-game-dlc-card]')!.content.firstElementChild!.cloneNode(true) as HTMLElement;
@@ -76,11 +69,11 @@ export function mountDetailDlc(root:HTMLElement,id:number,signal:AbortSignal,ini
     if(busy||!hasMore||signal.aborted)return;
     const focusedAtStart=document.activeElement;
     started=true;busy=true;more.disabled=true;status.hidden=true;
-    const loading=offset?undefined:setTimeout(()=>{if(!signal.aborted){status.hidden=false;status.textContent='Loading DLC…';}},LOADING_REVEAL_WAIT_MS);
+    const finishLoading=offset?undefined:beginDetailTabLoading(host,signal);
     try{
-      const response=await fetch(`/api/proxy/tracking/games/works/${id}/children?offset=${offset}&limit=${limit}`,{signal,cache:'no-store'});
+      const response=await fetch(`/api/proxy/tracking/games/works/${id}/children?offset=${offset}&limit=24`,{signal,cache:'no-store'});
       if(!response.ok)throw new Error('DLC is temporarily unavailable.');
-      const data=await response.json();if(signal.aborted)return;
+      const data=await response.json();if(finishLoading)await finishLoading();if(signal.aborted)return;
       data.results.forEach(append);offset+=data.results.length;hasMore=data.has_more;
       const empty=data.total===0&&data.coverage==='complete';
       const tab=root.querySelector<HTMLButtonElement>('[data-detail-tab="dlc"]');
@@ -93,20 +86,13 @@ export function mountDetailDlc(root:HTMLElement,id:number,signal:AbortSignal,ini
       }
       status.textContent=data.total?'':empty?'No playable DLC is available.':'DLC metadata has not been verified yet.';status.hidden=data.total>0;
       more.textContent='Show more';more.hidden=!hasMore;
-    }catch(cause){if(!signal.aborted){status.hidden=false;status.textContent=(cause as Error).message;more.hidden=false;more.textContent='Retry';}}
-    finally{clearTimeout(loading);busy=false;more.disabled=false;}
+    }catch(cause){if(finishLoading)await finishLoading();if(!signal.aborted){status.hidden=false;status.textContent=(cause as Error).message;more.hidden=false;more.textContent='Retry';}}
+    finally{busy=false;more.disabled=false;}
   };
   more.addEventListener('click',()=>void load(),{signal});
   document.addEventListener('anylist:editor-state',event=>{
     const title=(event as CustomEvent<EditorTitle>).detail;if(title.type==='game')paint(title);
   },{signal});
   document.addEventListener('anylist:game-categories',()=>cards.forEach(card=>paint(card.title)),{signal});
-  let boundPrepared=false;
-  return ()=>{
-    if(!boundPrepared){
-      boundPrepared=true;
-      cards.forEach(card=>paint(editorStore.seed(card.title)));
-    }
-    if(!started)void load();
-  };
+  return ()=>{if(!started)void load();};
 }
