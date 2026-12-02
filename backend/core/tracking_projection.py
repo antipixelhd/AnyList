@@ -60,7 +60,7 @@ def media_data(media):
         "original_title": media.original_title,
         "runtime": media.runtime or data.get("runtime"),
         **(movie_financials(data) if media.media_type.value == 'movie' else {}),
-        "tmdb_score": media.tmdb_rating,
+        "tmdb_score": media.tmdb_rating or data.get("vote_average") or None,
         "imdb_score": media.imdb_rating,
         "rt_critic_score": media.rt_critic_score,
         "rt_audience_score": media.rt_audience_score,

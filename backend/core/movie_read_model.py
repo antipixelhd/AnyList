@@ -34,7 +34,7 @@ def movie_key(media_id):
 
 
 def screen_key(media_id, kind):
-    return DocumentKey(f'{kind.value}_detail', str(media_id), 'original', 2)
+    return DocumentKey(f'{kind.value}_detail', str(media_id), 'original', 3)
 
 
 async def read(db, media_id, authorize):

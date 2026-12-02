@@ -1,7 +1,7 @@
 import {responsiveArtwork} from './responsive-artwork.ts';
 import {detailHeroArtwork} from './detail-artwork.ts';
 
-type HeadingHint={year?:string;originalTitle?:string|null;tagline?:string|null;genres?:string[];creators?:string[];primaryPending?:boolean};
+type HeadingHint={year?:string;originalTitle?:string|null;tagline?:string|null;genres?:string[];creators?:string[];primaryPending?:boolean;hasBackdrop?:boolean};
 export type DetailHint={kind:'movie'|'series'|'game'|'unknown';title?:string;poster?:string|null;backdrop?:string|null;heading?:HeadingHint;library?:boolean;progress?:{hours:string|null;achievement:string|null}};
 export function detailDestination(url:URL){
   const match=url.pathname.match(/^\/(title|games)\/([1-9]\d*)\/?$/);
@@ -20,7 +20,8 @@ export class DetailHints {
     this.hints.delete(key);this.hints.set(key,{kind:hint.kind,title:hint.title?.slice(0,300),poster:hint.poster,backdrop:hint.backdrop,
       ...(hint.progress?{progress:{hours:hint.progress.hours,achievement:hint.progress.achievement}}:{}),
       ...(hint.library!==undefined?{library:hint.library}:{}),...(hint.heading?{heading:{year:hint.heading.year,originalTitle:hint.heading.originalTitle,tagline:hint.heading.tagline,
-        genres:hint.heading.genres?.slice(0,6),creators:hint.heading.creators?.slice(0,2),primaryPending:hint.heading.primaryPending}}:{})});
+        genres:hint.heading.genres?.slice(0,6),creators:hint.heading.creators?.slice(0,2),primaryPending:hint.heading.primaryPending,
+        hasBackdrop:hint.heading.hasBackdrop}}:{})});
     while(this.hints.size>40)this.hints.delete(this.hints.keys().next().value!);
   }
 }
@@ -55,6 +56,14 @@ export function fillDetailLoading(root:HTMLElement,hint:DetailHint){
   root.querySelector<HTMLElement>('[data-loading-series]')!.hidden=hint.kind!=='series';
   root.querySelector<HTMLElement>('[data-loading-secondary-label]')!.textContent=hint.kind==='game'?'Play time':'Cast & crew';
   const heading=hint.heading;
+  // Only a previously rendered detail has enough information to place real text
+  // at the final position. A search or list card can still supply its artwork.
+  delete root.dataset.loadingHeadingReady;
+  delete root.dataset.loadingHasBackdrop;
+  if(typeof heading?.hasBackdrop==='boolean'){
+    root.dataset.loadingHeadingReady='';
+    root.dataset.loadingHasBackdrop=String(heading.hasBackdrop);
+  }
   for(const [key,value] of [['year',heading?.year],['creators',heading?.creators?.join(', ')],
     ['original-title',heading?.originalTitle?.trim().toLocaleLowerCase()!==hint.title?.trim().toLocaleLowerCase()?heading?.originalTitle:null],['tagline',heading?.tagline]]){
     const node=root.querySelector<HTMLElement>(`[data-loading-${key}]`);if(node){node.textContent=value||'';node.hidden=!value;}

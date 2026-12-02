@@ -124,7 +124,7 @@ const initialArtwork=[
 ];
 const sources=detailSources([...(title?.sources||[]),...(title?.tmdb_id?[{name:'TMDB',url:`https://www.themoviedb.org/${title.type==='series'?'tv':'movie'}/${title.tmdb_id}`}]:[]),...(title?.imdb_id?[{name:'IMDb',url:`https://www.imdb.com/title/${title.imdb_id}/`}]:[])],title?.type==='game');
 const ratings=[{name:'TMDB',field:'tmdb_score',value:title?.tmdb_score},{name:'IMDb',field:'imdb_score',value:title?.imdb_score},
-  {name:'RT Critics',field:'rt_critic_score',value:title?.rt_critic_score},{name:'RT Audience',field:'rt_audience_score',value:title?.rt_audience_score}].filter(rating=>rating.value!=null||title?.scores_pending)
+  {name:'RT Critics',field:'rt_critic_score',value:title?.rt_critic_score},{name:'RT Audience',field:'rt_audience_score',value:title?.rt_audience_score}].filter(rating=>rating.value!=null||(rating.field==='tmdb_score'?screenTitle:title?.scores_pending))
   .map(row=>({...row,value:row.value==null?null:row.name.startsWith('RT')?`${Math.round(Number(row.value))}%`:scoreLabel(Number(row.value))}));
 const glanceRating=ratings.find(row=>row.value!=null)??ratings[0];
 const gameRatingValues=gameRatingRows(title?.game_ratings);
@@ -136,7 +136,7 @@ const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
 <Tracker requiresGamesAccess={gameTitle} title={title?.title||'Media'} shareDescription={title ? mediaShareDescription(title) : undefined} predictionArtwork={initialArtwork} preloadArtwork={initialArtwork}>
 {title?<article class="detail-lab concept-marquee concept-marquee-25 concept-marquee-27 media-detail" data-media-detail data-media-kind={title.type} data-game-banner-key={signedIn&&gameTitle?`game-banner:${Astro.locals.user!.id}:${title.id}`:undefined} data-game-banner-pinned={signedIn&&gameTitle?String(!!title.game_state?.pinned_banner):undefined} data-game-primary-pending={String(!!gamePrimaryPending)} data-has-backdrop={String(reserveBackdrop)} data-spoilers="false">
   {signedIn&&gameTitle&&<GameBannerStartup/>}
-  {signedIn&&trackable&&<script id="title-editor-data" type="application/json" set:html={encode({...title,detail_creators:creators.map(person=>person.name),people:undefined,organizations:undefined,posters:undefined,artwork:undefined,relations:undefined,similar:undefined,editor_library:{available:!!library?.connections?.length,desired:library?.desired===true}})}/>}
+  {signedIn&&trackable&&<script id="title-editor-data" type="application/json" set:html={encode({...title,detail_creators:creators.map(person=>person.name),detail_has_backdrop:reserveBackdrop,people:undefined,organizations:undefined,posters:undefined,artwork:undefined,relations:undefined,similar:undefined,editor_library:{available:!!library?.connections?.length,desired:library?.desired===true}})}/>}
   <header class="lab-hero">
     {(backdrop||trackable)&&<picture class="lab-hero-picture">{separateMobileBackdrop&&<source media="(max-width:650px)" srcset={mobileBackdrop!.src} />}<img class="lab-hero-image" src={backdrop?.src} srcset={backdrop?.srcset} sizes={backdrop?.sizes} data-hero-fallback={title.backdrop_fallback} hidden={!backdrop&&!mobileBackdrop} alt="" fetchpriority="high"/></picture>}<div class="lab-hero-shade"></div>
     <div class="lab-hero-content">

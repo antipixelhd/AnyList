@@ -9,6 +9,16 @@ export function publishScreenPrimary(root:HTMLElement,data:Record<string,any>,id
   if(signal.aborted||data.id!==id||data.type!==root.dataset.mediaKind||!['movie','series'].includes(data.type))return false;
   const title=prepareDetail(data),pending=status.pending===true;
   root.dataset.screenPrimaryPending=String(pending);
+  if(typeof data.tmdb_score==='number'&&data.tmdb_score>0){
+    for(const node of root.querySelectorAll<HTMLElement>('[data-detail-score="tmdb_score"]')){
+      if(node.textContent?.trim())continue;
+      node.textContent=String(Number(data.tmdb_score.toFixed(1)));
+      const row=node.closest<HTMLElement>('p,[data-mobile-score]');
+      if(row)row.hidden=false;
+      const section=node.closest<HTMLElement>('.lab-public-score');
+      if(section)section.hidden=false;
+    }
+  }
   // The visible hero owns the text it had at first paint. Background reads
   // can supply missing copy in Information without resizing the opening.
   const rows = detailInformationRows(title, pending);

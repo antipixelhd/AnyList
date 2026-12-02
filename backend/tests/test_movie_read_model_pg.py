@@ -104,6 +104,15 @@ class MovieReadModelTests(unittest.IsolatedAsyncioTestCase):
         await self.hit()
         self.assertEqual((await self.hit())['people'][0]['image'], 'https://example.test/portrait.jpg')
 
+    async def test_tmdb_score_from_catalogue_is_served_cold_and_prepared(self):
+        async with self.Session.begin() as db:
+            await db.execute(update(CatalogueEntity).where(CatalogueEntity.id == self.work_id)
+                             .values(attributes={'vote_average': 8.027}))
+        self.assertEqual((await self.hit())['tmdb_score'], 8.027)
+        self.assertEqual((await self.document()).payload['primary']['tmdb_score'], 8.027)
+        with patch('core.movie_read_model.screen_primary', side_effect=AssertionError('Warm lookup rebuilt primary')):
+            self.assertEqual((await self.hit())['tmdb_score'], 8.027)
+
     async def test_warm_movie_reads_updates_to_independent_favorite_and_character_readiness(self):
         await self.hit()
         async with self.Session.begin() as db:

@@ -1881,7 +1881,10 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     progress = await progress_context(db, media, editor_entry, release_rows=release_rows) if not episodes else {}
     if use_prepared and not document:
         movie_read_model.schedule(background_tasks, db.bind, media.id, media.media_type)
-    return {**tracking_projection.media_data(media), **details, **primary, **progress, 'primary': primary, 'primary_status': primary_status, "favorite": favorite, "entry": editor_entry,
+    media_fields = tracking_projection.media_data(media)
+    return {**media_fields, **details, **primary, **progress,
+            'tmdb_score': media_fields['tmdb_score'] or primary.get('tmdb_score'),
+            'primary': primary, 'primary_status': primary_status, "favorite": favorite, "entry": editor_entry,
             "seasons": seasons, 'episodes_loaded': episodes, "friends": friends,
             "friends_average": sum(f["score"] for f in friends) / len(friends) if friends else None}
 

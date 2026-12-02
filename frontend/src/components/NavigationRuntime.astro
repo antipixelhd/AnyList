@@ -283,6 +283,7 @@
         poster:known?.poster||image?.currentSrc||image?.src,backdrop:known?.backdrop,library:known?.editor_library?.available,progress,
         heading:{year:known?.year||row?.dataset.detailYear||row?.querySelector('[data-year]')?.textContent?.trim(),
           genres:known?.genres,originalTitle:known?.original_title,tagline:known?.tagline,creators:known?.detail_creators,
+          hasBackdrop:known?.detail_has_backdrop,
           primaryPending:kind==='game'?known?.game_metadata_status?.primary_ready===false:known?.primary_status?.pending}});
     },true);
     document.addEventListener('anylist:route-progress-start',()=>startProgress(220));
