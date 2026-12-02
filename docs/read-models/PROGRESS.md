@@ -208,6 +208,8 @@
 - Sol approved the Games change in two rounds. S1 batched unlock counts by selected work. S2 excluded notes from visitor serialization before reading their values. On the 400-game, 16,000-unlock, 20,000-character-note fixture, the 100-card visitor query returned correct counts and no notes. Shared buffer hits dropped from 26,130 to 332 and execution from 149.19 to 15.04 ms against the first composed candidate. Three targeted PostgreSQL tests passed for owner/visitor parity, next page, edits, privacy revocation, unlisted expansions and the explicit compact index above its byte cap. The existing game_list_window route benchmark ran on both paths. No schema change.
 - Replay, hashes, EXPLAIN plans and results are in `~/.local/share/anylist-stress-evidence/read-models/games-window-7bcae246/games-window.tar.gz`, SHA-256 `a76fa200277576bdcaddfef2eb319eacf4595744a93e89904223a2d94e175d0d`. Next verify the Games beta deployment and continue 2.6.1.6 with Movies. Selection of mobile and desktop window sizes and the four-list owner gate remain pending.
 
+- [Beta deployment of `aae9a91c`](https://github.com/antipixelhd/AnyList/actions/runs/46953726270) succeeded. Signed-in direct visits to the [Games list](https://beta.anylist.win/user/antipixel/games) showed 135 entries at both 1440 × 900 and 390 × 844, with zero idle index requests. Scrolling 5,000 pixels fetched offset 100 exactly once with HTTP 200 at each width. Status remains in progress. Next compare the Movies candidates through their normal route, including public list notes and owner-only streaming library state.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.
