@@ -245,7 +245,7 @@ const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
           <div class="media-social-grid media-social-skeleton" data-detail-tab-skeleton aria-hidden="true" hidden={initialTab!=='social'}>
             <section>
               <div class="media-social-heading"><h2>Recent Activity</h2><span class="media-social-skeleton-switch"></span></div>
-              {Array.from({length:2},()=> <div class="media-social-skeleton-row"><span></span><div><span></span><span></span></div></div>)}
+              {Array.from({length:3},()=> <div class="media-social-skeleton-row"><span></span><div><span></span><span></span></div></div>)}
             </section>
             <section class="media-social-people">
               <div class="media-social-heading"><h2>People you follow</h2></div>
