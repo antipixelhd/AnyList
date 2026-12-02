@@ -227,6 +227,8 @@
 - All four SSR and client list views now share 20-row windows. Visible pages get demand priority across groups. Scrolling admits bounded overscan, with no unconditional adjacent page read. Eight geometry checks passed and the Astro check and production build passed. Sol approved after two rounds. S1 prioritized all visible pages over overscan on jumps and S2 removed the extra page at an exact viewport boundary.
 - Next deploy this client and verify idle offsets, first boundary, deep jumps and usable rows at both widths. Continue the Series/combined comparison within 2.6.1.6. No owner approval is due.
 
+- [Beta deployment of `90e57660`](https://github.com/antipixelhd/AnyList/actions/runs/46960272176) succeeded. All four signed-in routes displayed the expected totals at 1440 × 900 and 390 × 844. None made a browser list or index request while idle. The first Games scroll boundary requested offset 20 exactly once with HTTP 200 at each width. A 5,000-pixel jump requested only destination windows and their nearby range. Browser trace and Series/combined API reference are in `~/.local/share/anylist-stress-evidence/read-models/profile-window-beta-90e57660/beta-window.tar.gz`, SHA-256 `39bfabed36492ba197ceb5f7dae95f00371118e91bf1bd02a1db130cc0b0b58b`. Continue with Series/combined placement selection and measure the remaining resource checks before the owner gate.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.
