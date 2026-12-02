@@ -240,6 +240,63 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await index('series'))[series_id][3], 9)
         self.assertEqual((await index('all'))[series_id][3], 9)
 
+    async def test_compact_series_facts_preserve_legacy_release_boundary_and_reconciled_order(self):
+        from datetime import date, datetime, timezone
+        from models.seasons import SeasonTracking, SeriesSeason
+
+        day = date(2026, 12, 2)
+        async with self.Session.begin() as db:
+            legacy = Media(title='Legacy series', media_type=MediaType.series,
+                tvdb_air_schedule={'time': '16:00', 'zone': 'UTC'},
+                tmdb_data={'seasons': [{'season_number': 1, 'episode_count': 3, 'name': 'First'}],
+                           'tracking_catalogue_provider': 'tvdb', 'tracking_episode_ids': [601, 602, 603],
+                           'tracking_catalogue_refreshed_at': '2026-01-01'})
+            reconciled = Media(title='Reconciled series', media_type=MediaType.series)
+            released = Media(title='Earlier episode', media_type=MediaType.episode, tvdb_id=601,
+                             season_number=1, episode_number=1, release_date='2026-12-01')
+            due = Media(title='Timed episode', media_type=MediaType.episode, tvdb_id=602,
+                        season_number=1, episode_number=2, release_date=day.isoformat())
+            unknown = Media(title='Unknown release', media_type=MediaType.episode, tvdb_id=603,
+                            season_number=1, episode_number=3, release_date='')
+            db.add_all([legacy, reconciled, released, due, unknown])
+            await db.flush()
+            # The imported ID overlaps with the TVDB evidence and must count once.
+            legacy.tmdb_data = {**legacy.tmdb_data, 'tracking_import_episode_media_ids': [released.id]}
+            season = SeriesSeason(media_id=reconciled.id, episode_order='tvdb:dvd', season_number=3,
+                                  membership_key='fixture-order', episode_ids=[released.id, due.id],
+                                  metadata_payload={'name': 'Alternate order'})
+            db.add_all([season, TrackedEntry(user_id=self.user_id, media_id=legacy.id, status='watching', progress=1),
+                        TrackedEntry(user_id=self.user_id, media_id=reconciled.id, status='watching', progress=1),
+                        WatchEvent(user_id=self.user_id, media_id=released.id, completed=True),
+                        WatchEvent(user_id=self.user_id, media_id=due.id, completed=True),
+                        WatchEvent(user_id=self.user_id, media_id=unknown.id, completed=True)])
+            await db.flush()
+            db.add(SeasonTracking(user_id=self.user_id, season_id=season.id, watched_episodes=1))
+            old_id, dvd_id, unknown_id = legacy.id, reconciled.id, unknown.id
+
+        season_id = screen_list.season_row_id
+        for hour, imported in ((15, False), (17, False), (17, True)):
+            if imported:
+                async with self.Session.begin() as db:
+                    (await db.get(Media, unknown_id)).tmdb_data = {'tracking_import_released': True}
+            instant = datetime(2026, 12, 2, hour, tzinfo=timezone.utc)
+            with patch.object(screen_list, 'date', wraps=date) as clock_day, patch.object(
+                    screen_list, 'datetime', wraps=datetime) as clock_time:
+                clock_day.today.return_value = day
+                clock_time.now.return_value = instant
+                for scope in ('series', 'all'):
+                    root = self.root.rsplit('/', 1)[0]
+                    response = await self.client.get(f'{root}/{scope}/index')
+                    self.assertEqual(response.status_code, 200, response.text)
+                    rows = {r[0]: r for r in response.json()['results']}
+                    self.assertEqual(rows[season_id(dvd_id, 3)][2:5], ['watching', None, 1])
+                    if not imported:
+                        self.assertEqual(rows[season_id(old_id, 1)][2:5],
+                                         ['watching', None, 1 if hour < 16 else 2])
+                    else:
+                        self.assertNotIn(season_id(old_id, 1), rows)
+                        self.assertEqual(rows[old_id][2:5], ['completed', None, 3])
+
     async def test_game_windows_match_live_and_unlisted_children_disappear(self):
         self.app.include_router(games_router)
         self.app.dependency_overrides[approved_games_viewer] = lambda: self.viewer

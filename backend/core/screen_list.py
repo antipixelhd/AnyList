@@ -2,14 +2,14 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Literal, NamedTuple
 
 from sqlalchemy import Integer, String, and_, any_, case, column, func, literal, or_, select, values
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import aliased
 
-from core import list_categories, season_completion, season_releases, tracking_projection
+from core import list_categories, screen_list_facts, season_completion, season_releases, tracking_projection
 from core.episode_release import EpisodeRelease
 from core.tracking_access import anime_is_visible
 from core.tracking_rules import effective_score
@@ -315,20 +315,33 @@ async def series_placements(db, user_id, candidates, *, history=None):
     if history is None:
         history = await episode_history(db, user_id, [data for identifier, entry, data, _ in candidates
             if can_detach(entry) and entry.progress and identifier not in summaries])
-    placements = {}
+    counts = {}
     for identifier, entry, data, schedule in candidates:
+        if summaries.get(identifier) or not entry.progress:
+            continue
+        release = EpisodeRelease(schedule)
+        by_season = counts[identifier] = {}
+        for episode in history(data):
+            total, watched = by_season.get(episode.season_number, (0, 0))
+            released = release.is_released(episode.release_date, episode.imported)
+            by_season[episode.season_number] = total + 1, watched + int(bool(episode.watched and released))
+    return placements_from_facts(candidates, summaries, counts)
+
+
+def placements_from_facts(candidates, summaries, counts):
+    placements = {}
+    for identifier, entry, data, _ in candidates:
         summary = summaries.get(identifier, [])
         legacy_completed = entry.status == 'completed' and not entry.season_list_statuses
         if legacy_completed and not summary:
             continue
-        placement = place_series(entry, data, summary,
-            history(data) if not summary and entry.progress else (), EpisodeRelease(schedule))
+        placement = place_series(entry, data, summary, counts.get(identifier, {}) if entry.progress else {})
         if not legacy_completed or placement.active:
             placements[identifier] = placement
     return placements
 
 
-def place_series(entry, data, reconciled, episodes, release):
+def place_series(entry, data, reconciled, counts):
     order = reconciled[0].episode_order if reconciled else 'tmdb:aired'
     scores = entry.season_scores or {}
     metadata = {info['season_number']: info for info in data.get('seasons') or []
@@ -340,12 +353,7 @@ def place_series(entry, data, reconciled, episodes, release):
         score = row.rating if row.rating is not None else scores.get(str(row.season_number)) if order == 'tmdb:aired' else None
         seasons[row.season_number] = list_season(row.season_number, info, total=row.size,
             watched=row.watched_episodes, completed=row.completed, score=score, order=order)
-    if not reconciled and episodes:
-        counts = {}
-        for episode in episodes:
-            total, watched = counts.get(episode.season_number, (0, 0))
-            released = release.is_released(episode.release_date, episode.imported)
-            counts[episode.season_number] = total + 1, watched + int(bool(episode.watched and released))
+    if not reconciled:
         for number, (total, watched) in counts.items():
             info = metadata.get(number, {})
             expected = info.get('episode_count') or 0
@@ -556,21 +564,32 @@ async def member_inputs(db, user_id, scope: ScreenScope, *, progress, cap, inclu
 
 async def project_members(db, user_id, inputs, *, show_anime, progress, cap, placements):
     inputs = [(row, data) for row, data in inputs if show_anime or not tracking_projection.is_anime_data(data)]
-    movies = await completed_movies(db, user_id, [row.id for row, _ in inputs if row.media_type == MediaType.movie]) if progress else set()
-    history = await episode_history(db, user_id, [data for row, data in inputs if row.media_type == MediaType.series
-        and (data.get('tracking_catalogue_refreshed_at') or can_detach(row))]) if progress else None
-    projected = await series_placements(db, user_id,
-        [(row.id, row, data, row.tvdb_air_schedule) for row, data in inputs if row.media_type == MediaType.series and (can_detach(row) or row.progress > 0)],
-        history=history)
+    movies = [row.id for row, _ in inputs if row.media_type == MediaType.movie] if progress else []
+    series, candidates = [], []
+    today, now = date.today(), datetime.now(timezone.utc)
+    for row, data in inputs:
+        if row.media_type != MediaType.series:
+            continue
+        detach = can_detach(row)
+        placement = detach or row.progress > 0
+        released_progress = progress and bool(data.get('tracking_catalogue_refreshed_at'))
+        if placement:
+            candidates.append((row.id, row, data, row.tvdb_air_schedule))
+        if placement or released_progress:
+            release = EpisodeRelease(row.tvdb_air_schedule, today=today, now=now)
+            series.append(screen_list_facts.series_request(row, data, release, placement=placement,
+                legacy=bool(detach and row.progress), progress=released_progress))
+    reconciled, counts, completed = await screen_list_facts.load(db, user_id, series, movies, today.isoformat())
+    projected = placements_from_facts(candidates, reconciled, counts)
     if placements is not None:
         placements.update(projected)
     result = []
     for rank, (row, data) in enumerate(inputs):
         count = row.progress
         if row.media_type == MediaType.movie:
-            count = int(bool(count or row.status == 'completed' or row.id in movies))
-        elif history and data.get('tracking_catalogue_refreshed_at'):
-            count = sum(episode.watched for episode in released_episodes(history(data), EpisodeRelease(row.tvdb_air_schedule)))
+            count = int(bool(count or row.status == 'completed' or row.id in completed))
+        elif progress and data.get('tracking_catalogue_refreshed_at'):
+            count = sum(watched for _, watched in counts.get(row.id, {}).values())
         year = (row.release_date or '')[:4]
         year = year if len(year) == 4 and year.isascii() and year.isdigit() else ''
         genres = tracking_projection.media_genres(data)

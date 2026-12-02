@@ -98,12 +98,10 @@ class EpisodeRelease:
                 return aired <= self.now
         return air_date[:10] <= self.today_iso
 
-    def sql_clause(self, air_date, imported):
+    def boundary_adjustments(self):
         # An IANA offset can only put an episode on the adjacent UTC calendar day.
-        # Adjust the existing SQL date comparison for just those boundary dates.
-        baseline = air_date <= self.today_iso
         if not self.clock:
-            return or_(baseline, imported)
+            return [], []
         utc_day = self.now.date()
         early, late = [], []
         for offset in (-1, 0, 1):
@@ -112,5 +110,10 @@ class EpisodeRelease:
             released = self.is_released(key)
             if released != (day <= self.today):
                 (early if released else late).append(key)
+        return early, late
+
+    def sql_clause(self, air_date, imported):
+        baseline = air_date <= self.today_iso
+        early, late = self.boundary_adjustments()
         return or_(baseline & air_date.not_in(late) if late else baseline,
                    air_date.in_(early) if early else False, imported)

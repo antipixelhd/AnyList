@@ -229,6 +229,15 @@
 
 - [Beta deployment of `90e57660`](https://github.com/antipixelhd/AnyList/actions/runs/46960272176) succeeded. All four signed-in routes displayed the expected totals at 1440 × 900 and 390 × 844. None made a browser list or index request while idle. The first Games scroll boundary requested offset 20 exactly once with HTTP 200 at each width. A 5,000-pixel jump requested only destination windows and their nearby range. Browser trace and Series/combined API reference are in `~/.local/share/anylist-stress-evidence/read-models/profile-window-beta-90e57660/beta-window.tar.gz`, SHA-256 `39bfabed36492ba197ceb5f7dae95f00371118e91bf1bd02a1db130cc0b0b58b`. Continue with Series/combined placement selection and measure the remaining resource checks before the owner gate.
 
+### 2.6.1.6 Compact Series and combined membership evidence
+
+**Status** In progress. No owner approval is due.
+
+- The normal windows now batch reconciled season placement, legacy episode counts and movie watch facts. Membership gets counts by season. Selected cards still load episode details for their existing presentation. The shared release rule evaluates the correct air time on each request. No database migration or write-path change.
+- On the 400-title, 100-row synthetic API fixture, full result hashes matched. Series owner SQL went from 10 to 9 and database result rows from 1,184–3,104 to 704. Combined went from 11–12 to 10 and 741–1,575 to 374–501 database rows. Counts exclude session authentication. An early correlated plan regressed Series median latency from 104 to 394 ms. The set-based plan measured 80 ms. A prepared indexed episode-identity prototype with the same data returned matching 20-row windows. It saved approximately 5 ms on the 400-title Series owner median and showed no gain on combined. Prepared publication remains an experiment.
+- Eleven disposable PostgreSQL tests passed. Sol approved after two rounds. S1 restored unreleased handling for empty stored dates while retaining the imported-release override. The regression fixture covers one TVDB/local identity overlap, a scheduled release with no write and reconciled alternate order.
+- Replay and measurements are in `~/.local/share/anylist-stress-evidence/read-models/screen-facts-00654fdd/compact-screen-facts.tar.gz`, SHA-256 `c3770d197adc89ac833207911d8222949b6af042f203600fd390e0354f496f89`. Next verify the deployed Series and combined windows. Continue composing authorization, compact membership selection and selected-row hydration into one statement. The one-statement target remains open for both scopes.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.
