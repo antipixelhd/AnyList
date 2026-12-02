@@ -191,6 +191,7 @@ async def iter_browse_sections(
                 prefetched=remote,
                 attach_context=False,
                 season_context_size=6 if values['sort'] in ('trending', 'newest') else 0,
+                ranked_limit=6,
                 **filters[index],
             )
             section = {"title": title, "filters": {**values, "min_score": f'{min_score:g}'}, "results": page["results"][:6]}
@@ -624,8 +625,13 @@ async def imdb_page(
         has_more = len(items) > page * PAGE_SIZE
         selected = items[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
     else:
-        has_more = len(candidates) > page * PAGE_SIZE
-        selected = candidates[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
+        offset = feed_offset if feed_offset is not None and feed_offset >= 0 else (page - 1) * PAGE_SIZE
+        selected = candidates[offset:offset + PAGE_SIZE]
+        has_more = len(candidates) > offset + PAGE_SIZE
+        return {'has_more': has_more, 'ranked_offset': offset,
+                'lookahead': candidates[offset + PAGE_SIZE] if has_more else None,
+                'ranked_more': len(candidates) > offset + PAGE_SIZE + 1,
+                'notice': 'Showing cached MDBList rankings.' if stale else None}, selected
     return {
         "has_more": has_more,
         "notice": "Showing cached MDBList rankings." if stale else None,
@@ -650,7 +656,8 @@ async def remote_page(
 
         if (screen_browse_cache.enabled() and mdblist_key and not filters.get('require_release')
                 and not filters.get('status')):
-            return await screen_browse_cache.ranked_page(media_type, filters, page, mdblist_key, show_anime, load_ranked)
+            offset = feed_offset if feed_offset is not None and feed_offset >= 0 else (page - 1) * PAGE_SIZE
+            return await screen_browse_cache.ranked_page(media_type, filters, offset, mdblist_key, show_anime, load_ranked)
         return await load_ranked()
     if not key:
         raise ValueError("A TMDB key is needed for title search and discovery")
@@ -738,6 +745,46 @@ async def remote_page(
                   **(exact_filters if exact_title_match(term, item) else predicate))]
 
 
+async def known_screen_titles(db, media_type, ids):
+    if not ids:
+        return {}
+    rows = (await db.execute(select(Media).where(
+        Media.media_type == MediaType(media_type), Media.tmdb_id.in_(ids)))).scalars().all()
+    return {row.tmdb_id: row for row in rows}
+
+
+async def visible_ranked_page(db, media_type, filters, show_anime, header, rows, fetch, limit):
+    from core.catalog_search import known_result_visible
+
+    policy = DiscoveryPolicy(filters.get('min_votes', 0), filters.get('min_popularity', 0))
+    selected, known = [], {}
+    for batch in range(4):
+        lookahead = header['lookahead']
+        batch_rows = [*rows, lookahead] if lookahead else rows
+        mapped = await known_screen_titles(db, media_type, {item['id'] for item in batch_rows})
+        known.update(mapped)
+        next_offset = header['ranked_offset']
+        for item in batch_rows:
+            next_offset += 1
+            saved = mapped.get(item['id'])
+            if saved is not None and (not policy.could_accept({**(saved.tmdb_data or {}), **item})
+                    or not known_result_visible(item, saved, media_type, show_anime=show_anime,
+                        min_runtime=filters.get('min_runtime', 0), excluded_genres=filters.get('excluded_genres', ()))):
+                continue
+            if len(selected) == limit:
+                return {**header, 'has_more': True, 'scan_next': next_offset - 1}, selected, known
+            selected.append(item)
+        if not header['ranked_more'] or batch == 3:
+            break
+        await db.commit()
+        try:
+            header, rows = await fetch(next_offset)
+        except mdblist_discovery.DiscoveryUnavailable:
+            return {**header, 'has_more': True, 'scan_next': next_offset,
+                    'notice': 'More ranked titles are temporarily unavailable.'}, selected, known
+    return {**header, 'has_more': header['ranked_more'], 'scan_next': next_offset}, selected, known
+
+
 async def browse_page(
     db,
     viewer,
@@ -754,6 +801,7 @@ async def browse_page(
     event_view=False,
     attach_context=True,
     season_context_size=0,
+    ranked_limit=PAGE_SIZE,
     **filters,
 ):
     """Compose one discovery response using a request-owned metadata session.
@@ -841,6 +889,15 @@ async def browse_page(
         results = [tracking_projection.media_data(m) for m in rows[:PAGE_SIZE]]
         source = "local"
     else:
+        ranked = 'ranked_offset' in remote
+        if ranked:
+            async def fetch_ranked(offset):
+                return await remote_page('', media_type, key, filters, page, mdblist_key=mdblist_key,
+                                         show_anime=show_anime, feed_offset=offset)
+
+            remote, items, known_titles = await visible_ranked_page(
+                db, media_type, filters, show_anime, remote, items, fetch_ranked, ranked_limit)
+            known_titles = {item['id']: known_titles[item['id']] for item in items if item['id'] in known_titles}
         notice = remote.get("notice")
         source = "remote"
         has_more = remote.get("has_more", page < min(remote.get("total_pages", 1), 500))
@@ -885,37 +942,21 @@ async def browse_page(
                         or [g.get('name','') for g in item.get('genres',[]) if isinstance(g,dict)],
                 }
             )
-        ids = [r["tmdb_id"] for r in results if r.get("tmdb_id")]
-        known = (
-            (
-                await db.execute(
-                    select(Media).where(
-                        Media.media_type == MediaType(media_type),
-                        Media.tmdb_id.in_(ids),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-            if ids
-            else []
-        )
+        if not ranked:
+            known_titles = await known_screen_titles(db, media_type, {r["tmdb_id"] for r in results if r.get("tmdb_id")})
+        known = list(known_titles.values())
         remote_metadata = {item['id']: item for item in items}
         from core.catalog_search import known_result_visible
-        known_titles = {m.tmdb_id: m for m in known}
-        if imdb_sort:
-            policy = DiscoveryPolicy(filters.get('min_votes', 0), filters.get('min_popularity', 0))
-            results = [row for row in results if row['tmdb_id'] not in known_titles or policy.could_accept(
-                {**(known_titles[row['tmdb_id']].tmdb_data or {}), **remote_metadata[row['tmdb_id']]})]
         if term and media_type == 'movie' and filters.get('min_runtime'):
             from core.catalog_search import enrich_search_runtimes
             await enrich_search_runtimes(items, known_titles, key, min_runtime=filters['min_runtime'], db=db)
             rejected = {item['id'] for item in items if not matches_result_filters(item, media_type,
                 min_runtime=filters['min_runtime'], excluded_genres=filters.get('excluded_genres', ()))}
             results = [row for row in results if row.get('tmdb_id') not in rejected]
-        results = [row for row in results if row['tmdb_id'] not in known_titles or known_result_visible(
-            remote_metadata.get(row['tmdb_id'], {}), known_titles[row['tmdb_id']], media_type,
-            show_anime=show_anime, min_runtime=filters.get('min_runtime', 0), excluded_genres=filters.get('excluded_genres', ()))]
+        if not ranked:
+            results = [row for row in results if row['tmdb_id'] not in known_titles or known_result_visible(
+                remote_metadata.get(row['tmdb_id'], {}), known_titles[row['tmdb_id']], media_type,
+                show_anime=show_anime, min_runtime=filters.get('min_runtime', 0), excluded_genres=filters.get('excluded_genres', ()))]
         mapping = {m.tmdb_id: m.id for m in known}
         for row in results:
             row["id"] = row.get("id") or mapping.get(row["tmdb_id"])

@@ -357,14 +357,12 @@ async def game_primary_details(db, work):
 
 async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enqueue_offers=False,enqueue_ratings=False,
                           enqueue_info=False,enqueue_achievements=False,identities=None, game_document=None,
-                          related_edges=None):
-    from core.media_related import catalogue_related
+                          related_edges=None, related_cards=None):
+    from core.media_related import catalogue_related, deliver_game_related
     if game_document is None:
-        details = await work_details(db, work, include_game_characters=False, include_related=related_edges is None)
+        details = await work_details(db, work, include_game_characters=False, include_related=work.kind != 'game')
     else:
         details = dict(game_document['details'])
-    if game_document is not None or related_edges is not None:
-        details.update(await catalogue_related(db, work.id, work.kind, edges=related_edges))
     attrs = work.attributes or {}
     legacy_game_date = (work.kind=='game' and attrs.get('release_date_projection')!=GAME_RELEASE_VERSION
         and (work.field_sources or {}).get('attributes.release_date')=='igdb')
@@ -411,6 +409,11 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
             from core.game_editions import cached_editions
             if edition_data := await cached_editions(db, work, identities):
                 personal['game_newer_editions'] = edition_data
+        if related_cards is None:
+            related_cards = await catalogue_related(db, work.id, 'game', edges=related_edges, all_candidates=True)
+        editions = personal.get('game_newer_editions', {}).get('editions', ())
+        edition_ids = {row['id'] for row in editions} if viewer_id else ()
+        details.update(await deliver_game_related(db, related_cards, edition_ids=edition_ids))
         from core.game_ratings import view as ratings_view
         store=await steam_store(db,work,identities)
         if viewer_id and caps.independent:

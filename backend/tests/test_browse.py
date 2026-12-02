@@ -643,6 +643,47 @@ class BrowseFilterApiTests(unittest.IsolatedAsyncioTestCase):
     os.getenv("TRACKING_TEST_DATABASE_URL"), "Requires disposable PostgreSQL database"
 )
 class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ranked_continuation_failure_keeps_available_cards_and_retry_cursor(self):
+        from core.mdblist_discovery import DiscoveryUnavailable
+
+        for movie in self.movies[22:25]:
+            movie.tmdb_data = {**movie.tmdb_data, 'vote_count': 3, 'popularity': 1}
+        await self.db.commit()
+        feed = [{'id': movie.tmdb_id, 'title': movie.title, 'imdb_votes': 100000} for movie in self.movies]
+        with patch('core.external_scores.effective_mdblist_key', AsyncMock(return_value='fixture')), \
+             patch('core.mdblist_discovery.ranked_rows', AsyncMock(side_effect=[
+                (feed, False), DiscoveryUnavailable('fixture outage'), (feed, False),
+             ])):
+            path = '/tracking/browse'
+            available = (await self.client.get(path)).raise_for_status().json()
+            self.assertEqual([row['id'] for row in available['results']], [movie.id for movie in self.movies[:22]])
+            self.assertTrue(available['has_more'])
+            self.assertIn('temporarily unavailable', available['notice'])
+            next_page = (await self.client.get(path, params={
+                'page': 2, 'source': 'remote', 'cursor': available['cursor'],
+            })).raise_for_status().json()
+            self.assertEqual([row['id'] for row in next_page['results']], [movie.id for movie in self.movies[25:49]])
+
+    async def test_ranked_shelves_and_cursor_fill_past_authoritatively_rejected_ranks(self):
+        for movie in self.movies[:24]:
+            movie.tmdb_data = {**movie.tmdb_data, 'vote_count': 3, 'popularity': 1}
+        await self.db.commit()
+        feed = [{'id': movie.tmdb_id, 'title': movie.title, 'imdb_votes': 100000} for movie in self.movies]
+        with patch('core.external_scores.effective_mdblist_key', AsyncMock(return_value='fixture')), \
+             patch('core.mdblist_discovery.ranked_rows', AsyncMock(return_value=(feed, False))):
+            shelves = (await self.client.get('/tracking/browse/sections')).raise_for_status().json()
+            popular = next(section for section in shelves['sections'] if section['filters']['sort'] == 'popular')
+            self.assertEqual([row['id'] for row in popular['results']], [movie.id for movie in self.movies[24:30]])
+            path = '/tracking/browse'
+            first = (await self.client.get(path)).raise_for_status().json()
+            self.assertEqual([row['id'] for row in first['results']], [movie.id for movie in self.movies[24:48]])
+            self.assertTrue(first['has_more'])
+            next_page = (await self.client.get(path, params={
+                'page': 2, 'source': 'remote', 'cursor': first['cursor'],
+            })).raise_for_status().json()
+            self.assertEqual([row['id'] for row in next_page['results']], [movie.id for movie in self.movies[48:]])
+            self.assertFalse(next_page['has_more'])
+
     async def test_search_cursor_preserves_local_and_provider_matches_without_catalogue_scan(self):
         feed=[{'id':900000+i,'title':f'Browse Public {i}','vote_count':500,'popularity':50} for i in range(70)]
         async def provider(query, page=1, **kwargs):

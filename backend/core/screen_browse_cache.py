@@ -18,6 +18,9 @@ MAX_FLIGHTS = 12
 def valid_page(payload):
     return (
         isinstance(payload.get('header'), dict)
+        and type(payload['header'].get('ranked_offset')) is int
+        and 'lookahead' in payload['header']
+        and 'ranked_more' in payload['header']
         and not payload['header'].get('notice')
         and isinstance(payload.get('items'), list)
         and len(payload['items']) <= 24
@@ -35,7 +38,7 @@ def enabled():
     return override if override is not None else os.getenv('PREVIEW_SLOT') == 'beta'
 
 
-async def ranked_page(media_type, filters, page, credential, show_anime, loader):
+async def ranked_page(media_type, filters, offset, credential, show_anime, loader):
     scope = feed_identity(media_type, filters['sort'], credential)
     options = dict(filters)
     for field in ('genres', 'excluded_genres'):
@@ -43,8 +46,8 @@ async def ranked_page(media_type, filters, page, credential, show_anime, loader)
     # These options only matter to other source adapters.
     for field in ('region', 'cinema_country'):
         options.pop(field, None)
-    key = 'ranked', BROWSE_POLICY_VERSION, media_type, json.dumps(options, sort_keys=True), page, scope, show_anime
-    durable = page == 1 and not any(options.get(field) for field in
+    key = 'ranked', BROWSE_POLICY_VERSION, media_type, json.dumps(options, sort_keys=True), offset, scope, show_anime
+    durable = offset == 0 and not any(options.get(field) for field in
                                     ('genres', 'start', 'end', 'status', 'provider', 'min_score'))
 
     async def build():

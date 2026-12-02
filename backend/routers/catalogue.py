@@ -337,7 +337,9 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
     response.headers['Cache-Control']='private, no-store'
     metadata_status=None
     related_edges=None
+    related_cards=None
     if work.kind=='game':
+        from core import related_read_model
         from core.game_edition_sources import original_game
         from core.game_imdb_enrichment import request as request_credits
         from core.game_background import observe_work
@@ -373,14 +375,20 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
         else:
             raise HTTPException(404, 'Game not found')
         background.add_task(observe_work,work.id,db.bind,current_user.id if current_user else None)
+        use_related = related_read_model.enabled()
         if game_document is not None:
-            current, related_edges = await game_read_model.check_with_related_edges(db, work.id, game_document)
+            if use_related:
+                current, related_cards = await game_read_model.check_with_related_cards(db, work.id, game_document)
+            else:
+                current, related_edges = await game_read_model.check_with_related_edges(db, work.id, game_document)
             game_document = game_document.payload if current else None
         if prepared and game_document is None:
             game_read_model.schedule(background, db.bind, work.id)
+        if use_related and prepared and related_cards is None:
+            related_read_model.schedule(background, db.bind, work.id, game=True)
         if identities is None:
             identities=list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work.id)))
-    try:data=await catalogue_title(db, work, current_user.id if current_user else None,store_country=country,enqueue_offers=True,enqueue_ratings=True,enqueue_info=True,enqueue_achievements=True,identities=identities,game_document=game_document,related_edges=related_edges)
+    try:data=await catalogue_title(db, work, current_user.id if current_user else None,store_country=country,enqueue_offers=True,enqueue_ratings=True,enqueue_info=True,enqueue_achievements=True,identities=identities,game_document=game_document,related_edges=related_edges,related_cards=related_cards)
     except ProviderError as error:raise safe_error(error) from None
     if work.kind=='game':
         if bundle_redirect:data['game_bundle_redirect']=True

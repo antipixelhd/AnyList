@@ -63,6 +63,16 @@ async def check_with_related_edges(db, work_id, document):
     return bool(rows[0].valid), [row[0] for row in rows if row[0] is not None]
 
 
+async def check_with_related_cards(db, work_id, document):
+    from core import related_read_model
+
+    current = current_document(key(work_id)).subquery()
+    valid = select(current.c.revision == document.revision).scalar_subquery()
+    related = related_read_model.current(True, work_id).scalar_subquery()
+    row = (await db.execute(select(valid, related))).one()
+    return bool(row[0]), row[1]
+
+
 def schedule(background, engine, work_id):
     background.add_task(_run_build, engine, work_id)
 

@@ -1795,6 +1795,7 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
         db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key),
         episodes: Annotated[bool, Query()] = True):
     await catalog_access(db, viewer)
+    from core import related_read_model
     from core.screen_character_art import KIND as character_kind, character_readiness
     from models.catalogue import MetadataSnapshot
     query = select(Media, MetadataSnapshot).select_from(Media).outerjoin(MetadataSnapshot,
@@ -1810,6 +1811,9 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
             (TrackedEntry.media_id == Media.id) & (TrackedEntry.user_id == viewer.id)).outerjoin(MediaFavorite,
             (MediaFavorite.media_id == Media.id) & (MediaFavorite.user_id == viewer.id)).outerjoin(
             UserProfileData, UserProfileData.user_id == viewer.id)
+    use_related = related_read_model.enabled()
+    if use_related:
+        query = query.add_columns(related_read_model.current(False, media_id).scalar_subquery())
     row = (await db.execute(query)).one_or_none()
     if row is None:
         raise HTTPException(404, "Title not found")
@@ -1823,7 +1827,7 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     minimum_runtime, excluded_categories = None, None
     friends = []
     if viewer:
-        entry, favorite_id, minimum_runtime, excluded_categories = row[2:]
+        entry, favorite_id, minimum_runtime, excluded_categories = row[2:6]
         favorite = bool(entry and entry.favorite) or favorite_id is not None
         rows = (await db.execute(select(TrackedEntry, User, UserProfileData).join(User, User.id == TrackedEntry.user_id)
             .join(UserProfileData, UserProfileData.user_id == User.id)
@@ -1839,7 +1843,7 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     from core import movie_read_model, series_read_model
     from core.media_details import screen_work, work_details
     from core.media_credits import credit_delivery
-    from core.media_related import catalogue_related, screen_related
+    from core.media_related import catalogue_related, deliver_screen_related, screen_related_candidates
     from core.countries import screen_countries
     from core.screen_primary import screen_primary, snapshot_status
     from core.tracking_metadata import SeriesReleaseRows
@@ -1855,14 +1859,13 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
                 release_rows=release_rows)
         else:
             details, primary, primary_status, artwork = movie_read_model.unpack(document)
-        details = {**details, **await catalogue_related(db, details.get('catalogue_id'), media.media_type.value)}
     else:
         work = await screen_work(db, media)
         primary, primary_status = await screen_primary(db, media, work, release_rows=release_rows)
         # The signed-in page already loads People progressively. A local
         # title and its artwork can paint before that projection completes.
         include_people = not (model is movie_read_model and use_prepared and viewer and not episodes)
-        details = await work_details(db, work, include_people=include_people)
+        details = await work_details(db, work, include_people=include_people, include_related=False)
         credit_readiness = await credit_delivery(db, media, work) if viewer and include_people else {}
     cutoff = credit_readiness.get('ready_until')
     details['credits_pending'] = bool(viewer and snapshot_status(datetime.fromisoformat(cutoff) if cutoff else None)['pending'])
@@ -1870,7 +1873,14 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     details['credits_extension_pending'] = bool(viewer and credit_readiness.get('extension') and
         snapshot_status(datetime.fromisoformat(extension_cutoff) if extension_cutoff else None)['pending'])
     details['countries'] = details.get('countries') or screen_countries(media.tmdb_data or {})['countries']
-    details = await screen_related(db, media, details, **result_filter_values(minimum_runtime, excluded_categories))
+    result_policy = result_filter_values(minimum_runtime, excluded_categories)
+    cards = row[-1] if use_related else None
+    if cards is None:
+        graph = await catalogue_related(db, details.get('catalogue_id'), media.media_type.value, all_candidates=True)
+        cards = await screen_related_candidates(db, media, graph)
+        if use_related:
+            related_read_model.schedule(background_tasks, db.bind, media_id)
+    details = await deliver_screen_related(db, media, details, cards, **result_policy)
     from core.media_images import screen_images
     details.update(screen_images(media, details))
     details.update(artwork)
@@ -1905,7 +1915,8 @@ async def title_related(media_id: Annotated[int, Path(gt=0)], db: Annotated[Asyn
     key = await settings_store.get_user_tmdb_key(db, viewer.id)
     await fill_screen_related(db, media, key)
     work = await screen_work(db, media)
-    data = await screen_related(db, media, await catalogue_related(db, work.id if work else None, media.media_type.value),
+    data = await screen_related(db, media, await catalogue_related(db, work.id if work else None, media.media_type.value,
+        all_candidates=True),
         **(await result_filters(db, viewer)))
     if not key:
         data['related_status'] = {'state':'unavailable','retry_after':0,'error':'missing_key'}
