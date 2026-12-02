@@ -89,10 +89,8 @@ async def observe_sources(db: AsyncSession, sources: Iterable[Source]) -> dict[S
             for scope, identifier, revision, deleted in result}
 
 
-async def publish(
-    db: AsyncSession, key: DocumentKey, expected: Mapping[Source, SourceRevision], payload: dict,
-) -> bool:
-    """Stage an atomic replacement. The caller owns commit and transaction retries."""
+async def lock_sources(db: AsyncSession, expected: Mapping[Source, SourceRevision]) -> bool:
+    """Fence a replacement against concurrent source writes until commit."""
     if not expected:
         raise ValueError('A shared document requires an authoritative dependency')
     if any(revision.deleted for revision in expected.values()):
@@ -104,9 +102,20 @@ async def publish(
     current = await db.execute(_LOCK_REVISIONS, {'sources': sources})
     revisions = {Source(scope, identifier): SourceRevision(revision, deleted)
                  for scope, identifier, revision, deleted in current}
-    if revisions != expected:
+    return revisions == expected
+
+
+def encode_dependencies(expected: Mapping[Source, SourceRevision]) -> list[dict]:
+    return [{**asdict(source), 'revision': expected[source].revision} for source in sorted(expected)]
+
+
+async def publish(
+    db: AsyncSession, key: DocumentKey, expected: Mapping[Source, SourceRevision], payload: dict,
+) -> bool:
+    """Stage an atomic replacement. The caller owns commit and transaction retries."""
+    if not await lock_sources(db, expected):
         return False
-    dependencies = [{**asdict(source), 'revision': expected[source].revision} for source in sorted(expected)]
+    dependencies = encode_dependencies(expected)
     await db.execute(_PUBLISH, {**asdict(key), 'payload': payload, 'dependencies': dependencies})
     return True
 

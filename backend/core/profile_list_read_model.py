@@ -31,6 +31,10 @@ def enabled():
         settings.profile_list_read_model is None and os.getenv('PREVIEW_SLOT') == 'beta')
 
 
+def indexed_enabled():
+    return enabled() and settings.profile_indexed_placements
+
+
 def movie_key(owner_id):
     return read_models.DocumentKey(MOVIE_MEMBERSHIP_SCOPE, str(owner_id), 'index', 1)
 

@@ -265,6 +265,15 @@
 - Sol endorsed per-title publication for development. The disposable follow-up addressed early readiness and the two-edit fence. Production needs deterministic title keys with a within-title ordinal, affected-title invalidation on source changes, live owner editor overlays and current privacy. Keep current authorization and anime rules in the delivery statement. Reuse shared episode placement and release rules. Avoid repeating a full collection build per write or storing one response for each viewer, filter or offset.
 - Replay, numbers, and deployed browser trace are in `~/.local/share/anylist-stress-evidence/read-models/screen-facts-00654fdd/indexed-placement.tar.gz`, SHA-256 `2437f3064ec0507d05b4d34444e8aca7f79ccb83772fa75ccba9d7a1895c5d18`. Next implement an incrementally published per-owner/per-title placement with a durable dirty marker, then test commit visibility and time-based invalidation. Exercise tracked entry, favorite, watched episode, current season/reconciled rating, catalogue order and release changes. Keep live canonical fallback for currently invalid rows and qualify the settled indexed path above both old document limits. Then reopen the four-list gate with the remaining resource checks.
 
+### 2.6.1.7 Incremental publisher and gated indexed membership
+
+**Status** In progress. No owner approval is due.
+
+- Based on `67cea78e`, the candidate publishes up to 32 affected titles per transaction. Source revisions fence concurrent edits. Removal clears the parent and indexed rows in the canonical transaction. The earliest relevant watched episode release makes a placement due without a write. The normal Series and combined route can select a bounded membership page and use the canonical card reader.
+- Disposable PostgreSQL passed 13 focused tests, including competing commits, a timed release, a completed-watch change, removal, multi-title edits, access revocation and normal route parity. Sol approved the gated migration. The rollout leaves both capture and indexed delivery disabled. The migration test checks that PostgreSQL has disabled the triggers before activating them in its own schema.
+- The initial 1,000-playback write arm increased median transaction time from 112 to 196 ms and WAL from 518,192 to 792,072 B. A batched upsert reduced time to 146 ms with the same WAL. The candidate now compares exact committed episode evidence on read. The repeat measured 118 ms and the reference WAL, with no placement revision rows from playback.
+- Next apply and verify schema `mt118_profile_placement_sources` on beta with capture disabled. Complete dense-history readiness benchmarks and compose the authorized context and selected card evidence into the settled page statement before activation. The migration remains below the four-list owner gate.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.

@@ -565,7 +565,7 @@ class MemberInput(NamedTuple):
     favorite: bool
 
 
-async def member_inputs(db, user_id, scope: ScreenScope, *, progress, cap, include_anime):
+async def member_inputs(db, user_id, scope: ScreenScope, *, progress, cap, include_anime, media_ids=None):
     metadata = Media.tmdb_data
     anime_keys = ('origin_country', 'production_countries', 'original_language') if include_anime else ()
     history_keys = ('tracking_episode_ids', 'tracking_import_episode_media_ids',
@@ -583,6 +583,8 @@ async def member_inputs(db, user_id, scope: ScreenScope, *, progress, cap, inclu
         *((metadata[key] if progress else case((detach_candidate & (TrackedEntry.progress > 0), metadata[key]), else_=None))
             .label(key) for key in history_keys))
     query = membership(user_id, scope, columns).order_by(func.lower(Media.title), Media.id)
+    if media_ids is not None:
+        query = query.where(Media.id.in_(media_ids))
     if cap is not None:
         query = query.limit(cap + 1)
     rows = (await db.execute(query)).all()
@@ -592,11 +594,12 @@ async def member_inputs(db, user_id, scope: ScreenScope, *, progress, cap, inclu
     return [(row, {key: row._mapping[key] for key in keys if row._mapping[key] is not None}) for row in rows]
 
 
-async def project_members(db, user_id, inputs, *, show_anime, progress, cap, placements):
+async def project_members(db, user_id, inputs, *, show_anime, progress, cap, placements, now=None):
     inputs = [(row, data) for row, data in inputs if show_anime or not tracking_projection.is_anime_data(data)]
     movies = [row.id for row, _ in inputs if row.media_type == MediaType.movie] if progress else []
     series, candidates = [], []
-    today, now = date.today(), datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone().date()
     for row, data in inputs:
         if row.media_type != MediaType.series:
             continue

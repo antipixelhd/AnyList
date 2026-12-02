@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     screen_browse_read_model: Optional[bool] = None
     related_detail_read_model: Optional[bool] = None
     profile_list_read_model: Optional[bool] = None
+    profile_indexed_placements: bool = False
     imdb_title_credit_access_revision: int = Field(default=1, ge=1)
     sync_concurrency: int = Field(default=1, ge=1, le=8)
     registration_max_allowed_users: int = 0

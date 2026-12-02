@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 
 from core import profile_list_read_model, read_models, screen_list
 from core.game_access import approved_games_viewer
@@ -28,8 +28,13 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
 
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
-                for revision in ('mt108_read_model_foundation', 'mt116_movie_list_read_model', 'mt117_profile_list_inputs'):
+                for revision in ('mt108_read_model_foundation', 'mt116_movie_list_read_model', 'mt117_profile_list_inputs',
+                                 'mt118_profile_placement_sources'):
                     importlib.import_module(f'migrations.versions.{revision}').upgrade()
+                self.assertEqual(conn.scalar(text("""SELECT count(*) FROM pg_trigger t JOIN pg_class c
+                    ON c.oid=t.tgrelid WHERE c.relnamespace = to_regnamespace(current_schema())
+                      AND t.tgname LIKE 'capture_placement_%' AND t.tgenabled <> 'D'""")), 0)
+                importlib.import_module('migrations.versions.mt118_profile_placement_sources').activate_capture()
 
         async with self.engine.begin() as conn:
             await conn.run_sync(migrate)
@@ -322,6 +327,116 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertNotIn(season_id(old_id, 1), rows)
                         self.assertEqual(rows[old_id][2:5], ['completed', None, 3])
+
+    async def test_indexed_placements_rebuild_only_stale_titles_at_release_or_after_edit(self):
+        from datetime import datetime, timezone
+
+        from core import indexed_profile_placements as indexed
+
+        before = datetime(2026, 12, 2, 15, tzinfo=timezone.utc)
+        async with self.Session.begin() as db:
+            series = Media(title='A series', media_type=MediaType.series,
+                tvdb_air_schedule={'time': '16:00', 'zone':'UTC'},
+                tmdb_data={'seasons': [{'season_number': 1, 'episode_count': 1, 'name': 'First'}],
+                           'tracking_catalogue_provider': 'tvdb', 'tracking_episode_ids': [601],
+                           'tracking_catalogue_refreshed_at': '2026-01-01'})
+            episode = Media(title='Timed episode', media_type=MediaType.episode, tvdb_id=601,
+                            season_number=1, episode_number=1, release_date='2026-12-02')
+            db.add_all([series, episode])
+            await db.flush()
+            db.add_all([TrackedEntry(user_id=self.user_id, media_id=series.id, status='watching', progress=1,
+                                     notes='Stay out of the placement'),
+                        WatchEvent(user_id=self.user_id, media_id=episode.id, completed=True)])
+            series_id, episode_id = series.id, episode.id
+
+        self.assertEqual(await indexed.refresh_batch(self.engine, self.user_id, now=before), 2)
+        self.assertEqual(await indexed.refresh_batch(self.engine, self.user_id, now=before), 0)
+
+        async def series_rows():
+            async with self.Session() as db:
+                rows = (await db.execute(text("""SELECT row_id, status, progress FROM screen_profile_placement_rows
+                    WHERE user_id=:owner AND media_id=:media"""), dict(owner=self.user_id, media=series_id))).all()
+                return [tuple(row) for row in rows]
+
+        self.assertEqual(await series_rows(), [(screen_list.season_row_id(series_id, 1), 'watching', 0)])
+        after = before.replace(hour=17)
+        self.assertEqual(await indexed.refresh_batch(self.engine, self.user_id, now=after), 1)
+        self.assertEqual(await series_rows(), [(series_id, 'completed', 1)])
+        async with self.Session.begin() as db:
+            await db.execute(update(WatchEvent).where(WatchEvent.media_id == episode_id).values(completed=False))
+        self.assertEqual(await indexed.refresh_batch(self.engine, self.user_id, now=after), 1)
+        self.assertEqual(await series_rows(), [(screen_list.season_row_id(series_id, 1), 'watching', 0)])
+        async with self.Session.begin() as db:
+            await db.execute(delete(TrackedEntry).where(TrackedEntry.media_id == series_id))
+        self.assertEqual(await indexed.refresh_batch(self.engine, self.user_id, now=after), 0)
+        self.assertEqual(await series_rows(), [])
+
+    async def test_indexed_window_matches_live_and_admits_republication_after_committed_edits(self):
+        from core import indexed_profile_placements as indexed
+
+        async with self.Session.begin() as db:
+            titles = [Media(title=label, media_type=MediaType.series) for label in ('Beta', 'Alpha')]
+            db.add_all(titles)
+            await db.flush()
+            ids = [title.id for title in titles]
+            db.add_all([TrackedEntry(user_id=self.user_id, media_id=identifier, status='watching') for identifier in ids])
+
+        async def route(scope, **params):
+            response = await self.client.get(f'{self.root.rsplit("/", 1)[0]}/{scope}/list', params=params)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        for scope in ('series', 'all'):
+            for sort in ('title', 'score', 'progress', 'updated'):
+                params = dict(sort=sort, limit=1, offset=1)
+                expected = await route(scope, **params)
+                with patch.object(profile_list_read_model, 'indexed_enabled', return_value=True):
+                    self.assertEqual(await route(scope, **params), expected)
+                    with patch.object(indexed, 'refresh_requested_owner', side_effect=AssertionError('already current')):
+                        self.assertEqual(await route(scope, **params), expected)
+
+        async with self.Session.begin() as db:
+            await db.execute(update(TrackedEntry).where(TrackedEntry.media_id.in_(ids)).values(status='dropped'))
+        with patch.object(profile_list_read_model, 'indexed_enabled', return_value=True):
+            self.assertEqual((await route('all', status='dropped'))['total'], 2)
+            with patch.object(indexed, 'refresh_requested_owner', side_effect=AssertionError('already republished')):
+                self.assertEqual((await route('all', status='dropped'))['total'], 2)
+
+        async with self.Session.begin() as db:
+            await db.execute(update(UserProfileData).where(UserProfileData.user_id == self.user_id)
+                             .values(privacy_level=PrivacyLevel.private))
+        self.viewer = None
+        with patch.object(profile_list_read_model, 'indexed_enabled', return_value=True), patch.object(
+                indexed, 'refresh_requested_owner', side_effect=AssertionError('private request admitted work')):
+            response = await self.client.get(f'{self.root.rsplit("/", 1)[0]}/all/list')
+        self.assertEqual(response.status_code, 403)
+
+    async def test_indexed_publisher_rejects_a_snapshot_changed_by_a_concurrent_commit(self):
+        from sqlalchemy.exc import DBAPIError
+
+        from core import indexed_profile_placements as indexed
+
+        # Register an existing fence so this exercises the ordinary re-publish race.
+        self.assertEqual(await indexed.refresh_batch(self.engine, self.user_id), 1)
+        original_lock = read_models.lock_sources
+
+        async def edit_before_lock(db, observed):
+            async with self.Session.begin() as writer:
+                await writer.execute(update(TrackedEntry).where(TrackedEntry.media_id == self.media_id)
+                                     .values(status='dropped'))
+            return await original_lock(db, observed)
+
+        with patch.object(read_models, 'lock_sources', side_effect=edit_before_lock):
+            with self.assertRaises(DBAPIError) as raised:
+                async with self.Session.begin() as db:
+                    await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+                    await indexed.publish_titles(db, self.user_id, [self.media_id])
+        self.assertEqual(raised.exception.orig.sqlstate, '40001')
+        self.assertEqual(await indexed.refresh_batch(self.engine, self.user_id), 1)
+        async with self.Session() as db:
+            status = await db.scalar(text('SELECT status FROM screen_profile_placement_rows WHERE user_id = :owner'),
+                                     dict(owner=self.user_id))
+        self.assertEqual(status, 'dropped')
 
     async def test_game_windows_match_live_and_unlisted_children_disappear(self):
         self.app.include_router(games_router)
