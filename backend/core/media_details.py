@@ -379,9 +379,13 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
         from core.game_types import capabilities
         from core.game_edition_sources import steam_store
         from core import game_tracking
-        from core.game_children import has_children
+        from core.game_children import child_cards, with_child_states
         caps = capabilities(work.attributes)
-        state = (await game_tracking.states(db, viewer_id, [work.id]))[0] if viewer_id else None
+        dlc = game_document['dlc'] if game_document is not None else await child_cards(db, work)
+        child_ids = [row['id'] for row in dlc['results']]
+        viewer_states = {state.subject.catalogue_id:state for state in
+                         await game_tracking.states(db, viewer_id, [work.id, *child_ids])} if viewer_id else {}
+        state = viewer_states.get(work.id)
         base = None
         if caps.playable_child:
             try:
@@ -392,7 +396,8 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
             except HTTPException:
                 pass  # Preserve metadata pages while an uncertain base is resolved.
         personal = {'subject': {'kind': 'game', 'catalogue_id': work.id}, 'game_class': caps.game_class,
-            'has_game_children': game_document['has_game_children'] if game_document is not None else await has_children(db,work),
+            'has_game_children': bool(child_ids),
+            'game_dlc': with_child_states(dlc,{key:value for key,value in viewer_states.items() if value.status}),
             'base_work_id': base.id if base else None,
             'base_game': {'id': base.id, 'title': base.name, 'image_url': image(base.image_url)} if base else None,
             'game_state': state.model_dump(mode='json') if state else None,

@@ -8,6 +8,8 @@ Resume from the latest checkpoint in the [progress log](PROGRESS.md).
 
 Maximize the number of concurrent active users the current VPS can support at the agreed responsiveness, reliability, correctness and privacy thresholds. Use the [capacity criteria](1.3-acceptance.md) to compare successful journeys per second and the highest usable concurrency. Treat the 3× throughput target as a minimum. Consider changes to both delivery and API design when they reduce total work for the same user journey.
 
+Minimize the total work for a settled warm journey across the initial page, normal tab changes, repeat visits and direct links. Prepare or reuse local data by default. Keep a live operation only when the journey needs current authority, an explicit action, missing or due data, or a separately measured payload trade-off. Account for every remaining request and SQL statement before opening a gate, including refresh admission, and assign each accepted follow-up to a milestone.
+
 | Phase | Required reference | Exit |
 | --- | --- | --- |
 | 1. Define boundaries and hand off | [1.1 Route decisions](1.1-routes.md), [1.2 Refresh rules](1.2-refresh.md), [1.3 Acceptance](1.3-acceptance.md) | Owner approves coverage, route-and-method dispositions, field policies, budgets and milestones. |

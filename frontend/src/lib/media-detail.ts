@@ -2,7 +2,7 @@ import {mountGameEditions} from './game-editions';
 import {preparePanelStyles} from './panel-readiness';
 import { editorStore, seedEditorPage, type EditorTitle } from './editor-store';
 import { mountDetailsMotion } from './content-motion';
-import { settleNavigationContent } from './loading-reveal';
+import {LOADING_REVEAL_WAIT_MS} from './loading-reveal';
 import {setFeedbackPressed,setFeedbackText} from './state-feedback';
 import { mountContributorBiography } from './contributor-biography';
 import { showDialog, closeDialog, reveal } from './ui-motion';
@@ -81,9 +81,9 @@ export function mountMediaDetail() {
   },{signal}));
   root.dataset.mobileDisclosuresReady='';
   const info = JSON.parse(root.querySelector('#media-detail-data')!.textContent!);
-  const loadDlc=mountDetailDlc(root,info.id,signal);
-  const loadAchievements=mountDetailAchievements(root,info.id,signal,info.gameAchievementCatalogue);
   const deferArtwork=observeDeferredArtwork(root,signal);
+  const loadDlc=mountDetailDlc(root,info.id,signal,info.gameDlc,deferArtwork);
+  const loadAchievements=mountDetailAchievements(root,info.id,signal,info.gameAchievementCatalogue);
   const loadExtendedCredits=mountDetailCast(root,signal,info);
   if(root.dataset.mediaKind==='game'){mountGameEditions(root,info.id,signal,info.gamePrimaryPending,info.gameNewerEditions);mountGameMetadata(root,info.id,signal);mountGameTimeToBeat(root,info.id,signal,info.gameEstimateStatus);mountGameOffers(root,info.id,signal,info.gameOffers);mountGameRatings(root,info.id,signal,info.gameRatingStatus);}
   if(info.backgroundAvailable&&info.scoresPending&&root.dataset.mediaKind!=='game'){
@@ -229,11 +229,12 @@ export function mountMediaDetail() {
   const loadSocial=()=>{
     const host=socialPanel?.querySelector<HTMLElement>('[data-detail-social]');
     if(!socialPanel||!host||!socialSkeleton||socialLoaded||socialPending)return;
+    let loading:ReturnType<typeof setTimeout>|undefined;
     if(!host.querySelector('.media-social-grid')){
       if(host.contains(document.activeElement))socialPanel.focus({preventScroll:true});
       host.replaceChildren();
-      socialSkeleton.hidden=false;
       socialPanel.setAttribute('aria-busy','true');
+      loading=setTimeout(()=>{if(!signal.aborted)socialSkeleton.hidden=false;},LOADING_REVEAL_WAIT_MS);
     }
     socialPending=(async()=>{
       const response=await fetch(`/${info.type==='game'?'games':'title'}/${info.id}/social`,{signal});
@@ -252,6 +253,7 @@ export function mountMediaDetail() {
       const retry=document.createElement('button');retry.type='button';retry.className='button-secondary';retry.textContent='Try again';retry.addEventListener('click',loadSocial,{signal});
       host.replaceChildren(message,retry);
     }).finally(()=>{
+      clearTimeout(loading);
       socialPending=undefined;
       if(signal.aborted)return;
       socialSkeleton.hidden=true;
@@ -270,7 +272,6 @@ export function mountMediaDetail() {
   }, {signal});
   const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-detail-tab]')];
   const panels = [...root.querySelectorAll<HTMLElement>('[data-detail-panel]')];
-  const panelGroup = root.querySelector<HTMLElement>('[data-detail-panels]')!;
   const selectTab = (id: string, animate = true) => {
     const tab = tabs.find(tab => tab.dataset.detailTab === id && !tab.disabled && !tab.hidden);
     if (!tab) return;
@@ -278,7 +279,6 @@ export function mountMediaDetail() {
       tabs.forEach(tab => { const active = tab.dataset.detailTab === id; tab.setAttribute('aria-selected',String(active)); tab.tabIndex = active ? 0 : -1; });
       panels.forEach(panel => panel.hidden = panel.dataset.detailPanel !== id);
       if(id==='achievements')loadAchievements();
-      if (animate) settleNavigationContent(panelGroup, 'tab', signal, 4);
     }
     const url = new URL(location.href);
     if (id === 'overview') url.searchParams.delete('tab'); else url.searchParams.set('tab',id);

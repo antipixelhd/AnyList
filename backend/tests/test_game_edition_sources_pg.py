@@ -106,7 +106,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
 
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
-                for version in ('mt108_read_model_foundation', 'mt111_game_detail_sources', 'mt112_game_detail_dlc'):
+                for version in ('mt108_read_model_foundation', 'mt111_game_detail_sources', 'mt112_game_detail_dlc', 'mt113_game_dlc_cards'):
                     importlib.import_module('migrations.versions.' + version).upgrade()
 
         async with self.engine.begin() as conn:
@@ -132,6 +132,16 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self.client.get(path)
             before = (await self.client.get(path)).raise_for_status().json()
+            child_statements = []
+            def capture_children(conn, cursor, statement, params, context, executemany):
+                child_statements.append(statement)
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', capture_children)
+            try:
+                fallback = await self.detail_read(work_id, 'children')
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', capture_children)
+            self.assertEqual([row['id'] for row in before['game_dlc']['results']], [row['id'] for row in fallback['results']])
+            self.assertEqual(before['game_dlc']['has_more'],fallback['has_more'])
             achievements = before['game_achievement_catalogue']
             self.assertEqual(achievements['catalogue'], {'work_id': work_id, 'steam_app_id': '1245620',
                 'availability': 'complete', 'total': 3, 'definitions_available': True})
@@ -154,6 +164,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(any('characters_complete' in s or '!~*' in s for s in counts[True]))
             self.assertFalse(any('SELECT catalogue_identities.external_id' in s for s in counts[True]))
             print(f'Warm game detail statements: live={len(counts[False])}, prepared={len(counts[True])}')
+            print(f'Warm game detail through first DLC view: split={len(counts[True])+len(child_statements)}, combined={len(counts[True])}')
             statements = []
             def capture_legacy(conn, cursor, statement, params, context, executemany):
                 statements.append(statement)
@@ -202,6 +213,21 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                     return await read_document(db, game_read_model.key(work_id), allow_stale=False)
 
             async with self.Session.begin() as db:
+                child = await db.get(CatalogueEntity,self.child)
+                child.description = 'Corrected expansion synopsis'
+            self.assertIsNone(await current())
+            updated = (await self.client.get(path)).raise_for_status().json()
+            self.assertEqual(updated['game_dlc']['results'][0]['overview'],'Corrected expansion synopsis')
+            await self.client.patch(f'/tracking/games/children/{self.child}',json={'status':'completed','score':8})
+            owned = (await self.client.get(path)).raise_for_status().json()['game_dlc']['results'][0]
+            self.assertEqual(owned['entry']['score'],8)
+            self.viewer = self.other
+            other = (await self.client.get(path)).raise_for_status().json()['game_dlc']['results'][0]
+            self.assertNotIn('game_state',other)
+            self.viewer = self.user
+            self.assertNotIn('game_state',(await current()).payload['dlc']['results'][0])
+
+            async with self.Session.begin() as db:
                 dlc = await db.get(CatalogueEntity,self.dlc)
                 dlc.name = 'Soundtrack pack'
             self.assertIsNone(await current())
@@ -211,7 +237,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                 db.add(CatalogueRelationship(source_id=self.child, target_id=self.unknown, relation='expansion', provider='igdb'))
             self.assertIsNone(await current())
             self.assertFalse((await self.client.get(path)).raise_for_status().json()['has_game_children'])
-            self.assertFalse((await current()).payload['has_game_children'])
+            self.assertEqual((await current()).payload['dlc']['results'],[])
             async def remove_edge_during_ensure(*args, **kwargs):
                 async with self.Session.begin() as db:
                     edge = await db.scalar(select(CatalogueRelationship).where(

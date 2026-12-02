@@ -2,6 +2,7 @@ import {editorStore,type EditorTitle} from './editor-store';
 import {watchAchievementCatalogue,type AchievementCatalogue,type AchievementCatalogueResponse} from './game-achievement-catalogue';
 import {gameProgress} from './game-progress';
 import {mountDetailsMotion} from './content-motion';
+import {LOADING_REVEAL_WAIT_MS} from './loading-reveal';
 
 /** Catalogue evidence is shared; unlocked rows are fetched only for this viewer. */
 export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortSignal,initial?:AchievementCatalogueResponse){
@@ -16,15 +17,21 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   let request:AbortController|undefined,generation=0,needsReset=false;
   let rowApp:string|null|undefined;
   let definitionError='',sourceStatus:AchievementCatalogueResponse['status']|undefined;
+  let loadingVisible=false,loadingTimer:ReturnType<typeof setTimeout>|undefined;
   const definitions=new Map<number,any>();
   const resetRows=(clear=false)=>{
     request?.abort();generation++;busy=false;loaded=false;needsReset=true;
     if(clear){rows.replaceChildren();definitions.clear();offset=total=0;rowApp=undefined;more.hidden=true;definitionError='';}
   };
   const paintStatus=()=>{
+    const loading=visible()&&!loaded&&(!!sourceStatus?.pending||busy);
+    if(!loading){clearTimeout(loadingTimer);loadingTimer=undefined;loadingVisible=false;}
+    else if(!loadingVisible&&loadingTimer===undefined){
+      loadingTimer=setTimeout(()=>{loadingTimer=undefined;loadingVisible=true;paintStatus();},LOADING_REVEAL_WAIT_MS);
+    }
     status.textContent=definitionError||
       (sourceStatus?.error?'Some achievement data is temporarily unavailable.':
-      sourceStatus?.pending||busy&&!loaded?'Loading achievements…':
+      loading?(loadingVisible?'Loading achievements…':''):
       loaded&&!total?(catalogue?.total===0?'No achievements available.':'Achievement definitions are unavailable.'):
       catalogue?.availability==='partial'?'Achievement data is partial.':
       catalogue&&catalogue.total==null?'Achievement availability is unknown.':'');
@@ -100,6 +107,6 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
     const saved=(event as CustomEvent).detail;if(saved.subject?.kind!=='game'||saved.subject.catalogue_id!==id)return;
     resetRows();if(visible())void load();
   },{signal});
-  signal.addEventListener('abort',()=>request?.abort(),{once:true});
+  signal.addEventListener('abort',()=>{clearTimeout(loadingTimer);request?.abort();},{once:true});
   paint();return ()=>{catalogueWatch.resume();if(!loaded)void load();};
 }
