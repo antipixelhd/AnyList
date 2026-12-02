@@ -673,6 +673,11 @@ async def achievement_page(work_id: WorkId, db: DB, viewer: Reader,
     from core.game_edition_sources import steam_store
     from core.game_ratings import app_id
     owner,app=await steam_store(db,work) if include_store else (work,await app_id(db,work))
+    catalogue=None
+    if include_store and offset==0 and capabilities(work.attributes).independent:
+        from core.game_achievements import view as achievement_catalogue
+        # A ready status must describe rows read after that refresh finished.
+        catalogue=await achievement_catalogue(db,work,store=(owner,app),enqueue=bool(app))
     query = select(GameAchievement, GameAchievementUnlock.achievement_id).outerjoin(
         GameAchievementUnlock, (GameAchievementUnlock.achievement_id == GameAchievement.id)
         & (GameAchievementUnlock.user_id == viewer.id)
@@ -683,8 +688,11 @@ async def achievement_page(work_id: WorkId, db: DB, viewer: Reader,
     listed = await db.scalar(select(GameEntry.work_id).where(GameEntry.user_id==viewer.id,GameEntry.work_id==work_id))
     order = GameAchievement.sort_order.asc().nulls_last() if listed is not None else GameAchievement.global_percentage.desc().nulls_last()
     rows = (await db.execute(query.order_by(order,GameAchievement.id).offset(offset).limit(limit))).all()
-    return AchievementPage(results=[AchievementOut.model_validate(row).model_copy(update={'unlocked': unlocked is not None})
-        for row, unlocked in rows], total=total, offset=offset, limit=limit)
+    result = AchievementPage(results=[AchievementOut.model_validate(row).model_copy(update={'unlocked': unlocked is not None})
+        for row, unlocked in rows], total=total, offset=offset, limit=limit, steam_app_id=app, achievement_catalogue=catalogue)
+    if catalogue and app:
+        await db.commit()
+    return result
 
 
 @router.get('/works/{work_id}/achievement-catalogue')

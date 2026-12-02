@@ -159,6 +159,8 @@ class AchievementPage(BaseModel):
     total: int
     offset: int
     limit: int
+    steam_app_id: str | None = None
+    achievement_catalogue: dict | None = None
 
 
 # id, server-normalized title, status, score, seconds, updated, year, genres,

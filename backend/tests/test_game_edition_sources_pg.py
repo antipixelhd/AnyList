@@ -114,9 +114,17 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         work_id = self.base
         path = f'/catalogue/entities/{work_id}/details'
         async with self.Session.begin() as db:
+            work = await db.get(CatalogueEntity, work_id)
+            catalogue.merge_fields(work, {'attributes': {'achievement_catalogue': {
+                'steam_app_id': '1245620', 'status': 'complete', 'total': 3, 'definitions_complete': True,
+                'schema_enabled': True, 'schema_fetched_at': now().isoformat(), 'global_fetched_at': now().isoformat(),
+            }}}, 'steam')
             db.add(GameEntry(user_id=self.user.id, work_id=work_id, status='played'))
             db.add(MetadataSnapshot(provider='igdb', kind='game', external_id='101', entity_id=work_id,
                                     payload={'homepage': 'https://example.test/first'}))
+            db.add(MetadataSnapshot(provider='steam', kind='game_achievement_job', external_id=str(work_id),
+                                    entity_id=work_id, expires_at=now()+timedelta(hours=1),
+                                    coverage={'state':'complete','complete':True}))
         with (
             patch.object(GameMetadata, 'ensure', AsyncMock(return_value=({'primary_ready': True}, False))),
             patch('core.game_background.observe_work', AsyncMock()),
@@ -124,6 +132,10 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self.client.get(path)
             before = (await self.client.get(path)).raise_for_status().json()
+            achievements = before['game_achievement_catalogue']
+            self.assertEqual(achievements['catalogue'], {'work_id': work_id, 'steam_app_id': '1245620',
+                'availability': 'complete', 'total': 3, 'definitions_available': True})
+            self.assertFalse(achievements['status']['pending'])
             self.maxDiff = None
             counts = {False: [], True: []}
             for enabled in counts:
@@ -138,11 +150,24 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                     event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
             self.assertLess(len(counts[True]), len(counts[False]))
             print(f'Warm game detail statements: live={len(counts[False])}, prepared={len(counts[True])}')
+            statements = []
+            def capture_legacy(conn, cursor, statement, params, context, executemany):
+                statements.append(statement)
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', capture_legacy)
+            try:
+                legacy = await self.detail_read(work_id, 'achievement-catalogue', include_store='true')
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', capture_legacy)
+            self.assertEqual(legacy['catalogue'], achievements['catalogue'])
+            self.assertGreater(len(statements), 0)
+            print(f'Warm game detail and achievement summary statements: split={len(counts[True])+len(statements)}, combined={len(counts[True])}')
             with patch('core.media_details._work_credits', side_effect=AssertionError('Rebuilt warm credits')):
                 warm = (await self.client.get(path)).raise_for_status().json()
                 self.assertEqual(warm, before)
                 self.viewer = self.other
-                self.assertIsNone((await self.client.get(path)).raise_for_status().json()['entry'])
+                other = (await self.client.get(path)).raise_for_status().json()
+                self.assertIsNone(other['entry'])
+                self.assertEqual(other['game_achievement_catalogue'], achievements)
                 self.viewer = None
                 self.assertEqual((await self.client.get(path)).status_code, 403)
             self.viewer = self.user
@@ -287,14 +312,32 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await self.detail_read(work_id, 'achievement-catalogue'))['catalogue']['total'])
         self.assertEqual((await self.detail_read(work_id, 'achievements'))['results'], [])
         self.assertEqual((await self.detail_read(work_id, 'achievement-catalogue', include_store='true'))['catalogue']['total'], 1)
-        public_row = (await self.detail_read(work_id, 'achievements', include_store='true'))['results'][0]
+        from core.config import settings
+        from core.game_metadata import GameMetadata
+        with (
+            patch.object(settings, 'game_detail_read_model', False),
+            patch.object(GameMetadata, 'ensure', AsyncMock(return_value=({'primary_ready':True}, False))),
+            patch('core.game_background.observe_work', AsyncMock()),
+        ):
+            detail = (await self.client.get(f'/catalogue/entities/{work_id}/details')).raise_for_status().json()
+        self.assertEqual(detail['game_achievement_catalogue']['catalogue'],
+                         {'work_id':work_id,'steam_app_id':APP,'total':1,'availability':'complete','definitions_available':True})
+        page = await self.detail_read(work_id, 'achievements', include_store='true')
+        self.assertEqual(page['achievement_catalogue']['catalogue'],detail['game_achievement_catalogue']['catalogue'])
+        self.assertIn('pending',page['achievement_catalogue']['status'])
+        later = await self.detail_read(work_id, 'achievements', include_store='true', offset=1)
+        self.assertIsNone(later['achievement_catalogue'])
+        self.assertEqual(later['steam_app_id'], APP)
+        public_row = page['results'][0]
         self.assertEqual(public_row['app_id'], APP)
         self.assertFalse(public_row['unlocked'])
         self.assertTrue((await self.detail_read(owner_id, 'achievements'))['results'][0]['unlocked'])
         async with self.Session() as db:
             from core.media_details import game_primary_details
             work = await db.get(CatalogueEntity, work_id)
-            self.assertIn({'name': 'Steam', 'url': STORE_URL}, (await game_primary_details(db, work))['sources'])
+            primary = await game_primary_details(db, work)
+            self.assertIn({'name': 'Steam', 'url': STORE_URL}, primary['sources'])
+            self.assertEqual(primary['steam_app_id'], APP)
             db.add(CatalogueIdentity(entity_id=work_id, namespace='steam.app', external_id='42', source='igdb'))
             await db.commit()
             self.assertEqual(await steam_store(db, work), (work, '42'))

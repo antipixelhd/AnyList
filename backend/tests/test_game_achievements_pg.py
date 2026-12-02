@@ -33,6 +33,34 @@ def schema_part(names=('A0','A1','A2')):
 class AchievementDatabaseTests(unittest.IsolatedAsyncioTestCase):
     cleanup=fixture.GamesDatabaseTests.cleanup
 
+    async def test_prepared_summary_reuses_verified_zero_then_admits_one_due_refresh(self):
+        self.source.fetch.side_effect = lambda app,part,stamp: (
+            {'available':True,'total':0,'percentages':{}} if part=='globals' else schema_part(()))
+        with patch.object(settings, 'steam_web_api_key', 'test-only-server-key'):
+            self.assertEqual(await self.service.run(self.base), 'ready')
+            async with self.Session.begin() as db:
+                work = await db.get(CatalogueEntity, self.base)
+                job = await db.scalar(snapshot(JOB, self.base))
+                job.expires_at = now() - timedelta(seconds=1)
+                with patch('core.game_achievements.admit', side_effect=AssertionError('admitted fresh summary')):
+                    ready = await view(db, work, store=(work, '1245620'), enqueue=True, summary=True)
+                self.assertEqual(ready['catalogue']['total'], 0)
+                self.assertFalse(ready['status']['pending'])
+                metadata = dict(work.attributes['achievement_catalogue'])
+                metadata['schema_fetched_at'] = (now() - timedelta(days=8)).isoformat()
+                work.attributes = {**work.attributes, 'achievement_catalogue':metadata}
+            async with self.Session.begin() as db:
+                work = await db.get(CatalogueEntity, self.base)
+                due = await view(db, work, store=(work, '1245620'), enqueue=True, summary=True)
+                self.assertEqual(due['catalogue']['total'], 0)
+                self.assertTrue(due['status']['pending'])
+                job = await db.scalar(snapshot(JOB, self.base))
+                admitted = job.next_attempt_at
+                self.assertIsNotNone(admitted)
+                await view(db, work, store=(work, '1245620'), enqueue=True, summary=True)
+                await db.refresh(job)
+                self.assertEqual(job.next_attempt_at, admitted)
+
     async def test_player_total_changes_survive_older_schema_reads_and_fresh_schema_can_replace_them(self):
         from core.steam_cache import publish_totals
         await self.service.run(self.base)
@@ -211,6 +239,13 @@ class AchievementDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code,200,response.text);self.assertIn('private',response.headers['cache-control'])
         child=await self.client.get(f'/tracking/games/works/{self.child}/achievement-catalogue')
         self.assertEqual(child.json()['status']['state'],'unavailable')
+        async with self.Session.begin() as db:
+            await db.execute(delete(CatalogueIdentity).where(CatalogueIdentity.entity_id==self.base,
+                CatalogueIdentity.namespace=='steam.app'))
+        page=(await self.client.get(f'/tracking/games/works/{self.base}/achievements?include_store=true')).raise_for_status().json()
+        self.assertIsNone(page['steam_app_id'])
+        self.assertIsNone(page['achievement_catalogue']['catalogue']['total'])
+        self.assertEqual(page['achievement_catalogue']['status']['state'], 'unavailable')
         self.viewer.games_access=False
         self.assertEqual((await self.client.get(f'/tracking/games/works/{self.base}/achievement-catalogue')).status_code,403)
         self.viewer=None

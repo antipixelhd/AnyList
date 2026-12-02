@@ -1,5 +1,5 @@
 """Shared Steam achievement catalogue; personal progress remains untouched."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import case,select,update,cast,Text,all_,func
 from sqlalchemy.dialects.postgresql import insert,ARRAY,JSONB
@@ -18,12 +18,35 @@ from models.games import GameAchievement
 
 JOB='game_achievement_job'
 PREFIX='game_achievement_'
+SUMMARY_TTL = timedelta(days=7)
 
 
-async def view(db,work,*,enqueue=False,include_store=False):
+def summary_is_fresh(previous, total):
+    if total is None:
+        return False
+    if settings.steam_web_api_key:
+        if not previous.get('schema_enabled') or previous.get('definitions_stale'):
+            return False
+        stamp = previous.get('schema_fetched_at') or previous.get('global_fetched_at')
+    else:
+        stamp = previous.get('global_fetched_at')
+    if not isinstance(stamp, str):
+        return False
+    try:
+        checked = datetime.fromisoformat(stamp)
+    except ValueError:
+        return False
+    if checked.tzinfo is None:
+        checked = checked.replace(tzinfo=timezone.utc)
+    return checked > now().replace(tzinfo=timezone.utc) - SUMMARY_TTL
+
+
+async def view(db,work,*,enqueue=False,include_store=False,store=None,summary=False):
     owner,app=work,None
     if capabilities(work.attributes).independent:
-        if include_store:
+        if store is not None:
+            owner,app=store
+        elif include_store:
             owner,app=await steam_store(db,work)
         else:
             app=await app_id(db,work)
@@ -33,6 +56,8 @@ async def view(db,work,*,enqueue=False,include_store=False):
     data={'work_id':work.id,'steam_app_id':app,'availability':availability if valid else 'unknown',
         'total':total if valid else None,'definitions_available':definitions if valid else False}
     if not app:return {'catalogue':data,'status':{'state':'unavailable','pending':False,'complete':False}}
+    if summary and valid and summary_is_fresh(previous,total):
+        return {'catalogue':data,'status':{'state':'ready','pending':False,'complete':definitions or total==0}}
     # Installing a key enables schema enrichment immediately, without waiting
     # for a previous keyless capability observation to expire.
     if enqueue and settings.steam_web_api_key and (not previous.get('schema_enabled') or previous.get('definitions_stale')):
@@ -59,7 +84,7 @@ class GameAchievements(GameRatings):
         super().__init__(factory,source)
         self.parts=('globals','schema') if self.source.key else ('globals',)
 
-    def retention(self,part):return timedelta(hours=6) if part=='globals' else timedelta(days=7)
+    def retention(self,part):return timedelta(hours=6) if part=='globals' else SUMMARY_TTL
 
     async def publish_component(self,db,work,app,part,value):
         if not capabilities(work.attributes).independent:raise catalogue.IdentityConflict('Achievements require an independent game')

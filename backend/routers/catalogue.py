@@ -365,7 +365,7 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
                 game_document = document.payload
             else:
                 game_read_model.schedule(background, db.bind, work.id)
-    try:data=await catalogue_title(db, work, current_user.id if current_user else None,store_country=country,enqueue_offers=True,enqueue_ratings=True,enqueue_info=True,identities=identities,game_document=game_document)
+    try:data=await catalogue_title(db, work, current_user.id if current_user else None,store_country=country,enqueue_offers=True,enqueue_ratings=True,enqueue_info=True,enqueue_achievements=True,identities=identities,game_document=game_document)
     except ProviderError as error:raise safe_error(error) from None
     if work.kind=='game':
         if bundle_redirect:data['game_bundle_redirect']=True

@@ -368,12 +368,12 @@ async def game_primary_details(db, work):
     from core.game_children import has_children
     from core.game_edition_sources import steam_store
     _, app = await steam_store(db, work, identities)
-    return {**primary_details(work), 'has_game_children':await has_children(db,work),
+    return {**primary_details(work), 'has_game_children':await has_children(db,work), 'steam_app_id':app,
         'sources':game_source_links(work,sources,identities,app=app), 'releases':await game_releases(db, work)}
 
 
 async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enqueue_offers=False,enqueue_ratings=False,
-                          enqueue_info=False,identities=None, game_document=None):
+                          enqueue_info=False,enqueue_achievements=False,identities=None, game_document=None):
     if game_document is None:
         details = await work_details(db, work)
     else:
@@ -428,6 +428,10 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
                 personal['game_newer_editions'] = edition_data
         from core.game_ratings import view as ratings_view
         store=await steam_store(db,work,identities)
+        if viewer_id and caps.independent:
+            from core.game_achievements import view as achievements_view
+            personal['game_achievement_catalogue'] = await achievements_view(
+                db,work,store=store,summary=True,enqueue=enqueue_achievements)
         ratings=await ratings_view(db,work,identities=identities,enqueue=enqueue_ratings,store=store)
         personal['game_ratings']=ratings['ratings'];personal['game_rating_status']=ratings['status']
     if work.kind == 'book':

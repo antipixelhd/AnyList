@@ -9,10 +9,75 @@ function fixture(fetcher,options){
   globalThis.setTimeout=(callback,ms)=>{const timer={callback,ms};timers.push(timer);return timer;};
   globalThis.clearTimeout=timer=>{const index=timers.indexOf(timer);if(index>=0)timers.splice(index,1);};
   const events=new EventTarget();
-  watchAchievementCatalogue(7,controller.signal,data=>applied.push(data),events,options);
+  const {resume,accept}=watchAchievementCatalogue(7,controller.signal,data=>applied.push(data),events,options);
   const settle=()=>new Promise(setImmediate);
-  return {applied,timers,controller,settle,primary(id=7){events.dispatchEvent(new CustomEvent('anylist:game-primary',{detail:{type:'game',id}}));},async tick(){timers.shift()?.callback();await settle();},cleanup(){controller.abort();Object.assign(globalThis,original);}};
+  return {applied,timers,controller,settle,resume,accept,primary(id=7,steamApp){
+    const detail={type:'game',id,...(steamApp===undefined?{}:{steam_app_id:steamApp})};
+    events.dispatchEvent(new CustomEvent('anylist:game-primary',{detail}));
+  },async tick(){timers.shift()?.callback();await settle();},cleanup(){controller.abort();Object.assign(globalThis,original);}};
 }
+
+test('a prepared summary, including verified zero, skips the overview request',async()=>{
+  for(const total of [0,42]){
+    let calls=0;
+    const f=fixture(()=>{calls++;},{initial:{catalogue:{work_id:7,total},status:{state:'ready',pending:false}}});
+    try{
+      f.primary();f.resume();await f.settle();
+      assert.equal(calls,0);
+      assert.equal(f.applied[0].total,total);
+      assert.equal(f.timers.length,0);
+    }finally{f.cleanup();}
+  }
+});
+
+test('a usable stale summary polls only when exposed, while missing totals retain automatic recovery',async()=>{
+  for(const total of [null,0,42]){
+    let visible=false,calls=0;
+    const f=fixture(async()=>{calls++;return Response.json({catalogue:{work_id:7,total:45},status:{state:'ready'}});},
+      {initial:{catalogue:{work_id:7,total},status:{pending:true,retry_after:4}},shouldPoll:data=>data.total==null||visible});
+    try{
+      f.primary();assert.equal(calls,0);
+      assert.equal(f.timers.length,total==null?1:0);
+      visible=true;f.resume();f.resume();
+      assert.equal(f.timers.length,1);assert.equal(f.timers[0].ms,4000);
+      await f.tick();
+      assert.equal(calls,1);assert.equal(f.applied.at(-1).total,45);
+    }finally{f.cleanup();}
+  }
+});
+
+test('a first-page refresh status or a changed Steam binding can resume a seeded watcher',async()=>{
+  let calls=0,finish;
+  const ready={catalogue:{work_id:7,steam_app_id:'12',total:42},status:{state:'ready'}};
+  const f=fixture(()=>++calls===1?new Promise(resolve=>{finish=resolve;}):Response.json({
+    catalogue:{work_id:7,steam_app_id:'13',total:42},status:{state:'ready'},
+  }),{initial:ready,includeStore:true});
+  try{
+    f.primary(7,'12');assert.equal(calls,0);
+    f.accept({...ready,status:{state:'pending',pending:true,retry_after:5}});
+    assert.equal(f.timers[0].ms,5000);
+    await f.tick();assert.equal(calls,1);
+    f.primary(7,'13');
+    assert.equal(f.applied.at(-1).steam_app_id,'13');
+    assert.equal(f.applied.at(-1).total,null);
+    finish(Response.json({...ready,catalogue:{...ready.catalogue,total:99}}));
+    await f.settle();
+    assert.equal(calls,2);assert.equal(f.applied.at(-1).total,42);
+    assert(!f.applied.some(data=>data.total===99));
+  }finally{f.cleanup();}
+});
+
+test('a first page from a different app invalidates a late catalogue read for the old app',async()=>{
+  let finish;
+  const previous={catalogue:{work_id:7,steam_app_id:'12',total:42},status:{state:'pending',pending:true}};
+  const f=fixture(()=>new Promise(resolve=>{finish=resolve;}),{initial:previous,includeStore:true});
+  try{
+    await f.tick();
+    f.accept({catalogue:{work_id:7,steam_app_id:null,total:null},status:{state:'unavailable'}});
+    finish(Response.json({...previous,status:{state:'ready'}}));await f.settle();
+    assert.equal(f.applied.at(-1).steam_app_id,null);assert.equal(f.timers.length,0);
+  }finally{f.cleanup();}
+});
 
 test('only the detail catalogue request opts into the related Steam catalogue',async()=>{
   for(const includeStore of [false,true]){
