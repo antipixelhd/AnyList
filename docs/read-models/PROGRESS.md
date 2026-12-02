@@ -210,6 +210,15 @@
 
 - [Beta deployment of `aae9a91c`](https://github.com/antipixelhd/AnyList/actions/runs/46953726270) succeeded. Signed-in direct visits to the [Games list](https://beta.anylist.win/user/antipixel/games) showed 135 entries at both 1440 × 900 and 390 × 844, with zero idle index requests. Scrolling 5,000 pixels fetched offset 100 exactly once with HTTP 200 at each width. Status remains in progress. Next compare the Movies candidates through their normal route, including public list notes and owner-only streaming library state.
 
+### 2.6.1.6 Movies window comparison
+
+**Status** In progress. No owner approval is due.
+
+- From beta `9dbb5cc0`, bounded Movies windows now have a one-statement composed path. It checks access and selects the requested rows before loading artwork, list notes and owner editor/library state. The compact index retains its existing publisher. The composed path works above the preparation caps and sees committed edits immediately. The feature switch provides rollback. No schema change.
+- On the same 400-title fixture, settled owner/visitor list SQL fell from 8/7 to 1. In the existing 100-row benchmark the reviewed candidate preserved result identity and the 77,941-byte payload. Owner, visitor and guest JSON matched the live reference for four sorts at the first two 20-row offsets. Three focused PostgreSQL checks passed for notes, metadata-only tagline, current visibility, editor library and index overflow. Sol approved in two rounds after S1 restored the metadata-only tagline.
+- At 1,500 titles an indexed membership/facet prototype reduced median 20-row owner latency from 27.49 to 16.52 ms. Single-row edit medians were 4.16/4.39 ms and 100-row edit medians were 50.90/31.20 ms (composed/prepared). Six samples per edit size and synthetic status changes only. Both arms reflected the committed edits. This prototype holds prepared rows for a static catalogue; it does not yet qualify production publication on upstream changes. Retain the composed path for baseline delivery and fallback while evaluating shared prepared facts for Movies, Series and combined lists.
+- Replay and measurements are archived in `~/.local/share/anylist-stress-evidence/read-models/movie-window-9dbb5cc0/movies.tar.gz`, SHA-256 `d4f10c5bef3a3468727bee57455c8ce7086c28f7d970341927a5eb56b9ceff0c`. Next verify the deployed Movies page, then compare Series and combined membership and row projections with current season placement, release boundaries and source invalidation.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.

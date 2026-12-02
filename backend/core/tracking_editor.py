@@ -60,30 +60,37 @@ async def attach_editor_context(db, viewer, results, *, media_rows=None, tracked
                 CollectionFile.connection_id.isnot(None)))).scalars().all())
     for row in results:
         cached = by_id.get(row.get("id")) or by_external.get((row["type"], row.get("tmdb_id")))
-        if cached:
-            row["id"] = cached.id
-            background = screen_backdrop(cached)
-            row["backdrop"] = background["backdrop"]
-            if media_rows is not None:
-                if background["backdrop_fallbacks"]:
-                    row["backdrop_fallbacks"] = background["backdrop_fallbacks"]
-                status = background["background_status"]
-                row["background_status"] = {key: value for key, value in status.items() if value}
-            row["poster"] = row.get("poster") or cached.poster_path
-        entry, favorite = tracked_rows.get(row.get('id'), (None, False))
-        row['favorite'] = favorite or bool(entry and entry.favorite)
-        row["entry"] = {
-            "status": entry.status, "progress": entry.progress,
-            "manual_score": entry.manual_score, "rating_mode": entry.rating_mode,
-            "score": effective_score(entry.rating_mode, entry.manual_score, entry.season_scores),
-            "season_scores": entry.season_scores, "favorite": row['favorite'],
-            "start_date": entry.start_date, "finish_date": entry.finish_date,
-            "rewatch_count": entry.rewatch_count, "notes": entry.notes,
-        } if entry else None
-        row["list_status"] = entry.status if entry else None
-        row["score"] = row["entry"]["score"] if entry else None
-        row["rating_mode"] = entry.rating_mode if entry else "manual"
-        row["editor_library"] = {
-            "available": available,
-            "desired": intents.get(row.get("id"), row.get("id") in observed),
-        }
+        identifier = cached.id if cached else row.get('id')
+        entry, favorite = tracked_rows.get(identifier, (None, False))
+        apply_editor_context(row, cached, entry, favorite, available=available,
+                             desired=intents.get(identifier, identifier in observed),
+                             include_background=media_rows is not None)
+
+
+def apply_editor_context(row, cached, entry, favorite, *, available, desired, include_background):
+    if cached:
+        row["id"] = cached.id
+        background = screen_backdrop(cached)
+        row["backdrop"] = background["backdrop"]
+        if include_background:
+            if background["backdrop_fallbacks"]:
+                row["backdrop_fallbacks"] = background["backdrop_fallbacks"]
+            status = background["background_status"]
+            row["background_status"] = {key: value for key, value in status.items() if value}
+        row["poster"] = row.get("poster") or cached.poster_path
+    row['favorite'] = favorite or bool(entry and entry.favorite)
+    row["entry"] = {
+        "status": entry.status, "progress": entry.progress,
+        "manual_score": entry.manual_score, "rating_mode": entry.rating_mode,
+        "score": effective_score(entry.rating_mode, entry.manual_score, entry.season_scores),
+        "season_scores": entry.season_scores, "favorite": row['favorite'],
+        "start_date": entry.start_date, "finish_date": entry.finish_date,
+        "rewatch_count": entry.rewatch_count, "notes": entry.notes,
+    } if entry else None
+    row["list_status"] = entry.status if entry else None
+    row["score"] = row["entry"]["score"] if entry else None
+    row["rating_mode"] = entry.rating_mode if entry else "manual"
+    row["editor_library"] = {
+        "available": available,
+        "desired": desired,
+    }

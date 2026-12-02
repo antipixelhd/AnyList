@@ -1221,6 +1221,11 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
         offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 100):
     from core import list_categories, profile_list_read_model, screen_list
     from core.tracking_access import profile_header
+    if media_type == 'movie' and profile_list_read_model.enabled():
+        from core import movie_profile_window
+        response.headers['Cache-Control'] = 'private, no-store'
+        return await movie_profile_window.window(db, username, viewer, status=status, sort=sort, q=q, genre=genre,
+                                               year=year, favorites=favorites, offset=offset, limit=limit)
     user, owner = await profile_access(db, username, viewer)
     response.headers['Cache-Control'] = 'private, no-store'
     placements = {}

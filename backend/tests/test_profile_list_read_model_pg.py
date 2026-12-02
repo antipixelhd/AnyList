@@ -69,6 +69,7 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(cold['results']), 1)
         self.assertEqual(cold['results'][0]['entry']['notes'], 'Live list note')
         self.assertTrue(cold['results'][0]['entry']['favorite'])
+        await self.read('index')
         initial = await self.document()
         self.assertEqual(initial.revision, 1)
         self.assertNotIn('Live list note', str(initial.payload))
@@ -91,6 +92,43 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
         blocked = await self.client.get(f'{self.root}/list')
         self.assertEqual(blocked.status_code, 403)
         self.assertNotIn('Live list note', blocked.text)
+
+    async def test_movie_window_is_one_statement_with_current_library_and_public_notes(self):
+        from sqlalchemy import event
+        from models import MediaServerConnection
+        from models.streaming_library import StreamingLibraryIntent
+
+        async with self.Session.begin() as db:
+            db.add(MediaServerConnection(user_id=self.user_id, name='test', type='stremio', url='https://example.test', token='fixture'))
+            db.add(StreamingLibraryIntent(user_id=self.user_id, media_id=self.media_id, desired=True))
+            movie = await db.get(Media, self.media_id)
+            movie.tagline = None
+            movie.tmdb_data = {'tagline': 'Metadata tagline', 'genres': [{'name': 'Drama'}], '_anylist_artwork_preview':
+                               {'image': 'https://artworks.thetvdb.com/fixture.jpg'}}
+            tracked = await db.scalar(select(TrackedEntry).where(TrackedEntry.media_id == movie.id))
+            tracked.notes = 'Visible with this list'
+        for viewer in (self.viewer, None):
+            self.viewer = viewer
+            for params in ({'genre':'Drama'}, {'sort':'progress'}, {'q':'%'}, {'offset':100}):
+                with patch.object(profile_list_read_model, 'enabled', return_value=False):
+                    expected = await self.read('list', **params)
+                calls = []
+                def capture(conn, cursor, statement, parameters, context, many):
+                    calls.append(statement)
+                event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+                try:
+                    actual = await self.read('list', **params)
+                finally:
+                    event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+                self.assertEqual(actual, expected)
+                self.assertEqual(len(calls), 1)
+                for card in actual['results']:
+                    self.assertEqual(card['tagline'], 'Metadata tagline')
+                    self.assertEqual(card['notes'], 'Visible with this list')
+                    if viewer:
+                        self.assertEqual(card['editor_library'], {'available': True, 'desired': True})
+                    else:
+                        self.assertNotIn('editor_library', card)
 
     async def test_authoritative_changes_invalidate_whole_membership_on_commit(self):
         before = await self.read('index')
@@ -138,6 +176,7 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
             second = await self.read('list', offset=1, limit=1)
             self.assertEqual(first['total'], 2)
             self.assertEqual([row['id'] for row in first['results'] + second['results']], [extra_id, self.media_id])
+            await self.read('index')
             self.assertIsNone((await self.document()).payload['members'])
             async with self.Session.begin() as db:
                 await db.execute(delete(Media).where(Media.id == extra_id))
