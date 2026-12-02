@@ -13,9 +13,10 @@ from core import list_categories, screen_list_facts, season_completion, season_r
 from core.episode_release import EpisodeRelease
 from core.tracking_access import anime_is_visible
 from core.tracking_rules import effective_score
-from models import Media, Rating, Show, ShowEpisodePosition, WatchEvent
-from models.base import MediaType
+from models import Collection, CollectionFile, Media, MediaServerConnection, Rating, Show, ShowEpisodePosition, WatchEvent
+from models.base import CollectionSource, MediaType
 from models.seasons import SeasonTracking, SeriesSeason
+from models.streaming_library import StreamingLibraryIntent
 from models.tracking import MediaFavorite, TrackedEntry
 
 ScreenScope = Literal['movie', 'series', 'all']
@@ -80,6 +81,25 @@ async def completed_movies(db, user_id, ids):
         WatchEvent.media_id == any_(literal(ids, type_=ARRAY(Integer))), WatchEvent.completed.is_(True)).distinct())) if ids else set()
 
 
+def window_card_overlays(query, user_id, scope, owner):
+    if scope != 'series':
+        completed = select(WatchEvent.id).where(WatchEvent.user_id == user_id,
+            WatchEvent.media_id == Media.id, WatchEvent.completed.is_(True)).exists()
+        query = query.add_columns(((Media.media_type == MediaType.movie) & completed).label('movie_completed'))
+    if owner:
+        available = select(MediaServerConnection.id).where(MediaServerConnection.user_id == user_id,
+            MediaServerConnection.type.in_(('stremio', 'nuvio'))).exists()
+        intent = select(StreamingLibraryIntent.desired).where(StreamingLibraryIntent.user_id == user_id,
+            StreamingLibraryIntent.media_id == Media.id).scalar_subquery()
+        observed = select(Collection.media_id).join(CollectionFile, CollectionFile.collection_id == Collection.id).where(
+            Collection.user_id == user_id, Collection.media_id == Media.id,
+            CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)),
+            CollectionFile.connection_id.is_not(None)).exists()
+        query = query.add_columns(available.label('library_available'),
+            case((available, func.coalesce(intent, observed)), else_=False).label('library_desired'))
+    return query
+
+
 async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=None, placements=None, *, show_anime=None):
     query = membership(user_id, scope, (TrackedEntry, Media, MediaFavorite.media_id))
     if not owner:
@@ -90,6 +110,7 @@ async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=N
         if not ids:
             return []
         query = query.where(Media.id.in_({media_id_for_row(identifier) for identifier in ids}))
+        query = window_card_overlays(query, user_id, scope, owner)
     loaded = (await db.execute(query.order_by(Media.title, Media.id))).all()
     if show_anime is None:
         show_anime = await anime_is_visible(db)
@@ -103,7 +124,10 @@ async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=N
             entry['has_season_ratings'] = bool(row.has_season_ratings or any(
                 int(number) > 0 and score and score > 0 for number, score in (tracked.season_scores or {}).items()))
         entries.append(entry)
-    watched_movies = await completed_movies(db, user_id, [row[1].id for row in loaded if row[1].media_type == MediaType.movie])
+    if ids is None:
+        watched_movies = await completed_movies(db, user_id, [row[1].id for row in loaded if row[1].media_type == MediaType.movie])
+    else:
+        watched_movies = {row[1].id for row in loaded if row.movie_completed} if scope != 'series' else set()
     history = await episode_history(db, user_id, [row[1].tmdb_data or {} for row in loaded if row[1].media_type == MediaType.series])
     today = date.today()
     for entry, row in zip(entries, loaded):
@@ -115,9 +139,15 @@ async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=N
             project_series(entry, media, history(media.tmdb_data or {}), today, owner,
                            latest_activity=row[0].latest_episode_activity)
     if owner:
-        from core.tracking_editor import attach_editor_context
-        await attach_editor_context(db, viewer, entries, media_rows=[row[1] for row in loaded],
-            tracked_rows={media.id: (tracked, favorite is not None) for tracked, media, favorite in loaded})
+        from core.tracking_editor import apply_editor_context, attach_editor_context
+        if ids is None:
+            await attach_editor_context(db, viewer, entries, media_rows=[row[1] for row in loaded],
+                tracked_rows={media.id: (tracked, favorite is not None) for tracked, media, favorite in loaded})
+        else:
+            for entry, row in zip(entries, loaded):
+                tracked, media, favorite = row[:3]
+                apply_editor_context(entry, media, tracked, favorite is not None, available=row.library_available,
+                                     desired=row.library_desired, include_background=True)
         for entry in entries:
             if entry['type'] == 'series' and entry['entry']:
                 entry['entry'].update(progress=entry['progress'], season_position=entry.get('season_position'))

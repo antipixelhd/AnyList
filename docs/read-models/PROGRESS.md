@@ -247,6 +247,14 @@
 - A query that also bundled selected-card episode evidence reduced transfer from 145 result rows to 25. The 400-title Series owner median rose from 53.8 to 85.1 ms. The candidate was kept as a disposable experiment. An indexed episode-identity projection gave mixed results at 1,500 titles. The archive contains replay, deployed browser evidence, both timings and the discarded query. `~/.local/share/anylist-stress-evidence/read-models/screen-facts-00654fdd/context.tar.gz`, SHA-256 `e6d08fe4d77e5aae048f1880ff44cb466446dea1dd40a726e762628e11896e90`.
 - Next verify the context deployment. Co-load the simple owner and movie card facts independently of episode aggregation, then compare bounded delivery over indexed placements with the current live path. The Series/combined one-statement target and owner gate remain open.
 
+### 2.6.1.6 Selected screen card overlays
+
+**Status** In progress. No owner approval is due.
+
+- [Beta deployed profile-context batching `257f499b`](https://github.com/antipixelhd/AnyList/actions/runs/46965019027). Bounded card reads now co-load movie completion and live owner streaming-library state. The existing editor presenter still supplies the response. A committed explicit removal takes precedence over an observed match. Guest and visitor cards have no editor library state.
+- Paired 20-row Series and combined route samples on 400-title fixtures matched full response hashes. Owner SQL changed from 6 to 5 and visitor SQL stayed at 5. This run established no latency or capacity improvement. Eleven focused PostgreSQL tests and a configured-library regression passed. Sol approved in one round.
+- Replay and measurements in `~/.local/share/anylist-stress-evidence/read-models/screen-facts-00654fdd/overlays.tar.gz`, SHA-256 `f9ec08a90e5648f05dcc489f3a9c94d8a4106e49344b496fe4232e4680b80b0e`. Next verify deployment and finish the indexed placement comparison, including the committed-edit fallback. The single-statement Series and combined contract is still open.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.

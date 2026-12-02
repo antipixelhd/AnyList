@@ -130,6 +130,32 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertNotIn('editor_library', card)
 
+    async def test_combined_window_uses_current_owner_library_intent_over_observation(self):
+        from models import Collection, CollectionFile, MediaServerConnection
+        from models.base import CollectionSource
+        from models.streaming_library import StreamingLibraryIntent
+
+        async with self.Session.begin() as db:
+            connection = MediaServerConnection(user_id=self.user_id, type='stremio', name='Library',
+                                               url='https://example.test', token='fixture')
+            collection = Collection(user_id=self.user_id, media_id=self.media_id)
+            db.add_all([connection, collection])
+            await db.flush()
+            db.add(CollectionFile(collection_id=collection.id, connection_id=connection.id, source=CollectionSource.stremio))
+        url = f'{self.root.rsplit("/", 1)[0]}/all/list'
+
+        async def card():
+            response = await self.client.get(url)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()['results'][0]
+
+        self.assertEqual((await card())['editor_library'], {'available': True, 'desired': True})
+        async with self.Session.begin() as db:
+            db.add(StreamingLibraryIntent(user_id=self.user_id, media_id=self.media_id, desired=False))
+        self.assertEqual((await card())['editor_library'], {'available': True, 'desired': False})
+        self.viewer = None
+        self.assertNotIn('editor_library', await card())
+
     async def test_authoritative_changes_invalidate_whole_membership_on_commit(self):
         before = await self.read('index')
         self.assertEqual(before['results'][0][2:5], ['completed', 8, 1])
