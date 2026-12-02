@@ -12,6 +12,8 @@ Minimize the total work for a settled warm journey across the initial page, norm
 
 Keep the initial payload focused on the first view and availability of other sections. Aim for one data request on first open of an optional section and reuse its results on return. Measure before bundling its rows with the initial page.
 
+Target one SQL statement for the complete settled, authorized Games Overview read, including the regional quote and any required viewer overlay. [2.7.8](2.7-home.md#278-one-statement-games-overview) owns that delivery target. Measure the full browser journey separately, including session validation and due work.
+
 | Phase | Required reference | Exit |
 | --- | --- | --- |
 | 1. Define boundaries and hand off | [1.1 Route decisions](1.1-routes.md), [1.2 Refresh rules](1.2-refresh.md), [1.3 Acceptance](1.3-acceptance.md) | Owner approves coverage, route-and-method dispositions, field policies, budgets and milestones. |
