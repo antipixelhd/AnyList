@@ -83,7 +83,7 @@ async def detail_snapshots(db, entity_id, fields):
         .order_by(scoped.c.fetched_at.desc().nullslast()).limit(6))).all()
 
 
-async def _work_credits(db, work, projection_sources):
+async def _work_credits(db, work, projection_sources, *, include_game_characters=True):
     if work.kind=='game':
         from core.game_credit_projection import displayed_credits
         credits=await displayed_credits(db,work.id)
@@ -125,13 +125,10 @@ async def _work_credits(db, work, projection_sources):
             'attributes':credit.attributes,'source':(credit,person)} for credit,person in credits])
         credits=[row['source'] for row in selected]
     game_performances,game_characters={},[]
-    game_character_status=None
     if work.kind=='game':
         from core.game_credit_projection import character_projection
         game_performances,game_characters=await character_projection(db,work.id,
             [(credit,canonical[person.id]) for credit,person in credits], projection_sources=projection_sources)
-        if projection_sources is None:
-            game_character_status = await game_character_readiness(db, work.id)
     studio_ids = {canonical[person.id].id for c, person in credits if c.role == 'producer'}
     from core.screen_cast import complete_cast_works, preferred_cast
     if work.kind in ('movie', 'series'):
@@ -217,12 +214,13 @@ async def _work_credits(db, work, projection_sources):
             if total:
                 row['episode_total'] = total
     return {'people': list(people.values()), 'organizations': list(organizations.values()),
-            **({'game_characters': game_characters, 'game_character_status': game_character_status}
-               if work.kind == 'game' else {})}
+            **({'game_characters': game_characters}
+               if work.kind == 'game' and include_game_characters else {})}
 
 
-async def work_details(db, work, *, extras=True, include_related=True, include_people=True, projection_sources=None):
-    credits = await _work_credits(db, work, projection_sources) if work and include_people else {
+async def work_details(db, work, *, extras=True, include_related=True, include_people=True, projection_sources=None,
+                       include_game_characters=True):
+    credits = await _work_credits(db, work, projection_sources, include_game_characters=include_game_characters) if work and include_people else {
         'people': [], 'organizations': [],
     }
     if work is None:
@@ -255,25 +253,6 @@ async def work_details(db, work, *, extras=True, include_related=True, include_p
         **(movie_financials(attrs, *({'budget': row.budget, 'revenue': row.revenue}
             for row in snapshots if row.provider == 'tmdb')) if work.kind == 'movie' else {}),
         'sources': list({source['url']: source for source in sources}.values()), 'countries': attrs.get('countries') or []}
-
-
-async def game_character_readiness(db, work_id):
-    from core.game_imdb_enrichment import now
-
-    header = (await db.execute(select(MetadataSnapshot.coverage['characters_complete'].as_boolean(),
-        MetadataSnapshot.fetched_at, MetadataSnapshot.lease_until, MetadataSnapshot.next_attempt_at,
-        MetadataSnapshot.error_code).where(MetadataSnapshot.entity_id == work_id,
-            MetadataSnapshot.provider == 'igdb', MetadataSnapshot.kind == 'game')
-        .order_by(MetadataSnapshot.fetched_at.desc().nullslast(), MetadataSnapshot.id.desc()).limit(1))).one_or_none()
-    result = {'complete': False, 'source': 'igdb', 'coverage': 'retrieved_connection', 'fetched_at': None}
-    if header:
-        complete, fetched_at, lease_until, next_attempt, error = header
-        stamp = now()
-        pending = bool((lease_until and lease_until > stamp) or next_attempt)
-        result.update(fetched_at=fetched_at, pending=pending, complete=bool(complete and not pending and not error),
-            retry_after=max(2, min(3600, int((next_attempt - stamp).total_seconds()) + 1)) if next_attempt else 2,
-            error=error)
-    return result
 
 
 def primary_details(work,artwork=None):
@@ -373,13 +352,15 @@ async def game_primary_details(db, work):
 
 
 async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enqueue_offers=False,enqueue_ratings=False,
-                          enqueue_info=False,enqueue_achievements=False,identities=None, game_document=None):
+                          enqueue_info=False,enqueue_achievements=False,identities=None, game_document=None,
+                          related_edges=None):
+    from core.media_related import catalogue_related
     if game_document is None:
-        details = await work_details(db, work)
+        details = await work_details(db, work, include_game_characters=False, include_related=related_edges is None)
     else:
-        from core.media_related import catalogue_related
-        details = {**game_document['details'], **await catalogue_related(db, work.id, work.kind),
-                   'game_character_status': await game_character_readiness(db, work.id)}
+        details = dict(game_document['details'])
+    if game_document is not None or related_edges is not None:
+        details.update(await catalogue_related(db, work.id, work.kind, edges=related_edges))
     attrs = work.attributes or {}
     legacy_game_date = (work.kind=='game' and attrs.get('release_date_projection')!=GAME_RELEASE_VERSION
         and (work.field_sources or {}).get('attributes.release_date')=='igdb')
@@ -411,7 +392,7 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
             except HTTPException:
                 pass  # Preserve metadata pages while an uncertain base is resolved.
         personal = {'subject': {'kind': 'game', 'catalogue_id': work.id}, 'game_class': caps.game_class,
-            'has_game_children': await has_children(db,work),
+            'has_game_children': game_document['has_game_children'] if game_document is not None else await has_children(db,work),
             'base_work_id': base.id if base else None,
             'base_game': {'id': base.id, 'title': base.name, 'image_url': image(base.image_url)} if base else None,
             'game_state': state.model_dump(mode='json') if state else None,

@@ -1,18 +1,33 @@
 """Game estimates use verified identity, shared jobs and private-safe routes."""
 import asyncio
 import unittest
-from datetime import timedelta
+from datetime import date,timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from sqlalchemy import select,func
 
 import test_games_pg as fixture
-from core.game_time_to_beat import GameTimeToBeat,JOB,COMPONENT,view,snapshot,normalized
+from core.game_time_to_beat import GameTimeToBeat,JOB,COMPONENT,view,snapshot,normalized,refresh_interval
 from core.game_imdb_enrichment import now
 from core.catalogue_providers import ProviderError
 from models.catalogue import CatalogueEntity,CatalogueIdentity,MetadataSnapshot
 from models.games import GameEntry
+
+
+class EstimateFreshnessTests(unittest.TestCase):
+    def test_shorter_refresh_for_recent_and_missing_releases(self):
+        today = date(2026, 12, 2)
+        work = SimpleNamespace(attributes={})
+        for release, complete, empty in (
+            ('2026-12-20', 7, 2), ('2026-10-01', 7, 2), ('2026-11', 7, 2),
+            ('2024-06-01', 30, 7), ('2014', 30, 7), ('2026', 14, 7),
+        ):
+            work.attributes['release_date'] = release
+            self.assertEqual(refresh_interval(work, True, today), timedelta(days=complete))
+            self.assertEqual(refresh_interval(work, False, today), timedelta(days=empty))
+        work.attributes = {'release_date':'2026','release_date_precision':'quarter','release_quarter':4}
+        self.assertEqual(refresh_interval(work, False, today), timedelta(days=2))
 
 
 @unittest.skipUnless(fixture.URL,'Requires explicit disposable Games PostgreSQL')

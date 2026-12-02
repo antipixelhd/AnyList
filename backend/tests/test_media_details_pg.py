@@ -575,9 +575,9 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
             data=await work_details(db,work,extras=False)
             self.assertEqual(data['game_characters'][0]['name'],'The Knight');self.assertEqual(data['game_characters'][0]['performers'],[])
-            self.assertFalse(data['game_character_status']['complete']);self.assertNotIn('SENTINEL',str(data))
+            self.assertNotIn('game_character_status',data);self.assertNotIn('SENTINEL',str(data))
             record=await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.entity_id==work.id));record.coverage={'characters_complete':True};await db.commit()
-            self.assertTrue((await work_details(db,work,extras=False))['game_character_status']['complete'])
+            self.assertNotIn('game_character_status',await work_details(db,work,extras=False))
 
     async def test_game_details_use_stored_releases_relations_prices_and_safe_artwork(self):
         async with self.Session() as db:

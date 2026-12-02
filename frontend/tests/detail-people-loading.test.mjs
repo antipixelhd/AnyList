@@ -4,8 +4,8 @@ import {detailPeopleLoading,gameCreditsReady,waitForDetailPortraits} from '../sr
 
 test('warm game credits can reuse delivered credits while pending sources still trigger a read',()=>{
   const ready={state:'ready',pending:false};
-  assert.equal(gameCreditsReady(false,ready,{pending:false}),true);
-  assert.equal(gameCreditsReady(false,ready,{pending:true}),false);
+  assert.equal(gameCreditsReady(false,ready),true);
+  assert.equal(gameCreditsReady(false,{state:'pending',pending:true}),false);
   assert.equal(gameCreditsReady(false,{...ready,error:'unavailable'}),false);
   assert.equal(gameCreditsReady(true,ready),false);
   assert.equal(gameCreditsReady(false,undefined),false);
@@ -22,7 +22,7 @@ test('settled game crew does not wait or show an error for optional character re
       {selected:()=>selected,needed:()=>true,primaryReady:async()=>{},warm:()=>{},source:{people:'/game/credits'}});
     await resource.characters();assert.equal(states.at(-1),'ready');
     selected=true;
-    await resource.characters();assert.equal(calls,2);assert.equal(states.at(-1),'retry');
+    await resource.characters();assert.equal(calls,2);assert.equal(states.at(-1),'ready');
   }finally{controller.abort();globalThis.fetch=nativeFetch;}
 });
 

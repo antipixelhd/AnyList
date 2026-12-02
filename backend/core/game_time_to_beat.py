@@ -1,7 +1,7 @@
 """IGDB completion estimates, separate from recorded personal playing time."""
 import asyncio
 import uuid
-from datetime import timedelta,timezone
+from datetime import date,timedelta,timezone
 
 from sqlalchemy import or_,select,update
 
@@ -10,6 +10,7 @@ from core.catalogue_providers import ProviderError
 from core.game_browse_sources import GameBrowseSources,positive
 from core.game_edition_sources import BUNDLE_EDITION, edition_sources_unknown, original_game
 from core.game_imdb_enrichment import now,snapshot as metadata,request as admit,status as job_status
+from core.game_release_dates import bounds
 from core.game_types import capabilities
 from models.catalogue import CatalogueEntity,CatalogueIdentity,MetadataSnapshot
 
@@ -23,10 +24,11 @@ _slots=asyncio.Semaphore(2)
 def snapshot(kind,work_id):return metadata(kind,work_id,provider='igdb')
 
 
-async def primary_id(db,work):
+async def primary_id(db,work,identities=None):
     if work.kind!='game' or not capabilities(work.attributes).searchable:return None
-    ids=set(await db.scalars(select(CatalogueIdentity.external_id).where(
-        CatalogueIdentity.entity_id==work.id,CatalogueIdentity.namespace=='igdb.game')))
+    ids=({row.external_id for row in identities if row.namespace=='igdb.game'} if identities is not None else
+         set(await db.scalars(select(CatalogueIdentity.external_id).where(
+             CatalogueIdentity.entity_id==work.id,CatalogueIdentity.namespace=='igdb.game'))))
     primary=str((work.attributes or {}).get('igdb_id') or '')
     native=primary if primary in ids else next(iter(ids)) if len(ids)==1 and not primary else None
     return native if native and native.isdecimal() and positive(int(native)) else None
@@ -68,11 +70,25 @@ async def estimate_status(db, work, native, enqueue):
     return await (admit(db,work.id,kind=JOB,provider='igdb',entity_id=work.id) if enqueue else job_status(db,work.id,kind=JOB,provider='igdb'))
 
 
-async def view(db,work,*,enqueue=False):
+def refresh_interval(work, complete, today):
+    interval = bounds(work.attributes or {})
+    if interval:
+        first, last = (date.fromisoformat(value) for value in interval)
+        recent_start, recent_end = today - timedelta(days=90), today + timedelta(days=30)
+        if recent_start <= first <= last <= recent_end:
+            return timedelta(days=7 if complete else 2)
+        if last < recent_start or first > recent_end:
+            return timedelta(days=30 if complete else 7)
+    return timedelta(days=14 if complete else 7)
+
+
+async def view(db,work,*,enqueue=False,identities=None):
     edition_id = (work.attributes or {}).get(BUNDLE_EDITION)
     if edition_id:
-        work = await db.get(CatalogueEntity,edition_id) or work
-    native=await primary_id(db,work)
+        edition = await db.get(CatalogueEntity,edition_id)
+        if edition is not None:
+            work, identities = edition, None
+    native=await primary_id(db,work,identities)
     if not native:return {'estimates':None,'status':{'state':'unavailable','pending':False,'complete':False}}
     values=projection(work,native)
     has_own_result=values is not None
@@ -130,7 +146,8 @@ class GameTimeToBeat:
             async with asyncio.timeout(60):
                 rows=await self.source.igdb('game_time_to_beats',
                     f'fields id,game_id,hastily,normally,completely,count; where game_id={int(native)}; limit 2;')
-            values=normalized(rows,native);values['fetched_at']=now().replace(tzinfo=timezone.utc).isoformat()
+            stamp=now()
+            values=normalized(rows,native);values['fetched_at']=stamp.replace(tzinfo=timezone.utc).isoformat()
             async with self.sessions() as db:
                 await catalogue.write_lock(db)
                 job=await db.scalar(snapshot(JOB,work_id).with_for_update())
@@ -142,7 +159,7 @@ class GameTimeToBeat:
                     component=MetadataSnapshot(provider='igdb',kind=COMPONENT,external_id=str(work_id),entity_id=work_id);db.add(component)
                 catalogue.merge_fields(work,{'attributes':{'completion_estimates':values}},'igdb')
                 complete=any(values[key] is not None for key in FIELDS)
-                expiry=now()+timedelta(days=30 if complete else 7)
+                expiry=now()+refresh_interval(work, complete, stamp.date())
                 component.payload=values;component.coverage={'state':'available' if complete else 'empty','complete':True}
                 component.fetched_at=now();component.expires_at=expiry
                 job.coverage={'state':'complete','complete':True,'received':len(rows),'total':len(rows),'source_game_id':native}

@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import BigInteger, Boolean, bindparam, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -128,6 +128,12 @@ async def read_document(db: AsyncSession, key: DocumentKey, *, allow_stale: bool
     if row is None or row.stale and not allow_stale:
         return None
     return Document(row.payload, row.revision, row.stale)
+
+
+def current_document(key: DocumentKey):
+    """Revision-checked document selectable for readers that co-load local inputs."""
+    document = _READ.bindparams(**asdict(key)).columns(payload=JSONB, revision=BigInteger, stale=Boolean).subquery()
+    return select(document.c.payload, document.c.revision).where(document.c.stale.is_(False))
 
 
 async def read_current_variants(db: AsyncSession, namespace: str, identity: str, schema_version: int,

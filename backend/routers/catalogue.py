@@ -307,8 +307,13 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
     country:Annotated[str|None,Query(pattern=r'^[A-Za-z]{2}$')]=None) -> dict:
     from core.media_details import catalogue_title
     from core.tracking_access import catalog_access
+    from core import game_read_model
     await catalog_access(db, current_user)
-    work = await db.get(CatalogueEntity, entity_id)
+    prepared = games_allowed(current_user) and game_read_model.enabled()
+    if prepared:
+        work, identities, game_document = await game_read_model.read_inputs(db, entity_id)
+    else:
+        work, identities, game_document = await db.get(CatalogueEntity, entity_id), None, None
     bundle_redirect = False
     if work is None:
         from core.game_identity_reconciliation import alias_target
@@ -330,8 +335,8 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
         raise HTTPException(404, "Game or book not found")
     await authorize_entity(db, work, current_user)
     response.headers['Cache-Control']='private, no-store'
-    identities=None;metadata_status=None
-    game_document = None
+    metadata_status=None
+    related_edges=None
     if work.kind=='game':
         from core.game_edition_sources import original_game
         from core.game_imdb_enrichment import request as request_credits
@@ -339,6 +344,7 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
         from core.game_metadata import GameMetadata
         from sqlalchemy.ext.asyncio import async_sessionmaker
         service=GameMetadata(async_sessionmaker(db.bind,expire_on_commit=False),scope=db.bind)
+        loaded_id = entity_id if prepared else None
         # A sparse catalogue record can be identified as a port during enrichment.
         for _ in range(2):
             if (work.attributes or {}).get('game_class') == 'port':
@@ -346,33 +352,42 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
                 if work is None:
                     raise HTTPException(404, 'Game not found')
                 await authorize_entity(db, work, current_user)
+            if prepared and work.id != loaded_id:
+                work, identities, game_document = await game_read_model.read_inputs(db, work.id)
+                if work is None:
+                    raise HTTPException(404, 'Game not found')
+                await authorize_entity(db, work, current_user)
+                loaded_id = work.id
             credit_state=await request_credits(db,work.id)
-            identities=list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work.id)))
+            if identities is None:
+                identities=list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work.id)))
+            attributes = work.attributes
             metadata_status,changed=await service.ensure(db,work,identities=identities,wait_seconds=.25)
             if changed:
                 await db.refresh(work)
                 identities=None
+            if changed or work.attributes != attributes:
+                game_document = None
             if (work.attributes or {}).get('game_class') != 'port':
                 break
         else:
             raise HTTPException(404, 'Game not found')
         background.add_task(observe_work,work.id,db.bind,current_user.id if current_user else None)
-        from core import game_read_model
-        from core.read_models import read_document
-        if game_read_model.enabled():
-            document = await read_document(db, game_read_model.key(work.id), allow_stale=False)
-            if document:
-                game_document = document.payload
-            else:
-                game_read_model.schedule(background, db.bind, work.id)
-    try:data=await catalogue_title(db, work, current_user.id if current_user else None,store_country=country,enqueue_offers=True,enqueue_ratings=True,enqueue_info=True,enqueue_achievements=True,identities=identities,game_document=game_document)
+        if game_document is not None:
+            current, related_edges = await game_read_model.check_with_related_edges(db, work.id, game_document)
+            game_document = game_document.payload if current else None
+        if prepared and game_document is None:
+            game_read_model.schedule(background, db.bind, work.id)
+        if identities is None:
+            identities=list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work.id)))
+    try:data=await catalogue_title(db, work, current_user.id if current_user else None,store_country=country,enqueue_offers=True,enqueue_ratings=True,enqueue_info=True,enqueue_achievements=True,identities=identities,game_document=game_document,related_edges=related_edges)
     except ProviderError as error:raise safe_error(error) from None
     if work.kind=='game':
         if bundle_redirect:data['game_bundle_redirect']=True
         data['game_metadata_status']=metadata_status
         data['game_credit_status']=credit_state
         from core.game_time_to_beat import view as time_estimates
-        times=await time_estimates(db,work,enqueue=True)
+        times=await time_estimates(db,work,enqueue=True,identities=identities)
         await db.commit()
         data['completion_estimates']=times['estimates']
         data['game_estimate_status']=times['status']

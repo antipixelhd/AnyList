@@ -2,8 +2,8 @@ import {detailBackground, type DetailLoadState} from './detail-background.ts';
 
 type PeopleData = {people:{kind:string}[];credits_status?:string;character_status:DetailLoadState;primary_status?:DetailLoadState;game_credit_status?:DetailLoadState;credit_updates?:{revision:string;waitable:boolean}};
 
-export function gameCreditsReady(primaryPending:boolean, credits?:DetailLoadState, characters?:DetailLoadState) {
-  return !primaryPending&&credits?.state==='ready'&&!credits.pending&&!credits.error&&!characters?.pending;
+export function gameCreditsReady(primaryPending:boolean, credits?:DetailLoadState) {
+  return !primaryPending&&credits?.state==='ready'&&!credits.pending&&!credits.error;
 }
 
 /** Repair credits independently; optional role artwork follows the usable preview. */
@@ -16,8 +16,7 @@ export function detailPeopleLoading<T extends PeopleData>(id:number, signal:Abor
   const separateCharacters=!options.source||!!options.source.characters;
   const credits=detailBackground<T>(path,signal,data=>{
     const state=apply(data);
-    // Optional game characters must not keep a settled cast/crew loading.
-    if(!separateCharacters&&data.game_credit_status&&!options.selected())return data.game_credit_status;
+    if(!separateCharacters&&data.game_credit_status)return data.game_credit_status;
     if(data.primary_status?.pending)return data.primary_status;
     if(!data.people.some(person=>person.kind==='actor')&&['failed','deferred'].includes(data.credits_status||''))
       return {state:'deferred',pending:true,retry_after:60,error:'unavailable'};

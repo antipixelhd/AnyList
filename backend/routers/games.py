@@ -329,13 +329,8 @@ async def game_credits(work_id: WorkId, db: DB, viewer: Reader, request_context:
         token,waitable=await current_revision(db,work_id)
         waitable=waitable and admitted
     details=await work_details(db,work,extras=False)
-    character_state=details.get('game_character_status') or {}
-    combined={**state}
-    if character_state.get('pending'):
-        combined.update(pending=True,retry_after=max(state.get('retry_after',2),character_state.get('retry_after',2)),
-            error=state.get('error') or character_state.get('error'))
     return {'people':details['people'],'organizations':details['organizations'],
-        'game_characters':details.get('game_characters',[]),'game_character_status':character_state,'character_status':combined,
+        'game_characters':details.get('game_characters',[]),'character_status':state,
         'game_credit_status':state,'credit_updates':{'revision':token,'waitable':waitable}}
 
 

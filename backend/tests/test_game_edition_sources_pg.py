@@ -17,7 +17,7 @@ from core.game_metadata import request as request_metadata
 from core.game_imdb_enrichment import now
 from core.game_time_to_beat import GameTimeToBeat, JOB as ESTIMATE_JOB, snapshot
 from core.steam_targets import work_map
-from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot, SteamPriceSnapshot
+from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueRelationship, MetadataSnapshot, SteamPriceSnapshot
 from models.games import GameAchievement, GameAchievementUnlock, GameEntry
 
 
@@ -106,7 +106,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
 
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
-                for version in ('mt108_read_model_foundation', 'mt111_game_detail_sources'):
+                for version in ('mt108_read_model_foundation', 'mt111_game_detail_sources', 'mt112_game_detail_dlc'):
                     importlib.import_module('migrations.versions.' + version).upgrade()
 
         async with self.engine.begin() as conn:
@@ -149,6 +149,10 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
             self.assertLess(len(counts[True]), len(counts[False]))
+            self.assertEqual(len([s for s in counts[True] if 'read_model_documents' in s and
+                                  'catalogue_identities' in s and 'catalogue_entities' in s]), 1)
+            self.assertFalse(any('characters_complete' in s or '!~*' in s for s in counts[True]))
+            self.assertFalse(any('SELECT catalogue_identities.external_id' in s for s in counts[True]))
             print(f'Warm game detail statements: live={len(counts[False])}, prepared={len(counts[True])}')
             statements = []
             def capture_legacy(conn, cursor, statement, params, context, executemany):
@@ -190,6 +194,34 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                     payload={'rows': []}, fetched_at=now(), expires_at=now()+timedelta(days=7)))
             ready = (await self.client.get(path)).raise_for_status().json()
             self.assertEqual(ready['game_newer_editions'], {'editions': [], 'status': {'state': 'ready'}})
+            self.assertTrue(ready['has_game_children'])
+            self.assertNotIn('game_character_status', ready)
+
+            async def current():
+                async with self.Session() as db:
+                    return await read_document(db, game_read_model.key(work_id), allow_stale=False)
+
+            async with self.Session.begin() as db:
+                dlc = await db.get(CatalogueEntity,self.dlc)
+                dlc.name = 'Soundtrack pack'
+            self.assertIsNone(await current())
+            self.assertTrue((await self.client.get(path)).raise_for_status().json()['has_game_children'])
+            async with self.Session.begin() as db:
+                # Another active parent makes the remaining expansion ambiguous.
+                db.add(CatalogueRelationship(source_id=self.child, target_id=self.unknown, relation='expansion', provider='igdb'))
+            self.assertIsNone(await current())
+            self.assertFalse((await self.client.get(path)).raise_for_status().json()['has_game_children'])
+            self.assertFalse((await current()).payload['has_game_children'])
+            async def remove_edge_during_ensure(*args, **kwargs):
+                async with self.Session.begin() as db:
+                    edge = await db.scalar(select(CatalogueRelationship).where(
+                        CatalogueRelationship.source_id==self.child, CatalogueRelationship.target_id==self.unknown))
+                    await db.delete(edge)
+                self.assertIsNone(await current())
+                return {'primary_ready':True}, False
+
+            with patch.object(GameMetadata, 'ensure', side_effect=remove_edge_during_ensure):
+                self.assertTrue((await self.client.get(path)).raise_for_status().json()['has_game_children'])
 
     async def publish_edition(self):
         providers = CatalogueProviders()

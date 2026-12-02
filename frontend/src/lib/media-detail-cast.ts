@@ -310,7 +310,7 @@ export function mountDetailCast(root: HTMLElement, signal: AbortSignal, info:any
     }
     status();
   },{selected:()=>!gamePage&&mode==='characters',needed:()=>metadataPending,
-    creditsReady:gamePage?gameCreditsReady(info.gamePrimaryPending,info.characterStatus,info.gameCharacterStatus):
+    creditsReady:gamePage?gameCreditsReady(info.gamePrimaryPending,info.characterStatus):
       !info.screenPrimaryPending&&info.creditsPending===false,
     ...(gamePage?{source:{people:`/api/proxy/tracking/games/works/${info.id}/credits`}}:{}),
     primaryReady:()=>waitForDetailPortraits([...root.querySelectorAll<HTMLImageElement>('[data-credit-preview] img')],signal),warm});

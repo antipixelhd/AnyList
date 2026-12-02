@@ -4,7 +4,7 @@ import hashlib
 from dataclasses import dataclass, field
 from time import monotonic
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from core.game_imdb_enrichment import now
@@ -23,10 +23,8 @@ async def revision(db, work_id):
     rows = (await db.execute(select(Snapshot.provider, Snapshot.kind, Snapshot.external_id,
         Snapshot.fetched_at, Snapshot.next_attempt_at, Snapshot.lease_until, Snapshot.error_code,
         Snapshot.coverage['state'].astext, Snapshot.coverage['received'].astext,
-        Snapshot.coverage['complete'].astext, Snapshot.coverage['characters_complete'].astext,
-        Snapshot.coverage['principal_generation'].astext).where(or_(
-            and_(Snapshot.provider == 'imdb', Snapshot.kind == 'game_credit_job', Snapshot.external_id == str(work_id)),
-            and_(Snapshot.provider == 'igdb', Snapshot.kind == 'game', Snapshot.entity_id == work_id)))
+        Snapshot.coverage['complete'].astext, Snapshot.coverage['principal_generation'].astext).where(
+            Snapshot.provider == 'imdb', Snapshot.kind == 'game_credit_job', Snapshot.external_id == str(work_id))
         .order_by(Snapshot.provider, Snapshot.external_id))).all()
     stamp = now()
     waitable = any(not row.error_code and (
@@ -58,7 +56,7 @@ async def _observe(engine, work_id, known, wait, timeout):
         if current != known or not waitable or monotonic() >= deadline:
             return
         # Local commits notify immediately; compact shared header reads cover
-        # other processes and optional IGDB character publication.
+        # other processes publishing credits.
         try:
             await asyncio.wait_for(wait.wake.wait(), min(.25, max(.001, deadline - monotonic())))
         except TimeoutError:

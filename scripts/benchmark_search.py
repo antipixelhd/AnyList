@@ -138,7 +138,7 @@ async def main(args):
         async with fixture.engine.begin() as conn:
             def game_detail_setup(sync):
                 with Operations.context(MigrationContext.configure(sync)):
-                    for version in ('mt108_read_model_foundation', 'mt111_game_detail_sources'):
+                    for version in ('mt108_read_model_foundation', 'mt111_game_detail_sources', 'mt112_game_detail_dlc'):
                         importlib.import_module('migrations.versions.' + version).upgrade()
 
             await conn.run_sync(game_detail_setup)

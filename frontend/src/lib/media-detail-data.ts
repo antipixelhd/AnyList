@@ -46,8 +46,6 @@ export type DetailMedia = EditorTitle & {
   genres: string[]; seasons: any[]; episodes_loaded?:boolean; friends: any[]; friends_average?: number | null;
   people: DetailPerson[]; organizations: DetailPerson[]; posters: string[]; artwork: string[]; relations: any[]; similar: any[]; related_pending?: boolean;
   character_status?: {state:string;pending?:boolean;error?:string|null;retry_after?:number};
-  game_characters?:import('./game-cast-data').GameCharacter[];
-  game_character_status?:{complete?:boolean;source?:string;pending?:boolean};
   game_credit_status?: {state:string;pending?:boolean;error?:string|null;retry_after?:number;complete?:boolean;coverage?:string};
   completion_estimates?:import('./game-time-to-beat').CompletionEstimates|null;
   game_estimate_status?:import('./detail-background').DetailLoadState;

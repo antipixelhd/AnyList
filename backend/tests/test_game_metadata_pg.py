@@ -550,9 +550,9 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_page_progresses_to_primary_before_characters_and_preserves_concurrent_tracking_and_artwork(self):
         response=await asyncio.wait_for(self.primary_detail(),8);self.assertEqual(response.status_code,200,response.text)
         data=response.json();self.assertEqual(data['overview'],'Full primary synopsis');self.assertEqual(data['title'],'Hydrated game')
-        self.assertTrue(data['game_metadata_status']['primary_ready']);self.assertFalse(data['game_character_status']['complete'])
+        self.assertTrue(data['game_metadata_status']['primary_ready']);self.assertNotIn('game_character_status',data)
         self.assertFalse(data['game_metadata_status']['complete'])
-        self.assertTrue(data['game_character_status']['pending']);self.assertFalse(self.provider.release.is_set())
+        self.assertFalse(self.provider.release.is_set())
         self.assertEqual(data['poster'],'https://example.test/selected.jpg');self.assertEqual(data['entry']['score'],9)
         async with self.Session() as db:
             entry=await db.scalar(select(GameEntry).where(GameEntry.work_id==self.base));entry.score=8;entry.total_seconds=200000
@@ -560,10 +560,10 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
             job.coverage={'state':'complete','complete':True};job.next_attempt_at=None;job.expires_at=now()+timedelta(days=1)
             await db.commit()
         credits=(await self.client.get(f'/tracking/games/works/{self.base}/credits')).json()
-        self.assertTrue(credits['character_status']['pending']);self.assertFalse(credits['game_credit_status']['pending'])
+        self.assertFalse(credits['character_status']['pending']);self.assertFalse(credits['game_credit_status']['pending'])
         await self.finish();data=(await self.detail()).json()
-        self.assertTrue(data['game_character_status']['complete']);self.assertFalse(data['game_character_status']['pending'])
-        self.assertEqual(data['game_characters'][0]['name'],'Unvoiced Knight');self.assertEqual(data['entry']['score'],8)
+        self.assertNotIn('game_character_status',data);self.assertNotIn('game_characters',data)
+        self.assertEqual(data['entry']['score'],8)
         self.assertEqual(data['entry']['total_seconds'],200000);self.assertEqual(data['entry']['completion_seconds'],144000)
         self.assertEqual(data['entry']['notes'],'private note');self.assertEqual(self.provider.called,1)
         async with self.Session() as db:
@@ -659,9 +659,8 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
         response=await self.primary_detail();self.assertTrue(response.json()['game_metadata_status']['primary_ready'])
         await self.finish()
         data=(await self.client.get(f'/tracking/games/works/{self.base}/credits')).json()
-        self.assertFalse(data['game_character_status']['complete']);self.assertTrue(data['character_status']['pending'])
-        self.assertEqual(data['character_status']['error'],'unavailable')
-        self.assertGreaterEqual(data['character_status']['retry_after'],100)
+        self.assertNotIn('game_character_status',data)
+        self.assertEqual(data['character_status'],data['game_credit_status'])
         self.assertEqual((await self.detail()).json()['overview'],'Full primary synopsis');self.assertEqual(self.provider.called,1)
 
     async def test_identity_change_between_phases_blocks_late_character_publication(self):

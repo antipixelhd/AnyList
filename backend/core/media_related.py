@@ -41,12 +41,16 @@ def unique(rows, excluded=()):
     return result
 
 
-async def catalogue_related(db, work_id, kind):
+def relationship_edges(work_id):
+    return select(CatalogueRelationship).where(or_(
+        CatalogueRelationship.source_id == work_id, CatalogueRelationship.target_id == work_id))
+
+
+async def catalogue_related(db, work_id, kind, *, edges=None):
     if work_id is None:
         return {'relations': [], 'similar': []}
-    edges = list(await db.scalars(select(CatalogueRelationship).where(or_(
-        CatalogueRelationship.source_id == work_id, CatalogueRelationship.target_id == work_id))
-        .order_by(CatalogueRelationship.id)))
+    if edges is None:
+        edges = list(await db.scalars(relationship_edges(work_id).order_by(CatalogueRelationship.id)))
     ids = {edge.target_id if edge.source_id == work_id else edge.source_id for edge in edges}
     targets = {row.id: row for row in await db.scalars(select(CatalogueEntity).where(CatalogueEntity.id.in_(ids)))} if ids else {}
     release_bundles = await release_original_ids(db, {target.id for target in targets.values()

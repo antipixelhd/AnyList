@@ -31,7 +31,7 @@ class CreditRevisionTests(unittest.IsolatedAsyncioTestCase):
             job=await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.kind==JOB,MetadataSnapshot.external_id==str(self.base)))
             job.coverage={'state':'complete','complete':True,'received':1,'total':1}
             job.fetched_at=now();job.expires_at=now()+timedelta(days=30)
-            job.next_attempt_at=job.lease_until=None
+            job.next_attempt_at=job.lease_until=job.error_code=None
             job.payload={'private_evidence':'SENTINEL '*10000}
             await db.commit()
         updates.published(self.engine,self.base)
@@ -72,7 +72,7 @@ class CreditRevisionTests(unittest.IsolatedAsyncioTestCase):
                 a.cancel();b.cancel();await asyncio.gather(a,b,return_exceptions=True)
         self.assertFalse(updates._waits)
 
-    async def test_cooldown_capacity_and_optional_character_publication(self):
+    async def test_cooldown_capacity_and_character_work_does_not_hold_ready_credits(self):
         token=await self.initial()
         with patch.object(updates,'MAX_WAITS',0):
             response=await self.client.get(self.path,params={'revision':token})
@@ -83,19 +83,15 @@ class CreditRevisionTests(unittest.IsolatedAsyncioTestCase):
         response=await self.client.get(self.path)
         self.assertFalse(response.json()['credit_updates']['waitable'])
         self.assertGreater(response.json()['game_credit_status']['retry_after'],30)
+        await self.publish()
         async with self.Session() as db:
             db.add(MetadataSnapshot(provider='igdb',kind='game',external_id='119133',entity_id=self.base,
                 fetched_at=now(),lease_until=now()+timedelta(seconds=30),coverage={'characters_complete':False}))
-            await db.commit();known,_=await updates.revision(db,self.base)
-        waiter=asyncio.create_task(updates.wait_for_revision(self.engine,self.base,known))
-        try:
-            await asyncio.sleep(.05)
-            async with self.Session() as db:
-                row=await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.kind=='game',MetadataSnapshot.external_id=='119133'))
-                row.coverage={'characters_complete':True};row.lease_until=None;await db.commit()
-            self.assertTrue(await asyncio.wait_for(waiter,1))
-        finally:
-            waiter.cancel();await asyncio.gather(waiter,return_exceptions=True)
+            await db.commit()
+        token=await self.initial()
+        response=await asyncio.wait_for(self.client.get(self.path,params={'revision':token}),1)
+        self.assertFalse(response.json()['credit_updates']['waitable'])
+        self.assertTrue(response.json()['game_credit_status']['complete'])
 
     async def test_approval_is_rechecked_after_wait(self):
         token=await self.initial()
