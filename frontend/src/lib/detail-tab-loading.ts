@@ -5,12 +5,13 @@ import {LOADING_REVEAL_WAIT_MS} from './loading-reveal';
 export function beginDetailTabLoading(host:HTMLElement,signal:AbortSignal){
   const skeleton=host.querySelector<HTMLElement>('[data-detail-tab-skeleton]');
   if(!skeleton||signal.aborted)return;
-  let timing:ReturnType<typeof trackBrowseSkeleton>|undefined;
-  let stopped=false;
-  const timer=setTimeout(()=>{
+  const start=()=>{
     skeleton.hidden=false;
-    timing=trackBrowseSkeleton(skeleton);
-  },LOADING_REVEAL_WAIT_MS);
+    return trackBrowseSkeleton(skeleton);
+  };
+  let timing=skeleton.hidden?undefined:start();
+  let stopped=false;
+  const timer=timing?undefined:setTimeout(()=>{timing=start();},LOADING_REVEAL_WAIT_MS);
   const stop=()=>{
     if(stopped)return;
     stopped=true;
@@ -22,7 +23,9 @@ export function beginDetailTabLoading(host:HTMLElement,signal:AbortSignal){
   signal.addEventListener('abort',stop,{once:true});
   return async()=>{
     clearTimeout(timer);
+    const painted=!stopped&&!!timing?.painted&&!!skeleton.getClientRects().length;
     if(!stopped&&skeleton.getClientRects().length)await timing?.settle(signal);
     stop();
+    return painted;
   };
 }

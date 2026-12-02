@@ -2,7 +2,8 @@ import {mountGameEditions} from './game-editions';
 import {preparePanelStyles} from './panel-readiness';
 import { editorStore, seedEditorPage, type EditorTitle } from './editor-store';
 import { mountDetailsMotion } from './content-motion';
-import {LOADING_REVEAL_WAIT_MS,settleNavigationContent} from './loading-reveal';
+import {cancelLoadingReveals,revealReadyContent,settleNavigationContent} from './loading-reveal';
+import {beginDetailTabLoading} from './detail-tab-loading';
 import {setFeedbackPressed,setFeedbackText} from './state-feedback';
 import { mountContributorBiography } from './contributor-biography';
 import { showDialog, closeDialog, reveal } from './ui-motion';
@@ -207,16 +208,18 @@ export function mountMediaDetail() {
   let socialPending:Promise<void>|undefined;
   let socialLoaded=false;
   const socialPanel=root.querySelector<HTMLElement>('[data-detail-panel=social]');
-  const socialSkeleton=socialPanel?.querySelector<HTMLElement>('[data-detail-social-skeleton]');
+  const selectSocialScope=(host:HTMLElement,tab:HTMLButtonElement)=>{
+    host.querySelectorAll<HTMLButtonElement>('[data-social-scope]').forEach(button=>{
+      const selected=button===tab;button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;
+    });
+    host.querySelectorAll<HTMLElement>('[data-social-panel]').forEach(panel=>{panel.hidden=panel.dataset.socialPanel!==tab.dataset.socialScope;});
+  };
   root.addEventListener('click',event=>{
     const tab=(event.target as Element).closest<HTMLButtonElement>('[data-social-scope]');
     const host=tab?.closest<HTMLElement>('.media-social-activity');
     const panels=host?.querySelector<HTMLElement>('[data-social-panels]');
     if(!tab||tab.disabled||!host||!panels)return;
-    host.querySelectorAll<HTMLButtonElement>('[data-social-scope]').forEach(button=>{
-      const selected=button===tab;button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;
-    });
-    host.querySelectorAll<HTMLElement>('[data-social-panel]').forEach(panel=>{panel.hidden=panel.dataset.socialPanel!==tab.dataset.socialScope;});
+    selectSocialScope(host,tab);
     reveal(panels);
   },{signal});
   root.addEventListener('keydown',event=>{
@@ -228,13 +231,14 @@ export function mountMediaDetail() {
   },{signal});
   const loadSocial=()=>{
     const host=socialPanel?.querySelector<HTMLElement>('[data-detail-social]');
-    if(!socialPanel||!host||!socialSkeleton||socialLoaded||socialPending)return;
-    let loading:ReturnType<typeof setTimeout>|undefined;
-    if(!host.querySelector('.media-social-grid')){
+    if(!socialPanel||!host||socialLoaded||socialPending)return;
+    const firstLoad=!host.querySelector('.media-social-grid');
+    let finishLoading:ReturnType<typeof beginDetailTabLoading>;
+    if(firstLoad){
       if(host.contains(document.activeElement))socialPanel.focus({preventScroll:true});
       host.replaceChildren();
       socialPanel.setAttribute('aria-busy','true');
-      loading=setTimeout(()=>{if(!signal.aborted)socialSkeleton.hidden=false;},LOADING_REVEAL_WAIT_MS);
+      finishLoading=beginDetailTabLoading(socialPanel,signal);
     }
     socialPending=(async()=>{
       const response=await fetch(`/${info.type==='game'?'games':'title'}/${info.id}/social`,{signal});
@@ -243,20 +247,27 @@ export function mountMediaDetail() {
       const content=html.querySelector('.media-social-grid');
       if(!content)throw new Error('Unable to load social activity.');
       await preparePanelStyles(html,response.url||location.href,signal);
+      const painted=await finishLoading?.();
       if(signal.aborted)return;
-      const selectedScope = host.querySelector<HTMLButtonElement>('[data-social-scope][aria-selected="true"]')?.dataset.socialScope;
+      const selectedScope=host.querySelector<HTMLButtonElement>('[data-social-scope][aria-selected="true"]');
+      const restoreFocus=document.activeElement===selectedScope;
       host.replaceChildren(document.importNode(content,true));localizeDateTimes(host);socialLoaded=true;
-      if (selectedScope) host.querySelector<HTMLButtonElement>(`[data-social-scope="${selectedScope}"]`)?.click();
-    })().catch(error=>{
+      const replacement=selectedScope&&host.querySelector<HTMLButtonElement>(`[data-social-scope="${selectedScope.dataset.socialScope}"]:not(:disabled)`);
+      if(replacement){
+        selectSocialScope(host,replacement);
+        if(restoreFocus)replacement.focus({preventScroll:true});
+      }
+      if(painted)revealReadyContent(host,signal,0);
+    })().catch(async error=>{
+      const painted=await finishLoading?.();
       if(signal.aborted||socialLoaded||host.querySelector('.media-social-grid'))return;
       const message=document.createElement('p');message.className='section-empty';message.textContent=error instanceof Error?error.message:'Unable to load social activity.';
       const retry=document.createElement('button');retry.type='button';retry.className='button-secondary';retry.textContent='Try again';retry.addEventListener('click',loadSocial,{signal});
       host.replaceChildren(message,retry);
+      if(painted)revealReadyContent(host,signal,0);
     }).finally(()=>{
-      clearTimeout(loading);
       socialPending=undefined;
       if(signal.aborted)return;
-      socialSkeleton.hidden=true;
       socialPanel.removeAttribute('aria-busy');
     });
   };
@@ -278,7 +289,11 @@ export function mountMediaDetail() {
     if (!tab) return;
     if (!animate || tab.getAttribute('aria-selected') !== 'true') {
       tabs.forEach(tab => { const active = tab.dataset.detailTab === id; tab.setAttribute('aria-selected',String(active)); tab.tabIndex = active ? 0 : -1; });
-      panels.forEach(panel => panel.hidden = panel.dataset.detailPanel !== id);
+      panels.forEach(panel => {
+        const hidden=panel.dataset.detailPanel!==id;
+        if(hidden&&!panel.hidden)cancelLoadingReveals(panel);
+        panel.hidden=hidden;
+      });
       if(id==='achievements')loadAchievements();
       if(animate)settleNavigationContent(panelGroup,'tab',signal,4);
     }

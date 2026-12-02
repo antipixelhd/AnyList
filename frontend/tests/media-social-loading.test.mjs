@@ -14,16 +14,26 @@ function fixture(){
   const skeleton={hidden:false};
   const panel={busy:true,querySelector:selector=>selector==='[data-detail-social]'?host:skeleton,
     setAttribute(){this.busy=true;},removeAttribute(){this.busy=false;}};
-  const content={kind:'activity'},controller=new AbortController();let fail=true,stylesReady;
+  const content={kind:'activity'},controller=new AbortController();let fail=true,stylesReady,skeletonReady,hold=false,reveals=0;
   const context={root:{querySelector:()=>panel},signal:controller.signal,
     info:{id:1,type:'game'},location:{href:'https://example.test/games/1'},Error,
     fetch:async()=>{if(fail)throw new Error('Network failed');return {ok:true,url:'https://example.test/games/1/social',text:async()=>'<activity>'};},
     DOMParser:class{parseFromString(){return {querySelector:()=>content};}},
     document:{createElement:tag=>({tag,addEventListener(type,handler){this[type]=handler;}}),importNode:node=>node},localizeDateTimes(){},
     preparePanelStyles:()=>new Promise(resolve=>stylesReady=resolve),
+    beginDetailTabLoading:()=>{
+      skeleton.hidden=false;
+      controller.signal.addEventListener('abort',()=>{skeleton.hidden=true;},{once:true});
+      return async()=>{
+        if(hold)await new Promise(resolve=>skeletonReady=resolve);
+        skeleton.hidden=true;return !controller.signal.aborted;
+      };
+    },
+    revealReadyContent:()=>{reveals++;},
   };
   runInNewContext(stripTypeScriptTypes(snippet)+';this.load=loadSocial;this.loaded=()=>socialLoaded;this.refresh=()=>{socialLoaded=false;loadSocial();};',context);
-  return {context,host,content,skeleton,panel,controller,fail:()=>fail=true,succeed:()=>fail=false,ready:()=>stylesReady()};
+  return {context,host,content,skeleton,panel,controller,fail:()=>fail=true,succeed:()=>fail=false,ready:()=>stylesReady(),
+    hold:()=>{hold=true;},finishSkeleton:()=>skeletonReady(),reveals:()=>reveals};
 }
 test('cold Social failure hides the skeleton and retry brings it back until content is ready',async()=>{
   const f=fixture();f.context.load();await tick();
@@ -39,6 +49,12 @@ test('navigation during activity style preparation cannot insert late content',a
   assert.equal(f.host.children.length,0);assert.equal(f.context.loaded(),false);
 });
 
+test('Social keeps a visible skeleton until the shared minimum completes before revealing content',async()=>{
+  const f=fixture();f.hold();f.succeed();f.context.load();await tick();f.ready();await tick();
+  assert.equal(f.skeleton.hidden,false);assert.equal(f.host.children.length,0);assert.equal(f.reveals(),0);
+  f.finishSkeleton();await tick();
+  assert.equal(f.skeleton.hidden,true);assert.equal(f.host.children[0],f.content);assert.equal(f.reveals(),1);
+});
 
 test('failed background activity refresh keeps already usable social content',async()=>{
   const f=fixture();f.succeed();f.context.load();await tick();f.ready();await tick();

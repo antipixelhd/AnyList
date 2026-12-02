@@ -67,7 +67,7 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
   const loadViewerImage=createDetailViewerImageLoader(signal);
   const preparedImages=new WeakMap<HTMLImageElement,{url:string;ready:Promise<boolean>}>();
   const watchThumbnail=createGalleryThumbnailWatcher(signal,thumbnail=>{
-    if(!thumbnail.closest('.lab-art-image,.lab-gallery'))revealReadyContent(thumbnail,signal);
+    if(!thumbnail.closest('.lab-art-image'))revealReadyContent(thumbnail,signal,thumbnail.closest('.lab-gallery')?0:6);
   });
   const loadVisibleThumbnail=createGalleryImageLoader(signal,button=>{
     if(button.matches('.lab-gallery button,.lab-art-image'))watchLandscape(button as HTMLButtonElement);

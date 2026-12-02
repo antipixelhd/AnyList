@@ -242,9 +242,9 @@ const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
         {gameTitle&&!gameChild&&trackable&&signedIn&&<section class="lab-panel" id="detail-panel-achievements" role="tabpanel" aria-labelledby="detail-tab-achievements" data-detail-panel="achievements" hidden={initialTab!=='achievements'}><MediaDetailAchievements id={title.id}/></section>}
         {title.type==='series'&&<section class="lab-panel" id="detail-panel-seasons" role="tabpanel" aria-labelledby="detail-tab-seasons" data-detail-panel="seasons" hidden={initialTab!=='seasons'}><MediaDetailSeasons title={title} signedIn={signedIn} removeSpecials={removeSpecials}/></section>}
         {signedIn&&trackable&&<section class="lab-panel" id="detail-panel-social" role="tabpanel" aria-labelledby="detail-tab-social" aria-busy="true" tabindex="-1" data-detail-panel="social" hidden={initialTab!=='social'}>
-          <div class="media-social-grid media-social-skeleton" data-detail-social-skeleton aria-hidden="true" hidden>
+          <div class="media-social-grid media-social-skeleton" data-detail-tab-skeleton aria-hidden="true" hidden={initialTab!=='social'}>
             <section>
-              <div class="media-social-heading"><h2>Recent Activity</h2></div>
+              <div class="media-social-heading"><h2>Recent Activity</h2><span class="media-social-skeleton-switch"></span></div>
               {Array.from({length:2},()=> <div class="media-social-skeleton-row"><span></span><div><span></span><span></span></div></div>)}
             </section>
             <section class="media-social-people">
