@@ -44,10 +44,13 @@ def screen_key(owner_id, scope, progress):
                                    f'{scope}:{"progress" if progress else "default"}', 1)
 
 
-async def screen_members(db, background, owner_id, scope, *, progress, cap=None, placements=None):
+async def screen_members(db, background, owner_id, scope, *, progress, cap=None, placements=None, show_anime=None):
     current = read_models.current_document(screen_key(owner_id, scope, progress)).subquery()
-    visible = select(GlobalSettings.id).where(GlobalSettings.id == 1, GlobalSettings.show_anime.is_(True)).exists()
-    show_anime, payload = (await db.execute(select(visible, select(current.c.payload).scalar_subquery()))).one()
+    if show_anime is None:
+        visible = select(GlobalSettings.id).where(GlobalSettings.id == 1, GlobalSettings.show_anime.is_(True)).exists()
+        show_anime, payload = (await db.execute(select(visible, select(current.c.payload).scalar_subquery()))).one()
+    else:
+        payload = await db.scalar(select(current.c.payload))
     if payload is None:
         background.add_task(_run_build, db.bind, owner_id, scope, progress)
         return show_anime, None

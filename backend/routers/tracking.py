@@ -1220,30 +1220,31 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
         year: Annotated[str | None, Query(pattern=r'^\d{4}$')] = None, favorites: bool = False,
         offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 100):
     from core import list_categories, profile_list_read_model, screen_list
-    from core.tracking_access import profile_header
+    from core.tracking_access import screen_window_context
     if media_type == 'movie' and profile_list_read_model.enabled():
         from core import movie_profile_window
         response.headers['Cache-Control'] = 'private, no-store'
         return await movie_profile_window.window(db, username, viewer, status=status, sort=sort, q=q, genre=genre,
                                                year=year, favorites=favorites, offset=offset, limit=limit)
-    user, owner = await profile_access(db, username, viewer)
+    header, preferences, show_anime = await screen_window_context(db, username, viewer)
+    user_id, owner = header['id'], header['owner']
     response.headers['Cache-Control'] = 'private, no-store'
     placements = {}
     if profile_list_read_model.enabled():
-        show_anime, members = await profile_list_read_model.screen_members(db, background_tasks, user.id, media_type,
-            progress=sort == 'progress', placements=placements)
+        show_anime, members = await profile_list_read_model.screen_members(db, background_tasks, user_id, media_type,
+            progress=sort == 'progress', placements=placements, show_anime=show_anime)
     else:
-        show_anime, members = await anime_is_visible(db), None
+        members = None
     if members is None:
-        members = await screen_list.members(db, user.id, media_type, progress=sort == 'progress', placements=placements,
+        members = await screen_list.members(db, user_id, media_type, progress=sort == 'progress', placements=placements,
             show_anime=show_anime)
-    presentation = await list_categories.read(db, user.id, domain='screen')
+    presentation = list_categories.resolve('screen', preferences=preferences)
     ids, page = screen_list.select_page(members, status=status, sort=sort, q=q, genre=genre, year=year,
         favorites=favorites, offset=offset, limit=limit,
         status_order={category.id: index for index, category in enumerate(presentation.categories)})
-    results = await screen_list.rows_for_profile(db, user.id, viewer, owner, media_type, ids, placements=placements,
+    results = await screen_list.rows_for_profile(db, user_id, viewer, owner, media_type, ids, placements=placements,
         show_anime=show_anime)
-    return {**page, 'results': results, 'profile': await profile_header(db, user, owner, viewer),
+    return {**page, 'results': results, 'profile': header,
         'category_presentation': presentation}
 
 

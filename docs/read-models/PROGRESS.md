@@ -238,6 +238,15 @@
 - Eleven disposable PostgreSQL tests passed. Sol approved after two rounds. S1 restored unreleased handling for empty stored dates while retaining the imported-release override. The regression fixture covers one TVDB/local identity overlap, a scheduled release with no write and reconciled alternate order.
 - Replay and measurements are in `~/.local/share/anylist-stress-evidence/read-models/screen-facts-00654fdd/compact-screen-facts.tar.gz`, SHA-256 `c3770d197adc89ac833207911d8222949b6af042f203600fd390e0354f496f89`. Next verify the deployed Series and combined windows. Continue composing authorization, compact membership selection and selected-row hydration into one statement. The one-statement target remains open for both scopes.
 
+### 2.6.1.6 Series and combined profile context
+
+**Status** In progress. No owner approval is due.
+
+- [Beta deployed compact membership `2ddacfc3`](https://github.com/antipixelhd/AnyList/actions/runs/46963944859). The isolated signed-in browser reproduced all four list totals at both widths, zero idle list/index requests and a single Games boundary request. The existing benchmark for Series and combined returned matching result identities on both revisions.
+- The next checkpoint co-loads the authorized profile, header, follow state, anime visibility and category preferences. Matching 20-row responses on the 400-title fixture used 6 owner and 5 visitor SQL statements, down from 9 and 8. This excludes session validation. Series owner median fell from 53.8 to 49.1 ms in that sample. Twelve PostgreSQL tests passed and Sol approved in one round.
+- A query that also bundled selected-card episode evidence reduced transfer from 145 result rows to 25. The 400-title Series owner median rose from 53.8 to 85.1 ms. The candidate was kept as a disposable experiment. An indexed episode-identity projection gave mixed results at 1,500 titles. The archive contains replay, deployed browser evidence, both timings and the discarded query. `~/.local/share/anylist-stress-evidence/read-models/screen-facts-00654fdd/context.tar.gz`, SHA-256 `e6d08fe4d77e5aae048f1880ff44cb466446dea1dd40a726e762628e11896e90`.
+- Next verify the context deployment. Co-load the simple owner and movie card facts independently of episode aggregation, then compare bounded delivery over indexed placements with the current live path. The Series/combined one-statement target and owner gate remain open.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.
