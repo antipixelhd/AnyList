@@ -219,6 +219,14 @@
 - At 1,500 titles an indexed membership/facet prototype reduced median 20-row owner latency from 27.49 to 16.52 ms. Single-row edit medians were 4.16/4.39 ms and 100-row edit medians were 50.90/31.20 ms (composed/prepared). Six samples per edit size and synthetic status changes only. Both arms reflected the committed edits. This prototype holds prepared rows for a static catalogue; it does not yet qualify production publication on upstream changes. Retain the composed path for baseline delivery and fallback while evaluating shared prepared facts for Movies, Series and combined lists.
 - Replay and measurements are archived in `~/.local/share/anylist-stress-evidence/read-models/movie-window-9dbb5cc0/movies.tar.gz`, SHA-256 `d4f10c5bef3a3468727bee57455c8ce7086c28f7d970341927a5eb56b9ceff0c`. Next verify the deployed Movies page, then compare Series and combined membership and row projections with current season placement, release boundaries and source invalidation.
 
+### 2.6.1.8 Initial client window and scroll demand
+
+**Status** In progress. [Movies deployment `e03acdf1`](https://github.com/antipixelhd/AnyList/actions/runs/46959358326) succeeded.
+
+- Correction to the Games smoke at `aae9a91c`: the previous assertion counted completed requests after scrolling. A fresh trace before the first scroll showed that the 100-row frontend had already fetched offset 100 on idle at both 1440 × 900 and 390 × 844. It had downloaded all 135 test account games. Movies displayed 11 entries, beginning with Tenet, with no additional list or index reads on idle.
+- All four SSR and client list views now share 20-row windows. Visible pages get demand priority across groups. Scrolling admits bounded overscan, with no unconditional adjacent page read. Eight geometry checks passed and the Astro check and production build passed. Sol approved after two rounds. S1 prioritized all visible pages over overscan on jumps and S2 removed the extra page at an exact viewport boundary.
+- Next deploy this client and verify idle offsets, first boundary, deep jumps and usable rows at both widths. Continue the Series/combined comparison within 2.6.1.6. No owner approval is due.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.

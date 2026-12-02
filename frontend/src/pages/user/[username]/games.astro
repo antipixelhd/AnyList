@@ -7,12 +7,13 @@ import ProfileListTableHead from '../../../components/ProfileListTableHead.astro
 import {tracker,trackerFailure} from '../../../lib/tracker';
 import {categoryChoices,defaultGameCategories} from '../../../lib/list-categories.ts';
 const gameStatuses=categoryChoices(defaultGameCategories());
+import {profileListPageSize} from '../../../lib/profile-list-window';
 import {gameListQuery} from '../../../lib/game-list-data';
 import {viewerMediaPreferences} from '../../../lib/viewer-media-preferences';
 import '../../../styles/game-list.css';
 const preferences=await viewerMediaPreferences(Astro.locals);
 const {query}=gameListQuery(Astro.url.searchParams,preferences.default_sort);
-const request=new URLSearchParams(query);request.set('grouped','true');request.set('limit','100');
+const request=new URLSearchParams(query);request.set('grouped','true');request.set('limit',String(profileListPageSize));
 let data:any=null,error='';
 try{data=await tracker(`games/users/${encodeURIComponent(Astro.params.username!)}/list?${request}`,Astro.locals.token);}
 catch(cause){const failure=trackerFailure(cause);error=failure.message;Astro.response.status=failure.status;}

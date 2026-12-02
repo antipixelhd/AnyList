@@ -6,7 +6,7 @@ import {ProfileListIndex,entryId,type ListIndexResponse,type ListState} from './
 import {mountListCoverPreview} from './list-cover-preview';
 import {mountListFilterControls} from './list-filter-controls';
 import {profileListQuery} from './profile-list-query';
-import {profileListPageSize,profileListPages,ProfileListGeometry} from './profile-list-window';
+import {profileListPageSize,profileListPages,profileListDemand,ProfileListGeometry} from './profile-list-window';
 import {panelActive,panelUrl,profileRefreshAge} from './profile-panel';
 import {listEditorArtwork} from './list-editor-artwork';
 import {copyReturnForm,writeReturnSeed} from './return-view-cache';
@@ -49,7 +49,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   let total=Number(root.dataset.listTotal),counts=JSON.parse(root.dataset.listCounts||'{}') as Record<string,number>;
   let query=profileListQuery(new URL(panelUrl(panel)).searchParams,adapter.statuses,defaultSort);
   let epoch=0,frame=0,searchTimer:ReturnType<typeof setTimeout>|undefined,retryTimer:ReturnType<typeof setTimeout>|undefined;
-  let previousY=scrollY,previousTime=performance.now(),ahead=3200,dirty=false,refreshing=false;
+  let previousY=scrollY,previousTime=performance.now(),ahead=0,dirty=false,refreshing=false;
   let resetOnReturn=false;
   let checkedAt=Date.now(),checking=false;
   const staleRows=new Set<number>();
@@ -225,6 +225,11 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       }
       root.removeAttribute('data-list-seeded');
     }
+    // Direct visits and programmatic alignment can scroll the profile header
+    // without entering the list. Only look ahead once the first rows move offscreen.
+    const firstGroup=groups.find(group=>counts[group.dataset.listWindow!]>0);
+    const lead=firstGroup&&firstGroup.getBoundingClientRect().top<0?Math.min(ahead,innerHeight):0;
+    const visiblePages=new Set<number>();
     wanted.clear();let base=0;
     const active=document.activeElement?.closest<HTMLElement>('[data-list-entry]');
     const activeId=Number(active?.dataset.listEntry);
@@ -233,7 +238,9 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       let layout=layouts.get(key);
       if(!layout||layout.estimate!==rowHeight){layout=new ProfileListGeometry(rowHeight);layouts.set(key,layout);}
       group.style.height=`${layout.offset(count)}px`;
-      const range=layout.window(top,innerHeight,count,ahead);
+      const visible=layout.window(top,innerHeight,count,0,0);
+      profileListPages(base+visible.start,base+visible.end,total).forEach(offset=>visiblePages.add(offset));
+      const range=layout.window(top,innerHeight,count,lead);
       const desired:HTMLElement[]=[];
       profileListPages(base+range.start,base+range.end,total).forEach(offset=>wanted.add(offset));
       for(let index=range.start;index<range.end;index++){
@@ -273,10 +280,8 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       anchor=undefined;
     }
     preview.refresh();
-    // Prefetch adjacent ranges, but put visible demand first after large jumps.
-    const primary=[...wanted];primary.forEach(offset=>{if(offset+profileListPageSize<total)wanted.add(offset+profileListPageSize);if(offset>0)wanted.add(offset-profileListPageSize);});
     const nearbyIds=new Set<number>();
-    for(const offset of wanted){
+    for(const offset of profileListDemand(visiblePages,wanted)){
       const ids=pageIds(offset);
       ids?.forEach(id=>nearbyIds.add(id));
       if(flights.size<2&&!ids?.every(id=>states.has(id)&&!staleRows.has(id))&&!flights.has(offset)&&!blocked.has(offset)&&retryTimer===undefined)void acquire(offset);
@@ -478,7 +483,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   window.addEventListener('scroll',()=>{
     if(!panelActive(panel))return;
     const now=performance.now();
-    if(scrollY!==previousY)ahead=Math.min(16000,Math.max(3200,Math.abs(scrollY-previousY)/Math.max(1,now-previousTime)*700));
+    if(scrollY!==previousY)ahead=Math.min(innerHeight,Math.max(240,Math.abs(scrollY-previousY)/Math.max(1,now-previousTime)*250));
     previousY=scrollY;previousTime=now;schedule();
   },{signal,passive:true});
   window.addEventListener('resize',schedule,{signal});
