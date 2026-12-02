@@ -3,9 +3,7 @@
 import asyncio
 import logging
 import os
-import time
-
-from sqlalchemy import BigInteger, func, select, text
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from core.config import settings
@@ -17,7 +15,6 @@ from models import Media, MediaType
 from models.catalogue import CatalogueEntity
 
 
-_TTL_SECONDS = 12 * 60 * 60
 _LIMIT = 2
 _pending = set()
 _LOCK = text('SELECT pg_try_advisory_xact_lock(:namespace, :id)')
@@ -29,12 +26,14 @@ def enabled():
     return override if override is not None else os.getenv('PREVIEW_SLOT') == 'beta'
 
 
-def current(game, identity):
+def document_key(game, identity):
     kind = 'game' if game else 'screen'
-    key = DocumentKey(f'{kind}_related', str(identity), 'detail', 1)
-    document = current_document(key).subquery()
-    return select(document.c.payload).where(
-        document.c.payload['expires_at'].astext.cast(BigInteger) > func.extract('epoch', func.now()))
+    return DocumentKey(f'{kind}_related', str(identity), 'detail', 2)
+
+
+def current(game, identity):
+    document = current_document(document_key(game, identity)).subquery()
+    return select(document.c.payload)
 
 
 def schedule(background, engine, identity, *, game=False):
@@ -90,6 +89,5 @@ async def build(engine, identity, *, game=False):
                 projection_sources=sources, all_candidates=True)
             cards = await screen_related_candidates(db, media, graph, projection_sources=sources)
 
-        key = DocumentKey('game_related' if game else 'screen_related', str(identity), 'detail', 1)
         revisions = await observe_sources(db, sources)
-        return await publish(db, key, revisions, {**cards, 'expires_at': int(time.time()) + _TTL_SECONDS})
+        return await publish(db, document_key(game, identity), revisions, cards)

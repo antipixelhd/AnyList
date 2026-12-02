@@ -43,8 +43,9 @@ def unique(rows, excluded=()):
 
 
 def relationship_edges(work_id):
-    return select(CatalogueRelationship).where(or_(
-        CatalogueRelationship.source_id == work_id, CatalogueRelationship.target_id == work_id))
+    return select(CatalogueRelationship).where(
+        CatalogueRelationship.attributes['source_active'].astext.is_distinct_from('false'),
+        or_(CatalogueRelationship.source_id == work_id, CatalogueRelationship.target_id == work_id))
 
 
 async def catalogue_related(db, work_id, kind, *, edges=None, projection_sources=None, all_candidates=False):
@@ -59,6 +60,7 @@ async def catalogue_related(db, work_id, kind, *, edges=None, projection_sources
     groups = {row.id: row for row in targets.values() if row.kind in ('book_series', 'game_collection')}
     memberships = list(await db.scalars(select(CatalogueRelationship).where(
         CatalogueRelationship.target_id.in_(groups), CatalogueRelationship.relation == 'series_member',
+        CatalogueRelationship.attributes['source_active'].astext.is_distinct_from('false'),
         CatalogueRelationship.source_id != work_id).order_by(CatalogueRelationship.id))) if groups else []
     member_ids = {edge.source_id for edge in memberships}
     if member_ids:
@@ -186,13 +188,22 @@ async def catalogue_related(db, work_id, kind, *, edges=None, projection_sources
     return {'relations':relations, 'similar':similar if all_candidates else unique(similar, excluded)[:12]}
 
 
+def screen_recommendations(data):
+    # A primary observation supersedes the older missing-data fallback.
+    for source in (data, data.get('_anylist_related') or {}):
+        response = source.get('recommendations')
+        if isinstance(response, dict) and isinstance(response.get('results'), list):
+            return response['results']
+    return None
+
+
 def related_pending(media):
     data = media.tmdb_data or {}
     cache = data.get('_anylist_related') or {}
     collection = data.get('belongs_to_collection') or {}
     return bool(media.tmdb_id and (
         (collection.get('id') and (cache.get('collection') or {}).get('id') != collection.get('id')) or
-        ('recommendations' not in data and 'recommendations' not in cache)))
+        screen_recommendations(data) is None))
 
 
 async def screen_related_candidates(db, media, details, *, projection_sources=None):
@@ -204,7 +215,7 @@ async def screen_related_candidates(db, media, details, *, projection_sources=No
     kind = media.media_type.value
     collection = cache.get('collection') or {}
     parts = collection.get('parts') or []
-    recommendations = (cache.get('recommendations') or data.get('recommendations') or {}).get('results') or []
+    recommendations = screen_recommendations(data) or []
     ids = {row.get('id') for row in parts + recommendations if isinstance(row, dict) and isinstance(row.get('id'), int)}
     if projection_sources is not None:
         projection_sources.update(Source('related_tmdb_' + kind, native_id) for native_id in ids)
@@ -306,7 +317,7 @@ async def fill_screen_related(db, media, api_key):
             if result.get('id') != collection['id'] or not isinstance(result.get('parts'), list):
                 raise ValueError('Invalid collection response')
             cache['collection'] = result
-        if 'recommendations' not in data and 'recommendations' not in cache:
+        if screen_recommendations(data) is None:
             result = await (tmdb.get_movie_recommendations(media.tmdb_id, api_key) if media.media_type.value == 'movie' else tmdb.get_show_recommendations(media.tmdb_id, api_key))
             if not isinstance(result.get('results'), list):
                 raise ValueError('Invalid recommendation response')
