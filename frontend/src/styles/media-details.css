@@ -215,6 +215,9 @@ body.tracker .media-detail :is(.lab-public-score,.lab-game-offer,.game-newer-edi
 .media-detail .lab-art-image img { height:100%; }
 .media-detail .lab-gallery button { height:260px; }
 .media-detail .lab-gallery img { height:100%; }
+.media-detail .lab-gallery button.detail-image-skeleton { background:var(--field); }
+.media-detail .lab-gallery img[data-gallery-src] { visibility:hidden; }
+.media-detail .lab-gallery button[data-gallery-thumbnail-failed]::after { content:'Preview unavailable'; color:var(--muted); }
 @media(max-width:900px) { .media-detail .lab-gallery button { height:220px; } }
 @media(max-width:650px) { .media-detail .lab-gallery button { height:190px; } }
 .media-detail [data-credit-preview] { min-height:77px; }

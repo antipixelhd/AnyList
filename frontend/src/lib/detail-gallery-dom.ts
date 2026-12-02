@@ -1,4 +1,5 @@
 import { scheduleArtworkPulse } from './loading-reveal.ts';
+import { trackBrowseSkeleton } from './browse-loading.ts';
 
 /** Keep loaded images attached when metadata or selection changes. */
 export function reconcileGalleryChildren(parent: HTMLElement, children: HTMLElement[]) {
@@ -37,33 +38,65 @@ export function createGalleryImageLoader(signal:AbortSignal,start:(button:HTMLEl
 /** A lazy image must retain a layout box to load; its skeleton covers the wait. */
 export function createGalleryThumbnailWatcher(signal: AbortSignal, ready:(image:HTMLImageElement)=>void) {
   const watched=new WeakMap<HTMLImageElement,{src:string;cleanup:(ready?:boolean)=>void}>();
+  const placeholders=new Map<HTMLElement,ReturnType<typeof trackBrowseSkeleton>>();
+  signal.addEventListener('abort',()=>{
+    for(const timing of placeholders.values())timing.stop();
+    placeholders.clear();
+  },{once:true});
   return (button:HTMLElement)=>{
     const image=button.querySelector<HTMLImageElement>('img');
-    if(!image||!image.getAttribute('src')||signal.aborted)return;
-    image.hidden=false;
-    const src=image.src;
-    const finish=()=>{
-      if(signal.aborted||image.src!==src||!image.naturalWidth)return;
-      button.classList.remove('detail-image-skeleton');image.style.removeProperty('opacity');
-      watched.get(image)?.cleanup(true);watched.delete(image);ready(image);
-    };
-    if(image.complete&&image.naturalWidth){
-      button.classList.remove('detail-image-skeleton');image.style.removeProperty('opacity');
-      watched.get(image)?.cleanup(watched.get(image)?.src===src);watched.delete(image);return;
+    if(!image||signal.aborted)return;
+    const gridThumbnail=button.matches('.lab-gallery button');
+    let timing=placeholders.get(button);
+    if(!image.getAttribute('src')){
+      if(gridThumbnail&&image.dataset.gallerySrc&&!timing)placeholders.set(button,trackBrowseSkeleton(button));
+      return;
     }
-    button.classList.add('detail-image-skeleton');image.style.opacity='0';
+    const src=image.src;
     if(watched.get(image)?.src===src)return;
     watched.get(image)?.cleanup();
+    placeholders.delete(button);
+    image.hidden=false;
+    if(gridThumbnail)button.removeAttribute('data-gallery-thumbnail-failed');
+    const finish=()=>{
+      if(signal.aborted||image.src!==src||!image.naturalWidth)return;
+      const reveal=()=>{
+        if(signal.aborted||image.src!==src||watched.get(image)?.src!==src)return;
+        button.classList.remove('detail-image-skeleton');image.style.removeProperty('opacity');
+        watched.get(image)?.cleanup(true);watched.delete(image);ready(image);
+      };
+      const wait=timing?.settle(signal);
+      if(wait)void wait.then(reveal);else reveal();
+    };
+    if(image.complete&&image.naturalWidth&&!timing?.painted){
+      timing?.stop();
+      button.classList.remove('detail-image-skeleton');image.style.removeProperty('opacity');
+      watched.delete(image);return;
+    }
+    button.classList.add('detail-image-skeleton');image.style.opacity='0';
     const fail=()=>{
       if(signal.aborted||image.src!==src)return;
-      button.classList.remove('detail-image-skeleton');image.style.removeProperty('opacity');
-      watched.get(image)?.cleanup();watched.delete(image);
+      const clear=()=>{
+        if(signal.aborted||image.src!==src||watched.get(image)?.src!==src)return;
+        if(gridThumbnail){image.hidden=true;button.setAttribute('data-gallery-thumbnail-failed','');}
+        button.classList.remove('detail-image-skeleton');image.style.removeProperty('opacity');
+        watched.get(image)?.cleanup();watched.delete(image);
+      };
+      const wait=timing?.settle(signal);
+      if(wait)void wait.then(clear);else clear();
     };
+    if(gridThumbnail)timing??=trackBrowseSkeleton(button);
     const finishPulse=button.matches('.lab-art-image')?scheduleArtworkPulse(button,signal):undefined;
-    const cleanup=(ready=false)=>{finishPulse?.(ready);image.removeEventListener('load',finish);image.removeEventListener('error',fail);};
+    const abort=()=>cleanup();
+    const cleanup=(ready=false)=>{
+      timing?.stop();finishPulse?.(ready);image.removeEventListener('load',finish);image.removeEventListener('error',fail);
+      signal.removeEventListener('abort',abort);
+    };
     watched.set(image,{src,cleanup});
+    signal.addEventListener('abort',abort,{once:true});
     image.addEventListener('load',finish,{signal,once:true});
     image.addEventListener('error',fail,{signal,once:true});
     if(image.complete&&image.naturalWidth)finish();
+    else if(image.complete)fail();
   };
 }

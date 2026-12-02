@@ -31,7 +31,7 @@ function thumbnail({complete=false,width=0}={}){
   Object.assign(image,{src:'https://example.test/art.jpg',hidden:true,complete,naturalWidth:width,
     getAttribute:()=>image.src,style:{opacity:'0',removeProperty(name){delete this[name];}}});
   const classes=new Set(['detail-image-skeleton']);
-  const button={querySelector:()=>image,matches:()=>false,classList:{add:name=>classes.add(name),remove:name=>classes.delete(name)}};
+  const button={querySelector:()=>image,matches:()=>false,removeAttribute(){},classList:{add:name=>classes.add(name),remove:name=>classes.delete(name)}};
   return {image,button,classes};
 }
 test('cold lazy artwork keeps a layout box and skeleton until the image loads',()=>{
@@ -45,8 +45,35 @@ test('cold lazy artwork keeps a layout box and skeleton until the image loads',(
 });
 test('cached artwork is shown immediately without replaying its fade or skeleton',()=>{
   const t=thumbnail({complete:true,width:780});let fades=0;
+  t.button.matches=selector=>selector==='.lab-gallery button';
   createGalleryThumbnailWatcher(new AbortController().signal,()=>fades++)(t.button);
   assert.equal(t.image.hidden,false);assert.equal(t.classes.size,0);assert.equal(fades,0);
+});
+test('a visible source-free grid skeleton holds through cached source promotion and repeat watch',async()=>{
+  const previous=globalThis.IntersectionObserver;
+  let markVisible;
+  globalThis.IntersectionObserver=class {
+    constructor(callback){markVisible=callback;}
+    observe(){} unobserve(){} disconnect(){}
+  };
+  const controller=new AbortController();
+  try{
+    const t=thumbnail({complete:true,width:780});
+    t.button.matches=selector=>selector==='.lab-gallery button';
+    t.image.dataset={gallerySrc:t.image.src};
+    t.image.src='';
+    const watch=createGalleryThumbnailWatcher(controller.signal,()=>{});
+    const promote=createGalleryImageLoader(controller.signal,watch);
+    watch(t.button);
+    markVisible([{target:t.button,isIntersecting:true,intersectionRect:{width:1,height:1}}]);
+    promote(t.button,true);
+    watch(t.button);
+    assert(t.classes.has('detail-image-skeleton'));
+    assert.equal(t.image.style.opacity,'0');
+    await new Promise(resolve=>setTimeout(resolve,370));
+    assert.equal(t.classes.size,0);
+    assert.equal(t.image.style.opacity,undefined);
+  }finally{controller.abort();if(previous===undefined)delete globalThis.IntersectionObserver;else globalThis.IntersectionObserver=previous;}
 });
 test('navigation cancels readiness updates from an old gallery',()=>{
   const t=thumbnail(),controller=new AbortController();let ready=0;

@@ -2,7 +2,7 @@ import {mountGameEditions} from './game-editions';
 import {preparePanelStyles} from './panel-readiness';
 import { editorStore, seedEditorPage, type EditorTitle } from './editor-store';
 import { mountDetailsMotion } from './content-motion';
-import {LOADING_REVEAL_WAIT_MS} from './loading-reveal';
+import {LOADING_REVEAL_WAIT_MS,settleNavigationContent} from './loading-reveal';
 import {setFeedbackPressed,setFeedbackText} from './state-feedback';
 import { mountContributorBiography } from './contributor-biography';
 import { showDialog, closeDialog, reveal } from './ui-motion';
@@ -272,6 +272,7 @@ export function mountMediaDetail() {
   }, {signal});
   const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-detail-tab]')];
   const panels = [...root.querySelectorAll<HTMLElement>('[data-detail-panel]')];
+  const panelGroup = root.querySelector<HTMLElement>('[data-detail-panels]')!;
   const selectTab = (id: string, animate = true) => {
     const tab = tabs.find(tab => tab.dataset.detailTab === id && !tab.disabled && !tab.hidden);
     if (!tab) return;
@@ -279,6 +280,7 @@ export function mountMediaDetail() {
       tabs.forEach(tab => { const active = tab.dataset.detailTab === id; tab.setAttribute('aria-selected',String(active)); tab.tabIndex = active ? 0 : -1; });
       panels.forEach(panel => panel.hidden = panel.dataset.detailPanel !== id);
       if(id==='achievements')loadAchievements();
+      if(animate)settleNavigationContent(panelGroup,'tab',signal,4);
     }
     const url = new URL(location.href);
     if (id === 'overview') url.searchParams.delete('tab'); else url.searchParams.set('tab',id);

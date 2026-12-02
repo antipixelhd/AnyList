@@ -9,6 +9,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   const host=root.querySelector<HTMLElement>('[data-detail-achievements]');if(!host)return ()=>{};
   const tab=root.querySelector<HTMLButtonElement>('[data-detail-tab="achievements"]')!;
   const heading=host.querySelector<HTMLElement>('[data-achievement-progress]')!;
+  const header=host.querySelector<HTMLElement>('[data-achievement-heading]')!;
   const status=host.querySelector<HTMLElement>('[data-achievement-status]')!;
   const rows=host.querySelector<HTMLElement>('[data-achievement-rows]')!;
   const more=host.querySelector<HTMLButtonElement>('[data-achievement-more]')!;
@@ -20,7 +21,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   const definitions=new Map<number,any>();
   const resetRows=(clear=false)=>{
     request?.abort();generation++;busy=false;loaded=false;needsReset=true;
-    if(clear){rows.replaceChildren();definitions.clear();offset=total=0;rowApp=undefined;more.hidden=true;definitionError='';}
+    if(clear){rows.replaceChildren();definitions.clear();offset=total=0;rowApp=undefined;more.hidden=header.hidden=true;definitionError='';}
   };
   const paintStatus=()=>{
     const loading=visible()&&!loaded&&(!!sourceStatus?.pending||busy);
@@ -30,7 +31,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
       loaded&&!total?(catalogue?.total===0?'No achievements available.':'Achievement definitions are unavailable.'):
       catalogue?.availability==='partial'?'Achievement data is partial.':
       catalogue&&catalogue.total==null?'Achievement availability is unknown.':'');
-    status.hidden=!status.textContent;
+    status.hidden=header.hidden||!status.textContent;
   };
   const state=()=>title?.entry?.achievements||title?.game_state?.achievements||{};
   const visible=()=>tab.getAttribute('aria-selected')==='true';
@@ -59,8 +60,13 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   };
   const load=async()=>{
     if(signal.aborted||busy||!visible())return;
+    const firstPage=!loaded&&!definitions.size;
+    if(firstPage){
+      if(document.activeElement===more)tab.focus({preventScroll:true});
+      definitionError='';header.hidden=more.hidden=true;
+    }
     busy=true;more.disabled=true;request=new AbortController();const active=generation,reset=needsReset;paintStatus();
-    const finishLoading=!loaded&&!definitions.size?beginDetailTabLoading(host,request.signal):undefined;
+    const finishLoading=firstPage?beginDetailTabLoading(host,request.signal):undefined;
     try{
       const query=new URLSearchParams({offset:String(reset?0:offset),limit:'50',include_store:'true'});
       const response=await fetch(`/api/proxy/tracking/games/works/${id}/achievements?${query}`,{signal:request.signal,cache:'no-store'});
@@ -71,9 +77,9 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
       rowApp=page.steam_app_id;
       for(const row of page.results)append(row);
       total=page.total;offset+=page.results.length;loaded=true;more.hidden=offset>=total||!page.results.length;
-      definitionError='';more.textContent='Show more';paint();paintStatus();
+      definitionError='';header.hidden=false;more.textContent='Show more';paint();paintStatus();
       if(page.achievement_catalogue)catalogueWatch.accept(page.achievement_catalogue);
-    }catch(error){if(finishLoading)await finishLoading();if(!signal.aborted&&active===generation&&(error as Error).name!=='AbortError'){definitionError='Achievements are temporarily unavailable.';paintStatus();more.hidden=false;more.textContent='Retry';}}
+    }catch(error){if(finishLoading)await finishLoading();if(!signal.aborted&&active===generation&&(error as Error).name!=='AbortError'){definitionError='Achievements are temporarily unavailable.';header.hidden=false;paintStatus();more.hidden=false;more.textContent='Retry';}}
     finally{if(active===generation){busy=false;more.disabled=false;paintStatus();}}
   };
   const catalogueWatch=watchAchievementCatalogue(id,signal,(data,source)=>{

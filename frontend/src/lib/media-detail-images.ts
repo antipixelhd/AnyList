@@ -67,13 +67,17 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
   const loadViewerImage=createDetailViewerImageLoader(signal);
   const preparedImages=new WeakMap<HTMLImageElement,{url:string;ready:Promise<boolean>}>();
   const watchThumbnail=createGalleryThumbnailWatcher(signal,thumbnail=>{
-    if(!thumbnail.closest('.lab-art-image'))revealReadyContent(thumbnail,signal);
+    if(!thumbnail.closest('.lab-art-image,.lab-gallery'))revealReadyContent(thumbnail,signal);
   });
-  const loadThumbnail=createGalleryImageLoader(signal,button=>{
+  const loadVisibleThumbnail=createGalleryImageLoader(signal,button=>{
     if(button.matches('.lab-gallery button,.lab-art-image'))watchLandscape(button as HTMLButtonElement);
     watchThumbnail(button);
     if(slots.contains(button))refreshPreviewLoading();
   });
+  const loadThumbnail=(button:HTMLElement,eager=false)=>{
+    if(button.matches('.lab-gallery button'))watchThumbnail(button);
+    loadVisibleThumbnail(button,eager);
+  };
   const arrows=[...lightbox.querySelectorAll<HTMLButtonElement>('[data-image-viewer-step]')];
   const mobileViewer=matchMedia('(max-width:650px), (max-height:650px)');
   let previewInteracting=false;
@@ -387,7 +391,7 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
       if(info.type!=='game'&&lightbox.open&&active==='artwork'&&selected&&selected===previewInfo?.image&&!galleries.artwork.includes(selected))galleries.artwork.unshift(selected);
       thumbnails={...thumbnails,...data.artwork_thumbnails};
       pending=!!data.image_status&&['pending','deferred'].includes(data.image_status.state||'');
-      if(galleryStatus){galleryStatus.hidden=!!galleries.artwork.length;galleryStatus.textContent='No artwork available.';}
+      if(galleryStatus){galleryStatus.hidden=pending||!!galleries.artwork.length;galleryStatus.textContent='No artwork available.';}
       const cover=root.querySelector<HTMLButtonElement>('.media-cover');
       const primary=data.poster||galleries.posters[0];
       if(cover&&primary){
@@ -408,8 +412,8 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
           let button=existing.get(url?imageKey(url):`pending:${index}`);
           if(!button){
             button=document.createElement('button');button.type='button';button.dataset.detailImage=url||'';
-            if(url){const thumbnail=document.createElement('img');thumbnail.dataset.gallerySrc=detailSceneArtwork(url,null,'auto',thumbnails[url])?.src||url;thumbnail.alt=`${name} artwork`;button.append(thumbnail);}
-            else button.className='detail-image-skeleton';
+            button.className='detail-image-skeleton';
+            if(url){const thumbnail=document.createElement('img');thumbnail.dataset.gallerySrc=detailSceneArtwork(url,null,'auto',thumbnails[url])?.src||url;thumbnail.alt='';button.append(thumbnail);}
           }
           button.setAttribute('aria-label',`Expand ${name} artwork ${index+1}`);loadThumbnail(button);return button;
         });
