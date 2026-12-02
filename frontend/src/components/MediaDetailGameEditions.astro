@@ -1,8 +1,14 @@
 ---
 import Icon from './Icon.astro';
+import {responsiveArtwork} from '../lib/responsive-artwork';
+import type {GameEdition} from '../lib/game-editions';
+const {rows = []} = Astro.props as {rows?:GameEdition[]};
 ---
-<article class="lab-module game-newer-editions" data-game-editions hidden>
-  <h2 data-game-editions-heading>New version available</h2>
-  <div data-game-edition-links></div>
+<article class="lab-module game-newer-editions" data-game-editions hidden={!rows.length}>
+  <h2 data-game-editions-heading>{rows.length>1?'New versions available':'New version available'}</h2>
+  <div data-game-edition-links>{rows.map(row=>{
+    const art=responsiveArtwork(row.poster,{size:'w185',sizes:'56px',route:'direct',compactIgdbCover:true});
+    return <a href={`/games/${row.id}`}><img {...art} data-game-edition-poster alt="" width="56" height="84" loading="lazy" decoding="async" hidden={!art}/><span><strong data-game-edition-title>{row.title}</strong><span data-game-edition-year>{row.year}</span></span><Icon name="arrow-right"/></a>;
+  })}</div>
   <template data-game-edition-template><a><img data-game-edition-poster alt="" width="56" height="84" loading="lazy" decoding="async" hidden/><span><strong data-game-edition-title></strong><span data-game-edition-year></span></span><Icon name="arrow-right"/></a></template>
 </article>

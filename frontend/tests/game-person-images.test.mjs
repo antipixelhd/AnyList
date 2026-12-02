@@ -7,6 +7,7 @@ function fixture(cards,fetcher){
   const images=[],timers=[],observers=[];let mutation;
   globalThis.Image=class {
     constructor(){this.attributes={};images.push(this);}
+    decode(){return new Promise(resolve=>{this.finishDecode=resolve;});}
     setAttribute(key,value){this.attributes[key]=value;}
     removeAttribute(key){delete this.attributes[key];}
   };
@@ -34,7 +35,7 @@ function card(id,kind='actor',existing=false){
     matches:()=>false,hasAttribute:()=>false,
     prepend(image){this.images.push(image);},
     querySelector(selector){
-      if(selector==='img[src],img[data-deferred-src]')return this.images[0]||null;
+      if(selector==='img[src],img[data-deferred-src],img[data-cast-image-pending]')return this.images[0]||null;
       if(selector==='.media-person-art')return kind==='actor'?this:null;
       return fallback;
     }};
@@ -53,7 +54,10 @@ test('visible people share bounded batches; existing photos, characters and hidd
     f.expose(nodes.slice(0,23));await f.tick();await f.tick();
     assert.deepEqual(calls.map(ids=>ids.length),[16,4]);
     assert.equal(f.images.length,20);
-    f.images.forEach(image=>image.onload());
+    const paints=f.images.map(image=>image.onload());
+    assert(nodes.slice(0,20).every(node=>!node.images.length&&!node.fallback.hidden));
+    f.images.forEach(image=>image.finishDecode());
+    await Promise.all(paints);
     assert(nodes.slice(0,20).every(node=>node.images.length===1&&node.fallback.hidden));
     assert.equal(nodes[23].images.length,0);
     f.mutate();assert.equal(calls.length,2);
@@ -69,7 +73,9 @@ test('late image and request responses cannot replace a newer portrait or update
     finish(Response.json({people:[{id:1,image:'https://m.media-amazon.com/images/M/one._V1_.jpg',state:'ready'}]}));
     for(let i=0;i<12;i++)await Promise.resolve();
     assert.equal(f.images.length,1);
-    node.images.push({chosen:true});f.images[0].onload();
+    const paint=f.images[0].onload();
+    node.images.push({chosen:true});f.images[0].finishDecode();
+    await paint;
     assert.deepEqual(node.images,[{chosen:true}]);
     f.controller.abort();assert.equal(f.timers.length,0);
   }finally{f.cleanup();}

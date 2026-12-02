@@ -5,6 +5,7 @@ import Tracker from '../layouts/Tracker.astro';
 import StatusControl from './StatusControl.astro';
 import GameProgress from './GameProgress.astro';
 import MediaDetailGameEditions from './MediaDetailGameEditions.astro';
+import {gameEditionRows} from '../lib/game-editions';
 import GameBannerStartup from './GameBannerStartup.astro';
 import MediaDetailGameTimes from './MediaDetailGameTimes.astro';
 import MediaDetailGameOffer from './MediaDetailGameOffer.astro';
@@ -52,6 +53,10 @@ const removeSpecials=signedIn&&title?.type==='series'
 const screenTitle=!!title&&['movie','series'].includes(title.type);
 const gameTitle=title?.type==='game';
 const relations=gameTitle?gameRelationCards(title.relations):(title?.relations||[]).map(work=>({work,gameIds:undefined}));
+const editionRows=gameTitle&&signedIn&&title.game_newer_editions?.status.state==='ready'
+  ? gameEditionRows(title.game_newer_editions,title.id) : [];
+const editionIds=new Set(editionRows.map(row=>row.id));
+const isEditionRelation=(ids?:number[])=>ids?.some(id=>editionIds.has(id))??false;
 const screenPrimaryPending=screenTitle&&signedIn&&title?.primary_status?.pending===true;
 const screenCreditsPending=screenTitle&&signedIn&&title?.credits_pending!==false;
 const gamePrimaryPending=gameTitle&&title.game_metadata_status?.primary_ready===false;
@@ -189,7 +194,7 @@ const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
                     </button>
                   </h2></div>
                   <div class="lab-person-grid" data-cast-content={id==='cast'||undefined} data-credit-preview={id==='cast'||undefined} data-game-preview-grid={id!=='cast'||undefined}>
-                    {rows.map(person=><MediaDetailPerson person={person} primary gamePreview/>)}
+                    {rows.map(person=><MediaDetailPerson person={person} primary gamePreview decodePortrait/>)}
                     {id==='cast'&&!rows.length&&gamePeoplePending&&Array.from({length:8},()=> <div class="detail-person-skeleton" aria-hidden="true"><span></span><div></div></div>)}
                   </div>
                 </section>)}
@@ -199,11 +204,11 @@ const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
               {(gameTitle||!!title.releases.length)&&<section class="lab-module" data-game-releases hidden={!title.releases.length}>
                 {gameTitle&&<button type="button" class="lab-text-button mobile-screen-disclosure" data-mobile-screen-disclosure aria-expanded="false" aria-controls="game-release-list"><Icon name="chevron-right"/>Releases</button>}
                 <div class="lab-section-title"><h2>Releases</h2></div>
-                <div class="media-releases" id={gameTitle?'game-release-list':undefined}>{title.releases.map(release=><p><strong>{release.platform}</strong><span>{release.region}{release.region&&release.release_date?' · ':''}{release.release_date&&(release.release_quarter?`Q${release.release_quarter} ${release.release_date}`:<LocalDateTime value={release.release_date}/>)}</span></p>)}</div></section>}
+                <div class="media-releases" id={gameTitle?'game-release-list':undefined}>{title.releases.map(release=><p><strong>{release.platform}</strong><span>{release.region}{release.region&&release.release_date?' · ':''}{release.release_date&&(release.release_quarter?`Q${release.release_quarter} ${release.release_date}`:<LocalDateTime value={release.release_date} resolveDeviceOnRender={gameTitle}/>)}</span></p>)}</div></section>}
             </div>
             <div class="lab-secondary-column">
               {(gameTitle||!!ratings.length)&&<MediaDetailRatings rows={gameTitle?gameRatings:ratings} game={gameTitle} pending={gameTitle?gameSectionPending(title.game_rating_status,gamePrimaryPending):title.scores_pending}/>}
-              {gameTitle&&signedIn&&<MediaDetailGameEditions/>}
+              {gameTitle&&signedIn&&<MediaDetailGameEditions rows={editionRows}/>}
               {gameTitle&&<MediaDetailGameOffer data={offers} primaryPending={gamePrimaryPending}/>}
               {signedIn&&trackable&&!!title.friends.length&&<section class="lab-friends lab-module" aria-labelledby="detail-friends-heading">
                 <div class="lab-section-title">
@@ -226,7 +231,7 @@ const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
                 <textarea id="detail-note" rows="3" aria-describedby="detail-note-status" placeholder="Something worth remembering…">{title.entry?.notes||''}</textarea>
               </section>}
             </div>
-            <section class="lab-related lab-module" data-detail-related hidden={!relations.length}><div class="lab-section-title"><h2>Relations</h2></div><div class="lab-related-grid" data-detail-related-grid>{relations.map(({work,gameIds})=><MediaDetailWork work={work} gameRelationIds={gameIds}/>)}</div></section>
+            <section class="lab-related lab-module" data-detail-related hidden={relations.every(({gameIds})=>isEditionRelation(gameIds))}><div class="lab-section-title"><h2>Relations</h2></div><div class="lab-related-grid" data-detail-related-grid>{relations.map(({work,gameIds})=><MediaDetailWork work={work} gameRelationIds={gameIds} hidden={isEditionRelation(gameIds)}/>)}</div></section>
             <section class="lab-similar lab-module" data-detail-similar hidden={!title.similar.length}><div class="lab-section-title"><h2>Similar {title.type==='series'?'series':`${title.type}s`}</h2></div><div class="lab-similar-grid" data-detail-similar-grid>{title.similar.map(work=><MediaDetailWork work={work} similar/>)}</div></section>
           </div>
         </div>
@@ -246,7 +251,7 @@ const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
           </div>
           <div data-detail-social></div>
         </section>}
-        {(trackable||!!people.length)&&<section class="lab-panel" id="detail-panel-people" role="tabpanel" aria-labelledby="detail-tab-people" data-detail-panel="people" hidden={initialTab!=='people'}><p class="detail-load-status" data-detail-people-status hidden></p>{credits&&<><MediaDetailCredits label={'Cast'} rows={gameCast?gameCast.actors:credits.cast} id="cast" screenPortraits={screenTitle} gameCast={gameCast} loading={(screenCreditsPending||screenPrimaryPending||gamePeoplePending)&&!credits.cast.length}/><MediaDetailCredits label={trackable?'Crew':'Creators'} rows={credits.principal} id="crew" screenPortraits={screenTitle}/><MediaDetailCredits label={gameTitle&&credits.studios.length===1?'Studio':'Studios'} rows={credits.studios} id="studios" limit={6} screenPortraits={screenTitle}/></>}</section>}
+        {(trackable||!!people.length)&&<section class="lab-panel" id="detail-panel-people" role="tabpanel" aria-labelledby="detail-tab-people" data-detail-panel="people" hidden={initialTab!=='people'}><p class="detail-load-status" data-detail-people-status hidden></p>{credits&&<><MediaDetailCredits label={'Cast'} rows={gameCast?gameCast.actors:credits.cast} id="cast" decodePortraits={screenTitle||gameTitle} gameCast={gameCast} loading={(screenCreditsPending||screenPrimaryPending||gamePeoplePending)&&!credits.cast.length}/><MediaDetailCredits label={trackable?'Crew':'Creators'} rows={credits.principal} id="crew" decodePortraits={screenTitle||gameTitle}/><MediaDetailCredits label={gameTitle&&credits.studios.length===1?'Studio':'Studios'} rows={credits.studios} id="studios" limit={6} decodePortraits={screenTitle||gameTitle}/></>}</section>}
         {(screenTitle||gameTitle||!!artwork.length)&&<section class="lab-panel" id="detail-panel-artwork" role="tabpanel" aria-labelledby="detail-tab-artwork" data-detail-panel="artwork" hidden={initialTab!=='artwork'}><p class="section-empty" data-detail-artwork-status hidden></p><div class="lab-gallery" data-detail-artwork-grid>{gamePrimaryPending&&!artwork.length&&Array.from({length:8},()=> <button type="button" class="detail-image-skeleton" disabled aria-hidden="true" tabindex="-1"></button>)}{artwork.map((url,index)=><button type="button" data-detail-image={url} data-detail-caption={`${title.title} · Artwork ${index+1}`} aria-label={`Expand artwork ${index+1}`}><img data-gallery-src={detailSceneArtwork(url,null,'direct',title.artwork_thumbnails?.[url])?.src} alt={`${title.title}, artwork ${index+1}`} loading="lazy"/></button>)}</div></section>}
         {gameTitle&&<section class="lab-panel" id="detail-panel-requirements" role="tabpanel" aria-labelledby="detail-tab-requirements" data-detail-panel="requirements" hidden={initialTab!=='requirements'}><MediaDetailGameRequirements info={requirementsAvailable?title.game_info:null}/></section>}
       </div>

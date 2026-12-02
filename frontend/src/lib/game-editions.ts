@@ -2,18 +2,30 @@ import {applyResponsiveArtwork} from './responsive-artwork';
 import {detailBackground,type DetailLoadState} from './detail-background';
 import {reveal} from './ui-motion';
 
-type GameEditions = {editions:{id:number;title:string;year:number;poster?:string|null}[];status:DetailLoadState};
+export type GameEdition = {id:number;title:string;year:number;poster?:string|null};
+type GameEditions = {editions:GameEdition[];status:DetailLoadState};
+
+export function gameEditionRows(data:GameEditions|undefined,id:number) {
+  return (data?.editions||[]).filter(row=>Number.isSafeInteger(row.id)&&row.id>0&&row.id!==id&&typeof row.title==='string'&&Number.isInteger(row.year));
+}
 
 /** Optional edition evidence starts after primary content and never owns tracking state. */
 export function mountGameEditions(root:HTMLElement,id:number,signal:AbortSignal,primaryPending=false,initial?:GameEditions){
   const card=root.querySelector<HTMLElement>('[data-game-editions]');if(!card)return;
+  if(initial?.status.state==='ready'){
+    card.querySelectorAll<HTMLImageElement>('[data-game-edition-links] img[src]').forEach(poster=>{
+      if(poster.complete&&!poster.naturalWidth)poster.hidden=true;
+      else poster.addEventListener('error',()=>{poster.hidden=true;},{once:true,signal});
+    });
+    return;
+  }
   const heading=card.querySelector<HTMLElement>('[data-game-editions-heading]')!;
   const links=card.querySelector<HTMLElement>('[data-game-edition-links]')!;
   const template=card.querySelector<HTMLTemplateElement>('[data-game-edition-template]')!;
   const relations=root.querySelector<HTMLElement>('[data-detail-related]');
   const apply=(data:GameEditions)=>{
     const entering=card.hidden;
-    const rows=(data.editions||[]).filter(row=>Number.isSafeInteger(row.id)&&row.id>0&&row.id!==id&&typeof row.title==='string'&&Number.isInteger(row.year));
+    const rows=gameEditionRows(data,id);
     heading.textContent=rows.length>1?'New versions available':'New version available';
     links.replaceChildren(...rows.map(row=>{
       const link=template.content.firstElementChild!.cloneNode(true) as HTMLAnchorElement;
@@ -39,7 +51,6 @@ export function mountGameEditions(root:HTMLElement,id:number,signal:AbortSignal,
     }
     return data.status;
   };
-  if(initial?.status.state==='ready'){apply(initial);return;}
   const resource=detailBackground<GameEditions>(`/api/proxy/tracking/games/works/${id}/editions`,signal,apply,()=>{});
   let idle:number|undefined,timer:ReturnType<typeof setTimeout>|undefined;
   const start=()=>{

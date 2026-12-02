@@ -30,12 +30,12 @@ const platforms=gameSummary?gameMobilePlatforms(title):[];
       :row.pending?<span class="detail-value-skeleton" aria-hidden="true"/>:row.items?row.items.map(person=><span class="media-fact-entry">{person.url?<a href={person.url}>{person.name}</a>:person.name}</span>):row.date?<LocalDateTime value={row.date} resolveDeviceOnRender/>:row.value}
   </dd></div>)}
 </dl>{!group&&<p class="detail-load-status" data-detail-people-status hidden/>}</>:gameSummary?<dl class="game-mobile-facts lab-module" aria-label="Game information">
-  <div data-mobile-game-release hidden={!gameRelease&&!gameStatus}><dt>{(gameRelease||gameStatus)?.label}</dt><dd>{gameRelease&&!quarterRelease?<LocalDateTime value={title.release_date} fallback={gameRelease.value}/>:gameRelease?.value||gameStatus?.value}</dd></div>
+  <div data-mobile-game-release hidden={!gameRelease&&!gameStatus}><dt>{(gameRelease||gameStatus)?.label}</dt><dd>{gameRelease&&!quarterRelease?<LocalDateTime value={title.release_date} fallback={gameRelease.value} resolveDeviceOnRender/>:gameRelease?.value||gameStatus?.value}</dd></div>
   <div data-mobile-game-platforms hidden={!platforms.length}><dt>Platforms</dt><dd>{platforms.join(', ')}</dd></div>
   <div data-game-age-rating hidden={!age} title={age?.detail}><dt>Age rating</dt><dd>{age?.label}</dd></div>
 </dl>:<dl>
   {title.type==='game'&&<div data-game-age-rating hidden={!age} title={age?.detail}><dt>Age rating</dt><dd>{age?.label}</dd></div>}
-  {facts.filter(fact=>!lowerFacts.has(fact.label)).map(fact=><div><dt>{fact.label}</dt><dd>{['Released','Releases','First published'].includes(fact.label)&&!quarterRelease?<LocalDateTime value={title.release_date} fallback={fact.value}/>:fact.value}</dd></div>)}
+  {facts.filter(fact=>!lowerFacts.has(fact.label)).map(fact=><div><dt>{fact.label}</dt><dd>{['Released','Releases','First published'].includes(fact.label)&&!quarterRelease?<LocalDateTime value={title.release_date} fallback={fact.value} resolveDeviceOnRender={title.type==='game'}/>:fact.value}</dd></div>)}
   {organizations.filter(group=>!finalGroups.has(group.label)).map(group=><div><dt>{group.label}</dt><dd>{group.rows.map(person=><span class="media-fact-entry">{person.url?<a href={person.url}>{person.name}</a>:person.name}</span>)}</dd></div>)}
   {facts.filter(fact=>lowerFacts.has(fact.label)).map(fact=><div><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}
   {organizations.filter(group=>finalGroups.has(group.label)).map(group=><div><dt>{group.label}</dt><dd>{group.rows.map(person=><span class="media-fact-entry">{person.url?<a href={person.url}>{person.name}</a>:person.name}</span>)}</dd></div>)}

@@ -34,7 +34,6 @@ export function mountDetailCast(root: HTMLElement, signal: AbortSignal, info:any
   const pending = new WeakMap<HTMLElement,()=>void>();
   const gameSeed=root.querySelector('[data-game-cast-data]');
   const seed=gameSeed?JSON.parse(gameSeed.textContent!):undefined;
-  if(gameSeed||info.gameCredits)mountGamePersonImages(root,signal);
   const gamePage=root.dataset.mediaKind==='game';
   const screenPage=['movie','series'].includes(root.dataset.mediaKind||'');
   let gameCast:GameCastData|undefined=seed;
@@ -71,7 +70,7 @@ export function mountDetailCast(root: HTMLElement, signal: AbortSignal, info:any
     pending.get(holder)?.();
     holder.querySelectorAll('[data-cast-image-pending]').forEach(image=>image.remove());
     let current=holder.querySelector<HTMLImageElement>('img');
-    const screenCredit=screenPage&&!!card.closest('[data-credit-section]');
+    const decodePortrait=gamePage||screenPage&&!!card.closest('[data-credit-section]');
     if(current)current.onerror=null;
     if(waiting){holder.dataset.castLoading='';if(current)current.hidden=true;placeholder.hidden=true;return;}
     let index=0;
@@ -83,7 +82,7 @@ export function mountDetailCast(root: HTMLElement, signal: AbortSignal, info:any
       if((current?.getAttribute('src')===art.src||current?.dataset.deferredSrc===art.src)&&(!current.complete||current.naturalWidth>0||!!current.dataset.deferredSrc)) {
         current.onerror=next;current.hidden=false;placeholder.hidden=true;delete holder.dataset.castLoading;return;
       }
-      if(character||(screenCredit&&!current)){holder.dataset.castLoading='';if(current)current.hidden=true;placeholder.hidden=true;}
+      if(character||(decodePortrait&&!current)){holder.dataset.castLoading='';if(current)current.hidden=true;placeholder.hidden=true;}
       const primary=!!card.closest('[data-credit-preview]')&&!character;
       const candidate=document.createElement('img');candidate.alt='';candidate.loading=primary?'eager':'lazy';candidate.fetchPriority=primary?'auto':'low';candidate.dataset.castImagePending='';candidate.style.opacity='0';
       let requestedAt=0;
@@ -94,20 +93,20 @@ export function mountDetailCast(root: HTMLElement, signal: AbortSignal, info:any
       const failed=()=>{cancel();next();};
       candidate.onerror=failed;
       candidate.onload=async()=>{
-        if(screenCredit){
+        if(decodePortrait){
           try{await candidate.decode();}catch{if(active()&&candidate.isConnected)failed();return;}
         }
         cleanup();
         if(!active()||!card.isConnected){finishPulse?.();candidate.remove();return;}
         current?.remove();current=candidate;placeholder.hidden=true;delete holder.dataset.castLoading;delete candidate.dataset.castImagePending;candidate.style.removeProperty('opacity');
         finishPulse?.(true);
-        if(!reduced.matches&&(!screenCredit||performance.now()-requestedAt>=LOADING_REVEAL_WAIT_MS)){const animation=candidate.animate([{opacity:0},{opacity:1}],{duration:240,easing:'ease-out'});animations.add(animation);void animation.finished.catch(()=>{}).then(()=>animations.delete(animation));}
+        if(!reduced.matches&&(!decodePortrait||performance.now()-requestedAt>=LOADING_REVEAL_WAIT_MS)){const animation=candidate.animate([{opacity:0},{opacity:1}],{duration:240,easing:'ease-out'});animations.add(animation);void animation.finished.catch(()=>{}).then(()=>animations.delete(animation));}
       };
       holder.prepend(candidate);
       whenVisible(candidate,()=>{
         if(!active())return;
         requestedAt=performance.now();
-        if(screenCredit&&holder.hasAttribute('data-cast-loading'))finishPulse=scheduleArtworkPulse(holder,signal);
+        if(decodePortrait&&holder.hasAttribute('data-cast-loading'))finishPulse=scheduleArtworkPulse(holder,signal);
         if(art.srcset)candidate.srcset=art.srcset;if(art.sizes)candidate.sizes=art.sizes;candidate.src=art.src;
       });
     };
@@ -126,9 +125,11 @@ export function mountDetailCast(root: HTMLElement, signal: AbortSignal, info:any
     });
   };
   const paintCreditPortrait=(card: HTMLElement)=>{
-    const url=card.dataset.creditPortrait;
+    const url=card.dataset.creditPortrait||(gamePage&&card.dataset.castPerson?JSON.parse(card.dataset.castPerson).image:null);
     artwork(card,url?[url]:[]);
   };
+  if(gamePage)root.querySelectorAll<HTMLElement>('[data-credit-portrait],[data-cast-person]').forEach(paintCreditPortrait);
+  if(gameSeed||info.gameCredits)mountGamePersonImages(root,signal);
   root.querySelectorAll<HTMLButtonElement>('[data-cast-mode]').forEach(control=>control.setAttribute('aria-pressed',String(control.dataset.castMode===mode)));
   containers.forEach(container=>paint(container,mode));
   status();

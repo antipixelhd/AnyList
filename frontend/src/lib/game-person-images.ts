@@ -11,7 +11,7 @@ export function mountGamePersonImages(root:HTMLElement,signal:AbortSignal) {
   const eligible=(node:HTMLElement)=>node.matches('[data-game-person-portrait]')||
     ['actor','staff'].includes(node.dataset.personKind||'');
   const id=(node:HTMLElement)=>Number(node.dataset.gamePersonPortrait||node.dataset.personId);
-  const usable=(node:HTMLElement)=>!!node.querySelector('img[src],img[data-deferred-src]');
+  const usable=(node:HTMLElement)=>!!node.querySelector('img[src],img[data-deferred-src],img[data-cast-image-pending]');
   const nodes=()=>[...root.querySelectorAll<HTMLElement>('[data-person-id],[data-game-person-portrait]')].filter(eligible);
   let timer:ReturnType<typeof setTimeout>|undefined,running=false;
   const apply=(node:HTMLElement,value:Portrait)=>{
@@ -24,7 +24,8 @@ export function mountGamePersonImages(root:HTMLElement,signal:AbortSignal) {
     image.loading='eager';image.fetchPriority='low';
     loading.set(node,value.id);
     const cleanup=()=>{image.onload=image.onerror=null;loading.delete(node);signal.removeEventListener('abort',cleanup);};
-    image.onload=()=>{
+    image.onload=async()=>{
+      try{await image.decode();}catch{failed.set(node,value.image!);cleanup();return;}
       cleanup();
       if(signal.aborted||!node.isConnected||id(node)!==value.id||usable(node))return;
       holder.prepend(image);fallback.hidden=true;
