@@ -44,6 +44,8 @@ def observation(rows):
     for fields in records:
         score = re.fullmatch(r'(100|[0-9]{1,2})/100', fields.get('score', '').strip())
         reference = fields.get('reference', '')
+        if not reference and fields.get('referenceId', '').startswith('game/'):
+            reference = 'https://www.metacritic.com/' + fields['referenceId']
         if not score or not reference.startswith('https://'):
             continue
         try:
@@ -64,6 +66,8 @@ def observation(rows):
         if len(platforms) > 1:
             continue
         platform = next(iter(platforms), None)
+        if platform and platform not in PLATFORMS:
+            continue
         if legacy and platform and PLATFORMS.get(platform) != PLATFORMS[legacy]:
             continue
         label = PLATFORMS.get(platform or legacy)
@@ -94,16 +98,30 @@ async def lookup(sources, native, slug):
     if not re.fullmatch(r'[1-9][0-9]{0,10}', native) or not SLUG.fullmatch(slug):
         raise ProviderError('invalid_request')
     query = f'''
-        SELECT DISTINCT ?item ?slug ?score ?at ?reference WHERE {{
+        SELECT DISTINCT ?item ?slug ?score ?at ?reference ?referenceId WHERE {{
           ?item p:P5794 ?binding; wdt:P12054 ?slug.
-          ?binding ps:P5794 {json.dumps(slug)}; pq:P9043 ?id; wikibase:rank ?rank.
-          FILTER(STR(?id) = {json.dumps(native)} && ?rank != wikibase:DeprecatedRank)
+          ?binding ps:P5794 {json.dumps(slug)}; wikibase:rank ?rank.
+          FILTER(?rank != wikibase:DeprecatedRank)
+          FILTER(
+            EXISTS {{ ?binding pq:P9043 ?id FILTER(STR(?id) = {json.dumps(native)}) }}
+            || (
+              EXISTS {{ ?item wdt:P9043 ?id FILTER(STR(?id) = {json.dumps(native)}) }}
+              && NOT EXISTS {{ ?binding pq:P9043 ?bindingId FILTER(STR(?bindingId) != {json.dumps(native)}) }}
+              && NOT EXISTS {{ ?item wdt:P9043 ?otherId FILTER(STR(?otherId) != {json.dumps(native)}) }}
+              && NOT EXISTS {{
+              ?item p:P5794 ?otherBinding.
+              ?otherBinding ps:P5794 ?otherSlug; wikibase:rank ?otherRank.
+              FILTER(?otherRank != wikibase:DeprecatedRank && ?otherSlug != {json.dumps(slug)})
+              }}
+            )
+          )
           OPTIONAL {{
             ?item p:P444 ?review.
             ?review ps:P444 ?score; pq:P447 wd:Q150248; wikibase:rank ?reviewRank.
             FILTER(?reviewRank != wikibase:DeprecatedRank)
             OPTIONAL {{ ?review pq:P585 ?at }}
-            ?review (pq:P2699|pq:P854|prov:wasDerivedFrom/pr:P854) ?reference.
+            {{ ?review (pq:P2699|pq:P854|prov:wasDerivedFrom/pr:P854) ?reference }}
+            UNION {{ ?review prov:wasDerivedFrom/pr:P1712 ?referenceId }}
           }}
         }} LIMIT 50
     '''

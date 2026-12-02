@@ -32,7 +32,9 @@ class MetacriticObservationTests(unittest.TestCase):
         primary = 'https://www.metacritic.com/game/example-game/critic-reviews/?platform='
         xbox = binding(score='99/100', reference=primary + 'xbox-series-x', at='2026-10-10')
         ps5 = binding(score='91/100', reference=primary + 'playstation-5', at='2026-10-01')
-        pc = binding(score='85/100', reference=primary + 'pc', at='2026-09-01')
+        pc = binding(score='85/100', referenceId='game/example-game/critic-reviews/?platform=pc', at='2026-09-01')
+        switch = binding(score='100/100', reference=primary + 'nintendo-switch', at='2026-10-11')
+        self.assertIsNone(observation([switch])['score'])
         self.assertEqual(observation([xbox])['platform'], 'Xbox')
         self.assertEqual(observation([xbox, ps5])['score'], 91)
         result = observation([xbox, ps5, pc])
