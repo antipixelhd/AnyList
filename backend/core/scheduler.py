@@ -854,6 +854,7 @@ async def catalogue_jobs():
     from core.game_statistics import scheduler as game_statistics
     from core.game_offers import scheduler as game_offers
     from core.game_ratings import scheduler as game_ratings
+    from core.game_metacritic import scheduler as game_metacritic
     from core.game_info import scheduler as game_info
     from core.game_metadata import scheduler as game_metadata
     from core.game_achievements import scheduler as game_achievements
@@ -870,6 +871,7 @@ async def catalogue_jobs():
         game_statistics,
         game_offers,
         game_ratings,
+        game_metacritic,
         game_info,
         game_metadata,
         game_achievements,

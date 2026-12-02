@@ -27,9 +27,10 @@ test('game links use the requested order and derive artwork links without a look
   const steam={name:'Steam',url:'https://store.steampowered.com/app/42/'};
   const igdb={name:'IGDB',url:'https://www.igdb.com/games/example'};
   const critic={name:'STEAM',url:'https://www.metacritic.com/game/example'};
-  assert.deepEqual(detailSources([critic,igdb,steam,official],true),[official,steam,igdb,
+  const metacritic={...critic,name:'Metacritic'};
+  assert.deepEqual(detailSources([critic,igdb,steam,official],true),[official,steam,igdb,metacritic,
     {name:'SteamGridDB · Art',url:'https://www.steamgriddb.com/steam/42'}]);
-  assert.deepEqual(detailSources([critic,igdb],true),[igdb]);
+  assert.deepEqual(detailSources([critic,igdb],true),[igdb,metacritic]);
 });
 
 test('merged games render at most one link per source, including derived artwork',()=>{

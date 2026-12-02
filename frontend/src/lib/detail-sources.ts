@@ -16,8 +16,9 @@ export function detailSources(rows:{name:string;url:string}[] = [], game=false) 
   const official=values.filter(row=>row.name==='Official website').slice(0,1);
   const steam=values.filter(row=>new URL(row.url).hostname==='store.steampowered.com').slice(0,1);
   const igdb=values.filter(row=>['igdb.com','www.igdb.com'].includes(new URL(row.url).hostname)).slice(0,1).map(row=>({...row,name:'IGDB'}));
+  const metacritic=values.filter(row=>['metacritic.com','www.metacritic.com'].includes(new URL(row.url).hostname)).slice(0,1);
   const art=steam.map(row=>({name:'SteamGridDB · Art',url:`https://www.steamgriddb.com/steam/${new URL(row.url).pathname.split('/')[2]}`}));
-  return [...official,...steam,...igdb,...art];
+  return [...official,...steam,...igdb,...metacritic,...art];
 }
 
 const publications=new WeakMap<HTMLElement,Map<string,{name:string;url:string}[]>>();

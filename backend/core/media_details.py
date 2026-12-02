@@ -326,8 +326,12 @@ def game_source_links(work, sources, identities, *, app=None):
     # owning systems; outbound links represent only the canonical main app.
     app=app or steam_identity(identities,(work.attributes or {}).get('steam_primary_app_id'))
     sources=[source for source in sources if urlsplit(source['url']).hostname not in
-        {'store.steampowered.com','igdb.com','www.igdb.com','steamgriddb.com','www.steamgriddb.com'}]
+        {'store.steampowered.com','igdb.com','www.igdb.com','steamgriddb.com','www.steamgriddb.com',
+         'www.metacritic.com','metacritic.com'}]
     if app:sources.append({'name':'Steam','url':f'https://store.steampowered.com/app/{app}/'})
+    from core.game_metacritic import published_review
+    if review := published_review(work):
+        sources.append({'name':'Metacritic','url':review['url']})
     slug=(work.attributes or {}).get('igdb_slug')
     if isinstance(slug,str) and re.fullmatch(r'[a-z0-9][a-z0-9-]*',slug):
         sources=[*sources,{'name':'IGDB','url':f'https://www.igdb.com/games/{slug}'}]
