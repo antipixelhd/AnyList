@@ -1,5 +1,6 @@
 """Exercise prepared movie membership through the actual profile list routes."""
 
+import asyncio
 import importlib
 import unittest
 from unittest.mock import patch
@@ -9,10 +10,14 @@ from alembic.operations import Operations
 from sqlalchemy import delete, select, update
 
 from core import profile_list_read_model, read_models, screen_list
+from core.game_access import approved_games_viewer
 from dependencies import get_current_user
 from models import GlobalSettings, Media, MediaType, TrackedEntry, UserProfileData, WatchEvent
 from models.base import PrivacyLevel
+from models.catalogue import CatalogueEntity
+from models.games import GameChildState, GameEntry, GameFavorite
 from models.tracking import MediaFavorite
+from routers.games import router as games_router
 import test_statistics_pg as fixture
 
 
@@ -23,7 +28,7 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
 
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
-                for revision in ('mt108_read_model_foundation', 'mt116_movie_list_read_model'):
+                for revision in ('mt108_read_model_foundation', 'mt116_movie_list_read_model', 'mt117_profile_list_inputs'):
                     importlib.import_module(f'migrations.versions.{revision}').upgrade()
 
         async with self.engine.begin() as conn:
@@ -140,3 +145,129 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
             index = await self.read('index')
             self.assertEqual([row[0] for row in index['results']], [self.media_id])
             self.assertIsNotNone((await self.document()).payload['members'])
+
+    async def test_independent_favorite_serializes_with_the_first_tracked_row(self):
+        async with self.Session.begin() as db:
+            film = Media(title='Concurrent film', media_type=MediaType.movie)
+            db.add(film)
+            await db.flush()
+            film_id = film.id
+
+        async with self.Session() as favorite, self.Session() as tracking:
+            favorite.add(MediaFavorite(user_id=self.user_id, media_id=film_id))
+            await favorite.flush()
+            tracking.add(TrackedEntry(user_id=self.user_id, media_id=film_id, status='planning'))
+            commit = asyncio.create_task(tracking.commit())
+            try:
+                done, _ = await asyncio.wait({commit}, timeout=.1)
+                self.assertFalse(done, 'Tracking must share the revision fence before the favorite commits')
+            finally:
+                await favorite.commit()
+                await asyncio.wait_for(commit, timeout=3)
+
+        index = await self.read('index')
+        row = next(row for row in index['results'] if row[0] == film_id)
+        self.assertTrue(row[8])
+        self.assertEqual(await self.read('index'), index)
+
+    async def test_series_and_combined_documents_reuse_inputs_with_current_release_progress(self):
+        async with self.Session.begin() as db:
+            series = Media(title='A series', media_type=MediaType.series,
+                tmdb_data={'tracking_catalogue_refreshed_at': '2026-01-01', 'tracking_episode_ids': [5050]})
+            episode = Media(title='Episode one', media_type=MediaType.episode, tmdb_id=5050, season_number=1,
+                episode_number=1, release_date='2099-01-01')
+            db.add_all([series, episode])
+            await db.flush()
+            db.add_all([TrackedEntry(user_id=self.user_id, media_id=series.id, status='completed'),
+                        WatchEvent(user_id=self.user_id, media_id=episode.id, completed=True)])
+            series_id, episode_id = series.id, episode.id
+
+        async def index(scope):
+            url = f'{self.root.rsplit("/", 1)[0]}/{scope}/index'
+            response = await self.client.get(url)
+            self.assertEqual(response.status_code, 200, response.text)
+            return {row[0]: row for row in response.json()['results']}
+
+        self.assertEqual((await index('series'))[series_id][4], 0)
+        self.assertEqual((await index('all'))[series_id][4], 0)
+        async with self.Session.begin() as db:
+            # Episode release eligibility must still come from current evidence.
+            await db.execute(update(Media).where(Media.id == episode_id).values(release_date='2020-01-01'))
+        with patch.object(screen_list, 'member_inputs', side_effect=AssertionError('Warm membership loaded live')):
+            self.assertEqual((await index('series'))[series_id][4], 1)
+            self.assertEqual((await index('all'))[series_id][4], 1)
+        async with self.Session.begin() as db:
+            await db.execute(update(TrackedEntry).where(TrackedEntry.media_id == series_id).values(manual_score=9))
+        self.assertEqual((await index('series'))[series_id][3], 9)
+        self.assertEqual((await index('all'))[series_id][3], 9)
+
+    async def test_game_windows_match_live_and_unlisted_children_disappear(self):
+        self.app.include_router(games_router)
+        self.app.dependency_overrides[approved_games_viewer] = lambda: self.viewer
+        async with self.Session.begin() as db:
+            base, child, retained = [CatalogueEntity(name=name, kind='game', attributes={
+                'release_date': '2024-01-01', 'genres': ['Adventure']}) for name in ('Z Base', 'A Expansion', 'Retained')]
+            db.add_all([base, child, retained])
+            await db.flush()
+            entry = GameEntry(user_id=self.user_id, work_id=base.id, status='playing', notes='Game editor note',
+                              total_seconds=100, score=7)
+            db.add(entry)
+            await db.flush()
+            db.add_all([GameChildState(user_id=self.user_id, work_id=child.id, base_work_id=base.id,
+                                      base_entry_id=entry.id, status='planning', score=9),
+                        GameChildState(user_id=self.user_id, work_id=retained.id, base_work_id=base.id),
+                        GameFavorite(user_id=self.user_id, work_id=child.id)])
+            child_id = child.id
+
+        root = f'/tracking/games/users/{self.viewer.username}'
+        queries = [{'sort': sort, 'grouped': grouped, 'limit': 1, 'offset': 1} for sort in (
+            'title', 'score', 'progress', 'updated') for grouped in ('true', 'false')]
+        queries.append({'complete': 'true', 'genre': 'Adventure', 'year': 2024, 'favorites': 'true'})
+
+        async def window(**params):
+            response = await self.client.get(f'{root}/list', params=params)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.headers['cache-control'], 'private, no-store')
+            return response.json()
+
+        with patch.object(profile_list_read_model, 'enabled', return_value=False):
+            expected = [await window(**query) for query in queries]
+            expected_index = (await self.client.get(f'{root}/index')).json()
+        self.assertEqual(await window(**queries[0]), expected[0])
+        with patch('core.game_profile_list.live_page', side_effect=AssertionError('Warm game selection loaded live')):
+            self.assertEqual([await window(**query) for query in queries], expected)
+            self.assertEqual((await self.client.get(f'{root}/index')).json(), expected_index)
+            self.assertFalse((await self.client.get(f'{root}/index', params={'limit': 1})).json()['complete'])
+        key = profile_list_read_model.screen_key(self.user_id, 'game', False)
+        async with self.Session.begin() as db:
+            document = await read_models.read_document(db, key, allow_stale=False)
+            self.assertNotIn('Game editor note', str(document.payload))
+            await db.execute(update(GameChildState).where(GameChildState.work_id == child_id).values(base_entry_id=None))
+        self.assertEqual((await window())['total'], 1)
+        self.assertEqual((await window(favorites='true'))['total'], 0)
+
+    async def test_game_document_byte_limit_keeps_the_normal_live_window(self):
+        self.app.include_router(games_router)
+        self.app.dependency_overrides[approved_games_viewer] = lambda: self.viewer
+        async with self.Session.begin() as db:
+            game = CatalogueEntity(name='G' * 500, kind='game', attributes={})
+            db.add(game)
+            await db.flush()
+            db.add(GameEntry(user_id=self.user_id, work_id=game.id))
+
+        url = f'/tracking/games/users/{self.viewer.username}/list'
+        key = profile_list_read_model.screen_key(self.user_id, 'game', False)
+        with patch.object(profile_list_read_model, 'MAX_PREPARED_BYTES', 300):
+            first = await self.client.get(url)
+            self.assertEqual(first.status_code, 200, first.text)
+            self.assertEqual(first.json()['total'], 1)
+            async with self.Session.begin() as db:
+                document = await read_models.read_document(db, key, allow_stale=False)
+                self.assertEqual(document.payload, {'rows': None})
+                await db.execute(update(CatalogueEntity).where(CatalogueEntity.kind == 'game').values(name='Short game'))
+            refreshed = await self.client.get(url)
+            self.assertEqual(refreshed.status_code, 200, refreshed.text)
+            self.assertEqual(refreshed.json()['total'], 1)
+            async with self.Session() as db:
+                document = await read_models.read_document(db, key, allow_stale=False)
+                self.assertEqual(document.payload['rows'][0][1], 'short game')

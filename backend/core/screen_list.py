@@ -3,7 +3,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from sqlalchemy import Integer, String, and_, any_, case, column, func, literal, or_, select, values
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -500,9 +500,36 @@ async def members(db, user_id, scope: ScreenScope, *, progress=False, cap=None, 
                   anime_ids=None):
     if show_anime is None:
         show_anime = await anime_is_visible(db)
+    inputs = await member_inputs(db, user_id, scope, progress=progress, cap=cap,
+                                 include_anime=not show_anime or anime_ids is not None)
+    if inputs is None:
+        return None
+    if anime_ids is not None:
+        anime_ids.update(row.id for row, data in inputs if tracking_projection.is_anime_data(data))
+    return await project_members(db, user_id, inputs, show_anime=show_anime, progress=progress,
+                                 cap=cap, placements=placements)
+
+
+class MemberInput(NamedTuple):
+    id: int
+    title: str
+    media_type: MediaType
+    release_date: str | None
+    tvdb_air_schedule: dict | None
+    status: str
+    rating_mode: str
+    manual_score: float | None
+    season_scores: dict | None
+    progress: int
+    updated_at: datetime
+    season_cursor: dict | None
+    season_list_statuses: dict | None
+    favorite: bool
+
+
+async def member_inputs(db, user_id, scope: ScreenScope, *, progress, cap, include_anime):
     metadata = Media.tmdb_data
-    anime_keys = (() if show_anime and anime_ids is None
-                 else ('origin_country', 'production_countries', 'original_language'))
+    anime_keys = ('origin_country', 'production_countries', 'original_language') if include_anime else ()
     history_keys = ('tracking_episode_ids', 'tracking_import_episode_media_ids',
         'tracking_catalogue_provider', 'tracking_catalogue_refreshed_at') if scope != 'movie' else ()
     season_keys = ('seasons',) if scope != 'movie' else ()
@@ -524,11 +551,11 @@ async def members(db, user_id, scope: ScreenScope, *, progress=False, cap=None, 
     # A capped result is never represented as a complete local index.
     if cap is not None and len(rows) > cap:
         return None
-    inputs = [(row, {key: row._mapping[key] for key in keys if row._mapping[key] is not None}) for row in rows]
-    if anime_ids is not None:
-        anime_ids.update(row.id for row, data in inputs if tracking_projection.is_anime_data(data))
-    if not show_anime:
-        inputs = [(row, data) for row, data in inputs if not tracking_projection.is_anime_data(data)]
+    return [(row, {key: row._mapping[key] for key in keys if row._mapping[key] is not None}) for row in rows]
+
+
+async def project_members(db, user_id, inputs, *, show_anime, progress, cap, placements):
+    inputs = [(row, data) for row, data in inputs if show_anime or not tracking_projection.is_anime_data(data)]
     movies = await completed_movies(db, user_id, [row.id for row, _ in inputs if row.media_type == MediaType.movie]) if progress else set()
     history = await episode_history(db, user_id, [data for row, data in inputs if row.media_type == MediaType.series
         and (data.get('tracking_catalogue_refreshed_at') or can_detach(row))]) if progress else None

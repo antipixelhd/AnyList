@@ -1,6 +1,7 @@
-"""Prepared movie membership shared by authorized windows and explicit index reads."""
+"""Prepared membership inputs for authorized list windows and compact indexes."""
 
 import asyncio
+import json
 import logging
 import os
 from datetime import datetime
@@ -8,14 +9,17 @@ from datetime import datetime
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from core import read_models, screen_list
+from core import game_profile_list, read_models, screen_list
 from core.config import settings
 from core.game_source_cache import session_factory
-from models import GlobalSettings, User
+from models import GlobalSettings, MediaType, User
 
 
 MOVIE_MEMBERSHIP_SCOPE = 'profile_movie_membership'
+SERIES_MEMBERSHIP_SCOPE = 'profile_series_membership'
+GAME_MEMBERSHIP_SCOPE = 'profile_game_membership'
 MAX_PREPARED_MEMBERS = 1000
+MAX_PREPARED_BYTES = 256 * 1024
 _BUILDERS = 2
 _pending = set()
 _LOCK = text('SELECT pg_try_advisory_xact_lock(:namespace, :id)')
@@ -31,13 +35,28 @@ def movie_key(owner_id):
     return read_models.DocumentKey(MOVIE_MEMBERSHIP_SCOPE, str(owner_id), 'index', 1)
 
 
-async def movie_members(db, background, owner_id):
-    current = read_models.current_document(movie_key(owner_id)).subquery()
+def screen_key(owner_id, scope, progress):
+    if scope == 'movie':
+        return movie_key(owner_id)
+    if scope == 'game':
+        return read_models.DocumentKey(GAME_MEMBERSHIP_SCOPE, str(owner_id), 'index', 1)
+    return read_models.DocumentKey('profile_screen_inputs', str(owner_id),
+                                   f'{scope}:{"progress" if progress else "default"}', 1)
+
+
+async def screen_members(db, background, owner_id, scope, *, progress, cap=None, placements=None):
+    current = read_models.current_document(screen_key(owner_id, scope, progress)).subquery()
     visible = select(GlobalSettings.id).where(GlobalSettings.id == 1, GlobalSettings.show_anime.is_(True)).exists()
     show_anime, payload = (await db.execute(select(visible, select(current.c.payload).scalar_subquery()))).one()
     if payload is None:
-        background.add_task(_run_build, db.bind, owner_id)
+        background.add_task(_run_build, db.bind, owner_id, scope, progress)
         return show_anime, None
+    if scope != 'movie':
+        if (inputs := payload['inputs']) is None:
+            return show_anime, None
+        members = await screen_list.project_members(db, owner_id, decode_inputs(inputs), show_anime=show_anime,
+            progress=progress, cap=cap, placements=placements)
+        return show_anime, members
     if (rows := payload['members']) is None:
         return show_anime, None
     excluded = set() if show_anime else set(payload['anime_ids'])
@@ -50,21 +69,37 @@ async def movie_members(db, background, owner_id):
     return show_anime, members
 
 
-async def _run_build(engine, owner_id):
+async def game_members(db, background, owner_id):
+    current = read_models.current_document(screen_key(owner_id, 'game', False)).subquery()
+    payload = await db.scalar(select(current.c.payload))
+    if payload is None:
+        background.add_task(_run_build, db.bind, owner_id, 'game', False)
+        return None
+    return payload['rows']
+
+
+def decode_inputs(inputs):
+    for fields, data in inputs:
+        fields[2] = MediaType(fields[2])
+        fields[10] = datetime.fromisoformat(fields[10]) if fields[10] else None
+        yield screen_list.MemberInput(*fields), data
+
+
+async def _run_build(engine, owner_id, scope, progress):
     key = (engine, owner_id)
     if key in _pending or len(_pending) >= _BUILDERS:
         return
     _pending.add(key)
     try:
         async with asyncio.timeout(5):
-            await build_movie_membership(engine, owner_id)
+            await build_membership(engine, owner_id, scope, progress)
     except (TimeoutError, SQLAlchemyError) as error:
-        logger.warning('Movie list projection deferred for owner %s (%s)', owner_id, type(error).__name__)
+        logger.warning('Profile %s list projection deferred for owner %s (%s)', scope, owner_id, type(error).__name__)
     finally:
         _pending.discard(key)
 
 
-async def build_movie_membership(engine, owner_id):
+async def build_membership(engine, owner_id, scope, progress):
     async with session_factory(engine).begin() as db:
         await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         if not await db.scalar(_LOCK, {'namespace': 724169, 'id': owner_id}):
@@ -76,17 +111,51 @@ async def build_movie_membership(engine, owner_id):
             return False
         if not await db.scalar(select(User.id).where(User.id == owner_id)):
             return False
-        key = movie_key(owner_id)
+        key = screen_key(owner_id, scope, progress)
         if await read_models.read_document(db, key, allow_stale=False) is not None:
             return True
-        anime_ids = set()
-        members = await screen_list.members(db, owner_id, 'movie', progress=True,
-            cap=MAX_PREPARED_MEMBERS, show_anime=True, anime_ids=anime_ids)
-        sources = [read_models.Source(MOVIE_MEMBERSHIP_SCOPE, owner_id)]
-        sources.extend(read_models.Source('media', member.id) for member in members or ())
+        if scope == 'movie':
+            payload, sources = await movie_payload(db, owner_id)
+        elif scope == 'game':
+            rows = await game_profile_list.index_rows(db, owner_id, MAX_PREPARED_MEMBERS)
+            payload = bounded_payload({'rows': rows}, {'rows': None})
+            sources = [read_models.Source(GAME_MEMBERSHIP_SCOPE, owner_id)]
+            sources.extend(read_models.Source('entity', row[0]) for row in rows or ())
+        else:
+            payload, sources = await screen_inputs_payload(db, owner_id, scope, progress)
         revisions = await read_models.observe_sources(db, sources)
-        payload = {'members': None if members is None else [member.index_row() for member in members],
-                   'anime_ids': sorted(anime_ids)}
         # A builder gives foreground writes priority when a source is contested.
         await db.execute(text("SET LOCAL lock_timeout = '50ms'"))
         return await read_models.publish(db, key, revisions, payload)
+
+
+async def movie_payload(db, owner_id):
+    anime_ids = set()
+    members = await screen_list.members(db, owner_id, 'movie', progress=True,
+        cap=MAX_PREPARED_MEMBERS, show_anime=True, anime_ids=anime_ids)
+    sources = [read_models.Source(MOVIE_MEMBERSHIP_SCOPE, owner_id)]
+    sources.extend(read_models.Source('media', member.id) for member in members or ())
+    payload = {'members': None if members is None else [member.index_row() for member in members],
+               'anime_ids': sorted(anime_ids)}
+    return bounded_payload(payload, {'members': None}), sources
+
+
+async def screen_inputs_payload(db, owner_id, scope, progress):
+    inputs = await screen_list.member_inputs(db, owner_id, scope, progress=progress, cap=MAX_PREPARED_MEMBERS,
+                                             include_anime=True)
+    sources = [read_models.Source(SERIES_MEMBERSHIP_SCOPE, owner_id)]
+    if scope == 'all':
+        sources.append(read_models.Source(MOVIE_MEMBERSHIP_SCOPE, owner_id))
+    if inputs is None:
+        return {'inputs': None}, sources
+    encoded = []
+    for row, data in inputs:
+        fields = list(row[:len(screen_list.MemberInput._fields)])
+        fields[10] = row.updated_at.isoformat() if row.updated_at else None
+        encoded.append((fields, data))
+        sources.append(read_models.Source('media', row.id))
+    return bounded_payload({'inputs': encoded}, {'inputs': None}), sources
+
+
+def bounded_payload(payload, overflow):
+    return overflow if len(json.dumps(payload, ensure_ascii=False).encode()) > MAX_PREPARED_BYTES else payload

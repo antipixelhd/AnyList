@@ -1224,8 +1224,9 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
     user, owner = await profile_access(db, username, viewer)
     response.headers['Cache-Control'] = 'private, no-store'
     placements = {}
-    if media_type == 'movie' and profile_list_read_model.enabled():
-        show_anime, members = await profile_list_read_model.movie_members(db, background_tasks, user.id)
+    if profile_list_read_model.enabled():
+        show_anime, members = await profile_list_read_model.screen_members(db, background_tasks, user.id, media_type,
+            progress=sort == 'progress', placements=placements)
     else:
         show_anime, members = await anime_is_visible(db), None
     if members is None:
@@ -1249,8 +1250,9 @@ async def profile_list_index(username: str, media_type: ScreenListScope, db: Scr
     from core.screen_list import members
     user, _ = await profile_access(db, username, viewer)
     response.headers['Cache-Control'] = 'private, no-store'
-    if media_type == 'movie' and profile_list_read_model.enabled():
-        show_anime, result = await profile_list_read_model.movie_members(db, background_tasks, user.id)
+    if profile_list_read_model.enabled():
+        show_anime, result = await profile_list_read_model.screen_members(db, background_tasks, user.id, media_type,
+            progress=True, cap=10000)
     else:
         show_anime, result = await anime_is_visible(db), None
     if result is None:

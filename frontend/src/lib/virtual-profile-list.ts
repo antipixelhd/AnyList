@@ -60,6 +60,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   let stateTextSize=0;
   const endpoint=`/api/proxy/tracking/${root.dataset.listEndpoint!}`;
   let local:ReturnType<ProfileListIndex['select']>=null,writeVersion=0;
+  let indexRequested=false;
   let warmTimer:ReturnType<typeof setTimeout>|undefined,warming:AbortController|undefined,warmAttempts=0,indexDisabled=false;
   const pages=new Map<number,number[]>(),flights=new Set<number>(),wanted=new Set<number>(),blocked=new Set<number>();
   const layouts=new Map<string,ProfileListGeometry>();
@@ -299,17 +300,23 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     }
 
   }
+  function requestIndex(event:Event){
+    if(!event.isTrusted)return;
+    indexRequested=true;
+    queueWarm();
+  }
   function queueWarm(){
+    if(!indexRequested)return;
     const connection=(navigator as Navigator&{connection?:{saveData?:boolean;effectiveType?:string}}).connection;
     const size=Object.values(JSON.parse(root.dataset.statusCounts||'{}') as Record<string,number>).reduce((a,b)=>a+b,0);
-    if(signal.aborted||!panelActive(panel)||warming||warmTimer||indexDisabled||warmAttempts>=3||editorStore.hasPendingWrites()||index.ready||size>10000||connection?.saveData||/^(slow-)?2g$/.test(connection?.effectiveType||''))return;
+    if(signal.aborted||!panelActive(panel)||warming||warmTimer||indexDisabled||warmAttempts>=3||editorStore.hasPendingWrites()||index.ready||!size||size>10000||connection?.saveData||/^(slow-)?2g$/.test(connection?.effectiveType||''))return;
     warmTimer=setTimeout(()=>{warmTimer=undefined;void warmIndex();},warmAttempts?30000:1000);
   }
   async function warmIndex(){
     if(!panelActive(panel)||signal.aborted||editorStore.hasPendingWrites())return;
     const version=writeVersion,controller=new AbortController();warming=controller;warmAttempts++;
     try{
-      const response=await fetch(`${endpoint}/index`,{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15_000)]),cache:'no-store'});
+      const response=await fetch(`${endpoint}/index`,{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15_000)]),cache:'no-store',priority:'low'});
       if(!response.ok){
         if([401,403,404].includes(response.status)){
           indexDisabled=true;
@@ -462,6 +469,8 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       applyPresentation((event as CustomEvent<CategoryPresentation>).detail);
     }
   }, {signal});
+  filters.addEventListener('pointerdown',requestIndex,{signal});
+  filters.addEventListener('keydown',requestIndex,{signal});
   form.addEventListener('submit',event=>{event.preventDefault();submit();},{signal});
   filters.querySelectorAll<HTMLButtonElement>('[data-status]').forEach(button=>button.addEventListener('click',()=>{field('status').value=button.dataset.status==='all'?'':button.dataset.status!;submit();},{signal}));
   form.addEventListener('input',event=>{if((event.target as Element).closest('[data-category-editor]'))return;const input=event.target as HTMLInputElement;if(input.id==='year-filter')return;clearTimeout(searchTimer);if(input.name==='q')searchTimer=setTimeout(submit,250);else submit();},{signal});

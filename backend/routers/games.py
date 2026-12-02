@@ -4,14 +4,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query,Response,Request
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, literal, select, union_all
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from core import backloggd_import
 from core.catalogue_providers import ProviderError
 from core import game_tracking as tracking
-from core import list_categories
+from core import game_profile_list, list_categories, profile_list_read_model
 from core.game_types import capabilities
 from core.game_access import approved_games_viewer
 from core.tracking_access import profile_access, profile_header
@@ -699,38 +699,19 @@ async def achievement_catalogue(work_id:WorkId,db:DB,viewer:Reader,include_store
     return result
 
 
-def game_list_memberships(user_id):
-    entries = select(GameEntry.work_id, GameEntry.status, GameEntry.score,
-        GameEntry.total_seconds, GameEntry.updated_at, literal(None).label('base_work_id')).where(GameEntry.user_id == user_id)
-    children = select(GameChildState.work_id, GameChildState.status, GameChildState.score,
-        literal(None).label('total_seconds'), GameChildState.updated_at, GameChildState.base_work_id).where(
-        GameChildState.user_id == user_id, GameChildState.base_entry_id.is_not(None))
-    return union_all(entries, children).subquery()
-
-
 @router.get('/users/{username}/index')
 @reader
-async def game_list_index(username: str, db: DB, viewer: Viewer, response: Response,
+async def game_list_index(username: str, db: DB, viewer: Viewer, response: Response, background_tasks: BackgroundTasks,
     limit: Annotated[int, Query(ge=1, le=10000)] = 10000) -> GameListIndexOut:
     user, _ = await profile_access(db, username, viewer)
     response.headers['Cache-Control'] = 'private, no-store'
-    members = game_list_memberships(user.id)
-    title_order = func.row_number().over(order_by=(func.lower(CatalogueEntity.name), members.c.work_id))
-    favorite = select(GameFavorite.work_id).where(GameFavorite.user_id == user.id,
-        GameFavorite.work_id == members.c.work_id).exists()
-    rows = (await db.execute(select(members.c.work_id, func.lower(CatalogueEntity.name), members.c.status,
-        members.c.score, members.c.total_seconds, members.c.updated_at,
-        func.substr(CatalogueEntity.attributes['release_date'].astext, 1, 4),
-        CatalogueEntity.attributes['genres'], favorite, members.c.base_work_id, title_order)
-        .join(CatalogueEntity, CatalogueEntity.id == members.c.work_id).order_by(members.c.work_id).limit(limit + 1))).all()
-    if len(rows) > limit:
-        return GameListIndexOut(complete=False, category_presentation=await list_categories.read(db,user.id))
-    results=[]
-    for id, title, status, score, seconds, updated, year, genres, fav, base, rank in rows:
-        results.append((id, title, status, score, seconds, updated.isoformat() if updated else None,
-            year if year and len(year)==4 and year.isdigit() else None,
-            [genre for genre in genres if isinstance(genre,str)] if isinstance(genres,list) else [], bool(fav), base, rank))
-    return GameListIndexOut(complete=True, results=results, category_presentation=await list_categories.read(db,user.id))
+    rows = (await profile_list_read_model.game_members(db, background_tasks, user.id)
+            if profile_list_read_model.enabled() else None)
+    if rows is None:
+        rows = await game_profile_list.index_rows(db, user.id, limit)
+    complete = rows is not None and len(rows) <= limit
+    return GameListIndexOut(complete=complete, results=rows if complete else [],
+        category_presentation=await list_categories.read(db, user.id))
 
 
 @router.get('/users/{username}/rows')
@@ -739,7 +720,7 @@ async def game_list_rows(username: str, db: DB, viewer: Viewer, response: Respon
     ids: Annotated[list[Annotated[int, Field(gt=0, le=2147483647)]], Query(min_length=1, max_length=100)]) -> list[GameEntryOut]:
     user, owner = await profile_access(db, username, viewer)
     response.headers['Cache-Control'] = 'private, no-store'
-    members = game_list_memberships(user.id)
+    members = game_profile_list.memberships(user.id)
     allowed = set(await db.scalars(select(members.c.work_id).where(members.c.work_id.in_(ids))))
     rows = {row.subject.catalogue_id:row for row in await tracking.states(db,user.id,allowed,owner=owner)}
     return [rows[id] for id in dict.fromkeys(ids) if id in rows]
@@ -747,7 +728,7 @@ async def game_list_rows(username: str, db: DB, viewer: Viewer, response: Respon
 
 @router.get('/users/{username}/list')
 @reader
-async def user_list(username: str, db: DB, viewer: Viewer,
+async def user_list(username: str, db: DB, viewer: Viewer, response: Response, background_tasks: BackgroundTasks,
                     status: GameStatus | None = None,
                     sort: Literal['title', 'score', 'progress', 'updated'] = 'title',
                     q: Annotated[str, Query(max_length=200)] = '',
@@ -759,46 +740,19 @@ async def user_list(username: str, db: DB, viewer: Viewer,
                     offset: Annotated[int, Query(ge=0)] = 0,
                     limit: Annotated[int, Query(ge=1, le=200)] = 50) -> GameListOut:
     user, owner = await profile_access(db, username, viewer)
-    # Membership is unioned, never added into main-game statistics. Both kinds
-    # use their own status, title and score for list filters and sorting.
-    memberships = game_list_memberships(user.id)
-    status_counts = dict((await db.execute(select(memberships.c.status, func.count())
-        .group_by(memberships.c.status))).all())
-    # Transfer only distinct descriptive facet combinations, never the whole
-    # catalogue/credit payload or personal entries outside the displayed page.
-    facets = (await db.execute(select(CatalogueEntity.attributes['genres'],
-        func.substr(CatalogueEntity.attributes['release_date'].astext, 1, 4))
-        .join(memberships, memberships.c.work_id == CatalogueEntity.id).distinct())).all()
-    genres = sorted({genre for values, _ in facets if isinstance(values, list) for genre in values if isinstance(genre, str)})
-    years = sorted({value for _, value in facets if value and len(value) == 4 and value.isdigit()}, reverse=True)
-    query = select(memberships.c.work_id).join(CatalogueEntity, CatalogueEntity.id == memberships.c.work_id)
-    if status:
-        query = query.where(memberships.c.status == status)
-    if q.strip():
-        query = query.where(CatalogueEntity.name.icontains(q.strip(), autoescape=True))
-    if genre:
-        query = query.where(CatalogueEntity.attributes['genres'].contains([genre]))
-    if year:
-        query = query.where(CatalogueEntity.attributes['release_date'].astext.startswith(year, autoescape=True))
-    if favorites:
-        query = query.where(memberships.c.work_id.in_(select(GameFavorite.work_id).where(GameFavorite.user_id == user.id)))
-    total = await db.scalar(select(func.count()).select_from(query.subquery()))
-    ordering = {'title': func.lower(CatalogueEntity.name).asc(),
-                'score': memberships.c.score.desc().nullslast(),
-                'progress': memberships.c.total_seconds.desc().nullslast(),
-                'updated': memberships.c.updated_at.desc()}[sort]
-    group_counts = {}
-    if grouped:
-        filtered = query.with_only_columns(memberships.c.status).subquery()
-        group_counts = dict((await db.execute(select(filtered.c.status, func.count()).group_by(filtered.c.status))).all())
-    presentation = await list_categories.read(db, user.id, counts=status_counts)
-    group_order = case({category.id: index for index, category in enumerate(presentation.categories)}, value=memberships.c.status, else_=6)
-    ordered = query.order_by(*([group_order] if grouped else []), ordering, memberships.c.work_id)
-    ids = list((await db.scalars(ordered if complete else ordered.offset(offset).limit(limit))).all())
+    response.headers['Cache-Control'] = 'private, no-store'
+    window = dict(status=status, sort=sort, genre=genre, year=year, favorites=favorites,
+        complete=complete, grouped=grouped, offset=offset, limit=limit)
+    # Text search keeps the catalogue's PostgreSQL collation and literal matching rules.
+    members = (await profile_list_read_model.game_members(db, background_tasks, user.id)
+               if profile_list_read_model.enabled() and not q.strip() else None)
+    if members is None:
+        ids, summary = await game_profile_list.live_page(db, user.id, q=q, **window)
+    else:
+        ids, summary = await game_profile_list.prepared_page(db, user.id, members, **window)
     rows = {r.subject.catalogue_id: r for r in await tracking.states(db, user.id, ids, owner=owner)}
-    return GameListOut(category_presentation=presentation, results=[rows[i] for i in ids], total=total, offset=0 if complete else offset, limit=total if complete else limit,
-        profile=GameListProfile.model_validate(await profile_header(db, user, owner, viewer)),
-        status_counts=status_counts, group_counts=group_counts, genres=genres, years=years)
+    return GameListOut(**summary, results=[rows[i] for i in ids if i in rows],
+        profile=GameListProfile.model_validate(await profile_header(db, user, owner, viewer)))
 
 
 @router.get('/users/{username}/favorites')
