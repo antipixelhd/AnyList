@@ -4,7 +4,7 @@ export interface GameReviewSummary {
 }
 export interface GameRatings {
   steam_app_id:string|null;all_time?:GameReviewSummary;recent?:GameReviewSummary;
-  critic?:{score:number|null;url:string|null;source:'steam_store'|'rawg'|'wikidata';platform:'PC'|null;fetched_at?:string};
+  critic?:{score:number|null;url:string|null;source:'steam_store'|'rawg'|'wikidata';platform:'PC'|'PS5'|'Xbox'|null;fetched_at?:string};
 }
 export interface GameRatingRow {field:string;name:string;value:string;detail:string;url?:string|null}
 export const gameRatingFields=[['all_time','Steam · All time'],['recent','Steam · 30 days'],['critic','Metacritic']] as const;
@@ -16,7 +16,8 @@ export function gameRatingRows(data:GameRatings|null|undefined):GameRatingRow[] 
       if(!value||typeof value.score!=='number'||!Number.isInteger(value.score)||value.score<0||value.score>100)return [];
       let url:string|null=null;
       try {const parsed=new URL(value.url||'');if(parsed.protocol==='https:'&&['metacritic.com','www.metacritic.com'].includes(parsed.hostname)&&!parsed.username&&!parsed.password&&parsed.pathname.startsWith('/game/'))url=parsed.href;}catch{}
-      const detail=value.source==='rawg'?'Metacritic · via RAWG':value.source==='steam_store'?'Metacritic · PC · via Steam':value.source==='wikidata'?'Metacritic · via Wikidata':'Metacritic';
+      const detail=value.source==='rawg'?'Metacritic · via RAWG':value.source==='steam_store'?'Metacritic · PC · via Steam'
+        :value.source==='wikidata'?['Metacritic',value.platform,'via Wikidata'].filter(Boolean).join(' · '):'Metacritic';
       return [{field,name,value:`${value.score}/100`,detail,url}];
     }
     const value=data[field];

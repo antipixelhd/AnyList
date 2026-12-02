@@ -5,9 +5,9 @@ import logging
 import re
 from collections import defaultdict
 from datetime import timedelta
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import aliased
 
 from core import catalogue
@@ -15,11 +15,14 @@ from core.catalogue_providers import ProviderError
 from core.game_source_cache import SCHEMA_VERSION, utcnow
 from core.game_types import INDEPENDENT
 from core.game_work import Priority, PriorityYield, work_context
-from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
+from models.catalogue import CatalogueEntity, CatalogueIdentity, GameRelease, MetadataSnapshot
 from models.game_runner import GameMapperInterest
 
-KIND = 'game_metacritic'
+KIND = 'game_metacritic_v2'
 SLUG = re.compile(r'[a-z0-9][a-z0-9_-]{0,180}')
+PLATFORMS = {'pc': 'PC', 'playstation-5': 'PS5', 'xbox-series-x': 'Xbox',
+             'xbox-series-s': 'Xbox', 'xbox-series-x-s': 'Xbox', 'xbox-series-xs': 'Xbox'}
+PLATFORM_PRIORITY = {'PC': 3, 'PS5': 2, 'Xbox': 1, None: 0}
 logger = logging.getLogger(__name__)
 
 
@@ -47,19 +50,35 @@ def observation(rows):
             parsed = urlsplit(reference)
         except ValueError:
             continue
-        path = f'/game/{slug}'
-        if (parsed.netloc in ('www.metacritic.com', 'metacritic.com')
-                and parsed.path.rstrip('/') in (path, f'{path}/critic-reviews')):
-            scores[fields.get('at', '')].add((int(score[1]), reference))
+        if parsed.netloc not in ('www.metacritic.com', 'metacritic.com'):
+            continue
+        path = parsed.path.rstrip('/').split('/')
+        if path[-1] == 'critic-reviews':
+            path.pop()
+        if path[:2] != ['', 'game'] or path[-1] != slug or len(path) not in (3, 4):
+            continue
+        legacy = path[2] if len(path) == 4 else None
+        if legacy and legacy not in PLATFORMS:
+            continue
+        platforms = set(parse_qs(parsed.query).get('platform', []))
+        if len(platforms) > 1:
+            continue
+        platform = next(iter(platforms), None)
+        if legacy and platform and PLATFORMS.get(platform) != PLATFORMS[legacy]:
+            continue
+        label = PLATFORMS.get(platform or legacy)
+        scores[(PLATFORM_PRIORITY[label], fields.get('at', ''))].add((int(score[1]), reference, label))
     latest = scores[max(scores)] if scores else set()
-    values = {score for score, _ in latest}
+    values = {score for score, _, _ in latest}
     value = next(iter(values)) if len(values) == 1 else None
-    score_url = min(reference for _, reference in latest) if value is not None else url
-    return {'url': url, 'score': value, 'score_url': score_url}
+    if value is None:
+        return {'url': url, 'score': None, 'score_url': url, 'platform': None}
+    _, score_url, platform = min(latest)
+    return {'url': url, 'score': value, 'score_url': score_url, 'platform': platform}
 
 
 def freshness(value):
-    return timedelta(days=30 if value.get('score') is not None else 1)
+    return timedelta(days=30 if value.get('score') is not None and value.get('platform') == 'PC' else 1)
 
 
 def published_review(work):
@@ -117,8 +136,11 @@ class GameMetacritic:
                         await db.commit()
             return result
 
-        with work_context(Priority.AUTOMATIC, 'automatic', replace=True):
-            await self.sources.cache.refresh('wikidata', KIND, f'{native}:{slug}', load, freshness, timedelta(days=30))
+        key = f'{native}:{slug}'
+        # These bounded refreshes are driven by existing title interest. The
+        # broad catalogue mapper can be paused independently.
+        with work_context(Priority.RETRY, 'metacritic-release', f'cache:wikidata:{KIND}:{key}', replace=True):
+            await self.sources.cache.refresh('wikidata', KIND, key, load, freshness, timedelta(days=30))
 
     async def tick(self):
         stamp = utcnow()
@@ -127,6 +149,20 @@ class GameMetacritic:
         attributes = CatalogueEntity.attributes
         published = attributes['release_date'].astext
         slug = attributes['igdb_slug'].astext
+        lower = (stamp.date() - timedelta(days=30)).isoformat()
+        upper = (stamp.date() + timedelta(days=3)).isoformat()
+        release = aliased(CatalogueEntity)
+        release_status = func.lower(func.coalesce(
+            release.attributes['status']['name'].astext, release.attributes['release_status'].astext, ''))
+        recent_pc_release = (
+            select(GameRelease.entity_id).join(release, release.id == GameRelease.entity_id)
+            .where(GameRelease.work_id == CatalogueEntity.id, GameRelease.platform_namespace == 'igdb.platform',
+                   GameRelease.platform_id.in_(('3', '6', '14')), GameRelease.release_date.between(lower, upper),
+                   release.attributes['release_date_precision'].astext == 'day',
+                   release_status.not_in(('early access', 'alpha', 'beta', 'cancelled', 'canceled',
+                                          'prerelease', 'pre-release')))
+            .correlate(CatalogueEntity).exists()
+        )
         async with self.sessions() as db:
             recent = await db.execute(
                 select(CatalogueEntity.id, identity.external_id, slug)
@@ -134,12 +170,12 @@ class GameMetacritic:
                                      identity.external_id == attributes['igdb_id'].astext))
                 .outerjoin(cached, and_(cached.provider == 'wikidata', cached.kind == KIND,
                                        cached.external_id == f'{SCHEMA_VERSION}:' + identity.external_id + ':' + slug))
-                .where(CatalogueEntity.kind == 'game', attributes['release_date_precision'].astext == 'day',
+                .where(CatalogueEntity.kind == 'game',
                        attributes['game_class'].astext.in_(INDEPENDENT),
                        attributes['mobile_only'].astext.is_distinct_from('true'),
                        slug.op('~')('^[a-z0-9][a-z0-9_-]{0,180}$'),
-                       published.between((stamp.date() - timedelta(days=30)).isoformat(),
-                                         (stamp.date() + timedelta(days=3)).isoformat()),
+                       or_(and_(attributes['release_date_precision'].astext == 'day', published.between(lower, upper)),
+                           recent_pc_release),
                        or_(cached.expires_at.is_(None), cached.expires_at <= stamp),
                        or_(cached.next_attempt_at.is_(None), cached.next_attempt_at <= stamp),
                        or_(cached.lease_until.is_(None), cached.lease_until <= stamp),

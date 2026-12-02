@@ -40,7 +40,7 @@ async def critic_fallback(db,work,identities=None):
     from core.game_metacritic import published_review
     review = published_review(work)
     if review.get('score') is not None:
-        return {'score':review['score'],'url':review['score_url'],'source':'wikidata','platform':None}
+        return {'score':review['score'],'url':review['score_url'],'source':'wikidata','platform':review.get('platform')}
     value=(work.attributes or {}).get('metacritic')
     if type(value) is not int or not 0<=value<=100 or (work.field_sources or {}).get('attributes.metacritic')!='rawg':return None
     verified=any(row.namespace=='rawg.game' and row.external_id.isdecimal() and int(row.external_id)>0 for row in identities) if identities is not None else await db.scalar(
