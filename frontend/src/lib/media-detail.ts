@@ -257,7 +257,10 @@ export function mountMediaDetail() {
         selectSocialScope(host,replacement);
         if(restoreFocus)replacement.focus({preventScroll:true});
       }
-      if(painted)revealReadyContent(host,signal,0);
+      if(painted){
+        const sections=host.querySelectorAll<HTMLElement>('[data-social-panel]:not([hidden]),.media-social-people > :not(.media-social-heading)');
+        sections.forEach(section=>revealReadyContent(section,signal,0));
+      }
     })().catch(async error=>{
       const painted=await finishLoading?.();
       if(signal.aborted||socialLoaded||host.querySelector('.media-social-grid'))return;

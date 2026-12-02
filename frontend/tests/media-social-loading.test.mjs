@@ -10,7 +10,7 @@ const snippet=source.slice(state,source.indexOf('  root.addEventListener',state)
   source.slice(start,source.indexOf("  document.addEventListener('anylist:editor-committed'",start));
 const tick=()=>new Promise(setImmediate);
 function fixture(){
-  const host={children:[],querySelector:()=>null,contains:()=>false,replaceChildren(...nodes){this.children=nodes;}};
+  const host={children:[],querySelector:()=>null,querySelectorAll(){return this.children;},contains:()=>false,replaceChildren(...nodes){this.children=nodes;}};
   const skeleton={hidden:false};
   const panel={busy:true,querySelector:selector=>selector==='[data-detail-social]'?host:skeleton,
     setAttribute(){this.busy=true;},removeAttribute(){this.busy=false;}};

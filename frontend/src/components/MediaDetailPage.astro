@@ -249,7 +249,7 @@ const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
             </section>
             <section class="media-social-people">
               <div class="media-social-heading"><h2>People you follow</h2></div>
-              {Array.from({length:2},()=> <div class="media-social-skeleton-row"><span></span><div><span></span><span></span></div></div>)}
+              <div class="media-social-skeleton-row"><span></span><div><span></span><span></span></div></div>
             </section>
           </div>
           <div data-detail-social></div>

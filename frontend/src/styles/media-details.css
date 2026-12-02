@@ -113,6 +113,7 @@
 .media-detail .media-social-skeleton[hidden] { display:none; }
 .media-social-skeleton-switch { inline-size:112px; block-size:32px; border-radius:18px; }
 .media-social-skeleton-row { display:flex; align-items:center; gap:13px; padding:11px 13px; margin-block-end:8px; border-radius:7px; background:var(--panel); }
+.media-social-people .media-social-skeleton-row { margin-block-end:0; }
 .media-social-skeleton-row span { display:block; block-size:10px; inline-size:55%; border-radius:4px; }
 .media-detail :is(.lab-gallery button,.media-social-skeleton-row span,.media-social-skeleton-switch) {
   --skeleton-base:color-mix(in srgb,var(--border) 65%,var(--panel));
