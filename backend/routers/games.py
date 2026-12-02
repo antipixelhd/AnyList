@@ -739,6 +739,11 @@ async def user_list(username: str, db: DB, viewer: Viewer, response: Response, b
                     grouped: bool = False,
                     offset: Annotated[int, Query(ge=0)] = 0,
                     limit: Annotated[int, Query(ge=1, le=200)] = 50) -> GameListOut:
+    if profile_list_read_model.enabled() and not complete:
+        from core import game_profile_window
+        response.headers['Cache-Control'] = 'private, no-store'
+        return await game_profile_window.window(db, username, viewer, status=status, sort=sort, q=q,
+            genre=genre, year=year, favorites=favorites, grouped=grouped, offset=offset, limit=limit)
     user, owner = await profile_access(db, username, viewer)
     response.headers['Cache-Control'] = 'private, no-store'
     window = dict(status=status, sort=sort, genre=genre, year=year, favorites=favorites,

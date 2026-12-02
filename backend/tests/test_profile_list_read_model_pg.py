@@ -234,6 +234,7 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
             expected = [await window(**query) for query in queries]
             expected_index = (await self.client.get(f'{root}/index')).json()
         self.assertEqual(await window(**queries[0]), expected[0])
+        self.assertEqual((await self.client.get(f'{root}/index')).json(), expected_index)
         with patch('core.game_profile_list.live_page', side_effect=AssertionError('Warm game selection loaded live')):
             self.assertEqual([await window(**query) for query in queries], expected)
             self.assertEqual((await self.client.get(f'{root}/index')).json(), expected_index)
@@ -261,6 +262,8 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
             first = await self.client.get(url)
             self.assertEqual(first.status_code, 200, first.text)
             self.assertEqual(first.json()['total'], 1)
+            index_url = url.rsplit('/', 1)[0] + '/index'
+            self.assertEqual((await self.client.get(index_url)).status_code, 200)
             async with self.Session.begin() as db:
                 document = await read_models.read_document(db, key, allow_stale=False)
                 self.assertEqual(document.payload, {'rows': None})
@@ -268,6 +271,7 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
             refreshed = await self.client.get(url)
             self.assertEqual(refreshed.status_code, 200, refreshed.text)
             self.assertEqual(refreshed.json()['total'], 1)
+            self.assertEqual((await self.client.get(index_url)).status_code, 200)
             async with self.Session() as db:
                 document = await read_models.read_document(db, key, allow_stale=False)
                 self.assertEqual(document.payload['rows'][0][1], 'short game')

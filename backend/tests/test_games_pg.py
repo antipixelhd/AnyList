@@ -764,6 +764,43 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after['total'], 66)
         self.assertNotIn('paused', after['status_counts'])
 
+    async def test_bounded_game_window_matches_live_after_edit_and_visibility_change(self):
+        from sqlalchemy import event
+
+        saved = await self.save(status='completed', score=8, notes='Owner only')
+        await self.client.patch(f'/tracking/games/children/{self.child}', json={'status': 'paused', 'score': 7})
+        await self.client.put(f'/tracking/games/favorites/{self.base}', json={'favorite': True})
+        path = '/tracking/games/users/player/list'
+        for viewer in (self.user, self.other):
+            self.viewer = viewer
+            for params in ({'grouped': True, 'limit': 1}, {'offset': 1, 'limit': 1, 'sort': 'score'},
+                           {'offset': 50}, {'favorites': True}, {'q': '%'}):
+                with patch('core.profile_list_read_model.enabled', return_value=False):
+                    reference = await self.client.get(path, params=params)
+                statements = []
+                def capture(conn, cursor, statement, parameters, context, many):
+                    statements.append(statement)
+                event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+                try:
+                    with patch('core.profile_list_read_model.enabled', return_value=True):
+                        actual = await self.client.get(path, params=params)
+                finally:
+                    event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+                self.assertEqual(actual.status_code, 200, actual.text)
+                self.assertEqual(actual.json(), reference.json())
+                self.assertEqual(len(statements), 1)
+        self.viewer = self.user
+        await self.save(revision=saved['revision'], notes='Committed edit')
+        with patch('core.profile_list_read_model.enabled', return_value=True):
+            owner = await self.client.get(path, params={'favorites': True})
+            self.assertEqual(owner.json()['results'][0]['notes'], 'Committed edit')
+            async with self.Session.begin() as db:
+                profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.user.id))
+                profile.privacy_level = PrivacyLevel.private
+            self.viewer = self.other
+            self.assertEqual((await self.client.get(path)).status_code, 403)
+            self.assertEqual((await self.client.get(path.replace('player', 'missing'))).status_code, 404)
+
     async def test_game_list_index_is_complete_compact_and_matches_server_membership(self):
         await self.save(status='completed', score=9, notes='Never in compact index')
         await self.client.patch(f'/tracking/games/children/{self.child}', json={'status':'paused','score':8})

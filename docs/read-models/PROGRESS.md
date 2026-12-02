@@ -199,6 +199,15 @@
 - GPT-6.2-Sol approved the design after two rounds. S1 clarified request accounting across SSR, the proxy and hydration. S2 requires measured choices per list scope, including release boundaries, edit and sync lock time, and usable throughput. S3 applies the window target above both preparation limits. S4 distinguishes the earlier owner inspection instructions from completed automated verification. Whitespace checks passed. The review covers the design checkpoint.
 - The replay and measurements are archived in `~/.local/share/anylist-stress-evidence/read-models/profile-window-sizing-0430bee0/window-sizing.tar.gz`. SHA-256 `1ea51b70e98f01c9c28d2283ba3ac01d103699014bc9edca713edc00db623afa`. Next action is to compare composed and prepared Games windows through the normal route, including an owner, a visitor, the requested second page and a committed edit. Repeat the owner gate after the four list scopes meet the new contract.
 
+### 2.6.1.6 Games window candidate
+
+**Status** In progress. No owner approval is due at this checkpoint.
+
+- Starting from `7bcae246`, the bounded Games list now selects an authorized page, live facets, category order, relationship, editor overlay and achievement totals in one database statement. A committed edit is visible on the next read. Explicit complete lists and the optional index retain their existing paths. Disable the profile-list read-model switch to use the previous live route.
+- The deployed reference used 10 settled list statements. Batching its five row lookups alone reduced this to six. The composed route used one and matched the response hashes on first and second 100-row windows. Session/entitlement are outside these route counts. At 400 and 1,500 games the alternative one-statement query over an indexed projection of membership and facets showed mixed latency gains in 20-row owner, visitor and four-reader probes. Both served the committed edit. The prototype projection added publication and edit work. Selected the composed route for Games.
+- Sol approved the Games change in two rounds. S1 batched unlock counts by selected work. S2 excluded notes from visitor serialization before reading their values. On the 400-game, 16,000-unlock, 20,000-character-note fixture, the 100-card visitor query returned correct counts and no notes. Shared buffer hits dropped from 26,130 to 332 and execution from 149.19 to 15.04 ms against the first composed candidate. Three targeted PostgreSQL tests passed for owner/visitor parity, next page, edits, privacy revocation, unlisted expansions and the explicit compact index above its byte cap. The existing game_list_window route benchmark ran on both paths. No schema change.
+- Replay, hashes, EXPLAIN plans and results are in `~/.local/share/anylist-stress-evidence/read-models/games-window-7bcae246/games-window.tar.gz`, SHA-256 `a76fa200277576bdcaddfef2eb319eacf4595744a93e89904223a2d94e175d0d`. Next verify the Games beta deployment and continue 2.6.1.6 with Movies. Selection of mobile and desktop window sizes and the four-list owner gate remain pending.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.
