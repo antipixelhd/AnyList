@@ -12,9 +12,17 @@ MAX_BYTES = 2_000_000
 MAX_RECORDS = 64
 
 
+def complete_release_selection(result):
+    rows = result.get('rows')
+    return (isinstance(rows, list) and isinstance(result.get('partial'), bool) and not result.get('incomplete')
+            and all(isinstance(row, dict) and row.get('release_event') and row.get('release_date') for row in rows))
+
+
 class ReleaseSnapshots:
-    def __init__(self, directory):
+    def __init__(self, directory, *, accept=complete_release_selection, max_age=STALE_SECONDS):
         self.directory = directory
+        self.accept = accept
+        self.max_age = max_age
 
     def path(self, identity):
         digest = hashlib.sha256(repr(identity).encode()).hexdigest()
@@ -29,9 +37,7 @@ class ReleaseSnapshots:
                 saved = json.loads(path.read_text(encoding='utf-8'))
                 age = time.time() - saved['fetched_at']
                 result = saved['result']
-                if not 0 <= age < STALE_SECONDS or not isinstance(result.get('rows'), list) or not isinstance(result.get('partial'), bool) or result.get('incomplete'):
-                    return None
-                if not all(isinstance(row, dict) and row.get('release_event') and row.get('release_date') for row in result['rows']):
+                if not 0 <= age < self.max_age or not self.accept(result):
                     return None
                 return result, age
             except (OSError, ValueError, KeyError, TypeError, AttributeError):

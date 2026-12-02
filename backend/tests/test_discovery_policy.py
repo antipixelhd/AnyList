@@ -29,7 +29,8 @@ class PolicyTests(unittest.TestCase):
 
     def test_upcoming_skips_fixed_screen_thresholds(self):
         for surface in ('search', 'newest', 'popular', 'score'):
-            self.assertEqual(DiscoveryPolicy(**screen_thresholds(surface)), DiscoveryPolicy(250, 14))
+            self.assertEqual(DiscoveryPolicy(**screen_thresholds(surface)),
+                             DiscoveryPolicy(250, 14 if surface == 'search' else 25))
             self.assertEqual(DiscoveryPolicy(**screen_thresholds(surface, unfiltered=True)), DiscoveryPolicy())
         self.assertTrue(DiscoveryPolicy(**screen_thresholds('upcoming')).accepts({}))
 

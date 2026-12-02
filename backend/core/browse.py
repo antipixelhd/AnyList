@@ -9,9 +9,9 @@ from sqlalchemy.dialects.postgresql import JSONB
 from core import mdblist_discovery, tmdb, tracking_projection
 from core.browse_programming import exclude_wrestling_programs, wrestling_program
 from core.browse_series_seasons import attach_ranked_seasons, shows_seasons
-from core.catalog_search import matches_result_filters, apply_result_filters, has_release, release_clause, enrich_release_evidence
+from core.catalog_search import matches_result_filters, apply_result_filters, exact_title_match, has_release, release_clause, enrich_release_evidence
 from core.cinema_releases import theatrical_dates, theatrical_country_dates, has_cinema_release
-from core.discovery_policy import screen_thresholds
+from core.discovery_policy import DiscoveryPolicy, screen_thresholds
 from models import Media
 from models.base import MediaType
 
@@ -312,9 +312,12 @@ def local_query(
     data = Media.tmdb_data
     if require_release:
         query = query.where(release_clause(data, media_type))
-    from core.discovery_policy import DiscoveryPolicy
     if min_votes or min_popularity:
-        query = query.where(DiscoveryPolicy(min_votes, min_popularity).sql_clause(data))
+        audience = DiscoveryPolicy(min_votes, min_popularity).sql_clause(data)
+        if term:
+            normalized = term.lower()
+            audience = or_(audience, func.lower(Media.title) == normalized, func.lower(Media.original_title) == normalized)
+        query = query.where(audience)
     if sort == 'upcoming':
         query = query.where(Media.release_date > date.today().isoformat())
     elif sort == 'newest' and not end:
@@ -466,7 +469,6 @@ def local_query(
 def matches(item, *, media_type, genres, start, end, status, provider, region, min_score=0, min_runtime=0, excluded_genres=(), cinema=False, cinema_country=None, min_votes=0, min_popularity=0, require_release=False, require_poster=False, audience_curation=True, include_returning=True, include_rereleases=False):
     if item.get("adult"):
         return False
-    from core.discovery_policy import DiscoveryPolicy
     if not DiscoveryPolicy(min_votes, min_popularity).accepts(item):
         return False
     if require_release and not has_release(item, media_type):
@@ -547,8 +549,9 @@ async def imdb_page(
     semaphore = asyncio.Semaphore(6)
     needs_details = filters["provider"] or filters.get('status') in ('airing', 'returning') or (media_type=='movie' and filters.get('cinema'))
     get = tmdb.get_movie if media_type == "movie" else tmdb.get_show
-    # MDBList already supplies curated ranked feeds. TMDB score/count floors
-    # cannot be applied to a different provider's population or missing fields.
+    # Apply TMDB evidence where present without treating IMDb votes as TMDB
+    # votes or missing evidence as a below-threshold vote or popularity.
+    policy = DiscoveryPolicy(filters.get('min_votes', 0), filters.get('min_popularity', 0))
     predicate = {**{k: v for k, v in filters.items() if k != "sort"},
                  'min_popularity': 0, 'min_votes': 0}
     if (needs_details or filters.get('require_release')) and not key:
@@ -562,6 +565,7 @@ async def imdb_page(
         dict(row)
         for row in rows
         if not wrestling_program(row)
+        and policy.could_accept(row)
         and matches(row, media_type=media_type, **basic)
         and anime_visible(row, show_anime)
         and (filters.get('status') not in ('airing', 'returning') or row.get('status') in (None, 'Returning Series'))
@@ -572,7 +576,7 @@ async def imdb_page(
             raw = await get(row["id"], api_key=key)
             item = {**row, **raw}
             item = {**item, "imdb_votes": row["imdb_votes"]}
-            if wrestling_program(item) or not matches(
+            if wrestling_program(item) or not policy.could_accept(item) or not matches(
                 item, media_type=media_type, **{**predicate, 'require_release': False}
             ) or not anime_visible(item, show_anime):
                 return None
@@ -638,14 +642,16 @@ async def remote_page(
             show_anime=show_anime, size=PAGE_SIZE)
     kind = "movie" if media_type == "movie" else "tv"
     if not term and filters["sort"] in IMDB_SORTS and filters.get('status') != 'upcoming' and not (filters.get('cinema') or filters.get('provider')):
-        return await imdb_page(
-            media_type,
-            key,
-            filters,
-            page,
-            mdblist_key=mdblist_key,
-            show_anime=show_anime, feed_offset=feed_offset,
-        )
+        from core import screen_browse_cache
+
+        async def load_ranked():
+            return await imdb_page(media_type, key, filters, page, mdblist_key=mdblist_key,
+                                   show_anime=show_anime, feed_offset=feed_offset)
+
+        if (screen_browse_cache.enabled() and mdblist_key and not filters.get('require_release')
+                and not filters.get('status')):
+            return await screen_browse_cache.ranked_page(media_type, filters, page, mdblist_key, show_anime, load_ranked)
+        return await load_ranked()
     if not key:
         raise ValueError("A TMDB key is needed for title search and discovery")
     if not term:
@@ -711,13 +717,13 @@ async def remote_page(
     if needs_details:
         # Reject only known violations before paying for details. Missing fields
         # remain eligible for enrichment; explicit filters still run afterwards.
-        from core.discovery_policy import DiscoveryPolicy
         from core.catalog_search import media_search_rank
+        policy = DiscoveryPolicy(filters.get('min_votes', 0), filters.get('min_popularity', 0))
         selected = [item for item in items if not item.get('adult')
             and matches_result_filters(item, media_type, min_runtime=filters.get('min_runtime', 0),
                 excluded_genres=filters.get('excluded_genres', ()))
             and anime_visible(item, show_anime)
-            and DiscoveryPolicy(filters.get('min_votes', 0), filters.get('min_popularity', 0)).could_accept(item)]
+            and (exact_title_match(term, item) or policy.could_accept(item))]
         # Corrections can append stronger matches beyond the original provider
         # page. Spend the detail budget on ranked, cheaply eligible candidates.
         selected = sorted(selected, key=lambda item: media_search_rank(term, item, media_type), reverse=True)[:20]
@@ -727,7 +733,9 @@ async def remote_page(
                 return await (tmdb.get_movie if media_type == 'movie' else tmdb.get_show)(item['id'], api_key=key)
         items = await asyncio.gather(*(detail(item) for item in selected))
     predicate = {k: v for k, v in filters.items() if k != 'sort'}
-    return data, [item for item in items if matches(item, media_type=media_type, **predicate)]
+    exact_filters = {**predicate, 'min_votes': 0, 'min_popularity': 0}
+    return data, [item for item in items if matches(item, media_type=media_type,
+                  **(exact_filters if exact_title_match(term, item) else predicate))]
 
 
 async def browse_page(
@@ -771,9 +779,6 @@ async def browse_page(
             show_anime=show_anime, page_number=page, cursor=cursor, source=source, prefetched=prefetched,
             term=term, event_view=event_view, attach_context=attach_context, show_season=show_season)
     remote_position, local_position, feed_position = cursor or (page, (page-1)*PAGE_SIZE, 0 if page == 1 else -1)
-    query = local_query(
-        media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key, **filters
-    )
     notice = None
     remote = None
     named_genre = any(isinstance(value, str) for value in filters.get("genres", []))
@@ -841,7 +846,10 @@ async def browse_page(
         has_more = remote.get("has_more", page < min(remote.get("total_pages", 1), 500))
         # Each stream advances independently; provider scans cannot skip local
         # matches or force the entire cached catalogue into one response.
-        local = (await db.execute(query.offset(local_position).limit(PAGE_SIZE+1))).scalars().all() if term and local_position >= 0 else []
+        local = []
+        if term and local_position >= 0:
+            query = local_query(media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key, **filters)
+            local = (await db.execute(query.offset(local_position).limit(PAGE_SIZE+1))).scalars().all()
         local_more = len(local) > PAGE_SIZE
         local = local[:PAGE_SIZE]
         has_more = has_more or local_more
@@ -895,6 +903,10 @@ async def browse_page(
         remote_metadata = {item['id']: item for item in items}
         from core.catalog_search import known_result_visible
         known_titles = {m.tmdb_id: m for m in known}
+        if imdb_sort:
+            policy = DiscoveryPolicy(filters.get('min_votes', 0), filters.get('min_popularity', 0))
+            results = [row for row in results if row['tmdb_id'] not in known_titles or policy.could_accept(
+                {**(known_titles[row['tmdb_id']].tmdb_data or {}), **remote_metadata[row['tmdb_id']]})]
         if term and media_type == 'movie' and filters.get('min_runtime'):
             from core.catalog_search import enrich_search_runtimes
             await enrich_search_runtimes(items, known_titles, key, min_runtime=filters['min_runtime'], db=db)

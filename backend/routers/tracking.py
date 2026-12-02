@@ -2,7 +2,7 @@
 from core.api_roles import reader
 from core.profile_images import background_url as profile_background_url
 import asyncio
-from core.catalog_search import result_filter_values, result_filters
+from core.catalog_search import browse_result_filters, result_filter_values, result_filters
 from core.discovery_policy import screen_thresholds
 from core.contributor_browse import StaffJob
 from core import settings_store, season_releases, tracking_projection
@@ -1551,7 +1551,8 @@ async def browse_sections(media_type: Literal['movie', 'series'] = 'movie', regi
         await effective_mdblist_key(db, viewer.id) if viewer else None
     )
     options = dict(media_type=media_type, region=region,
-                              show_anime=await anime_is_visible(db), key=key, mdblist_key=mdblist_key, **({'min_runtime': 0, 'excluded_genres': []} if unfiltered else await result_filters(db, viewer)),
+                              show_anime=await anime_is_visible(db), key=key, mdblist_key=mdblist_key,
+                              **await browse_result_filters(db, viewer, surface='popular', unfiltered=unfiltered),
                               unfiltered=unfiltered, min_score=min_score)
     if stream:
         from core.browse import iter_browse_sections
@@ -1615,8 +1616,9 @@ async def browse(q: str = Query('', max_length=200), media_type: Literal['movie'
             season_context_size=None,
             show_anime=await anime_is_visible(db), key=key, mdblist_key=mdblist_key, genres=genre_ids,
             start=start.isoformat() if start else None, end=end.isoformat() if end else None,
-            status=status, provider=provider, region=region, sort=sort, **({'min_runtime': 0, 'excluded_genres': []} if unfiltered or upcoming else await result_filters(db, viewer)),
-            **screen_thresholds('upcoming' if upcoming else 'search' if q.strip() else sort, unfiltered=unfiltered),
+            status=status, provider=provider, region=region, sort=sort,
+            **await browse_result_filters(db, viewer, surface='upcoming' if upcoming else 'search' if q.strip() else sort,
+                                          unfiltered=unfiltered),
             min_score=min_score, cinema=cinema and media_type=='movie', audience_curation=not unfiltered,
             include_returning=include_returning, include_rereleases=include_rereleases,
             cinema_country=country if cinema and media_type=='movie' else None)

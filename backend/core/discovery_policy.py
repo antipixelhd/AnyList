@@ -5,6 +5,9 @@ import math
 
 DEFAULT_MIN_POPULARITY = 14
 DEFAULT_MIN_VOTES = 250
+BROWSE_POLICY_VERSION = 1
+BROWSE_MIN_RUNTIME = 30
+BROWSE_MIN_POPULARITY = 25
 
 
 def numeric(value):
@@ -47,4 +50,5 @@ class DiscoveryPolicy:
 def screen_thresholds(surface, *, unfiltered=False):
     if unfiltered or surface == 'upcoming':
         return {'min_votes': 0, 'min_popularity': 0}
-    return {'min_votes': DEFAULT_MIN_VOTES, 'min_popularity': DEFAULT_MIN_POPULARITY}
+    popularity = DEFAULT_MIN_POPULARITY if surface == 'search' else BROWSE_MIN_POPULARITY
+    return {'min_votes': DEFAULT_MIN_VOTES, 'min_popularity': popularity}

@@ -46,6 +46,11 @@ def _identity(feed, key):
     return hashlib.sha256(f"{feed}:{key}".encode()).hexdigest()
 
 
+def feed_identity(kind, sort, key):
+    feed, _ = _feed(kind, sort)
+    return _identity(feed, key)
+
+
 def _path(identity):
     return Path(settings.data_dir) / "mdblist-discovery" / f"{identity}.json"
 
