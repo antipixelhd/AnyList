@@ -128,3 +128,11 @@
 **Status** Planned.
 
 - Owner requested a [disposable stress comparison and decision](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state) before adopting a cross-page viewer cache. Benchmark favorites, followed-account IDs, own scores, account-level streaming-library connection availability, and per-title library membership. Compare a compact list index with reuse of the whole list editor, including progress and own score, across detail, lists, and results. Favor the full editor when costs are comparable. Keep current authorization and other viewers' visibility checks. Run this work when 2.6 is reached.
+
+## 2.7.8 and 2.7.9 Refresh-gating design
+
+**Status** Planned. The owner selected the Games approach on 2026-12-02. Implementation remains in milestone order.
+
+- The selected design in `df0ce5a2` uses display-side observations for Games refresh decisions and projects the cached quote for the effective region. The [shared field policy](1.2-refresh.md) now applies the settled-read principle to future delivery work. [2.7.9](2.7-home.md#279-movie-and-series-refresh-gating) owns the remaining screen opportunity. This checkpoint ships documentation.
+- Reviewed the live route source on beta and the recorded SQL for [deployed `db3663b6`](https://github.com/antipixelhd/AnyList/actions/runs/46741161053). Prepared movie and active-series Overview took 5 and 6 statements respectively in each of three repetitions, with zero writes or provider requests. Both media statements joined the character-art snapshot. The prepared Seasons route took 7 statements and skipped that join. Its fresh episode catalogue bypasses refresh job state. The source also confirms that fresh movie and series primary, credits, scores, backdrop and preview readiness use already-loaded data. Raw evidence remains in `~/.local/share/anylist-stress-evidence/read-models/detail-warm-sql/`. Documentation whitespace checks passed.
+- Next action is explicit owner approval of deployed [2.4 Games](#24-game-detail), then begin 2.5. When 2.7.8 is reached, implement the approved Games design. For 2.7.9, compare deferring character readiness to exposure with co-loading a compact verified observation and trace the steady-state and expiry paths before shipping.
