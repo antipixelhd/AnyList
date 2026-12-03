@@ -412,6 +412,14 @@
 - Live responses matched all 15 original section-and-sort ranking arrays. Recompressed gzip for the first grouped API payload increased by 179–2,157 B, and direct HTML by 224–2,480 B. Initial section fetch plus both alternate sorts used 7,747–9,767 B of gzipped JSON across three responses before and 3,164–5,277 B in one response after. These measurements cover page HTML and Statistics data, with image transfers outside the payload totals. Local replay artifacts and SQL plans are `tmp/stats-sort-{before-browser,after-browser,after-frames,payload-before,payload-after,sql-plans}.json`.
 - Next inspect [Games Developers](https://beta.anylist.win/user/antipixel/stats/games?section=developers) or the owner's own Games profile. Switch between Titles, Mean Score and Time Played, then visit Publishers and return. Expect immediate reordering from the prepared data and whole-card motion for overlapping cards. Wait for explicit owner approval of 2.6.3 before proceeding.
 
+### Statistics first paint on reload
+
+**Status** In progress. The owner confirmed the normal sort behavior and reported a reload flash.
+
+- On baseline `7d780a83`, switching from Games Publishers or Staff with Mean Score selected to Screen Studios or Staff kept the ranking in memory but put only the Games sort parameter in the URL. Reload selected Count and changed the ranking. The destination URL now records its displayed sort, and server rendering uses it immediately.
+- Baseline signed-in Chrome reproduced the Games label flash on both normal and hard reload at 1440 × 900 and 390 × 844. Games cards and toolbars initially said Time Watched and the Overview used Titles. Server rendering now takes Games wording and custom category labels from the same presentation as the client. Chart accessibility labels follow the committed tab.
+- Forty-four focused tests, Astro check, the production build and diff whitespace passed. GPT-6.2-Sol approved after two rounds. S1-STATUS-LABEL preserves custom Games category names in both render paths. S1-CHART-A11Y synchronizes chart captions and accessible metric group labels on domain changes. Next deploy and verify first paint, scroll restoration and normal motion on beta before returning to the 2.6.3 owner gate.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.

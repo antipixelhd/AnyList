@@ -1,7 +1,6 @@
-import {gameStatisticsView} from './unified-statistics-data';
 import type {CategoryPresentation} from './list-categories.ts';
 import {gameHeadlines,gamePlannedHours,signedNumber,type GameOverview,type GameStatsResponse} from './game-statistics-data';
-import {statisticsSection,statisticsSectionLabel,statisticsPanel,type StatisticsDomain,type UnifiedStatistics} from './unified-statistics-data';
+import {gameStatisticsView,statisticsLabels,statisticsSection,statisticsSectionLabel,statisticsPanel,type StatisticsDomain,type UnifiedStatistics} from './unified-statistics-data';
 import {createStatisticsReader,type StatisticsSelection} from './unified-statistics-request';
 import {statisticValue} from './statistic-value';
 import {bindPredictionIntent,predictionAllowed} from './predictive-loading';
@@ -123,7 +122,8 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     message.hidden = !empty;
     message.textContent=domain==='game'?(metric==='mean_score'?'No rated games.':'No played games.'):(metric==='mean_score'?'No rated watched titles.':'No watched titles.');
     const highest=plotted.reduce((maximum,row)=>Math.max(maximum,metricValue(row,metric) ?? 0),0);
-    canvas.setAttribute('aria-label', `${node(`[data-chart-section="${key}"] h3`).textContent}: ${metricLabels[metric]}`);
+    const metricLabel=metric==='titles'&&domain==='game'?statisticsLabels.game.count:metricLabels[metric];
+    canvas.setAttribute('aria-label', `${node(`[data-chart-section="${key}"] h3`).textContent}: ${metricLabel}`);
     const options: ChartOptions<'bar' | 'line'> = {
       responsive: true, maintainAspectRatio: false,
       // Touch scrolling uses native panning; a tap produces a click after release.
@@ -137,7 +137,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
         y: { beginAtZero: true, max: metric === 'mean_score' ? 10 : highest > 0 ? highest * 1.05 : undefined, display: false } },
       layout: { padding: { top: 14 } },
     };
-    const dataset = { label: metricLabels[metric], data: plotted.map(row => row ? metricValue(row, metric) : null), borderColor: cyan,
+    const dataset = { label: metricLabel, data: plotted.map(row => row ? metricValue(row, metric) : null), borderColor: cyan,
       backgroundColor: isLine ? 'rgba(30, 42, 56, 0.6)' : cyan, fill: isLine ? 'origin' as const : false,
       borderWidth: isLine ? 3 : 0,
       ...(!isLine ? { barThickness: key === 'episode_counts' ? 40 : 28,
@@ -180,7 +180,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     viewport.update(`${data.media_type}:${rows.map(row=>row.key).join(',')}`);
   }
   function drawDistribution(data: Overview, key: 'statuses' | 'formats' | 'countries', initial = false) {
-    const rows = distributionRows(data, key).map(row=>domain==='game'&&key==='statuses'?{...row,label:data.statuses.find(status=>status.key===row.key)?.label||row.label}:row);
+    const rows = distributionRows(data, key, domain==='game');
     const labels = rows.map(row => row.label);
     const values = rows.map(row => row.share ?? row.titles);
     const colors = rows.map(row => categoryColor(row.key));
@@ -199,7 +199,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
       const wrapper = document.createElement('div'), dt = document.createElement('dt'), button = document.createElement('button'), swatch = document.createElement('i');
       button.type = 'button';
       button.dataset.pie = key; button.dataset.category = row.key;
-      button.setAttribute('aria-label', `${row.label}: ${displayNumber(row.titles)} titles, ${displayNumber(row.percent, 1)} percent`);
+      button.setAttribute('aria-label', `${row.label}: ${displayNumber(row.titles)} ${statisticsLabels[domain].count.toLowerCase()}, ${displayNumber(row.percent, 1)} percent`);
       swatch.style.backgroundColor = colors[index]; swatch.setAttribute('aria-hidden', 'true');
       button.append(swatch, document.createTextNode(row.label)); dt.append(button); wrapper.append(dt);
       [displayNumber(row.titles), `${displayNumber(row.percent, 1)}%`].forEach(text => { const dd = document.createElement('dd'); dd.textContent = text; wrapper.append(dd); });
@@ -309,11 +309,8 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   });
   function syncLinks() {
     root.querySelectorAll<HTMLAnchorElement>('[data-overview-media]').forEach(link => {
-      const url = new URL(panelUrl(root)); url.searchParams.set('media', link.dataset.overviewMedia!);
-      url.searchParams.set('section', section); url.searchParams.set('sort', root.dataset.genreSort || 'count');
-      url.searchParams.set('actor_sort', root.dataset.actorSort || 'count'); url.searchParams.set('artwork', root.dataset.actorArtwork || 'media');
-      url.searchParams.set('studio_sort', root.dataset.studioSort || 'count');
-      url.searchParams.set('staff_sort', root.dataset.staffSort || 'count');
+      const url = new URL(panelUrl(root));
+      setScreenQuery(url.searchParams,link.dataset.overviewMedia!);
       link.href = url.pathname + url.search;
     });
   }
@@ -398,11 +395,21 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     },250);
   }
   events.signal.addEventListener('abort',()=>clearTimeout(siblingTimer),{once:true});
+  function setScreenQuery(query:URLSearchParams,scope:string){
+    query.set('section',section);
+    query.set('media',scope);
+    query.set('sort',sectionSort('genres'));
+    query.set('actor_sort',sectionSort('actors'));
+    query.set('studio_sort',sectionSort('studios'));
+    query.set('staff_sort',sectionSort('staff'));
+    query.set('artwork',actorArtwork(root.dataset.actorArtwork));
+  }
   function syncUrl(push:boolean){
     const url=new URL(panelUrl(root));url.pathname=`/user/${encodeURIComponent(root.dataset.username!)}/stats${domain==='game'?'/games':''}`;
     url.searchParams.set('section',section);
-    if(domain==='screen'){url.searchParams.set('media',media);url.searchParams.delete('page');}
-    else {url.searchParams.delete('media');url.searchParams.set('sort',currentSelection().sort);url.searchParams.delete('page');}
+    url.searchParams.delete('page');
+    if(domain==='screen')setScreenQuery(url.searchParams,media);
+    else {url.searchParams.delete('media');url.searchParams.set('sort',currentSelection().sort);}
     setPanelUrl(root,url,push);
   }
   function updateDomainControls(commit=false){
@@ -413,11 +420,26 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     node('[data-screen-media]').hidden=domain==='game';
     root.querySelectorAll<HTMLElement>('[data-overview-media]').forEach(link=>{if(link.dataset.overviewMedia===media)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
     root.querySelectorAll<HTMLElement>('[data-chart-section="watch_years"] thead th').forEach(th=>{if(th.textContent==='Hours')th.hidden=domain==='game';});
+    const labels=statisticsLabels[domain];
     const titles:{[key:string]:string}={scores:'Scores',episode_counts:domain==='game'?'Recorded time':'Episode count',release_years:'Release year',watch_years:domain==='game'?'Completion year':'Watch year'};
-    for(const key of chartKeys){node(`[data-chart-section="${key}"] h3`).textContent=titles[key];root.querySelectorAll<HTMLButtonElement>(`[data-chart="${key}"]`).forEach(button=>{if(button.dataset.metric==='titles')button.textContent=domain==='game'?'Games':'Titles';button.hidden=domain==='game'&&key==='watch_years'&&button.dataset.metric==='hours';});}
+    for(const key of chartKeys){
+      const chart=`[data-chart-section="${key}"]`;
+      node(`${chart} h3`).textContent=titles[key];
+      node(`${chart} caption`).textContent=titles[key];
+      node(`${chart} .overview-metrics`).setAttribute('aria-label',`${titles[key]} metric`);
+      root.querySelectorAll<HTMLButtonElement>(`[data-chart="${key}"]`).forEach(button=>{
+        if(button.dataset.metric==='titles')button.textContent=labels.count;
+        button.hidden=domain==='game'&&key==='watch_years'&&button.dataset.metric==='hours';
+      });
+    }
+    root.querySelectorAll<HTMLElement>('[data-chart-count]').forEach(label=>{label.textContent=labels.count;});
+    root.querySelectorAll<HTMLElement>('[data-chart-section="episode_counts"] [data-chart-category]').forEach(label=>{label.textContent=titles.episode_counts;});
     for(const id of ['formats','countries'])node(`[data-distribution="${id}"]`).hidden=domain==='game';
     node('[data-game-statistics-extra]').hidden=domain!=='game';
-    root.querySelectorAll<HTMLElement>('.stats-genres-toolbar button,.stats-actors-toolbar button,.stats-genre-summary dt,.stats-actor-summary dt').forEach(label=>{if(label.textContent==='Time Watched'||label.textContent==='Time Played')label.textContent=domain==='game'?'Time Played':'Time Watched';});
+    root.querySelectorAll<HTMLElement>('[data-stats-time-label]').forEach(label=>{if(label.textContent!==labels.time)label.textContent=labels.time;});
+    root.querySelectorAll<HTMLElement>('[data-genres-empty]').forEach(label=>{label.textContent=labels.genresEmpty;});
+    root.querySelectorAll<HTMLElement>('[data-studios-empty]').forEach(label=>{label.textContent=labels.companiesEmpty;});
+    root.querySelectorAll<HTMLElement>('[data-distribution-empty="statuses"]').forEach(label=>{label.textContent=domain==='game'?'No games.':'No titles.';});
     root.querySelectorAll<HTMLElement>('[data-stats-panel]').forEach(panel=>{
       panel.hidden=panel.dataset.statsPanel!==section;
       panel.inert=panel.hidden;

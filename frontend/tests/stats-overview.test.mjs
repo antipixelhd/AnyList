@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { barChartRows, headlineValues, distributionRows, knownRows, metricValue, watchYearRows } from '../src/lib/stats-overview-data.ts';
+
+test('Games distributions keep the displayed category labels on first paint', () => {
+  const data = { statuses: [{ key: 'completed', label: 'Finished playing', titles: 3 }] };
+  assert.equal(distributionRows(data, 'statuses', true)[0].label, 'Finished playing');
+  assert.equal(distributionRows(data, 'statuses')[0].label, 'Completed');
+});
 import { createOverviewLoader, overviewPollDelay } from '../src/lib/stats-overview-request.ts';
 
 test('upgrade and initial generation polling respect durable retry backoff', () => {

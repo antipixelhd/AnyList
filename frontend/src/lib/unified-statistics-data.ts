@@ -4,6 +4,10 @@ import {gameCard,gameChartRows,type GameStatsResponse,type GameStatsGroup,type G
 
 export type StatisticsDomain='screen'|'game';
 export type UnifiedStatistics=OverviewResponse & {game?:GameStatsResponse;selectionSort?:string};
+export const statisticsLabels={
+  screen:{time:'Time Watched',count:'Titles',genresEmpty:'No watched genres.',companiesEmpty:'No watched studios.',chartEmpty:'No watched titles.'},
+  game:{time:'Time Played',count:'Games',genresEmpty:'No played genres.',companiesEmpty:'No games yet.',chartEmpty:'No played games.'},
+};
 export const statisticsSections={screen:['overview','genres','actors','studios','staff'],game:['overview','genres','actors','developers','publishers','staff']};
 export function statisticsSection(domain:StatisticsDomain,section:string){return statisticsSections[domain].includes(section)?section:'overview';}
 export const statisticsSectionLabel=(section:string)=>section.charAt(0).toUpperCase()+section.slice(1);

@@ -2,6 +2,7 @@ import type { ActorGroup, ActorTitle, StaffGroup, StaffTitle, Overview } from '.
 import { displayNumber } from './stats-overview-data';
 import { genreSort, genreTime } from './stats-genres-data';
 import { actorArtwork, actorTitleImages, hasCharacterImages, rankedActors } from './stats-actors-data';
+import { setPanelUrl } from './profile-panel';
 import { personTitleLabel, rankedStaff } from './stats-staff-data';
 import { carousel } from './stats-carousel';
 import type { createStatisticsArtwork } from './stats-artwork';
@@ -71,7 +72,7 @@ export function mountPeople(root: HTMLElement, section: 'actors' | 'staff', sett
       const url = new URL(location.href);
       if (button.dataset[`${prefix}Sort`]) { root.dataset[`${prefix}Sort`] = genreSort(button.dataset[`${prefix}Sort`]); url.searchParams.set(`${prefix}_sort`, root.dataset[`${prefix}Sort`]!); }
       if (button.dataset[`${prefix}Artwork`]) { root.dataset[`${prefix}Artwork`] = actorArtwork(button.dataset[`${prefix}Artwork`]); url.searchParams.set('artwork', root.dataset[`${prefix}Artwork`]!); }
-      history.pushState({}, '', url); root.dispatchEvent(new CustomEvent('statistics-url-change')); render(overview, !!button.dataset[`${prefix}Sort`]);
+      setPanelUrl(root,url,true); root.dispatchEvent(new CustomEvent('statistics-url-change')); render(overview, !!button.dataset[`${prefix}Sort`]);
     } else carousels.get(button.closest<HTMLElement>('.stats-actor-card')!)?.scroll(Number(button.dataset[`${prefix}Scroll`]));
   }, { signal: events.signal });
   return { render, stop() { events.abort(); carousels.forEach(c => c.stop()); carousels.clear(); } };

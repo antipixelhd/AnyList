@@ -2,6 +2,7 @@ import type { MediaGroup, Overview } from './stats-overview-data';
 import { displayNumber } from './stats-overview-data';
 import { genreSort, genreTime } from './stats-genres-data';
 import type { createStatisticsArtwork } from './stats-artwork';
+import { setPanelUrl } from './profile-panel';
 
 import { carousel } from './stats-carousel';
 import { createStatsCardMotion } from './stats-card-motion';
@@ -73,7 +74,7 @@ export function mountMediaGroups<T extends MediaGroup>(root: HTMLElement, option
     if (!button || !panel.contains(button)) return;
     if (button.dataset[`${prefix}Sort`]) {
       root.dataset[`${prefix}Sort`] = genreSort(button.dataset[`${prefix}Sort`]);
-      const url = new URL(location.href); url.searchParams.set(parameter, root.dataset[`${prefix}Sort`]!); history.pushState({}, '', url);
+      const url = new URL(location.href); url.searchParams.set(parameter, root.dataset[`${prefix}Sort`]!); setPanelUrl(root,url,true);
       root.dispatchEvent(new CustomEvent('statistics-url-change'));
       render(overview, true);
     } else {

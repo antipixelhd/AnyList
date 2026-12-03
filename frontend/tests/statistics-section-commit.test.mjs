@@ -3,7 +3,7 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {runInNewContext} from 'node:vm';
-import {statisticsSection,statisticsSectionLabel,statisticsPanel,statisticsSections} from '../src/lib/unified-statistics-data.ts';
+import {statisticsLabels,statisticsSection,statisticsSectionLabel,statisticsPanel,statisticsSections} from '../src/lib/unified-statistics-data.ts';
 const source=readFileSync(new URL('../src/lib/stats-overview.ts',import.meta.url),'utf8');
 test('ready section changes commit before the entrance while ordinary overview updates retain chart motion',()=>{
   const start=source.indexOf('  function render(next:');
@@ -58,7 +58,7 @@ test('optimistic section controls leave the outgoing data panel intact until com
   const controls=new Map();const node=selector=>{if(!controls.has(selector))controls.set(selector,generic());return controls.get(selector);};
   const buttons=[['screen','overview'],['game','overview'],['game','publishers']].map(([domain,section])=>({dataset:{section},selected:false,closest:()=>({dataset:{statisticsDomain:domain}}),classList:{toggle(){}},setAttribute(name,value){if(name==='aria-pressed')this.selected=value==='true';}}));
   const root={dataset:{},querySelectorAll:selector=>selector==='[data-stats-panel]'?panels:selector.includes('.profile-section-selector')?buttons:[]};
-  const context={root,node,domain:'game',section:'publishers',page:1,firstPage:1,appendFailed:false,statisticsPanel,statisticsSections,rawGame:()=>({has_more:false}),panelUrl:()=> 'https://example.test/user/alex/stats/games',URL,chartKeys:['scores','episode_counts','release_years','watch_years']};
+  const context={root,node,domain:'game',section:'publishers',page:1,firstPage:1,appendFailed:false,statisticsLabels,statisticsPanel,statisticsSections,rawGame:()=>({has_more:false}),panelUrl:()=> 'https://example.test/user/alex/stats/games',URL,chartKeys:['scores','episode_counts','release_years','watch_years']};
   context.statisticsSectionLabel=statisticsSectionLabel;
   runInNewContext(stripTypeScriptTypes(snippet)+';this.update=updateDomainControls;',context);
   context.update();assert.equal(root.dataset.section,'publishers');assert.deepEqual(panels.map(p=>p.hidden),[false,true,true]);
@@ -110,4 +110,23 @@ test('domain switches and restored URLs update selection before reading without 
   assert.deepEqual(reads[1],['screen','genres','movie']);assert.deepEqual(controls,['game','screen']);
   context.open(new URL('https://example.test/user/alex/stats/games?section=publishers'));
   assert.deepEqual(reads[2],['game','publishers','movie']);
+});
+
+test('switching from Games writes the displayed Screen rankings to the reload URL',()=>{
+  const start=source.indexOf('  function setScreenQuery(');
+  const snippet=source.slice(start,source.indexOf('  function updateDomainControls(',start));
+  let destination;
+  const sort={genres:'count',actors:'time',studios:'mean_score',staff:'time'};
+  const context={URL,domain:'screen',section:'studios',media:'movie',root:{dataset:{username:'alex'}},
+    panelUrl:()=> 'https://example.test/user/alex/stats/games?section=publishers&sort=mean_score',
+    sectionSort:section=>sort[section],actorArtwork:()=> 'media',setPanelUrl:(_root,url)=>{destination=url;}};
+  runInNewContext(stripTypeScriptTypes(snippet)+';this.sync=syncUrl;',context);
+  context.sync(true);
+  assert.equal(destination.pathname,'/user/alex/stats');
+  assert.equal(destination.searchParams.get('section'),'studios');
+  assert.equal(destination.searchParams.get('media'),'movie');
+  assert.equal(destination.searchParams.get('sort'),'count');
+  assert.equal(destination.searchParams.get('studio_sort'),'mean_score');
+  assert.equal(destination.searchParams.get('actor_sort'),'time');
+  assert.equal(destination.searchParams.get('staff_sort'),'time');
 });

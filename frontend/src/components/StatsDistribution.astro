@@ -1,9 +1,9 @@
 ---
 import type { Overview } from '../lib/stats-overview-data';
 import { displayNumber, distributionRows } from '../lib/stats-overview-data';
-interface Props { hidden?:boolean; id: 'statuses' | 'formats' | 'countries'; title: string; data?: Overview;rows?:{key:string;label:string;titles:number;percent:number}[];countLabel?:string;emptyLabel?:string; }
-const { hidden=false,id, title, data,rows:initialRows,countLabel='titles',emptyLabel='No titles.' } = Astro.props;
-const rows = initialRows||(data?distributionRows(data, id):[]);
+interface Props { hidden?:boolean; id: 'statuses' | 'formats' | 'countries'; title: string; data?: Overview;rows?:{key:string;label:string;titles:number;percent:number}[];countLabel?:string;emptyLabel?:string;preserveStatusLabels?:boolean; }
+const { hidden=false,id, title, data,rows:initialRows,countLabel='titles',emptyLabel='No titles.',preserveStatusLabels=false } = Astro.props;
+const rows = initialRows||(data?distributionRows(data, id, preserveStatusLabels):[]);
 ---
 <section class="overview-distribution" hidden={hidden} data-distribution={id} aria-labelledby={`${id}-title`}>
   <h3 id={`${id}-title`}>{title}</h3>

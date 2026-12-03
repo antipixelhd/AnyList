@@ -2,7 +2,7 @@
 import Card from './StatsPersonCard.astro';
 import type { ActorGroup } from '../lib/stats-overview-data';
 import type { ActorArtwork } from '../lib/stats-actors-data';
-interface Props { actor: ActorGroup; rank: number; mode: ActorArtwork; }
-const { actor, rank, mode } = Astro.props;
+interface Props { actor: ActorGroup; rank: number; mode: ActorArtwork; timeLabel: string; }
+const { actor, rank, mode, timeLabel } = Astro.props;
 ---
-<Card person={actor} rank={rank} mode={mode} prefix="actor" />
+<Card person={actor} rank={rank} mode={mode} prefix="actor" {timeLabel} />

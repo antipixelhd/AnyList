@@ -10,15 +10,15 @@ const rows = id === 'watch_years' ? watchYearRows(allRows) : score || id === 'ep
   <header class="overview-chart-heading">
     <h3 id={`${id}-title`}>{title}</h3>
     <div class="overview-metrics" role="group" aria-label={`${title} metric`}>
-      {([['titles', countLabel], ...(showHours?[['hours', 'Hours']]:[]), ...(!score ? [['mean_score', 'Mean score']] : [])]).map(([metric, label]) =>
-        <button type="button" data-chart={id} data-metric={metric} aria-pressed={metric === 'titles'}>{label}</button>)}
+      {([['titles', countLabel], ['hours', 'Hours'], ...(!score ? [['mean_score', 'Mean score']] : [])]).map(([metric, label]) =>
+        <button type="button" data-chart={id} data-metric={metric} aria-pressed={metric === 'titles'} hidden={metric === 'hours' && !showHours}>{label}</button>)}
     </div>
   </header>
   <div class="overview-plot"><div class="overview-chart-scroll"><div class="overview-chart-canvas" style={`--chart-min-width:${chartMinimumWidth(rows.length)}px`}><canvas data-overview-chart={id} role="img" aria-label={`${title}: ${countLabel==='Titles'?'titles watched':countLabel.toLowerCase()}`} aria-describedby={`${id}-data`}></canvas></div></div>
     <p class="overview-plot-empty" data-chart-empty={id} data-empty-label={emptyLabel} hidden={rows.some(row => row.titles)}>{emptyLabel}</p>
   </div>
   <div class="overview-sr-only" id={`${id}-data`}>
-    <div class="overview-table-scroll"><table><caption>{title}</caption><thead><tr><th scope="col">{categoryLabel||(id === 'scores' ? 'Score interval' : id.includes('years') ? 'Year' : 'Episode count')}</th><th scope="col">{countLabel}</th>{showHours&&<th scope="col">Hours</th>}{!score && <th scope="col">Mean score</th>}</tr></thead>
+    <div class="overview-table-scroll"><table><caption>{title}</caption><thead><tr><th scope="col" data-chart-category>{categoryLabel||(id === 'scores' ? 'Score interval' : id.includes('years') ? 'Year' : 'Episode count')}</th><th scope="col" data-chart-count>{countLabel}</th><th scope="col" hidden={!showHours}>Hours</th>{!score && <th scope="col">Mean score</th>}</tr></thead>
       <tbody data-chart-table={id}>{rows.map(row => <tr><th scope="row" title={row.detail}>{id === 'scores' ? `(${Number(row.key) - .5}, ${row.key}]` : row.label}</th><td>{displayNumber(row.titles)}</td>{showHours&&<td>{displayNumber(row.time_known===false?null:row.minutes / 60, 1)}</td>}{!score && <td>{displayNumber(row.mean_score, 2)}</td>}</tr>)}</tbody>
     </table></div>
   </div>

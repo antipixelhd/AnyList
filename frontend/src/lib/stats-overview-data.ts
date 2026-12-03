@@ -87,10 +87,10 @@ export function headlineValues(data: Overview): { label: string; value: string; 
     { label: 'Standard deviation', value: displayNumber(t.standard_deviation, 2), detail: 'Population deviation of current scores, once per watched title' },
   ];
 }
-export function distributionRows(data: Overview, kind: 'statuses' | 'formats' | 'countries') {
+export function distributionRows(data: Overview, kind: 'statuses' | 'formats' | 'countries', preserveStatusLabels = false) {
   const rows = knownRows<Distribution & { share?: number }>(data[kind]);
   const denominator = rows.reduce((sum, row) => sum + (row.share ?? row.titles), 0);
-  return rows.map(row => ({ ...row, label: kind === 'countries' ? countryLabel(row.key) : kind === 'statuses' ? statusLabels[row.key] || row.label : row.label,
+  return rows.map(row => ({ ...row, label: kind === 'countries' ? countryLabel(row.key) : kind === 'statuses' && !preserveStatusLabels ? statusLabels[row.key] || row.label : row.label,
     percent: denominator ? (row.share ?? row.titles) / denominator * 100 : 0 }));
 }
 /** Incomplete metadata remains in the payload, outside the visible breakdown. */
