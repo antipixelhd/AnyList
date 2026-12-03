@@ -37,14 +37,14 @@ test('ready section changes commit before the entrance while ordinary overview u
 test('all sections enter through the same marked chrome and a refresh does not replay it',()=>{
   const start=source.indexOf('    if(panelActive(root)&&enteredView!==paintedView)');
   const snippet=source.slice(start,source.indexOf('    syncLinks();',start));
-  const chrome={}, actions=[];
+  const chrome={matches:()=>false}, card={matches:selector=>selector==='.stats-genre-card'}, actions=[];
   const context={panelActive:()=>true,root:{},enteredView:undefined,paintedView:'screen:overview',section:'overview',
-    node:selector=>({querySelectorAll(mark){assert.equal(mark,'[data-stats-enter]');actions.push(selector);return [chrome];}}),
-    events:new AbortController(),settleNavigationContent:(node,kind,_signal,offset)=>actions.push([node,kind,offset])};
+    node:selector=>({querySelectorAll(mark){assert.equal(mark,'[data-stats-enter]');actions.push(selector);return [chrome,card];}}),
+    events:new AbortController(),settleNavigationContent:(node,kind,_signal,offset,fade)=>actions.push([node,kind,offset,fade])};
   runInNewContext(stripTypeScriptTypes('this.enter=()=>{'+snippet+'};'),context);
   for(const section of ['overview','genres','actors','studios','developers','publishers','staff','developers']){
     context.section=section;context.paintedView=section;context.enter();context.enter();
-    assert.deepEqual(actions.splice(0),[`[data-stats-panel="${section}"]`,[chrome,'tab',4]]);
+    assert.deepEqual(actions.splice(0),[`[data-stats-panel="${section}"]`,[chrome,'tab',4,true],[card,'tab',4,false]]);
   }
 });
 

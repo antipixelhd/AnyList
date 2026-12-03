@@ -268,7 +268,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     if(panelActive(root)&&enteredView!==paintedView){
       enteredView=paintedView;
       node(`[data-stats-panel="${section}"]`).querySelectorAll<HTMLElement>('[data-stats-enter]').forEach(
-        element => settleNavigationContent(element,'tab',events.signal,4),
+        element => settleNavigationContent(element,'tab',events.signal,4,!element.matches('.stats-genre-card')),
       );
     }
     syncLinks();updateDomainControls(true);
