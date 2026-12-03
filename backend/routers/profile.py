@@ -642,38 +642,36 @@ async def search_users(
 @router.post("/{user_id}/follow")
 async def follow_user(
     user_id: int,
+    background: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
+    from core import profile_social
+
     if current_user.id == user_id:
         raise HTTPException(status_code=400, detail="You cannot follow yourself.")
     target = await db.execute(
-        select(User)
+        select(User.id)
         .join(UserProfileData, UserProfileData.user_id == User.id)
         .where(User.id == user_id, UserProfileData.privacy_level == PrivacyLevel.public)
+        .with_for_update(of=User, read=True, key_share=True)
     )
     if not target.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="Public profile not found.")
-    existing = await db.execute(
-        select(Follow).where(Follow.follower_id == current_user.id, Follow.following_id == user_id)
-    )
-    if not existing.scalar_one_or_none():
-        db.add(Follow(follower_id=current_user.id, following_id=user_id))
-        await db.commit()
+    await profile_social.add_follow(db, background, current_user.id, user_id)
     return {"status": "following"}
 
 
 @router.delete("/{user_id}/follow")
 async def unfollow_user(
     user_id: int,
+    background: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
-    from sqlalchemy import delete as sa_delete
-    await db.execute(
-        sa_delete(Follow).where(Follow.follower_id == current_user.id, Follow.following_id == user_id)
-    )
-    await db.commit()
+    from core import profile_social
+
+    await profile_social.remove_follow(db, background, current_user.id, user_id)
     return {"status": "unfollowed"}
 
 
@@ -876,15 +874,9 @@ async def get_public_profile(
         })
 
     # --- Followers / Following ---
-    follower_count_q = await db.execute(
-        select(func.count(Follow.id)).where(Follow.following_id == user_id)
-    )
-    follower_count = follower_count_q.scalar_one()
+    from core.profile_social import counts_for_profile
 
-    following_count_q = await db.execute(
-        select(func.count(Follow.id)).where(Follow.follower_id == user_id)
-    )
-    following_count = following_count_q.scalar_one()
+    follower_count, following_count = await counts_for_profile(db, user_id)
 
     # Preview: up to 8 of each, with display_name and avatar
     followers_stmt = (

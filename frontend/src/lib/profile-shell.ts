@@ -440,11 +440,10 @@ function setup(){
     if(leaving||signal.aborted||document.hidden||nav.hasAttribute('aria-busy'))return;
     const current=panels.get(active);
     if(current)savePanel(current);
-    // Statistics serves the selected scope and waits for navigation intent
-    // before reading other profile panels.
-    if(active.startsWith('stats'))return;
+    // Statistics and Social wait for navigation intent before opening other panels.
+    if(active.startsWith('stats')||active==='social')return;
     const links=[...nav.querySelectorAll<HTMLAnchorElement>('a[href]')].map(target);
-    const missing=links.filter(next=>next&&!attempted.has(next.key)&&!panels.get(next.key)?.ready&&next.key!==active);
+    const missing=links.filter(next=>next&&next.key!=='social'&&!attempted.has(next.key)&&!panels.get(next.key)?.ready&&next.key!==active);
     const lighter=missing.filter(next=>next&&!next.key.startsWith('stats'));
     const candidates=lighter.length?lighter:missing;
     const cached=candidates.find(next=>next&&(panels.has(next.key)||savedPanels?.get(returnViewKey(new URL(next.url)))||owner&&returnViews.get(returnViewKey(new URL(next.url)))));

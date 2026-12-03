@@ -37,7 +37,7 @@ for(const owner of [true,false])test(`${owner?'own':'visitor'} profile warms seq
   const f=fixture(owner);f.context.queueWarm();assert.equal(f.frames.length,0);
   f.context.initialReady=true;f.context.queueWarm();
   assert.equal(f.requests.length,0);assert.equal(f.frames.length,1);
-  for(const key of ['list','games','favorites','social','stats']){
+  for(const key of ['list','games','favorites','stats']){
     f.tick();
     const request=f.requests.at(-1);assert.equal(request.key,key);
     const count=f.requests.length;
@@ -46,7 +46,13 @@ for(const owner of [true,false])test(`${owner?'own':'visitor'} profile warms seq
     request.resolve();await settle();
     assert.equal(f.context.panels.get(key).ready,true);
   }
-  f.tick();assert.equal(f.requests.length,5);assert.equal(f.prepared.length,5);
+  f.tick();assert.equal(f.requests.length,4);assert.equal(f.prepared.length,4);
+});
+
+test('Social waits for navigation intent and starts no idle profile reads',()=>{
+  const f=fixture();f.context.initialReady=true;f.context.active='social';
+  f.context.panels.set('social',{ready:true});f.context.queueWarm();f.tick();
+  assert.equal(f.requests.length,0);
 });
 
 for(const blocked of ['hidden','busy','leaving','aborted'])test(`warming pauses while ${blocked}`,()=>{

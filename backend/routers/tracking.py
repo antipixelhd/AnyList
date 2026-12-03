@@ -693,33 +693,15 @@ async def person_header(username: str, db: AsyncSession = Depends(get_db, scope=
 @router.get('/people/{username}/social')
 async def person_social(
     username: str,
+    background: BackgroundTasks,
     db: Annotated[AsyncSession, Depends(get_db, scope="function")],
     viewer: Annotated[User | None, Depends(get_optional_user_or_api_key)],
     response: Response,
-):
-    from core.tracking_access import profile_header
+) -> dict:
+    from core import profile_social
 
     response.headers['Cache-Control'] = 'private, no-store'
-    user, owner = await profile_access(db, username, viewer)
-    profile = await profile_header(db, user, owner, viewer)
-    following = select(Follow.id).where(Follow.follower_id == user.id, Follow.following_id == User.id).exists()
-    follower = select(Follow.id).where(Follow.following_id == user.id, Follow.follower_id == User.id).exists()
-    followed_ids = select(Follow.following_id).where(Follow.follower_id == user.id)
-    follower_ids = select(Follow.follower_id).where(Follow.following_id == user.id)
-    people = (await db.execute(
-        select(User.id, User.username, (func.coalesce(UserProfileData.avatar_path, '') != '').label('has_avatar'),
-               following.label('following'), follower.label('follower'))
-        .join(UserProfileData, UserProfileData.user_id == User.id)
-        .where(UserProfileData.privacy_level == PrivacyLevel.public,
-               User.id.in_(followed_ids.union(follower_ids)))
-        .order_by(User.id)
-    )).all()
-    profile['people'] = [
-        dict(id=person.id, username=person.username, display_name=person.username,
-             has_avatar=person.has_avatar, following=person.following, follower=person.follower)
-        for person in people
-    ]
-    return profile
+    return await profile_social.read(db, background, username, viewer)
 
 
 @router.get('/people/{username}/favorites')
@@ -748,47 +730,36 @@ async def people_favorites(
 
 
 @router.get("/people/{username}")
-async def person(username: str, db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
+async def person(username: str, background: BackgroundTasks, db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
+    from core import profile_social
     from core.activity_ratings import attach_series_ratings
 
-    user, owner = await profile_access(db, username, viewer)
-    entries = (await db.execute(select(TrackedEntry, Media).join(Media, Media.id == TrackedEntry.media_id).where(TrackedEntry.user_id == user.id))).all()
+    profile = await profile_social.read(db, background, username, viewer, counts=True)
+    user_id = profile['id']
+    entries = (await db.execute(select(TrackedEntry, Media).join(Media, Media.id == TrackedEntry.media_id).where(TrackedEntry.user_id == user_id))).all()
     if not await anime_is_visible(db):entries=[row for row in entries if not tracking_projection.is_anime(row[1])]
-    following_ids = (await db.execute(select(Follow.following_id).where(Follow.follower_id == user.id))).scalars().all()
-    followers_ids = (await db.execute(select(Follow.follower_id).where(Follow.following_id == user.id))).scalars().all()
-    people = (await db.execute(select(User, UserProfileData).join(UserProfileData, UserProfileData.user_id == User.id).where(User.id.in_(set(following_ids + followers_ids)), UserProfileData.privacy_level == PrivacyLevel.public))).all()
-    visible = [{"id":u.id, "username":u.username, "display_name":u.username,
-                "has_avatar":bool(p.avatar_path), "following":u.id in following_ids, "follower":u.id in followers_ids}
-               for u,p in people]
     scores = [score for entry, _ in entries if (score := effective_score(entry.rating_mode, entry.manual_score, entry.season_scores)) is not None]
     activity_rows = (await db.execute(select(TrackingActivity, Media).join(Media, Media.id == TrackingActivity.media_id)
-        .where(TrackingActivity.user_id == user.id).order_by(TrackingActivity.created_at.desc()).limit(60))).all()
+        .where(TrackingActivity.user_id == user_id).order_by(TrackingActivity.created_at.desc()).limit(60))).all()
     if not await anime_is_visible(db):
         activity_rows = [row for row in activity_rows if not tracking_projection.is_anime(row[1])]
-    prefs=await db.get(TrackingPreferences,user.id)
+    prefs=await db.get(TrackingPreferences,user_id)
     show_anime = await anime_is_visible(db)
     favorite_media = {m.id: m for e, m in entries if e.favorite}
-    for m in await db.scalars(select(Media).join(MediaFavorite, MediaFavorite.media_id == Media.id).where(MediaFavorite.user_id == user.id)):
+    for m in await db.scalars(select(Media).join(MediaFavorite, MediaFavorite.media_id == Media.id).where(MediaFavorite.user_id == user_id)):
         if show_anime or not tracking_projection.is_anime(m):
             favorite_media[m.id] = m
     favorite_order = list((prefs.favorite_order if prefs else None) or [])
     order_index = {media_id: index for index, media_id in enumerate(favorite_order)}
     favorites = sorted(favorite_media.values(), key=lambda m: (order_index.get(m.id, len(order_index)), m.id))
     recent_activity = tracking_projection.activity_data(activity_rows, limit=12)
-    await attach_series_ratings(db, recent_activity, entries=(entry for entry, _ in entries), owner_id=user.id)
-    return {"id":user.id,"username":user.username,"display_name":user.display_name,"bio":user.profile.bio if user.profile else None,
-        "profile_color": user.profile.profile_color if user.profile else "#3db4f2",
-        "background_crop": user.profile.background_crop if user.profile else None,
-        "background_url": await profile_background_url(db,user.profile),
-        "owner":owner,"following":bool(viewer and viewer.id in followers_ids),
-        "follows_you":bool(viewer and not owner and viewer.id in following_ids),
-        "has_avatar":bool(user.profile and user.profile.avatar_path),
-        "combine_lists":True if prefs is None else prefs.combine_lists,
-        "counts":{"movies":sum(m.media_type==MediaType.movie for e,m in entries),"series":sum(m.media_type==MediaType.series for e,m in entries),
-                  "completed":sum(e.status=='completed' for e,m in entries),"following":len(following_ids),"followers":len(followers_ids),
-                  "favorites":len(favorites),"rated":len(scores)},
+    await attach_series_ratings(db, recent_activity, entries=(entry for entry, _ in entries), owner_id=user_id)
+    return {**profile,
+        "counts":{**profile['counts'], "movies":sum(m.media_type==MediaType.movie for e,m in entries),
+                  "series":sum(m.media_type==MediaType.series for e,m in entries),
+                  "completed":sum(e.status=='completed' for e,m in entries),"favorites":len(favorites),"rated":len(scores)},
         "average_score":round(sum(scores)/len(scores),1) if scores else None,
-        "favorites":[tracking_projection.media_data(m) for m in favorites],"people":visible,
+        "favorites":[tracking_projection.media_data(m) for m in favorites],
         "recent_activity":recent_activity}
 
 
@@ -880,21 +851,38 @@ async def people_search(q:str=Query('',max_length=100),db:AsyncSession=Depends(g
 
 
 @router.post('/people/{username}/follow')
-async def follow_person(username:str,db:AsyncSession=Depends(get_db, scope="function"),viewer:User=Depends(get_current_user)):
-    target=(await db.execute(select(User).join(UserProfileData,UserProfileData.user_id==User.id).where(
-        User.username==username,UserProfileData.privacy_level==PrivacyLevel.public))).scalar_one_or_none()
-    if not target:raise HTTPException(404,'Public profile not found')
-    if target.id==viewer.id:raise HTTPException(422,'You cannot follow yourself')
-    exists=(await db.execute(select(Follow.id).where(Follow.follower_id==viewer.id,Follow.following_id==target.id))).scalar_one_or_none()
-    if not exists:db.add(Follow(follower_id=viewer.id,following_id=target.id));await db.commit()
+async def follow_person(
+    username: str,
+    background: BackgroundTasks,
+    db: Annotated[AsyncSession, Depends(get_db, scope="function")],
+    viewer: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    from core import profile_social
+
+    target_id = await db.scalar(select(User.id).join(UserProfileData, UserProfileData.user_id == User.id).where(
+        User.username == username, UserProfileData.privacy_level == PrivacyLevel.public
+    ).with_for_update(of=User, read=True, key_share=True))
+    if target_id is None:
+        raise HTTPException(404, 'Public profile not found')
+    if target_id == viewer.id:
+        raise HTTPException(422, 'You cannot follow yourself')
+    await profile_social.add_follow(db, background, viewer.id, target_id)
     return {'following':True}
 
 
 @router.delete('/people/{username}/follow')
-async def unfollow_person(username:str,db:AsyncSession=Depends(get_db, scope="function"),viewer:User=Depends(get_current_user)):
-    target=(await db.execute(select(User).where(User.username==username))).scalar_one_or_none()
-    if not target:raise HTTPException(404,'Profile not found')
-    await db.execute(delete(Follow).where(Follow.follower_id==viewer.id,Follow.following_id==target.id));await db.commit()
+async def unfollow_person(
+    username: str,
+    background: BackgroundTasks,
+    db: Annotated[AsyncSession, Depends(get_db, scope="function")],
+    viewer: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    from core import profile_social
+
+    target_id = await db.scalar(select(User.id).where(User.username == username))
+    if target_id is None:
+        raise HTTPException(404, 'Profile not found')
+    await profile_social.remove_follow(db, background, viewer.id, target_id)
     return {'following':False}
 
 
