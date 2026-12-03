@@ -294,6 +294,18 @@
 
 - Replay, browser trace and benchmark data are in `~/.local/share/anylist-stress-evidence/read-models/indexed-profile-1c326dec/rollout.tar.gz`, SHA-256 `c6ef62f125fd502e12b08352350f78066740813cd31101e563f13f4199fecf68`.
 
+### 2.6.1.8 Four-list owner gate
+
+**Status** Awaiting manual approval.
+
+- [Beta deployment of `317d9dde`](https://github.com/antipixelhd/AnyList/actions/runs/46998858989) succeeded. Activated capture in the beta database with all 18 triggers in one transaction at `mt118_profile_placement_sources`. A cold Series visit published 20 tracked titles and 23 list rows. The readiness check then found 20 current placements and zero stale.
+- All four settled windows now use one list SQL statement. At 1,500 titles, the Series and combined route comparisons each returned identical JSON before and after the change. Four readers of the same list gained 6.9 → 23.3 windows/s for Series and 7.8 → 34.3 for combined. p95 fell from 734 → 232 ms and 573 → 177 ms. With readers split across profiles, p95 fell from 734 → 186 ms and 538 → 118 ms respectively. These are isolated ASGI fixture results with authentication replaced by a fixture identity. Integrated capacity remains in [2.9](2.9-verification.md).
+- Signed-in at 1440 × 900 and 390 × 844, direct loads retained 11 Movies, 12 Series, 23 combined rows and 135 Games. HTML uses one SSR list window, and the browser made zero extra idle list or index reads. Each Games first scroll made one browser-to-Astro proxy request for offset 20, which routes to one API window. Deep jumps fetched destination and nearby pages only. Choosing Planning in Movies requested one filtered window and one optional compact index after interaction. The editor opened Tenet. The cached list/Games tab returns reused their content. Two visible loading frames appeared during one cold-tab trace. The repeated frame sample showed zero. Guest combined returned 200 without editor overlays.
+- Session and entitlement checks and the separate viewer navigation preferences still run outside list delivery. On a Series or combined miss the request serves live membership and canonical card evidence, then admits one bounded publisher. The settled statement enforces visibility, settings, watch readiness and the owner overlay. The optional compact index and selected-row routes still serve interactive local filtering outside the initial window.
+- Fifteen targeted PostgreSQL tests, fourteen profile-list regressions after recovery changes, two focused rollout checks and 79 frontend tests passed. Sol approved opening this gate with no unresolved findings. Deployment/browser traces, SQL readiness proof, replay and checks are in `~/.local/share/anylist-stress-evidence/read-models/indexed-profile-1c326dec/owner-gate.tar.gz`, SHA-256 `4d2dbb28006d2f202d6517f30e874a457935add1687fc7d5cfc0ce60ee13ae1e`.
+- Owner inspection. Open the [combined list](https://beta.anylist.win/user/antipixel/list), switch to [Games](https://beta.anylist.win/user/antipixel/games), scroll past the first 20 and return. Rows should already be available when returning, and scrolling should reveal the next Games without a reload. Open [Movies](https://beta.anylist.win/user/antipixel/movies) and [Series](https://beta.anylist.win/user/antipixel/series). Check that filters still narrow the list and the signed-in editor shows the selected title.
+- Next wait for explicit owner approval, record the approval and mark 2.6.1 complete. Then resume at 2.6.2.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.
