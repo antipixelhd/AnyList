@@ -57,13 +57,28 @@ test('context failures preserve session validation and propagate actual auth rej
   await assert.rejects(resolveViewerContext(auth,'a',{pathname:'/browse',isStaticAsset:false}),/API 401/);
 });
 
+test('only title and requested profile pages opt in to library availability',async()=>{
+  const choices=[];
+  const auth={pageContext:async(_token,_notifications,availability)=>{
+    choices.push(availability);return {user:{id:1}};
+  },me:async()=>{throw new Error('unexpected auth retry');}};
+  for(const [pathname,profilePanel] of [
+    ['/title/1',false],['/user/alex/movies',false],['/user/alex/movies',true],
+    ['/user/alex/library',true],['/browse',false],
+  ]){
+    const url=new URL(pathname,'https://example.test');
+    await resolveViewerContext(auth,'private',{url,pathname,isStaticAsset:false,profilePanel});
+  }
+  assert.deepEqual(choices,[true,'alex',undefined,'alex',undefined]);
+});
+
 test('signed-in Statistics SSR requests its scope with the same page context',async()=>{
   const calls=[];
   const context={user:{id:1},statistics:{status_code:200,data:{generation:7}}};
   const auth={statisticsPageContext:async(...args)=>{calls.push(args);return context;},
     pageContext:async()=>{throw new Error('separate page context');},me:async()=>{throw new Error('separate session check');}};
   for(const [path,panel,params] of [
-    ['/user/alex/stats?section=actors&media=series',false,{domain:'screen',media_type:'series',include_notifications:true}],
+    ['/user/alex/stats?section=actors&media=series',false,{domain:'screen',media_type:'series',include_notifications:true,include_library_availability:true}],
     ['/user/alex/stats/games?section=developers&sort=time&page=99',true,{domain:'game',section:'developers',sort:'time',include_notifications:false}],
   ]){
     const url=new URL(path,'https://example.test');
@@ -100,4 +115,25 @@ test('page context supplies private preferences and profile without repeat API r
   const profile=runInNewContext(profileSource+';viewerProfilePreferences',{api:{profile:{get:()=>{throw new Error('duplicate profile read');}}}});
   const value={avatar_url:'/private/1'},locals={token:'a',pageContext:{profile:value}};
   assert.equal(await profile(locals),value);
+});
+
+test('library availability reuses a true or false context and deduplicates legacy lookup within a request',async()=>{
+  const source=stripTypeScriptTypes(read('../src/lib/streaming-library-availability.ts'))
+    .replace(/^import .*;$/gm,'').replace('export function','function');
+  const calls=[];
+  const available=runInNewContext(source+';hasStreamingLibraryConnection',{
+    api:{auth:{getConnections:async token=>{
+      calls.push(token);
+      if(token==='offline')throw new Error('unavailable');
+      return [{type:'jellyfin'},{type:'nuvio'}];
+    }}},
+  });
+  assert.equal(await available({token:'a',pageContext:{has_streaming_library:true}}),true);
+  assert.equal(await available({token:'b',pageContext:{has_streaming_library:false}}),false);
+  assert.equal(await available({}),false);
+  const legacy={token:'legacy',pageContext:{}};
+  assert.equal(available(legacy),available(legacy));
+  assert.equal(await available(legacy),true);
+  assert.equal(await available({token:'offline'}),false);
+  assert.deepEqual(calls,['legacy','offline']);
 });

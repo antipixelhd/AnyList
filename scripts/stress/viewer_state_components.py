@@ -1,5 +1,6 @@
 """Compare selectable private overlays with equivalent immutable fixture answers."""
 
+import asyncio
 import gzip
 import json
 import time
@@ -38,6 +39,20 @@ COMPACT = """
     SELECT media_id, status, rating_mode, manual_score, season_scores, progress
     FROM tracked_entries WHERE user_id = $1
 """
+SELECTED_FAVORITES = """
+    SELECT media_id FROM media_favorites WHERE user_id = $1 AND media_id = ANY($2::integer[])
+    UNION SELECT media_id FROM tracked_entries
+    WHERE user_id = $1 AND favorite AND media_id = ANY($2::integer[])
+"""
+COMBINED = f"""
+    SELECT
+        ARRAY({FAVORITES} ORDER BY media_id) AS favorites,
+        ARRAY({FOLLOWED} ORDER BY following_id) AS followed,
+        ({AVAILABILITY}) AS availability,
+        ({COUNTRY}) AS country,
+        coalesce((SELECT jsonb_object_agg(media_id, to_jsonb(entry)) FROM ({ENTRIES}) AS entry), '{{}}') AS entries,
+        coalesce((SELECT jsonb_object_agg(media_id, to_jsonb(item)) FROM ({MEMBERSHIP}) AS item), '{{}}') AS membership
+"""
 COMPONENTS = {
     'favorites': FAVORITES,
     'followed': FOLLOWED,
@@ -69,7 +84,12 @@ async def project(db, name, statement, params):
         return rows[0][0]
     if name in ('favorites', 'followed'):
         return sorted(row[0] for row in rows)
-    return {row['media_id']: dict(row) for row in rows}
+    keyed = {str(row['media_id']): dict(row) for row in rows}
+    if name == 'entries':
+        for entry in keyed.values():
+            if isinstance(entry['season_scores'], str):
+                entry['season_scores'] = json.loads(entry['season_scores'])
+    return keyed
 
 
 def input_for(name, user_id, ids):
@@ -93,6 +113,38 @@ async def compare(db, fixture):
         account = {name: projection_size(value) for name, value in selective.items()}
         account['compact_index'] = projection_size(compact)
         account['combined_fixture'] = projection_size(selective)
+        combined_params = (user_id, ids)
+        combined = dict(await db.fetchrow(COMBINED, *combined_params))
+        combined['entries'] = json.loads(combined['entries'])
+        combined['membership'] = json.loads(combined['membership'])
+        assert json_bytes(selective) == json_bytes(combined)
+        account['combined_query'] = projection_size(combined)
+        for name, query, params in (
+            ('selected_favorites', SELECTED_FAVORITES, combined_params),
+            ('combined', COMBINED, combined_params),
+        ):
+            plans[name] = json.loads(await db.fetchval('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+query, *params))[0]
+        choices = [
+            ('selective_window', [(SELECTED_FAVORITES, combined_params), (ENTRIES, combined_params),
+                                  (MEMBERSHIP, combined_params), (AVAILABILITY, (user_id,)),
+                                  (COUNTRY, (user_id,)), (FOLLOWED, (user_id,))]),
+            ('combined_miss', [(COMBINED, combined_params)]),
+            ('pinned_hit', []),
+        ]
+        account['component_replay'] = {}
+        pinned = json_bytes(combined)
+        for label, queries in choices:
+            samples = []
+            for _ in range(24):
+                started = time.perf_counter()
+                if label == 'pinned_hit':
+                    json.loads(pinned)
+                else:
+                    for query, params in queries:
+                        await db.fetch(query, *params)
+                samples.append(time.perf_counter()-started)
+                await asyncio.sleep(.03)
+            account['component_replay'][label] = {'seconds': percentiles(samples), 'calls': len(queries)}
         account['plans'] = plans
         account['favorites_without_entry'] = await db.fetchval("""
             SELECT count(*) FROM media_favorites f WHERE f.user_id = $1 AND NOT EXISTS (

@@ -8,7 +8,7 @@ from sqlalchemy import event, select
 import test_tracking_api as fixture
 from core.security import create_session_token
 from dependencies import get_current_user, get_current_user_or_api_key, get_optional_user, get_optional_user_or_api_key
-from models import UserSettings
+from models import MediaServerConnection, UserSettings
 from models.base import CollectionSource
 from models.sync import SyncJob, SyncStatus
 from models.tracking import SyncReview, TrackingPreferences
@@ -93,6 +93,37 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(value['user']['id'], identifier)
         self.assertFalse(value['preferences']['combine_lists'])
         self.assertIsNone(value['notifications'])
+
+    async def test_library_availability_is_opt_in_current_and_viewer_scoped(self):
+        context = '/auth/page-context?include_notifications=false'
+        path = context + '&include_library_availability=true'
+        self.assertIsNone((await self.get(context))['has_streaming_library'])
+        self.assertFalse((await self.get(path))['has_streaming_library'])
+        connection = MediaServerConnection(user_id=self.owner.id, type='stremio',
+                                           name='Fixture library', url='http://localhost', token='fixture-token')
+        self.db.add(connection)
+        await self.db.commit()
+        self.statements.clear()
+        value = await self.get(path)
+        self.assertTrue(value['has_streaming_library'])
+        self.assertNotIn('fixture-token', str(value))
+        selects = [sql for sql in self.statements if sql.startswith('SELECT')]
+        self.assertEqual(len(selects), 2)
+        self.assertNotIn('media_server_connections.token', selects[-1])
+
+        self.statements.clear()
+        visitor = await self.get(context + '&library_profile=' + self.friend.username)
+        self.assertIsNone(visitor['has_streaming_library'])
+        self.assertFalse(any('media_server_connections' in sql for sql in self.statements))
+        owner = await self.get(context + '&library_profile=' + self.owner.username)
+        self.assertTrue(owner['has_streaming_library'])
+
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.friend)
+        self.assertFalse((await self.get(path))['has_streaming_library'])
+        await self.db.delete(connection)
+        await self.db.commit()
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.owner)
+        self.assertFalse((await self.get(path))['has_streaming_library'])
 
     async def test_feed_uses_sync_job_headers_for_failure_alerts_and_respects_recovery(self):
         for index in range(2):

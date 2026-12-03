@@ -21,6 +21,7 @@ from models.catalogue import CatalogueEntity,MetadataSnapshot,SteamPriceSnapshot
 
 log=logging.getLogger(__name__)
 _wake=asyncio.Event()
+UNLOADED_COUNTRY = object()
 
 
 def notify_refresh(result):
@@ -64,8 +65,18 @@ async def admit(db,key,work_id):
     return {'state':'pending','pending':True,'retry_after':1,'error':None,'complete':False}
 
 
-async def country(db,user_id,hint=None):
-    saved=await db.scalar(select(UserProfileData.country).where(UserProfileData.user_id==user_id)) if user_id else None
+def loaded_country(viewer):
+    """Reuse the profile already read during session authentication."""
+    if viewer is None:
+        return None
+    if 'profile' in vars(viewer):
+        return viewer.profile.country if viewer.profile else None
+    return UNLOADED_COUNTRY
+
+
+async def country(db,user_id,hint=None,*,saved=UNLOADED_COUNTRY):
+    if saved is UNLOADED_COUNTRY:
+        saved = await db.scalar(select(UserProfileData.country).where(UserProfileData.user_id==user_id)) if user_id else None
     account=country_code(saved) if isinstance(saved,str) else None
     detected=country_code(hint) if isinstance(hint,str) else None
     if hint is not None and not detected:raise ProviderError('invalid_request')
@@ -80,8 +91,8 @@ def public_link(value):
     except ValueError:return None
 
 
-async def view(db,work,user_id,*,hint=None,identities=None,enqueue=False,store=None):
-    effective=await country(db,user_id,hint)
+async def view(db,work,user_id,*,hint=None,identities=None,enqueue=False,store=None,viewer=None):
+    effective=await country(db,user_id,hint,saved=loaded_country(viewer) if viewer is not None else UNLOADED_COUNTRY)
     base={'country':effective['country'],'country_source':effective['source'],'steam_app_id':None,'offers':[],
         'status':{'state':'unavailable','pending':False,'retry_after':0}}
     owner,app=store if store is not None else await steam_store(db,work,identities)

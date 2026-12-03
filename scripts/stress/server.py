@@ -16,6 +16,7 @@ from fixture import GAME_BASE, TITLE_BASE, check_environment, game, screen_title
 provider_requests = Counter()
 igdb_games_returned = Counter()
 sql = Counter()
+viewer_routes = Counter()
 provider_delay = int(os.environ.get('STRESS_PROVIDER_MS', '100')) / 1000
 media_server_delay = int(os.environ.get('STRESS_JELLYFIN_MS', '60')) / 1000
 original_transport = httpx.AsyncHTTPTransport.handle_async_request
@@ -204,14 +205,22 @@ def observe_database(engine):
 def configure_app(*, role='primary'):
     check_environment()
     httpx.AsyncHTTPTransport.handle_async_request = benchmark_transport
+    from application import create_app
     from cpu_profile import ProcessTelemetry, record_process
     from db import engine
-    from application import create_app
     app = create_app(role=role)
     app.add_middleware(ProcessTelemetry, finish=record_process(
         'api', lambda: {'providers': dict(provider_requests), 'sql': dict(sql)}))
     observe_database(engine)
     app.state.read_worker_factory = 'server:configure_app'
+    if os.getenv('STRESS_VIEWER_TRACE') == '1':
+        @app.middleware('http')
+        async def count_viewer_routes(request, call_next):
+            path = request.url.path
+            if not path.startswith('/__stress/'):
+                path = re.sub(r'/(?:stress-\d+|\d+)(?=/|$)', '/:id', path)
+                viewer_routes[path] += 1
+            return await call_next(request)
     original_lifespan = app.router.lifespan_context
     loop_lag = []
 
@@ -238,6 +247,8 @@ def configure_app(*, role='primary'):
     async def metrics():
         data = {'providers': dict(provider_requests), 'sql': dict(sql),
                 'pool_in_use': engine.pool.checkedout(), 'loop_lag_ms': list(loop_lag)}
+        if os.getenv('STRESS_VIEWER_TRACE') == '1':
+            data['routes'] = dict(viewer_routes)
         readers = getattr(app.state, 'read_workers', None)
         if readers:
             data['read_workers'] = [{'pid': reader.process.pid, 'origin': reader.origin}

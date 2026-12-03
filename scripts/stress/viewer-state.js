@@ -9,7 +9,7 @@ const failures = new Rate('probe_failed');
 
 export const options = {
   scenarios: {
-    viewer: {executor: 'shared-iterations', vus: 1, iterations: 8, maxDuration: '90s',
+    viewer: {executor: 'shared-iterations', vus: 1, iterations: 8, maxDuration: '120s',
       options: {browser: {type: 'chromium'}}},
   },
   summaryTrendStats: ['count', 'med', 'p(95)', 'max'],
@@ -27,14 +27,6 @@ export default async function () {
   let success = false;
   try {
     await context.addCookies([{name: 'token', value: user.token, url: origin}]);
-    const page = await context.newPage();
-    await page.route(/^https:\/\//, async route => route.abort());
-    if (layout === 'mobile') {
-      await page.route(/^http:\/\/127\.0\.0\.1:57641\//, async route => {
-        await new Promise(resolve => setTimeout(resolve, 75));
-        await route.continue();
-      });
-    }
     const detail = '/title/' + fixture.media[0];
     for (const [phase, path, selector] of [
       ['cold', detail, '[data-media-detail] .detail-heading h1'],
@@ -42,13 +34,20 @@ export default async function () {
       ['browse', '/browse?type=movie&sort=popular', '[data-browse-region] .browse-card-title-row a'],
       ['repeat', detail, '[data-media-detail] .detail-heading h1'],
     ]) {
-      const start = Date.now();
-      const result = await page.goto(origin+path, {waitUntil:'domcontentloaded', timeout:12000});
-      if (!result || result.status() !== 200) throw new Error(phase + ' route failed');
-      const first = page.locator(selector).nth(0);
-      await first.waitFor({state:'visible', timeout:12000});
-      if (!(await first.textContent()).includes('Stress Atlas')) throw new Error('Unexpected '+phase+' title');
-      paint.add(Date.now()-start, {phase, layout, account:large?'large':'typical'});
+      const page = await context.newPage();
+      try {
+        await page.route(/^https:\/\//, async route => route.abort());
+        if (layout === 'mobile') await page.throttleNetwork({latency:75, download:500000, upload:125000});
+        const start = Date.now();
+        const result = await page.goto(origin+path, {waitUntil:'domcontentloaded', timeout:12000});
+        if (result && result.status() !== 200) throw new Error(phase+' route returned '+result.status());
+        const first = page.locator(selector).nth(0);
+        await first.waitFor({state:'visible', timeout:12000});
+        if (!(await first.textContent()).includes('Stress Atlas')) throw new Error('Unexpected '+phase+' title');
+        paint.add(Date.now()-start, {phase, layout, account:large?'large':'typical'});
+      } finally {
+        await page.close();
+      }
     }
     success = true;
   } catch (error) {

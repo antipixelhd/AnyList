@@ -9,7 +9,7 @@ import {hasStreamingLibraryConnection} from '../../../lib/streaming-library-avai
 import '../../../styles/library.css';
 
 if (Astro.locals.user?.username !== Astro.params.username) return Astro.redirect('/login');
-if (!await hasStreamingLibraryConnection(Astro.locals.token)) return Astro.redirect(`/user/${encodeURIComponent(Astro.params.username!)}/`);
+if (!await hasStreamingLibraryConnection(Astro.locals)) return Astro.redirect(`/user/${encodeURIComponent(Astro.params.username!)}/`);
 
 let profile: any = null, entries: any[] = [], error = '';
 try {

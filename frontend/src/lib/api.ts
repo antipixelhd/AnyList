@@ -672,6 +672,7 @@ export type PageContext = {
   preferences: Record<string, any>;
   profile: UserPreferences;
   notifications: import('./notification-store').NotificationSnapshot | null;
+  has_streaming_library?: boolean | null;
   statistics?: {
     status_code: 200 | 403 | 404;
     data: import('./stats-overview-data').OverviewResponse | import('./game-statistics-data').GameStatsResponse | null;
@@ -696,7 +697,11 @@ export const api = {
       post<{ message: string }>(`/auth/reset-password/${token}`, { new_password }),
     me: (token: string) =>
       get<UserProfile>("/auth/me", undefined, token),
-    pageContext: (token: string, notifications = true) => get<PageContext>('/auth/page-context', notifications ? undefined : {include_notifications:false}, token),
+    pageContext: (token: string, notifications = true, libraryAvailability?: true | string) => get<PageContext>('/auth/page-context', {
+      ...(!notifications && {include_notifications:false}),
+      ...(libraryAvailability===true ? {include_library_availability:true} :
+        libraryAvailability ? {library_profile:libraryAvailability} : {}),
+    }, token),
     statisticsPageContext: (token: string, username: string, params: Record<string, ParamValue>) =>
       get<PageContext>(`/auth/page-context/statistics/${encodeURIComponent(username)}`, params, token),
     devicePending: (userCode: string, token: string) =>

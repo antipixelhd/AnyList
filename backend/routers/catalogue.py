@@ -388,7 +388,7 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
             related_read_model.schedule(background, db.bind, work.id, game=True)
         if identities is None:
             identities=list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work.id)))
-    try:data=await catalogue_title(db, work, current_user.id if current_user else None,store_country=country,enqueue_offers=True,enqueue_ratings=True,enqueue_info=True,enqueue_achievements=True,identities=identities,game_document=game_document,related_edges=related_edges,related_cards=related_cards)
+    try:data=await catalogue_title(db, work, current_user.id if current_user else None,store_country=country,enqueue_offers=True,enqueue_ratings=True,enqueue_info=True,enqueue_achievements=True,identities=identities,game_document=game_document,related_edges=related_edges,related_cards=related_cards,viewer=current_user)
     except ProviderError as error:raise safe_error(error) from None
     if work.kind=='game':
         if bundle_redirect:data['game_bundle_redirect']=True
@@ -641,8 +641,8 @@ async def prices(
         raise HTTPException(404, "Catalogue entity not found")
     await authorize_entity(db, entity, current_user)
     try:
-        from core.game_offers import country as effective_country
-        selected=await effective_country(db,current_user.id,country)
+        from core.game_offers import country as effective_country, loaded_country
+        selected=await effective_country(db,current_user.id,country,saved=loaded_country(current_user))
         return await catalogue.refresh_prices(
             db, await providers(db, current_user), entity_id, appid, selected['country']
         )

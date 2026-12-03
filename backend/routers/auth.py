@@ -405,6 +405,7 @@ class PageContext(BaseModel):
     preferences: dict
     profile: schemas.UserProfileResponse
     notifications: dict | None
+    has_streaming_library: bool | None = None
 
 
 class StatisticsPageData(BaseModel):
@@ -422,9 +423,12 @@ async def page_context(
     current_user: Annotated[User, Depends(get_current_user)],
     response: Response,
     include_notifications: Annotated[bool, Query()] = True,
+    include_library_availability: Annotated[bool, Query()] = False,
+    library_profile: Annotated[str | None, Query()] = None,
 ) -> PageContext:
     response.headers['Cache-Control'] = 'private, no-store'
-    return await _page_context(db, current_user, include_notifications)
+    return await _page_context(db, current_user, include_notifications,
+                               include_library_availability or library_profile == current_user.username)
 
 
 @router.get('/page-context/statistics/{username}', response_model=StatisticsPageContext)
@@ -438,6 +442,7 @@ async def statistics_page_context(
     section: GameStatsSection = 'overview',
     sort: GameStatsSort = 'count',
     include_notifications: bool = True,
+    include_library_availability: bool = False,
 ) -> StatisticsPageContext:
     from core import game_access, game_statistics, statistics_snapshots
 
@@ -455,20 +460,29 @@ async def statistics_page_context(
             raise
         # A denied target keeps its page status without invalidating the viewer's session.
         statistics = StatisticsPageData(status_code=error.status_code, data=None)
-    context = await _page_context(db, current_user, include_notifications)
+    context = await _page_context(db, current_user, include_notifications, include_library_availability and username == current_user.username)
     return StatisticsPageContext(**context.model_dump(), statistics=statistics)
 
 
-async def _page_context(db: AsyncSession, current_user: User, include_notifications: bool) -> PageContext:
+async def _page_context(
+    db: AsyncSession, current_user: User, include_notifications: bool, include_library_availability: bool,
+) -> PageContext:
     from core.notification_feed import notification_feed
     from core.profile_images import configured_background_url
     from core.viewer_preferences import preference_data
     from models.tracking import TrackingPreferences
 
-    settings, prefs, global_settings = (await db.execute(select(UserSettings, TrackingPreferences, GlobalSettings)
+    query = (select(UserSettings, TrackingPreferences, GlobalSettings)
         .select_from(User).outerjoin(UserSettings, UserSettings.user_id == User.id)
         .outerjoin(TrackingPreferences, TrackingPreferences.user_id == User.id)
-        .outerjoin(GlobalSettings, GlobalSettings.id == 1).where(User.id == current_user.id))).one()
+        .outerjoin(GlobalSettings, GlobalSettings.id == 1).where(User.id == current_user.id))
+    if include_library_availability:
+        availability = select(MediaServerConnection.id).where(
+            MediaServerConnection.user_id == current_user.id,
+            MediaServerConnection.type.in_(('stremio', 'nuvio')),
+        ).exists()
+        query = query.add_columns(availability)
+    settings, prefs, global_settings, *library = (await db.execute(query)).one()
     # Normal registration creates settings; retain legacy first-visit defaults.
     settings_data = (_project_settings_response(settings, global_settings) if settings
         else await get_user_settings(db, current_user))
@@ -479,7 +493,8 @@ async def _page_context(db: AsyncSession, current_user: User, include_notificati
         if profile.avatar_path:
             profile_data.avatar_url = f'/profile/avatar/{current_user.id}'
     result = PageContext(user=schemas.User.model_validate(current_user), settings=settings_data,
-        preferences=preference_data(prefs, settings), profile=profile_data, notifications=None)
+        preferences=preference_data(prefs, settings), profile=profile_data, notifications=None,
+        has_streaming_library=library[0] if library else None)
     if include_notifications:
         try:
             result.notifications = await notification_feed(db, result.user.id, prefs)

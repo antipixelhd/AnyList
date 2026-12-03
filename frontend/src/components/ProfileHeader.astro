@@ -8,7 +8,7 @@ import {profileMediaDomains,domainListLinks} from '../lib/media-domains';
 import ProfileLoadingFrames from './ProfileLoadingFrames.astro';
 const domains={...profileMediaDomains(profile.owner===true,await viewerMediaPreferences(Astro.locals)),combine_lists:profile.combine_lists!==false};
 const panel=Astro.locals.profilePanel===true;
-const showLibrary=!panel&&profile.owner&&domains.show_movies_series&&await hasStreamingLibraryConnection(Astro.locals.token);
+const showLibrary=!panel&&profile.owner&&domains.show_movies_series&&await hasStreamingLibraryConnection(Astro.locals);
 ---
 {panel?<nav class="profile-tabs" data-profile-base={base}/>:<>
 <section class="profile-hero">{profile.background_url && <div class="profile-background-frame" style={{'--profile-background-aspect':PROFILE_BACKGROUND_ASPECT}}><img class="profile-background" style={{objectPosition:`${profile.background_crop?.x??50}% ${profile.background_crop?.y??50}%`,transform:`scale(${profile.background_crop?.zoom??1})`,transformOrigin:`${profile.background_crop?.x??50}% ${profile.background_crop?.y??50}%`}} src={profile.background_url} alt="" referrerpolicy="no-referrer" /></div>}<div class="profile-shadow" aria-hidden="true"></div><div class="profile-identity">

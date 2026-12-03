@@ -129,6 +129,34 @@ class GameOffersDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.viewer=self.user
         self.assertEqual((await self.request('GB')).json()['offers'][0]['country'],'DE')
 
+    async def test_session_profile_supplies_country_without_a_second_lookup(self):
+        from core.security import create_session_token
+        from dependencies import get_current_user_or_api_key, get_optional_user
+
+        await self.set_country('DE')
+        dependencies = self.client._transport.app.dependency_overrides
+        for dependency in (get_current_user_or_api_key, get_optional_user):
+            dependencies.pop(dependency)
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.user)
+        statements = []
+
+        def capture(conn, cursor, statement, params, context, many):
+            statements.append(statement)
+
+        event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+        try:
+            response = await self.request('GB')
+        finally:
+            event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['country_source'], 'account')
+        self.assertEqual(response.json()['country'], 'DE')
+        self.assertEqual(sum(' JOIN user_profiles ' in query for query in statements), 1)
+        self.assertFalse(any('FROM user_profiles' in query for query in statements))
+
+        await self.set_country(None)
+        self.assertEqual((await self.request('GB')).json()['country'], 'GB')
+
     async def test_detail_projection_ignores_more_recent_foreign_rows_and_preserves_personal_state(self):
         await self.set_country('DE')
         async with self.Session() as db:

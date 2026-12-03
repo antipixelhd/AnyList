@@ -88,6 +88,7 @@ async def sample(client, db, fixture, width, count, state):
     replay = Replay(client, fixture)
     await db.execute('SELECT stress_metrics.pg_stat_statements_reset()')
     low, large = (fixture['users'][i] for i in (0, 1))
+    before = (await client.get(BACKEND+'/__stress/metrics')).raise_for_status().json()
     start = time.monotonic()
     successes = 0
     for batch in range(count):
@@ -96,9 +97,14 @@ async def sample(client, db, fixture, width, count, state):
         if batch + 1 < count:
             await asyncio.sleep(.8)
     elapsed = time.monotonic()-start
+    after = (await client.get(BACKEND+'/__stress/metrics')).raise_for_status().json()
+    routes = {route: count-before['routes'].get(route, 0) for route, count in after['routes'].items()
+              if count != before['routes'].get(route, 0)}
+    providers = {name: count-before['providers'].get(name, 0) for name, count in after['providers'].items()
+                 if count != before['providers'].get(name, 0)}
     result = {**replay.summary(), 'users': width, 'rounds': count, 'elapsed_seconds': round(elapsed, 3),
               'successes': successes, 'successful_journeys_per_second': round(successes/elapsed, 3),
-              'sql': await counters(db)}
+              'upstream_routes': routes, 'provider_requests': providers, 'sql': await counters(db)}
     (state / f'viewer-state-http-{width}.json').write_text(json.dumps(result, indent=2))
     print(json.dumps({key: value for key, value in result.items() if key != 'sql'}), flush=True)
     if successes != width * count:

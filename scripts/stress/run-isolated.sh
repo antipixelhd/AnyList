@@ -38,6 +38,7 @@ if [[ ${1:-} == '--read-model-baseline' ]]; then
     shift
 elif [[ ${1:-} == '--viewer-state' ]]; then
     viewer_state=1
+    export STRESS_VIEWER_TRACE=1
     shift
 fi
 if [[ ${STRESS_REUSE:-0} == 1 ]]; then
