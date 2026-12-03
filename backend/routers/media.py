@@ -2109,6 +2109,7 @@ async def serve_image(
 
     return FileResponse(
         local_path_str,
+        media_type="image/jpeg" if size == "metahub" else None,
         headers={"Cache-Control": "public, max-age=31536000, immutable"},
         background=bg_tasks,
     )
