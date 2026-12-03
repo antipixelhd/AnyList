@@ -414,11 +414,14 @@
 
 ### Statistics first paint on reload
 
-**Status** In progress. The owner confirmed the normal sort behavior and reported a reload flash.
+**Status** Awaiting manual approval for 2.6.3. The owner confirmed the normal sort behavior and reported a reload flash.
 
 - On baseline `7d780a83`, switching from Games Publishers or Staff with Mean Score selected to Screen Studios or Staff kept the ranking in memory but put only the Games sort parameter in the URL. Reload selected Count and changed the ranking. The destination URL now records its displayed sort, and server rendering uses it immediately.
 - Baseline signed-in Chrome reproduced the Games label flash on both normal and hard reload at 1440 × 900 and 390 × 844. Games cards and toolbars initially said Time Watched and the Overview used Titles. Server rendering now takes Games wording and custom category labels from the same presentation as the client. Chart accessibility labels follow the committed tab.
-- Forty-four focused tests, Astro check, the production build and diff whitespace passed. GPT-6.2-Sol approved after two rounds. S1-STATUS-LABEL preserves custom Games category names in both render paths. S1-CHART-A11Y synchronizes chart captions and accessible metric group labels on domain changes. Next deploy and verify first paint, scroll restoration and normal motion on beta before returning to the 2.6.3 owner gate.
+- Forty-four focused tests, Astro check, the production build and diff whitespace passed. GPT-6.2-Sol approved after two rounds. S1-STATUS-LABEL preserves custom Games category names in both render paths. S1-CHART-A11Y synchronizes chart captions and accessible metric group labels on domain changes. Beta deployed [`95e8fc80`](https://github.com/antipixelhd/AnyList/commit/95e8fc809ef9955368e015a5030ac95200eb9679) with healthy frontend and backend.
+- Signed-in Chrome sampled 36 normal and hard reloads at 1440 × 900 and 390 × 844. Games Overview and all five grouped sections used the Games wording from first paint. Movies and Series kept the Screen wording. Every sampled settled-card frame matched the pre-reload order and sort, restored 350 px scroll, and played no card entrance. Three Games-to-Screen switches retained Mean Score and card order through hard reload on Studios, Staff and Actors. Replay traces are local at `tmp/stats-refresh-after.json` and `tmp/stats-refresh-domain-after.json`.
+- Six live tab switches retained whole-card entrance motion and the expected terminology. Seventy ordinary Screen and Games sort clicks made zero Statistics requests. Ten cold Games section opens made one each and four warm returns made zero. Back and Forward restored the selected sort. Thirty-six sampled Developers sort frames retained the eight overlapping cards and their image nodes, with no results hidden or dimmed. Evidence is local at `tmp/stats-refresh-tab-motion.json`, `tmp/stats-sort-after-browser.json` and `tmp/stats-sort-after-frames.json`.
+- Next open [Games Developers](https://beta.anylist.win/user/antipixel/stats/games?section=developers), choose Mean Score or Time Played, and hard refresh. Expect the same ranking and Games wording on first paint. Wait for explicit owner approval of 2.6.3 before proceeding.
 
 ## 2.6.5 Viewer-state cache evaluation
 
