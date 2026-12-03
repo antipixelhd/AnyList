@@ -672,6 +672,10 @@ export type PageContext = {
   preferences: Record<string, any>;
   profile: UserPreferences;
   notifications: import('./notification-store').NotificationSnapshot | null;
+  statistics?: {
+    status_code: 200 | 403 | 404;
+    data: import('./stats-overview-data').OverviewResponse | import('./game-statistics-data').GameStatsResponse | null;
+  };
 };
 
 export const api = {
@@ -693,6 +697,8 @@ export const api = {
     me: (token: string) =>
       get<UserProfile>("/auth/me", undefined, token),
     pageContext: (token: string, notifications = true) => get<PageContext>('/auth/page-context', notifications ? undefined : {include_notifications:false}, token),
+    statisticsPageContext: (token: string, username: string, params: Record<string, ParamValue>) =>
+      get<PageContext>(`/auth/page-context/statistics/${encodeURIComponent(username)}`, params, token),
     devicePending: (userCode: string, token: string) =>
       get<DevicePending>("/auth/device/pending", { user_code: userCode }, token),
     deviceGrants: (token: string) =>

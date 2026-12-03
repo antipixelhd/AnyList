@@ -440,6 +440,9 @@ function setup(){
     if(leaving||signal.aborted||document.hidden||nav.hasAttribute('aria-busy'))return;
     const current=panels.get(active);
     if(current)savePanel(current);
+    // Statistics serves the selected scope and waits for navigation intent
+    // before reading other profile panels.
+    if(active.startsWith('stats'))return;
     const links=[...nav.querySelectorAll<HTMLAnchorElement>('a[href]')].map(target);
     const missing=links.filter(next=>next&&!attempted.has(next.key)&&!panels.get(next.key)?.ready&&next.key!==active);
     const lighter=missing.filter(next=>next&&!next.key.startsWith('stats'));

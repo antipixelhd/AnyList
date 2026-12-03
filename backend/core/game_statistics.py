@@ -9,6 +9,9 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import defer
 
 from core.game_statistics_facts import load_facts,build_statistics
+from core.list_categories import resolve
+from core.tracking_access import authorize_profile_context, profile_context_query
+from models import User, UserSettings
 from models.game_statistics import GameStatsState
 
 CONTRACT=6
@@ -24,7 +27,7 @@ GROUPS_SQL = """jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->:section)
 
 # Rank the complete prepared section with three bounded sorts. Transfer each
 # winning group once and keep explicit key arrays for the exact database order.
-GROUP_RANKINGS_SQL = f"""LEFT JOIN LATERAL (
+GROUP_RANKINGS_SQL = f"""(
     WITH groups AS MATERIALIZED (
         SELECT value,value->>'key' AS key,lower(value->>'label') AS label FROM {GROUPS_SQL}
     ), rankings AS MATERIALIZED (
@@ -39,59 +42,70 @@ GROUP_RANKINGS_SQL = f"""LEFT JOIN LATERAL (
         FROM rankings CROSS JOIN LATERAL unnest(keys) WITH ORDINALITY AS item(key,position)
         GROUP BY key
     )
-    SELECT coalesce(jsonb_agg(g.value ORDER BY w.selected_position)
-                    FILTER (WHERE w.selected_position IS NOT NULL),'[]'::jsonb) AS data,
-           jsonb_build_object(
+    SELECT jsonb_build_object(
+           'data',coalesce(jsonb_agg(g.value ORDER BY w.selected_position)
+                    FILTER (WHERE w.selected_position IS NOT NULL),'[]'::jsonb),
+           'rankings',jsonb_build_object(
                'orders',(SELECT jsonb_object_agg(name,keys) FROM rankings),
                'additional_groups',coalesce(jsonb_agg(g.value ORDER BY g.key)
                    FILTER (WHERE w.selected_position IS NULL),'[]'::jsonb)
-           ) AS rankings
+           ))
     FROM winners w JOIN groups g USING (key)
-) bundle ON true"""
+)"""
 
 
-async def read(db,user_id,section='overview',*,sort='count',page=1,generation=None,include_sorts=False):
+async def read(db,username,viewer,section='overview',*,sort='count',page=1,generation=None,include_sorts=False):
     if section not in SECTIONS:raise ValueError('Unknown Games statistics section')
     table=GameStatsState
     field={'count':'games','mean_score':'mean_score','time':'recorded_seconds'}.get(sort)
     if not field or type(page) is not int or not 1<=page<=5000:raise ValueError('Invalid Games statistics page')
     # Page is accepted for old bookmarks. Overview has no group rankings.
     bundled = include_sorts and section != 'overview'
-    projection = 'bundle.data,bundle.rankings' if bundled else f"""
+    projection = GROUP_RANKINGS_SQL if bundled else f"""
         CASE WHEN :section='overview' THEN s.payload->'overview' ELSE
           (SELECT coalesce(jsonb_agg(p.value),'[]'::jsonb) FROM
             (SELECT value FROM {GROUPS_SQL}
              ORDER BY (value->>:sort_field)::numeric DESC NULLS LAST,lower(value->>'label'),value->>'key'
-             LIMIT 30) p) END AS data,
-        NULL AS rankings"""
-    params = {'user_id':user_id,'section':section}
+             LIMIT 30) p) END"""
+    params = {'section':section, 'stats_viewer':viewer.id}
     params.update({'sort':sort} if bundled else {'sort_field':field})
-    row=(await db.execute(text(f"""SELECT s.user_id,s.generation,s.source_revision,s.computed_source_revision,
-        s.metadata_revision,s.contract_version,s.computed_at,s.lease_until,s.next_due_at,s.error_code,
-        jsonb_typeof(s.payload->'overview')='object' AS cached,s.metadata_source_revision AS current_metadata,
-        {projection},
-        CASE WHEN jsonb_typeof(s.payload->:section)='array' THEN jsonb_array_length(s.payload->:section) ELSE 0 END AS total
-        FROM users u LEFT JOIN game_stats_state s ON s.user_id=u.id
-        {GROUP_RANKINGS_SQL if bundled else ''} WHERE u.id=:user_id"""),params)).one_or_none()
-    if row is None:raise RuntimeError('Statistics account is unavailable')
-    ready=bool(row.user_id is not None and row.cached and row.data is not None and row.contract_version==CONTRACT
+    state = table.__table__.alias('s')
+    s = state.c
+    query = profile_context_query(username, viewer, include_preferences=False).add_columns(
+        UserSettings.preferences['list_categories'].label('list_categories'),
+        s.user_id.label('stats_user_id'), s.generation, s.source_revision, s.computed_source_revision,
+        s.metadata_revision, s.contract_version, s.computed_at, s.lease_until, s.next_due_at, s.error_code,
+        (func.jsonb_typeof(s.payload['overview']) == 'object').label('cached'),
+        s.metadata_source_revision.label('current_metadata'),
+        text(f"CASE WHEN users.id=:stats_viewer OR user_profiles.privacy_level='public' THEN {projection} END AS data"),
+        text("CASE WHEN jsonb_typeof(s.payload->:section)='array' THEN jsonb_array_length(s.payload->:section) ELSE 0 END AS total"),
+    ).outerjoin(UserSettings, UserSettings.user_id == User.id).outerjoin(state, s.user_id == User.id)
+    row = (await db.execute(query, params)).one_or_none()
+    header = authorize_profile_context(row, viewer)
+    # Textual SQL projections are returned positionally by SQLAlchemy.
+    projected, total = row[-2:]
+    data = projected['data'] if bundled and projected is not None else projected
+    ready=bool(row.stats_user_id is not None and row.cached and data is not None and row.contract_version==CONTRACT
         and row.source_revision==row.computed_source_revision and row.metadata_revision==row.current_metadata)
     if ready and generation is not None and generation!=row.generation:raise GameStatisticsChanged()
-    if row.user_id is None:
-        await db.execute(insert(table).values(user_id=user_id).on_conflict_do_nothing())
+    if row.stats_user_id is None:
+        await db.execute(insert(table).values(user_id=row.id).on_conflict_do_nothing())
         await db.commit()
     elif not ready and not row.error_code and row.next_due_at>now() and not (row.lease_until and row.lease_until>now()):
         # Source mutations already invalidate and queue their affected state.
         # A newly incompatible contract can expedite its next scheduled check.
         due=now()
-        await db.execute(update(table).where(table.user_id==user_id,table.generation==row.generation,
+        await db.execute(update(table).where(table.user_id==row.id,table.generation==row.generation,
             table.source_revision==row.source_revision,table.next_due_at>due,table.error_code.is_(None),
             or_(table.lease_until.is_(None),table.lease_until<=due)).values(next_due_at=due))
         await db.commit()
-    return {'domain':'game','section':section,'status':'ready' if ready else 'error' if row.error_code else 'pending',
+    return {'profile':header,'owner':header['owner'],'following':header['following'],
+        'follows_you':header['follows_you'],'combine_lists':header['combine_lists'],
+        'category_presentation':resolve(preferences={'list_categories':row.list_categories}),
+        'domain':'game','section':section,'status':'ready' if ready else 'error' if row.error_code else 'pending',
         'generation':row.generation if ready else None,'computed_at':row.computed_at.replace(tzinfo=timezone.utc) if row.computed_at and ready else None,
-        'refreshing':bool(row.lease_until and row.lease_until>now()),'data':row.data if ready else None,
-        'rankings':row.rankings if ready else None,'page':1,'total':min(30,row.total) if ready and section!='overview' else None,
+        'refreshing':bool(row.lease_until and row.lease_until>now()),'data':data if ready else None,
+        'rankings':projected['rankings'] if ready and bundled else None,'page':1,'total':min(30,total) if ready and section!='overview' else None,
         'has_more':False,
         'retry_after':max(3,min(60,int((row.next_due_at-now()).total_seconds())+1)) if row.next_due_at else 3}
 

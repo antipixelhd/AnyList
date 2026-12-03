@@ -279,9 +279,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   }
   events.signal.addEventListener('abort',()=>statisticsBusy(false,true),{once:true});
   const loader=createStatisticsReader(root.dataset.username!,events.signal,currentSelection,{
-    render:next=>{
-      render(next);scheduleSibling();
-    },
+    render,
     changed:()=>{page=1;syncUrl(false);void loader.load(media);},
     onBusy:statisticsBusy,
     onError: (message, denied) => {
@@ -324,7 +322,6 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     // panel painted during cold reads; never expose an unpopulated grid.
     if(domain==='game'||domainChanged)void loader.load(media);
     else render(response);
-    scheduleSibling();
   }
   root.addEventListener('anylist:statistics-domain-section',event=>{const next=(event as CustomEvent<{section:string}>).detail.section;if(next!==section)selectSection(next,false);},{signal:events.signal});
   root.addEventListener('profile-section-change', event => selectSection((event as CustomEvent).detail.value,true,(event.target as HTMLElement).closest<HTMLElement>('[data-statistics-domain]')?.dataset.statisticsDomain as StatisticsDomain||domain), { signal: events.signal });
@@ -379,18 +376,6 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
       button.textContent = 'Refresh statistics';
     }
   }
-  let siblingTimer:ReturnType<typeof setTimeout>|undefined;
-  function scheduleSibling(){
-    clearTimeout(siblingTimer);
-    siblingTimer=setTimeout(()=>{
-      if(events.signal.aborted||!panelActive(root)||!predictionAllowed()||!root.querySelector(`[data-statistics-domain="${domain==='screen'?'game':'screen'}"]`))return;
-      const other:StatisticsDomain=domain==='screen'?'game':'screen';
-      const targetSection=statisticsSection(other,section);
-      if(other==='game'&&targetSection!=='overview')return;
-      void loader.prefetch({...currentSelection(),domain:other,section:targetSection,page:1,generation:null});
-    },250);
-  }
-  events.signal.addEventListener('abort',()=>clearTimeout(siblingTimer),{once:true});
   function setScreenQuery(query:URLSearchParams,scope:string){
     query.set('section',section);
     query.set('media',scope);
@@ -459,7 +444,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     const value=url.searchParams.get('media');if(domain==='screen')media=value==='movie'||value==='series'?value:'all';
     for(const [prefix,param] of [['genre','sort'],['actor','actor_sort'],['studio','studio_sort'],['staff','staff_sort']])root.dataset[prefix+'Sort']=genreSort(url.searchParams.get(domain==='game'?'sort':param));
     root.dataset.actorArtwork=actorArtwork(url.searchParams.get('artwork'));
-    syncUrl(false);syncLinks();updateDomainControls();void loader.load(media);scheduleSibling();
+    syncUrl(false);syncLinks();updateDomainControls();void loader.load(media);
   }
   root.addEventListener('anylist:statistics-open',event=>openUrl(new URL((event as CustomEvent<{url:string}>).detail.url)),{signal:events.signal});
   bindPredictionIntent(root,events.signal,link=>{if(link.dataset.overviewMedia)void loader.prefetch({...currentSelection(),domain:'screen',media:link.dataset.overviewMedia as MediaScope,page:1,generation:null});});
@@ -526,7 +511,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   lifetime.addEventListener('abort', () => { stopped = true; clearTimeout(timer); loader.stop(); events.abort(); genres.stop(); actors.stop(); Object.values(companies).forEach(group=>group.stop()); staff.stop(); observer.disconnect(); charts.forEach(chart => chart.destroy()); pies.forEach(chart => chart.destroy()); }, { once: true, signal: events.signal });
   loader.seed(currentSelection(),response as UnifiedStatistics);
   document.addEventListener('anylist:cache-invalidated',refresh,{signal:events.signal});
-  render(response,true);updateDomainControls();scheduleSibling();
+  render(response,true);updateDomainControls();
   const mountScrollEntrance = () => {
     settleScrollEntrance = initializeScrollMotion(root, events.signal,
       '.overview-results :is(.overview-chart,.overview-distribution)', 'stats-scroll-reveal', {

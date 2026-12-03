@@ -47,6 +47,8 @@ from core.limiter import limiter
 from core.backup import restore_backup
 from core.nuvio import NuvioAPIError, parse_profile_id
 import schemas
+from schemas_game_statistics import GameStatsResponse, GameStatsSection, GameStatsSort
+from schemas_statistics import MediaScope, OverviewResponse
 from dependencies import get_current_user, DEVICE_TOKEN_TYPE, oauth2_scheme
 from fastapi import File, UploadFile
 
@@ -405,6 +407,15 @@ class PageContext(BaseModel):
     notifications: dict | None
 
 
+class StatisticsPageData(BaseModel):
+    status_code: Literal[200, 403, 404]
+    data: OverviewResponse | GameStatsResponse | None
+
+
+class StatisticsPageContext(PageContext):
+    statistics: StatisticsPageData
+
+
 @router.get('/page-context', response_model=PageContext)
 async def page_context(
     db: Annotated[AsyncSession, Depends(get_db, scope='function')],
@@ -412,12 +423,48 @@ async def page_context(
     response: Response,
     include_notifications: Annotated[bool, Query()] = True,
 ) -> PageContext:
+    response.headers['Cache-Control'] = 'private, no-store'
+    return await _page_context(db, current_user, include_notifications)
+
+
+@router.get('/page-context/statistics/{username}', response_model=StatisticsPageContext)
+async def statistics_page_context(
+    username: str,
+    db: Annotated[AsyncSession, Depends(get_db, scope='function')],
+    current_user: Annotated[User, Depends(get_current_user)],
+    response: Response,
+    domain: Literal['screen', 'game'] = 'screen',
+    media_type: MediaScope = 'all',
+    section: GameStatsSection = 'overview',
+    sort: GameStatsSort = 'count',
+    include_notifications: bool = True,
+) -> StatisticsPageContext:
+    from core import game_access, game_statistics, statistics_snapshots
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    try:
+        if domain == 'game':
+            game_access.require(current_user)
+            data = GameStatsResponse.model_validate(await game_statistics.read(
+                db, username, current_user, section, sort=sort, include_sorts=section != 'overview'))
+        else:
+            data = OverviewResponse.model_validate(await statistics_snapshots.read_overview(db, username, current_user, media_type))
+        statistics = StatisticsPageData(status_code=200, data=data)
+    except HTTPException as error:
+        if error.status_code not in (403, 404):
+            raise
+        # A denied target keeps its page status without invalidating the viewer's session.
+        statistics = StatisticsPageData(status_code=error.status_code, data=None)
+    context = await _page_context(db, current_user, include_notifications)
+    return StatisticsPageContext(**context.model_dump(), statistics=statistics)
+
+
+async def _page_context(db: AsyncSession, current_user: User, include_notifications: bool) -> PageContext:
     from core.notification_feed import notification_feed
     from core.profile_images import configured_background_url
     from core.viewer_preferences import preference_data
     from models.tracking import TrackingPreferences
 
-    response.headers['Cache-Control'] = 'private, no-store'
     settings, prefs, global_settings = (await db.execute(select(UserSettings, TrackingPreferences, GlobalSettings)
         .select_from(User).outerjoin(UserSettings, UserSettings.user_id == User.id)
         .outerjoin(TrackingPreferences, TrackingPreferences.user_id == User.id)

@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel,Field
 
 GameStatsSection=Literal['overview','genres','developers','publishers','actors','staff']
+GameStatsSort=Literal['count','mean_score','time']
 
 
 class GameStatsMetric(BaseModel):
@@ -89,7 +90,7 @@ class GameOverview(BaseModel):
 
 
 class GameStatsRankings(BaseModel):
-    orders:dict[Literal['count','mean_score','time'],list[str]]
+    orders:dict[GameStatsSort,list[str]]
     additional_groups:list[GameStatsGroup]
 
 

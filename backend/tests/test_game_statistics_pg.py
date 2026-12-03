@@ -11,7 +11,7 @@ from sqlalchemy import select,func,event,text
 
 import test_statistics_pg as fixture
 from core import game_statistics as stats
-from models import User,UserProfileData
+from models import User,UserProfileData,UserSettings
 from models.base import PrivacyLevel
 from models.games import GameEntry,GameChildState,GameAchievement,GameAchievementUnlock
 from models.catalogue import CatalogueEntity,CatalogueCredit,CatalogueIdentity
@@ -175,6 +175,51 @@ class GameStatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.viewer.games_access=False;self.assertEqual((await self.request()).status_code,403)
         self.viewer=None;self.assertIn((await self.request()).status_code,(401,403))
 
+    async def test_statistics_page_context_shares_authentication_and_preserves_live_access(self):
+        from core.security import create_session_token
+        from routers.auth import router as auth_router
+
+        await fixture.StatisticsDatabaseTests.build(self)
+        await self.ready()
+        self.app.include_router(auth_router, prefix='/auth')
+        async with self.Session() as db:
+            owner=await db.get(User,self.user_id)
+            db.add(UserSettings(user_id=owner.id))
+            visitor=User(username='stats-page-visitor',email='stats-page-visitor@example.test',
+                         api_key='stats-page-visitor-key',games_access=True)
+            db.add(visitor)
+            await db.commit()
+        owner_headers={'Authorization':'Bearer '+create_session_token(owner)}
+        visitor_headers={'Authorization':'Bearer '+create_session_token(visitor)}
+        path='/auth/page-context/statistics/statistics-fixture'
+        screen=await self.client.get('/tracking/profile/statistics-fixture/stats/overview',params={'media_type':'movie'})
+        games=await self.request(section='genres',sort='time',include_sorts='true')
+        statements=[]
+        def record(conn,cursor,statement,parameters,context,many):
+            statements.append(statement)
+        event.listen(self.engine.sync_engine,'before_cursor_execute',record)
+        try:
+            for params,expected in [({'media_type':'movie'},screen),({'domain':'game','section':'genres','sort':'time'},games)]:
+                statements.clear()
+                response=await self.client.get(path,headers=owner_headers,params={**params,'include_notifications':False})
+                self.assertEqual(response.status_code,200)
+                self.assertEqual(response.headers['cache-control'],'private, no-store')
+                self.assertEqual(response.json()['statistics'],{'status_code':200,'data':expected.json()})
+                self.assertEqual(len(statements),3,statements)
+            async with self.Session() as db:
+                profile=await db.scalar(select(UserProfileData).where(UserProfileData.user_id==self.user_id))
+                profile.privacy_level=PrivacyLevel.private
+                await db.commit()
+            for domain in ('screen','game'):
+                denied=await self.client.get(path,headers=visitor_headers,params={'domain':domain,'include_notifications':False})
+                self.assertEqual(denied.json()['statistics'],{'status_code':403,'data':None})
+            missing=await self.client.get(path.replace('statistics-fixture','missing-stats-user'),
+                                          headers=owner_headers,params={'include_notifications':False})
+            self.assertEqual(missing.json()['statistics'],{'status_code':404,'data':None})
+            self.assertEqual((await self.client.get(path)).status_code,401)
+        finally:
+            event.remove(self.engine.sync_engine,'before_cursor_execute',record)
+
     async def test_metadata_invalidation_is_scoped_and_follows_verified_contributor_aliases(self):
         async with self.Session() as db:
             person=CatalogueEntity(kind='person',name='Canonical actor');db.add(person);await db.flush()
@@ -204,6 +249,7 @@ class GameStatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
         try:response=await self.request(section='genres')
         finally:event.remove(self.engine.sync_engine,'before_cursor_execute',record)
         self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(len(statements),1,statements)
         self.assertFalse(any('game_stats_state.payload AS' in statement or 'game_entries.notes' in statement for statement in statements))
         self.assertFalse(any(statement.lstrip().startswith(('INSERT','UPDATE','DELETE')) for statement in statements))
         migration=importlib.import_module('migrations.versions.mt066_game_statistics')

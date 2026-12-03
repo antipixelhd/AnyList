@@ -57,6 +57,22 @@ test('context failures preserve session validation and propagate actual auth rej
   await assert.rejects(resolveViewerContext(auth,'a',{pathname:'/browse',isStaticAsset:false}),/API 401/);
 });
 
+test('signed-in Statistics SSR requests its scope with the same page context',async()=>{
+  const calls=[];
+  const context={user:{id:1},statistics:{status_code:200,data:{generation:7}}};
+  const auth={statisticsPageContext:async(...args)=>{calls.push(args);return context;},
+    pageContext:async()=>{throw new Error('separate page context');},me:async()=>{throw new Error('separate session check');}};
+  for(const [path,panel,params] of [
+    ['/user/alex/stats?section=actors&media=series',false,{domain:'screen',media_type:'series',include_notifications:true}],
+    ['/user/alex/stats/games?section=developers&sort=time&page=99',true,{domain:'game',section:'developers',sort:'time',include_notifications:false}],
+  ]){
+    const url=new URL(path,'https://example.test');
+    const result=await resolveViewerContext(auth,'private',{url,pathname:url.pathname,isStaticAsset:false,profilePanel:panel});
+    assert.equal(result.pageContext,context);
+    assert.deepEqual(calls.shift(),['private','alex',params]);
+  }
+});
+
 test('concurrent SSR viewers keep separate context and do not repeat successful authentication',async()=>{
   const waiting=deferred(),first={user:{id:1}},second={user:{id:2}};
   const auth={pageContext:async token=>token==='a'?waiting.promise:second,
@@ -64,6 +80,19 @@ test('concurrent SSR viewers keep separate context and do not repeat successful 
   const a=resolveViewerContext(auth,'a',{pathname:'/browse',isStaticAsset:false});
   assert.equal((await resolveViewerContext(auth,'b',{pathname:'/browse',isStaticAsset:false})).pageContext,second);
   waiting.resolve(first);assert.equal((await a).pageContext,first);
+});
+
+test('Statistics SSR falls back for an unavailable route and skips retries for an expired session',async()=>{
+  const url=new URL('https://example.test/user/alex/stats');
+  const request={url,pathname:url.pathname,isStaticAsset:false};
+  const context={user:{id:1}};
+  let pageReads=0;
+  const auth={statisticsPageContext:async()=>{throw new Error('API 404: route unavailable');},
+    pageContext:async()=>{pageReads++;return context;},me:async()=>{throw new Error('unexpected auth retry');}};
+  assert.equal((await resolveViewerContext(auth,'private',request)).pageContext,context);
+  auth.statisticsPageContext=async()=>{throw new Error('API 401: session expired');};
+  await assert.rejects(resolveViewerContext(auth,'expired',request),/API 401/);
+  assert.equal(pageReads,1);
 });
 
 test('page context supplies private preferences and profile without repeat API reads',async()=>{

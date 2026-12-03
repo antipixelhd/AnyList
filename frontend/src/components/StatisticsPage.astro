@@ -11,7 +11,7 @@ import StatsStudioCard from './StatsStudioCard.astro';
 import StatsStaffCard from './StatsStaffCard.astro';
 import StatsLoadingContent from './StatsLoadingContent.astro';
 import '../styles/stats-loading.css';
-import { tracker,trackerFailure } from '../lib/tracker';
+import { tracker,trackerFailure,TrackerRequestError } from '../lib/tracker';
 import {emptyStatistics,gameStatisticsView,statisticsLabels,statisticsSection,statisticsSectionLabel,statisticsPanel,type UnifiedStatistics} from '../lib/unified-statistics-data';
 import {gameHeadlines,gamePlannedHours,gameStatisticsParams,gameStatsQuery,signedNumber,type GameStatsResponse,type GameOverview} from '../lib/game-statistics-data';
 import type { OverviewResponse, Overview, MediaScope } from '../lib/stats-overview-data';
@@ -41,7 +41,16 @@ const studioSort = games?gameQuery.sort:genreSort(Astro.url.searchParams.get('st
 const staffSort = games?gameQuery.sort:genreSort(Astro.url.searchParams.get('staff_sort'));
 const artwork = actorArtwork(Astro.url.searchParams.get('artwork'));
 let data: UnifiedStatistics | null = null, error = '';
-try { data = games?gameStatisticsView(await tracker(`games/users/${encodeURIComponent(username!)}/statistics?${gameStatisticsParams(section,gameQuery.sort,1)}`,Astro.locals.token),gameQuery.sort):await tracker(`profile/${encodeURIComponent(username!)}/stats/overview?media_type=${media}`, Astro.locals.token); }
+try {
+  const seed=Astro.locals.pageContext?.statistics;
+  if(seed&&!seed.data)throw new TrackerRequestError(seed.status_code);
+  if(games){
+    const raw=seed?.data??await tracker(`games/users/${encodeURIComponent(username!)}/statistics?${gameStatisticsParams(section,gameQuery.sort,1)}`,Astro.locals.token);
+    data=gameStatisticsView(raw as GameStatsResponse,gameQuery.sort);
+  }else{
+    data=(seed?.data as OverviewResponse|null|undefined)??await tracker(`profile/${encodeURIComponent(username!)}/stats/overview?media_type=${media}`,Astro.locals.token);
+  }
+}
 catch (cause) { const failure=trackerFailure(cause);error=failure.message;Astro.response.status=failure.status; }
 const ready = data?.status === 'ready' && data.overview !== null;
 const overview:Overview=data?.overview||emptyStatistics(media);
