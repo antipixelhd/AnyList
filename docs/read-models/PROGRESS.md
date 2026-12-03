@@ -449,6 +449,7 @@
 **Status** Planned.
 
 - Owner requested a [disposable stress comparison and decision](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state) before adopting a cross-page viewer cache. Benchmark favorites, followed-account IDs, own scores, account-level streaming-library connection availability, and per-title library membership. Compare a compact list index with reuse of the whole list editor, including progress and own score, across detail, lists, and results. Favor the full editor when costs are comparable. Keep current authorization and other viewers' visibility checks. Run this work when 2.6 is reached.
+- The owner requested [2.6.5.9 combined viewer context](2.6-profile.md#2659-combined-viewer-context). Compare one authorized account-context read with selective reads, then reuse the context until its revision changes. Adopt the combined payload only if measured bytes, parsing and mobile first paint support it. This is a planning checkpoint. Next, when 2.6.5 is reached, inventory the fields and measure the selective baseline, including invalidation and large accounts, before implementing the combined path.
 
 ## 2.7.8 and 2.7.9 Refresh-gating design
 
