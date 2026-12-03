@@ -484,6 +484,20 @@ test('seeding a list row starts no artwork work and editor opens share one read 
   }finally{globalThis.Image=previous;}
 });
 
+test('mobile editor decodes smaller backdrops and explicit opens share a predicted image',async()=>{
+  const previousImage=globalThis.Image,previousMedia=globalThis.matchMedia,requests=[];
+  globalThis.Image=class {set src(value){requests.push(value);}decode(){return Promise.resolve();}};
+  globalThis.matchMedia=()=>({matches:true});
+  try{
+    const store=new EditorStore(()=>{throw Error('Unexpected artwork lookup');});
+    const movie=store.seed({...draft(),id:7,backdrop:'/movie.jpg',background_status:{state:'ready'}});
+    const game=store.seed({...gameTitle(gameState()),backdrop:'https://images.igdb.com/igdb/image/upload/t_1080p/game.jpg',background_status:{state:'ready'}});
+    const hover=store.warmArtwork(movie);
+    await Promise.all([hover,store.prepareArtwork(movie),store.prepareArtwork(game)]);
+    assert.deepEqual(requests,['https://image.tmdb.org/t/p/w780/movie.jpg','https://images.igdb.com/igdb/image/upload/t_720p/game.jpg']);
+  }finally{globalThis.Image=previousImage;globalThis.matchMedia=previousMedia;}
+});
+
 test('an empty game projection rechecks on intent and reveals a newly published background without reload',async()=>{
   const previous=globalThis.Image;globalThis.Image=class {decode(){return Promise.resolve();}};
   try{

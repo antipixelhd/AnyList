@@ -488,6 +488,7 @@ export class EditorStore {
     return src ? this.decodedArtwork.warm(src,priority) : Promise.resolve();
   }
   private backdropURL(title:EditorTitle,path=title.backdrop) {
+    if(this.mobileArtwork())return responsiveArtwork(path,{size:'w780'})?.src;
     return detailHeroArtwork(path)?.src;
   }
   private fallbackURLs(title:EditorTitle,path=title.backdrop) {

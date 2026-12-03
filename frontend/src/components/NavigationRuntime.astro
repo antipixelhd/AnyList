@@ -315,6 +315,7 @@
     },lifetime.signal);
     state.gameIntent=createGameIntent(state.originalFetch!);
     bindPredictionIntent(document,lifetime.signal,link=>{
+      if(link.closest('[data-virtual-list] [data-list-entry]'))return;
       const url=new URL(link.href);
       if(!link.target&&!link.hasAttribute('download')&&!link.hasAttribute('data-astro-reload')){
         const game=gameIntentTarget(url,location.origin);

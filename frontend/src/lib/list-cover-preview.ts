@@ -1,8 +1,9 @@
-import {applyResponsiveArtwork} from './responsive-artwork';
+import {applyResponsiveArtwork,artworkIdentity} from './responsive-artwork';
 
 /** Shared compact-list artwork behavior, scoped to the current page lifetime. */
 export function mountListCoverPreview(signal:AbortSignal,root:ParentNode=document){
-  const preview=root.querySelector<HTMLElement>('#cover-preview'),image=preview?.querySelector<HTMLImageElement>('img');
+  const preview=root.querySelector<HTMLElement>('#cover-preview');
+  let image=preview?.querySelector<HTMLImageElement>('img');
   let dismissed=false,hovered:HTMLElement|null=null,shown:HTMLElement|null=null;
   let artwork:string|undefined;
   const editorOpen=()=>document.querySelector<HTMLDialogElement>('#tracking-editor')?.open;
@@ -12,11 +13,30 @@ export function mountListCoverPreview(signal:AbortSignal,root:ParentNode=documen
   };
   const show=(row:HTMLElement)=>{
     const thumbnail=row.querySelector<HTMLElement>('.entry-thumbnail'),source=thumbnail?.dataset.previewSrc;
-    if(!preview||!source||dismissed||editorOpen()||!matchMedia('(hover:hover) and (min-width:901px)').matches){hide();return;}
+    if(!preview||!thumbnail||!source||dismissed||editorOpen()||!matchMedia('(hover:hover) and (min-width:901px)').matches){hide();return;}
     if(!image)return;
     if(artwork!==source){
-      applyResponsiveArtwork(image,source,{size:'w500',sizes:'174px',route:'auto',compactIgdbCover:true});
       artwork=source;
+      const cover=thumbnail.querySelector<HTMLImageElement>('img.entry-cover');
+      const full=new Image();
+      full.alt='';
+      applyResponsiveArtwork(full,source,{size:'w500',sizes:'174px',route:'auto',compactIgdbCover:true});
+      if(cover?.complete&&cover.naturalWidth&&artworkIdentity(cover.currentSrc)===artworkIdentity(source)){
+        const compact=new Image();
+        compact.alt='';
+        compact.src=cover.currentSrc;
+        image.replaceWith(compact);
+        image=compact;
+        // Keep the ready thumbnail visible until the larger poster has decoded.
+        void full.decode().then(()=>{
+          if(signal.aborted||image!==compact)return;
+          compact.replaceWith(full);
+          image=full;
+        }).catch(()=>{});
+      }else{
+        image.replaceWith(full);
+        image=full;
+      }
     }
     const rect=thumbnail.getBoundingClientRect(),width=174,height=248,gap=18;
     preview.style.left=`${Math.max(8,Math.min(innerWidth-width-8,rect.left-width-gap>=8?rect.left-width-gap:rect.right+gap))}px`;
