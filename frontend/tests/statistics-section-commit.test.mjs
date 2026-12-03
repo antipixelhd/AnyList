@@ -37,16 +37,17 @@ test('ready section changes commit before the entrance while ordinary overview u
 test('optimistic section controls leave the outgoing data panel intact until commit',()=>{
   const start=source.indexOf('  function updateDomainControls(');
   const snippet=source.slice(start,source.indexOf('  function paintGameExtra',start));
-  const panels=[{dataset:{statsPanel:'overview'},hidden:false},{dataset:{statsPanel:'studios'},hidden:true}];
+  const panels=[{dataset:{statsPanel:'overview'},hidden:false},{dataset:{statsPanel:'publishers'},hidden:true},{dataset:{statsPanel:'developers'},hidden:true}];
   const generic=()=>({hidden:false,textContent:'',setAttribute(){},removeAttribute(){}});
   const controls=new Map();const node=selector=>{if(!controls.has(selector))controls.set(selector,generic());return controls.get(selector);};
   const buttons=[['screen','overview'],['game','overview'],['game','publishers']].map(([domain,section])=>({dataset:{section},selected:false,closest:()=>({dataset:{statisticsDomain:domain}}),classList:{toggle(){}},setAttribute(name,value){if(name==='aria-pressed')this.selected=value==='true';}}));
   const root={dataset:{},querySelectorAll:selector=>selector==='[data-stats-panel]'?panels:selector.includes('.profile-section-selector')?buttons:[]};
   const context={root,node,domain:'game',section:'publishers',page:1,firstPage:1,appendFailed:false,statisticsPanel,statisticsSections,rawGame:()=>({has_more:false}),panelUrl:()=> 'https://example.test/user/alex/stats/games',URL,chartKeys:['scores','episode_counts','release_years','watch_years']};
   runInNewContext(stripTypeScriptTypes(snippet)+';this.update=updateDomainControls;',context);
-  context.update();assert.equal(root.dataset.section,'publishers');assert.deepEqual(panels.map(p=>p.hidden),[false,true]);
-  context.update(true);assert.deepEqual(panels.map(p=>p.hidden),[true,false]);
+  context.update();assert.equal(root.dataset.section,'publishers');assert.deepEqual(panels.map(p=>p.hidden),[false,true,true]);
+  context.update(true);assert.deepEqual(panels.map(p=>p.hidden),[true,false,true]);
   assert.deepEqual(buttons.map(b=>b.selected),[false,false,true]);
+  context.section='developers';context.update(true);assert.deepEqual(panels.map(p=>p.hidden),[true,true,false]);
   context.section='overview';context.update();assert.deepEqual(buttons.map(b=>b.selected),[false,true,false]);
 });
 test('a pending snapshot preserves usable results while exposing the existing pending status on cold entry',()=>{

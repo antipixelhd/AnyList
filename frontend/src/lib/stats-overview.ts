@@ -48,7 +48,11 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   const settleCardScroll = (card: HTMLElement) => settleScrollEntrance?.(card);
   const genres = mountGenres(root, settleCardScroll);
   const actors = mountActors(root, settleCardScroll);
-  const studios = mountStudios(root, settleCardScroll);
+  const companies = {
+    studios: mountStudios(root, settleCardScroll, 'studios'),
+    developers: mountStudios(root, settleCardScroll, 'developers'),
+    publishers: mountStudios(root, settleCardScroll, 'publishers'),
+  };
   const staff = mountStaff(root, settleCardScroll);
   let section=statisticsSection(domain,root.dataset.section||'overview');
   let paintedView=`${domain}:${section}`;
@@ -212,8 +216,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     const changedSection=paintedView!==`${domain}:${section}`;
     if(!initial&&next.status==='ready'&&panelActive(root)&&changedSection){
       renderNow(next,true);
-      // Developer and publisher cards share a grid. Show the committed cards
-      // at full opacity, including posters whose load event fires from cache.
+      // Reveal company panels at full opacity, including cached posters.
       if(statisticsPanel(section)!=='studios')settleNavigationContent(results,'tab',events.signal,4);
     }else renderNow(next,initial);
   }
@@ -261,7 +264,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     // section being viewed; switching sections uses the current snapshot.
     if (section === 'genres') genres.render(data, animateCards);
     if (section === 'actors') actors.render(data, animateCards);
-    if(statisticsPanel(section)==='studios')studios.render(data,animateCards);
+    if(section==='studios'||section==='developers'||section==='publishers')companies[section].render(data,animateCards);
     if (section === 'staff') staff.render(data, animateCards);
     paintedView=`${domain}:${section}`;
     if (wasPending && !initial) reveal(node('.overview-results'));
@@ -297,7 +300,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
         charts.forEach(chart => chart.destroy()); charts.clear(); tooltips.clear(); pies.forEach(chart => chart.destroy()); pies.clear();
         genres.render(null);
         actors.render(null);
-        studios.render(null);
+        Object.values(companies).forEach(group=>group.render(null));
         staff.render(null);
       }
     },
@@ -412,7 +415,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     for(const id of ['formats','countries'])node(`[data-distribution="${id}"]`).hidden=domain==='game';
     node('[data-game-statistics-extra]').hidden=domain!=='game';
     root.querySelectorAll<HTMLElement>('.stats-genres-toolbar button,.stats-actors-toolbar button,.stats-genre-summary dt,.stats-actor-summary dt').forEach(label=>{if(label.textContent==='Time Watched'||label.textContent==='Time Played')label.textContent=domain==='game'?'Time Played':'Time Watched';});
-    root.querySelectorAll<HTMLElement>('[data-stats-panel]').forEach(panel=>panel.hidden=panel.dataset.statsPanel!==statisticsPanel(section));
+    root.querySelectorAll<HTMLElement>('[data-stats-panel]').forEach(panel=>panel.hidden=panel.dataset.statsPanel!==section);
   }
   function paintGameExtra(data:GameOverview){
     node('[data-game-planned-count]').textContent=displayNumber(data.planned.games);node('[data-game-planned-hours]').textContent=data.planned.estimated_seconds==null?'—':`${data.planned.known_estimate_games<data.planned.games?'≥ ':''}${displayNumber(data.planned.estimated_seconds/3600,1)}`;
@@ -493,7 +496,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   const refresh=()=>{page=1;loader.clear();if(panelActive(root)){dirty=false;checkedAt=Date.now();void loader.load(media);}else dirty=true;};
   root.closest('[data-profile-url]')?.addEventListener('anylist:panel-active',()=>{if(dirty||response.status!=='ready')refresh();else if(response.overview)render(response,true);},{signal:events.signal});
   document.addEventListener('anylist:editor-committed', () => { if (response.owner) refresh(); }, {signal:events.signal});
-  lifetime.addEventListener('abort', () => { stopped = true; clearTimeout(timer); loader.stop(); events.abort(); genres.stop(); actors.stop(); studios.stop(); staff.stop(); observer.disconnect(); charts.forEach(chart => chart.destroy()); pies.forEach(chart => chart.destroy()); }, { once: true, signal: events.signal });
+  lifetime.addEventListener('abort', () => { stopped = true; clearTimeout(timer); loader.stop(); events.abort(); genres.stop(); actors.stop(); Object.values(companies).forEach(group=>group.stop()); staff.stop(); observer.disconnect(); charts.forEach(chart => chart.destroy()); pies.forEach(chart => chart.destroy()); }, { once: true, signal: events.signal });
   loader.seed(currentSelection(),response as UnifiedStatistics);
   document.addEventListener('anylist:cache-invalidated',refresh,{signal:events.signal});
   render(response,true);updateDomainControls();scheduleSibling();

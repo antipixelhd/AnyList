@@ -7,13 +7,15 @@ import { carousel } from './stats-carousel';
 import { createStatsCardMotion } from './stats-card-motion';
 
 interface GroupOptions<T extends MediaGroup> {
-  section: 'genres' | 'studios'; prefix: 'genre' | 'studio'; parameter: string;
+  section: 'genres' | 'studios' | 'developers' | 'publishers'; prefix: 'genre' | 'studio'; parameter: string;
   rows: (data: Overview) => T[];
   href: (row: T, data: Overview) => string;
 }
 export function mountMediaGroups<T extends MediaGroup>(root: HTMLElement, options: GroupOptions<T>, settleScroll: (card: HTMLElement) => void) {
   const { section, prefix, parameter } = options;
-  const grid = root.querySelector<HTMLElement>(`[data-${section}-grid]`)!;
+  const group = prefix === 'studio' ? 'studios' : 'genres';
+  const panel = root.querySelector<HTMLElement>(`[data-stats-panel="${section}"]`)!;
+  const grid = panel.querySelector<HTMLElement>(`[data-${group}-grid]`)!;
   const cardTemplate = root.querySelector<HTMLTemplateElement>(`[data-${prefix}-card-template]`)!;
   const posterTemplate = root.querySelector<HTMLTemplateElement>('[data-genre-poster-template]')!;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)'), events = new AbortController();
@@ -56,17 +58,17 @@ export function mountMediaGroups<T extends MediaGroup>(root: HTMLElement, option
       return card;
     });
     for (const [card, controller] of carousels) if (!cards.includes(card)) { controller.stop(); carousels.delete(card); }
-    updateCards(cards, animate && (root.dataset.statsPanelSection || root.dataset.section) === section);
+    updateCards(cards, animate && root.dataset.section === section);
     cards.forEach(card => {
       if (!carousels.has(card)) carousels.set(card, carousel(query(card, '[data-genre-track]'), reduced));
       else carousels.get(card)!.bounds();
     });
-    root.querySelector<HTMLElement>(`[data-${section}-empty]`)!.hidden = rows.length > 0;
-    root.querySelectorAll<HTMLButtonElement>(`button[data-${prefix}-sort]`).forEach(button => button.setAttribute('aria-pressed', String(button.dataset[`${prefix}Sort`] === root.dataset[`${prefix}Sort`])));
+    panel.querySelector<HTMLElement>(`[data-${group}-empty]`)!.hidden = rows.length > 0;
+    panel.querySelectorAll<HTMLButtonElement>(`button[data-${prefix}-sort]`).forEach(button => button.setAttribute('aria-pressed', String(button.dataset[`${prefix}Sort`] === root.dataset[`${prefix}Sort`])));
   }
   root.addEventListener('click', event => {
     const button = (event.target as Element).closest<HTMLButtonElement>(`button[data-${prefix}-sort],[data-${prefix}-scroll]`);
-    if (!button) return;
+    if (!button || !panel.contains(button)) return;
     if (button.dataset[`${prefix}Sort`]) {
       root.dataset[`${prefix}Sort`] = genreSort(button.dataset[`${prefix}Sort`]);
       const url = new URL(location.href); url.searchParams.set(parameter, root.dataset[`${prefix}Sort`]!); history.pushState({}, '', url);
