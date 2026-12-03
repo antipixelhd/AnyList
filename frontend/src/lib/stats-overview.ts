@@ -58,7 +58,6 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   const staff = mountStaff(root, settleCardScroll, setArtwork);
   let section=statisticsSection(domain,root.dataset.section||'overview');
   let paintedView=`${domain}:${section}`;
-  let enteredView: string | undefined;
   const rawGame=()=> (response as UnifiedStatistics).game;
   const sectionSort=(value:string)=>genreSort(root.dataset[statisticsPanel(value)==='actors'?'actorSort':statisticsPanel(value)==='staff'?'staffSort':statisticsPanel(value)==='studios'?'studioSort':'genreSort']);
   const currentSelection=():StatisticsSelection=>({domain,media,section,sort:sectionSort(section),page,generation:rawGame()?.generation});
@@ -264,9 +263,9 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     if (section === 'actors') actors.render(data, animateCards);
     if(section==='studios'||section==='developers'||section==='publishers')companies[section].render(data,animateCards);
     if (section === 'staff') staff.render(data, animateCards);
+    const previousView=paintedView;
     paintedView=`${domain}:${section}`;
-    if(panelActive(root)&&enteredView!==paintedView){
-      enteredView=paintedView;
+    if(panelActive(root)&&previousView!==paintedView){
       node(`[data-stats-panel="${section}"]`).querySelectorAll<HTMLElement>('[data-stats-enter]').forEach(
         element => settleNavigationContent(element,'tab',events.signal,4,false),
       );
