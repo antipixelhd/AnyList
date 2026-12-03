@@ -388,8 +388,9 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
         geometry(data);schedule();
         warmAttempts=0;queueWarm();
       }else{
-        // Server-only lists can still contain changes in a later visible page.
-        for(const offset of wanted)if(offset!==0&&pages.has(offset))pages.delete(offset);
+        // Keep the visible window mounted while its replacement is in flight.
+        // The normal demand loop refreshes stale rows and swaps in the response.
+        for(const offset of wanted)if(offset!==0)for(const id of pages.get(offset)??[])staleRows.add(id);
         schedule();
       }
     }catch{if(!readSignal.aborted)checkedAt=Date.now();}
