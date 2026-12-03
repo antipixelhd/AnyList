@@ -49,21 +49,21 @@ test('reclicking a selected or pending profile tab cannot escape into full-page 
 });
 
 
-test('a failed statistics load keeps its destination frame and leaves the retained source usable',()=>{
+test('a failed statistics load keeps its destination frame and leaves the retained source usable',async()=>{
   const sourceText=readFileSync(new URL('../src/lib/profile-shell.ts',import.meta.url),'utf8');
   const start=sourceText.indexOf('    const failed=');
   const snippet=sourceText.slice(start,sourceText.indexOf('    if(cached?.ready)',start));
   const source={dispatchEvent(){}},preview={prepend(){}},scrolls=[],states=[];
-  const context={isCurrent:()=>true,ProfileAccessChanged:class extends Error{},FrontendBuildChanged,routeAssetUnavailable,fromTab:true,restore:undefined,stopProgress(){},signal:new AbortController().signal,wanted:'stats',key:'stats',active:'movies',source,shown:preview,
+  const context={isCurrent:()=>true,finishSocialLoading:undefined,ProfileAccessChanged:class extends Error{},FrontendBuildChanged,routeAssetUnavailable,fromTab:true,restore:undefined,stopProgress(){},signal:new AbortController().signal,wanted:'stats',key:'stats',active:'movies',source,shown:preview,
     positions:new Map([['movies',1250]]),scrollY:150,window:{scrollTo:(x,y)=>scrolls.push(y)},
     setPanelWaiting:(root,on)=>states.push([root,on]),show:root=>context.shown=root,nav:{removeAttribute(){}},update(){},
     document:{createElement:()=>({dataset:{},setAttribute(){},addEventListener(){},append(){}})},host:{append(){}},Event,select(){},url:'/user/alex/stats',
   };
-  runInNewContext(stripTypeScriptTypes(snippet)+';this.failed=failed;',context);context.failed();
+  runInNewContext(stripTypeScriptTypes(snippet)+';this.failed=failed;',context);await context.failed();
   assert.equal(context.shown,preview);assert.equal(context.wanted,'stats');assert.deepEqual(scrolls,[]);assert.deepEqual(states,[[source,false]]);
 });
 
-for(const destination of ['games','stats','stats/games','favorites','social','overview'])test(`a cold ${destination} selection shows its frame and keeps shared page progress`,async()=>{
+for(const destination of ['games','stats','stats/games','favorites','overview'])test(`a cold ${destination} selection shows its frame and keeps shared page progress`,async()=>{
   const sourceText=readFileSync(new URL('../src/lib/profile-shell.ts',import.meta.url),'utf8');
   const start=sourceText.indexOf('  function select(');
   const snippet=sourceText.slice(start,sourceText.indexOf('  const target=',start));
@@ -84,6 +84,56 @@ for(const destination of ['games','stats','stats/games','favorites','social','ov
   assert.deepEqual(waiting,[[source,true]]);
   rejectRead(new Error('unavailable'));await new Promise(setImmediate);
   assert.equal(context.shown,preview);assert.equal(context.wanted,destination);assert.deepEqual(waiting.at(-1),[source,false]);
+});
+
+test('Social skips its skeleton when ready quickly and holds a visible slow skeleton before committing',async()=>{
+  const sourceText=readFileSync(new URL('../src/lib/profile-shell.ts',import.meta.url),'utf8');
+  const start=sourceText.indexOf('  function select(');
+  const end=sourceText.indexOf('  const target=',start);
+  const select=stripTypeScriptTypes(sourceText.slice(start,end))+';this.select=select;';
+  for(const mode of ['quick','slow','retarget-quick','retarget-failed']){
+    const slow=mode==='slow',retarget=mode.startsWith('retarget'),failed=mode.endsWith('failed');
+    const timers=new Map();
+    const errors=[];
+    const source={dataset:{},dispatchEvent(){},prepend:error=>errors.push(error)};
+    const frame={dataset:{}},result={dataset:{},querySelector:()=>null,querySelectorAll:()=>[],dispatchEvent(){}};
+    let readDone,paintDone,trackCount=0,nextTimer=0;
+    const document=new EventTarget();
+    document.body={dataset:{cacheUser:'1'},toggleAttribute(){}};
+    document.createElement=()=>({dataset:{},setAttribute(){},addEventListener(){},append(){}});
+    const context={URL,AbortController,AbortSignal,Event,CustomEvent,document,LOADING_REVEAL_WAIT_MS:100,
+      signal:new AbortController().signal,viewer:'1',selection:0,wanted:retarget?'games':'stats',active:'stats',shown:retarget?frame:source,
+      panels:new Map([['stats',{ready:true,root:source}]]),nav:{setAttribute(){},removeAttribute(){}},
+      stopProgress(){},refreshFlight:undefined,progressRunning:false,host:{querySelector:()=>null},
+      setPanelWaiting(){},update(){},location:{href:'https://example.test/user/alex/stats'},window:{scrollTo(){}},
+      ProfileAccessChanged:class extends Error{},FrontendBuildChanged,routeAssetUnavailable,navigator:{onLine:true},
+      read:()=>new Promise((resolve,reject)=>{readDone=()=>failed?reject(Error('unavailable')):
+        resolve({root:result,kind:'social',ready:true,checkedAt:1,revision:0});}),
+      show:root=>{context.shown=root;},profileLoadingFrame:()=>frame,
+      trackBrowseSkeleton:()=>{trackCount++;return {stop(){},settle:()=>new Promise(resolve=>{paintDone=resolve;})};},
+      setTimeout:fn=>{timers.set(++nextTimer,fn);return nextTimer;},clearTimeout:id=>timers.delete(id),
+      profileRefreshAge:Infinity,summaryRevision:0,isProfileList:()=>false,isProfileSummary:()=>false,
+      history:{replaceState(){}},queueWarm(){},pruneLists(){},settleNavigationContent(){},
+    };
+    runInNewContext(select,context);
+    context.select('social','https://example.test/user/alex/social');
+    assert.equal(context.shown,source);
+    if(slow){
+      timers.get(1)();
+      assert.equal(context.shown,frame);
+    }
+    readDone();await new Promise(setImmediate);
+    if(slow){
+      assert.equal(context.shown,frame);
+      assert.equal(trackCount,1);
+      paintDone();await new Promise(setImmediate);
+    }else{
+      assert.equal(timers.size,0);
+      assert.equal(trackCount,0);
+    }
+    assert.equal(context.shown,failed?source:result);
+    assert.equal(errors.length,failed?1:0);
+  }
 });
 
 test('the statistics controller owns its media filter even when the shell entered on Games',()=>{

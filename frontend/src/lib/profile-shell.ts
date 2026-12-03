@@ -3,7 +3,8 @@ import {capturePanelStyles,preparePanelStyles,panelLayoutFrame} from './panel-re
 import {isProfileList,isProfileSummary,profilePanelKey,profileRefreshAge,setPanelWaiting} from './profile-panel';
 import {bindPredictionIntent,predictionAllowed,predictionManifest} from './predictive-loading';
 import {profileLoadingFrame} from './profile-loading';
-import {settleNavigationContent,cancelLoadingReveals} from './loading-reveal';
+import {LOADING_REVEAL_WAIT_MS,settleNavigationContent,cancelLoadingReveals} from './loading-reveal';
+import {trackBrowseSkeleton} from './browse-loading';
 import {startVisibleRefresh} from './visible-refresh';
 import {editorStore} from './editor-store';
 import {returnViews,returnViewIdentity,returnViewKey,type CaptureReturnView} from './return-view-cache';
@@ -319,17 +320,38 @@ function setup(){
     const cached=panels.get(key);
     const warm=!!cached?.ready&&!cached.preparing;
     let loading:HTMLElement|undefined;
-    // Loading frames are only needed when the destination is not prepared yet.
-    if (!warm) {
+    const isCurrent=()=>!signal.aborted&&attempt===selection&&document.body.dataset.cacheUser===viewer;
+    const showLoading=()=>{
       loading = profileLoadingFrame(key, new URL(url, location.href), nav);
       if (loading) {
         loading.dataset.profileUrl = url;
         show(loading);
         land();
+        progressRunning=true;
+        document.dispatchEvent(new Event('anylist:route-progress-start'));
       }
+    };
+    let finishSocialLoading: (()=>Promise<void>)|undefined;
+    if(!warm&&key==='social'){
+      if(shown!==source)show(source);
+      const controller=new AbortController();
+      const loadingSignal=AbortSignal.any([signal,controller.signal]);
+      let skeleton:ReturnType<typeof trackBrowseSkeleton>|undefined;
+      const timer=setTimeout(()=>{
+        if(!isCurrent())return;
+        showLoading();
+        if(loading)skeleton=trackBrowseSkeleton(loading);
+      },LOADING_REVEAL_WAIT_MS);
+      document.addEventListener('anylist:profile-tab-changed',()=>controller.abort(),{once:true,signal:loadingSignal});
+      loadingSignal.addEventListener('abort',()=>{clearTimeout(timer);skeleton?.stop();},{once:true});
+      finishSocialLoading=async()=>{
+        clearTimeout(timer);
+        await skeleton?.settle(loadingSignal);
+        controller.abort();
+      };
+    }else if(!warm){
+      showLoading();
     }
-    if(loading){progressRunning=true;document.dispatchEvent(new Event('anylist:route-progress-start'));}
-    const isCurrent=()=>!signal.aborted&&attempt===selection&&document.body.dataset.cacheUser===viewer;
     const activate=async(panel:Panel)=>{
       if(!isCurrent())return;
       if(!panel.ready||panel.preparing){
@@ -341,6 +363,7 @@ function setup(){
           return activate(await read(key,url));
         }
       }
+      if(finishSocialLoading)await finishSocialLoading();
       if(!isCurrent())return;
       // A speculative read may have completed before an oversized panel was selected.
       panels.set(key,panel);
@@ -368,13 +391,15 @@ function setup(){
       if(cached?.ready||Date.now()-panel.checkedAt>=profileRefreshAge||(isProfileSummary(key)&&panel.revision!==summaryRevision))scheduleRefresh();
       queueWarm();
     };
-    const failed=(cause?:unknown)=>{
+    const failed=async(cause?:unknown)=>{
       if(!isCurrent())return;
       if(cause instanceof ProfileAccessChanged||cause instanceof FrontendBuildChanged||
         routeAssetUnavailable(cause)&&navigator.onLine){
         location.assign(url);
         return;
       }
+      if(finishSocialLoading)await finishSocialLoading();
+      if(!isCurrent())return;
       stopProgress();setPanelWaiting(source,false);nav.removeAttribute('aria-busy');update();
       const error=document.createElement('div');error.dataset.profileSwitchError='';error.className='page-width error-message';error.setAttribute('role','alert');
       const retry=document.createElement('button');retry.className='button-secondary';retry.textContent='Try again';
