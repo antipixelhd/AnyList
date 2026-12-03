@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     related_detail_read_model: Optional[bool] = None
     profile_list_read_model: Optional[bool] = None
     profile_favorites_read_model: Optional[bool] = None
+    profile_overview_read_model: Optional[bool] = None
     profile_indexed_placements: Optional[bool] = None
     imdb_title_credit_access_revision: int = Field(default=1, ge=1)
     sync_concurrency: int = Field(default=1, ge=1, le=8)

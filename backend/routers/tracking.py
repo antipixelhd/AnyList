@@ -1372,6 +1372,20 @@ async def profile_stats_overview(
     return OverviewResponse.model_validate({**header, **await read_overview(db, user.id, media_type)})
 
 
+@router.get('/profile/{username}/stats/overview-summary')
+async def profile_overview_summary(
+    username: str,
+    response: Response,
+    background: BackgroundTasks,
+    db: Annotated[AsyncSession, Depends(get_db, scope="function")],
+    viewer: Annotated[User | None, Depends(get_optional_user_or_api_key)],
+) -> dict:
+    from core import profile_overview_summary as summary
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    return await summary.read(db, background, username, viewer)
+
+
 @router.get("/profile/{username}/stats/summary")
 @reader
 async def profile_stats(username: str, media_type: Literal["movie", "series", "all"] = "all",

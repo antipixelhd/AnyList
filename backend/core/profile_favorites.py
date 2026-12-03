@@ -1,17 +1,14 @@
 """Compact Favorites projections, including independent and legacy screen favorites."""
 
 import json
-import logging
 import os
 
-from sqlalchemy import case, cast, func, select, text, true
+from sqlalchemy import case, cast, func, select, true
 from sqlalchemy.dialects.postgresql import JSONPATH
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core import read_models
+from core import profile_documents, read_models
 from core.config import settings
-from core.game_source_cache import session_factory
 from core.media_images import IMAGE_POLICY_VERSION
 from core.tracking_access import authorize_profile_context, profile_context_query
 from core.tracking_projection import is_anime_data
@@ -24,9 +21,6 @@ from models.tracking import MediaFavorite, TrackedEntry, TrackingPreferences
 NAMESPACE = 'profile_favorites'
 CAP = 1000
 MAX_BYTES = 256 * 1024
-_LOCK = text('SELECT pg_try_advisory_xact_lock(:namespace, :id)')
-_pending = set()
-logger = logging.getLogger(__name__)
 
 
 def enabled():
@@ -127,39 +121,18 @@ async def read_prepared(db, background, username, viewer, show_screen, show_game
 
 async def build(engine, user_id, variant):
     key = read_models.DocumentKey(NAMESPACE, str(user_id), variant, IMAGE_POLICY_VERSION)
-    flight = (engine, key)
-    if flight in _pending or len(_pending) >= 2:
-        return
-    _pending.add(flight)
-    try:
-        async with session_factory(engine).begin() as db:
-            await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
-            if not await db.scalar(_LOCK, {'namespace': 724172, 'id': user_id}):
-                return
-            for slot in range(2):
-                if await db.scalar(_LOCK, {'namespace': 724173, 'id': slot}):
-                    break
-            else:
-                return
-            if not await db.scalar(select(User.id).where(User.id == user_id)):
-                return
-            if await read_models.read_document(db, key, allow_stale=False) is not None:
-                return
-            source = read_models.Source(f'profile_favorite_{variant}', user_id)
-            if variant == 'screen':
-                cards = await screen_cards(db, user_id, True, prepare=True)
-                entity_scope = 'media'
-            else:
-                page = await game_cards(db, user_id, 0, CAP)
-                cards = page['items'] if len(page['items']) == page['total'] else None
-                entity_scope = 'entity'
-            if cards is not None and len(json.dumps(cards, ensure_ascii=False).encode()) > MAX_BYTES:
-                cards = None
-            sources = [source, *(read_models.Source(entity_scope, card['id']) for card in cards or ())]
-            revisions = await read_models.observe_sources(db, sources)
-            await db.execute(text("SET LOCAL lock_timeout = '50ms'"))
-            await read_models.publish(db, key, revisions, {'cards': cards})
-    except SQLAlchemyError as error:
-        logger.warning('Prepared Favorites build deferred (%s)', type(error).__name__)
-    finally:
-        _pending.discard(flight)
+    async def load(db):
+        source = read_models.Source(f'profile_favorite_{variant}', user_id)
+        if variant == 'screen':
+            cards = await screen_cards(db, user_id, True, prepare=True)
+            entity_scope = 'media'
+        else:
+            page = await game_cards(db, user_id, 0, CAP)
+            cards = page['items'] if len(page['items']) == page['total'] else None
+            entity_scope = 'entity'
+        if cards is not None and len(json.dumps(cards, ensure_ascii=False).encode()) > MAX_BYTES:
+            cards = None
+        sources = [source, *(read_models.Source(entity_scope, card['id']) for card in cards or ())]
+        return {'cards': cards}, sources
+
+    await profile_documents.build(engine, user_id, key, load)

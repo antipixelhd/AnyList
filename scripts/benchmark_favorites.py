@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,7 @@ TABLES = {
 async def measure(url, tracked, screen, games, runs, compare, overview):
     from fastapi import BackgroundTasks, Response
     from fastapi.encoders import jsonable_encoder
-    from models import Base, GlobalSettings, Media, User, UserProfileData
+    from models import Base, GlobalSettings, Media, Show, User, UserProfileData, WatchEvent
     from models.base import MediaType, PrivacyLevel
     from models.catalogue import CatalogueEntity
     from models.games import GameFavorite
@@ -60,7 +61,8 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
                 for i in range(1, tracked + 1)
             ])
             await db.execute(insert(TrackedEntry), [
-                dict(user_id=1, media_id=i, favorite=i == 1, manual_score=8) for i in range(1, tracked + 1)
+                dict(user_id=1, media_id=i, favorite=i == 1, manual_score=8,
+                     status='completed' if overview else 'planning') for i in range(1, tracked + 1)
             ])
             await db.execute(insert(MediaFavorite), [dict(user_id=1, media_id=i) for i in range(2, screen + 1)])
             await db.execute(insert(CatalogueEntity), [
@@ -68,6 +70,8 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
                 for i in range(1, games + 1)
             ])
             await db.execute(insert(GameFavorite), [dict(user_id=1, work_id=i, position=i) for i in range(1, games + 1)])
+            if overview:
+                await seed_overview_history(db, tracked, Media, MediaType, Show, TrackedEntry, WatchEvent)
 
         statements = 0
 
@@ -173,6 +177,11 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
 
                 prepared, _ = await samples(prepared_read, lambda payload: payload)
                 assert await prepared_read() == live
+                if overview:
+                    summary_path = f'/tracking/profile/{owner.username}/stats/overview-summary'
+                    report['overview_summary'] = await verify_overview_summary(
+                        client, summary_path, session, owner, samples, lambda: statements,
+                    )
                 assert (await client.get(path, params={'show_screen': False, 'show_games': False})).json() == {
                     'profile': expected[0], 'screen': [], 'games': None,
                 }
@@ -228,6 +237,8 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
                     profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == owner.id))
                     profile.privacy_level = PrivacyLevel.private
                 assert (await client.get(path)).status_code == 403
+                if overview:
+                    assert (await client.get(summary_path)).status_code == 403
                 viewer = owner
                 assert (await client.get(path)).status_code == 200
                 profile_favorites.settings.profile_favorites_read_model = False
@@ -243,11 +254,83 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
 def install_favorite_capture(connection):
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
-    from migrations.versions import mt108_read_model_foundation, mt119_profile_favorite_sources
+    from migrations.versions import (
+        mt108_read_model_foundation, mt119_profile_favorite_sources, mt120_profile_summary_sources,
+    )
 
     with Operations.context(MigrationContext.configure(connection)):
         mt108_read_model_foundation.upgrade()
         mt119_profile_favorite_sources.upgrade()
+        mt120_profile_summary_sources.upgrade()
+
+
+async def seed_overview_history(db, tracked, Media, MediaType, Show, TrackedEntry, WatchEvent):
+    movie, series = await db.get(Media, 1), await db.get(Media, 2)
+    movie.runtime, series.tmdb_id = 90, 200
+    entries = (await db.scalars(select(TrackedEntry).where(TrackedEntry.user_id == 1,
+        TrackedEntry.media_id.in_([1, 2])))).all()
+    for entry in entries:
+        entry.status = 'completed' if entry.media_id == 1 else 'planning'
+    db.add(Show(id=1, title='Fixture show', tmdb_id=200))
+    await db.flush()
+    db.add(Media(id=tracked + 1, title='Fixture episode', media_type=MediaType.episode, show_id=1,
+                 season_number=1, episode_number=1, runtime=42))
+    await db.flush()
+    db.add_all([
+        WatchEvent(user_id=1, media_id=1, completed=True, watched_at=datetime(2026, 1, 1), play_count=2),
+        WatchEvent(user_id=1, media_id=tracked + 1, completed=True, watched_at=datetime(2026, 1, 1), play_count=1),
+    ])
+    await db.execute(insert(WatchEvent).values(user_id=1, media_id=1, completed=True, play_count=1))
+
+
+async def verify_overview_summary(client, path, session, owner, samples, statements):
+    from core.config import settings
+    from models import Show, WatchEvent
+
+    async def expected():
+        metrics = {}
+        for kind in ('movie', 'series'):
+            response = await client.get(f'/tracking/profile/{owner.username}/stats/summary', params={'media_type': kind})
+            assert response.status_code == 200
+            data = response.json()
+            metrics[kind] = {
+                'current': {'total': data['current']['total']},
+                'viewing': {'estimated_watch_minutes': data['viewing']['estimated_watch_minutes']},
+                'scores': {'average': data['scores']['average']},
+                'genres': data['genres'],
+            }
+        return metrics
+
+    settings.profile_overview_read_model = True
+    try:
+        legacy = await expected()
+        assert legacy['movie']['viewing']['estimated_watch_minutes'] == 180, legacy
+        assert legacy['series']['viewing']['estimated_watch_minutes'] == 0
+        first = await client.get(path)
+        assert first.status_code == 200 and first.json() == legacy, (first.status_code, first.json(), legacy)
+
+        async def settled():
+            before = statements()
+            result = await client.get(path)
+            assert result.status_code == 200 and statements() - before == 1
+            return result.json()
+
+        prepared, actual = await samples(settled, lambda response: response)
+        assert actual == legacy
+        async with session.begin() as db:
+            event = await db.scalar(select(WatchEvent).where(WatchEvent.play_count == 2))
+            event.play_count = 3
+        updated = await client.get(path)
+        assert updated.json() == await expected()
+        assert updated.json()['movie']['viewing']['estimated_watch_minutes'] == 270
+        async with session.begin() as db:
+            (await db.get(Show, 1)).tmdb_id = 201
+        rebound = await client.get(path)
+        assert rebound.json() == await expected()
+        assert rebound.json()['series']['viewing']['estimated_watch_minutes'] == 42
+        return prepared
+    finally:
+        settings.profile_overview_read_model = False
 
 
 async def main():

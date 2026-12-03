@@ -339,12 +339,20 @@
 
 ### 2.6.2.2 Prepared Favorites
 
-**Status** In progress. The Favorites endpoint is implemented and verified locally. The Overview sections and owner gate are pending.
+**Status** Favorites approved. The owner approved the deployed 2.6.2 checkpoint and asked to continue. Overview delivery and its verification remain in progress.
 
 - The existing Favorites endpoint now co-loads authorized profile context and independent Screen and Games documents. The settled route uses one SQL statement, down from seven at `7f62be70` and eight at `68054519`. Games pages are sliced in PostgreSQL. Session validation is outside the measured statement. The prepared caps are 1,000 cards and 256 KiB per section. Missing or stale documents use the authorized live path and admit a bounded publisher. Oversized sections keep the live path. Roll back delivery with `PROFILE_FAVORITES_READ_MODEL=false`.
 - Migration `mt119_profile_favorite_sources` applied on disposable PostgreSQL. The [Favorites route benchmark](../../scripts/benchmark_favorites.py) passed both the 500- and 10,000-tracked-title fixtures with identical JSON at 1,826 and 48,955 bytes. The ASGI checks measured one settled statement and passed cold fallback, pagination beyond the end, immediate privacy and anime visibility, and preservation of the untouched section revision during each reorder. Warm ASGI medians were 12.4 ms and 28.1 ms in the local fixture. No owner approval is due at this checkpoint.
 - Beta deployed [`72dc813a`](https://github.com/antipixelhd/AnyList/commit/72dc813ac86aacda6dee919ce0b4b1ec76a0eb07). Read-only VPS inspection confirmed its checkout, the beta database at `mt119_profile_favorite_sources`, both services active, and backend health HTTP 200. The public [Favorites page](https://beta.anylist.win/user/antipixel/favorites) returned HTTP 200 after startup. The measured SQL count comes from the disposable fixture, with signed-in beta inspection still due at the owner gate.
 - Next prepare the Overview summaries and activity with independently scoped revisions. Compare the exact live metrics and activity semantics using watch-history fixtures before replacing their current reads.
+
+### 2.6.2.2 Prepared Overview summaries
+
+**Status** In progress. The previous Favorites approval applies to the deployed Favorites checkpoint. The full Overview gate has yet to open.
+
+- The Overview now requests both screen summaries together instead of issuing separate movie and series summary requests. The compact response preserves the displayed totals, genres, estimated watch minutes and mean scores. It uses current profile access and anime visibility with one settled SQL statement. The scheduled Statistics page retains its separate metrics and refresh policy.
+- On the 500- and 10,000-title PostgreSQL fixtures, the [route benchmark](../../scripts/benchmark_favorites.py) measured 284 and 288 decoded JSON bytes and warm ASGI medians of 12.3 and 23.9 ms. Legacy displayed metrics matched with dated rewatches, an undated legacy event and a planning series. A corrected play count and a changed show binding appeared on the next authorized read. The fixture also passed privacy denial and the Favorites regressions. Astro check, three Overview presentation tests, production build and the Alembic upgrade to `mt120_profile_summary_sources` on disposable PostgreSQL passed.
+- Next verify the deployed Overview and beta migration. Then move recent activity and Overview favorites into the consolidated Overview read. Keep the existing activity grouping and expiry rules and verify signed-in, public and denied views before opening the owner gate.
 
 ## 2.6.5 Viewer-state cache evaluation
 

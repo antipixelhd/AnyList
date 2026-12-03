@@ -1,5 +1,12 @@
 import type { ProfileStats } from './profile-stats-data';
 
+export type ProfileOverviewSummary = {
+  current: Pick<ProfileStats['current'], 'total'>;
+  viewing: Pick<ProfileStats['viewing'], 'estimated_watch_minutes'>;
+  scores: Pick<ProfileStats['scores'], 'average'>;
+  genres: ProfileStats['genres'];
+};
+
 // Genre identity stays the same regardless of rank or movie/series mix.
 const genreColors: Record<string, string> = {
   action: '#68d639', adventure: '#9256f3', animation: '#ff9b54',
@@ -23,7 +30,7 @@ export function genreColor(genre: string): string {
   return `hsl(${hash % 360} 85% 62%)`;
 }
 
-export function overviewGenres(summaries: (ProfileStats | null)[]) {
+export function overviewGenres(summaries: (ProfileOverviewSummary | null)[]) {
   const totals = new Map<string, { genre: string; count: number }>();
   for (const summary of summaries) {
     for (const { genre, count } of summary?.genres ?? []) {

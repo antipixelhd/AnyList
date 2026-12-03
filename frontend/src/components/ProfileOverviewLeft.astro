@@ -4,9 +4,8 @@ import { renderProfileBio } from '../lib/profile-markdown';
 import { responsiveArtwork } from '../lib/responsive-artwork';
 import { scoreLabel,trackedWorkHref } from '../lib/tracker';
 import type {MediaDomains} from '../lib/media-domains';
-import { overviewDays, overviewGenres } from '../lib/profile-overview';
-import type { ProfileStats } from '../lib/profile-stats-data';
-interface Props { profile: any; movieStats: ProfileStats | null; seriesStats: ProfileStats | null; domains:MediaDomains;gameFavorites:any[]|null; }
+import { overviewDays, overviewGenres, type ProfileOverviewSummary } from '../lib/profile-overview';
+interface Props { profile: any; movieStats: ProfileOverviewSummary | null; seriesStats: ProfileOverviewSummary | null; domains:MediaDomains;gameFavorites:any[]|null; }
 const { profile, movieStats, seriesStats,domains,gameFavorites } = Astro.props;
 const base = `/user/${encodeURIComponent(profile.username)}`;
 const cards = domains.show_movies_series?[
