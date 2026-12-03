@@ -105,6 +105,7 @@ import {gameCategoryChoices,showCategoryInfo} from '../lib/game-category-store.t
 import {localToday} from '../lib/date-time';
 import {dismissPosterControls} from '../lib/poster-controls';
 import {seasonArtworkHint,seasonPosterSource} from '../lib/season-editor-artwork';
+import {listArtworkRoute,type ArtworkRoute} from '../lib/responsive-artwork';
 import {predictionAllowed} from '../lib/predictive-loading';
 import {chooseEntryAction,confirmEntryAction as confirmAction,watchRollbackWarning} from '../lib/entry-confirmation';
 let pageListeners: AbortController;
@@ -132,6 +133,7 @@ document.addEventListener('astro:page-load', () => {
   let listHeroButton:HTMLElement|undefined;
   let listHeroLoading=false;
   let listEditorEntering=false;
+  let artworkRoute:ArtworkRoute='direct';
   let seasonHint:ReturnType<typeof seasonArtworkHint>;
   let seasonPoster:{number:number;source?:string;pending:boolean}|undefined;
   const cancelListHeroPrediction=()=>{clearTimeout(listHeroTimer);listHeroButton=undefined;};
@@ -253,7 +255,7 @@ document.addEventListener('astro:page-load', () => {
   }
   function paintArtwork(){
     if(!currentTitle)return;
-    const base=editorStore.artwork(currentTitle,undefined,dialog.hasAttribute('data-profile-list-editor'));
+    const base=editorStore.artwork(currentTitle,undefined,dialog.hasAttribute('data-profile-list-editor'),artworkRoute);
     const poster=editorStore.decodedImage(seasonPoster?.source);
     const source=poster?.getAttribute('src')??(!seasonPoster?.pending?base.poster:undefined);
     paintImage('poster',source,poster??editorStore.decodedImage(source));
@@ -273,13 +275,13 @@ document.addEventListener('astro:page-load', () => {
     const title=currentTitle;
     artworkPrediction=setTimeout(()=>{
       if(!dialog.open||currentTitle!==title||seriesFields.artworkScope().number!==number)return;
-      void editorStore.warmSeasonPoster(seasonPosterSource(neighbor,summary,seasonHint),false);
+      void editorStore.warmSeasonPoster(seasonPosterSource(neighbor,summary,seasonHint,artworkRoute),false);
     },180);
   }
   function syncSeasonArtwork(){
     if(currentTitle?.type!=='series')return;
     const {number,summary}=seriesFields.artworkScope();
-    const source=seasonPosterSource(number,summary,seasonHint);
+    const source=seasonPosterSource(number,summary,seasonHint,artworkRoute);
     if(seasonPoster?.number===number&&seasonPoster.source===source)return;
     clearTimeout(artworkPrediction);
     const attempt={number,source,pending:!!source&&!editorStore.decodedImage(source)};
@@ -308,7 +310,7 @@ document.addEventListener('astro:page-load', () => {
     artworkPrediction=setTimeout(()=>{
       if(!dialog.open||currentTitle!==title||!option.isConnected||
           (document.activeElement!==option&&!option.matches(':hover')))return;
-      void editorStore.warmSeasonPoster(seasonPosterSource(number,summary,seasonHint),false);
+      void editorStore.warmSeasonPoster(seasonPosterSource(number,summary,seasonHint,artworkRoute),false);
     },90);
   };
   scopeMenu.addEventListener('pointerover',predictScope,{signal:sessionSignal});
@@ -389,7 +391,9 @@ document.addEventListener('astro:page-load', () => {
     opener?.removeAttribute('aria-busy');
     opener = button;
     const listRow = button.closest<HTMLElement>('.entry-row');
-    const profileList=button.closest('[data-virtual-list]')!==null;
+    const list=button.closest<HTMLElement>('[data-virtual-list]');
+    const profileList=list!==null;
+    const route=list?listArtworkRoute(list):'direct';
     if (listRow) {
       listRow.dataset.editorDeselected = '';
       const preview = document.querySelector<HTMLElement>('#cover-preview');
@@ -408,7 +412,7 @@ document.addEventListener('astro:page-load', () => {
     try {
       const title = cached || await editorStore.load(mediaId!);
       if(loadController!==controller||opener!==button||sessionSignal.aborted)return;
-      if(hint)void editorStore.warmSeasonPoster(seasonPosterSource(hint.number,editorStore.cachedSeries(title.id),hint));
+      if(hint)void editorStore.warmSeasonPoster(seasonPosterSource(hint.number,editorStore.cachedSeries(title.id),hint,route));
       const seriesSummary=profileList?editorStore.cachedSeries(title.id):await seriesFields.prepare(title,controller.signal);
       if(loadController!==controller||opener!==button||sessionSignal.aborted)return;
       const image = button.closest('.browse-card, .entry-row, .quick-search-result, .game-progress-card')?.querySelector<HTMLImageElement>('img') || document.querySelector<HTMLImageElement>('.media-cover img');
@@ -422,14 +426,15 @@ document.addEventListener('astro:page-load', () => {
       const prepareArtwork=async()=>{
         if(controller.signal.aborted||!dialog.open||dialog.hasAttribute('data-motion-closing')||currentTitle!==title)return;
         clearTimeout(artworkTimer);
-        await editorStore.prepareArtwork(title,posterSource,heroSource,profileList?controller.signal:sessionSignal,profileList).catch(()=>{});
+        await editorStore.prepareArtwork(title,posterSource,heroSource,profileList?controller.signal:sessionSignal,profileList,route).catch(()=>{});
         if(controller.signal.aborted||sessionSignal.aborted||!dialog.open||dialog.hasAttribute('data-motion-closing')||currentTitle!==title)return;
         const state=title.background_status?.state;
-        if(!editorStore.artwork(title,undefined,profileList).backdropImage||!profileList&&(state==='pending'||state==='deferred'))
+        if(!editorStore.artwork(title,undefined,profileList,route).backdropImage||!profileList&&(state==='pending'||state==='deferred'))
           artworkTimer=setTimeout(()=>void prepareArtwork(),Math.max(30,title.background_status?.retry_after||0)*1000);
       };
       if (loadController !== controller || opener !== button || sessionSignal.aborted) return;
       dialog.toggleAttribute('data-profile-list-editor',profileList);
+      artworkRoute=route;
       listEditorEntering=profileList;
       if(profileList)editorStore.rememberPoster(title,posterSource);
       populateEditor(title,seriesSummary,hint?.number);
@@ -726,7 +731,8 @@ document.addEventListener('astro:page-load', () => {
     if(!title?.backdrop&&!title?.editor_hero)return;
     listHeroLoading=true;
     // Both pointer intent and activation share the prepared CDN URL and decode.
-    void editorStore.predictListHero(title).finally(()=>{listHeroLoading=false;});
+    const list=button.closest<HTMLElement>('[data-virtual-list]');
+    void editorStore.predictListHero(title,list?listArtworkRoute(list):'direct').finally(()=>{listHeroLoading=false;});
   };
   document.addEventListener('pointerdown',event=>{
     if(event.pointerType!=='mouse'||event.button!==0)return;

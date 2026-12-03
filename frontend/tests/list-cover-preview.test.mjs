@@ -12,7 +12,7 @@ test('plain row clicks retain the hovered cover while links and controls dismiss
   const source=readFileSync(new URL('../src/lib/list-cover-preview.ts',import.meta.url),'utf8')
     .replace(/^import .*\r?\n/gm,'').replace('export function','function');
   const handlers=new Map(),preview={hidden:true,style:{},querySelector:()=>new PreviewImage()};
-  const row={dataset:{},contains:()=>false,
+  const row={dataset:{},contains:()=>false,closest:()=>null,
     querySelector:()=>({dataset:{previewSrc:'/poster.jpg'},querySelector:()=>null,getBoundingClientRect:()=>({left:250,right:290,top:100,height:40})})};
   const target=(interactive=false)=>({closest:selector=>selector==='.entry-row'?row:
     selector==='a,button,input,select,textarea,[role="button"]'&&interactive?{}:null});
@@ -60,7 +60,7 @@ test('expanding seasons preserves the hovered poster through layout scrolling an
     .replace(/^import .*\r?\n/gm,'').replace('export function','function');
   const handlers=new Map(),windowHandlers=new Map(),posters=[];
   const preview={hidden:true,style:{},querySelector:()=>new PreviewImage()};
-  const row=poster=>({dataset:{},contains:()=>false,matches:()=>true,
+  const row=poster=>({dataset:{},contains:()=>false,matches:()=>true,closest:()=>null,
     querySelector:()=>({dataset:{previewSrc:poster},querySelector:()=>null,getBoundingClientRect:()=>({left:250,right:290,top:100,height:40})})});
   const series=row('/series.jpg'),season=row('/season.jpg');
   const toggle={closest:selector=>selector==='.entry-row'?series:selector==='[data-season-toggle]'?toggle:null};
@@ -108,7 +108,7 @@ test('a ready row poster appears immediately and only the active row can upgrade
     const thumbnail={dataset:{previewSrc:poster},
       querySelector:()=>({complete:true,naturalWidth:90,currentSrc:`/small${poster}`}),
       getBoundingClientRect:()=>({left:250,right:290,top:100,height:40})};
-    const row={contains:()=>false,querySelector:()=>thumbnail};
+    const row={contains:()=>false,closest:()=>null,querySelector:()=>thumbnail};
     return {closest:()=>row};
   };
   const context={

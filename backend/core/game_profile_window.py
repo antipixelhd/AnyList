@@ -120,6 +120,7 @@ async def window(db, username, viewer, *, status, sort, q, genre, year, favorite
     header = dict(id=row.id, username=row.username, display_name=row.username, owner=row.owner,
                   following=row.following, follows_you=row.follows_you, combine_lists=row.combine_lists is not False,
                   has_avatar=row.has_avatar, background_crop=row.background_crop, profile_color=row.profile_color or '#3db4f2',
+                  image_cache_enabled=bool(row.image_cache_enabled),
                   background_url=configured_background_url(profile, SimpleNamespace(image_cache_enabled=row.image_cache_enabled)))
     counts = row.counts or {}
     presentation = list_categories.resolve(preferences={'list_categories': {'game': row.categories}}, counts=counts)

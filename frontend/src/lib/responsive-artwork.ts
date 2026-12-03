@@ -39,7 +39,33 @@ interface ParsedArtwork {
 const TMDB_HOST = "image.tmdb.org";
 const TVDB_HOST = "artworks.thetvdb.com";
 const PROXY_PREFIX = "/api/proxy/media/image/";
+const CACHE_PROVIDERS = [
+  ['igdb','images.igdb.com',/^\/igdb\/image\/upload\/t_[A-Za-z0-9_]+\/[A-Za-z0-9_]+\.(?:jpg|png|webp)$/],
+  ['steamgriddb','cdn2.steamgriddb.com',/^\/(?:file\/sgdb-cdn\/)?(?:hero|hero_thumb|grid|thumb)\/[a-fA-F0-9]+\.(?:jpg|png|webp)$/],
+  ['metahub','images.metahub.space',/^\/background\/(?:high|medium|small)\/tt\d+\/img$/],
+  ['imdb','m.media-amazon.com',/^\/images\/M\/[A-Za-z0-9_@+-]+\._V1[A-Za-z0-9_@,+-]*\.(?:jpg|jpeg|png)$/],
+] as const;
 
+export function listArtworkRoute(root:HTMLElement):ArtworkRoute {
+  return root.dataset.imageCache==='true'?'proxy':'direct';
+}
+
+function providerCacheSource(source:string,route:ArtworkRoute) {
+  if(route!=='proxy'||!source.startsWith('https://')||!URL.canParse(source))return source;
+  const url=new URL(source);
+  if(url.search||url.hash||url.username||url.password)return source;
+  const provider=CACHE_PROVIDERS.find(([,host,pattern])=>url.host===host&&pattern.test(url.pathname));
+  return provider?`${PROXY_PREFIX}${provider[0]}${url.pathname}`:source;
+}
+
+export function cacheArtworkSource(source:string,route:ArtworkRoute) {
+  if(route!=='proxy')return source;
+  const tmdb=/^https:\/\/image\.tmdb\.org\/t\/p\/(w\d+|original)(\/[^?#]+)$/.exec(source);
+  if(tmdb&&(tmdb[1]==='original'||candidateWidths(tmdb[1]).length))return `${PROXY_PREFIX}${tmdb[1]}${tmdb[2]}`;
+  const tvdb=/^https:\/\/artworks\.thetvdb\.com(\/[^?#]+)$/.exec(source);
+  if(tvdb)return `${PROXY_PREFIX}tvdb${tvdb[1]}`;
+  return providerCacheSource(source,route);
+}
 function suffixWithQuery(pathname: string, search = "", hash = "") {
   return `${pathname}${search}${hash}`;
 }
@@ -51,6 +77,8 @@ function parseArtwork(path: string): ParsedArtwork {
   // they remain one source URL.
   if (path.startsWith(PROXY_PREFIX)) {
     const remainder = path.slice(PROXY_PREFIX.length);
+    const provider=CACHE_PROVIDERS.find(([key])=>remainder.startsWith(key+'/'));
+    if(provider)return parseArtwork(`https://${provider[1]}${remainder.slice(provider[0].length)}`);
     const match = /^(w\d+|h\d+|original)(\/[^?#]*)?(\?[^#]*)?(#.*)?$/i.exec(remainder);
     if (match) {
       return {
@@ -166,9 +194,9 @@ export function responsiveArtwork(
   const route=options.route==='proxy'?'proxy':'direct';
   if(parsed.kind==='imdb'){
     const original=`https://m.media-amazon.com${parsed.suffix}`;
-    const url=(width:number)=>original.replace(/_\.(jpg|jpeg|png)$/,`_QL75_UX${width}_.$1`);
+    const url=(width:number)=>providerCacheSource(original.replace(/_\.(jpg|jpeg|png)$/, `_QL75_UX${width}_.$1`),route);
     const width=widthFromSize(options.size||'w500');
-    if(options.size==='original')return {src:original};
+    if(options.size==='original')return {src:providerCacheSource(original,route)};
     const bucket=width!=null&&width<=185?185:width!=null&&width<=342?342:780;
     return {src:url(bucket),...(options.sizes?{sizes:options.sizes,
       srcset:[185,342,780].map(value=>`${url(value)} ${value}w`).join(', ')}:{})};
@@ -176,14 +204,14 @@ export function responsiveArtwork(
   if(parsed.kind==='igdb'){
     const width=widthFromSize(options.size||'w500');
     const bucket=options.size==='original'?'1080p':width!=null&&width<=185?'cover_small_2x':width!=null&&width<=500?'cover_big_2x':'720p';
-    const url=(size:string)=>`https://images.igdb.com/igdb/image/upload/t_${size}${parsed.suffix}`;
+    const url=(size:string)=>providerCacheSource(`https://images.igdb.com/igdb/image/upload/t_${size}${parsed.suffix}`,route);
     return {src:url(bucket),...(options.compactIgdbCover&&options.sizes?{sizes:options.sizes,
       srcset:`${url('cover_small_2x')} 180w, ${url('cover_big_2x')} 528w`}:{})};
   }
   if (parsed.kind === "tvdb") {
     return {src:route==='proxy'?`${PROXY_PREFIX}tvdb${parsed.suffix??''}`:`https://${TVDB_HOST}${parsed.suffix??''}`};
   }
-  if (parsed.kind !== "tmdb") return { src: parsed.raw };
+  if (parsed.kind !== "tmdb") return { src: providerCacheSource(parsed.raw,route) };
 
   const size = options.size ?? "w500";
   const src = buildUrl(route, size, parsed.suffix ?? "");

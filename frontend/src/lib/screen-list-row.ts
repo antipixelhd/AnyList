@@ -33,7 +33,7 @@ export function screenListEditorTitle(state:ListState):EditorTitle{
     backdrop,backdrop_fallbacks,background_status,year,genres,release_date,progress_positions,editor_progress,editor_library,favorite,entry};
 }
 
-export function paintScreenListRow(container:HTMLElement,state:ListState,template:HTMLTemplateElement,acknowledge=false){
+export function paintScreenListRow(container:HTMLElement,state:ListState,template:HTMLTemplateElement,acknowledge=false,route:import('./responsive-artwork').ArtworkRoute='direct'){
   const {id,type,title}=state;
   const season=state.list_season;
   const expandable=type==='series'&&!season;
@@ -54,7 +54,7 @@ export function paintScreenListRow(container:HTMLElement,state:ListState,templat
     let image=cover.querySelector<HTMLImageElement>('img.entry-cover');
     if(path){
       if(!image){image=document.createElement('img');image.className='entry-cover';image.loading='lazy';image.alt='';cover.querySelector('.entry-cover')!.replaceWith(image);}
-      applyResponsiveArtwork(image,path,coverOptions);
+      applyResponsiveArtwork(image,path,{...coverOptions,route});
     }else if(image){const empty=document.createElement('span');empty.className='entry-cover';image.replaceWith(empty);}
     cover.dataset.artworkPath=cover.dataset.previewSrc=path;
   }

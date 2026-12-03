@@ -32,13 +32,14 @@ ALLOWED_SIZES = {"w92", "w154", "w185", "w300", "w342", "w500", "w780", "w1280",
 # path alone identifies the image. Stored under image_cache/tvdb/<path>.
 TVDB_SIZE = "tvdb"
 ARTWORK_ORIGINS={'igdb':'https://images.igdb.com','steamgriddb':'https://cdn2.steamgriddb.com',
-    'metahub':'https://images.metahub.space'}
+    'metahub':'https://images.metahub.space','imdb':'https://m.media-amazon.com'}
 
 
 def valid_artwork_path(size,path):
     patterns={'igdb':r'/igdb/image/upload/t_[A-Za-z0-9_]+/[A-Za-z0-9_]+\.(?:jpg|png|webp)',
-        'steamgriddb':r'/(?:hero|grid)/[a-fA-F0-9]+\.(?:jpg|png|webp)',
-        'metahub':r'/background/(?:high|medium|small)/tt[0-9]+/img'}
+        'steamgriddb':r'/(?:file/sgdb-cdn/)?(?:hero|hero_thumb|grid|thumb)/[a-fA-F0-9]+\.(?:jpg|png|webp)',
+        'metahub':r'/background/(?:high|medium|small)/tt[0-9]+/img',
+        'imdb':r'/images/M/[A-Za-z0-9_@+-]+\._V1[A-Za-z0-9_@,+-]*\.(?:jpg|jpeg|png)'}
     return bool(size in patterns and re.fullmatch(patterns[size],path))
 
 
@@ -250,7 +251,12 @@ async def pre_cache_all_collected(db):
     images_to_cache: set[tuple[str,str]] = set()
     def queue(url, preferred_size):
         size, path = parse_image_url(url)
-        if size and path: images_to_cache.add((TVDB_SIZE if size == TVDB_SIZE else preferred_size, path))
+        if not size or not path:
+            return
+        if size == 'metahub':
+            path = re.sub(r'^/background/(?:high|medium)/', '/background/small/', path)
+        bucket = size if size == TVDB_SIZE or size in ARTWORK_ORIGINS else preferred_size
+        images_to_cache.add((bucket, path))
 
     # Include current tracking entries as well as legacy collections. Read
     # only the small curated image fields, never whole provider documents.

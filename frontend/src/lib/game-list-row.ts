@@ -6,7 +6,7 @@ import {setFeedbackText} from './state-feedback';
 import type {ListState} from './profile-list-index';
 
 /** Share the SSR row template, icons and table styling with appended rows. */
-export function paintGameListRow(row:HTMLElement,state:ListState,template:HTMLTemplateElement,acknowledge=false){
+export function paintGameListRow(row:HTMLElement,state:ListState,template:HTMLTemplateElement,acknowledge=false,route:import('./responsive-artwork').ArtworkRoute='direct'){
   const id=state.subject.catalogue_id;
   Object.assign(row.dataset,{listEntry:String(id),entryStatus:state.status||'',title:state.title,
     score:String(state.score??-1),hours:String(state.total_seconds??-1),updated:state.updated_at||'',
@@ -32,7 +32,7 @@ export function paintGameListRow(row:HTMLElement,state:ListState,template:HTMLTe
   if(holder.dataset.artworkPath!==(state.image_url||'')||artwork.tagName!==(state.image_url?'IMG':'SPAN')){
     if(state.image_url){
       if(artwork.tagName!=='IMG'){const image=document.createElement('img');image.className='entry-cover';image.alt='';image.loading='lazy';artwork.replaceWith(image);artwork=image;}
-      applyResponsiveArtwork(artwork as HTMLImageElement,state.image_url,{size:'w185',sizes:'44px',route:'direct'});
+      applyResponsiveArtwork(artwork as HTMLImageElement,state.image_url,{size:'w185',sizes:'44px',route});
     }else if(artwork.tagName!=='SPAN'){const empty=document.createElement('span');empty.className='entry-cover';artwork.replaceWith(empty);}
     holder.dataset.artworkPath=holder.dataset.previewSrc=state.image_url||'';
   }
