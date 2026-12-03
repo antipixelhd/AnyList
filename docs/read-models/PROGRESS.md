@@ -369,7 +369,9 @@
 
 ## 2.6.3 Statistics snapshot delivery
 
-**Status** Awaiting manual approval. Started after the owner's approval of 2.6.2.
+**Status** Complete. The owner explicitly approved 2.6.3 on 2026-12-03.
+
+- Approval covers deployed Statistics delivery [`051602de`](https://github.com/antipixelhd/AnyList/commit/051602de62d48dbfdd396053dd4861d528a9c56f) and the [verification checkpoint](#2633-statistics-delivery-consolidation). Next start 2.6.4 by tracing the current Followers and Following reads, counts, and follow/unfollow writes.
 
 - Kept the existing scheduled Screen and Games workers and the explicit Screen refresh lease. The settled Screen endpoint now selects current authorization, generation and only the requested scope in one read-only SQL statement. Previously the owner path issued separate profile, preferences, state and snapshot queries and attempted an insert on each read. Missing state is admitted once. A readable old Screen generation stays visible during refresh.
 - Repeated Games reads no longer update already-due or leased state. A worker rebuilds an incomplete cached overview instead of treating it as current. A source change that already purges a snapshot still takes effect immediately.
@@ -433,7 +435,7 @@
 
 ### 2.6.3.3 Statistics delivery consolidation
 
-**Status** Awaiting manual approval for 2.6.3. The owner requested removal of excess Statistics reads before approval.
+**Status** Complete. Owner approval is recorded under [2.6.3 Statistics snapshot delivery](#263-statistics-snapshot-delivery).
 
 - Games uses the same profile context query as Screen and projects the profile, current visibility, viewer relationships, category settings, and selected prepared section together. Signed-in direct Statistics pages load one scoped page-context response behind one live session validation. Anonymous Screen and the existing data endpoints still serve their existing callers.
 - Direct entry waits for navigation intent or exposure before opening the other Statistics domain or unrelated profile panels. First opens still use their bounded data response, and cached scopes and sorts still render locally. Live notifications and viewer settings belong to the shared page shell, library availability to [2.6.5](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state), and detail session delivery to [2.7.6](2.7-home.md). Include shared shell costs in [2.9](2.9-verification.md).
@@ -443,6 +445,12 @@
 - Anonymous Series Statistics returned 200. Anonymous Games page and proxy requests redirected to sign-in. Six tab switches kept whole-card entrance motion. Eight desktop and mobile-width normal and hard refreshes preserved visible order, wording, and 350 px scroll with zero reload entrance motion. Replay frames are local in `tmp/stats-delivery-refresh-after.json`.
 - A paired disposable ASGI probe with 16 samples per arm and equal Statistics responses measured median service time at 18.3→13.3 ms for Screen and 28.7→17.3 ms for Games. The merged upstream response added 41 uncompressed bytes for the envelope. Recom­pressed beta HTML differed by at most 4 bytes in the direct smoke. Three-request public beta TTFB medians were 14–39 ms higher in the quiet post-deploy sample. This short unpaired network comparison establishes no latency gain. Repeat at controlled concurrency in 2.9. Raw timings are local in `tmp/stats-delivery-paired-route.json` and `tmp/stats-direct-page-{before,after-quiet}.json`.
 - For owner inspection, open [Screen Statistics](https://beta.anylist.win/user/antipixel/stats) and [Games Statistics](https://beta.anylist.win/user/antipixel/stats/games). With Network filtered to Statistics and the pointer away from navigation, Overview should issue no secondary Statistics request. Open Games Developers once, sort twice, and return after visiting Publishers. Expect one Stats request for each new section and zero for sorting or returning. Await explicit 2.6.3 approval before proceeding.
+
+## 2.6.4 Followers and Following
+
+**Status** Planned. Next after the owner's approval of 2.6.3.
+
+- Trace the Social panel, follower and following counts, and canonical follow writes against the [profile plan](2.6-profile.md). Establish a baseline for owner and visitor reads before implementing prepared membership and batched rebuilds. Keep the current viewer's relationship and privacy checks live. Verify the deployed Social panel and obtain owner approval before starting 2.6.5.
 
 ## 2.6.5 Viewer-state cache evaluation
 
