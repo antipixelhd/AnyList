@@ -59,8 +59,7 @@ async def profile_header(db, user, owner, viewer):
         owner=owner, following=following, follows_you=follows_you, combine_lists=combined is not False)
 
 
-async def screen_window_context(db, username, viewer):
-    """Load current profile access, header and screen categories in one statement."""
+def profile_context_query(username, viewer):
     from models.follows import Follow
     from models.tracking import TrackingPreferences
 
@@ -69,16 +68,19 @@ async def screen_window_context(db, username, viewer):
     following = select(Follow.id).where(Follow.follower_id == viewer_id, Follow.following_id == User.id).exists()
     follows_you = select(Follow.id).where(Follow.follower_id == User.id, Follow.following_id == viewer_id).exists()
     combined = select(TrackingPreferences.combine_lists).where(TrackingPreferences.user_id == User.id).scalar_subquery()
-    row = (await db.execute(select(User.id, User.username, profile.privacy_level, profile.bio, profile.profile_color,
+    return select(User.id, User.username, profile.privacy_level, profile.bio, profile.profile_color,
         profile.avatar_path, profile.background_url, profile.background_crop, UserSettings.preferences,
         GlobalSettings.enable_logged_out_navigation, GlobalSettings.image_cache_enabled, GlobalSettings.show_anime,
         following.label('following'), follows_you.label('follows_you'), combined.label('combined')
     ).select_from(User).outerjoin(profile, profile.user_id == User.id
     ).outerjoin(UserSettings, UserSettings.user_id == User.id
-    ).outerjoin(GlobalSettings, GlobalSettings.id == 1).where(User.username == username))).one_or_none()
+    ).outerjoin(GlobalSettings, GlobalSettings.id == 1).where(User.username == username)
+
+
+def authorize_profile_context(row, viewer):
     if row is None:
         raise HTTPException(404, 'Profile not found')
-    owner = viewer_id == row.id
+    owner = bool(viewer and viewer.id == row.id)
     if not owner and row.privacy_level != PrivacyLevel.public:
         raise HTTPException(403, 'This profile is private')
     if not viewer and not row.enable_logged_out_navigation:
@@ -88,6 +90,13 @@ async def screen_window_context(db, username, viewer):
                   profile_color=row.profile_color or '#3db4f2', background_crop=row.background_crop,
                   background_url=background, has_avatar=bool(row.avatar_path), owner=owner, following=row.following,
                   follows_you=row.follows_you, combine_lists=row.combined is not False)
+    return header
+
+
+async def screen_window_context(db, username, viewer):
+    """Load current profile access, header and screen categories in one statement."""
+    row = (await db.execute(profile_context_query(username, viewer))).one_or_none()
+    header = authorize_profile_context(row, viewer)
     return header, row.preferences, bool(row.show_anime)
 
 

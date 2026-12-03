@@ -20,12 +20,12 @@ TABLES = {
     'users', 'user_profiles', 'tracking_preferences', 'global_settings', 'shows', 'media',
     'tracked_entries', 'media_favorites', 'follows', 'tracking_activity', 'catalogue_entities', 'catalogue_identities',
     'game_favorites', 'game_entries', 'game_child_states', 'game_achievements', 'game_achievement_unlocks',
-    'watch_events', 'game_activity', 'user_settings',
+    'watch_events', 'game_activity', 'user_settings', 'catalogue_legacy_links',
 }
 
 
 async def measure(url, tracked, screen, games, runs, compare, overview):
-    from fastapi import Response
+    from fastapi import BackgroundTasks, Response
     from fastapi.encoders import jsonable_encoder
     from models import Base, GlobalSettings, Media, User, UserProfileData
     from models.base import MediaType, PrivacyLevel
@@ -46,6 +46,7 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
             await conn.run_sync(lambda sync: Base.metadata.create_all(
                 sync, tables=[table for table in Base.metadata.sorted_tables if table.name in TABLES],
             ))
+            await conn.run_sync(install_favorite_capture)
         async with session.begin() as db:
             owner = User(id=1, username='favorites-benchmark', email='favorites@example.test', api_key='favorites-bench', games_access=True)
             db.add_all([owner, GlobalSettings(id=1, show_anime=False)])
@@ -128,7 +129,8 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
         if compare:
             from routers.tracking import people_favorites
             new, actual = await samples(
-                lambda: call(people_favorites, response=Response(), show_screen=True, show_games=True, game_offset=0),
+                lambda: call(people_favorites, response=Response(), background=BackgroundTasks(),
+                             show_screen=True, show_games=True, game_offset=0),
                 lambda payload: fingerprint(
                     payload['profile'], payload['screen'],
                     [(item['id'], item['title'], item['poster']) for item in payload['games']['items']], payload['games']['total'],
@@ -136,6 +138,7 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
             )
             assert actual == expected, 'Favorites membership, order, artwork or header changed'
             from dependencies import get_optional_user_or_api_key
+            from core import profile_favorites
             from db import get_db
             from fastapi import FastAPI
             import httpx
@@ -158,6 +161,18 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
                 assert FavoriteOrderBody(media_ids=list(range(screen))).media_ids == list(range(screen))
                 response = await client.get(path)
                 assert response.status_code == 200 and response.headers['cache-control'] == 'private, no-store'
+                live = response.json()
+                profile_favorites.settings.profile_favorites_read_model = True
+                assert (await client.get(path)).json() == live
+
+                async def prepared_read():
+                    before = statements
+                    result = await client.get(path)
+                    assert result.status_code == 200 and statements - before == 1
+                    return result.json()
+
+                prepared, _ = await samples(prepared_read, lambda payload: payload)
+                assert await prepared_read() == live
                 assert (await client.get(path, params={'show_screen': False, 'show_games': False})).json() == {
                     'profile': expected[0], 'screen': [], 'games': None,
                 }
@@ -170,6 +185,29 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
                 public = await client.get(path, params={'show_screen': False})
                 assert public.status_code == 200 and len(public.json()['screen']) == screen
                 assert public.json()['games'] is None
+
+                async def revisions():
+                    async with session() as db:
+                        return dict((await db.execute(text("""
+                            SELECT variant, revision FROM read_model_documents
+                            WHERE namespace = 'profile_favorites' AND identity = '1'
+                        """))).all())
+
+                before = await revisions()
+                async with session.begin() as db:
+                    prefs = await db.get(TrackingPreferences, owner.id)
+                    prefs.favorite_order = list(reversed(prefs.favorite_order))
+                reordered = await client.get(path)
+                assert reordered.json()['screen'][0]['id'] == 1
+                after = await revisions()
+                assert after == {'screen': before['screen'] + 1, 'game': before['game']}
+                async with session.begin() as db:
+                    favorite = await db.get(GameFavorite, (owner.id, games))
+                    favorite.position = 0
+                viewer = owner
+                assert (await client.get(path)).json()['games']['items'][0]['id'] == games
+                assert await revisions() == {'screen': after['screen'], 'game': after['game'] + 1}
+                viewer = User(id=2, username='visitor', games_access=False)
                 async with session.begin() as db:
                     from core.media_images import IMAGE_POLICY_VERSION
 
@@ -181,18 +219,35 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
                 visible = {item['id']: item for item in (await client.get(path)).json()['screen']}
                 assert 1 in visible and 2 not in visible and visible[3]['poster'] == '/selected.jpg'
                 async with session.begin() as db:
+                    settings = await db.get(GlobalSettings, 1)
+                    settings.show_anime = True
+                before = statements
+                assert 2 in {item['id'] for item in (await client.get(path)).json()['screen']}
+                assert statements - before == 1
+                async with session.begin() as db:
                     profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == owner.id))
                     profile.privacy_level = PrivacyLevel.private
                 assert (await client.get(path)).status_code == 403
                 viewer = owner
                 assert (await client.get(path)).status_code == 200
-            report.update(focused=new, matching=True)
+                profile_favorites.settings.profile_favorites_read_model = False
+            report.update(focused=new, prepared=prepared, matching=True)
         print(json.dumps(report), flush=True)
     finally:
         await engine.dispose()
         async with admin.begin() as conn:
             await conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         await admin.dispose()
+
+
+def install_favorite_capture(connection):
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from migrations.versions import mt108_read_model_foundation, mt119_profile_favorite_sources
+
+    with Operations.context(MigrationContext.configure(connection)):
+        mt108_read_model_foundation.upgrade()
+        mt119_profile_favorite_sources.upgrade()
 
 
 async def main():

@@ -726,6 +726,7 @@ async def person_social(
 async def people_favorites(
     username: str,
     response: Response,
+    background: BackgroundTasks,
     db: Annotated[AsyncSession, Depends(get_db, scope="function")],
     viewer: Annotated[User | None, Depends(get_optional_user_or_api_key)],
     show_screen: bool = True,
@@ -733,10 +734,12 @@ async def people_favorites(
     game_offset: Annotated[int, Query(ge=0)] = 0,
 ):
     from core.game_access import allowed as games_allowed
-    from core.profile_favorites import game_cards, screen_cards
+    from core.profile_favorites import enabled, game_cards, read_prepared, screen_cards
     from core.tracking_access import profile_header
 
     response.headers['Cache-Control'] = 'private, no-store'
+    if enabled():
+        return await read_prepared(db, background, username, viewer, show_screen, show_games, game_offset)
     user, owner = await profile_access(db, username, viewer)
     profile = await profile_header(db, user, owner, viewer)
     screen = await screen_cards(db, user.id, await anime_is_visible(db)) if show_screen or not owner else []

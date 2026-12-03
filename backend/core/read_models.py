@@ -73,11 +73,11 @@ _READ_QUERY = """
         LEFT JOIN read_model_source_revisions AS source USING (scope, source_id)
     ) AS validity
     WHERE (document.namespace, document.identity, document.schema_version)
-        = (:namespace, :identity, :schema_version)
+        = (:namespace, {identity}, :schema_version)
       AND NOT validity.deleted
 """
-_READ = text(_READ_QUERY + ' AND document.variant = :variant')
-_READ_VARIANTS = text(_READ_QUERY + ' AND NOT validity.stale AND document.variant IN :variants').bindparams(
+_READ = text(_READ_QUERY.format(identity=':identity') + ' AND document.variant = :variant')
+_READ_VARIANTS = text(_READ_QUERY.format(identity=':identity') + ' AND NOT validity.stale AND document.variant IN :variants').bindparams(
     bindparam('variants', expanding=True))
 
 
@@ -143,6 +143,14 @@ def current_document(key: DocumentKey):
     """Revision-checked document selectable for readers that co-load local inputs."""
     document = _READ.bindparams(**asdict(key)).columns(payload=JSONB, revision=BigInteger, stale=Boolean).subquery()
     return select(document.c.payload, document.c.revision).where(document.c.stale.is_(False))
+
+
+def current_profile_document(namespace: str, variant: str, schema_version: int):
+    """Join a revision-checked document to a query whose owner is users.id."""
+    query = _READ_QUERY.format(identity='CAST(users.id AS text)')
+    return text(query + ' AND NOT validity.stale AND document.variant = :variant').bindparams(
+        namespace=namespace, variant=variant, schema_version=schema_version,
+    ).unique_params().columns(payload=JSONB, revision=BigInteger, stale=Boolean).lateral()
 
 
 async def read_current_variants(db: AsyncSession, namespace: str, identity: str, schema_version: int,

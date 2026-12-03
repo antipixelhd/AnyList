@@ -337,6 +337,14 @@
 - Pushed implementation at [`7f62be70`](https://github.com/antipixelhd/AnyList/commit/7f62be70). The [beta deployment](https://github.com/antipixelhd/AnyList/actions/runs/47027070751) reached the installed deployment entry point. The public Favorites page returned HTTP 200. GitHub then rate-limited the run status check, so the active revision was not confirmed. Check the deployment result and verify the revision before attributing any beta smoke to this commit.
 - No manual approval applies to this intermediate checkpoint. Next implement [2.6.2.2](2.6-profile.md#262-profile-overview-and-favorites-implementation-steps) by comparing the live movie and series summary fields used by the Overview with the scheduled snapshot and choosing independently invalidated prepared sections. Extend the fixture with watch history and activity before claiming parity. Reserve the beta visual owner gate for the delivered Overview and Favorites.
 
+### 2.6.2.2 Prepared Favorites
+
+**Status** In progress. The Favorites endpoint is implemented and verified locally. The Overview sections and owner gate are pending.
+
+- The existing Favorites endpoint now co-loads authorized profile context and independent Screen and Games documents. The settled route uses one SQL statement, down from seven at `7f62be70` and eight at `68054519`. Games pages are sliced in PostgreSQL. Session validation is outside the measured statement. The prepared caps are 1,000 cards and 256 KiB per section. Missing or stale documents use the authorized live path and admit a bounded publisher. Oversized sections keep the live path. Roll back delivery with `PROFILE_FAVORITES_READ_MODEL=false`.
+- Migration `mt119_profile_favorite_sources` applied on disposable PostgreSQL. The [Favorites route benchmark](../../scripts/benchmark_favorites.py) passed both the 500- and 10,000-tracked-title fixtures with identical JSON at 1,826 and 48,955 bytes. The ASGI checks measured one settled statement and passed cold fallback, pagination beyond the end, immediate privacy and anime visibility, and preservation of the untouched section revision during each reorder. Warm ASGI medians were 12.4 ms and 28.1 ms in the local fixture. No owner approval is due at this checkpoint.
+- Next verify the beta deployment and its migration head, then prepare the Overview summaries and activity with independently scoped revisions. Compare the exact live metrics and activity semantics using watch-history fixtures before replacing their current reads.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.
