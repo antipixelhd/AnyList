@@ -369,12 +369,14 @@
 
 ## 2.6.3 Statistics snapshot delivery
 
-**Status** In progress. Started after the owner's approval of 2.6.2.
+**Status** Awaiting manual approval. Started after the owner's approval of 2.6.2.
 
 - Kept the existing scheduled Screen and Games workers and the explicit Screen refresh lease. The settled Screen endpoint now selects current authorization, generation and only the requested scope in one read-only SQL statement. Previously the owner path issued separate profile, preferences, state and snapshot queries and attempted an insert on each read. Missing state is admitted once. A readable old Screen generation stays visible during refresh.
 - Repeated Games reads no longer update already-due or leased state. A worker rebuilds an incomplete cached overview instead of treating it as current. A source change that already purges a snapshot still takes effect immediately.
 - Sol approved in two GPT-6.2-Sol rounds. S1 tightened the Games readiness and worker skip check and added recovery coverage. S2 removed the unused settings JSON join from the single Screen statement.
-- Next verify the deployed revision and compare Screen and Games section opens and reloads with the signed-in baseline. Keep 2.6.4 paused until explicit Statistics approval.
+- Focused PostgreSQL runs passed, including authorization and guest denial, old and incompatible Screen generations, explicit refresh, incomplete Games recovery, one-statement Screen scope delivery and no Games writes while already due. These fixtures cover missing or due snapshots without changing live beta history.
+- Beta deployed [`f0bb4f6f`](https://github.com/antipixelhd/AnyList/commit/f0bb4f6f) with both services healthy. No schema migration was needed. Signed-in desktop and mobile checks on the [Screen](https://beta.anylist.win/user/antipixel/stats) and [Games](https://beta.anylist.win/user/antipixel/stats/games) pages matched the previous generation on direct entries, reload and direct Genres entry. First and repeated Overview and Genres switches passed. Settled reloads logged 19–30 ready frames and zero pending frames. Screen section changes reuse the loaded scope. Games can fetch a section on exposure, and the Statistics UI also prefetches across domains. The browser trace observed the corresponding Screen and Games statistics endpoints. The API computes no provider work on these reads. Anonymous Screen returned 200 and anonymous Games returned 401.
+- To inspect, open the deployed Screen Stats, switch from Overview to Genres, then repeat under Games. Reload either page. The settled cards should appear without a Preparing statistics flash. The explicit refresh remains available from the account's List settings. Next record explicit 2.6.3 approval, mark it complete, and resume at 2.6.4.
 
 ## 2.6.5 Viewer-state cache evaluation
 
