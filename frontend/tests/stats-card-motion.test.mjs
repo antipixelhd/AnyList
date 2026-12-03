@@ -27,10 +27,8 @@ test('sorting moves visible matches and reveals replacements in place', t => {
     };
   }
   globalThis.innerHeight = 900;
-  globalThis.getComputedStyle = card => ({ opacity: animations.some(animation => animation.name === card.name && !animation.cancelled) ? '.9' : '1' });
   t.after(() => {
     delete globalThis.innerHeight;
-    delete globalThis.getComputedStyle;
   });
   const reduced = Object.assign(new EventTarget(), { matches: false });
   const controller = new AbortController();
@@ -42,16 +40,16 @@ test('sorting moves visible matches and reveals replacements in place', t => {
   assert(animations.every(animation => animation.startTime === 125));
   assert(animations.every(animation => animation.timing.easing === 'cubic-bezier(.3,.12,.24,1)'));
   assert.deepEqual(animations.map(a => [a.name, a.frames[0], a.timing.duration]), [
-    ['second', { transform: 'translate(0px, 270px)', opacity: 1 }, 360],
-    ['offscreen', { transform: 'translate(0px, 4px)', opacity: .78 }, 300],
-    ['replacement', { transform: 'translate(0px, 4px)', opacity: .78 }, 300],
+    ['second', { transform: 'translate(0px, 270px)' }, 360],
+    ['offscreen', { transform: 'translate(0px, 4px)' }, 300],
+    ['replacement', { transform: 'translate(0px, 4px)' }, 300],
   ]);
   update([second, offscreen, replacement, extra], true);
   assert.equal(animations.length, 3);
   assert.equal(animations[0].cancelled, false);
   update([replacement, second, offscreen, extra], true);
   assert(animations.slice(0, 3).every(animation => animation.cancelled));
-  assert.equal(animations[3].frames[0].opacity, .9);
+  assert(animations.every(animation => animation.frames.every(frame => !('opacity' in frame))));
   reduced.matches = true;
   reduced.dispatchEvent(new Event('change'));
   assert(animations.every(animation => animation.cancelled));

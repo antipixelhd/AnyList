@@ -268,7 +268,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     if(panelActive(root)&&enteredView!==paintedView){
       enteredView=paintedView;
       node(`[data-stats-panel="${section}"]`).querySelectorAll<HTMLElement>('[data-stats-enter]').forEach(
-        element => settleNavigationContent(element,'tab',events.signal,4,!element.matches('.stats-genre-card')),
+        element => settleNavigationContent(element,'tab',events.signal,4,false),
       );
     }
     syncLinks();updateDomainControls(true);
@@ -326,7 +326,6 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     tooltips.forEach(tooltip => tooltip.dismiss());
     pies.forEach(chart => { chart.tooltip?.setActiveElements([], {x:0,y:0}); chart.setActiveElements([]); chart.draw(); });
     section=statisticsSection(domain,next);root.dataset.section=section;root.dataset.statsPanelSection=statisticsPanel(section);page=1;
-    node('[data-stats-heading]').textContent = statisticsSectionLabel(section);
     if(push)syncUrl(true);
     syncLinks();updateDomainControls();
     // A section is committed with its data in one task. Keep the outgoing
@@ -408,10 +407,10 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   function updateDomainControls(commit=false){
     root.dataset.domain=domain;root.dataset.section=section;root.dataset.statsPanelSection=statisticsPanel(section);root.dataset.statsRankOffset='0';
     root.querySelectorAll<HTMLButtonElement>('.profile-section-selector [data-section]').forEach(button=>{const selected=button.closest<HTMLElement>('[data-statistics-domain]')?.dataset.statisticsDomain===domain&&button.dataset.section===section;button.classList.toggle('is-selected',selected);button.setAttribute('aria-pressed',String(selected));});
-    node('[data-stats-heading]').textContent=node<HTMLButtonElement>(`[data-statistics-domain="${domain}"] [data-section="${section}"]`).textContent||'Overview';
+    if(!commit)return;
+    node('[data-stats-heading]').textContent=statisticsSectionLabel(section);
     node('[data-screen-media]').hidden=domain==='game';
     root.querySelectorAll<HTMLElement>('[data-overview-media]').forEach(link=>{if(link.dataset.overviewMedia===media)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
-    if(!commit)return;
     root.querySelectorAll<HTMLElement>('[data-chart-section="watch_years"] thead th').forEach(th=>{if(th.textContent==='Hours')th.hidden=domain==='game';});
     const titles:{[key:string]:string}={scores:'Scores',episode_counts:domain==='game'?'Recorded time':'Episode count',release_years:'Release year',watch_years:domain==='game'?'Completion year':'Watch year'};
     for(const key of chartKeys){node(`[data-chart-section="${key}"] h3`).textContent=titles[key];root.querySelectorAll<HTMLButtonElement>(`[data-chart="${key}"]`).forEach(button=>{if(button.dataset.metric==='titles')button.textContent=domain==='game'?'Games':'Titles';button.hidden=domain==='game'&&key==='watch_years'&&button.dataset.metric==='hours';});}

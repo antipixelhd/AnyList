@@ -1,7 +1,7 @@
 .stats-actors-toolbar { display:flex; justify-content:flex-end; gap:18px; flex-wrap:wrap; margin:-8px 0 30px; }
 .stats-actors-toolbar button:disabled { opacity:.4; cursor:default; }
 .stats-actors-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:30px; }
-.stats-actor-card { position:relative; background:rgba(11, 22, 34, 0.8); --actor-portrait-width:110px; --actor-inset:calc(var(--actor-portrait-width) + 44px); }
+.stats-actor-card { position:relative; --stats-card-surface:var(--bg); --actor-portrait-width:110px; --actor-inset:calc(var(--actor-portrait-width) + 44px); }
 .stats-actor-card .stats-genre-summary { padding-bottom:20px; }
 .stats-actor-card .stats-genre-summary dl { margin-left:var(--actor-inset); gap:16px; }
 .stats-actor-portrait { position:absolute; z-index:1; top:74px; left:24px; bottom:24px; width:var(--actor-portrait-width); border-radius:3px; overflow:hidden; color:var(--muted); background:var(--panel); }

@@ -1,7 +1,7 @@
 .stats-genres-toolbar { display:flex; justify-content:flex-end; margin:-8px 0 30px; }
 .stats-genres-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:30px; }
-.stats-genre-card { min-width:0; container-type:inline-size; background:var(--stats-plot); border-radius:6px; overflow:hidden; }
-.stats-genre-summary { padding:22px 24px 18px; background:color-mix(in srgb,var(--panel) 88%,transparent); }
+.stats-genre-card { --stats-card-surface:color-mix(in srgb,var(--panel) 72%,var(--bg)); --stats-card-summary:color-mix(in srgb,var(--panel) 88%,var(--stats-card-surface)); min-width:0; container-type:inline-size; background:var(--stats-card-surface); border-radius:6px; overflow:hidden; }
+.stats-genre-summary { padding:22px 24px 18px; background:var(--stats-card-summary); }
 .stats-genre-summary header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:20px; }
 .stats-genre-summary h3 { margin:0; min-width:0; font-size:2.4rem; font-weight:700; line-height:1.25; }
 .stats-genre-summary h3 a { color:var(--bright); text-decoration:none; transition:color 240ms ease; }
@@ -11,7 +11,7 @@
 .stats-genre-summary dl>div { display:flex; flex-direction:column-reverse; gap:4px; align-self:start; min-width:0; }
 .stats-genre-summary dt { font-size:1.4rem; line-height:1.4; color:var(--text); }
 .stats-genre-summary dd { margin:0; color:var(--bright); font-size:clamp(1.6rem,5cqi,2rem); font-weight:700; font-variant-numeric:tabular-nums; line-height:1.4; overflow-wrap:anywhere; }
-.stats-genre-posters { position:relative; padding:20px 24px; background:rgba(11, 22, 34, 0.8); }
+.stats-genre-posters { position:relative; padding:20px 24px; background:color-mix(in srgb,var(--bg) 80%,var(--stats-card-surface)); }
 .stats-genre-track { display:flex; gap:10px; overflow-x:auto; scrollbar-width:none; overscroll-behavior-x:contain; cursor:grab; touch-action:pan-x pan-y; }
 .stats-genre-track::-webkit-scrollbar { display:none; }
 .stats-genre-track.is-dragging { cursor:grabbing; user-select:none; }
@@ -39,6 +39,6 @@
 /* Share title, metric and poster rows without imposing fixed text heights. */
 .stats-genres-grid > .stats-genre-card { display:grid; container-type:normal; grid-template-rows:subgrid; grid-row:span 3; row-gap:0; }
 .stats-genres-grid > .stats-genre-card > .stats-genre-summary { display:contents; }
-.stats-genres-grid > .stats-genre-card > .stats-genre-summary :is(header,dl) { background:color-mix(in srgb,var(--panel) 88%,transparent); }
+.stats-genres-grid > .stats-genre-card > .stats-genre-summary :is(header,dl) { background:var(--stats-card-summary); }
 .stats-genres-grid > .stats-genre-card > .stats-genre-summary header { margin:0; padding:22px 24px 20px; }
 .stats-genres-grid > .stats-genre-card > .stats-genre-summary dl { container-type:inline-size; gap:12px; padding:0 24px 18px; }

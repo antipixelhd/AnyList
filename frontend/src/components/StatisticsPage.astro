@@ -84,7 +84,7 @@ const actorTemplate = { key: '', label: '', image: null, href: '#', titles: 0, m
         </section>
         </div>
         <div data-stats-panel="genres" hidden={visiblePanel !== 'genres'}>
-          <div class="stats-genres-toolbar" data-stats-enter><div class="overview-metrics" role="group" aria-label="Sort genres">
+          <div class="stats-genres-toolbar"><div class="overview-metrics" role="group" aria-label="Sort genres">
             {[['count', 'Count'], ['mean_score', 'Mean Score'], ['time', 'Time Watched']].map(([value, label]) => <button type="button" data-genre-sort={value} aria-pressed={sort === value}>{label}</button>)}
           </div></div>
           <div class="stats-genres-grid" data-genres-grid>{(games?overview.genres||[]:rankedGenres(overview.genres||[],sort)).map((genre, index) => <StatsGenreCard genre={genre} rank={index+1} media={media} />)}</div>
@@ -92,7 +92,7 @@ const actorTemplate = { key: '', label: '', image: null, href: '#', titles: 0, m
         </div>
         <template data-genre-card-template><StatsGenreCard genre={genreTemplate} rank={0} media={media} /></template>
         <div data-stats-panel="actors" hidden={visiblePanel !== 'actors'}>
-          <div class="stats-actors-toolbar" data-stats-enter>
+          <div class="stats-actors-toolbar">
             <div class="overview-metrics" role="group" aria-label="Actor artwork">
               {[['media', 'Media'], ['characters', 'Characters']].map(([value, label]) => <button type="button" data-actor-artwork={value} aria-pressed={artwork === value} disabled={value === 'characters' && !hasCharacterImages(overview.actors || [])}>{label}</button>)}
             </div>
@@ -108,7 +108,7 @@ const actorTemplate = { key: '', label: '', image: null, href: '#', titles: 0, m
           const shown = section === companySection;
           const companies = shown ? (games ? overview.studios || [] : rankedStudios(overview.studios || [], studioSort)) : [];
           return <div data-stats-panel={companySection} hidden={!shown}>
-          <div class="stats-genres-toolbar" data-stats-enter><div class="overview-metrics" role="group" aria-label="Sort studios">
+          <div class="stats-genres-toolbar"><div class="overview-metrics" role="group" aria-label="Sort studios">
             {[['count', 'Count'], ['mean_score', 'Mean Score'], ['time', 'Time Watched']].map(([value, label]) => <button type="button" data-studio-sort={value} aria-pressed={studioSort === value}>{label}</button>)}
           </div></div>
           <div class="stats-genres-grid" data-studios-grid>{companies.map((studio, index) => <StatsStudioCard studio={studio} rank={index+1} />)}</div>
@@ -117,7 +117,7 @@ const actorTemplate = { key: '', label: '', image: null, href: '#', titles: 0, m
         })}
         <template data-studio-card-template><StatsStudioCard studio={{...actorTemplate, top_titles: []}} rank={0} /></template>
         <div data-stats-panel="staff" hidden={visiblePanel !== 'staff'}>
-          <div class="stats-actors-toolbar" data-stats-enter><div class="overview-metrics" role="group" aria-label="Sort staff">
+          <div class="stats-actors-toolbar"><div class="overview-metrics" role="group" aria-label="Sort staff">
             {[['count', 'Count'], ['mean_score', 'Mean Score'], ['time', 'Time Watched']].map(([value, label]) => <button type="button" data-staff-sort={value} aria-pressed={staffSort === value}>{label}</button>)}
           </div></div>
           <div class="stats-actors-grid" data-staff-grid>{(games?overview.staff||[]:rankedStaff(overview.staff||[],staffSort)).map((person, index) => <StatsStaffCard person={person} rank={index+1} />)}</div>
