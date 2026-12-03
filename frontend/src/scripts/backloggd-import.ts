@@ -2,6 +2,7 @@ import {defaultGameCategories} from '../lib/list-categories';
 import {setupScoreSteppers} from '../lib/scoreStepper';
 import {applyResponsiveArtwork} from '../lib/responsive-artwork';
 import {formatDate} from '../lib/date-time';
+import {toastStore} from '../lib/toasts';
 
 type Game = {work_id: number; title: string; status: string; score: number | null; total_seconds: number | null;
   completion_seconds?: number | null; start_date: string | null; finish_date: string | null;
@@ -24,6 +25,8 @@ const updateCategory = (game: Game) => updateFields.findIndex(([field]) => game[
 export function mountBackloggdImport(root: HTMLElement) {
   const lifecycle = new AbortController();
   const {signal} = lifecycle;
+  const disclosure = root.querySelector<HTMLDetailsElement>('.backloggd-disclosure')!;
+  const trigger = disclosure.querySelector('summary')!;
   const zone = root.querySelector<HTMLButtonElement>('[data-backloggd-upload]')!;
   const fileInput = root.querySelector<HTMLInputElement>('[data-backloggd-file]')!;
   const loading = root.querySelector<HTMLElement>('[data-game-import-loading]')!;
@@ -43,6 +46,15 @@ export function mountBackloggdImport(root: HTMLElement) {
   function report(text = '') {
     message.textContent = text;
     message.hidden = !text;
+  }
+
+  function resetReview() {
+    summary = undefined;
+    reviewBindings?.abort();
+    groups.replaceChildren();
+    form.hidden = true;
+    zone.hidden = false;
+    report();
   }
 
   async function post(path: string, body: BodyInit): Promise<Summary> {
@@ -162,7 +174,7 @@ export function mountBackloggdImport(root: HTMLElement) {
     container.append(row);
   }
 
-  function render(result: Summary, saved: boolean) {
+  function renderReview(result: Summary) {
     summary = result;
     const {games, ignored} = result;
     reviewBindings?.abort();
@@ -171,43 +183,38 @@ export function mountBackloggdImport(root: HTMLElement) {
     const number = games.length;
     const gameCount = `${number} ${number === 1 ? 'game' : 'games'}`;
     const updates = games.filter(game => game.existing);
-    heading.textContent = saved ? updates.length ? `${number - updates.length} added · ${updates.length} updated` : `${gameCount} imported`
-      : number ? `${gameCount} ready to import` : 'No games ready to import';
+    heading.textContent = number ? `${gameCount} ready to import` : 'No games ready to import';
     const additions = games.filter(game => !game.existing);
     if (additions.length) {
       const section = document.createElement('section');
       section.className = 'backloggd-additions';
       const title = document.createElement('h4');
-      title.textContent = saved ? 'Games added' : 'New games';
+      title.textContent = 'New games';
       section.append(title);
       for (const category of categories) {
-        const matches = additions.filter(game => (saved || !game.source_status) && game.status === category.id);
+        const matches = additions.filter(game => !game.source_status && game.status === category.id);
         if (!matches.length) continue;
         const {list} = addGroup(category.label, matches.length, section);
         for (const game of matches) appendTitle(list, game, detailsFor(game));
       }
       const retired = additions.filter(game => game.source_status === 'retired');
-      if (!saved && retired.length) addRetiredGroup(retired, section, reviewBindings.signal);
+      if (retired.length) addRetiredGroup(retired, section, reviewBindings.signal);
       groups.append(section);
     }
     const updateDetails = new Map<number, {game: Game; detail: HTMLElement}>();
     if (updates.length) {
-      const {group, list} = addGroup(saved ? 'Existing games updated' : 'Existing games to update', updates.length);
+      const {group, list} = addGroup('Existing games to update', updates.length);
       group.classList.add('backloggd-updates');
       updates.sort((a, b) => updateCategory(a) - updateCategory(b) || a.title.localeCompare(b.title));
       for (const game of updates) {
         const detail = appendTitle(list, game, detailsFor(game));
-        if (!saved && game.score != null) updateDetails.set(game.work_id, {game, detail});
+        if (game.score != null) updateDetails.set(game.work_id, {game, detail});
       }
     }
     const rated = games.filter(game => game.score !== null);
-    const scores = rated.length ? addGroup(saved ? 'Scores imported' : 'Review scores', rated.length) : null;
+    const scores = rated.length ? addGroup('Review scores', rated.length) : null;
     scores?.group.classList.add('backloggd-scores');
     if (scores) for (const game of rated) {
-      if (saved) {
-        appendTitle(scores.list, game, [`${game.score} / 10`]);
-        continue;
-      }
       const row = scoreTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
       const input = row.querySelector('input')!;
       input.id = `backloggd-score-${game.work_id}`;
@@ -225,7 +232,7 @@ export function mountBackloggdImport(root: HTMLElement) {
       group.classList.add('backloggd-ignored');
       for (const game of ignored) appendTitle(list, game, [game.reason]);
     }
-    if (!saved && scores) {
+    if (scores) {
       const inputs = [...scores.list.querySelectorAll<HTMLInputElement>('input')];
       scores.list.addEventListener('input', event => {
         scores.countNode.textContent = String(inputs.filter(input => input.validity.valid && input.valueAsNumber > 0).length);
@@ -239,7 +246,7 @@ export function mountBackloggdImport(root: HTMLElement) {
     }
     zone.hidden = true;
     form.hidden = false;
-    save.hidden = saved || !number;
+    save.hidden = !number;
     save.textContent = `Import ${gameCount}`;
     heading.focus({preventScroll: true});
   }
@@ -254,7 +261,8 @@ export function mountBackloggdImport(root: HTMLElement) {
     zone.hidden = true;
     loading.hidden = false;
     try {
-      render(await post(`${endpoint}/preview`, file), false);
+      const result = await post(`${endpoint}/preview`, file);
+      if (!signal.aborted) renderReview(result);
     } catch (error) {
       if (!signal.aborted) {
         report((error as Error).message);
@@ -288,12 +296,7 @@ export function mountBackloggdImport(root: HTMLElement) {
     else if (files?.length) report('Choose one Backloggd JSON file at a time.');
   }, {signal});
   reset.addEventListener('click', () => {
-    summary = undefined;
-    reviewBindings?.abort();
-    groups.replaceChildren();
-    form.hidden = true;
-    zone.hidden = false;
-    report();
+    resetReview();
     zone.focus();
   }, {signal});
   form.addEventListener('submit', async event => {
@@ -313,7 +316,6 @@ export function mountBackloggdImport(root: HTMLElement) {
       work_id, status: source_status === 'retired' ? retiredStatus?.value || status : status,
       total_seconds, completion_seconds, start_date, finish_date, existing, score: scores.get(work_id) ?? null,
     }));
-    const ignored = summary.ignored;
     busy = true;
     save.disabled = reset.disabled = true;
     if (retiredStatus) retiredStatus.disabled = true;
@@ -321,7 +323,18 @@ export function mountBackloggdImport(root: HTMLElement) {
     save.textContent = 'Importing…';
     try {
       const result = await post(endpoint, JSON.stringify({games}));
-      render({...result, ignored: [...ignored, ...result.ignored]}, true);
+      if (signal.aborted) return;
+      const updated = result.games.filter(game => game.existing).length;
+      const added = result.games.length - updated;
+      if (disclosure.open && (disclosure.contains(document.activeElement) || document.activeElement === document.body)) {
+        trigger.focus({preventScroll: true});
+      }
+      disclosure.open = false;
+      resetReview();
+      toastStore.show({
+        kind: 'success',
+        message: `${added} ${added === 1 ? 'game' : 'games'} added · ${updated} ${updated === 1 ? 'game' : 'games'} updated`,
+      });
     } catch (error) {
       if (!signal.aborted) {
         report((error as Error).message);
