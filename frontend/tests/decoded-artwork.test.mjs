@@ -99,3 +99,27 @@ test('clearing a viewer resolves queued loads and prevents late publication',asy
     assert.equal(cache.get('a'),undefined);assert.equal(cache.get('b'),undefined);
   }finally{globalThis.Image=previous;}
 });
+
+test('closing editors cancels unused downloads and starts the latest hero without waiting for old decodes',async()=>{
+  const previous=globalThis.Image,started=[],cancelled=[];
+  globalThis.Image=class {
+    set src(value){this.url=value;started.push(value);}
+    removeAttribute(){cancelled.push(this.url);}
+    decode(){return this.url==='latest'?Promise.resolve():new Promise(()=>{});}
+  };
+  try{
+    const cache=new DecodedArtwork(),controllers=Array.from({length:5},()=>new AbortController());
+    const loads=controllers.map((controller,i)=>cache.warm(String(i),true,controller.signal));
+    const shared=new AbortController();
+    const sharedLoad=cache.warm('0',true,shared.signal);
+    controllers.forEach(controller=>controller.abort());
+    assert.deepEqual(started,['0','1','2']);
+    assert.deepEqual(cancelled,['1','2']);
+    await cache.warm('latest',true);
+    assert.deepEqual(started,['0','1','2','latest']);
+    assert(cache.get('latest'));
+    shared.abort();
+    await Promise.all([...loads,sharedLoad]);
+    assert.deepEqual(cancelled,['1','2','0']);
+  }finally{globalThis.Image=previous;}
+});

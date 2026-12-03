@@ -64,6 +64,7 @@ class GameEntryOut(BaseModel):
     image_url: str | None = None
     backdrop: str | None = None
     backdrop_mobile: str | None = None
+    editor_hero: str | None = None
     pinned_banner: str | None = None
     background_status: dict = Field(default_factory=dict)
     game_class: str

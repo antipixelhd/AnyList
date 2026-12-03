@@ -250,7 +250,7 @@ document.addEventListener('astro:page-load', () => {
   }
   function paintArtwork(){
     if(!currentTitle)return;
-    const base=editorStore.artwork(currentTitle);
+    const base=editorStore.artwork(currentTitle,undefined,dialog.hasAttribute('data-profile-list-editor'));
     const poster=editorStore.decodedImage(seasonPoster?.source);
     const source=poster?.getAttribute('src')??(!seasonPoster?.pending?base.poster:undefined);
     paintImage('poster',source,poster??editorStore.decodedImage(source));
@@ -419,10 +419,10 @@ document.addEventListener('astro:page-load', () => {
       const prepareArtwork=async()=>{
         if(controller.signal.aborted||!dialog.open||dialog.hasAttribute('data-motion-closing')||currentTitle!==title)return;
         clearTimeout(artworkTimer);
-        await editorStore.prepareArtwork(title,posterSource,heroSource,sessionSignal).catch(()=>{});
+        await editorStore.prepareArtwork(title,posterSource,heroSource,profileList?controller.signal:sessionSignal,profileList).catch(()=>{});
         if(controller.signal.aborted||sessionSignal.aborted||!dialog.open||dialog.hasAttribute('data-motion-closing')||currentTitle!==title)return;
         const state=title.background_status?.state;
-        if(!editorStore.artwork(title).backdropImage||state==='pending'||state==='deferred')
+        if(!editorStore.artwork(title,undefined,profileList).backdropImage||!profileList&&(state==='pending'||state==='deferred'))
           artworkTimer=setTimeout(()=>void prepareArtwork(),Math.max(30,title.background_status?.retry_after||0)*1000);
       };
       if (loadController !== controller || opener !== button || sessionSignal.aborted) return;
@@ -720,7 +720,7 @@ document.addEventListener('astro:page-load', () => {
     if(!button)return;
     const game=button.dataset.editGame;
     const title=game?editorStore.findSubject({kind:'game',catalogue_id:Number(game)}):editorStore.find(Number(button.dataset.editEntry));
-    if(!title?.backdrop)return;
+    if(!title?.backdrop&&!title?.editor_hero)return;
     listHeroButton=button;
     listHeroTimer=setTimeout(()=>{
       if(dialog.open||listHeroLoading||!button.isConnected||!button.matches(':hover')||!predictionAllowed())return;

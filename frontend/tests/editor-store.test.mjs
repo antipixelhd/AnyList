@@ -4,6 +4,7 @@ import {stripTypeScriptTypes} from 'node:module';
 import test from 'node:test';
 import {commitDetailHero,nextDetailHero,publishDetailArtwork} from '../src/lib/detail-hero.ts';
 import {artworkIdentity} from '../src/lib/responsive-artwork.ts';
+import {rememberGameHero} from '../src/lib/game-hero-choice.ts';
 
 const source = readFileSync(new URL('../src/lib/editor-store.ts', import.meta.url), 'utf8')
   .replace("'./detail-artwork.ts'", JSON.stringify(new URL('../src/lib/detail-artwork.ts', import.meta.url).href))
@@ -493,25 +494,25 @@ test('mobile editor decodes smaller backdrops and explicit opens share a predict
     const movie=store.seed({...draft(),id:7,backdrop:'/movie.jpg',background_status:{state:'ready'}});
     const game=store.seed({...gameTitle(gameState()),backdrop:'https://images.igdb.com/igdb/image/upload/t_1080p/game.jpg',background_status:{state:'ready'}});
     const hover=store.predictListHero(movie);
-    await Promise.all([hover,store.prepareArtwork(movie),store.prepareArtwork(game)]);
+    await Promise.all([hover,store.prepareArtwork(movie,undefined,undefined,undefined,true),store.prepareArtwork(game,undefined,undefined,undefined,true)]);
     assert.deepEqual(requests,['https://image.tmdb.org/t/p/w780/movie.jpg','https://images.igdb.com/igdb/image/upload/t_720p/game.jpg']);
   }finally{globalThis.Image=previousImage;globalThis.matchMedia=previousMedia;}
 });
 
-test('desktop prediction skips full-size external heroes and shares the compact movie source with open',async()=>{
+test('list prediction and opening share the prepared SteamGrid hero while the detail editor uses the original',async()=>{
   const previous=globalThis.Image,requests=[];
   globalThis.Image=class {set src(value){requests.push(value);}decode(){return Promise.resolve();}};
   try{
     const store=new EditorStore(()=>{throw Error('Unexpected artwork lookup');});
     const selected='https://cdn2.steamgriddb.com/hero/d1fcdf15cb97c47d0ed1e1e10773ae36.png';
-    const game=store.seed({...gameTitle(gameState()),backdrop:selected,background_status:{state:'ready'}});
-    const movie=store.seed({...draft(),id:7,backdrop:'/movie.jpg',background_status:{state:'ready'}});
+    const thumb=selected.replace('/hero/','/hero_thumb/').replace('.png','.jpg');
+    const game=store.seed({...gameTitle(gameState()),backdrop:selected,editor_hero:thumb,background_status:{state:'pending'}});
     await store.predictListHero(game);
-    assert.deepEqual(requests,[]);
-    await Promise.all([store.predictListHero(movie),store.prepareArtwork(movie)]);
-    assert.deepEqual(requests,['https://image.tmdb.org/t/p/w780/movie.jpg']);
-    await store.prepareArtwork(game);
-    assert.deepEqual(requests,['https://image.tmdb.org/t/p/w780/movie.jpg',selected]);
+    await store.prepareArtwork(game,undefined,undefined,undefined,true);
+    assert.deepEqual(requests,[thumb]);
+    assert.equal(store.artwork(game,undefined,true).backdrop,thumb);
+    await store.warmArtwork(game);
+    assert.deepEqual(requests,[thumb,selected]);
   }finally{globalThis.Image=previous;}
 });
 
@@ -524,10 +525,74 @@ test('opening during a failed prediction retrieves the canonical hero',async()=>
   try{
     const store=new EditorStore(()=>{throw Error('Unexpected artwork lookup');});
     const title=store.seed({...draft(),id:7,backdrop:'/movie.jpg',background_status:{state:'ready'}});
-    const hover=store.predictListHero(title),open=store.prepareArtwork(title);
+    const hover=store.predictListHero(title),open=store.prepareArtwork(title,undefined,undefined,undefined,true);
     compact.reject(new Error('Unavailable size'));await Promise.all([hover,open]);
     assert.deepEqual(requests,['https://image.tmdb.org/t/p/w780/movie.jpg','https://image.tmdb.org/t/p/w1280/movie.jpg']);
-    assert.equal(store.artwork(title).backdrop,requests[1]);
+    assert.equal(store.artwork(title,undefined,true).backdrop,requests[1]);
+  }finally{globalThis.Image=previous;}
+});
+
+test('mobile list prefers its prepared SteamGrid hero and respects a remembered alternate',async()=>{
+  const previousImage=globalThis.Image,previousMedia=globalThis.matchMedia,requests=[];
+  globalThis.Image=class {set src(value){requests.push(value);}decode(){return Promise.resolve();}};
+  globalThis.matchMedia=()=>({matches:true});
+  try{
+    const store=new EditorStore(()=>{throw Error('Unexpected artwork lookup');});
+    const base='https://cdn2.steamgriddb.com';
+    const title={...gameTitle(gameState()),backdrop:`${base}/hero/${'a'.repeat(32)}.png`,
+      editor_hero:`${base}/hero_thumb/${'a'.repeat(32)}.png`,
+      backdrop_mobile:'https://images.igdb.com/igdb/image/upload/t_1080p/scene.jpg'};
+    store.scope('mobile-hero-test');
+    let game=store.seed(title);
+    await store.prepareArtwork(game,undefined,undefined,undefined,true);
+    assert.deepEqual(requests,[title.editor_hero]);
+    rememberGameHero('mobile-hero-test',game.id,true,`${base}/hero/${'b'.repeat(32)}.png`,null);
+    game=store.seed(title);
+    await store.prepareArtwork(game,undefined,undefined,undefined,true);
+    assert.deepEqual(requests,[title.editor_hero,`${base}/hero_thumb/${'b'.repeat(32)}.jpg`]);
+  }finally{globalThis.Image=previousImage;globalThis.matchMedia=previousMedia;}
+});
+
+test('reopening a missing backdrop immediately replaces the closed editor lookup',async()=>{
+  const previous=globalThis.Image,requests=[];
+  globalThis.Image=class {decode(){return Promise.resolve();}};
+  try{
+    const store=new EditorStore((_path,{signal})=>{
+      const read={...deferred(),signal};requests.push(read);return read.promise;
+    });
+    const title=store.seed({...draft(),id:7,backdrop:null});
+    const first=new AbortController(),second=new AbortController();
+    const old=store.prepareArtwork(title,undefined,undefined,first.signal,true);
+    await turn();assert.equal(requests.length,1);
+    first.abort();
+    const current=store.prepareArtwork(title,undefined,undefined,second.signal,true);
+    await turn();assert.equal(requests.length,2);
+    requests[0].reject(new DOMException('Aborted','AbortError'));await old;
+    const joined=store.prepareArtwork(title,undefined,undefined,second.signal,true);
+    await turn();assert.equal(requests.length,2);
+    requests[1].resolve({backdrop:'/current.jpg',background_status:{state:'ready'}});
+    await Promise.all([current,joined]);
+    assert.equal(store.artwork(title,undefined,true).backdrop,'https://image.tmdb.org/t/p/w780/current.jpg');
+  }finally{globalThis.Image=previous;}
+});
+
+test('a canceled transport completion does not put the next open on cooldown',async()=>{
+  const previous=globalThis.Image,requests=[];
+  globalThis.Image=class {decode(){return Promise.resolve();}};
+  try{
+    const store=new EditorStore(()=>{
+      const read=deferred();requests.push(read);return read.promise;
+    });
+    const title=store.seed({...draft(),id:7,backdrop:null});
+    const controller=new AbortController();
+    const old=store.prepareArtwork(title,undefined,undefined,controller.signal,true);
+    await turn();controller.abort();
+    requests[0].resolve({backdrop:'/canceled.jpg'});await old;
+    const current=store.prepareArtwork(title,undefined,undefined,undefined,true);
+    await turn();assert.equal(requests.length,2);
+    requests[1].resolve({backdrop:'/current.jpg',background_status:{state:'ready'}});
+    await current;
+    assert.equal(store.artwork(title,undefined,true).backdrop,'https://image.tmdb.org/t/p/w780/current.jpg');
   }finally{globalThis.Image=previous;}
 });
 

@@ -1,5 +1,6 @@
 """Optional SteamGridDB artwork, shared durably and fetched only on exposure."""
 import asyncio
+import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
@@ -110,6 +111,7 @@ async def images(db,work,kind,*,http=None):
         await db.refresh(work,with_for_update=True)
         previous=(work.attributes or {}).get('steamgriddb_hero') or {}
         projection={'image':values[0]['url'] if values else previous.get('image') if state['state'] != 'ready' else None,
+            'thumbnail':values[0].get('thumbnail') if values else previous.get('thumbnail') if state['state'] != 'ready' else None,
             'fetched_at':fetched or previous.get('fetched_at'),'version':VERSION,'retry':state['state'] != 'ready'}
         if projection!=previous:
             work.attributes={**(work.attributes or {}),'steamgriddb_hero':projection}
@@ -123,6 +125,22 @@ def background_status(work):
     expiry = saved_expiry(cache, work.attributes or {}, legacy_days=14)
     fresh = cache.get('version') == VERSION and expiry and expiry > now()
     return {'state':'ready' if fresh and not cache.get('retry') else 'pending'}
+
+
+def list_editor_hero(work, source):
+    """Resolve the compact banner from local artwork facts, without provider I/O."""
+    cache = (work.attributes or {}).get('steamgriddb_hero') or {}
+    thumb = asset_url(cache.get('thumbnail'))
+    if source and source == cache.get('image') and thumb and '/hero_thumb/' in urlsplit(thumb).path:
+        return thumb
+    # Older projections, and alternate pins, may have only the ranked original.
+    # The CDN keys wide thumbnails by the same hash. JPEG is a best-effort
+    # legacy candidate and the client retains the existing fallback artwork.
+    if asset_url(source):
+        match = re.fullmatch(r'/(?:file/sgdb-cdn/)?hero/([a-f0-9]{32})\.(?:png|jpe?g|webp)', urlsplit(source).path)
+        if match:
+            return f'https://cdn2.steamgriddb.com/hero_thumb/{match[1]}.jpg'
+    return None
 
 
 def primary_background(work):

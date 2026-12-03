@@ -124,12 +124,13 @@ def present(entity, row=None, *, owner=True, favorite=False, exact_count=0, pinn
     eligible = bool(independent and row.status == 'completed' and row.finish_date is not None
         and row.completion_seconds is not None
         and (row.total_seconds is None or row.total_seconds >= row.completion_seconds))
-    from core.game_artwork import primary_background
+    from core.game_artwork import list_editor_hero, primary_background
     background=primary_background(entity)
     if pinned_banner:
         background.update(backdrop=pinned_banner,backdrop_mobile=pinned_banner,background_status={'state':'ready'})
     return GameEntryOut(subject=GameSubject(catalogue_id=entity.id), title=entity.name,
         **background,pinned_banner=pinned_banner,
+        editor_hero=list_editor_hero(entity, background['backdrop']) if owner else None,
         year=year if len(year) == 4 and year.isdigit() else None,
         genres=[genre for genre in attrs.get('genres') or [] if isinstance(genre, str)],
         image_url=entity.image_url, game_class=capabilities(entity.attributes).game_class,

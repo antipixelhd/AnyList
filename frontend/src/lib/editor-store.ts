@@ -13,7 +13,7 @@ export type EditorTitle = {
   subject?: WorkSubject; game_class?:string; base_work_id?:number|null;
   game_state?:Record<string,any>;
   poster?: string | null; backdrop?: string | null;
-  backdrop_mobile?:string|null;pinned_banner?:string|null;
+  backdrop_mobile?:string|null;editor_hero?:string|null;pinned_banner?:string|null;
   backdrop_fallbacks?:string[];background_status?:{state?:string;retry_after?:number};
   entry: Record<string, any> | null;
   favorite?: boolean;
@@ -30,7 +30,7 @@ type RecordState = {
   importing?: Promise<number>; stale?: boolean;
   posterSrc?: string; backdropSrc?: string;
   displayedHero?:{primary:string|null|undefined;path:string;src:string};
-  artworkRead?:Promise<void>;artworkRetry?:number;
+  artworkRead?:Promise<void>;artworkReadSignal?:AbortSignal;artworkRetry?:number;
   libraryCommitted?: EditorTitle['editor_library']; libraryPending: {desired: boolean}[];
   favoriteCommitted: boolean;
 };
@@ -84,7 +84,11 @@ export class EditorStore {
     if(existing?.title===title)return title;
     if(title.type==='game'){
       const pinned_banner=title.pinned_banner===undefined?title.game_state?.pinned_banner:title.pinned_banner;
-      title={...title,pinned_banner,backdrop:gameHeroChoice({...title,pinned_banner},this.viewer,this.mobileArtwork())};
+      const mobile=this.mobileArtwork();
+      const backdrop=gameHeroChoice({...title,pinned_banner},this.viewer,mobile);
+      const defaultHero=pinned_banner||(mobile?title.backdrop_mobile||title.backdrop:title.backdrop)||undefined;
+      title={...title,pinned_banner,backdrop,
+        ...((!pinned_banner&&backdrop!==defaultHero&&backdrop!==title.backdrop)?{editor_hero:null}:{})};
     }
     if (existing) {
       if (!existing.pending.length && !existing.libraryPending.length && !existing.importing) {
@@ -164,7 +168,8 @@ export class EditorStore {
     const pending=this.request(`games/works/${subject.catalogue_id}`).then(state=>{
       if(viewer!==this.viewer)throw new Error('Your account changed. Please try again.');
       return this.seed({id:subject.catalogue_id,subject,type:'game',title:state.title,poster:state.image_url,
-        backdrop:state.backdrop,backdrop_mobile:state.backdrop_mobile,pinned_banner:state.pinned_banner,background_status:state.background_status,
+        backdrop:state.backdrop,backdrop_mobile:state.backdrop_mobile,editor_hero:state.editor_hero,
+        pinned_banner:state.pinned_banner,background_status:state.background_status,
         game_class:state.game_class,base_work_id:state.base_work_id,game_state:state,
         favorite:state.favorite,entry:state.listed?state:null});
     });
@@ -496,17 +501,54 @@ export class EditorStore {
       .filter(url=>artworkIdentity(url)!==artworkIdentity(path||''))
       .map(url=>this.backdropURL(title,url)).filter((src):src is string=>!!src);
   }
-  async prepareArtwork(title:EditorTitle,posterSrc?:string,backdropSrc?:string,signal?:AbortSignal){
+  private compactListHero(title:EditorTitle) {
+    if(title.editor_hero)return title.editor_hero;
+    const source=title.pinned_banner||title.backdrop||'';
+    const identity=artworkIdentity(source);
+    if(/^(igdb|tmdb):/.test(identity))return responsiveArtwork(source,{size:'w780'})?.src;
+    const steamgrid=/^https:\/\/cdn2\.steamgriddb\.com\/(?:file\/sgdb-cdn\/)?hero\/([a-f0-9]{32})\.(?:png|jpe?g|webp)$/.exec(source);
+    if(steamgrid)return `https://cdn2.steamgriddb.com/hero_thumb/${steamgrid[1]}.jpg`;
+    const metahub=/^https:\/\/images\.metahub\.space\/background\/(?:high|medium|small)\/(tt\d+)\/img$/.exec(source);
+    if(metahub)return `https://images.metahub.space/background/small/${metahub[1]}/img`;
+  }
+  private listHeroSources(title:EditorTitle) {
+    const compact=this.compactListHero(title);
+    const alternateFormat=compact?.startsWith('https://cdn2.steamgriddb.com/hero_thumb/')?
+      compact.replace(/\.jpg$/,'.png'):undefined;
+    const mobileGameScene=title.type==='game'&&!title.pinned_banner&&title.backdrop_mobile?
+      responsiveArtwork(title.backdrop_mobile,{size:'w780'})?.src:undefined;
+    return [...new Set([compact,alternateFormat,mobileGameScene,...this.fallbackURLs(title),this.backdropURL(title)])]
+      .filter((src):src is string=>!!src&&!/^https:\/\/cdn2\.steamgriddb\.com\/(?:file\/sgdb-cdn\/)?hero\//.test(src));
+  }
+  private async warmListHero(record:RecordState,signal?:AbortSignal) {
+    for(const src of this.listHeroSources(record.title)){
+      if(signal?.aborted||this.record(record.title)!==record)return false;
+      await this.decodedArtwork.warm(src,true,signal);
+      if(this.decodedArtwork.get(src))return true;
+    }
+    return false;
+  }
+  async prepareArtwork(title:EditorTitle,posterSrc?:string,backdropSrc?:string,signal?:AbortSignal,profileList=false){
     if(signal?.aborted)return;
     const record=this.record(title)!;
     const original=record.title.backdrop;
-    const openingSource=record.backdropSrc;
-    const warm=this.warmArtwork(record.title,posterSrc,backdropSrc,true);
+    const initialHero=record.title.editor_hero;
+    const initialFallbacks=record.title.backdrop_fallbacks;
+    if(profileList){
+      this.rememberPoster(title,posterSrc);
+      if(await this.warmListHero(record,signal)||signal?.aborted||this.record(title)!==record)return;
+    }
+    const warm=profileList?undefined:this.warmArtwork(record.title,posterSrc,backdropSrc,true);
     const state=record.title.background_status?.state;
     const mobileGame=title.type==='game'&&this.mobileArtwork();
     // An empty projection can predate primary metadata publication. Direct
     // intent may recheck it even when optional banner acquisition is unavailable.
     const needsRead=!record.displayedHero&&(!original||!mobileGame&&(state==='pending'||state==='deferred'));
+    if(record.artworkReadSignal?.aborted){
+      record.artworkRead=undefined;
+      record.artworkReadSignal=undefined;
+      record.artworkRetry=undefined;
+    }
     if(needsRead&&title.id&&!record.artworkRead&&Date.now()>=(record.artworkRetry||0)){
       const path=title.type==='game'?`games/works/${title.id}/background${mobileGame?'?provider=igdb':''}`:`title/${title.id}/background`;
       record.artworkRetry=Date.now()+30_000;
@@ -514,7 +556,7 @@ export class EditorStore {
       // shared lookup at 8s while an open editor is waiting for its first hero.
       const timeout=AbortSignal.timeout(title.type==='game'?25000:8000);
       const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout;
-      record.artworkRead=this.request(path,{signal:requestSignal}).then(async data=>{
+      const read=this.request(path,{signal:requestSignal}).then(async data=>{
         if(requestSignal.aborted||this.record(title)!==record||record.displayedHero)return;
         if(title.type==='game'&&!original&&!data.backdrop){
           // A list may contain a game before its IGDB primary is published.
@@ -527,19 +569,34 @@ export class EditorStore {
         record.title.background_status=data.background_status;
         record.title.backdrop_fallbacks=data.backdrop_fallbacks;
         record.artworkRetry=Date.now()+Math.max(30,data.background_status?.retry_after||0)*1000;
-        if(title.type==='game')record.title.pinned_banner=data.pinned_banner;
+        if(title.type==='game'){
+          record.title.pinned_banner=data.pinned_banner;
+        }
         const chosen=title.type==='game'?gameHeroChoice({...record.title,backdrop:data.backdrop,backdrop_mobile:data.backdrop},this.viewer,mobileGame):data.backdrop;
+        if(title.type==='game')record.title.editor_hero=chosen===data.backdrop?data.editor_hero:undefined;
         this.applyArtwork(record,{backdrop:chosen});
-        if(chosen&&chosen!==original)void this.warmArtwork(record.title,posterSrc,backdropSrc,true);
-      }).catch(()=>{if(signal?.aborted)record.artworkRetry=undefined;}).finally(()=>{record.artworkRead=undefined;});
+        if(!profileList&&chosen&&chosen!==original)void this.warmArtwork(record.title,posterSrc,backdropSrc,true);
+      }).catch(()=>{}).finally(()=>{
+        if(record.artworkRead!==read)return;
+        if(signal?.aborted)record.artworkRetry=undefined;
+        record.artworkRead=undefined;
+        record.artworkReadSignal=undefined;
+      });
+      record.artworkRead=read;
+      record.artworkReadSignal=signal;
+    }
+    if(profileList){
+      await record.artworkRead;
+      if(record.title.backdrop!==original||record.title.editor_hero!==initialHero||
+        record.title.backdrop_fallbacks!==initialFallbacks)await this.warmListHero(record,signal);
+      return;
     }
     await warm;
     if(signal?.aborted||this.record(title)!==record)return;
     if(this.artwork(record.title).backdropImage)return;
     await record.artworkRead;
     if(signal?.aborted||this.record(title)!==record)return;
-    if(record.title.backdrop!==original||openingSource&&!record.backdropSrc)
-      await this.warmArtwork(record.title,posterSrc,backdropSrc,true);
+    if(record.title.backdrop!==original)await this.warmArtwork(record.title,posterSrc,backdropSrc,true);
     if(this.artwork(record.title).backdropImage)return;
     for(const src of this.fallbackURLs(record.title)){
       if(signal?.aborted)return;
@@ -551,15 +608,8 @@ export class EditorStore {
     if(src&&title.poster&&artworkIdentity(src)===artworkIdentity(title.poster))this.record(title)!.posterSrc=src;
   }
   predictListHero(title: EditorTitle) {
-    const record=this.record(title)!;
-    const identity=artworkIdentity(record.title.backdrop||'');
-    if(record.backdropSrc||record.displayedHero||!(/^(igdb|tmdb):/.test(identity)))return Promise.resolve();
-    const image=responsiveArtwork(record.title.backdrop,{size:'w780'})?.src;
-    if(!image)return Promise.resolve();
-    record.backdropSrc=image;
-    return this.decodedArtwork.warm(image).then(()=>{
-      if(record.backdropSrc===image&&!record.displayedHero&&!this.decodedArtwork.get(image))record.backdropSrc=undefined;
-    });
+    const image=this.compactListHero(this.get(title));
+    return image?this.decodedArtwork.warm(image):Promise.resolve();
   }
   warmArtwork(title: EditorTitle, posterSrc?: string, backdropSrc?:string,priority=false) {
     const record = this.record(title)!;
@@ -610,13 +660,18 @@ export class EditorStore {
         record.backdropSrc=artwork.backdropSrc;
       }
     }
-    if('pinnedBanner' in artwork)record.title.pinned_banner=artwork.pinnedBanner;
+    if('pinnedBanner' in artwork){
+      if(record.title.pinned_banner!==artwork.pinnedBanner)record.title.editor_hero=undefined;
+      record.title.pinned_banner=artwork.pinnedBanner;
+    }
   }
-  artwork(title: EditorTitle, posterSrc?: string) {
+  artwork(title: EditorTitle, posterSrc?: string,profileList=false) {
     const record = this.record(title)!;
     const poster = posterSrc || record.posterSrc || responsiveArtwork(title.poster, {size:'w342', route:'auto'})?.src;
     // Only decoded images are exposed to either the initial paint or a live update.
-    for(const src of [record.backdropSrc||this.backdropURL(record.title),...this.fallbackURLs(record.title)]){
+    const sources=profileList?this.listHeroSources(record.title):
+      [record.backdropSrc||this.backdropURL(record.title),...this.fallbackURLs(record.title)];
+    for(const src of sources){
       const backdropImage=this.decodedArtwork.get(src);
       if(backdropImage)return {poster,backdrop:src,backdropImage};
     }

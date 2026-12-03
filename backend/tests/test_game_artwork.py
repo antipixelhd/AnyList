@@ -40,6 +40,22 @@ class ArtworkTests(unittest.IsolatedAsyncioTestCase):
         rows[2]['upvotes']=2
         self.assertEqual(artwork.cycling(rows),[rows[2]['url']])
 
+    def test_list_editor_hero_prefers_published_wide_thumbnail_and_preserves_pinned_identity(self):
+        from core.game_tracking import present
+        from models.catalogue import CatalogueEntity
+        base='https://cdn2.steamgriddb.com'
+        original=f"{base}/hero/{'a'*32}.png"
+        thumbnail=f"{base}/hero_thumb/{'a'*32}.png"
+        alternate=f"{base}/hero/{'b'*32}.png"
+        work=CatalogueEntity(id=7,kind='game',name='Game',protected_fields=[],attributes={
+            'steamgriddb_hero':{'image':original,'thumbnail':thumbnail}})
+        state=present(work)
+        self.assertEqual(state.backdrop,original)
+        self.assertEqual(state.editor_hero,thumbnail)
+        self.assertEqual(primary_details(work)['backdrop'],original)
+        self.assertEqual(present(work,pinned_banner=alternate).editor_hero,f"{base}/hero_thumb/{'b'*32}.jpg")
+        self.assertIsNone(present(work,owner=False).editor_hero)
+
     async def test_animated_heroes_use_an_independent_source_filter(self):
         http=SimpleNamespace(request=AsyncMock(return_value={'success':True,'data':[asset(animated=True)]}))
         with patch.object(artwork.settings,'steamgriddb_api_key','fake'):
