@@ -29,7 +29,7 @@ async def read(db,user_id,section='overview',*,sort='count',page=1,generation=No
     # never sort a truncated browser subset. Page is accepted for old bookmarks.
     row=(await db.execute(text("""SELECT s.user_id,s.generation,s.source_revision,s.computed_source_revision,
         s.metadata_revision,s.contract_version,s.computed_at,s.lease_until,s.next_due_at,s.error_code,
-        jsonb_typeof(s.payload)='object' AS cached,s.metadata_source_revision AS current_metadata,
+        jsonb_typeof(s.payload->'overview')='object' AS cached,s.metadata_source_revision AS current_metadata,
         CASE WHEN :section='overview' THEN s.payload->'overview' ELSE
           (SELECT coalesce(jsonb_agg(p.value),'[]'::jsonb) FROM
             (SELECT value FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->:section)='array'
@@ -45,13 +45,15 @@ async def read(db,user_id,section='overview',*,sort='count',page=1,generation=No
     if ready and generation is not None and generation!=row.generation:raise GameStatisticsChanged()
     if row.user_id is None:
         await db.execute(insert(table).values(user_id=user_id).on_conflict_do_nothing())
-    elif not ready:
-        # Only invalidate the generation we observed. A concurrent successful
-        # publication or tracking write owns its newer generation/revision.
+        await db.commit()
+    elif not ready and not row.error_code and row.next_due_at>now() and not (row.lease_until and row.lease_until>now()):
+        # Source mutations already invalidate and queue their affected state.
+        # A newly incompatible contract can expedite its next scheduled check.
+        due=now()
         await db.execute(update(table).where(table.user_id==user_id,table.generation==row.generation,
-            table.source_revision==row.source_revision).values(payload=None,
-                next_due_at=now() if not row.error_code else table.next_due_at))
-    await db.commit()
+            table.source_revision==row.source_revision,table.next_due_at>due,table.error_code.is_(None),
+            or_(table.lease_until.is_(None),table.lease_until<=due)).values(next_due_at=due))
+        await db.commit()
     return {'domain':'game','section':section,'status':'ready' if ready else 'error' if row.error_code else 'pending',
         'generation':row.generation if ready else None,'computed_at':row.computed_at.replace(tzinfo=timezone.utc) if row.computed_at and ready else None,
         'refreshing':bool(row.lease_until and row.lease_until>now()),'data':row.data if ready else None,
@@ -66,7 +68,7 @@ class GameStatisticsChanged(ValueError):
 
 async def claim(factory):
     async with factory() as db,db.begin():
-        found=(await db.execute(select(GameStatsState,(func.jsonb_typeof(GameStatsState.payload)=='object').label('cached')).options(defer(GameStatsState.payload)).where(
+        found=(await db.execute(select(GameStatsState,(func.jsonb_typeof(GameStatsState.payload['overview'])=='object').label('cached')).options(defer(GameStatsState.payload)).where(
             GameStatsState.next_due_at<=now(),or_(GameStatsState.lease_until.is_(None),GameStatsState.lease_until<=now()))
             .order_by(GameStatsState.payload.is_(None).desc(),GameStatsState.next_due_at,GameStatsState.user_id).with_for_update(skip_locked=True).limit(1))).first()
         if not found:return None

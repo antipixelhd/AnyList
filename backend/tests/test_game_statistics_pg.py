@@ -230,6 +230,42 @@ class GameStatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data['totals']['recorded_seconds'],0)
         self.assertEqual(data['totals']['achievement_percentage'],0)
 
+    async def test_repeated_pending_statistics_reads_leave_the_due_work_unchanged(self):
+        await self.ready()
+        async with self.Session() as db:
+            row = await db.scalar(select(GameEntry).where(GameEntry.work_id == self.game_id))
+            row.total_seconds = 90000
+            await db.commit()
+        statements = []
+
+        def record(conn, cursor, statement, parameters, context, many):
+            statements.append(statement)
+
+        event.listen(self.engine.sync_engine, 'before_cursor_execute', record)
+        try:
+            for _ in range(2):
+                response = await self.request()
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()['status'], 'pending')
+        finally:
+            event.remove(self.engine.sync_engine, 'before_cursor_execute', record)
+        self.assertFalse(any(statement.lstrip().startswith(('INSERT', 'UPDATE', 'DELETE'))
+                             for statement in statements), statements)
+
+    async def test_due_incomplete_statistics_snapshot_is_rebuilt(self):
+        await self.ready()
+        async with self.Session() as db:
+            state = await db.get(GameStatsState, self.user_id)
+            generation = state.generation
+            state.payload = {}
+            state.next_due_at = stats.now()
+            await db.commit()
+        self.assertEqual((await self.request()).json()['status'], 'pending')
+        self.assertEqual(await stats.run_due(self.Session), 1)
+        updated = (await self.request()).json()
+        self.assertEqual(updated['status'], 'ready')
+        self.assertGreater(updated['generation'], generation)
+
     async def test_targeted_unlock_changes_invalidate_but_import_evidence_timestamp_does_not(self):
         async with self.Session() as db:
             game=await db.get(CatalogueEntity,self.game_id);game.attributes={**game.attributes,'achievement_catalogue':{'total':2,'achievements':'LARGE_ACHIEVEMENT_SENTINEL '*5000}}

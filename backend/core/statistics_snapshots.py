@@ -10,7 +10,9 @@ from sqlalchemy import BigInteger, cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from core.statistics_facts import build_overviews, load_facts
+from core.tracking_access import authorize_profile_context, profile_context_query
 from db import AsyncSessionLocal
+from models.users import User
 from models.statistics import StatsMetadataRevision, UserStatsSnapshot, UserStatsState
 from schemas_statistics import Overview
 
@@ -164,12 +166,24 @@ async def scheduler():
         await asyncio.sleep(30)
 
 
-async def read_overview(db, user_id, media_type):
-    await ensure_state(db, user_id)
-    state = await db.get(UserStatsState, user_id)
-    snapshot = await db.get(UserStatsSnapshot, state.active_snapshot_id) if state.active_snapshot_id else None
-    outdated = bool(snapshot and snapshot.contract_version != CONTRACT_VERSION)
-    overview = snapshot.payload.get(media_type) if snapshot else None
+async def read_overview(db, username, viewer, media_type):
+    state, snapshot = UserStatsState, UserStatsSnapshot
+    query = profile_context_query(username, viewer, include_preferences=False).add_columns(
+        state.user_id.label('stats_owner'), state.next_due_at, state.error_code,
+        state.lease_token, state.lease_until, snapshot.id.label('generation'),
+        snapshot.contract_version, snapshot.computed_at, snapshot.payload[media_type].label('overview'),
+    ).outerjoin(state, state.user_id == User.id).outerjoin(snapshot, (
+        snapshot.id == state.active_snapshot_id) & (snapshot.user_id == state.user_id))
+    row = (await db.execute(query)).one_or_none()
+    header = authorize_profile_context(row, viewer)
+    now = utcnow()
+    due = row.next_due_at
+    if row.stats_owner is None:
+        await ensure_state(db, row.id)
+        await db.commit()
+        due = now
+    outdated = row.generation is not None and row.contract_version != CONTRACT_VERSION
+    overview = row.overview
     if outdated:
         # Calculation revisions can retain a readable shape. Keep the durable
         # pointer until atomic publication; never discard the last good result
@@ -178,13 +192,19 @@ async def read_overview(db, user_id, media_type):
             overview = Overview.model_validate(overview).model_dump()
         except ValidationError:
             overview = None
-        state.dirty = True
-        if not state.lease_token and not state.error_code:
-            state.next_due_at = min(state.next_due_at, utcnow())
-    await db.commit()
-    return {"status": "ready" if overview is not None else "error" if state.error_code else "pending",
-            "generation": snapshot.id if snapshot else None,
-            "computed_at": snapshot.computed_at.replace(tzinfo=timezone.utc) if snapshot else None,
-            "next_update_at": state.next_due_at.replace(tzinfo=timezone.utc),
-            "refreshing": outdated or bool(state.lease_token and state.lease_until and state.lease_until > utcnow()),
+        if not row.lease_token and not row.error_code and due > now:
+            result = await db.execute(update(state).where(
+                state.user_id == row.id, state.active_snapshot_id == row.generation,
+                state.lease_token.is_(None), state.error_code.is_(None), state.next_due_at > now,
+            ).values(dirty=True, next_due_at=now))
+            await db.commit()
+            if result.rowcount:
+                due = now
+    authority = {key: header.pop(key) for key in ("owner", "following", "follows_you", "combine_lists")}
+    return {**authority, "profile": header,
+            "status": "ready" if overview is not None else "error" if row.error_code else "pending",
+            "generation": row.generation,
+            "computed_at": row.computed_at.replace(tzinfo=timezone.utc) if row.computed_at else None,
+            "next_update_at": due.replace(tzinfo=timezone.utc),
+            "refreshing": outdated or bool(row.lease_token and row.lease_until and row.lease_until > now),
             "overview": overview}

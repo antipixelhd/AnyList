@@ -59,7 +59,7 @@ async def profile_header(db, user, owner, viewer):
         owner=owner, following=following, follows_you=follows_you, combine_lists=combined is not False)
 
 
-def profile_context_query(username, viewer):
+def profile_context_query(username, viewer, *, include_preferences=True):
     from models.follows import Follow
     from models.tracking import TrackingPreferences
 
@@ -68,13 +68,15 @@ def profile_context_query(username, viewer):
     following = select(Follow.id).where(Follow.follower_id == viewer_id, Follow.following_id == User.id).exists()
     follows_you = select(Follow.id).where(Follow.follower_id == User.id, Follow.following_id == viewer_id).exists()
     combined = select(TrackingPreferences.combine_lists).where(TrackingPreferences.user_id == User.id).scalar_subquery()
-    return select(User.id, User.username, profile.privacy_level, profile.bio, profile.profile_color,
-        profile.avatar_path, profile.background_url, profile.background_crop, UserSettings.preferences,
+    query = select(User.id, User.username, profile.privacy_level, profile.bio, profile.profile_color,
+        profile.avatar_path, profile.background_url, profile.background_crop,
         GlobalSettings.enable_logged_out_navigation, GlobalSettings.image_cache_enabled, GlobalSettings.show_anime,
         following.label('following'), follows_you.label('follows_you'), combined.label('combined')
     ).select_from(User).outerjoin(profile, profile.user_id == User.id
-    ).outerjoin(UserSettings, UserSettings.user_id == User.id
     ).outerjoin(GlobalSettings, GlobalSettings.id == 1).where(User.username == username)
+    if include_preferences:
+        query = query.outerjoin(UserSettings, UserSettings.user_id == User.id).add_columns(UserSettings.preferences)
+    return query
 
 
 def authorize_profile_context(row, viewer):

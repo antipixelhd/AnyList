@@ -15,7 +15,7 @@ import httpx
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from fastapi import FastAPI, HTTPException
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -717,6 +717,26 @@ class StatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["overview"]["actors"], [])
         self.assertEqual(len(generations), 1)
         self.assertEqual((await self.client.get("/tracking/profile/statistics-fixture/stats/overview", params={"media_type": "game"})).status_code, 422)
+
+    async def test_settled_statistics_reads_only_the_requested_scope_without_writes(self):
+        await self.build()
+        statements = []
+
+        def record(conn, cursor, statement, parameters, context, many):
+            statements.append(statement)
+
+        event.listen(self.engine.sync_engine, 'before_cursor_execute', record)
+        try:
+            response = await self.client.get('/tracking/profile/statistics-fixture/stats/overview',
+                                             params={'media_type': 'movie'})
+        finally:
+            event.remove(self.engine.sync_engine, 'before_cursor_execute', record)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['overview']['totals']['watched_titles'], 1)
+        self.assertNotIn('overview', response.json()['profile'])
+        self.assertEqual(len(statements), 1, statements)
+        self.assertIn('user_stats_snapshots.payload[', statements[0])
+        self.assertNotIn('user_settings', statements[0])
 
     async def test_named_genre_matches_string_and_object_metadata_without_broadening(self):
         from core.browse import local_query

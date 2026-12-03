@@ -1352,24 +1352,8 @@ async def profile_stats_overview(
 ) -> OverviewResponse:
     from core.statistics_snapshots import read_overview
 
-    user, owner = await profile_access(db, username, viewer)
     response.headers["Cache-Control"] = "private, no-store"
-    following = follows_you = False
-    if viewer and not owner:
-        following = (await db.scalar(select(Follow.id).where(Follow.follower_id == viewer.id, Follow.following_id == user.id))) is not None
-        follows_you = (await db.scalar(select(Follow.id).where(Follow.follower_id == user.id, Follow.following_id == viewer.id))) is not None
-    prefs = await db.get(TrackingPreferences, user.id)
-    header = {
-        "profile": {"id": user.id, "username": user.username, "display_name": user.display_name,
-                    "bio": user.profile.bio if user.profile else None,
-                    "profile_color": user.profile.profile_color if user.profile else "#3db4f2",
-                    "has_avatar": bool(user.profile and user.profile.avatar_path),
-                    "background_crop": user.profile.background_crop if user.profile else None,
-        "background_url": await profile_background_url(db,user.profile)},
-        "owner": owner, "following": following, "follows_you": follows_you,
-        "combine_lists": True if prefs is None else prefs.combine_lists,
-    }
-    return OverviewResponse.model_validate({**header, **await read_overview(db, user.id, media_type)})
+    return OverviewResponse.model_validate(await read_overview(db, username, viewer, media_type))
 
 
 @router.get('/people/{username}/overview')
