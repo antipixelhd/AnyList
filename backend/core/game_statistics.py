@@ -19,26 +19,60 @@ log=logging.getLogger(__name__)
 def now():return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-async def read(db,user_id,section='overview',*,sort='count',page=1,generation=None):
+GROUPS_SQL = """jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->:section)='array'
+    THEN s.payload->:section ELSE '[]'::jsonb END)"""
+
+# Rank the complete prepared section with three bounded sorts. Transfer each
+# winning group once and keep explicit key arrays for the exact database order.
+GROUP_RANKINGS_SQL = f"""LEFT JOIN LATERAL (
+    WITH groups AS MATERIALIZED (
+        SELECT value,value->>'key' AS key,lower(value->>'label') AS label FROM {GROUPS_SQL}
+    ), rankings AS MATERIALIZED (
+        SELECT name,ARRAY(
+            SELECT key FROM groups
+            ORDER BY (value->>field)::numeric DESC NULLS LAST,label,key
+            LIMIT 30
+        ) AS keys
+        FROM (VALUES ('count','games'),('mean_score','mean_score'),('time','recorded_seconds')) sort(name,field)
+    ), winners AS (
+        SELECT key,min(position) FILTER (WHERE name=:sort) AS selected_position
+        FROM rankings CROSS JOIN LATERAL unnest(keys) WITH ORDINALITY AS item(key,position)
+        GROUP BY key
+    )
+    SELECT coalesce(jsonb_agg(g.value ORDER BY w.selected_position)
+                    FILTER (WHERE w.selected_position IS NOT NULL),'[]'::jsonb) AS data,
+           jsonb_build_object(
+               'orders',(SELECT jsonb_object_agg(name,keys) FROM rankings),
+               'additional_groups',coalesce(jsonb_agg(g.value ORDER BY g.key)
+                   FILTER (WHERE w.selected_position IS NULL),'[]'::jsonb)
+           ) AS rankings
+    FROM winners w JOIN groups g USING (key)
+) bundle ON true"""
+
+
+async def read(db,user_id,section='overview',*,sort='count',page=1,generation=None,include_sorts=False):
     if section not in SECTIONS:raise ValueError('Unknown Games statistics section')
     table=GameStatsState
     field={'count':'games','mean_score':'mean_score','time':'recorded_seconds'}.get(sort)
     if not field or type(page) is not int or not 1<=page<=5000:raise ValueError('Invalid Games statistics page')
-    # Project only the requested section/page in PostgreSQL. Sorting must cover
-    # the full stored collection; hydrate only the requested top thirty groups,
-    # never sort a truncated browser subset. Page is accepted for old bookmarks.
-    row=(await db.execute(text("""SELECT s.user_id,s.generation,s.source_revision,s.computed_source_revision,
-        s.metadata_revision,s.contract_version,s.computed_at,s.lease_until,s.next_due_at,s.error_code,
-        jsonb_typeof(s.payload->'overview')='object' AS cached,s.metadata_source_revision AS current_metadata,
+    # Page is accepted for old bookmarks. Overview has no group rankings.
+    bundled = include_sorts and section != 'overview'
+    projection = 'bundle.data,bundle.rankings' if bundled else f"""
         CASE WHEN :section='overview' THEN s.payload->'overview' ELSE
           (SELECT coalesce(jsonb_agg(p.value),'[]'::jsonb) FROM
-            (SELECT value FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->:section)='array'
-              THEN s.payload->:section ELSE '[]'::jsonb END)
+            (SELECT value FROM {GROUPS_SQL}
              ORDER BY (value->>:sort_field)::numeric DESC NULLS LAST,lower(value->>'label'),value->>'key'
-             LIMIT 30 OFFSET 0) p) END AS data,
+             LIMIT 30) p) END AS data,
+        NULL AS rankings"""
+    params = {'user_id':user_id,'section':section}
+    params.update({'sort':sort} if bundled else {'sort_field':field})
+    row=(await db.execute(text(f"""SELECT s.user_id,s.generation,s.source_revision,s.computed_source_revision,
+        s.metadata_revision,s.contract_version,s.computed_at,s.lease_until,s.next_due_at,s.error_code,
+        jsonb_typeof(s.payload->'overview')='object' AS cached,s.metadata_source_revision AS current_metadata,
+        {projection},
         CASE WHEN jsonb_typeof(s.payload->:section)='array' THEN jsonb_array_length(s.payload->:section) ELSE 0 END AS total
-        FROM users u LEFT JOIN game_stats_state s ON s.user_id=u.id WHERE u.id=:user_id"""),
-        {'user_id':user_id,'section':section,'sort_field':field})).one_or_none()
+        FROM users u LEFT JOIN game_stats_state s ON s.user_id=u.id
+        {GROUP_RANKINGS_SQL if bundled else ''} WHERE u.id=:user_id"""),params)).one_or_none()
     if row is None:raise RuntimeError('Statistics account is unavailable')
     ready=bool(row.user_id is not None and row.cached and row.data is not None and row.contract_version==CONTRACT
         and row.source_revision==row.computed_source_revision and row.metadata_revision==row.current_metadata)
@@ -57,7 +91,7 @@ async def read(db,user_id,section='overview',*,sort='count',page=1,generation=No
     return {'domain':'game','section':section,'status':'ready' if ready else 'error' if row.error_code else 'pending',
         'generation':row.generation if ready else None,'computed_at':row.computed_at.replace(tzinfo=timezone.utc) if row.computed_at and ready else None,
         'refreshing':bool(row.lease_until and row.lease_until>now()),'data':row.data if ready else None,
-        'page':1,'total':min(30,row.total) if ready and section!='overview' else None,
+        'rankings':row.rankings if ready else None,'page':1,'total':min(30,row.total) if ready and section!='overview' else None,
         'has_more':False,
         'retry_after':max(3,min(60,int((row.next_due_at-now()).total_seconds())+1)) if row.next_due_at else 3}
 

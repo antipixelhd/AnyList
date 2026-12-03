@@ -135,13 +135,31 @@ class GameStatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
         await self.ready()
         async with self.Session() as db:
             state=await db.get(GameStatsState,self.user_id)
-            rows=[{'key':str(i),'label':f'Company {i:02}','games':i+1,'recorded_seconds':40-i,
-                'known_time_games':1,'mean_score':i/4,'rated_games':1,'href':None,'image':None,'roles':[], 'top_titles':[]} for i in range(40)]
+            rows=[{'key':str(i),'label':f'Company {i//2:02}','games':i+1,'recorded_seconds':40-i,
+                'known_time_games':1,'mean_score':i//2 if i%4==0 or i%4==1 else None,
+                'rated_games':1 if i%4==0 or i%4==1 else 0,'href':None,'image':None,'roles':[], 'top_titles':[]} for i in range(40)]
             state.payload={**state.payload,'developers':rows};await db.commit()
         count=(await self.request(section='developers')).json()
         time=(await self.request(section='developers',sort='time')).json()
         self.assertEqual((len(count['data']),count['total'],count['has_more']),(30,30,False))
         self.assertEqual(count['data'][0]['key'],'39');self.assertEqual(time['data'][0]['key'],'0')
+        score=(await self.request(section='developers',sort='mean_score')).json()
+        response=await self.request(section='developers',sort='time',include_sorts='true')
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.headers['cache-control'],'private, no-store')
+        bundled=response.json()
+        self.assertNotIn('rankings',count)
+        self.assertEqual(bundled['data'],time['data'])
+        self.assertEqual(bundled['generation'],count['generation'])
+        rankings=bundled['rankings']
+        groups={row['key']:row for row in bundled['data']+rankings['additional_groups']}
+        self.assertEqual(len(groups),40)
+        self.assertEqual(len(rankings['additional_groups']),10)
+        for name,expected in [('count',count),('mean_score',score),('time',time)]:
+            self.assertEqual([groups[key] for key in rankings['orders'][name]],expected['data'])
+        empty=(await self.request(section='publishers',include_sorts='true')).json()
+        self.assertEqual(empty['rankings'],{'orders':{'count':[],'mean_score':[],'time':[]},'additional_groups':[]})
+        self.assertNotIn('rankings',(await self.request(include_sorts='true')).json())
         async with self.Session() as db:
             self.assertEqual(len((await db.get(GameStatsState,self.user_id)).payload['developers']),40)
 
@@ -153,6 +171,7 @@ class GameStatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
             profile=await db.scalar(select(UserProfileData).where(UserProfileData.user_id==self.user_id));profile.privacy_level=PrivacyLevel.private
             await db.commit()
         self.assertEqual((await self.request()).status_code,403)
+        self.assertEqual((await self.request(section='developers',include_sorts='true')).status_code,403)
         self.viewer.games_access=False;self.assertEqual((await self.request()).status_code,403)
         self.viewer=None;self.assertIn((await self.request()).status_code,(401,403))
 

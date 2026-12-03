@@ -155,12 +155,12 @@ async def game_images(work_id:WorkId,db:DB,viewer:Reader) -> dict:
 @reader
 async def game_statistics(username:str,response:Response,db:DB,viewer:Reader,section:GameStatsSection='overview',
     sort:Literal['count','mean_score','time']='count',page:Annotated[int,Query(ge=1,le=5000)]=1,
-    generation:Annotated[int|None,Query(ge=1)]=None) -> GameStatsResponse:
+    generation:Annotated[int|None,Query(ge=1)]=None,include_sorts:bool=False) -> GameStatsResponse:
     from core.game_statistics import read,GameStatisticsChanged
     user,owner=await profile_access(db,username,viewer)
     header=await profile_header(db,user,owner,viewer)
     response.headers['Cache-Control']='private, no-store'
-    try:result=await read(db,user.id,section,sort=sort,page=page,generation=generation)
+    try:result=await read(db,user.id,section,sort=sort,page=page,generation=generation,include_sorts=include_sorts)
     except GameStatisticsChanged:raise HTTPException(409,'Game statistics changed. Refresh to continue.') from None
     return GameStatsResponse.model_validate({'profile':header,'owner':owner,'following':header['following'],
         'follows_you':header['follows_you'],'combine_lists':header['combine_lists'],

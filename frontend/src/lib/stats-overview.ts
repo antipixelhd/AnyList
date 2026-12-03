@@ -392,7 +392,9 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     siblingTimer=setTimeout(()=>{
       if(events.signal.aborted||!panelActive(root)||!predictionAllowed()||!root.querySelector(`[data-statistics-domain="${domain==='screen'?'game':'screen'}"]`))return;
       const other:StatisticsDomain=domain==='screen'?'game':'screen';
-      void loader.prefetch({...currentSelection(),domain:other,section:statisticsSection(other,section),page:1,generation:null});
+      const targetSection=statisticsSection(other,section);
+      if(other==='game'&&targetSection!=='overview')return;
+      void loader.prefetch({...currentSelection(),domain:other,section:targetSection,page:1,generation:null});
     },250);
   }
   events.signal.addEventListener('abort',()=>clearTimeout(siblingTimer),{once:true});
@@ -429,7 +431,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   }
   root.addEventListener('click',event=>{
     const sortButton=(event.target as Element).closest<HTMLButtonElement>('button[data-genre-sort],button[data-actor-sort],button[data-studio-sort],button[data-staff-sort]');
-    if(domain==='game'&&sortButton){event.preventDefault();event.stopImmediatePropagation();for(const prefix of ['genre','actor','studio','staff'])if(sortButton.dataset[prefix+'Sort'])root.dataset[prefix+'Sort']=sortButton.dataset[prefix+'Sort'];page=1;syncUrl(true);void loader.load(media);}
+    if(domain==='game'&&sortButton){event.preventDefault();event.stopImmediatePropagation();for(const prefix of ['genre','actor','studio','staff'])if(sortButton.dataset[prefix+'Sort'])root.dataset[prefix+'Sort']=sortButton.dataset[prefix+'Sort'];page=1;syncUrl(true);void loader.load(media,false,false,true);}
   },{capture:true,signal:events.signal});
   function openUrl(url:URL){
     cancelPanelReveal();
@@ -452,7 +454,9 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     cancelIntent();intentButton=button;
     const targetDomain=button.closest<HTMLElement>('[data-statistics-domain]')?.dataset.statisticsDomain as StatisticsDomain;
     if(targetDomain!=='screen'&&targetDomain!=='game')return;
-    intentTimer=setTimeout(()=>{if(!events.signal.aborted&&button.isConnected&&predictionAllowed()&&(targetDomain!==domain||button.dataset.section!==section))void loader.prefetch({...currentSelection(),domain:targetDomain,section:statisticsSection(targetDomain,button.dataset.section!),sort:sectionSort(button.dataset.section!),page:1,generation:null});},180);
+    const targetSection=statisticsSection(targetDomain,button.dataset.section!);
+    if(targetDomain==='game'&&targetSection!=='overview')return;
+    intentTimer=setTimeout(()=>{if(!events.signal.aborted&&button.isConnected&&predictionAllowed()&&(targetDomain!==domain||targetSection!==section))void loader.prefetch({...currentSelection(),domain:targetDomain,section:targetSection,sort:sectionSort(targetSection),page:1,generation:null});},180);
   };
   root.addEventListener('pointerover',sectionIntent,{signal:events.signal,passive:true});
   root.addEventListener('focusin',sectionIntent,{signal:events.signal});

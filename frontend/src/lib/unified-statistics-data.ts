@@ -1,6 +1,6 @@
 import {defaultGameCategories} from './list-categories.ts';
 import type {Overview,OverviewResponse,MediaScope} from './stats-overview-data';
-import {gameCard,gameChartRows,type GameStatsResponse,type GameStatsGroup,type GameOverview} from './game-statistics-data.ts';
+import {gameCard,gameChartRows,type GameStatsResponse,type GameStatsGroup,type GameStatsSort,type GameOverview} from './game-statistics-data.ts';
 
 export type StatisticsDomain='screen'|'game';
 export type UnifiedStatistics=OverviewResponse & {game?:GameStatsResponse;selectionSort?:string};
@@ -13,6 +13,7 @@ export function emptyStatistics(media:MediaScope='all'):Overview{
 }
 /** Presentation projection only: keep the complete Games contract alongside it. */
 export function gameStatisticsView(game:GameStatsResponse,selectionSort='count'):UnifiedStatistics{
+  const {rankings,...response}=game;
   const view=emptyStatistics();
   if(game.status==='ready'){
     if(game.section==='overview'){
@@ -21,12 +22,18 @@ export function gameStatisticsView(game:GameStatsResponse,selectionSort='count')
       view.scores=gameChartRows(data.scores);view.episode_counts=gameChartRows(data.hours);view.release_years=gameChartRows(data.release_years);view.watch_years=gameChartRows(data.completion_years);
       view.statuses=(game.category_presentation||defaultGameCategories()).categories.filter(category=>!category.hidden).map(category=>({key:category.id,label:category.label,titles:data.statuses.find(row=>row.key===category.id)?.games||0}));view.coverage=data.coverage;
     }else{
-      const rows=(game.data as GameStatsGroup[]).slice(0,30).map(gameCard);
+      let groups=game.data as GameStatsGroup[];
+      const order=rankings?.orders[selectionSort as GameStatsSort];
+      if(order&&rankings){
+        const byKey=new Map([...groups,...rankings.additional_groups].map(group=>[group.key,group]));
+        groups=order.map(key=>byKey.get(key)!);
+      }
+      const rows=groups.slice(0,30).map(gameCard);
       if(game.section==='genres')view.genres=rows.map(row=>({...row,browse_filters:{movie:'',series:''}}));
       else if(game.section==='actors')view.actors=rows.map(row=>({...row,top_titles:row.top_titles.map(title=>({...title,character:null,character_image:null}))}));
       else if(game.section==='staff')view.staff=rows;
       else view.studios=rows;
     }
   }
-  return {...game,selectionSort,status:game.status,overview:game.status==='ready'?view:null,game,next_update_at:new Date(Date.now()+(game.retry_after||3)*1000).toISOString()};
+  return {...response,selectionSort,status:game.status,overview:game.status==='ready'?view:null,game,next_update_at:new Date(Date.now()+(game.retry_after||3)*1000).toISOString()};
 }

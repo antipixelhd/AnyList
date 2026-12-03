@@ -13,7 +13,7 @@ import StatsLoadingContent from './StatsLoadingContent.astro';
 import '../styles/stats-loading.css';
 import { tracker,trackerFailure } from '../lib/tracker';
 import {emptyStatistics,gameStatisticsView,statisticsSection,statisticsSectionLabel,statisticsPanel,type UnifiedStatistics} from '../lib/unified-statistics-data';
-import {gameHeadlines,gamePlannedHours,gameStatsQuery,signedNumber,type GameStatsResponse,type GameOverview} from '../lib/game-statistics-data';
+import {gameHeadlines,gamePlannedHours,gameStatisticsParams,gameStatsQuery,signedNumber,type GameStatsResponse,type GameOverview} from '../lib/game-statistics-data';
 import type { OverviewResponse, Overview, MediaScope } from '../lib/stats-overview-data';
 import { headlineValues } from '../lib/stats-overview-data';
 import { genreSort, rankedGenres } from '../lib/stats-genres-data';
@@ -38,7 +38,7 @@ const studioSort = games?gameQuery.sort:genreSort(Astro.url.searchParams.get('st
 const staffSort = games?gameQuery.sort:genreSort(Astro.url.searchParams.get('staff_sort'));
 const artwork = actorArtwork(Astro.url.searchParams.get('artwork'));
 let data: UnifiedStatistics | null = null, error = '';
-try { data = games?gameStatisticsView(await tracker(`games/users/${encodeURIComponent(username!)}/statistics?${new URLSearchParams({section,sort:gameQuery.sort,page:'1'})}`,Astro.locals.token),gameQuery.sort):await tracker(`profile/${encodeURIComponent(username!)}/stats/overview?media_type=${media}`, Astro.locals.token); }
+try { data = games?gameStatisticsView(await tracker(`games/users/${encodeURIComponent(username!)}/statistics?${gameStatisticsParams(section,gameQuery.sort,1)}`,Astro.locals.token),gameQuery.sort):await tracker(`profile/${encodeURIComponent(username!)}/stats/overview?media_type=${media}`, Astro.locals.token); }
 catch (cause) { const failure=trackerFailure(cause);error=failure.message;Astro.response.status=failure.status; }
 const ready = data?.status === 'ready' && data.overview !== null;
 const overview:Overview=data?.overview||emptyStatistics(media);

@@ -88,6 +88,11 @@ class GameOverview(BaseModel):
     coverage:dict[str,int]
 
 
+class GameStatsRankings(BaseModel):
+    orders:dict[Literal['count','mean_score','time'],list[str]]
+    additional_groups:list[GameStatsGroup]
+
+
 class GameStatsResponse(BaseModel):
     category_presentation: CategoryPresentation = Field(default_factory=CategoryPresentation)
     profile:dict
@@ -102,6 +107,7 @@ class GameStatsResponse(BaseModel):
     computed_at:datetime|None
     refreshing:bool
     data:GameOverview|list[GameStatsGroup]|None
+    rankings:GameStatsRankings|None=Field(default=None,exclude_if=lambda value:value is None)
     page:int=1
     total:int|None=None
     has_more:bool=False

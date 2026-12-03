@@ -27,6 +27,13 @@ export interface GameStatsResponse {
   profile:ProfileStats['profile'];owner:boolean;following:boolean;follows_you:boolean;combine_lists:boolean;domain:'game';
   section:GameStatsSection;status:'ready'|'pending'|'error';generation:number|null;computed_at:string|null;refreshing:boolean;
   data:GameOverview|GameStatsGroup[]|null;page:number;total:number|null;has_more:boolean;retry_after?:number;
+  rankings?:{orders:Record<GameStatsSort,string[]>;additional_groups:GameStatsGroup[]};
+}
+export function gameStatisticsParams(section:string,sort:string,page:number,generation?:number|null) {
+  const query=new URLSearchParams({section,sort,page:String(page)});
+  if(section!=='overview'&&page===1)query.set('include_sorts','true');
+  if(page>1&&generation!=null)query.set('generation',String(generation));
+  return query;
 }
 export function gameStatsQuery(search:URLSearchParams) {
   const section=gameStatsSections.some(([key])=>key===search.get('section'))?search.get('section') as GameStatsSection:'overview';

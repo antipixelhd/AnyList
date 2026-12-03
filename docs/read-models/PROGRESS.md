@@ -399,6 +399,15 @@
 - The owner requested that reloads skip the Statistics entrance. Beta [`8d65efbe`](https://github.com/antipixelhd/AnyList/commit/8d65efbe) starts it only on a committed domain or section change. Fifteen focused frontend tests passed. Signed-in desktop and mobile Chrome recorded zero entrances on direct Screen and Games Overview entries and on Genres and Staff reloads at 350 px, with scroll restored. Each tested section switch still played its entrance. Next record explicit 2.6.3 approval before starting 2.6.4.
 - The owner requested removal of ≥ in Games Statistics. Beta [`5e9c347b`](https://github.com/antipixelhd/AnyList/commit/5e9c347b) omits it from planned hours and time labels. Unknown time still uses an em dash. Screen retains its estimated-runtime formatting. Twenty-one focused tests and the production build passed. Signed-in beta verified the planned-hours label on first paint and on return plus 80 time labels across Genres, Developers and Publishers. Next record explicit 2.6.3 approval before starting 2.6.4.
 
+### Games Statistics sort delivery
+
+**Status** In progress. The owner's 2.6.3 gate remains open.
+
+- Games uses the existing prepared statistics snapshot. The first read of one visible grouped section returns its selected top 30 plus the additional groups and key orders needed for the other two rankings. It renders at most 30 cards, uses the shared Screen card motion, and sorts locally after that read. Overview and Screen keep their read contracts. The bundle stays behind the existing authorization and refresh lifecycle. The read uses one snapshot statement, with the existing live profile and viewer reads outside it.
+- Baseline `f012bf86` made a browser request for each new sort. Local PostgreSQL EXPLAIN medians for the original single ranking versus the bundle were 0.78/0.98 ms at 20 groups, 4.69/7.48 ms at 500, and 41.8/59.8 ms at 5,000, with the same buffer hits at each size. Each synthetic group had five title references. This is query execution on disposable PostgreSQL. Revisit worker-prepared ranking orders if the integrated [2.9 capacity test](2.9-verification.md) finds ranking CPU significant. That option needs ordering parity and a compatible transition for existing snapshots.
+- GPT-6.2-Sol approved the implementation after three rounds. Resolved SSR delivery, exact top-N and ordering, stale generation suppression, and local sort while a ready snapshot is refreshing. The review also found that an invalidated Games generation can still return pending before republication, which qualifies the plan's last-usable language. Existing freshness behavior stays in force. Deployed payload and browser proof are the outstanding review checks.
+- Twenty-nine focused frontend tests, fifteen [PostgreSQL route tests](../../backend/tests/test_game_statistics_pg.py), Astro check, production build and diff whitespace passed. Next wait for beta deployment, compare signed-in desktop and mobile sort requests, motion and compressed JSON/HTML against the baseline, and reopen the same owner gate with measured results.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.

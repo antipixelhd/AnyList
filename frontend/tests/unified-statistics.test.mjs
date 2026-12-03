@@ -4,6 +4,12 @@ import {createStatisticsReader} from '../src/lib/unified-statistics-request.ts';
 import {gameStatisticsView,statisticsSection,emptyStatistics} from '../src/lib/unified-statistics-data.ts';
 import {metricValue} from '../src/lib/stats-overview-data.ts';
 const game=(section='genres',generation=1,page=1)=>({status:'ready',domain:'game',section,page,generation,data:[],has_more:false});
+function rankedGame(section='genres',generation=1){
+  const group=(key,seconds)=>({key,label:key,games:1,recorded_seconds:seconds,known_time_games:1,
+    mean_score:null,rated_games:0,href:'/browse/games?genres='+key,image:null,roles:[],top_titles:[]});
+  return {...game(section,generation),data:[group('A',1),group('B',2)],
+    rankings:{orders:{count:['A','B'],time:['C','B'],mean_score:['B','A']},additional_groups:[group('C',3)]}};
+}
 function harness(){
   const requests=[],renders=[],errors=[],busy=[];let changed=0;
   let value={domain:'game',media:'all',section:'genres',sort:'count',page:1};
@@ -63,4 +69,53 @@ test('sidebar prediction warms data without rendering or changing active busy st
   h.requests[0].resolve(Response.json(game('actors')));await prediction;
   assert.equal(h.renders.length,0);assert.equal(h.busy.length,0);assert.equal(h.errors.length,0);
   h.set({section:'actors'});await h.reader.load();assert.equal(h.requests.length,1);assert.equal(h.renders[0].game.section,'actors');
+});
+
+test('direct Games section seeds every sort, including additional groups, and renders without waiting',()=>{
+  const h=harness();
+  const raw=rankedGame();
+  const initial=gameStatisticsView(raw);
+  assert.equal(initial.rankings,undefined);
+  h.reader.seed({domain:'game',media:'all',section:'genres',sort:'count',page:1},initial);
+  h.set({sort:'time'});void h.reader.load();
+  assert.deepEqual(h.renders[0].overview.genres.map(row=>row.key),['C','B']);
+  h.set({sort:'mean_score'});void h.reader.load();
+  assert.deepEqual(h.renders[1].overview.genres.map(row=>row.key),['B','A']);
+  assert.equal(h.requests.length,0);
+  assert.ok(h.busy.every(state=>!state));
+});
+
+test('rapid Games sort changes share the section request and render its last selection',async()=>{
+  const h=harness(),first=h.reader.load();
+  h.set({sort:'time'});const last=h.reader.load();
+  assert.equal(h.requests.length,1);
+  assert.match(h.requests[0].url,/include_sorts=true/);
+  h.requests[0].resolve(Response.json(rankedGame()));
+  await Promise.all([first,last]);
+  assert.deepEqual(h.renders.map(data=>data.selectionSort),['time']);
+  assert.deepEqual(h.renders[0].overview.genres.map(row=>row.key),['C','B']);
+});
+
+test('a ready refreshing Games bundle sorts locally but normal reads check for publication',async()=>{
+  const h=harness(),raw={...rankedGame(),refreshing:true};
+  h.reader.seed({domain:'game',media:'all',section:'genres',sort:'count',page:1},gameStatisticsView(raw));
+  h.set({sort:'time'});await h.reader.load(undefined,false,false,true);
+  assert.equal(h.requests.length,0);
+  assert.deepEqual(h.renders[0].overview.genres.map(row=>row.key),['C','B']);
+  const poll=h.reader.load(undefined,true);
+  assert.equal(h.requests.length,1);
+  h.requests[0].resolve(Response.json(rankedGame('genres',2)));await poll;
+  assert.deepEqual(h.renders.map(data=>data.generation),[1,2]);
+});
+
+test('a late Games bundle cannot render after a newer generation has been observed',async()=>{
+  const h=harness(),old=h.reader.load();
+  const newer=h.reader.prefetch({domain:'game',media:'all',section:'staff',sort:'count',page:1});
+  h.requests[1].resolve(Response.json(rankedGame('staff',2)));await newer;
+  h.requests[0].resolve(Response.json(rankedGame('genres',1)));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.requests.length,3);
+  assert.equal(h.renders.length,0);
+  h.requests[2].resolve(Response.json(rankedGame('genres',2)));await old;
+  assert.deepEqual(h.renders.map(data=>data.generation),[2]);
 });
