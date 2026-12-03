@@ -317,9 +317,10 @@ function setup(){
     const source=outgoing.root;
     nav.setAttribute('aria-busy','true');setPanelWaiting(source,true);
     const cached=panels.get(key);
+    const warm=!!cached?.ready&&!cached.preparing;
     let loading:HTMLElement|undefined;
     // Loading frames are only needed when the destination is not prepared yet.
-    if (!cached?.ready||cached.preparing) {
+    if (!warm) {
       loading = profileLoadingFrame(key, new URL(url, location.href), nav);
       if (loading) {
         loading.dataset.profileUrl = url;
@@ -346,7 +347,7 @@ function setup(){
       const commit=()=>{
         if(!isCurrent())return;
         const changedPanel=shown!==panel.root;
-        if(changedPanel&&panel.kind==='overview')panel.root.querySelector('[data-profile-tab-content]')?.setAttribute('data-animate-genres','');
+        if(changedPanel&&panel.kind==='overview')panel.root.querySelector('[data-profile-tab-content]')?.toggleAttribute('data-animate-genres',!warm);
         stopProgress();setPanelWaiting(source,false);show(panel.root);active=key;document.body.toggleAttribute('data-list-landing',isProfileList(key));
         if(outgoing!==panel&&isProfileSummary(outgoing.kind)&&outgoing.summary===undefined)forget(outgoing);
         pruneLists(panel);
@@ -356,7 +357,7 @@ function setup(){
         if(statistics&&(!cached?.ready||!fromTab)&&panel.root.dataset.profileUrl!==url)statistics.dispatchEvent(new CustomEvent('anylist:statistics-open',{detail:{url}}));
         nav.removeAttribute('aria-busy');update();
         if(!loading)land();
-        if (changedPanel&&(fromTab||loading&&!cached?.ready)) {
+        if (changedPanel&&!warm&&(fromTab||loading)) {
           const rows = Array.from(panel.root.querySelectorAll<HTMLElement>('.entry-table [data-list-window]'));
           if (rows.length) rows.forEach(row => settleNavigationContent(row,'tab',signal,4));
           else settleNavigationContent(panel.root,'tab',signal,fromTab?4:0);

@@ -42,15 +42,15 @@ for(const tab of tabs)test(`a ready visitor ${tab} tab opens immediately without
   assert.deepEqual(f.changes,[f.context.panels.get(tab).root]);
   assert.equal(f.events.includes('anylist:route-progress-start'),false);
   assert.equal(f.requests.length,0);
-  assert.deepEqual(f.motions,[[f.context.shown,'tab',4]]);
+  assert.deepEqual(f.motions,[]);
   assert.deepEqual(f.waiting,[[f.outgoing.root,true],[f.outgoing.root,false]]);
 });
 
-test('a cached list animates its rows and reselecting the current tab does not replay motion',()=>{
+test('a cached list keeps its artwork at full opacity on first return and reselection',()=>{
   const f=fixture(true),rows=[{},{}];
   f.context.panels.get('series').root.querySelectorAll=()=>rows;
   f.switchTab('series');f.switchTab('series');
-  assert.deepEqual(f.motions,rows.map(row=>[row,'tab',4]));
+  assert.deepEqual(f.motions,[]);
   assert.equal(f.changes.length,1);
 });
 
