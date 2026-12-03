@@ -362,5 +362,6 @@
 **Status** Planned. The owner requested this milestone on 2026-12-03 and asked to keep the migration paused.
 
 - Added the [visual pass](2.10-visual-verification.md) as the final Phase 2 milestone after 2.9. It covers page and popup opens, navigation and refresh across AnyList, with deployed beta verification and an owner gate.
+- The [initial plan](https://github.com/antipixelhd/AnyList/commit/14f5ebb9) now includes the Impeccable motion workflow and Sol scoring before and after the fixes, with a target of at least 9.5/10 in each of the four interaction categories.
 - Local document links and diff whitespace passed. Runtime checks and deployment apply when the milestone runs.
 - After 2.9 closes, pin its qualified revision and build the visual coverage matrix from current routes and shared components. Record the baseline on beta before making fixes.
