@@ -270,7 +270,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
       companies[companySection].render(data,animateCards);
       if(panelActive(root)&&!enteredCompanies.has(companySection)){
         enteredCompanies.add(companySection);
-        settleNavigationContent(node(`[data-stats-panel="${companySection}"]`),'tab',events.signal,4,false);
+        settleNavigationContent(node('[data-stats-heading]'),'tab',events.signal,4,false);
       }
     }
     if (section === 'staff') staff.render(data, animateCards);
@@ -510,7 +510,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   render(response,true);updateDomainControls();scheduleSibling();
   const mountScrollEntrance = () => {
     settleScrollEntrance = initializeScrollMotion(root, events.signal,
-      '.overview-results :is(.stats-genre-card,.overview-chart,.overview-distribution)', 'stats-scroll-reveal', {
+      '.overview-results :is([data-genres-grid] .stats-genre-card,.overview-chart,.overview-distribution)', 'stats-scroll-reveal', {
         animateInitial:false, animateVisibleArrivals:false, downwardOnly:true, once:true, prepareBeforeEntry:false,
       });
   };
