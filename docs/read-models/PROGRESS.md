@@ -448,7 +448,7 @@
 
 ## 2.6.4 Followers and Following
 
-**Status** Awaiting manual approval. Beta deployment and automated verification passed.
+**Status** Complete. The owner explicitly approved the deployed milestone and asked to continue on 2026-12-03.
 
 - Started from Statistics approval [`34372642`](https://github.com/antipixelhd/AnyList/commit/34372642d45e1dd5dd8bce38b094aa4742313417) and deployed reference [`051602de`](https://github.com/antipixelhd/AnyList/actions/runs/47153077802). The [implementation](2.6-profile.md#264-followers-and-following-implementation-steps) groups live profile access, viewer relationship and member card hydration into one read. Social reuses one response across Following and Followers and waits for navigation intent before loading other tabs.
 - [mt122](../../backend/migrations/versions/mt122_profile_social_sources.py) versions both endpoints when the unique edge changes. Duplicate followed/unfollowed writes leave the revision alone. Account deletion detaches both directions together and invalidates their survivors. [Publication](../../backend/core/profile_social.py) batches already prepared endpoints after a write. Small graphs use the indexed path. Initial preparation starts at 256 visible members. Above 1,000 edges, it stores exact counts and uses the complete indexed membership path. `PROFILE_SOCIAL_READ_MODEL=false` selects the consolidated live read.
@@ -464,7 +464,7 @@
 
 ## 2.6.5 Viewer-state cache evaluation
 
-**Status** Planned.
+**Status** In progress. Started from the owner's approval of 2.6.4 and deployed beta `a9188a76`.
 
 - Owner requested a [disposable stress comparison and decision](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state) before adopting a cross-page viewer cache. Benchmark favorites, followed-account IDs, own scores, account-level streaming-library connection availability, and per-title library membership. Compare a compact list index with reuse of the whole list editor, including progress and own score, across detail, lists, and results. Favor the full editor when costs are comparable. Keep current authorization and other viewers' visibility checks. Run this work when 2.6 is reached.
 - The owner requested [2.6.5.9 combined viewer context](2.6-profile.md#2659-combined-viewer-context). Compare one authorized account-context read with selective reads, then reuse the context until its revision changes. Adopt the combined payload only if measured bytes, parsing and mobile first paint support it. This is a planning checkpoint. Next, when 2.6.5 is reached, inventory the fields and measure the selective baseline, including invalidation and large accounts, before implementing the combined path.
