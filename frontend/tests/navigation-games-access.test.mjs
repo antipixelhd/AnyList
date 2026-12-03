@@ -34,7 +34,9 @@ test('middleware-approved accounts switch their own Games tabs without authoriza
   assert.equal(calls,0);
   assert.equal(await authorizeGameSnapshot('7',signal,read,new URL('/user/other/games','https://example.test')),true);
   assert.equal(calls,1,'other profile privacy is still checked');
-  account.gamesApproved='false';assert.equal(await authorizeGameSnapshot('7',signal,read),false);assert.equal(calls,1);
+  assert.equal(await authorizeGameSnapshot('7',signal,read,new URL('/games/42','https://example.test')),true);
+  assert.equal(calls,2,'a cached game detail verifies approval before painting');
+  account.gamesApproved='false';assert.equal(await authorizeGameSnapshot('7',signal,read),false);assert.equal(calls,2);
 });
 
 test('network failures, redirects and navigation cancellation never authorize stale game content',async()=>{
@@ -61,6 +63,17 @@ test('cached Games list and statistics also recheck the target profile visibilit
 });
 
 const runtime=readFileSync(new URL('../src/components/NavigationRuntime.astro',import.meta.url),'utf8');
+test('only settled Games detail pages can become return snapshots',()=>{
+  const start=runtime.indexOf('  function remember('),end=runtime.indexOf('  function storePrediction(',start);
+  for(const settled of [false,true]){
+    const state={user:'7',pages:new Map(),bytes:0};
+    const context={URL,Blob,Date,state,snapshotHasGames,reusableGamesPage,resetForIdentity(){},cacheable:()=>true,keyFor:()=>'/games/7',
+      sanitizedHtml:()=>'<main>Game</main>',doc:{body:{dataset:{cacheUser:'7'},hasAttribute:()=>true},
+        querySelector:selector=>settled&&selector.includes('[data-game-primary-pending="false"]')?{}:null}};
+    runInNewContext(stripTypeScriptTypes(runtime.slice(start,end))+';remember(new URL("https://example.test/games/7"),doc);',context);
+    assert.equal(state.pages.get('/games/7')?.requiresGamesAccess,settled?true:undefined);
+  }
+});
 test('mixed pages are remembered with an access requirement instead of excluded by game links',()=>{
   const start=runtime.indexOf('  function remember('),end=runtime.indexOf('  function storePrediction(',start);
   const state={user:'7',pages:new Map(),bytes:0};

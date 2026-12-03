@@ -1,4 +1,4 @@
-import {applyResponsiveArtwork,artworkIdentity,listArtworkRoute} from './responsive-artwork';
+import {applyResponsiveArtwork,artworkIdentity} from './responsive-artwork';
 
 /** Shared compact-list artwork behavior, scoped to the current page lifetime. */
 export function mountListCoverPreview(signal:AbortSignal,root:ParentNode=document){
@@ -20,8 +20,7 @@ export function mountListCoverPreview(signal:AbortSignal,root:ParentNode=documen
       const cover=thumbnail.querySelector<HTMLImageElement>('img.entry-cover');
       const full=new Image();
       full.alt='';
-      const list=row.closest<HTMLElement>('[data-virtual-list]');
-      applyResponsiveArtwork(full,source,{size:'w500',sizes:'174px',route:list?listArtworkRoute(list):'direct',compactIgdbCover:true});
+      applyResponsiveArtwork(full,source,{size:'w500',sizes:'174px',route:'auto',compactIgdbCover:true});
       if(cover?.complete&&cover.naturalWidth&&artworkIdentity(cover.currentSrc)===artworkIdentity(source)){
         const compact=new Image();
         compact.alt='';

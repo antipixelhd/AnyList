@@ -93,6 +93,15 @@ export function detailLoadingFrame(hint:DetailHint,doc:Document=document){
 /** A content-only preview preserves the outgoing document's geometry/history. */
 export function mountRoutePreview(host:HTMLElement,hint:DetailHint,url:URL,signal:AbortSignal){
   if(signal.aborted)return ()=>{};
+  let clear:()=>void=()=>{};
+  const timer=setTimeout(()=>{clear=showRoutePreview(host,hint,url,signal);},150);
+  const cancel=()=>{clearTimeout(timer);clear();};
+  signal.addEventListener('abort',cancel,{once:true});
+  return ()=>{signal.removeEventListener('abort',cancel);cancel();};
+}
+
+function showRoutePreview(host:HTMLElement,hint:DetailHint,url:URL,signal:AbortSignal){
+  if(signal.aborted)return ()=>{};
   const root=detailLoadingFrame(hint);root.classList.add('route-detail-preview');
   const visibility=host.style.visibility,inert=host.inert;
   const overflow=document.documentElement.style.overflow;

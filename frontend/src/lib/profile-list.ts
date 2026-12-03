@@ -6,7 +6,6 @@ import {mountScreenListSeasons} from './screen-list-seasons';
 import {initializeVirtualList} from './virtual-profile-list';
 import {mountCategoryControls} from './list-category-controls';
 import {type CategoryPresentation} from './list-categories.ts';
-import {listArtworkRoute} from './responsive-artwork';
 
 export function initializeProfileList(panel:HTMLElement,lifetime:AbortSignal){
   const root=panel.querySelector<HTMLElement>('[data-screen-scope]');
@@ -23,7 +22,7 @@ export function initializeProfileList(panel:HTMLElement,lifetime:AbortSignal){
     editorTitle:screenListEditorTitle,
     updateState:(title,previous)=>({...previous,...title,...title.entry,id:title.id,listed:!!title.entry,
       title:title.title,favorite:!!title.favorite}),
-    paint:(row,state,template)=>paintScreenListRow(row,state,template,editorStore.hasPendingSubject(state.subject||{kind:state.type,media_id:state.id}),listArtworkRoute(root)),
+    paint:(row,state,template)=>paintScreenListRow(row,state,template,editorStore.hasPendingSubject(state.subject||{kind:state.type,media_id:state.id})),
     editorControls:'[data-edit-entry],[data-quick-rate-id],[data-progress-increment]',
     mountRows(list,signal){
       const template=panel.querySelector<HTMLTemplateElement>('[data-list-season-template]');

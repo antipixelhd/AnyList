@@ -11,10 +11,10 @@ test('Games routing reachability is independent of backend approval',()=>{
 });
 
 test('Games People portfolios use the same authorized reuse as Browse and profile tabs',()=>{
-  for(const path of ['/browse/games','/user/alex/games','/user/alex/stats/games',
+  for(const path of ['/browse/games','/user/alex/games','/user/alex/stats/games','/games/1',
     '/actors/catalogue:1?media_type=game','/person/tmdb%3A2?domain=game'])
     assert(reusableGamesPage(new URL(path,'https://example.test')));
-  for(const path of ['/games/1','/discover-game','/actors/catalogue:1','/studio/catalogue:1?media_type=game','/user/alex/games/private'])
+  for(const path of ['/games/1?tab=social','/discover-game','/actors/catalogue:1','/studio/catalogue:1?media_type=game','/user/alex/games/private'])
     assert.equal(reusableGamesPage(new URL(path,'https://example.test')),false);
 });
 

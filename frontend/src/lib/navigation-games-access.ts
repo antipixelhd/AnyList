@@ -10,7 +10,8 @@ export async function authorizeGameSnapshot(viewer:string,signal:AbortSignal,fet
     const options:RequestInit={signal,credentials:'same-origin',cache:'no-store'};
     const profile=url?.pathname.match(/^\/user\/([^/]+)\/(?:games|stats\/games|favorites)\/?$/);
     const account=typeof document==='undefined'?undefined:document.body?.dataset;
-    if(account?.cacheUser===viewer&&account.gamesApproved!==undefined){
+    const gameDetail=/^\/games\/[1-9]\d*\/?$/.test(url?.pathname||'');
+    if(!gameDetail&&account?.cacheUser===viewer&&account.gamesApproved!==undefined){
       if(account.gamesApproved!=='true')return false;
       if(!profile||decodeURIComponent(profile[1])===account.cacheUsername)return true;
       const visibility=await fetcher(`/api/proxy/tracking/people/${encodeURIComponent(decodeURIComponent(profile[1]))}/header`,options);

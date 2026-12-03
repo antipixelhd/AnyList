@@ -11,10 +11,11 @@ export function approvedGamesPage(url:URL){
       url.searchParams.get('media_type')==='game'||url.searchParams.get('domain')==='game');
 }
 
-/** Bounded tab snapshots may be reused after fresh approval/profile checks. */
+/** Bounded snapshots may be reused after the applicable access checks. */
 export const personPagePath=(path:string)=>/^\/(?:actors|person)\/(?:catalogue|tmdb)(?::|%3A)[1-9]\d*\/?$/i.test(path);
 
 export function reusableGamesPage(url:URL){
   return /^\/(?:browse\/games|user\/[^/]+\/(?:games|stats\/games))\/?$/.test(url.pathname)
+    || !url.search&&/^\/games\/[1-9]\d*\/?$/.test(url.pathname)
     || personPagePath(url.pathname)&&approvedGamesPage(url);
 }

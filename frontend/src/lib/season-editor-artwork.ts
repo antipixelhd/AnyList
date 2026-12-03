@@ -1,4 +1,4 @@
-import {artworkIdentity, responsiveArtwork,type ArtworkRoute} from './responsive-artwork';
+import {artworkIdentity, responsiveArtwork} from './responsive-artwork';
 import type {SeriesEditorSummary} from './series-editor';
 
 type SeasonArtworkHint = {
@@ -14,12 +14,12 @@ export function seasonArtworkHint(opener: HTMLElement): SeasonArtworkHint | unde
 }
 
 export function seasonPosterSource(number:number, summary?:Pick<SeriesEditorSummary,'order'|'seasons'>,
-  hint?:SeasonArtworkHint,route:ArtworkRoute='direct'):string | undefined {
+  hint?:SeasonArtworkHint):string | undefined {
   if (!number) return;
   const season = summary?.seasons.find(season=>season.season_number===number);
   const row = hint?.number===number && (!summary?.order || !hint.order || summary.order===hint.order) ? hint : undefined;
   const poster = season?.poster || row?.poster;
   const displayed = row?.posterSource;
   const samePoster = poster && displayed && artworkIdentity(poster)===artworkIdentity(displayed);
-  return samePoster ? displayed : responsiveArtwork(poster,{size:'w342',route})?.src;
+  return samePoster ? displayed : responsiveArtwork(poster,{size:'w342',route:'direct'})?.src;
 }

@@ -177,6 +177,7 @@
     resetForIdentity();
     if (!cacheable(url) || doc.body.dataset.cacheUser !== state.user || doc.querySelector('[data-browse-shell],[data-profile-shell]')) return;
     if(!reusableGamesPage(url)&&(doc.body.hasAttribute('data-games-access')||doc.querySelector('[data-contributor-page][data-media-type="game"]')))return;
+    if(/^\/games\/[1-9]\d*\/?$/.test(url.pathname)&&!doc.querySelector('[data-media-detail][data-game-primary-pending="false"]'))return;
     const html = sanitizedHtml(doc, url);
     if (!html) return;
     const bytes = new Blob([html]).size;

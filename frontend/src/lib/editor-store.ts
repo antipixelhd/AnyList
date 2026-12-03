@@ -1,5 +1,5 @@
 import { localToday } from './date-time';
-import { responsiveArtwork,artworkIdentity,cacheArtworkSource,type ArtworkRoute } from './responsive-artwork';
+import { responsiveArtwork,artworkIdentity } from './responsive-artwork';
 import { DecodedArtwork } from './decoded-artwork.ts';
 import {gameHeroChoice} from './game-hero-choice.ts';
 import {detailHeroArtwork} from './detail-artwork.ts';
@@ -512,25 +512,24 @@ export class EditorStore {
     const metahub=/^https:\/\/images\.metahub\.space\/background\/(?:high|medium|small)\/(tt\d+)\/img$/.exec(source);
     if(metahub)return `https://images.metahub.space/background/small/${metahub[1]}/img`;
   }
-  private listHeroSources(title:EditorTitle,route:ArtworkRoute) {
+  private listHeroSources(title:EditorTitle) {
     const compact=this.compactListHero(title);
     const alternateFormat=compact?.startsWith('https://cdn2.steamgriddb.com/hero_thumb/')?
       compact.replace(/\.jpg$/,'.png'):undefined;
     const mobileGameScene=title.type==='game'&&!title.pinned_banner&&title.backdrop_mobile?
       responsiveArtwork(title.backdrop_mobile,{size:'w780'})?.src:undefined;
     return [...new Set([compact,alternateFormat,mobileGameScene,...this.fallbackURLs(title),this.backdropURL(title)])]
-      .filter((src):src is string=>!!src&&!/^https:\/\/cdn2\.steamgriddb\.com\/(?:file\/sgdb-cdn\/)?hero\//.test(src))
-      .map(src=>cacheArtworkSource(src,route));
+      .filter((src):src is string=>!!src&&!/^https:\/\/cdn2\.steamgriddb\.com\/(?:file\/sgdb-cdn\/)?hero\//.test(src));
   }
-  private async warmListHero(record:RecordState,route:ArtworkRoute,signal?:AbortSignal) {
-    for(const src of this.listHeroSources(record.title,route)){
+  private async warmListHero(record:RecordState,signal?:AbortSignal) {
+    for(const src of this.listHeroSources(record.title)){
       if(signal?.aborted||this.record(record.title)!==record)return false;
       await this.decodedArtwork.warm(src,true,signal);
       if(this.decodedArtwork.get(src))return true;
     }
     return false;
   }
-  async prepareArtwork(title:EditorTitle,posterSrc?:string,backdropSrc?:string,signal?:AbortSignal,profileList=false,route:ArtworkRoute='direct'){
+  async prepareArtwork(title:EditorTitle,posterSrc?:string,backdropSrc?:string,signal?:AbortSignal,profileList=false){
     if(signal?.aborted)return;
     const record=this.record(title)!;
     const original=record.title.backdrop;
@@ -538,7 +537,7 @@ export class EditorStore {
     const initialFallbacks=record.title.backdrop_fallbacks;
     if(profileList){
       this.rememberPoster(title,posterSrc);
-      if(await this.warmListHero(record,route,signal)||signal?.aborted||this.record(title)!==record)return;
+      if(await this.warmListHero(record,signal)||signal?.aborted||this.record(title)!==record)return;
     }
     const warm=profileList?undefined:this.warmArtwork(record.title,posterSrc,backdropSrc,true);
     const state=record.title.background_status?.state;
@@ -590,7 +589,7 @@ export class EditorStore {
     if(profileList){
       await record.artworkRead;
       if(record.title.backdrop!==original||record.title.editor_hero!==initialHero||
-        record.title.backdrop_fallbacks!==initialFallbacks)await this.warmListHero(record,route,signal);
+        record.title.backdrop_fallbacks!==initialFallbacks)await this.warmListHero(record,signal);
       return;
     }
     await warm;
@@ -609,9 +608,9 @@ export class EditorStore {
   rememberPoster(title: EditorTitle, src?:string) {
     if(src&&title.poster&&artworkIdentity(src)===artworkIdentity(title.poster))this.record(title)!.posterSrc=src;
   }
-  predictListHero(title: EditorTitle,route:ArtworkRoute='direct') {
+  predictListHero(title: EditorTitle) {
     const image=this.compactListHero(this.get(title));
-    return image?this.decodedArtwork.warm(cacheArtworkSource(image,route)):Promise.resolve();
+    return image?this.decodedArtwork.warm(image):Promise.resolve();
   }
   warmArtwork(title: EditorTitle, posterSrc?: string, backdropSrc?:string,priority=false) {
     const record = this.record(title)!;
@@ -667,11 +666,11 @@ export class EditorStore {
       record.title.pinned_banner=artwork.pinnedBanner;
     }
   }
-  artwork(title: EditorTitle, posterSrc?: string,profileList=false,route:ArtworkRoute='direct') {
+  artwork(title: EditorTitle, posterSrc?: string,profileList=false) {
     const record = this.record(title)!;
-    const poster = posterSrc || record.posterSrc || responsiveArtwork(title.poster, {size:'w342', route})?.src;
+    const poster = posterSrc || record.posterSrc || responsiveArtwork(title.poster, {size:'w342', route:'auto'})?.src;
     // Only decoded images are exposed to either the initial paint or a live update.
-    const sources=profileList?this.listHeroSources(record.title,route):
+    const sources=profileList?this.listHeroSources(record.title):
       [record.backdropSrc||this.backdropURL(record.title),...this.fallbackURLs(record.title)];
     for(const src of sources){
       const backdropImage=this.decodedArtwork.get(src);

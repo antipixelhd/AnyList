@@ -1,6 +1,6 @@
 import type {EditorTitle} from './editor-store';
 import {panelActive} from './profile-panel';
-import {applyResponsiveArtwork,listArtworkRoute} from './responsive-artwork';
+import {applyResponsiveArtwork} from './responsive-artwork';
 import {scoreLabel} from './tracker';
 import {paintEntryAvailability} from './entry-availability';
 
@@ -111,7 +111,7 @@ export function mountScreenListSeasons(root:HTMLElement,profilePanel:HTMLElement
       const image=thumbnail.querySelector<HTMLImageElement>('img')!;
       if(season.poster){
         thumbnail.dataset.previewSrc=season.poster;
-        applyResponsiveArtwork(image,season.poster,{size:'w185',sizes:'44px',route:listArtworkRoute(root)});
+        applyResponsiveArtwork(image,season.poster,{size:'w185',sizes:'44px',route:'direct'});
       }else image.replaceWith(Object.assign(document.createElement('span'),{className:image.className}));
       const edit=thumbnail.querySelector<HTMLButtonElement>('[data-edit-entry]');
       if(edit){

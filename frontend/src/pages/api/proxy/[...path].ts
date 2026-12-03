@@ -9,7 +9,7 @@ const BACKEND = `http://127.0.0.1:${BACKEND_PORT}`;
 // Location would have the browser follow it unchecked. Today the only
 // backend route that redirects here is image serving, straight to TMDB or
 // TheTVDB when the local image cache is disabled or misses.
-const ALLOWED_REDIRECT_HOSTS = new Set(["image.tmdb.org", "artworks.thetvdb.com", "images.igdb.com", "cdn2.steamgriddb.com", "images.metahub.space", "m.media-amazon.com"]);
+const ALLOWED_REDIRECT_HOSTS = new Set(["image.tmdb.org", "artworks.thetvdb.com", "images.igdb.com", "cdn2.steamgriddb.com", "images.metahub.space"]);
 
 async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Promise<Response> {
   const path = params.path ?? "";

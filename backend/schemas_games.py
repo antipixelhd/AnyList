@@ -94,7 +94,6 @@ class GameListProfile(BaseModel):
     profile_color: str = '#3db4f2'
     background_crop: dict | None = None
     background_url: str | None = None
-    image_cache_enabled: bool = False
     has_avatar: bool = False
     owner: bool = False
     following: bool = False

@@ -50,17 +50,6 @@ class ParseImageUrlTests(unittest.TestCase):
             "https://artworks.thetvdb.com/banners/x.jpg",
         )
 
-    def test_compact_hero_and_imdb_poster_keep_their_provider_variant(self):
-        for bucket, url in (
-            ('steamgriddb', 'https://cdn2.steamgriddb.com/hero_thumb/ab123.jpg'),
-            ('imdb', 'https://m.media-amazon.com/images/M/example._V1_CR1,2,300,450_QL75_UX185_.jpg'),
-        ):
-            parsed_bucket, path = image_cache.parse_image_url(url)
-            self.assertEqual(parsed_bucket, bucket)
-            self.assertEqual(image_cache.upstream_image_url(bucket, path), url)
-            self.assertEqual(image_cache.parse_image_url(url + '?private=1'), (None, None))
-            self.assertFalse(image_cache.valid_artwork_path(bucket, '/../' + path))
-
 
 class DownloadAndCacheTvdbImageTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

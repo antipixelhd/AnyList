@@ -7,7 +7,7 @@ import {responsiveArtwork} from '../lib/responsive-artwork';
 import {canIncrementScreenList,screenListProgress} from '../lib/screen-list-row';
 const {entries,owner,isCombined,template=false}=Astro.props;
 const compactImageSizes='(max-width:650px) 32px, 42px';
-const imageRoute=Astro.props.imageRoute ?? 'direct';
+const imageRoute='direct';
 const quickRatePoster=(path:any)=>responsiveArtwork(path,{size:'w185',sizes:'42px',route:imageRoute})?.src || '';
 ---
 {entries.map((entry:any,index:number)=>{const series=entry.type==='series', season=entry.list_season, expandable=series&&!season;return <div data-list-entry={entry.list_id??entry.id} data-completed-seasons-only={entry.completed_seasons_only||undefined} data-detached-season={entry.detached_season??undefined} style={`--list-row:${index}`}>
