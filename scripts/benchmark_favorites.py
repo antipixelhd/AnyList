@@ -20,10 +20,11 @@ TABLES = {
     'users', 'user_profiles', 'tracking_preferences', 'global_settings', 'shows', 'media',
     'tracked_entries', 'media_favorites', 'follows', 'tracking_activity', 'catalogue_entities', 'catalogue_identities',
     'game_favorites', 'game_entries', 'game_child_states', 'game_achievements', 'game_achievement_unlocks',
+    'watch_events', 'game_activity', 'user_settings',
 }
 
 
-async def measure(url, tracked, screen, games, runs, compare):
+async def measure(url, tracked, screen, games, runs, compare, overview):
     from fastapi import Response
     from fastapi.encoders import jsonable_encoder
     from models import Base, GlobalSettings, Media, User, UserProfileData
@@ -109,6 +110,21 @@ async def measure(url, tracked, screen, games, runs, compare):
             payload[2]['total'],
         ))
         report = {'tracked': tracked, 'screen_favorites': screen, 'game_favorites': games, 'baseline': old}
+        if overview:
+            from routers.games import profile_activity
+            from routers.tracking import profile_stats
+
+            async def overview_reads():
+                profile = await call(person)
+                sections = await asyncio.gather(
+                    call(profile_stats, media_type='movie', year=None),
+                    call(profile_stats, media_type='series', year=None),
+                    call(game_favorites, offset=0, limit=8),
+                    call(profile_activity, limit=12),
+                )
+                return [profile, *sections]
+
+            report['overview'], _ = await samples(overview_reads, lambda response: response)
         if compare:
             from routers.tracking import people_favorites
             new, actual = await samples(
@@ -148,6 +164,8 @@ async def measure(url, tracked, screen, games, runs, compare):
                 page = (await client.get(path, params={'game_offset': 50})).json()['games']
                 assert page['total'] == games
                 assert [item['id'] for item in page['items']] == list(range(51, min(games, 100) + 1))
+                past_end = (await client.get(path, params={'game_offset': games + 1})).json()['games']
+                assert past_end == {'total': games, 'items': []}
                 viewer = User(id=2, username='visitor', games_access=False)
                 public = await client.get(path, params={'show_screen': False})
                 assert public.status_code == 200 and len(public.json()['screen']) == screen
@@ -180,6 +198,7 @@ async def measure(url, tracked, screen, games, runs, compare):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-only', action='store_true')
+    parser.add_argument('--overview', action='store_true', help='Also measure the five current Overview reads')
     parser.add_argument('--runs', type=int, default=11)
     options = parser.parse_args()
     url = os.environ.get('FAVORITES_TEST_DATABASE_URL')
@@ -191,7 +210,7 @@ async def main():
     os.environ['DATABASE_URL'] = url
     os.environ.setdefault('SECRET_KEY', 'favorites-benchmark-only')
     for fixture in [(500, 10, 10), (10000, 600, 300)]:
-        await measure(url, *fixture, options.runs, not options.baseline_only)
+        await measure(url, *fixture, options.runs, not options.baseline_only, options.overview)
 
 
 if __name__ == '__main__':

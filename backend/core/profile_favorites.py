@@ -1,6 +1,6 @@
 """Compact Favorites projections, including independent and legacy screen favorites."""
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.media_images import IMAGE_POLICY_VERSION
@@ -37,13 +37,21 @@ async def screen_cards(db: AsyncSession, user_id: int, show_anime: bool) -> list
 
 
 async def game_cards(db: AsyncSession, user_id: int, offset: int, limit: int = 50) -> dict:
-    total = await db.scalar(select(func.count()).select_from(GameFavorite).where(GameFavorite.user_id == user_id))
-    rows = (await db.execute(select(CatalogueEntity.id, CatalogueEntity.name, CatalogueEntity.image_url)
+    total = select(func.count().label('total_count')).select_from(GameFavorite).where(
+        GameFavorite.user_id == user_id).subquery()
+    page = (select(CatalogueEntity.id, CatalogueEntity.name, CatalogueEntity.image_url, GameFavorite.position)
         .join(GameFavorite, GameFavorite.work_id == CatalogueEntity.id)
         .where(GameFavorite.user_id == user_id, CatalogueEntity.kind == 'game')
         .order_by(GameFavorite.position.asc().nullslast(), GameFavorite.work_id)
-        .offset(offset).limit(limit))).all() if total else []
+        .offset(offset).limit(limit).subquery())
+    # Keep the count when the requested page is empty or beyond the last row.
+    rows = (await db.execute(
+        select(total.c.total_count, page.c.id, page.c.name, page.c.image_url)
+        .select_from(total.outerjoin(page, true()))
+        .order_by(page.c.position.asc().nullslast(), page.c.id)
+    )).all()
     return {
-        'total': total,
-        'items': [dict(id=row.id, type='game', title=row.name, poster=row.image_url) for row in rows],
+        'total': rows[0].total_count,
+        'items': [dict(id=row.id, type='game', title=row.name, poster=row.image_url)
+                  for row in rows if row.id is not None],
     }

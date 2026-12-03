@@ -327,6 +327,15 @@
 - [Beta deployment of `3df39e3d`](https://github.com/antipixelhd/AnyList/actions/runs/47025087245) and Astro check passed. The same signed-in replay held two requests in each case and kept all 14 visible rows on all 245 sampled frames. The browser replaces the fetched window's row data and reconciles the mounted elements by ID. Local traces are `tmp/list-focus-flash-before.json` and `tmp/list-focus-flash.json`. Next reproduce the stale-tab return on beta and record explicit owner approval.
 - On 2026-12-03 the owner explicitly approved the milestone after the deployed verification recorded in [`37a16975`](https://github.com/antipixelhd/AnyList/commit/37a16975eadb6bca46d12d615f6140f95624e8b1). This closes 2.6.1.8 and 2.6.1. The owner asked to pause. When they ask to resume, start 2.6.2 by tracing favorites and profile Overview reads against the section revisions and visibility rules in the [profile plan](2.6-profile.md).
 
+## 2.6.2 Profile Overview and Favorites
+
+**Status** In progress. The owner asked to resume from the approved 2.6.1 checkpoint.
+
+- Baseline application source is [`68054519`](https://github.com/antipixelhd/AnyList/commit/68054519). The initial Overview makes five application reads for a viewer with both media domains enabled. The profile read precedes parallel movie summary, series summary, game favorites and game activity reads. The existing scheduled statistics snapshot backs a separate route and has a different contract from the two live summaries.
+- Reproduced the five calls with [the existing Favorites fixture runner](../../scripts/benchmark_favorites.py) extended with `--overview`. Five samples per fixture on disposable PostgreSQL gave 39 statements and 17,678 decoded JSON bytes with 500 tracked titles, and 39 statements and 538,092 bytes with 10,000. Warm medians were 109 ms and 1,694 ms in this local single-owner probe. These are route-handler measurements with synthetic empty activity and watch history, excluding session and browser overhead.
+- The initial Favorites checkpoint co-loads the game count and bounded page in one statement. The existing Favorites endpoint fell from eight to seven statements on both fixtures, with identical response sizes and unchanged membership, artwork and order. The ASGI probe passed page parity, past-end pagination with retained total, owner filters, visitor entitlement and immediate privacy denial.
+- No manual approval applies to this intermediate checkpoint. Next implement [2.6.2.2](2.6-profile.md#262-profile-overview-and-favorites-implementation-steps) by comparing the live movie and series summary fields used by the Overview with the scheduled snapshot and choosing independently invalidated prepared sections. Extend the fixture with watch history and activity before claiming parity. Reserve the beta visual owner gate for the delivered Overview and Favorites.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.
@@ -351,7 +360,7 @@
 
 ## 2.9 Integrated verification and capacity
 
-**Status** Planned. The migration is paused after 2.6.1.
+**Status** Planned. The migration resumed in 2.6.2.
 
 - Added the [Phase 2 exit milestone](2.9-verification.md) at the owner’s request on beta at `78b1cf23`. It owns the system-wide request ledger, background-write verification and final capacity loop. The [accepted baseline](1.3-baseline.md) at `7dd0439c` and [qualification criteria](1.3-acceptance.md) already cover the reference and stress method. Earlier route evidence is reusable where still representative.
 - Planning checks cover local document links and diff whitespace. Runtime qualification is pending. No manual gate or deployment applies to this planning change.
@@ -359,7 +368,7 @@
 
 ## 2.10 Site-wide visual verification and fixes
 
-**Status** Planned. The owner requested this milestone on 2026-12-03 and asked to keep the migration paused.
+**Status** Planned. The owner requested this milestone on 2026-12-03.
 
 - Added the [visual pass](2.10-visual-verification.md) as the final Phase 2 milestone after 2.9. It covers page and popup opens, navigation and refresh across AnyList, with deployed beta verification and an owner gate.
 - The [initial plan](https://github.com/antipixelhd/AnyList/commit/14f5ebb9) now includes the Impeccable motion workflow and Sol scoring before and after the fixes, with a target of at least 9.5/10 in each of the four interaction categories.
