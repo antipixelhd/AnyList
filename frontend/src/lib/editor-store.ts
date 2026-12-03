@@ -500,6 +500,7 @@ export class EditorStore {
     if(signal?.aborted)return;
     const record=this.record(title)!;
     const original=record.title.backdrop;
+    const openingSource=record.backdropSrc;
     const warm=this.warmArtwork(record.title,posterSrc,backdropSrc,true);
     const state=record.title.background_status?.state;
     const mobileGame=title.type==='game'&&this.mobileArtwork();
@@ -537,7 +538,8 @@ export class EditorStore {
     if(this.artwork(record.title).backdropImage)return;
     await record.artworkRead;
     if(signal?.aborted||this.record(title)!==record)return;
-    if(record.title.backdrop!==original)await this.warmArtwork(record.title,posterSrc,backdropSrc,true);
+    if(record.title.backdrop!==original||openingSource&&!record.backdropSrc)
+      await this.warmArtwork(record.title,posterSrc,backdropSrc,true);
     if(this.artwork(record.title).backdropImage)return;
     for(const src of this.fallbackURLs(record.title)){
       if(signal?.aborted)return;
@@ -547,6 +549,17 @@ export class EditorStore {
   }
   rememberPoster(title: EditorTitle, src?:string) {
     if(src&&title.poster&&artworkIdentity(src)===artworkIdentity(title.poster))this.record(title)!.posterSrc=src;
+  }
+  predictListHero(title: EditorTitle) {
+    const record=this.record(title)!;
+    const identity=artworkIdentity(record.title.backdrop||'');
+    if(record.backdropSrc||record.displayedHero||!(/^(igdb|tmdb):/.test(identity)))return Promise.resolve();
+    const image=responsiveArtwork(record.title.backdrop,{size:'w780'})?.src;
+    if(!image)return Promise.resolve();
+    record.backdropSrc=image;
+    return this.decodedArtwork.warm(image).then(()=>{
+      if(record.backdropSrc===image&&!record.displayedHero&&!this.decodedArtwork.get(image))record.backdropSrc=undefined;
+    });
   }
   warmArtwork(title: EditorTitle, posterSrc?: string, backdropSrc?:string,priority=false) {
     const record = this.record(title)!;

@@ -492,10 +492,43 @@ test('mobile editor decodes smaller backdrops and explicit opens share a predict
     const store=new EditorStore(()=>{throw Error('Unexpected artwork lookup');});
     const movie=store.seed({...draft(),id:7,backdrop:'/movie.jpg',background_status:{state:'ready'}});
     const game=store.seed({...gameTitle(gameState()),backdrop:'https://images.igdb.com/igdb/image/upload/t_1080p/game.jpg',background_status:{state:'ready'}});
-    const hover=store.warmArtwork(movie);
+    const hover=store.predictListHero(movie);
     await Promise.all([hover,store.prepareArtwork(movie),store.prepareArtwork(game)]);
     assert.deepEqual(requests,['https://image.tmdb.org/t/p/w780/movie.jpg','https://images.igdb.com/igdb/image/upload/t_720p/game.jpg']);
   }finally{globalThis.Image=previousImage;globalThis.matchMedia=previousMedia;}
+});
+
+test('desktop prediction skips full-size external heroes and shares the compact movie source with open',async()=>{
+  const previous=globalThis.Image,requests=[];
+  globalThis.Image=class {set src(value){requests.push(value);}decode(){return Promise.resolve();}};
+  try{
+    const store=new EditorStore(()=>{throw Error('Unexpected artwork lookup');});
+    const selected='https://cdn2.steamgriddb.com/hero/d1fcdf15cb97c47d0ed1e1e10773ae36.png';
+    const game=store.seed({...gameTitle(gameState()),backdrop:selected,background_status:{state:'ready'}});
+    const movie=store.seed({...draft(),id:7,backdrop:'/movie.jpg',background_status:{state:'ready'}});
+    await store.predictListHero(game);
+    assert.deepEqual(requests,[]);
+    await Promise.all([store.predictListHero(movie),store.prepareArtwork(movie)]);
+    assert.deepEqual(requests,['https://image.tmdb.org/t/p/w780/movie.jpg']);
+    await store.prepareArtwork(game);
+    assert.deepEqual(requests,['https://image.tmdb.org/t/p/w780/movie.jpg',selected]);
+  }finally{globalThis.Image=previous;}
+});
+
+test('opening during a failed prediction retrieves the canonical hero',async()=>{
+  const previous=globalThis.Image,requests=[],compact=deferred();
+  globalThis.Image=class {
+    set src(value){this.url=value;requests.push(value);}
+    decode(){return this.url.includes('/w780/')?compact.promise:Promise.resolve();}
+  };
+  try{
+    const store=new EditorStore(()=>{throw Error('Unexpected artwork lookup');});
+    const title=store.seed({...draft(),id:7,backdrop:'/movie.jpg',background_status:{state:'ready'}});
+    const hover=store.predictListHero(title),open=store.prepareArtwork(title);
+    compact.reject(new Error('Unavailable size'));await Promise.all([hover,open]);
+    assert.deepEqual(requests,['https://image.tmdb.org/t/p/w780/movie.jpg','https://image.tmdb.org/t/p/w1280/movie.jpg']);
+    assert.equal(store.artwork(title).backdrop,requests[1]);
+  }finally{globalThis.Image=previous;}
 });
 
 test('an empty game projection rechecks on intent and reveals a newly published background without reload',async()=>{

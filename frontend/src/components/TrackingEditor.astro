@@ -726,7 +726,7 @@ document.addEventListener('astro:page-load', () => {
       if(dialog.open||listHeroLoading||!button.isConnected||!button.matches(':hover')||!predictionAllowed())return;
       listHeroLoading=true;
       // Use the projected image only. Missing artwork still resolves on an explicit open.
-      void editorStore.warmArtwork(title).finally(()=>{listHeroLoading=false;});
+      void editorStore.predictListHero(title).finally(()=>{listHeroLoading=false;});
     },180);
   },{passive:true,signal:sessionSignal});
   document.addEventListener('pointerout',event=>{
