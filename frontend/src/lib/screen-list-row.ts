@@ -21,7 +21,7 @@ export function screenListProgress(state:ListState,mobile=false) {
 }
 
 export function screenListEditorTitle(state:ListState):EditorTitle{
-  const {id,type,title,original_title,tagline,poster,backdrop,backdrop_fallbacks,background_status,year,genres,release_date,progress_positions,editor_library,favorite}=state;
+  const {id,type,title,original_title,tagline,poster,backdrop,backdrop_fallbacks,background_status,year,genres,release_date,progress_positions,editor_progress,editor_library,favorite}=state;
   const entry=state.listed===false?null:{...state.entry, status:state.status,progress:state.progress,
     released_episodes:state.released_episodes,season_position:state.season_position,score:state.score,
     rating_mode:state.rating_mode,updated_at:state.updated_at,availability_dot:state.availability_dot,
@@ -30,7 +30,7 @@ export function screenListEditorTitle(state:ListState):EditorTitle{
     status:state.entry.status,progress:state.entry.progress,season_position:state.entry.season_position,score:state.entry.score,
   });
   return {id,type,title:state.series_title??title,original_title,tagline,poster:state.series_poster??poster,
-    backdrop,backdrop_fallbacks,background_status,year,genres,release_date,progress_positions,editor_library,favorite,entry};
+    backdrop,backdrop_fallbacks,background_status,year,genres,release_date,progress_positions,editor_progress,editor_library,favorite,entry};
 }
 
 export function paintScreenListRow(container:HTMLElement,state:ListState,template:HTMLTemplateElement,acknowledge=false){

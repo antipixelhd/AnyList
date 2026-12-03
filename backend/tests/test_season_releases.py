@@ -55,6 +55,11 @@ class UpcomingSeasonTests(unittest.TestCase):
             'poster': 'https://image.tmdb.org/t/p/original/campaign.jpg', 'watched': 1,
             'released': 2, 'position': 'S2 E1', 'next_watch_id': 3})
         self.assertEqual(entry['next_release_date'], '2026-10-01')
+        self.assertEqual(entry['editor_progress'], [[1, 1, 1, 1, True, '2026-09-01'],
+                                                    [2, 1, 2, 3, False, '2026-09-21']])
+        visitor = {'status': 'watching'}
+        project_series(visitor, media, episodes, today, False)
+        self.assertNotIn('editor_progress', visitor)
 
     def test_first_season_is_not_a_new_season_release(self):
         season = {"season_number": 1, "name": "Season 1", "air_date": "2026-10-01", "episode_count": 0}

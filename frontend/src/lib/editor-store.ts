@@ -22,6 +22,7 @@ export type EditorTitle = {
   original_title?:string|null;tagline?:string|null;detail_creators?:string[];detail_has_backdrop?:boolean;
   game_metadata_status?:{primary_ready?:boolean};primary_status?:{pending?:boolean};
   genres?:string[]; tmdb_score?:number|null; progress_positions?:string[];
+  editor_progress?:[number,number,number,number,boolean,string|null][];
   seasons?:import('./season-detail-data').DetailSeason[];episodes_loaded?:boolean;
 };
 type RecordState = {

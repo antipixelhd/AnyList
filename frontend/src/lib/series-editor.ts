@@ -60,6 +60,8 @@ export function createSeriesEditor(dialog:HTMLDialogElement, form:HTMLFormElemen
   const released = () => seasons().filter(season=>season.episodes.length);
   const status = () => field('status').value;
   const scopedSeason = () => seasons().find(season=>season.season_number===scope);
+  const preparedProgress = () => title?.editor_progress?.map(([number,count,released,total,complete,releaseDate])=>({
+    number,name:`Season ${number}`,count,released,total,complete,releaseDate,canToggle:false,canRestore:false})) ?? [];
   const scopeBaseline = () => {
     const season = scopedSeason();
     if (!season) return initialStatus;
@@ -113,7 +115,9 @@ export function createSeriesEditor(dialog:HTMLDialogElement, form:HTMLFormElemen
     input.disabled=bar.disabled=true;
     if (!title) {scopeControl.close(true);progressPicker.close();scopeMessage.hidden=true;return;}
     const current = scopedSeason();
-    const hasProgress = scope ? Boolean(current) : Boolean(seasons().length);
+    const prepared = !summary?.ready ? preparedProgress() : [];
+    const preparedSeason = scope ? prepared.find(season=>season.number===scope) : undefined;
+    const hasProgress = scope ? Boolean(current||preparedSeason) : Boolean(seasons().length||prepared.length);
     const options:[string,string][] = [['0','All Seasons'],...seasons().map(season=>[String(season.season_number),name(season)] as [string,string])];
     if (scope && !current) options.push([String(scope),`Season ${scope}`]);
     syncOptions(scopeSelect,options,String(scope));
@@ -122,22 +126,26 @@ export function createSeriesEditor(dialog:HTMLDialogElement, form:HTMLFormElemen
     const unavailable=loadFailed||Boolean(scope&&!current&&summary&&!summary.pending);
     find('loading').textContent=unavailable?'Progress is unavailable.':summary&&!summary.pending?'No released episodes.':'Loading progress…';
     find('retry').hidden=!unavailable;
-    const available=current?.episodes.length??0;
-    find('content').hidden=!hasProgress||Boolean(current&&!available);
-    find('label').textContent=scope?(current&&!available?'Release date':'Episode progress'):'Progress';
+    const available=current?.episodes.length??preparedSeason?.released??0;
+    const hasScope=Boolean(current||preparedSeason);
+    find('content').hidden=!hasProgress||hasScope&&!available;
+    find('label').textContent=scope?(hasScope&&!available?'Release date':'Episode progress'):'Progress';
     find('trigger').hidden=Boolean(scope);
     find('stepper').hidden=!scope||!available;
-    find('release').hidden=!current||Boolean(available);
-    if (current&&!available) find('release').textContent=releaseDateLabel(current.release_date);
-    if (!scope) renderPicker();
+    find('release').hidden=!hasScope||Boolean(available);
+    if (hasScope&&!available) find('release').textContent=releaseDateLabel(current?.release_date??preparedSeason?.releaseDate);
+    if (!scope) {
+      if(prepared.length)progressPicker.render(prepared,false);
+      else renderPicker();
+    }
     else progressPicker.close();
     input.disabled=bar.disabled=!available || !summary?.ready;
-    const count=current ? previewCount(current) : 0;
+    const count=current ? previewCount(current) : preparedSeason?.count??0;
     input.max=String(available);
     if (!keepInput) input.value=String(count);
-    const maximum=current ? total(current) : 0;
-    find('total').textContent=current ? `/ ${maximum}` : '';
-    find('remaining').textContent=current && maximum>count ? `${maximum-count} left` : '';
+    const maximum=current ? total(current) : preparedSeason?.total??0;
+    find('total').textContent=hasScope ? `/ ${maximum}` : '';
+    find('remaining').textContent=hasScope && maximum>count ? `${maximum-count} left` : '';
     syncProgressRange(bar,count,available,maximum,progressMotion);
     steps[0].disabled=input.disabled||count>=Number(input.max);
     steps[1].disabled=input.disabled||count===0;

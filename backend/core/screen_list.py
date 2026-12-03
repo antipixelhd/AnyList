@@ -24,7 +24,7 @@ SCREEN_STATUSES = tuple(category[0] for category in list_categories.DEFINITIONS[
 STATUS_ORDER = {value: index for index, value in enumerate(SCREEN_STATUSES)}
 ROW_FIELDS = frozenset(('id', 'type', 'title', 'original_title', 'tagline', 'poster', 'backdrop', 'backdrop_fallbacks', 'background_status', 'year', 'genres', 'release_date',
     'status', 'rating_mode', 'score', 'progress', 'favorite', 'rewatch_count', 'updated_at', 'notes',
-    'released_episodes', 'season_position', 'progress_positions', 'new_seasons', 'new_episodes',
+    'released_episodes', 'season_position', 'progress_positions', 'editor_progress', 'new_seasons', 'new_episodes',
     'availability_dot', 'availability_reason', 'entry', 'editor_library', 'has_season_ratings',
     'list_id', 'series_title', 'series_poster', 'list_season', 'completed_seasons_only', 'detached_season'))
 
@@ -199,6 +199,20 @@ def project_series(entry, media, episodes, today, owner, *, latest_activity=None
     entry['released_episodes'] = len(released)
     if owner:
         entry['progress_positions'] = [f'S{row.season_number}E{row.episode_number}' for row in released]
+        counts = defaultdict(lambda: [0, 0])
+        for row in released:
+            count = counts[row.season_number]
+            count[0] += int(row.watched)
+            count[1] += 1
+        metadata = {item['season_number']: item for item in data.get('seasons') or []
+                    if isinstance(item, dict) and (item.get('season_number') or 0) > 0}
+        entry['editor_progress'] = []
+        for number in sorted(counts.keys() | metadata.keys()):
+            seen, available = counts[number]
+            info = metadata.get(number, {})
+            total = max(available, info.get('episode_count') or 0)
+            entry['editor_progress'].append([number, seen, available, total, bool(total and seen >= total),
+                                             info.get('air_date')])
     if released:
         last = released[-1]
         entry['latest_released_position'] = f'S{last.season_number}E{last.episode_number}'
@@ -495,7 +509,7 @@ def season_display_from_evidence(candidates, history, by_media):
         reason = season_releases.season_availability(info.get('air_date'),
             (ep.release_date for ep in members), len(released), release, completed=season.completed,
             next_episode=next_season_episode(data, season.number, season.order))
-        display[key] = (season.total if total is None else total, reason)
+        display[key] = (season.total if total is None else total, reason, len(released), info.get('air_date'))
     return display
 
 
@@ -503,6 +517,13 @@ def list_rows(entry, placement, season_display, last_unwatched_season):
     if not placement:
         yield {**entry, 'completed_seasons_only': True} if entry['status'] == 'completed' and entry['type'] == 'series' else entry
         return
+    if 'editor_progress' in entry:
+        completed = {season.number for season in placement.completed}
+        alternate = any(season.order != 'tmdb:aired' for season, _ in placement.active) or any(
+            season.order != 'tmdb:aired' for season in placement.completed)
+        entry = {**entry, 'editor_progress': [] if alternate else [
+            [number, count, released, total, done or number in completed, date]
+            for number, count, released, total, done, date in entry['editor_progress']]}
     if placement.parent_status:
         parent = {**entry, 'status': placement.parent_status,
                   'completed_seasons_only': placement.parent_status == 'completed'}
@@ -512,8 +533,13 @@ def list_rows(entry, placement, season_display, last_unwatched_season):
                 season_position=f'S{finished.number}E{finished.watched}')
         yield parent
     for season, status in placement.active:
-        total, reason = season_display.get((entry['id'], season.number), (season.total, None))
+        total, reason, released, date = season_display.get((entry['id'], season.number), (season.total, None, None, None))
+        editor_progress = entry.get('editor_progress')
+        if editor_progress is not None and released is not None:
+            scoped = [season.number, season.watched, released, total, season.completed, date]
+            editor_progress = sorted([row for row in editor_progress if row[0] != season.number] + [scoped])
         yield {**entry, 'list_id': season_row_id(entry['id'], season.number), 'status': status,
+            **({'editor_progress': editor_progress} if editor_progress is not None else {}),
             'series_title': entry['title'], 'series_poster': entry['poster'],
             'title': f"{entry['title']} - {season.name}", 'poster': season.poster or entry['poster'],
             'year': season.year or entry['year'], 'progress': season.watched, 'score': season.score,
