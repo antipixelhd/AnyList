@@ -74,6 +74,9 @@ function setup(){
   }
   for(const child of [...host.childNodes])if(child!==header&&child!==nav)first.append(child);
   const stage=document.createElement('div');stage.dataset.profilePanels='';host.append(stage);stage.append(first);
+  // Moving the server-rendered panel restarts its CSS animations. Arm the
+  // entrance only once the initial panel is mounted in its final container.
+  if(route.key==='overview')first.querySelector('[data-profile-tab-content]')?.setAttribute('data-animate-genres','');
 
   let active=route.key,wanted=active,shown:HTMLElement=first;
   let selection=0;
@@ -396,7 +399,7 @@ function setup(){
   function snapshot(panel:Panel,compact=false){
     if(!panel.ready||panel.preparing||panel.root.querySelector('[data-profile-writing],[data-reordering="true"]'))return;
     const copy=document.createElement('template').content.ownerDocument.importNode(panel.root,true);
-    if(panel.kind==='overview')copy.querySelector('[data-profile-tab-content]')?.setAttribute('data-animate-genres','');
+    if(panel.kind==='overview')copy.querySelector('[data-profile-tab-content]')?.removeAttribute('data-animate-genres');
     copy.querySelectorAll('[data-token]').forEach(element=>element.removeAttribute('data-token'));
     copy.querySelectorAll('[data-list-row-key]').forEach(row=>row.removeAttribute('data-list-row-key'));
     if(isProfileList(panel.kind)){

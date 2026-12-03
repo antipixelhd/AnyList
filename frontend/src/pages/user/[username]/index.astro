@@ -31,7 +31,7 @@ const gameFavorites = overview ? overview.game_favorites : [];
 const gameActivityFailed = domains.show_games && overview?.game_activity === null;
 const activities = mergeActivityFeeds([overview?.screen_activity ?? [], overview?.game_activity ?? []], 12);
 ---
-<Tracker title={profile?.display_name||'Profile'} ownerProfileColor={profile?.profile_color} ownerIsViewer={profile?.owner === true}>{profile?<><ProfileHeader profile={profile}/><main class="page-width profile-overview" data-profile-tab-content data-animate-genres data-profile-owner={String(profile.owner === true)}>
+<Tracker title={profile?.display_name||'Profile'} ownerProfileColor={profile?.profile_color} ownerIsViewer={profile?.owner === true}>{profile?<><ProfileHeader profile={profile}/><main class="page-width profile-overview" data-profile-tab-content data-profile-owner={String(profile.owner === true)}>
   <ProfileOverviewLeft profile={profile} movieStats={movieStats} seriesStats={seriesStats} {domains} {gameFavorites}/>
   <section class="overview-activity activity-stream" aria-labelledby="profile-activity"><div class="section-heading"><h2 id="profile-activity">Recent activity</h2></div>
     {gameActivityFailed&&<p class="section-empty" role="status">Game activity is temporarily unavailable.</p>}
