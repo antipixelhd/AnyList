@@ -53,6 +53,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     developers: mountStudios(root, settleCardScroll, 'developers'),
     publishers: mountStudios(root, settleCardScroll, 'publishers'),
   };
+  const enteredCompanies = new Set<string>();
   const staff = mountStaff(root, settleCardScroll);
   let section=statisticsSection(domain,root.dataset.section||'overview');
   let paintedView=`${domain}:${section}`;
@@ -216,7 +217,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     const changedSection=paintedView!==`${domain}:${section}`;
     if(!initial&&next.status==='ready'&&panelActive(root)&&changedSection){
       renderNow(next,true);
-      // Reveal company panels at full opacity, including cached posters.
+      // Company panels handle their first entrance after their grid is ready.
       if(statisticsPanel(section)!=='studios')settleNavigationContent(results,'tab',events.signal,4);
     }else renderNow(next,initial);
   }
@@ -264,10 +265,17 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     // section being viewed; switching sections uses the current snapshot.
     if (section === 'genres') genres.render(data, animateCards);
     if (section === 'actors') actors.render(data, animateCards);
-    if(section==='studios'||section==='developers'||section==='publishers')companies[section].render(data,animateCards);
+    const companySection = section==='studios'||section==='developers'||section==='publishers' ? section : null;
+    if(companySection){
+      companies[companySection].render(data,animateCards);
+      if(panelActive(root)&&!enteredCompanies.has(companySection)){
+        enteredCompanies.add(companySection);
+        settleNavigationContent(node(`[data-stats-panel="${companySection}"]`),'tab',events.signal,4,false);
+      }
+    }
     if (section === 'staff') staff.render(data, animateCards);
     paintedView=`${domain}:${section}`;
-    if (wasPending && !initial) reveal(node('.overview-results'));
+    if (wasPending && !initial && !companySection) reveal(node('.overview-results'));
     syncLinks();updateDomainControls(true);
     node('[data-overview-announcement]').textContent = `${domain==='game'?'Games':data.media_type === 'all' ? 'All media' : data.media_type === 'movie' ? 'Movie' : 'Series'} statistics loaded.`;
   }
