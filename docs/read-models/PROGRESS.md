@@ -329,7 +329,7 @@
 
 ## 2.6.2 Profile Overview and Favorites
 
-**Status** In progress. The owner asked to resume from the approved 2.6.1 checkpoint.
+**Status** Awaiting manual approval of the consolidated Overview. The deployed Favorites checkpoint was approved separately.
 
 - Baseline application source is [`68054519`](https://github.com/antipixelhd/AnyList/commit/68054519). The initial Overview makes five application reads for a viewer with both media domains enabled. The profile read precedes parallel movie summary, series summary, game favorites and game activity reads. The existing scheduled statistics snapshot backs a separate route and has a different contract from the two live summaries.
 - Reproduced the five calls with [the existing Favorites fixture runner](../../scripts/benchmark_favorites.py) extended with `--overview`. Five samples per fixture on disposable PostgreSQL gave 39 statements and 17,678 decoded JSON bytes with 500 tracked titles, and 39 statements and 538,092 bytes with 10,000. Warm medians were 109 ms and 1,694 ms in this local single-owner probe. These are route-handler measurements with synthetic empty activity and watch history, excluding session and browser overhead.
@@ -357,12 +357,14 @@
 
 ### 2.6.2.3 Consolidated Overview
 
-**Status** In progress. Automated checks and Sol review passed. The beta inspection gate remains pending deployment verification.
+**Status** Awaiting manual approval. Automated checks, Sol review and the beta inspection checks passed.
 
 - The Overview now requests its authorized header, screen summaries, favorite shelves and recent activity from one endpoint. It co-loads independent current documents with a live access check. The Games favorites shelf reads eight cards and each activity domain retains its existing bound. Cold and expired sections use live reads and bounded publication. Screen activity expires at the next relevant season premiere. Optional fallback failures keep the existing unavailable notices and the other sections usable.
 - The [paired ASGI benchmark](../../scripts/benchmark_favorites.py) compared the previous four reads with the consolidated live and settled paths. Both fixtures measured 26, 15 and 1 SQL statements respectively. On 10,000 tracked titles, the combined decoded response fell from 537,722 to 46,318 bytes with paired warm medians of 1,715, 276 and 123 ms. The two consolidated paths returned the same payload. This local synthetic probe excludes session validation, browser rendering and contention. The fixture passed activity and favorite parity, restricted visitor reads, owner toggles, corrected game completion, immediate privacy denial and a forced SQL error with other sections intact.
 - Alembic upgraded disposable PostgreSQL to `mt121_profile_activity_sources`. Astro check, six focused frontend tests, production build and diff whitespace passed. GPT-6.2-Sol approved after two rounds. S1 restored failure isolation and notices. S2 kept invalidation for oversized activity. S3 paired the deployed call sequence with the replacement. S4 trimmed screen activity fields and selected the current visibility variant in SQL.
-- Next verify the deployed revision, migration and desktop/mobile Overview, then open the owner gate. Stats remains the next milestone after explicit sign-off.
+- Beta deployed [`5ae9ce80`](https://github.com/antipixelhd/AnyList/commit/5ae9ce80c4e999cab300934a23735f559b767ff6). VPS verification confirmed that revision, healthy frontend and backend, and beta Alembic head `mt121_profile_activity_sources`. The deployed anonymous endpoint returned the public screen sections and kept Games gated. An absent profile returned HTTP 404. Privacy denial and a cold section failure were covered by the disposable route fixture.
+- Isolated signed-in Chrome checks at 1440 × 900 and 390 × 844 opened the Overview, visited Favorites, returned via the Overview tab, and reloaded from 350 px. Both widths showed the genre and summary cards, screen and game favorites, and 12 activity cards with no horizontal overflow. Both restored 350 px and kept 12 cards after reload. The browser issued no separate tracking fetch during those sampled visits. This browser observation counts client requests, while the paired route fixture counts SSR application reads and SQL.
+- For owner inspection, open the [beta Overview](https://beta.anylist.win/user/antipixel) signed in, switch to Favorites and back, and reload after scrolling. Expect the same genre and summary cards, favorites and recent activity, with the scroll position restored on reload. Next record explicit approval of the deployed Overview, close 2.6.2 and start 2.6.3 Statistics.
 
 ## 2.6.5 Viewer-state cache evaluation
 
