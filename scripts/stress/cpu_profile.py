@@ -39,7 +39,7 @@ def task_origin():
 class ProcessTelemetry:
     def __init__(self, app, finish):
         self.app, self.finish = app, finish
-        self.profiling = os.getenv('STRESS_PROFILE') == '1'
+        self.profiling = os.getenv('STRESS_PROFILE') == '1' or os.getenv('STRESS_VIEWER_TRACE') == '1'
 
     async def __call__(self, scope, receive, send):
         if scope['type'] == 'http' and self.profiling:

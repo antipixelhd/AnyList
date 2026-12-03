@@ -176,9 +176,15 @@ def observe_database(engine):
     def statement_ended(conn, cursor, statement, params, context, executemany):
         sql['count'] += 1
         sql['ms'] += (time.perf_counter() - context.stress_start) * 1000
-        if os.getenv('STRESS_PROFILE') == '1':
+        if os.getenv('STRESS_PROFILE') == '1' or os.getenv('STRESS_VIEWER_TRACE') == '1':
             from cpu_profile import task_origin
-            sql['origin:'+task_origin()] += 1
+            origin = task_origin()
+            sql['origin:'+origin] += 1
+            elapsed = (time.perf_counter()-context.stress_start)*1000
+            sql['origin_ms:'+origin] += elapsed
+            statement = ' '.join(statement.lower().split())
+            if 'from tracking_reviews' in statement or 'from netflix_import_sessions' in statement or 'from sync_jobs' in statement:
+                sql['notification_table:'+origin] += 1
         if statement == 'SELECT pg_advisory_xact_lock(735903601)':
             origin = lock_origin()
             waited = (time.perf_counter()-context.stress_start)*1000
@@ -206,6 +212,7 @@ def configure_app(*, role='primary'):
     check_environment()
     httpx.AsyncHTTPTransport.handle_async_request = benchmark_transport
     from application import create_app
+    from core.api_roles import ReaderRoutes, reader
     from cpu_profile import ProcessTelemetry, record_process
     from db import engine
     app = create_app(role=role)
@@ -244,6 +251,7 @@ def configure_app(*, role='primary'):
     app.router.lifespan_context = lifespan
 
     @app.get('/__stress/metrics')
+    @reader
     async def metrics():
         data = {'providers': dict(provider_requests), 'sql': dict(sql),
                 'pool_in_use': engine.pool.checkedout(), 'loop_lag_ms': list(loop_lag)}
@@ -277,6 +285,9 @@ def configure_app(*, role='primary'):
                     break
             stacks[' / '.join(stack)] += 1
         return dict(stacks)
+
+    if role == 'reader' and os.getenv('STRESS_VIEWER_TRACE') == '1':
+        app.state.reader_routes = ReaderRoutes(app.routes)
 
     return app
 

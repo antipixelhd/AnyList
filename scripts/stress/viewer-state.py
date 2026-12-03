@@ -89,6 +89,10 @@ async def sample(client, db, fixture, width, count, state):
     await db.execute('SELECT stress_metrics.pg_stat_statements_reset()')
     low, large = (fixture['users'][i] for i in (0, 1))
     before = (await client.get(BACKEND+'/__stress/metrics')).raise_for_status().json()
+    async def reader_metrics():
+        return [(await client.get(reader['origin']+'/__stress/metrics')).raise_for_status().json()
+                for reader in before.get('read_workers', [])]
+    reader_before = await reader_metrics()
     start = time.monotonic()
     successes = 0
     for batch in range(count):
@@ -98,15 +102,23 @@ async def sample(client, db, fixture, width, count, state):
             await asyncio.sleep(.8)
     elapsed = time.monotonic()-start
     after = (await client.get(BACKEND+'/__stress/metrics')).raise_for_status().json()
+    reader_after = await reader_metrics()
     routes = {route: count-before['routes'].get(route, 0) for route, count in after['routes'].items()
               if count != before['routes'].get(route, 0)}
     providers = {name: count-before['providers'].get(name, 0) for name, count in after['providers'].items()
                  if count != before['providers'].get(name, 0)}
+    def attribution(first, last):
+        return {name: round(total-first['sql'].get(name, 0), 3) for name, total in last['sql'].items()
+                if name.startswith(('origin:', 'origin_ms:', 'notification_table:'))}
     result = {**replay.summary(), 'users': width, 'rounds': count, 'elapsed_seconds': round(elapsed, 3),
               'successes': successes, 'successful_journeys_per_second': round(successes/elapsed, 3),
-              'upstream_routes': routes, 'provider_requests': providers, 'sql': await counters(db)}
+              'upstream_routes': routes, 'provider_requests': providers,
+              'primary_sql_attribution': attribution(before, after),
+              'reader_sql_attribution': [attribution(a, b) for a, b in zip(reader_before, reader_after, strict=True)],
+              'sql': await counters(db)}
     (state / f'viewer-state-http-{width}.json').write_text(json.dumps(result, indent=2))
-    print(json.dumps({key: value for key, value in result.items() if key != 'sql'}), flush=True)
+    print(json.dumps({key: value for key, value in result.items()
+                      if key not in ('sql', 'primary_sql_attribution', 'reader_sql_attribution')}), flush=True)
     if successes != width * count:
         raise RuntimeError('One or more viewer-state journeys failed')
 
@@ -143,17 +155,78 @@ async def inspect_selective(client, db, fixture, state):
     (state / 'viewer-state-selective.json').write_text(json.dumps(report, indent=2))
 
 
+async def notification_navigation(client, fixture, state):
+    """Compare real page-context calls with per-viewer reuse of the first unchanged feed."""
+    users = fixture['users'][:12]
+    routes = {
+        'always_full': ('', '', '', ''),
+        'retained_feed': ('', '?include_notifications=false', '?include_notifications=false', '?include_notifications=false'),
+    }
+
+    async def metrics():
+        return (await client.get(BACKEND+'/__stress/metrics')).raise_for_status().json()['sql']
+
+    report = {}
+    for label, sequence in routes.items():
+        headers = [{'Authorization': f"Bearer {user['token']}"} for user in users]
+        before = await metrics()
+        samples, retained = [], [None]*len(users)
+        transferred = 0
+        for path in sequence:
+            async def visit(header, path=path, samples=samples):
+                started = time.perf_counter()
+                response = (await client.get(BACKEND+'/auth/page-context'+path, headers=header)).raise_for_status()
+                samples.append(time.perf_counter()-started)
+                return response.json(), len(gzip.compress(response.content, compresslevel=6))
+            for index, (body, size) in enumerate(await asyncio.gather(*(visit(header) for header in headers))):
+                if body['notifications'] is not None:
+                    retained[index] = body['notifications']
+                assert retained[index] is not None
+                transferred += size
+        after = await metrics()
+        relevant = {name: after.get(name, 0)-before.get(name, 0) for name in (
+            'origin:http:GET /auth/page-context', 'notification_table:http:GET /auth/page-context')}
+        report[label] = {'requests': len(samples), 'seconds': percentiles(samples), 'gzip_bytes': transferred,
+                         'request_sql': relevant, 'retained': retained}
+    for account, other in zip(report['always_full'].pop('retained'), report['retained_feed'].pop('retained'), strict=True):
+        assert account == other, 'An intervening notification change invalidated this reuse sample'
+    (state/'viewer-state-notification-navigation.json').write_text(json.dumps(report, indent=2))
+
+
 async def main(state):
     check_environment()
     fixture = json.loads((state/'fixture.json').read_text())
     db = await asyncpg.connect(host='127.0.0.1', port=57639, user='anylist_stress', database='anylist_test_stress')
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=12) as client:
+            if '--profile-reuse' in sys.argv[2:]:
+                shapes = {}
+                for user in fixture['users'][:2]:
+                    url = f"{BACKEND}/tracking/profile/{user['username']}/movie/index"
+                    response = (await client.get(url, headers={'Authorization': f"Bearer {user['token']}"})).raise_for_status()
+                    data = response.json()
+                    shapes[user['username']] = {'complete': data['complete'], 'entries': len(data['results']),
+                        'raw': len(response.content), 'gzip': len(gzip.compress(response.content, compresslevel=6))}
+                (state/'viewer-state-profile-index.json').write_text(json.dumps(shapes, indent=2))
+                browser = await asyncio.create_subprocess_exec(
+                    os.environ['STRESS_K6'], 'run', '--quiet', '--no-usage-report',
+                    str(Path(__file__).with_name('viewer-profile-reuse.js')), env={**os.environ,
+                        'STRESS_FIXTURE': str(state/'fixture.json'),
+                        'STRESS_K6_SUMMARY': str(state/'viewer-profile-reuse.json'),
+                    })
+                if await browser.wait():
+                    raise RuntimeError('Profile reuse browser probe failed')
+                return
             primer = Replay(client, fixture)
             for turn in range(4):
                 await primer.journey(fixture['users'][turn % 2], turn)
             if primer.failures:
                 raise RuntimeError(json.dumps(primer.failures))
+            if '--attribution-only' in sys.argv[2:]:
+                await sample(client, db, fixture, 1, 8, state)
+                await sample(client, db, fixture, 12, 8, state)
+                await notification_navigation(client, fixture, state)
+                return
             await inspect_selective(client, db, fixture, state)
             save(state, await compare(db, fixture))
             await sample(client, db, fixture, 1, 8, state)
