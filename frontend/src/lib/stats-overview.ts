@@ -43,12 +43,6 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   const results = node('.overview-results');
   const cancelPanelReveal = () => cancelLoadingReveals(results);
   events.signal.addEventListener('abort', () => cancelUiMotion(root), {once:true});
-  root.addEventListener('load', event => {
-    const image = event.target;
-    if (image instanceof HTMLImageElement && image.matches('.stats-genre-poster img') && !image.hasAttribute('data-artwork-managed')) {
-      image.setAttribute('data-motion-fade',''); reveal(image);
-    }
-  }, {capture:true, signal:events.signal});
   mountStatisticsNavigation(root, events.signal);
   let settleScrollEntrance: ReturnType<typeof initializeScrollMotion>;
   const settleCardScroll = (card: HTMLElement) => settleScrollEntrance?.(card);
@@ -218,7 +212,9 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     const changedSection=paintedView!==`${domain}:${section}`;
     if(!initial&&next.status==='ready'&&panelActive(root)&&changedSection){
       renderNow(next,true);
-      settleNavigationContent(results,'tab',events.signal,4);
+      // Developer and publisher cards share a grid. Show the committed cards
+      // at full opacity, including posters whose load event fires from cache.
+      if(statisticsPanel(section)!=='studios')settleNavigationContent(results,'tab',events.signal,4);
     }else renderNow(next,initial);
   }
   function renderNow(next: OverviewResponse, initial = false) {

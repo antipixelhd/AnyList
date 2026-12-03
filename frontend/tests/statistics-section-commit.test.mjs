@@ -10,7 +10,7 @@ test('ready section changes commit before the entrance while ordinary overview u
   const snippet=source.slice(start,source.indexOf('  function renderNow(',start));
   const actions=[];
   const context={matchesSelection:()=>true,paintedView:'screen:overview',domain:'screen',section:'genres',
-    panelActive:()=>true,root:{},response:{overview:{media_type:'all'}},
+    panelActive:()=>true,statisticsPanel,root:{},response:{overview:{media_type:'all'}},
     results:{},events:new AbortController(),
     settleNavigationContent:(_results,kind,_signal,offset)=>actions.push([kind,offset]),renderNow:(data,initial)=>actions.push([data,initial])};
   runInNewContext(stripTypeScriptTypes(snippet)+';this.render=render;',context);
@@ -25,6 +25,11 @@ test('ready section changes commit before the entrance while ordinary overview u
   context.section='overview';context.paintedView='screen:overview';
   context.render(movie);
   assert.deepEqual(actions.splice(0),[[movie,false]],'overview media updates keep their original chart animation');
+  context.domain='game';
+  for (const [from,to] of [['developers','publishers'],['publishers','developers']]) {
+    context.paintedView=`game:${from}`;context.section=to;context.render(ready);
+    assert.deepEqual(actions.splice(0),[[ready,true]],'company sections commit without fading their posters');
+  }
   context.matchesSelection=()=>false;context.render(ready);
   assert.deepEqual(actions,[],'obsolete responses cannot schedule a transition');
 });
