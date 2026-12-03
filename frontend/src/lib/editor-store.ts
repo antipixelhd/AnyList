@@ -30,7 +30,7 @@ type RecordState = {
   importing?: Promise<number>; stale?: boolean;
   posterSrc?: string; backdropSrc?: string;
   displayedHero?:{primary:string|null|undefined;path:string;src:string};
-  artworkRead?:Promise<void>;artworkRetry?:number;artworkReadPriority?:boolean;
+  artworkRead?:Promise<void>;artworkRetry?:number;
   libraryCommitted?: EditorTitle['editor_library']; libraryPending: {desired: boolean}[];
   favoriteCommitted: boolean;
 };
@@ -495,38 +495,26 @@ export class EditorStore {
       .filter(url=>artworkIdentity(url)!==artworkIdentity(path||''))
       .map(url=>this.backdropURL(title,url)).filter((src):src is string=>!!src);
   }
-  async warmListArtwork(title:EditorTitle,signal:AbortSignal) {
-    if(signal.aborted)return;
-    title=this.get(title);
-    await this.prepareArtwork(title,undefined,undefined,signal,false);
-    // A usable fallback can finish before enrichment. Retain the row's lane
-    // until that shared read settles, so two rows also bound provider lookups.
-    await this.record(title)?.artworkRead;
-  }
-  async prepareArtwork(title:EditorTitle,posterSrc?:string,backdropSrc?:string,signal?:AbortSignal,priority=true){
+  async prepareArtwork(title:EditorTitle,posterSrc?:string,backdropSrc?:string,signal?:AbortSignal){
     if(signal?.aborted)return;
     const record=this.record(title)!;
     const original=record.title.backdrop;
-    const warm=this.warmArtwork(record.title,posterSrc,backdropSrc,priority);
+    const warm=this.warmArtwork(record.title,posterSrc,backdropSrc,true);
     const state=record.title.background_status?.state;
     const mobileGame=title.type==='game'&&this.mobileArtwork();
     // An empty projection can predate primary metadata publication. Direct
     // intent may recheck it even when optional banner acquisition is unavailable.
-    const needsRead=!record.displayedHero&&(!original&&priority
-      ||state!=='unavailable'&&state!=='ready'&&(!original||!mobileGame&&(state==='pending'||state==='deferred')));
-    if(priority&&record.artworkRead)record.artworkReadPriority=true;
-    const retryAllowed=Date.now()>=(record.artworkRetry||0)||priority&&!original&&record.artworkReadPriority===false;
-    if(needsRead&&title.id&&!record.artworkRead&&retryAllowed){
+    const needsRead=!record.displayedHero&&(!original||!mobileGame&&(state==='pending'||state==='deferred'));
+    if(needsRead&&title.id&&!record.artworkRead&&Date.now()>=(record.artworkRetry||0)){
       const path=title.type==='game'?`games/works/${title.id}/background${mobileGame?'?provider=igdb':''}`:`title/${title.id}/background`;
       record.artworkRetry=Date.now()+30_000;
-      record.artworkReadPriority=priority;
       // Game acquisition already has a 20s provider budget. Do not abandon its
       // shared lookup at 8s while an open editor is waiting for its first hero.
       const timeout=AbortSignal.timeout(title.type==='game'?25000:8000);
       const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout;
       record.artworkRead=this.request(path,{signal:requestSignal}).then(async data=>{
         if(requestSignal.aborted||this.record(title)!==record||record.displayedHero)return;
-        if(title.type==='game'&&!original&&!data.backdrop&&record.artworkReadPriority){
+        if(title.type==='game'&&!original&&!data.backdrop){
           // A list may contain a game before its IGDB primary is published.
           // Join the existing primary acquisition instead of requiring a details visit.
           const metadata=await this.request(`games/works/${title.id}/metadata?primary=true`,{signal:requestSignal});
@@ -540,7 +528,7 @@ export class EditorStore {
         if(title.type==='game')record.title.pinned_banner=data.pinned_banner;
         const chosen=title.type==='game'?gameHeroChoice({...record.title,backdrop:data.backdrop,backdrop_mobile:data.backdrop},this.viewer,mobileGame):data.backdrop;
         this.applyArtwork(record,{backdrop:chosen});
-        if(chosen&&chosen!==original)void this.warmArtwork(record.title,posterSrc,backdropSrc,!!record.artworkReadPriority);
+        if(chosen&&chosen!==original)void this.warmArtwork(record.title,posterSrc,backdropSrc,true);
       }).catch(()=>{if(signal?.aborted)record.artworkRetry=undefined;}).finally(()=>{record.artworkRead=undefined;});
     }
     await warm;
@@ -548,19 +536,22 @@ export class EditorStore {
     if(this.artwork(record.title).backdropImage)return;
     await record.artworkRead;
     if(signal?.aborted||this.record(title)!==record)return;
-    if(record.title.backdrop!==original)await this.warmArtwork(record.title,posterSrc,backdropSrc,priority);
+    if(record.title.backdrop!==original)await this.warmArtwork(record.title,posterSrc,backdropSrc,true);
     if(this.artwork(record.title).backdropImage)return;
     for(const src of this.fallbackURLs(record.title)){
       if(signal?.aborted)return;
-      await this.decodedArtwork.warm(src,priority);
+      await this.decodedArtwork.warm(src,true);
       if(this.decodedArtwork.get(src))return;
     }
+  }
+  rememberPoster(title: EditorTitle, src?:string) {
+    if(src&&title.poster&&artworkIdentity(src)===artworkIdentity(title.poster))this.record(title)!.posterSrc=src;
   }
   warmArtwork(title: EditorTitle, posterSrc?: string, backdropSrc?:string,priority=false) {
     const record = this.record(title)!;
     // A global search opener may sit above a different title's details page.
     // Reuse decoded/displayed sources only when they belong to this title.
-    if (posterSrc && title.poster && artworkIdentity(posterSrc) === artworkIdentity(title.poster)) record.posterSrc = posterSrc;
+    this.rememberPoster(title,posterSrc);
     if (!title.backdrop) return Promise.resolve();
     // A details-page editor reuses the hero's selected source instead of warming another bucket.
     if(backdropSrc&&artworkIdentity(backdropSrc)===artworkIdentity(title.backdrop))record.backdropSrc=backdropSrc;

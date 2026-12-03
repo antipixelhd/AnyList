@@ -294,7 +294,8 @@ test('seeded editor snapshots open without reads, preserve all fields and share 
   const calls=[];
   const store=new EditorStore(path => {calls.push(path);throw Error('unexpected read');});
   const title=store.seed({...draft(),id:1,entry:{status:'paused',manual_score:8,notes:'Keep me',season_scores:{1:8},progress:3,favorite:true}});
-  store.warmArtwork(title,'https://image.tmdb.org/t/p/w185/poster.jpg');
+  store.rememberPoster(title,'https://image.tmdb.org/t/p/w185/poster.jpg');
+  store.rememberPoster(title,'https://image.tmdb.org/t/p/w500/other-poster.jpg');
   assert.equal((await store.load(1)).entry.notes,'Keep me');
   assert.equal(store.artwork(title).poster,'https://image.tmdb.org/t/p/w185/poster.jpg');
   assert.equal(store.artwork(title).backdrop,undefined);
@@ -470,27 +471,16 @@ test('reseed invalidates a previous decoded source and pending projections prese
   }finally{globalThis.Image=previous;}
 });
 
-test('nearby rows resolve missing artwork and share the pending metadata read with editor intent',async()=>{
+test('seeding a list row starts no artwork work and editor opens share one read and decode',async()=>{
   const previous=globalThis.Image,requests=[],read=deferred();let reads=0;
   globalThis.Image=class {set src(value){requests.push(value);}decode(){return Promise.resolve();}};
   try{
     const store=new EditorStore(async()=>{reads++;return read.promise;}),title=store.seed({...draft(),id:7,backdrop:null,background_status:{state:'pending'}});
-    const nearby=store.warmListArtwork(title,new AbortController().signal);await turn();assert.equal(reads,1);
+    await turn();assert.equal(reads,0);assert.deepEqual(requests,[]);
     const first=store.prepareArtwork(title),second=store.prepareArtwork(title);
     assert.equal(reads,1);assert.deepEqual(requests,[]);
-    read.resolve({backdrop:'/canonical.jpg',background_status:{state:'ready'}});await Promise.all([nearby,first,second]);
+    read.resolve({backdrop:'/canonical.jpg',background_status:{state:'ready'}});await Promise.all([first,second]);
     assert.deepEqual(requests,['https://image.tmdb.org/t/p/w1280/canonical.jpg']);
-  }finally{globalThis.Image=previous;}
-});
-
-test('nearby row admission stays occupied while preferred metadata is pending behind a ready fallback',async()=>{
-  const previous=globalThis.Image;globalThis.Image=class {decode(){return Promise.resolve();}};
-  try{
-    const read=deferred(),store=new EditorStore(()=>read.promise);
-    const title=store.seed({...gameTitle(gameState()),backdrop:'/fallback.jpg',background_status:{state:'pending'}});
-    let complete=false;const warm=store.warmListArtwork(title,new AbortController().signal).then(()=>complete=true);
-    await turn();assert(store.artwork(title).backdropImage);assert.equal(complete,false);
-    read.resolve({backdrop:'/fallback.jpg',background_status:{state:'ready'}});await warm;assert.equal(complete,true);
   }finally{globalThis.Image=previous;}
 });
 
@@ -500,7 +490,7 @@ test('an empty game projection rechecks on intent and reveals a newly published 
     for(const state of ['ready','unavailable']){
       let reads=0;const store=new EditorStore(async()=>{reads++;return {backdrop:'/published.jpg',background_status:{state:'ready'}};});
       const title=store.seed({...gameTitle(gameState()),backdrop:null,background_status:{state}});
-      await store.warmListArtwork(title,new AbortController().signal);assert.equal(reads,0);
+      assert.equal(reads,0);
       await store.prepareArtwork(title);assert.equal(reads,1);
       assert.equal(store.artwork(title).backdrop,'https://image.tmdb.org/t/p/w1280/published.jpg');
     }
@@ -522,7 +512,7 @@ test('a game without SteamGridDB heroes joins primary publication and survives a
   }finally{globalThis.Image=previous;}
 });
 
-test('opening an empty game bypasses a completed speculative cooldown once and joins primary publication',async()=>{
+test('reopening a game with a published primary reuses artwork without another read',async()=>{
   const previous=globalThis.Image;globalThis.Image=class {decode(){return Promise.resolve();}};
   try{
     const paths=[],store=new EditorStore(async path=>{
@@ -530,12 +520,10 @@ test('opening an empty game bypasses a completed speculative cooldown once and j
         :{backdrop:null,background_status:{state:'ready'}};
     });
     const title=store.seed({...gameTitle(gameState()),backdrop:null,background_status:{state:'pending'}});
-    await store.warmListArtwork(title,new AbortController().signal);
-    assert.equal(paths.length,1);
     await store.prepareArtwork(title);
-    assert.deepEqual(paths,['games/works/7/background','games/works/7/background','games/works/7/metadata?primary=true']);
+    assert.deepEqual(paths,['games/works/7/background','games/works/7/metadata?primary=true']);
     assert.equal(store.artwork(title).backdrop,'https://image.tmdb.org/t/p/w1280/published.jpg');
-    await store.prepareArtwork(title);assert.equal(paths.length,3);
+    await store.prepareArtwork(title);assert.equal(paths.length,2);
   }finally{globalThis.Image=previous;}
 });
 
@@ -547,7 +535,6 @@ test('detail fallback and exact source survive a subsequent list seed',async()=>
     const row={...draft(),id:7,background_status:{state:'ready'}};
     const title=store.seed(row),src='https://image.tmdb.org/t/p/original/detail-fallback.jpg';
     publishDetailArtwork(store,{id:7,type:'movie'},{backdrop:'/detail-fallback.jpg',backdropSrc:src,primaryBackdrop:row.backdrop});
-    await store.warmListArtwork(row,new AbortController().signal);
     store.seed(row);await store.prepareArtwork(title);
     assert.deepEqual(requests,[src]);assert.equal(store.artwork(title).backdrop,src);
   }finally{globalThis.Image=previous;}

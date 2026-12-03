@@ -5,13 +5,13 @@ import { transpile, ScriptTarget } from 'typescript';
 import test from 'node:test';
 import { dropdownTiming } from '../src/lib/dropdown-arrow-motion.ts';
 
-function fixture() {
+function fixture(reduced = false) {
   const animations = [], rotations = [];
   const source = readFileSync(new URL('../src/lib/ui-motion.ts', import.meta.url), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/\bexport /g, '');
   const context = {
     dropdownTiming,
-    matchMedia: () => ({ matches: false }),
+    matchMedia: () => ({ matches: reduced }),
     createDropdownArrowMotion: () => ({ play: (...args) => rotations.push(args), cancel() {} }),
     animate: (element, values, timing) => {
       const control = { stop() {this.stopped=true;}, cancel() {this.cancelled=true;}, finished: new Promise(() => {}) };
@@ -19,16 +19,33 @@ function fixture() {
       return control;
     },
   };
-  runInNewContext(transpile(source, { target: ScriptTarget.ES2022 }) + '\nthis.api = { showMenu, hideMenu, reveal, cancelUiMotion, cancelUiMotionImmediately };', context);
+  runInNewContext(transpile(source, { target: ScriptTarget.ES2022 }) + '\nthis.api = { showDialog, showMenu, hideMenu, reveal, cancelUiMotion, cancelUiMotionImmediately };', context);
   const properties = new Map();
   const panel = {
     hidden: true, inert: true,
+    addEventListener() {},
+    removeAttribute() {},
+    showModal() { this.open = true; },
     getClientRects: () => [{}],
     hasAttribute: () => false,
     style: { removeProperty: name => properties.delete(name) },
   };
   return { ...context.api, animations, rotations, panel };
 }
+
+test('profile editor opens immediately with the longer entrance only when motion is enabled', () => {
+  for (const reduced of [false, true]) {
+    const f = fixture(reduced);
+    f.panel.hasAttribute = name => name === 'data-profile-list-editor' || name === 'data-motion-fade';
+    f.showDialog(f.panel);
+    assert.equal(f.panel.open, true);
+    assert.equal(f.animations.length, reduced ? 0 : 1);
+    if (reduced) continue;
+    assert.equal(f.animations[0].timing.duration, .25);
+    assert.equal(f.animations[0].timing.ease, 'easeInOut');
+    assert.equal(f.animations[0].values.transform[0], 'scale(.98)');
+  }
+});
 
 test('initial menu visibility settles without scheduling an entrance animation', () => {
   const f = fixture();

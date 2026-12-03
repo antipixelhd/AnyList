@@ -10,10 +10,10 @@ import SeriesEditorPanel from './SeriesEditorPanel.astro';
 <dialog class="editor" id="tracking-editor" aria-labelledby="editor-title" data-motion-static>
   <div class="editor-hero">
     <div class="editor-artwork" aria-hidden="true">
-      <img id="editor-backdrop" class="editor-backdrop" alt="" />
+      <img id="editor-backdrop" class="editor-backdrop" alt="" hidden />
       <div class="editor-hero-shade"></div>
     </div>
-    <img id="editor-poster" class="editor-poster" alt="" />
+    <img id="editor-poster" class="editor-poster" alt="" hidden />
     <div class="editor-heading"><span id="editor-media-type">Entry</span><h2 id="editor-title">Edit entry</h2></div>
     <div class="editor-hero-actions">
       <button type="button" class="editor-library editor-icon-button" data-editor-library hidden aria-label="Add to library" aria-pressed="false"><Icon name="list" /></button>
@@ -247,8 +247,8 @@ document.addEventListener('astro:page-load', () => {
     if(!currentTitle)return;
     const base=editorStore.artwork(currentTitle);
     const poster=editorStore.decodedImage(seasonPoster?.source);
-    const posterSource=poster?.getAttribute('src')??(!seasonPoster?.pending?base.poster:undefined);
-    paintImage('poster',posterSource,poster??editorStore.decodedImage(posterSource));
+    const source=poster?.getAttribute('src')??(!seasonPoster?.pending?base.poster:undefined);
+    paintImage('poster',source,poster??editorStore.decodedImage(source));
     paintImage('backdrop',base.backdrop,base.backdropImage);
   }
   function warmNeighbor(){
@@ -379,6 +379,7 @@ document.addEventListener('astro:page-load', () => {
     opener?.removeAttribute('aria-busy');
     opener = button;
     const listRow = button.closest<HTMLElement>('.entry-row');
+    const profileList=button.closest('[data-virtual-list]')!==null;
     if (listRow) {
       listRow.dataset.editorDeselected = '';
       const preview = document.querySelector<HTMLElement>('#cover-preview');
@@ -398,26 +399,28 @@ document.addEventListener('astro:page-load', () => {
       const title = cached || await editorStore.load(mediaId!);
       if(loadController!==controller||opener!==button||sessionSignal.aborted)return;
       if(hint)void editorStore.warmSeasonPoster(seasonPosterSource(hint.number,editorStore.cachedSeries(title.id),hint));
-      const seriesSummary=await seriesFields.prepare(title,controller.signal);
+      const seriesSummary=profileList?editorStore.cachedSeries(title.id):await seriesFields.prepare(title,controller.signal);
       if(loadController!==controller||opener!==button||sessionSignal.aborted)return;
       const image = button.closest('.browse-card, .entry-row, .quick-search-result, .game-progress-card')?.querySelector<HTMLImageElement>('img') || document.querySelector<HTMLImageElement>('.media-cover img');
       const posterSource=button.dataset.editorSeason?undefined:image?.currentSrc||image?.src;
       const heroSource=document.querySelector<HTMLImageElement>('.lab-hero-image')?.currentSrc;
-      if(hint){
+      if(hint&&!profileList){
         const ready=Promise.all([editorStore.warmSeasonPoster(seasonPosterSource(hint.number,seriesSummary,hint)),
           editorStore.warmArtwork(title,undefined,heroSource,true)]);
         await Promise.race([ready,new Promise<void>(resolve=>setTimeout(resolve,150))]);
       }
       const prepareArtwork=async()=>{
-        if(controller.signal.aborted||!dialog.open||currentTitle!==title)return;
+        if(controller.signal.aborted||!dialog.open||dialog.hasAttribute('data-motion-closing')||currentTitle!==title)return;
         clearTimeout(artworkTimer);
         await editorStore.prepareArtwork(title,posterSource,heroSource,sessionSignal).catch(()=>{});
-        if(controller.signal.aborted||sessionSignal.aborted||!dialog.open||currentTitle!==title)return;
+        if(controller.signal.aborted||sessionSignal.aborted||!dialog.open||dialog.hasAttribute('data-motion-closing')||currentTitle!==title)return;
         const state=title.background_status?.state;
         if(!editorStore.artwork(title).backdropImage||state==='pending'||state==='deferred')
           artworkTimer=setTimeout(()=>void prepareArtwork(),Math.max(30,title.background_status?.retry_after||0)*1000);
       };
       if (loadController !== controller || opener !== button || sessionSignal.aborted) return;
+      dialog.toggleAttribute('data-profile-list-editor',profileList);
+      if(profileList)editorStore.rememberPoster(title,posterSource);
       populateEditor(title,seriesSummary,hint?.number);
       showDialog(dialog);
       void prepareArtwork();
@@ -676,7 +679,7 @@ document.addEventListener('astro:page-load', () => {
   });
   const prepare = (event: Event) => {
     const button = (event.target as Element).closest<HTMLElement>('[data-edit-entry],[data-edit-game]');
-    if (!button) return;
+    if (!button||button.closest('[data-virtual-list]')) return;
     if (event instanceof PointerEvent && button.contains(event.relatedTarget as Node|null)) return;
     const game=button.dataset.editGame!=null;
     const id = Number(game?button.dataset.editGame:button.dataset.editEntry);
@@ -705,6 +708,12 @@ document.addEventListener('astro:page-load', () => {
 });
 </script>
 <style>
+  @media (prefers-reduced-motion:no-preference) {
+    #tracking-editor[data-profile-list-editor][open] .editor-backdrop:not([hidden]) {
+      animation:editor-hero-enter 160ms ease-out;
+    }
+    @keyframes editor-hero-enter { from { opacity:0; } }
+  }
   :global([data-edit-entry][aria-busy=true]) { color:var(--blue); cursor:progress; }
   .editor-actions { min-height:36px; }
   .editor-delete-button { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:36px; border:0; border-radius:3px; padding:7px 12px; background:#0b1622; color:var(--muted,#a2b5c7); font-size:var(--type-meta-size,13px); cursor:pointer; transition:background-color .16s,color .16s; }
