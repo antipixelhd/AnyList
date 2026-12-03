@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {gameStatsQuery,gameHeadlines,gameChartRows,signedNumber} from '../src/lib/game-statistics-data.ts';
+import {gameStatsQuery,gameHeadlines,gamePlannedHours,gameCard,gameChartRows,signedNumber} from '../src/lib/game-statistics-data.ts';
+import {genreTime} from '../src/lib/stats-genres-data.ts';
+
+test('Games time labels omit the lower-bound prefix when some games lack time',()=>{
+  const row = {games:2,known_time_games:1,recorded_seconds:7200,top_titles:[]};
+  assert.equal(genreTime(gameCard(row)), '2 hours');
+  assert.equal(genreTime(gameCard({...row,recorded_seconds:null})), '—');
+  assert.equal(genreTime(gameCard({...row,recorded_seconds:0})), '0 minutes');
+  assert.equal(gamePlannedHours(5400), '1.5');
+  assert.equal(gamePlannedHours(null), '—');
+});
 
 test('Games statistics keep unknown time and achievements distinct from explicit zero',()=>{
   const totals={listed_games:2,played_games:2,completed_games:1,recorded_seconds:null,known_time_games:0,mean_score:null,rated_games:0,achievement_percentage:null,achievement_progress_games:0,achievement_count:null,achievement_count_games:0};

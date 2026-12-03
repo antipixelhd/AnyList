@@ -13,7 +13,7 @@ import StatsLoadingContent from './StatsLoadingContent.astro';
 import '../styles/stats-loading.css';
 import { tracker,trackerFailure } from '../lib/tracker';
 import {emptyStatistics,gameStatisticsView,statisticsSection,statisticsSectionLabel,statisticsPanel,type UnifiedStatistics} from '../lib/unified-statistics-data';
-import {gameHeadlines,gameStatsQuery,signedNumber,type GameStatsResponse,type GameOverview} from '../lib/game-statistics-data';
+import {gameHeadlines,gamePlannedHours,gameStatsQuery,signedNumber,type GameStatsResponse,type GameOverview} from '../lib/game-statistics-data';
 import type { OverviewResponse, Overview, MediaScope } from '../lib/stats-overview-data';
 import { headlineValues } from '../lib/stats-overview-data';
 import { genreSort, rankedGenres } from '../lib/stats-genres-data';
@@ -76,7 +76,7 @@ const actorTemplate = { key: '', label: '', image: null, href: '#', titles: 0, m
         <div data-stats-enter class="overview-chart-grid overview-years"><StatsMetricChart id="release_years" title="Release year" rows={overview.release_years} /><StatsMetricChart id="watch_years" title={games?'Completion year':'Watch year'} rows={overview.watch_years} /></div>
         <section data-game-statistics-extra hidden={!games}>
           <div class="overview-distribution-grid" data-stats-enter>
-            <section class="overview-distribution"><h3>Planned</h3><dl class="overview-totals game-stats-secondary"><div><dt>Games</dt><dd data-game-planned-count>{gameOverview?.planned.games??'—'}</dd></div><div><dt>Main + Sides hours</dt><dd data-game-planned-hours>{gameOverview?.planned.estimated_seconds==null?'—':`${gameOverview.planned.known_estimate_games<gameOverview.planned.games?'≥ ':''}${(gameOverview.planned.estimated_seconds/3600).toLocaleString(undefined,{maximumFractionDigits:1})}`}</dd></div></dl></section>
+            <section class="overview-distribution"><h3>Planned</h3><dl class="overview-totals game-stats-secondary"><div><dt>Games</dt><dd data-game-planned-count>{gameOverview?.planned.games??'—'}</dd></div><div><dt>Main + Sides hours</dt><dd data-game-planned-hours>{gamePlannedHours(gameOverview?.planned.estimated_seconds)}</dd></div></dl></section>
             <section class="overview-distribution"><h3>Replays</h3><p data-game-replays>{gameOverview?.totals.replay_games?gameOverview.totals.replays:'—'}</p></section>
           </div>
           <p data-game-undated hidden={!gameOverview?.coverage.undated_completions}>{gameOverview?.coverage.undated_completions||0} completions have no date.</p>

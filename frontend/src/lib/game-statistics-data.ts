@@ -48,6 +48,9 @@ export function gameHeadlines(data:GameOverview|null) {
     {label:'Achievement count',value:displayNumber(t?.achievement_count??null),detail:t?`${t.achievement_count_games} games with known counts`:'Known counts only'},
   ];
 }
+export function gamePlannedHours(seconds: number | null | undefined) {
+  return displayNumber(seconds == null ? null : seconds / 3600, 1);
+}
 export function gameChartRows(rows:GameMetric[]):MetricGroup[] {
   return rows.map(row=>({key:row.key,label:row.label,titles:row.games,minutes:(row.recorded_seconds??0)/60,
     mean_score:row.mean_score,rated_titles:row.rated_games,time_known:row.recorded_seconds!==null,
@@ -56,7 +59,7 @@ export function gameChartRows(rows:GameMetric[]):MetricGroup[] {
 }
 export function gameCard(row:GameStatsGroup):StudioGroup & StaffGroup {
   return {key:row.key,label:row.label,titles:row.games,minutes:(row.recorded_seconds??0)/60,mean_score:row.mean_score,
-    rated_titles:row.rated_games,runtime_missing_plays:row.games-row.known_time_games,href:row.href||'',image:row.image,
+    rated_titles:row.rated_games,runtime_missing_plays:row.games-row.known_time_games,time_known:row.recorded_seconds!==null,href:row.href||'',image:row.image,
     roles:row.roles,prominence:8,top_titles:row.top_titles.map(title=>({...title,roles:row.roles}))};
 }
 export function signedNumber(value:number|null,divisor=1) {

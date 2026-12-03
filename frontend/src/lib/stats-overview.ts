@@ -1,6 +1,6 @@
 import {gameStatisticsView} from './unified-statistics-data';
 import type {CategoryPresentation} from './list-categories.ts';
-import {gameHeadlines,signedNumber,type GameOverview,type GameStatsResponse} from './game-statistics-data';
+import {gameHeadlines,gamePlannedHours,signedNumber,type GameOverview,type GameStatsResponse} from './game-statistics-data';
 import {statisticsSection,statisticsSectionLabel,statisticsPanel,type StatisticsDomain,type UnifiedStatistics} from './unified-statistics-data';
 import {createStatisticsReader,type StatisticsSelection} from './unified-statistics-request';
 import {statisticValue} from './statistic-value';
@@ -423,7 +423,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     });
   }
   function paintGameExtra(data:GameOverview){
-    node('[data-game-planned-count]').textContent=displayNumber(data.planned.games);node('[data-game-planned-hours]').textContent=data.planned.estimated_seconds==null?'—':`${data.planned.known_estimate_games<data.planned.games?'≥ ':''}${displayNumber(data.planned.estimated_seconds/3600,1)}`;
+    node('[data-game-planned-count]').textContent=displayNumber(data.planned.games);node('[data-game-planned-hours]').textContent=gamePlannedHours(data.planned.estimated_seconds);
     node('[data-game-replays]').textContent=data.totals.replay_games?displayNumber(data.totals.replays):'—';const undated=data.coverage.undated_completions||0;node('[data-game-undated]').hidden=!undated;node('[data-game-undated]').textContent=`${undated} completions have no date.`;
     node('[data-game-comparisons]').replaceChildren(...data.comparisons.map(row=>{const tr=document.createElement('tr');[row.label,displayNumber(row.games),signedNumber(row.mean_difference_seconds,3600),row.mean_relative_percent==null?'—':`${signedNumber(row.mean_relative_percent)}%`].forEach((text,index)=>{const cell=document.createElement(index?'td':'th');if(!index)cell.scope='row';cell.textContent=text;tr.append(cell);});return tr;}));
   }
