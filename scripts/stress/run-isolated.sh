@@ -32,8 +32,12 @@ else
     export CATALOGUE_WORKER_MODE=embedded
 fi
 baseline=0
+viewer_state=0
 if [[ ${1:-} == '--read-model-baseline' ]]; then
     baseline=1
+    shift
+elif [[ ${1:-} == '--viewer-state' ]]; then
+    viewer_state=1
     shift
 fi
 if [[ ${STRESS_REUSE:-0} == 1 ]]; then
@@ -71,9 +75,19 @@ if [[ ${STRESS_REUSE:-0} == 1 ]]; then
     "$python" "$root/scripts/stress/fixture.py" "$state/fixture.json" --refresh-tokens
 else
     "$pg/createdb" anylist_test_stress
+    if (( viewer_state )); then
+        test -f "$root/seed.dump" && test -f "$root/fixture.json"
+        "$pg/pg_restore" -e --no-owner --no-privileges -d anylist_test_stress "$root/seed.dump"
+        cp "$root/fixture.json" "$state/fixture.json"
+    fi
     (cd "$root/backend" && "$python" -m alembic upgrade head) >"$state/migrations.log" 2>&1
-    "$pg/psql" -X -q -d anylist_test_stress -c 'CREATE SCHEMA stress_metrics; CREATE EXTENSION pg_stat_statements WITH SCHEMA stress_metrics;'
-    "$python" "$root/scripts/stress/fixture.py" "$state/fixture.json" "${STRESS_ACCOUNTS:-400}"
+    if (( viewer_state )); then
+        "$python" "$root/scripts/stress/fixture.py" "$state/fixture.json" --refresh-tokens
+        "$pg/psql" -X -q -v ON_ERROR_STOP=1 -d anylist_test_stress -f "$root/scripts/stress/viewer-state-fixture.sql"
+    else
+        "$pg/psql" -X -q -d anylist_test_stress -c 'CREATE SCHEMA stress_metrics; CREATE EXTENSION pg_stat_statements WITH SCHEMA stress_metrics;'
+        "$python" "$root/scripts/stress/fixture.py" "$state/fixture.json" "${STRESS_ACCOUNTS:-400}"
+    fi
     if (( baseline )) && [[ $# == 0 ]]; then
         "$pg/pg_dump" -Fc -d anylist_test_stress -f "$state/seed.dump"
     fi
@@ -101,6 +115,13 @@ for attempt in $(seq 1 40); do
     sleep .5
 done
 test "$ready" = 1
+if (( viewer_state )); then
+    "$python" "$root/scripts/stress/viewer-state.py" "$state" "$@" &
+    load_pid=$!
+    printf '%s\n' "$load_pid" >"$state/load-pid"
+    wait "$load_pid"
+    exit
+fi
 "$python" "$root/scripts/stress/load.py" "$state/fixture.json" "$state/unused.jsonl" --smoke
 if (( baseline )); then
     "$python" "$root/scripts/stress/read-model-baseline.py" "$state" "$@" &
