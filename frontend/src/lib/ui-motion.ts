@@ -66,7 +66,7 @@ export function showDialog(dialog: HTMLDialogElement) {
     });
   }
   if (!dialog.open) dialog.showModal();
-  play(dialog, true, 5, false, .85);
+  return play(dialog, true, 5, false, .85);
 }
 
 export async function closeDialog(dialog: HTMLDialogElement, returnValue?: string) {

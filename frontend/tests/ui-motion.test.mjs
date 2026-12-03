@@ -37,10 +37,14 @@ test('profile editor opens immediately with the longer entrance only when motion
   for (const reduced of [false, true]) {
     const f = fixture(reduced);
     f.panel.hasAttribute = name => name === 'data-profile-list-editor' || name === 'data-motion-fade';
-    f.showDialog(f.panel);
+    const entrance=f.showDialog(f.panel);
     assert.equal(f.panel.open, true);
     assert.equal(f.animations.length, reduced ? 0 : 1);
-    if (reduced) continue;
+    if (reduced) {
+      assert.equal(entrance,null);
+      continue;
+    }
+    assert.equal(entrance,f.animations[0].control);
     assert.equal(f.animations[0].timing.duration, .25);
     assert.equal(f.animations[0].timing.ease, 'easeInOut');
     assert.equal(f.animations[0].values.transform[0], 'scale(.98)');

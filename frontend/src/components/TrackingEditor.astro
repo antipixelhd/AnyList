@@ -131,6 +131,7 @@ document.addEventListener('astro:page-load', () => {
   let listHeroTimer:ReturnType<typeof setTimeout>|undefined;
   let listHeroButton:HTMLElement|undefined;
   let listHeroLoading=false;
+  let listEditorEntering=false;
   let seasonHint:ReturnType<typeof seasonArtworkHint>;
   let seasonPoster:{number:number;source?:string;pending:boolean}|undefined;
   const cancelListHeroPrediction=()=>{clearTimeout(listHeroTimer);listHeroButton=undefined;};
@@ -246,6 +247,8 @@ document.addEventListener('astro:page-load', () => {
     const image=prepared?(prepared.isConnected?prepared.cloneNode(false) as HTMLImageElement:prepared):document.createElement('img');
     if(source&&!prepared)image.src=source;
     image.id=id;image.className=id;image.alt=alt;image.hidden=!source;
+    if(slot==='backdrop')image.toggleAttribute('data-editor-hero-late',
+      !!source&&dialog.open&&dialog.hasAttribute('data-profile-list-editor')&&!listEditorEntering);
     previous.replaceWith(image);
   }
   function paintArtwork(){
@@ -427,9 +430,13 @@ document.addEventListener('astro:page-load', () => {
       };
       if (loadController !== controller || opener !== button || sessionSignal.aborted) return;
       dialog.toggleAttribute('data-profile-list-editor',profileList);
+      listEditorEntering=profileList;
       if(profileList)editorStore.rememberPoster(title,posterSource);
       populateEditor(title,seriesSummary,hint?.number);
-      showDialog(dialog);
+      const entrance=showDialog(dialog);
+      const finishEntrance=()=>{if(loadController===controller)listEditorEntering=false;};
+      if(profileList&&entrance)void entrance.finished.then(finishEntrance,finishEntrance);
+      else finishEntrance();
       void prepareArtwork();
       warmNeighbor();
     } catch(e) { if ((e as Error).name !== 'AbortError') showActionFailure('open', supplied?.title, e); }
@@ -710,23 +717,33 @@ document.addEventListener('astro:page-load', () => {
   document.addEventListener('pointerover', prepare, {signal:pageListeners.signal});
   document.addEventListener('pointerdown', prepare, {signal:pageListeners.signal});
   document.addEventListener('focusin', prepare, {signal:pageListeners.signal});
+  const listEditButton=(event:PointerEvent)=>(event.target as Element)
+    .closest<HTMLElement>('[data-virtual-list] :is([data-edit-entry],[data-edit-game])');
+  const predictListHero=(button:HTMLElement)=>{
+    if(dialog.open||listHeroLoading||!predictionAllowed())return;
+    const game=button.dataset.editGame;
+    const title=game?editorStore.findSubject({kind:'game',catalogue_id:Number(game)}):editorStore.find(Number(button.dataset.editEntry));
+    if(!title?.backdrop&&!title?.editor_hero)return;
+    listHeroLoading=true;
+    // Both pointer intent and activation share the prepared CDN URL and decode.
+    void editorStore.predictListHero(title).finally(()=>{listHeroLoading=false;});
+  };
+  document.addEventListener('pointerdown',event=>{
+    if(event.pointerType!=='mouse'||event.button!==0)return;
+    const button=listEditButton(event);
+    if(button)predictListHero(button);
+  },{passive:true,signal:sessionSignal});
   let listPointerX:number|undefined,listPointerY:number|undefined;
   document.addEventListener('pointermove',event=>{
     if(event.pointerType!=='mouse'||event.clientX===listPointerX&&event.clientY===listPointerY)return;
     listPointerX=event.clientX;listPointerY=event.clientY;
-    const button=(event.target as Element).closest<HTMLElement>('[data-virtual-list] :is([data-edit-entry],[data-edit-game])');
+    const button=listEditButton(event);
     if(button===listHeroButton)return;
     cancelListHeroPrediction();
     if(!button)return;
-    const game=button.dataset.editGame;
-    const title=game?editorStore.findSubject({kind:'game',catalogue_id:Number(game)}):editorStore.find(Number(button.dataset.editEntry));
-    if(!title?.backdrop&&!title?.editor_hero)return;
     listHeroButton=button;
     listHeroTimer=setTimeout(()=>{
-      if(dialog.open||listHeroLoading||!button.isConnected||!button.matches(':hover')||!predictionAllowed())return;
-      listHeroLoading=true;
-      // Use the projected image only. Missing artwork still resolves on an explicit open.
-      void editorStore.predictListHero(title).finally(()=>{listHeroLoading=false;});
+      if(button.isConnected&&button.matches(':hover'))predictListHero(button);
     },180);
   },{passive:true,signal:sessionSignal});
   document.addEventListener('pointerout',event=>{
@@ -752,7 +769,7 @@ document.addEventListener('astro:page-load', () => {
     opacity:.48;
   }
   @media (prefers-reduced-motion:no-preference) {
-    #tracking-editor[data-profile-list-editor][open] :global(.editor-backdrop:not([hidden])) {
+    #tracking-editor[open] :global(.editor-backdrop[data-editor-hero-late]) {
       animation:editor-hero-enter 160ms ease-out;
     }
     @keyframes editor-hero-enter { from { opacity:0; } }
