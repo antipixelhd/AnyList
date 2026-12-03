@@ -9,27 +9,27 @@ import type { ProfileOverviewSummary } from '../../../lib/profile-overview';
 import '../../../styles/profile-overview.css';
 import {viewerMediaPreferences} from '../../../lib/viewer-media-preferences';
 import {profileMediaDomains} from '../../../lib/media-domains';
-import {gameListEditorTitle} from '../../../lib/game-list-data';
 import {mergeActivityFeeds} from '../../../lib/activity-feed';
 const preferences=await viewerMediaPreferences(Astro.locals);
-const ownHint=Astro.locals.user?.username===Astro.params.username;
-let profile:any=null,error='';
-try{profile=await tracker(`people/${encodeURIComponent(Astro.params.username!)}${ownHint&&!preferences.show_movies_series?'/header':''}`,Astro.locals.token);}catch(e){const failure=trackerFailure(e);error=failure.message;Astro.response.status=failure.status;}
-const domains=profileMediaDomains(profile?.owner===true,preferences);
-let movieStats: ProfileOverviewSummary | null = null, seriesStats: ProfileOverviewSummary | null = null;
-let gameFavorites:any[]|null=null;
-let activities:any[]=[],gameActivityFailed=false;
-if (profile) {
-  const summaries = domains.show_movies_series
-    ? tracker(`profile/${encodeURIComponent(Astro.params.username!)}/stats/overview-summary`, Astro.locals.token).catch(() => null)
-    : Promise.resolve(null);
-  const [screen,games,gameActivity]=await Promise.all([summaries,domains.show_games?tracker(`games/users/${encodeURIComponent(Astro.params.username!)}/favorites?limit=8`,Astro.locals.token).catch(()=>null):Promise.resolve(null),domains.show_games?tracker(`games/users/${encodeURIComponent(Astro.params.username!)}/activity?limit=12`,Astro.locals.token).catch(()=>null):Promise.resolve({results:[]})]);
-  movieStats = screen?.movie ?? null;
-  seriesStats = screen?.series ?? null;
-  gameFavorites=games?games.results.map(gameListEditorTitle):null;
-  activities=mergeActivityFeeds([domains.show_movies_series?profile.recent_activity||[]:[],gameActivity?.results||[]],12);
-  gameActivityFailed=domains.show_games&&gameActivity==null;
+const options = new URLSearchParams({
+  show_screen: String(preferences.show_movies_series),
+  show_games: String(preferences.show_games),
+});
+let overview = null, error = '';
+try {
+  overview = await tracker(`people/${encodeURIComponent(Astro.params.username!)}/overview?${options}`, Astro.locals.token);
+} catch (cause) {
+  const failure = trackerFailure(cause);
+  error = failure.message;
+  Astro.response.status = failure.status;
 }
+const profile = overview ? {...overview.profile, favorites: overview.screen_favorites} : null;
+const domains = profileMediaDomains(profile?.owner === true, preferences);
+const movieStats: ProfileOverviewSummary | null = overview?.summaries?.movie ?? null;
+const seriesStats: ProfileOverviewSummary | null = overview?.summaries?.series ?? null;
+const gameFavorites = overview ? overview.game_favorites : [];
+const gameActivityFailed = domains.show_games && overview?.game_activity === null;
+const activities = mergeActivityFeeds([overview?.screen_activity ?? [], overview?.game_activity ?? []], 12);
 ---
 <Tracker title={profile?.display_name||'Profile'} ownerProfileColor={profile?.profile_color} ownerIsViewer={profile?.owner === true}>{profile?<><ProfileHeader profile={profile}/><main class="page-width profile-overview" data-profile-tab-content data-animate-genres data-profile-owner={String(profile.owner === true)}>
   <ProfileOverviewLeft profile={profile} movieStats={movieStats} seriesStats={seriesStats} {domains} {gameFavorites}/>

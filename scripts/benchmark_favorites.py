@@ -21,7 +21,7 @@ TABLES = {
     'users', 'user_profiles', 'tracking_preferences', 'global_settings', 'shows', 'media',
     'tracked_entries', 'media_favorites', 'follows', 'tracking_activity', 'catalogue_entities', 'catalogue_identities',
     'game_favorites', 'game_entries', 'game_child_states', 'game_achievements', 'game_achievement_unlocks',
-    'watch_events', 'game_activity', 'user_settings', 'catalogue_legacy_links',
+    'watch_events', 'game_activity', 'user_settings', 'catalogue_legacy_links', 'ratings',
 }
 
 
@@ -129,7 +129,7 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
                 )
                 return [profile, *sections]
 
-            report['overview'], _ = await samples(overview_reads, lambda response: response)
+            report['historical_overview'], _ = await samples(overview_reads, lambda response: response)
         if compare:
             from routers.tracking import people_favorites
             new, actual = await samples(
@@ -146,10 +146,12 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
             from db import get_db
             from fastapi import FastAPI
             import httpx
+            from routers.games import router as games_router
             from routers.tracking import router
 
             app = FastAPI()
             app.include_router(router, prefix='/tracking')
+            app.include_router(games_router)
 
             async def api_session():
                 async with session() as db:
@@ -182,6 +184,10 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
                     report['overview_summary'] = await verify_overview_summary(
                         client, summary_path, session, owner, samples, lambda: statements,
                     )
+                    overview_path = f'/tracking/people/{owner.username}/overview'
+                    report['overview_prepared'] = await verify_overview_page(
+                        client, overview_path, session, owner, samples, lambda: statements,
+                    )
                 assert (await client.get(path, params={'show_screen': False, 'show_games': False})).json() == {
                     'profile': expected[0], 'screen': [], 'games': None,
                 }
@@ -194,6 +200,10 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
                 public = await client.get(path, params={'show_screen': False})
                 assert public.status_code == 200 and len(public.json()['screen']) == screen
                 assert public.json()['games'] is None
+                if overview:
+                    visitor_page = await client.get(overview_path, params={'show_screen': False})
+                    assert visitor_page.status_code == 200
+                    assert visitor_page.json()['summaries'] and not visitor_page.json()['game_activity']
 
                 async def revisions():
                     async with session() as db:
@@ -239,6 +249,7 @@ async def measure(url, tracked, screen, games, runs, compare, overview):
                 assert (await client.get(path)).status_code == 403
                 if overview:
                     assert (await client.get(summary_path)).status_code == 403
+                    assert (await client.get(overview_path)).status_code == 403
                 viewer = owner
                 assert (await client.get(path)).status_code == 200
                 profile_favorites.settings.profile_favorites_read_model = False
@@ -256,15 +267,20 @@ def install_favorite_capture(connection):
     from alembic.operations import Operations
     from migrations.versions import (
         mt108_read_model_foundation, mt119_profile_favorite_sources, mt120_profile_summary_sources,
+        mt121_profile_activity_sources,
     )
 
     with Operations.context(MigrationContext.configure(connection)):
         mt108_read_model_foundation.upgrade()
         mt119_profile_favorite_sources.upgrade()
         mt120_profile_summary_sources.upgrade()
+        mt121_profile_activity_sources.upgrade()
 
 
 async def seed_overview_history(db, tracked, Media, MediaType, Show, TrackedEntry, WatchEvent):
+    from models.games import GameActivity, GameEntry
+    from models.tracking import TrackingActivity
+
     movie, series = await db.get(Media, 1), await db.get(Media, 2)
     movie.runtime, series.tmdb_id = 90, 200
     entries = (await db.scalars(select(TrackedEntry).where(TrackedEntry.user_id == 1,
@@ -281,6 +297,88 @@ async def seed_overview_history(db, tracked, Media, MediaType, Show, TrackedEntr
         WatchEvent(user_id=1, media_id=tracked + 1, completed=True, watched_at=datetime(2026, 1, 1), play_count=1),
     ])
     await db.execute(insert(WatchEvent).values(user_id=1, media_id=1, completed=True, play_count=1))
+    db.add_all([
+        TrackingActivity(user_id=1, media_id=1, status='completed',
+                         payload={'status_changed': True}, created_at=datetime(2026, 3, 1)),
+        GameEntry(user_id=1, work_id=1, status='completed', completion_seconds=1200),
+        GameActivity(user_id=1, work_id=1, status='completed',
+                     payload={'status_changed': True}, created_at=datetime(2026, 3, 2)),
+    ])
+
+
+async def verify_overview_page(client, path, session, owner, samples, statements):
+    from unittest.mock import patch
+    from core import game_activity
+    from core.config import settings
+    from models.games import GameEntry
+
+    person = f'/tracking/people/{owner.username}'
+    games = f'/tracking/games/users/{owner.username}'
+    overview_summary = f'/tracking/profile/{owner.username}/stats/overview-summary'
+
+    async def get(url):
+        response = await client.get(url)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    async def previous():
+        profile = await get(person)
+        other = await asyncio.gather(get(overview_summary), get(f'{games}/favorites?limit=8'),
+                                     get(f'{games}/activity?limit=12'))
+        return [profile, *other]
+
+    settings.profile_overview_read_model = True
+    try:
+        baseline, (profile, old_summary, old_favorites, old_activity) = await samples(previous, lambda response: response)
+        old_favorites, old_activity = old_favorites['results'], old_activity['results']
+        assert profile['recent_activity'] and old_activity
+        first = await client.get(path)
+        assert first.status_code == 200, first.text
+        data = first.json()
+        assert data['summaries'] == old_summary
+        assert data['screen_activity'] == [
+            {**card, 'media': {key: card['media'][key] for key in ('id', 'type', 'title', 'poster')}}
+            for card in profile['recent_activity']
+        ]
+        assert data['game_activity'] == old_activity
+        assert [(card['id'], card['poster']) for card in data['game_favorites']] == [
+            (card['subject']['catalogue_id'], card['image_url']) for card in old_favorites
+        ]
+        assert data['screen_favorites'] == [
+            {key: card[key] for key in ('id', 'type', 'title', 'poster')} for card in profile['favorites']
+        ]
+
+        async def settled():
+            before = statements()
+            result = await client.get(path)
+            assert result.status_code == 200 and statements() - before == 1
+            return result.json()
+
+        prepared, actual = await samples(settled, lambda response: response)
+        assert actual == data
+        hidden = (await client.get(path, params={'show_screen': False, 'show_games': False})).json()
+        assert not hidden['summaries'] and not hidden['screen_activity'] and not hidden['game_activity']
+        async with session.begin() as db:
+            row = await db.scalar(select(GameEntry).where(GameEntry.user_id == owner.id, GameEntry.work_id == 1))
+            row.completion_seconds = 1800
+        corrected = (await client.get(path)).json()
+        assert corrected['game_activity'][0]['payload']['completion_seconds'] == 1800
+        assert await settled() == corrected
+        settings.profile_overview_read_model = False
+        settings.profile_favorites_read_model = False
+        live, live_data = await samples(lambda: get(path), lambda response: response)
+        assert live_data == corrected
+
+        async def fail_activity(db, *_args, **_kwargs):
+            await db.execute(text('SELECT 1 / 0'))
+
+        with patch.object(game_activity, 'rows', fail_activity):
+            partial = await get(path)
+        assert partial == {**corrected, 'game_activity': None}
+        return {'previous': baseline, 'live': live, 'settled': prepared}
+    finally:
+        settings.profile_overview_read_model = False
+        settings.profile_favorites_read_model = True
 
 
 async def verify_overview_summary(client, path, session, owner, samples, statements):

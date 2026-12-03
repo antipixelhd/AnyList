@@ -80,42 +80,57 @@ async def game_cards(db: AsyncSession, user_id: int, offset: int, limit: int = 5
     }
 
 
+def with_cards(query, variant, include, offset=0, limit=50):
+    document = read_models.current_profile_document(NAMESPACE, variant, IMAGE_POLICY_VERSION)
+    payload = document.c.payload
+    if variant == 'game':
+        offset = min(offset, CAP)
+        cards = payload['cards']
+        payload = case((func.jsonb_typeof(cards) == 'array', func.jsonb_build_object(
+            'total', func.jsonb_array_length(cards),
+            'items', func.jsonb_path_query_array(cards, cast('$[$start to $end]', JSONPATH),
+                func.jsonb_build_object('start', offset, 'end', offset + limit - 1)),
+        )))
+        query = query.add_columns(document.c.payload.is_not(None).label('game_prepared'))
+    return query.outerjoin(document, include).add_columns(payload.label(variant))
+
+
+async def resolve_screen(db, background, row, prepared):
+    section = row.screen if prepared else None
+    if section is None or section['cards'] is None:
+        screen = await screen_cards(db, row.id, row.show_anime)
+    else:
+        screen = [{key: value for key, value in card.items() if key != 'anime'}
+                  for card in section['cards'] if row.show_anime or not card['anime']]
+    if prepared and section is None:
+        background.add_task(build, db.bind, row.id, 'screen')
+    return screen
+
+
+async def resolve_game(db, background, row, prepared, offset=0, limit=50):
+    section = row.game if prepared else None
+    if section is None:
+        section = await game_cards(db, row.id, offset, limit)
+    if prepared and not row.game_prepared:
+        background.add_task(build, db.bind, row.id, 'game')
+    return section
+
+
 async def read_prepared(db, background, username, viewer, show_screen, show_games, game_offset):
     from core.game_access import allowed
 
-    query = profile_context_query(username, viewer)
-    offset = min(game_offset, CAP)
-    for variant, requested in [('screen', show_screen), ('game', show_games)]:
-        if variant == 'game' and not allowed(viewer):
-            continue
-        document = read_models.current_profile_document(NAMESPACE, variant, IMAGE_POLICY_VERSION)
-        include = true() if requested or not viewer else User.id != viewer.id
-        payload = document.c.payload
-        if variant == 'game':
-            cards = payload['cards']
-            payload = case((func.jsonb_typeof(cards) == 'array', func.jsonb_build_object(
-                'total', func.jsonb_array_length(cards),
-                'items', func.jsonb_path_query_array(cards, cast('$[$start to $end]', JSONPATH),
-                    func.jsonb_build_object('start', offset, 'end', offset + 49)),
-            )))
-            query = query.add_columns(document.c.payload.is_not(None).label('game_prepared'))
-        query = query.outerjoin(document, include).add_columns(payload.label(variant))
+    query = with_cards(profile_context_query(username, viewer), 'screen',
+                       true() if show_screen or not viewer else User.id != viewer.id)
+    if allowed(viewer):
+        query = with_cards(query, 'game', true() if show_games else User.id != viewer.id, game_offset)
     row = (await db.execute(query)).one_or_none()
     header = authorize_profile_context(row, viewer)
     owner = header['owner']
     screen, games = [], None
     if show_screen or not owner:
-        if row.screen is None or row.screen['cards'] is None:
-            screen = await screen_cards(db, row.id, row.show_anime)
-        else:
-            screen = [{key: value for key, value in card.items() if key != 'anime'}
-                      for card in row.screen['cards'] if row.show_anime or not card['anime']]
-        if row.screen is None:
-            background.add_task(build, db.bind, row.id, 'screen')
+        screen = await resolve_screen(db, background, row, True)
     if allowed(viewer) and (show_games or not owner):
-        games = row.game if row.game is not None else await game_cards(db, row.id, game_offset)
-        if not row.game_prepared:
-            background.add_task(build, db.bind, row.id, 'game')
+        games = await resolve_game(db, background, row, True, game_offset)
     return {'profile': header, 'screen': screen, 'games': games}
 
 

@@ -355,6 +355,15 @@
 - Beta deployed [`c828576a`](https://github.com/antipixelhd/AnyList/commit/c828576a0104ff5f5be1e7aba46fec5f751bdb5f) with `mt120_profile_summary_sources` applied. Backend and frontend health passed. Both public summary scopes matched the legacy endpoints for all fields used on the page, and the [public Overview](https://beta.anylist.win/user/antipixel) rendered Genre overview with HTTP 200.
 - Next move recent activity and Overview favorites into the consolidated Overview read. Preserve the current activity grouping and account for season premieres when qualifying prepared screen activity. Verify signed-in, public and denied views before opening the owner gate.
 
+### 2.6.2.3 Consolidated Overview
+
+**Status** In progress. Automated checks and Sol review passed. The beta inspection gate remains pending deployment verification.
+
+- The Overview now requests its authorized header, screen summaries, favorite shelves and recent activity from one endpoint. It co-loads independent current documents with a live access check. The Games favorites shelf reads eight cards and each activity domain retains its existing bound. Cold and expired sections use live reads and bounded publication. Screen activity expires at the next relevant season premiere. Optional fallback failures keep the existing unavailable notices and the other sections usable.
+- The [paired ASGI benchmark](../../scripts/benchmark_favorites.py) compared the previous four reads with the consolidated live and settled paths. Both fixtures measured 26, 15 and 1 SQL statements respectively. On 10,000 tracked titles, the combined decoded response fell from 537,722 to 46,318 bytes with paired warm medians of 1,715, 276 and 123 ms. The two consolidated paths returned the same payload. This local synthetic probe excludes session validation, browser rendering and contention. The fixture passed activity and favorite parity, restricted visitor reads, owner toggles, corrected game completion, immediate privacy denial and a forced SQL error with other sections intact.
+- Alembic upgraded disposable PostgreSQL to `mt121_profile_activity_sources`. Astro check, six focused frontend tests, production build and diff whitespace passed. GPT-6.2-Sol approved after two rounds. S1 restored failure isolation and notices. S2 kept invalidation for oversized activity. S3 paired the deployed call sequence with the replacement. S4 trimmed screen activity fields and selected the current visibility variant in SQL.
+- Next verify the deployed revision, migration and desktop/mobile Overview, then open the owner gate. Stats remains the next milestone after explicit sign-off.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.

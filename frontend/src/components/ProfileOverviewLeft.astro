@@ -9,8 +9,8 @@ interface Props { profile: any; movieStats: ProfileOverviewSummary | null; serie
 const { profile, movieStats, seriesStats,domains,gameFavorites } = Astro.props;
 const base = `/user/${encodeURIComponent(profile.username)}`;
 const cards = domains.show_movies_series?[
-  { label: 'Movies', total: movieStats?.current.total ?? profile.counts.movies, data: movieStats },
-  { label: 'Series', total: seriesStats?.current.total ?? profile.counts.series, data: seriesStats },
+  { label: 'Movies', total: movieStats?.current.total ?? profile.counts?.movies ?? 0, data: movieStats },
+  { label: 'Series', total: seriesStats?.current.total ?? profile.counts?.series ?? 0, data: seriesStats },
 ]:[];
 const genres = movieStats && seriesStats ? overviewGenres([movieStats, seriesStats]) : [];
 const genreTotal = genres.reduce((total, item) => total + item.count, 0);

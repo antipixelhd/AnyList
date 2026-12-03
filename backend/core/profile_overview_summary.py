@@ -3,7 +3,7 @@
 import os
 from collections import Counter
 
-from sqlalchemy import or_, select, true
+from sqlalchemy import case, or_, select, true
 
 from core import profile_documents
 from core.config import settings
@@ -11,7 +11,7 @@ from core.read_models import DocumentKey, Source, current_profile_document
 from core.tracking_access import authorize_profile_context, profile_context_query
 from core.tracking_projection import is_anime_data, media_genres
 from core.tracking_rules import effective_score
-from models import Media, Show, WatchEvent
+from models import GlobalSettings, Media, Show, WatchEvent
 from models.base import MediaType
 from models.tracking import TrackedEntry
 
@@ -21,21 +21,36 @@ VERSION = 1
 MAX_DEPENDENCIES = 20_000
 
 
-async def read(db, background, username, viewer):
-    enabled = settings.profile_overview_read_model is True or (
+def enabled():
+    return settings.profile_overview_read_model is True or (
         settings.profile_overview_read_model is None and os.getenv('PREVIEW_SLOT') == 'beta')
+
+
+async def read(db, background, username, viewer):
+    prepared = enabled()
     query = profile_context_query(username, viewer)
-    if enabled:
-        document = current_profile_document(NAMESPACE, 'summary', VERSION)
-        query = query.outerjoin(document, true()).add_columns(document.c.payload.label('summary'))
+    if prepared:
+        query = with_summary(query, true())
     row = (await db.execute(query)).one_or_none()
     authorize_profile_context(row, viewer)
-    payload = row.summary if enabled else None
-    variant = 'visible' if row.show_anime else 'filtered'
-    if payload is not None and payload[variant] is not None:
-        return payload[variant]
+    return await resolve(db, background, row, prepared)
+
+
+def with_summary(query, include):
+    document = current_profile_document(NAMESPACE, 'summary', VERSION)
+    metrics = case((GlobalSettings.show_anime.is_(True), document.c.payload['visible']),
+                   else_=document.c.payload['filtered'])
+    return query.outerjoin(document, include).add_columns(
+        metrics.label('summary'), document.c.payload.is_not(None).label('summary_prepared'),
+    )
+
+
+async def resolve(db, background, row, prepared):
+    payload = row.summary if prepared else None
+    if payload is not None:
+        return payload
     metrics_inputs, _ = await inputs(db, row.id)
-    if enabled and payload is None:
+    if prepared and not row.summary_prepared:
         background.add_task(build, db.bind, row.id)
     return project(*metrics_inputs, show_anime=row.show_anime)
 

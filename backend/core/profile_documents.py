@@ -15,7 +15,7 @@ _pending = set()
 logger = logging.getLogger(__name__)
 
 
-async def build(engine, user_id, key, load):
+async def build(engine, user_id, key, load, *, usable=None):
     flight = (engine, key)
     if flight in _pending or len(_pending) >= 2:
         return
@@ -32,7 +32,8 @@ async def build(engine, user_id, key, load):
                 return
             if not await db.scalar(select(User.id).where(User.id == user_id)):
                 return
-            if await read_models.read_document(db, key, allow_stale=False) is not None:
+            current = await read_models.read_document(db, key, allow_stale=False)
+            if current is not None and (usable is None or usable(current.payload)):
                 return
             payload, sources = await load(db)
             revisions = await read_models.observe_sources(db, sources)
