@@ -386,6 +386,13 @@
 - The owner still sees a one-frame Games artwork flash and requested a visual frame test. Beta [`036c089d`](https://github.com/antipixelhd/AnyList/commit/036c089d) keeps visited Developers and Publishers grids laid out while inactive. Only the active grid takes space and is visible. Thirteen focused frontend tests passed. Signed-in Chrome at 1440 × 900 captured 35 painted switch frames after deployment across both DOM and pointer click replays. The sampled poster strip matched one of the two settled images pixel-for-pixel in every frame. The 15-frame pre-fix capture also matched, so this test did not reproduce the original one-frame flash. Next verify in the browser that showed the issue and record explicit 2.6.3 approval when ready.
 - The owner confirmed poster stability and reported that entrance motion was still missing. Beta [`16f18f75`](https://github.com/antipixelhd/AnyList/commit/16f18f75) uses the same 220 ms tab entrance as the other Stats sections on the toolbar and visible company card headings. Poster grids and their ancestors stay outside that animation. Thirty focused tests passed. Signed-in desktop Chrome recorded the entrance on direct Studios and Developers entry, first Publishers entry and repeated Games switches. Twenty-five painted frames of pointer-click switches showed 23 frames of visible motion outside the poster strip. The sampled first poster matched the settled reference pixel-for-pixel in every frame. Across the wider strip the maximum mean channel deviation was 0.041 out of 255. Next verify in the owner's browser and record explicit 2.6.3 approval.
 
+### Shared tab entrance and artwork
+
+**Status** In progress. The owner requested a common client implementation before the Statistics gate closes.
+
+- Replaced the company-specific entrance path with one Statistics entrance on marked controls and headings. Artwork uses one shared source, decode, fallback and reveal path across genre, company and people cards. Already visible artwork is reused, and an existing image stays visible while its replacement decodes. Visited artwork panels keep their layout while inactive. Screen and Games continue to use their existing snapshot endpoints and section-specific request keys.
+- Forty-five focused tests, Astro check, the production build and diff whitespace passed. GPT-6.2-Sol approved after two rounds. S1 added release of pending artwork and listeners when cards leave the grid. S2 cancels running entrances if reduced motion changes. Next verify direct, first and repeated tab switches on the deployed beta, comparing painted poster pixels and entrance behavior across Games and Screen.
+
 ## 2.6.5 Viewer-state cache evaluation
 
 **Status** Planned.

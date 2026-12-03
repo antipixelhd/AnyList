@@ -5,25 +5,25 @@ import { displayNumber } from '../lib/stats-overview-data';
 import { genreTime } from '../lib/stats-genres-data';
 import { actorTitleImage, type ActorArtwork } from '../lib/stats-actors-data';
 import { personTitleLabel } from '../lib/stats-staff-data';
-import { responsiveArtwork } from '../lib/responsive-artwork';
+import { statisticsArtwork } from '../lib/stats-artwork';
 interface Props { person: ActorGroup | StaffGroup; rank: number; mode: ActorArtwork; prefix: 'actor' | 'staff';timeLabel?:string; }
 const { person: actor, rank, mode, prefix,timeLabel='Time Watched' } = Astro.props;
-const portrait = responsiveArtwork(actor.image, { size: 'w185', sizes: '(max-width:650px) 80px, 110px', route:'direct' });
+const portrait = statisticsArtwork(actor.image, 'portrait');
 ---
 <article class="stats-genre-card stats-actor-card" {...{[`data-${prefix}-key`]: actor.key, [`data-${prefix}-signature`]: JSON.stringify(actor)}} aria-label={actor.label}>
   <div class="stats-genre-summary">
-    <header><h3><a {...{[`data-${prefix}-link`]: ""}} href={actor.href} title={actor.label}>{actor.label}</a></h3><span class="stats-genre-rank" {...{[`data-${prefix}-rank`]: ""}} aria-label={`Rank ${rank}`}>{rank}</span></header>
+    <header data-stats-enter><h3><a {...{[`data-${prefix}-link`]: ""}} href={actor.href} title={actor.label}>{actor.label}</a></h3><span class="stats-genre-rank" {...{[`data-${prefix}-rank`]: ""}} aria-label={`Rank ${rank}`}>{rank}</span></header>
     <dl><div><dt>Count</dt><dd {...{[`data-${prefix}-count`]: ""}}>{displayNumber(actor.titles)}</dd></div><div><dt>Mean Score</dt><dd {...{[`data-${prefix}-score`]: ""}}>{displayNumber(actor.mean_score, 2)}</dd></div><div><dt>{timeLabel}</dt><dd {...{[`data-${prefix}-time`]: ""}}>{genreTime(actor)}</dd></div></dl>
   </div>
   <a class="stats-actor-portrait" {...{[`data-${prefix}-portrait`]: ""}} href={actor.href} aria-label={actor.label}>
-    {portrait ? <img {...portrait} data-artwork-fallback="true" alt="" loading="lazy" /> : <span class="stats-actor-placeholder" aria-hidden="true">{actor.label.slice(0, 1)}</span>}
+    {portrait ? <img {...portrait} data-artwork-fallback="true" alt="" loading="lazy" /> : <span data-stats-artwork-placeholder class="stats-actor-placeholder" aria-hidden="true">{actor.label.slice(0, 1)}</span>}
   </a>
   <div class="stats-genre-posters">
     <div class="stats-genre-track" data-genre-track tabindex="0" role="group" aria-label={`Highest-rated ${actor.label} titles`}>
       {actor.top_titles.map(title => {
-        const artwork = responsiveArtwork('roles' in title ? title.poster : actorTitleImage(title, mode), { size: 'w185', sizes: '(max-width:650px) 15vw, 70px', route:'direct' });
+        const artwork = statisticsArtwork('roles' in title ? title.poster : actorTitleImage(title, mode), 'person-poster');
         return <a class="stats-genre-poster" href={title.href} aria-label={personTitleLabel(title)} draggable="false" {...{[`data-${prefix}-title-key`]: title.key}}>
-          {artwork ? <img {...artwork} data-artwork-fallback="true" alt="" loading="lazy" draggable="false" /> : <span class="stats-genre-placeholder" aria-hidden="true">{title.title.slice(0, 1)}</span>}
+          {artwork ? <img {...artwork} data-artwork-fallback="true" alt="" loading="lazy" draggable="false" /> : <span data-stats-artwork-placeholder class="stats-genre-placeholder" aria-hidden="true">{title.title.slice(0, 1)}</span>}
           <span class="stats-genre-tooltip" aria-hidden="true">{personTitleLabel(title)}</span>
         </a>;
       })}

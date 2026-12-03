@@ -77,10 +77,10 @@
 .overview-error { margin-bottom:20px; }
 .overview-sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; }
 .stats-overview-page [hidden] { display:none!important; }
-/* Keep visited Games company grids laid out at their real width while inactive.
+/* Keep populated artwork grids laid out at their real width while inactive.
    Collapsing with display:none discards the poster strip's paint geometry. */
 .overview-results { position:relative; }
-.stats-overview-page :is([data-stats-panel="developers"],[data-stats-panel="publishers"])[hidden]:has(> [data-studios-grid] > *) {
+.stats-overview-page [data-stats-panel][data-stats-visited][hidden]:has([data-genre-track] > a) {
   display:block!important;
   position:absolute;
   inset:0 0 auto;
@@ -88,6 +88,7 @@
   overflow:clip;
   visibility:hidden;
 }
+.stats-overview-page img[data-stats-artwork-pending] { position:absolute; inset:0; opacity:0; }
 html.light .stats-overview-page { --bg:#f7f9fc; --panel:#e9eef5; --bright:#172c43; --text:#243d56; --muted:#526b84; --border:#c5d1df; color:var(--text); color-scheme:light; }
 html.light body.tracker:is(:has(#statistics-overview),:has(#game-statistics)) { background:#f7f9fc; }
 html.light .overview-metrics button[aria-pressed=true] { color:#fff; }

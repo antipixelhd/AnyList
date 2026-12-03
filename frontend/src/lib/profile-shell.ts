@@ -357,7 +357,7 @@ function setup(){
         if(statistics&&(!cached?.ready||!fromTab)&&panel.root.dataset.profileUrl!==url)statistics.dispatchEvent(new CustomEvent('anylist:statistics-open',{detail:{url}}));
         nav.removeAttribute('aria-busy');update();
         if(!loading)land();
-        if (changedPanel&&!warm&&(fromTab||loading)) {
+        if (changedPanel&&!warm&&(fromTab||loading)&&!statistics) {
           const rows = Array.from(panel.root.querySelectorAll<HTMLElement>('.entry-table [data-list-window]'));
           if (rows.length) rows.forEach(row => settleNavigationContent(row,'tab',signal,4));
           else settleNavigationContent(panel.root,'tab',signal,fromTab?4:0);

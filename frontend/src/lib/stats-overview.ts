@@ -22,6 +22,7 @@ import { createMetricTooltip } from './stats-metric-tooltip';
 import { chartMinimumWidth, mountChartViewport } from './stats-chart-density';
 import { cancelUiMotion, reveal } from './ui-motion';
 import { cancelLoadingReveals, settleNavigationContent } from './loading-reveal';
+import { createStatisticsArtwork } from './stats-artwork';
 import { initializeScrollMotion } from './scroll-motion';
 
 const mounted = new WeakSet<HTMLElement>();
@@ -46,17 +47,18 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   mountStatisticsNavigation(root, events.signal);
   let settleScrollEntrance: ReturnType<typeof initializeScrollMotion>;
   const settleCardScroll = (card: HTMLElement) => settleScrollEntrance?.(card);
-  const genres = mountGenres(root, settleCardScroll);
-  const actors = mountActors(root, settleCardScroll);
+  const setArtwork = createStatisticsArtwork(events.signal);
+  const genres = mountGenres(root, settleCardScroll, setArtwork);
+  const actors = mountActors(root, settleCardScroll, setArtwork);
   const companies = {
-    studios: mountStudios(root, settleCardScroll, 'studios'),
-    developers: mountStudios(root, settleCardScroll, 'developers'),
-    publishers: mountStudios(root, settleCardScroll, 'publishers'),
+    studios: mountStudios(root, settleCardScroll, 'studios', setArtwork),
+    developers: mountStudios(root, settleCardScroll, 'developers', setArtwork),
+    publishers: mountStudios(root, settleCardScroll, 'publishers', setArtwork),
   };
-  const enteredCompanies = new Set<string>();
-  const staff = mountStaff(root, settleCardScroll);
+  const staff = mountStaff(root, settleCardScroll, setArtwork);
   let section=statisticsSection(domain,root.dataset.section||'overview');
   let paintedView=`${domain}:${section}`;
+  let enteredView: string | undefined;
   const rawGame=()=> (response as UnifiedStatistics).game;
   const sectionSort=(value:string)=>genreSort(root.dataset[statisticsPanel(value)==='actors'?'actorSort':statisticsPanel(value)==='staff'?'staffSort':statisticsPanel(value)==='studios'?'studioSort':'genreSort']);
   const currentSelection=():StatisticsSelection=>({domain,media,section,sort:sectionSort(section),page,generation:rawGame()?.generation});
@@ -214,12 +216,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   }
   function render(next:OverviewResponse,initial=false){
     if(!matchesSelection(next))return;
-    const changedSection=paintedView!==`${domain}:${section}`;
-    if(!initial&&next.status==='ready'&&panelActive(root)&&changedSection){
-      renderNow(next,true);
-      // Company panels animate their text and controls separately from artwork.
-      if(statisticsPanel(section)!=='studios')settleNavigationContent(results,'tab',events.signal,4);
-    }else renderNow(next,initial);
+    renderNow(next,initial||paintedView!==`${domain}:${section}`);
   }
   function renderNow(next: OverviewResponse, initial = false) {
     if(!matchesSelection(next))return;
@@ -265,20 +262,15 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     // section being viewed; switching sections uses the current snapshot.
     if (section === 'genres') genres.render(data, animateCards);
     if (section === 'actors') actors.render(data, animateCards);
-    const companySection = section==='studios'||section==='developers'||section==='publishers' ? section : null;
-    if(companySection){
-      companies[companySection].render(data,animateCards);
-      if(panelActive(root)&&(paintedView!==`${domain}:${section}`||!enteredCompanies.has(companySection))){
-        enteredCompanies.add(companySection);
-        const panel = node(`[data-stats-panel="${companySection}"]`);
-        panel.querySelectorAll<HTMLElement>('.stats-genres-toolbar, .stats-genre-summary > header').forEach(
-          control => settleNavigationContent(control,'tab',events.signal,4),
-        );
-      }
-    }
+    if(section==='studios'||section==='developers'||section==='publishers')companies[section].render(data,animateCards);
     if (section === 'staff') staff.render(data, animateCards);
     paintedView=`${domain}:${section}`;
-    if (wasPending && !initial && !companySection) reveal(node('.overview-results'));
+    if(panelActive(root)&&enteredView!==paintedView){
+      enteredView=paintedView;
+      node(`[data-stats-panel="${section}"]`).querySelectorAll<HTMLElement>('[data-stats-enter]').forEach(
+        element => settleNavigationContent(element,'tab',events.signal,4),
+      );
+    }
     syncLinks();updateDomainControls(true);
     node('[data-overview-announcement]').textContent = `${domain==='game'?'Games':data.media_type === 'all' ? 'All media' : data.media_type === 'movie' ? 'Movie' : 'Series'} statistics loaded.`;
   }
@@ -426,7 +418,11 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     for(const id of ['formats','countries'])node(`[data-distribution="${id}"]`).hidden=domain==='game';
     node('[data-game-statistics-extra]').hidden=domain!=='game';
     root.querySelectorAll<HTMLElement>('.stats-genres-toolbar button,.stats-actors-toolbar button,.stats-genre-summary dt,.stats-actor-summary dt').forEach(label=>{if(label.textContent==='Time Watched'||label.textContent==='Time Played')label.textContent=domain==='game'?'Time Played':'Time Watched';});
-    root.querySelectorAll<HTMLElement>('[data-stats-panel]').forEach(panel=>panel.hidden=panel.dataset.statsPanel!==section);
+    root.querySelectorAll<HTMLElement>('[data-stats-panel]').forEach(panel=>{
+      panel.hidden=panel.dataset.statsPanel!==section;
+      panel.inert=panel.hidden;
+      if(!panel.hidden)panel.dataset.statsVisited='';
+    });
   }
   function paintGameExtra(data:GameOverview){
     node('[data-game-planned-count]').textContent=displayNumber(data.planned.games);node('[data-game-planned-hours]').textContent=data.planned.estimated_seconds==null?'—':`${data.planned.known_estimate_games<data.planned.games?'≥ ':''}${displayNumber(data.planned.estimated_seconds/3600,1)}`;
@@ -479,7 +475,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   root.addEventListener('focusout', clearHighlight, { signal: events.signal });
   root.addEventListener('pointerout', clearHighlight, { signal: events.signal });
   window.addEventListener('popstate',()=>{if(panelActive(root))openUrl(new URL(location.href));},{signal:events.signal});
-  reducedMotion.addEventListener('change', () => { cancelUiMotion(root); if (response.overview) render(response, true); }, { signal: events.signal });
+  reducedMotion.addEventListener('change', () => { cancelUiMotion(root); cancelPanelReveal(); if (response.overview) render(response, true); }, { signal: events.signal });
   const observer = new MutationObserver(() => { if (panelActive(root)&&response.overview) render(response, true); });
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
   // The profile runtime applies the owner/viewer accent on body, including
@@ -513,7 +509,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   render(response,true);updateDomainControls();scheduleSibling();
   const mountScrollEntrance = () => {
     settleScrollEntrance = initializeScrollMotion(root, events.signal,
-      '.overview-results :is([data-genres-grid] .stats-genre-card,.overview-chart,.overview-distribution)', 'stats-scroll-reveal', {
+      '.overview-results :is(.overview-chart,.overview-distribution)', 'stats-scroll-reveal', {
         animateInitial:false, animateVisibleArrivals:false, downwardOnly:true, once:true, prepareBeforeEntry:false,
       });
   };

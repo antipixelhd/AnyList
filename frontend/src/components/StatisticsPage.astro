@@ -70,21 +70,21 @@ const actorTemplate = { key: '', label: '', image: null, href: '#', titles: 0, m
 
       <div class="overview-results" hidden={!ready}>
         <div data-stats-panel="overview" hidden={visiblePanel !== 'overview'}>
-        <dl class="overview-totals overview-primary-totals" aria-label="Primary statistics">{highlights.map((metric, index) => <div title={metric.detail}><dt><span class="overview-total-icon" aria-hidden="true"><Icon name={headlineIcons[index]} /></span><span data-headline-label={index}>{metric.label}</span></dt><dd data-headline-value={index}>{metric.value}</dd></div>)}</dl>
-        <div class="overview-chart-grid"><StatsMetricChart id="scores" title="Scores" rows={overview.scores} score /><StatsMetricChart id="episode_counts" title={games?'Recorded time':'Episode count'} rows={overview.episode_counts} hidden={!games&&media === 'movie'} /></div>
-        <div class="overview-distribution-grid"><StatsDistribution id="statuses" title="List status" data={overview} /><StatsDistribution id="formats" title="Format" data={overview} hidden={games} /><StatsDistribution id="countries" title="Country" data={overview} hidden={games} /></div>
-        <div class="overview-chart-grid overview-years"><StatsMetricChart id="release_years" title="Release year" rows={overview.release_years} /><StatsMetricChart id="watch_years" title={games?'Completion year':'Watch year'} rows={overview.watch_years} /></div>
+        <dl class="overview-totals overview-primary-totals" data-stats-enter aria-label="Primary statistics">{highlights.map((metric, index) => <div title={metric.detail}><dt><span class="overview-total-icon" aria-hidden="true"><Icon name={headlineIcons[index]} /></span><span data-headline-label={index}>{metric.label}</span></dt><dd data-headline-value={index}>{metric.value}</dd></div>)}</dl>
+        <div data-stats-enter class="overview-chart-grid"><StatsMetricChart id="scores" title="Scores" rows={overview.scores} score /><StatsMetricChart id="episode_counts" title={games?'Recorded time':'Episode count'} rows={overview.episode_counts} hidden={!games&&media === 'movie'} /></div>
+        <div class="overview-distribution-grid" data-stats-enter><StatsDistribution id="statuses" title="List status" data={overview} /><StatsDistribution id="formats" title="Format" data={overview} hidden={games} /><StatsDistribution id="countries" title="Country" data={overview} hidden={games} /></div>
+        <div data-stats-enter class="overview-chart-grid overview-years"><StatsMetricChart id="release_years" title="Release year" rows={overview.release_years} /><StatsMetricChart id="watch_years" title={games?'Completion year':'Watch year'} rows={overview.watch_years} /></div>
         <section data-game-statistics-extra hidden={!games}>
-          <div class="overview-distribution-grid">
+          <div class="overview-distribution-grid" data-stats-enter>
             <section class="overview-distribution"><h3>Planned</h3><dl class="overview-totals game-stats-secondary"><div><dt>Games</dt><dd data-game-planned-count>{gameOverview?.planned.games??'—'}</dd></div><div><dt>Main + Sides hours</dt><dd data-game-planned-hours>{gameOverview?.planned.estimated_seconds==null?'—':`${gameOverview.planned.known_estimate_games<gameOverview.planned.games?'≥ ':''}${(gameOverview.planned.estimated_seconds/3600).toLocaleString(undefined,{maximumFractionDigits:1})}`}</dd></div></dl></section>
             <section class="overview-distribution"><h3>Replays</h3><p data-game-replays>{gameOverview?.totals.replay_games?gameOverview.totals.replays:'—'}</p></section>
           </div>
           <p data-game-undated hidden={!gameOverview?.coverage.undated_completions}>{gameOverview?.coverage.undated_completions||0} completions have no date.</p>
-          <section class="overview-chart"><header class="overview-chart-heading"><h3>First completion vs estimate</h3></header><div class="overview-table-scroll"><table class="game-comparison-table"><thead><tr><th>Estimate</th><th>Games</th><th>Hours difference</th><th>Difference</th></tr></thead><tbody data-game-comparisons>{(gameOverview?.comparisons||[]).map(row=><tr><th scope="row">{row.label}</th><td>{row.games}</td><td>{signedNumber(row.mean_difference_seconds,3600)}</td><td>{row.mean_relative_percent==null?'—':`${signedNumber(row.mean_relative_percent)}%`}</td></tr>)}</tbody></table></div></section>
+          <section class="overview-chart" data-stats-enter><header class="overview-chart-heading"><h3>First completion vs estimate</h3></header><div class="overview-table-scroll"><table class="game-comparison-table"><thead><tr><th>Estimate</th><th>Games</th><th>Hours difference</th><th>Difference</th></tr></thead><tbody data-game-comparisons>{(gameOverview?.comparisons||[]).map(row=><tr><th scope="row">{row.label}</th><td>{row.games}</td><td>{signedNumber(row.mean_difference_seconds,3600)}</td><td>{row.mean_relative_percent==null?'—':`${signedNumber(row.mean_relative_percent)}%`}</td></tr>)}</tbody></table></div></section>
         </section>
         </div>
         <div data-stats-panel="genres" hidden={visiblePanel !== 'genres'}>
-          <div class="stats-genres-toolbar"><div class="overview-metrics" role="group" aria-label="Sort genres">
+          <div class="stats-genres-toolbar" data-stats-enter><div class="overview-metrics" role="group" aria-label="Sort genres">
             {[['count', 'Count'], ['mean_score', 'Mean Score'], ['time', 'Time Watched']].map(([value, label]) => <button type="button" data-genre-sort={value} aria-pressed={sort === value}>{label}</button>)}
           </div></div>
           <div class="stats-genres-grid" data-genres-grid>{(games?overview.genres||[]:rankedGenres(overview.genres||[],sort)).map((genre, index) => <StatsGenreCard genre={genre} rank={index+1} media={media} />)}</div>
@@ -92,7 +92,7 @@ const actorTemplate = { key: '', label: '', image: null, href: '#', titles: 0, m
         </div>
         <template data-genre-card-template><StatsGenreCard genre={genreTemplate} rank={0} media={media} /></template>
         <div data-stats-panel="actors" hidden={visiblePanel !== 'actors'}>
-          <div class="stats-actors-toolbar">
+          <div class="stats-actors-toolbar" data-stats-enter>
             <div class="overview-metrics" role="group" aria-label="Actor artwork">
               {[['media', 'Media'], ['characters', 'Characters']].map(([value, label]) => <button type="button" data-actor-artwork={value} aria-pressed={artwork === value} disabled={value === 'characters' && !hasCharacterImages(overview.actors || [])}>{label}</button>)}
             </div>
@@ -108,7 +108,7 @@ const actorTemplate = { key: '', label: '', image: null, href: '#', titles: 0, m
           const shown = section === companySection;
           const companies = shown ? (games ? overview.studios || [] : rankedStudios(overview.studios || [], studioSort)) : [];
           return <div data-stats-panel={companySection} hidden={!shown}>
-          <div class="stats-genres-toolbar"><div class="overview-metrics" role="group" aria-label="Sort studios">
+          <div class="stats-genres-toolbar" data-stats-enter><div class="overview-metrics" role="group" aria-label="Sort studios">
             {[['count', 'Count'], ['mean_score', 'Mean Score'], ['time', 'Time Watched']].map(([value, label]) => <button type="button" data-studio-sort={value} aria-pressed={studioSort === value}>{label}</button>)}
           </div></div>
           <div class="stats-genres-grid" data-studios-grid>{companies.map((studio, index) => <StatsStudioCard studio={studio} rank={index+1} />)}</div>
@@ -117,14 +117,14 @@ const actorTemplate = { key: '', label: '', image: null, href: '#', titles: 0, m
         })}
         <template data-studio-card-template><StatsStudioCard studio={{...actorTemplate, top_titles: []}} rank={0} /></template>
         <div data-stats-panel="staff" hidden={visiblePanel !== 'staff'}>
-          <div class="stats-actors-toolbar"><div class="overview-metrics" role="group" aria-label="Sort staff">
+          <div class="stats-actors-toolbar" data-stats-enter><div class="overview-metrics" role="group" aria-label="Sort staff">
             {[['count', 'Count'], ['mean_score', 'Mean Score'], ['time', 'Time Watched']].map(([value, label]) => <button type="button" data-staff-sort={value} aria-pressed={staffSort === value}>{label}</button>)}
           </div></div>
           <div class="stats-actors-grid" data-staff-grid>{(games?overview.staff||[]:rankedStaff(overview.staff||[],staffSort)).map((person, index) => <StatsStaffCard person={person} rank={index+1} />)}</div>
           <p class="stats-actors-empty" data-staff-empty hidden={(overview.staff || []).length > 0}>No staff yet.</p>
         </div>
         <template data-staff-card-template><StatsStaffCard person={{...actorTemplate, roles: [], prominence: 8}} rank={0} /></template>
-        <template data-genre-poster-template><a class="stats-genre-poster" href="#" draggable="false"><img alt="" loading="lazy" draggable="false" /><span class="stats-genre-placeholder" aria-hidden="true"></span><span class="stats-genre-tooltip" aria-hidden="true"></span></a></template>
+        <template data-genre-poster-template><a class="stats-genre-poster" href="#" draggable="false"><img alt="" loading="lazy" draggable="false" /><span data-stats-artwork-placeholder class="stats-genre-placeholder" aria-hidden="true"></span><span class="stats-genre-tooltip" aria-hidden="true"></span></a></template>
       </div>
 
       </div>

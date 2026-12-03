@@ -16,7 +16,7 @@ test('ready section changes commit before the entrance while ordinary overview u
   runInNewContext(stripTypeScriptTypes(snippet)+';this.render=render;',context);
   const ready={status:'ready',overview:{media_type:'all'}};
   context.render(ready);
-  assert.deepEqual(actions.splice(0),[[ready,true],['tab',4]]);
+  assert.deepEqual(actions.splice(0),[[ready,true]]);
   context.paintedView='screen:genres';context.render(ready);
   assert.deepEqual(actions.splice(0),[[ready,false]],'same-section refresh does not replay the tab transition');
   const movie={status:'ready',overview:{media_type:'movie'}};
@@ -32,6 +32,20 @@ test('ready section changes commit before the entrance while ordinary overview u
   }
   context.matchesSelection=()=>false;context.render(ready);
   assert.deepEqual(actions,[],'obsolete responses cannot schedule a transition');
+});
+
+test('all sections enter through the same marked chrome and a refresh does not replay it',()=>{
+  const start=source.indexOf('    if(panelActive(root)&&enteredView!==paintedView)');
+  const snippet=source.slice(start,source.indexOf('    syncLinks();',start));
+  const chrome={}, actions=[];
+  const context={panelActive:()=>true,root:{},enteredView:undefined,paintedView:'screen:overview',section:'overview',
+    node:selector=>({querySelectorAll(mark){assert.equal(mark,'[data-stats-enter]');actions.push(selector);return [chrome];}}),
+    events:new AbortController(),settleNavigationContent:(node,kind,_signal,offset)=>actions.push([node,kind,offset])};
+  runInNewContext(stripTypeScriptTypes('this.enter=()=>{'+snippet+'};'),context);
+  for(const section of ['overview','genres','actors','studios','developers','publishers','staff','developers']){
+    context.section=section;context.paintedView=section;context.enter();context.enter();
+    assert.deepEqual(actions.splice(0),[`[data-stats-panel="${section}"]`,[chrome,'tab',4]]);
+  }
 });
 
 test('optimistic section controls leave the outgoing data panel intact until commit',()=>{
