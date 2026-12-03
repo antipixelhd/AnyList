@@ -388,10 +388,12 @@
 
 ### Shared tab entrance and artwork
 
-**Status** In progress. The owner requested a common client implementation before the Statistics gate closes.
+**Status** Awaiting manual approval. The owner requested a common client implementation before the Statistics gate closes.
 
 - Replaced the company-specific entrance path with one Statistics entrance on marked controls and headings. Artwork uses one shared source, decode, fallback and reveal path across genre, company and people cards. Already visible artwork is reused, and an existing image stays visible while its replacement decodes. Visited artwork panels keep their layout while inactive. Screen and Games continue to use their existing snapshot endpoints and section-specific request keys.
-- Forty-five focused tests, Astro check, the production build and diff whitespace passed. GPT-6.2-Sol approved after two rounds. S1 added release of pending artwork and listeners when cards leave the grid. S2 cancels running entrances if reduced motion changes. Next verify direct, first and repeated tab switches on the deployed beta, comparing painted poster pixels and entrance behavior across Games and Screen.
+- Forty-five focused tests, Astro check, the production build and diff whitespace passed. GPT-6.2-Sol approved after two rounds. S1 added release of pending artwork and listeners when cards leave the grid. S2 cancels running entrances if reduced motion changes.
+- Beta [`057c4b10`](https://github.com/antipixelhd/AnyList/commit/057c4b10) served the shared 220 ms entrance on every Screen and Games Stats section tested at 1440 × 900 and 390 × 844. Warm Developers and Publishers returns retained decoded, fully opaque posters across 33 desktop and 35 mobile sampled frames. On desktop, 23 painted frames captured during pointer switches showed visible toolbar or heading motion and an exact match for the sampled first poster. The wider poster strip's maximum mean per-channel deviation was 0.041 out of 255. The local browser capture is in `tmp/stats-paint-unified`.
+- Next inspect [Games Stats](https://beta.anylist.win/user/antipixel/stats/games?section=developers) and [Screen Stats](https://beta.anylist.win/user/antipixel/stats?section=studios) in the owner's browser. Reload, switch Developers and Publishers twice, and compare the entrance with Genres and Studios. The controls and headings should animate while ready posters stay visible. Record explicit 2.6.3 approval before starting 2.6.4.
 
 ## 2.6.5 Viewer-state cache evaluation
 
