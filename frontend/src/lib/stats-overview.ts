@@ -9,7 +9,7 @@ import {panelActive,panelUrl,setPanelUrl,profileRefreshAge} from './profile-pane
 import Chart from 'chart.js/auto';
 import type { ChartOptions } from 'chart.js';
 import type { ChartMetric, MediaScope, MetricGroup, Overview, OverviewResponse } from './stats-overview-data';
-import { barChartRows, displayNumber, distributionRows, headlineValues, knownRows, metricLabels, metricValue, watchYearRows } from './stats-overview-data';
+import { barChartRows, displayNumber, distributionColor, distributionRows, headlineValues, knownRows, metricLabels, metricValue, watchYearRows } from './stats-overview-data';
 import { overviewPollDelay } from './stats-overview-request';
 import { refreshStatistics } from './statistics-refresh-request';
 import { mountGenres, mountStudios } from './stats-genres';
@@ -84,11 +84,6 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     probe.remove();
     colors.set(variable, result);
     return result;
-  };
-  const categoryColor = (key: string) => {
-    const fixed: Record<string, string> = { movie: color('--stats-cyan'), series: '#b77bdc', watching: color('--stats-cyan'), completed: '#45a987', played: '#b77bdc', playing: color('--stats-cyan'), paused: '#ed984e', dropped: '#d94d5b', planning: '#65788e', Unknown: '#65788e', US: color('--stats-cyan'), JP: '#b77bdc', GB: '#45a987' };
-    const palette = ['#3b8ebf', '#b77bdc', '#45a987', '#ed984e', '#d94d5b', '#5986cb', '#b48d42', '#679e9d'];
-    return fixed[key] || palette[([...key].reduce((sum, letter) => sum * 31 + letter.charCodeAt(0), 0) >>> 0) % palette.length];
   };
   function dataRows(data: Overview, key: typeof chartKeys[number]): MetricGroup[] {
     const rows=domain==='game'?data[key]:knownRows(data[key]);
@@ -183,7 +178,8 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     const rows = distributionRows(data, key, domain==='game');
     const labels = rows.map(row => row.label);
     const values = rows.map(row => row.share ?? row.titles);
-    const colors = rows.map(row => categoryColor(row.key));
+    const accent = color('--stats-cyan');
+    const colors = rows.map(row => distributionColor(row.key, accent));
     const canvas = node<HTMLCanvasElement>(`[data-overview-distribution="${key}"]`);
     node(`[data-distribution-empty="${key}"]`).hidden = values.some(value => value > 0);
     const options: ChartOptions<'pie'> = { responsive: true, maintainAspectRatio: false,
@@ -195,12 +191,12 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
       plugins:[{id:'overview-distribution-interaction', beforeEvent(_chart, args) { if (args.replay) return false; }}],
     }); pies.set(key, pie); }
     else { pie.tooltip?.setActiveElements([], {x:0,y:0}); pie.setActiveElements([]); pie.data.labels = labels; Object.assign(pie.data.datasets[0], { data: values, backgroundColor: colors, borderWidth: 0 }); pie.options = options; if (initial || reducedMotion.matches) pie.stop(); pie.update(); }
-    node(`[data-distribution-rows="${key}"]`).replaceChildren(...rows.map((row, index) => {
+    node(`[data-distribution-rows="${key}"]`).replaceChildren(...rows.map(row => {
       const wrapper = document.createElement('div'), dt = document.createElement('dt'), button = document.createElement('button'), swatch = document.createElement('i');
       button.type = 'button';
       button.dataset.pie = key; button.dataset.category = row.key;
       button.setAttribute('aria-label', `${row.label}: ${displayNumber(row.titles)} ${statisticsLabels[domain].count.toLowerCase()}, ${displayNumber(row.percent, 1)} percent`);
-      swatch.style.backgroundColor = colors[index]; swatch.setAttribute('aria-hidden', 'true');
+      swatch.style.backgroundColor = distributionColor(row.key); swatch.setAttribute('aria-hidden', 'true');
       button.append(swatch, document.createTextNode(row.label)); dt.append(button); wrapper.append(dt);
       [displayNumber(row.titles), `${displayNumber(row.percent, 1)}%`].forEach(text => { const dd = document.createElement('dd'); dd.textContent = text; wrapper.append(dd); });
       return wrapper;

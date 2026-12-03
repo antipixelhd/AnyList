@@ -93,6 +93,21 @@ export function distributionRows(data: Overview, kind: 'statuses' | 'formats' | 
   return rows.map(row => ({ ...row, label: kind === 'countries' ? countryLabel(row.key) : kind === 'statuses' && !preserveStatusLabels ? statusLabels[row.key] || row.label : row.label,
     percent: denominator ? (row.share ?? row.titles) / denominator * 100 : 0 }));
 }
+const accentCategories = new Set(['movie', 'watching', 'playing', 'US']);
+const categoryColors = new Map([
+  ['series', '#b77bdc'], ['completed', '#45a987'], ['played', '#b77bdc'],
+  ['paused', '#ed984e'], ['dropped', '#d94d5b'], ['planning', '#65788e'],
+  ['Unknown', '#65788e'], ['JP', '#b77bdc'], ['GB', '#45a987'],
+]);
+const categoryPalette = ['#3b8ebf', '#b77bdc', '#45a987', '#ed984e', '#d94d5b', '#5986cb', '#b48d42', '#679e9d'];
+
+export function distributionColor(key: string, accent = 'var(--stats-cyan)') {
+  if (accentCategories.has(key)) return accent;
+  const color = categoryColors.get(key);
+  if (color) return color;
+  const hash = [...key].reduce((sum, letter) => sum * 31 + letter.charCodeAt(0), 0) >>> 0;
+  return categoryPalette[hash % categoryPalette.length];
+}
 /** Incomplete metadata remains in the payload, outside the visible breakdown. */
 export function knownRows<T extends { key: string }>(rows: T[]): T[] {
   return rows.filter(row => row.key !== 'Unknown');

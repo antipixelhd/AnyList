@@ -1,13 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { barChartRows, headlineValues, distributionRows, knownRows, metricValue, watchYearRows } from '../src/lib/stats-overview-data.ts';
+import { barChartRows, headlineValues, distributionColor, distributionRows, knownRows, metricValue, watchYearRows } from '../src/lib/stats-overview-data.ts';
+import { createOverviewLoader, overviewPollDelay } from '../src/lib/stats-overview-request.ts';
 
 test('Games distributions keep the displayed category labels on first paint', () => {
   const data = { statuses: [{ key: 'completed', label: 'Finished playing', titles: 3 }] };
   assert.equal(distributionRows(data, 'statuses', true)[0].label, 'Finished playing');
   assert.equal(distributionRows(data, 'statuses')[0].label, 'Completed');
 });
-import { createOverviewLoader, overviewPollDelay } from '../src/lib/stats-overview-request.ts';
+
+test('distribution legends and chart segments share category colors and the profile accent', () => {
+  const accent = 'rgb(125, 64, 230)';
+  for (const key of ['playing', 'watching', 'movie', 'US']) {
+    assert.equal(distributionColor(key), 'var(--stats-cyan)');
+    assert.equal(distributionColor(key, accent), accent);
+  }
+  for (const key of ['completed', 'played', 'paused', 'dropped', 'planning', 'custom-category']) {
+    assert.match(distributionColor(key), /^#[0-9a-f]{6}$/);
+    assert.equal(distributionColor(key, accent), distributionColor(key));
+  }
+});
 
 test('upgrade and initial generation polling respect durable retry backoff', () => {
   const now = Date.parse('2026-10-23T12:00:00Z');
