@@ -177,7 +177,7 @@
 
 ## 2.6.1 Profile lists
 
-**Status** In progress. The prepared-membership checkpoint is deployed. The owner added a one-statement window target before approving 2.6.1.
+**Status** Complete. The owner approved the deployed four-list milestone on 2026-12-03 and paused the migration before 2.6.2.
 
 - Resumed from the approved 2.5 checkpoint `f40e4f9f`. The [numbered list steps](2.6-profile.md#list-implementation-steps) begin with the existing window, compact index and selected row routes. Existing owner edits share the frontend editor store. The normal server window needs only the requested rows. Legacy screen list notes follow current list visibility, so prepared membership excludes the notes and the route still reads them under current access rules.
 - `32f3b731` reuses selected tracking and favorite rows for the list editor. The movie window and compact index share prepared owner membership, with current anime visibility in the same statement. An authoritative edit records the source revision in its transaction. A bounded builder publishes the current revision, and an unavailable or oversized document uses the existing live selection. Selected rows and editor library intent remain live. Migration `mt116_movie_list_read_model` adds the revision producers. `PROFILE_LIST_READ_MODEL=false` rolls back movie delivery to the live path.
@@ -296,7 +296,7 @@
 
 ### 2.6.1.8 Four-list owner gate
 
-**Status** Awaiting manual approval.
+**Status** Complete. The owner approved on 2026-12-03.
 
 - [Beta deployment of `317d9dde`](https://github.com/antipixelhd/AnyList/actions/runs/46998858989) succeeded. Activated capture in the beta database with all 18 triggers in one transaction at `mt118_profile_placement_sources`. A cold Series visit published 20 tracked titles and 23 list rows. The readiness check then found 20 current placements and zero stale.
 - All four settled windows now use one list SQL statement. At 1,500 titles, the Series and combined route comparisons each returned identical JSON before and after the change. Four readers of the same list gained 6.9 → 23.3 windows/s for Series and 7.8 → 34.3 for combined. p95 fell from 734 → 232 ms and 573 → 177 ms. With readers split across profiles, p95 fell from 734 → 186 ms and 538 → 118 ms respectively. These are isolated ASGI fixture results with authentication replaced by a fixture identity. Integrated capacity remains in [2.9](2.9-verification.md).
@@ -323,9 +323,9 @@
 - [Beta deployment of `80babbbf`](https://github.com/antipixelhd/AnyList/actions/runs/47018750100) passed and the beta setting was enabled through Admin. The [`d6b7adaa` follow-up](https://github.com/antipixelhd/AnyList/actions/runs/47019006450) corrected the MIME type for extensionless MetaHub cache files. The signed-in browser then verified cache-route row posters, visible hover previews and editor heroes on Games, Movies, Series and combined. Games used the SteamGridDB wide thumbnail, Movies used MetaHub small and Series reused the TMDB image across both lists. A deliberately missing object returned the provider redirect. The cache went from 0 to 50 entries (2,228,193 bytes) during verification. The beta gateway applies its existing browser `no-store` policy. Raw evidence is local at `tmp/list-cache-beta.json`. Next open a list and its editor twice on beta, inspect cache-route 200 responses, and record explicit owner approval.
 - The owner reversed the list disk-cache integration. The live beta toggle is off and the candidate restores the code for image caching and provider URL selection to its pre-integration state. The signed-in baseline restored the Games scroll position but repeated image delivery made it look refreshed. The same Games detail showed a skeleton on each open because it was ineligible for the existing viewer-scoped page cache. The candidate admits settled Games Overview snapshots after checking approval and delays cold skeletons by 150 ms. Thirty-two focused frontend tests, Astro check and production build passed. Next deploy and replay repeated opens from the scrolled Games list.
 - [Beta deployment of `b81a1244`](https://github.com/antipixelhd/AnyList/actions/runs/47022229939) passed. The live cache setting was verified off, and the changed image-cache sources match the pre-integration revision. Signed-in desktop restored Games at 1,580 px and combined at 730 px on all three Back actions with no active list window fetches. Both repeat opens of the sampled Games and screen detail had zero skeleton frames. The first cold open can still show a delayed skeleton. Reopened details still validate in the background. The same Games list scroll sample had 36 loaded posters after the rollback, up from 15 in the preceding sample. Zero images used the server cache proxy on either replay. Raw traces are local at `tmp/list-nav-return-{before,games-after,screen-after}.json`. Next retest the [Games list](https://beta.anylist.win/user/antipixel/games) and [combined list](https://beta.anylist.win/user/antipixel/list), then record explicit owner approval.
-- Next wait for explicit owner approval, record the approval and mark 2.6.1 complete. Then resume at 2.6.2.
 - Focus-return flash follow-up. A signed-in Games replay aged the window and held later-page responses for 950 ms. All 14 visible rows disappeared for 60 sampled frames without the editor and 62 frames with editor close. The candidate marks off-first-page rows stale while leaving them mounted until their replacement arrives. Seventeen focused frontend tests and the production build passed. Next deploy and replay both cases.
 - [Beta deployment of `3df39e3d`](https://github.com/antipixelhd/AnyList/actions/runs/47025087245) and Astro check passed. The same signed-in replay held two requests in each case and kept all 14 visible rows on all 245 sampled frames. The browser replaces the fetched window's row data and reconciles the mounted elements by ID. Local traces are `tmp/list-focus-flash-before.json` and `tmp/list-focus-flash.json`. Next reproduce the stale-tab return on beta and record explicit owner approval.
+- On 2026-12-03 the owner explicitly approved the milestone after the deployed verification recorded in [`37a16975`](https://github.com/antipixelhd/AnyList/commit/37a16975eadb6bca46d12d615f6140f95624e8b1). This closes 2.6.1.8 and 2.6.1. The owner asked to pause. When they ask to resume, start 2.6.2 by tracing favorites and profile Overview reads against the section revisions and visibility rules in the [profile plan](2.6-profile.md).
 
 ## 2.6.5 Viewer-state cache evaluation
 
@@ -351,8 +351,16 @@
 
 ## 2.9 Integrated verification and capacity
 
-**Status** Planned. The active implementation remains 2.6.1.
+**Status** Planned. The migration is paused after 2.6.1.
 
 - Added the [Phase 2 exit milestone](2.9-verification.md) at the owner’s request on beta at `78b1cf23`. It owns the system-wide request ledger, background-write verification and final capacity loop. The [accepted baseline](1.3-baseline.md) at `7dd0439c` and [qualification criteria](1.3-acceptance.md) already cover the reference and stress method. Earlier route evidence is reusable where still representative.
 - Planning checks cover local document links and diff whitespace. Runtime qualification is pending. No manual gate or deployment applies to this planning change.
-- Next action remains the Games window comparison in [2.6.1](2.6-profile.md#bounded-list-delivery-in-one-sql-statement). Once Phase 2 route owners finish, pin the integrated candidate and reconcile its registered routes and callers with the inventory under 2.9.1.
+- Once Phase 2 route owners finish, pin the integrated candidate and reconcile its registered routes and callers with the inventory under 2.9.1.
+
+## 2.10 Site-wide visual verification and fixes
+
+**Status** Planned. The owner requested this milestone on 2026-12-03 and asked to keep the migration paused.
+
+- Added the [visual pass](2.10-visual-verification.md) as the final Phase 2 milestone after 2.9. It covers page and popup opens, navigation and refresh across AnyList, with deployed beta verification and an owner gate.
+- Local document links and diff whitespace passed. Runtime checks and deployment apply when the milestone runs.
+- After 2.9 closes, pin its qualified revision and build the visual coverage matrix from current routes and shared components. Record the baseline on beta before making fixes.
