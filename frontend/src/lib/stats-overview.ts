@@ -217,7 +217,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     const changedSection=paintedView!==`${domain}:${section}`;
     if(!initial&&next.status==='ready'&&panelActive(root)&&changedSection){
       renderNow(next,true);
-      // Company panels handle their first entrance after their grid is ready.
+      // Company panels animate their text and controls separately from artwork.
       if(statisticsPanel(section)!=='studios')settleNavigationContent(results,'tab',events.signal,4);
     }else renderNow(next,initial);
   }
@@ -268,9 +268,12 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     const companySection = section==='studios'||section==='developers'||section==='publishers' ? section : null;
     if(companySection){
       companies[companySection].render(data,animateCards);
-      if(panelActive(root)&&!enteredCompanies.has(companySection)){
+      if(panelActive(root)&&(paintedView!==`${domain}:${section}`||!enteredCompanies.has(companySection))){
         enteredCompanies.add(companySection);
-        settleNavigationContent(node('[data-stats-heading]'),'tab',events.signal,4,false);
+        const panel = node(`[data-stats-panel="${companySection}"]`);
+        panel.querySelectorAll<HTMLElement>('.stats-genres-toolbar, .stats-genre-summary > header').forEach(
+          control => settleNavigationContent(control,'tab',events.signal,4),
+        );
       }
     }
     if (section === 'staff') staff.render(data, animateCards);

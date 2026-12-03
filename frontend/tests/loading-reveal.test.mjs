@@ -40,14 +40,6 @@ test('navigation settles ready content from partial opacity and replaces an inte
   assert.equal(reduced.calls.length, 0);
 });
 
-test('a company section can settle without changing the opacity of its artwork', () => {
-  const { element, calls } = fixture();
-  const controller = new AbortController();
-  settleNavigationContent(element, 'tab', controller.signal, 4, false);
-  assert.deepEqual(calls[0].frames, { translate: ['0 4px', '0 0'] });
-  controller.abort();
-});
-
 test('only a visible skeleton wait reveals ready content, once and without an exit delay', () => {
   let now = 0;
   const transition = createLoadingReveal(() => now);

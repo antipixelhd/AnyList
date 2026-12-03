@@ -17,7 +17,7 @@ function revealContent(element: HTMLElement, signal: AbortSignal | undefined, of
   if (!bounds.width || !bounds.height || bounds.bottom <= 0 || bounds.top >= view.innerHeight) return;
   active.get(element)?.();
   const animation = element.animate({
-    ...(startOpacity < 1 ? { opacity: [startOpacity, 1] } : {}),
+    opacity: [startOpacity, 1],
     ...(offsetY ? { translate: [`0 ${offsetY}px`, '0 0'] } : {}),
   }, {
     duration,
@@ -40,8 +40,8 @@ export function revealReadyContent(element: HTMLElement, signal?: AbortSignal, o
   revealContent(element, signal, offsetY, LOADING_REVEAL_DURATION_MS, 0);
 }
 
-export function settleNavigationContent(element: HTMLElement, kind: 'page' | 'tab', signal?: AbortSignal, offsetY = kind === 'page' ? 6 : 0, fade = true) {
-  revealContent(element, signal, offsetY, kind === 'page' ? 285 : 220, fade ? .78 : 1);
+export function settleNavigationContent(element: HTMLElement, kind: 'page' | 'tab', signal?: AbortSignal, offsetY = kind === 'page' ? 6 : 0) {
+  revealContent(element, signal, offsetY, kind === 'page' ? 285 : 220, .78);
 }
 
 /** Cached content and waits under 100ms never acquire a loading animation. */
