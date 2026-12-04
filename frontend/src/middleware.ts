@@ -135,7 +135,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // API endpoints validate the forwarded session and their own permissions.
   // A separate /auth/me preflight adds a round trip to every request without
   // strengthening that check. Keep cookie-write CSRF protection above this.
-  if (token && pathname.startsWith('/api/proxy/')) {
+  if ((token && pathname.startsWith('/api/proxy/')) || /^\/partials\/home-sidebar\/?$/.test(pathname)) {
     context.locals.token = token;
     const response = await next();
     for (const [header, value] of Object.entries(SECURITY_HEADERS)) response.headers.set(header, value);

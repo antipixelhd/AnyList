@@ -170,6 +170,51 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         await self.db.commit()
         self.assertEqual((await self.client.get(path)).status_code, 401)
 
+    async def test_home_sidebar_uses_current_owner_and_panel_policy_in_one_read(self):
+        from models.catalogue import CatalogueEntity
+        from models.games import GameEntry
+
+        game = CatalogueEntity(kind='game', name='Sidebar Game', attributes={'game_class': 'game'})
+        self.db.add(game)
+        await self.db.flush()
+        self.db.add_all([GameEntry(user_id=self.owner.id, work_id=game.id, status='playing'),
+                         TrackedEntry(user_id=self.owner.id, media_id=self.show.id, status='watching')])
+        self.owner.games_access = True
+        await self.db.commit()
+
+        path = '/tracking/home/panels?sidebar=true'
+        legacy = await self.get('/tracking/home/panels')
+        self.statements.clear()
+        result = await self.get(path)
+        self.assertEqual(len([s for s in self.statements if not s.startswith('SAVEPOINT')]), 1)
+        self.assertEqual(result.pop('sidebar'), {'viewer_id': self.owner.id, 'username': self.owner.username,
+                         'show_screen': True, 'show_playing': True, 'show_achievements': True,
+                         'playing_label': 'In Progress'})
+        self.assertEqual(result, legacy)
+
+        preferences = await self.db.get(TrackingPreferences, self.owner.id)
+        preferences.show_movies_series = False
+        preferences.show_game_achievements = False
+        settings = await self.db.get(UserSettings, self.owner.id)
+        settings.preferences = {'list_categories': {'game': {'hidden': ['playing'], 'labels': {'playing': 'Now Playing'}}}}
+        await self.db.commit()
+        result = await self.get(path)
+        self.assertFalse(result['sidebar']['show_screen'])
+        self.assertFalse(result['sidebar']['show_playing'])
+        self.assertFalse(result['sidebar']['show_achievements'])
+        self.assertEqual(result['sidebar']['playing_label'], 'Now Playing')
+        self.assertEqual(result['progress'], {'entries': [], 'watching_count': 0})
+        self.assertEqual(result['playing'], {'results': [], 'total': 0})
+
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.friend)
+        result = await self.get(path)
+        self.assertEqual(result['sidebar']['viewer_id'], self.friend.id)
+        self.assertFalse(result['sidebar']['show_playing'])
+        self.assertEqual(result['progress']['entries'], [])
+        self.friend.session_version += 1
+        await self.db.commit()
+        self.assertEqual((await self.client.get(path)).status_code, 401)
+
     async def test_quiet_page_context_matches_existing_routes_with_one_read_and_no_writes(self):
         value = await self.get('/auth/page-context')
         reads = [sql for sql in self.statements if not sql.startswith('SAVEPOINT')]

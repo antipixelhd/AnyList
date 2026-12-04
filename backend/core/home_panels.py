@@ -8,19 +8,30 @@ from sqlalchemy.orm import aliased, load_only
 
 from core import game_tracking, screen_list, season_releases, tracking_projection
 from dependencies import invalid_session
-from models import GlobalSettings, Media, Show, User, UserProfileData
+from models import GlobalSettings, Media, Show, User, UserProfileData, UserSettings
 from models.base import MediaType
 from models.catalogue import CatalogueEntity
 from models.games import GameAchievement, GameAchievementUnlock, GameEntry, GameFavorite
-from models.tracking import MediaFavorite, TrackedEntry
+from models.tracking import MediaFavorite, TrackedEntry, TrackingPreferences
 
 
-def _panels_query(claims, *, screen, games, today):
+def _panels_query(claims, *, screen, games, today, sidebar=False):
     user_id, session_version = claims
     viewer = (select(User.id, func.coalesce(GlobalSettings.show_anime, False).label('show_anime'),
                      (User.is_admin | User.games_access).label('games_allowed'))
               .select_from(User).outerjoin(GlobalSettings, GlobalSettings.id == 1)
-              .where(User.id == user_id, User.session_version == session_version).cte('home_viewer'))
+              .where(User.id == user_id, User.session_version == session_version))
+    if sidebar:
+        game_categories = UserSettings.preferences['list_categories']['game']
+        viewer = (viewer.outerjoin(TrackingPreferences, TrackingPreferences.user_id == User.id)
+                  .outerjoin(UserSettings, UserSettings.user_id == User.id)
+                  .add_columns(User.username,
+                      func.coalesce(TrackingPreferences.show_movies_series, True).label('show_screen'),
+                      (func.coalesce(TrackingPreferences.show_games, True) &
+                       ~func.coalesce(game_categories['hidden'].contains(['playing']), False)).label('show_playing'),
+                      func.coalesce(TrackingPreferences.show_game_achievements, True).label('show_achievements'),
+                      game_categories.label('game_categories')))
+    viewer = viewer.cte('home_viewer')
 
     def tagged(kind, *, media_id=None, tracked_id=None, show_id=None, episode_id=None, game_entry_id=None, total=None):
         # A union preserves independent row sets without multiplying panel rows.
@@ -33,7 +44,8 @@ def _panels_query(claims, *, screen, games, today):
         tracked = (select(TrackedEntry.id, TrackedEntry.status, Media.id.label('media_id'), Media.media_type)
                    .select_from(viewer).join(TrackedEntry, TrackedEntry.user_id == viewer.c.id)
                    .join(Media, Media.id == TrackedEntry.media_id).where(or_(Media.media_type == MediaType.series,
-                        and_(Media.media_type == MediaType.movie, TrackedEntry.status == 'watching'))).cte('home_tracked'))
+                        and_(Media.media_type == MediaType.movie, TrackedEntry.status == 'watching')))
+                   .where(viewer.c.show_screen if sidebar else true()).cte('home_tracked'))
         watching = (select(tracked.c.id, tracked.c.media_id).where(tracked.c.media_type == MediaType.series,
                     tracked.c.status == 'watching').cte('home_watching'))
         branches += [
@@ -50,6 +62,7 @@ def _panels_query(claims, *, screen, games, today):
         playing = (select(GameEntry.id, func.count().over().label('total')).select_from(viewer)
                    .join(GameEntry, GameEntry.user_id == viewer.c.id)
                    .where(viewer.c.games_allowed, GameEntry.status == 'playing')
+                   .where(viewer.c.show_playing if sidebar else true())
                    .order_by(GameEntry.updated_at.desc(), GameEntry.work_id).limit(12).subquery())
         branches.append(tagged('playing', game_entry_id=playing.c.id, total=playing.c.total))
 
@@ -81,6 +94,10 @@ def _panels_query(claims, *, screen, games, today):
              .outerjoin(CatalogueEntity, and_(CatalogueEntity.id == GameEntry.work_id, CatalogueEntity.kind == 'game'))
              .options(load_only(Show.canonical_source, Show.tmdb_data, raiseload=True))
              .order_by(Media.title, Media.id, GameEntry.updated_at.desc(), GameEntry.work_id))
+    if sidebar:
+        query = query.add_columns(*(case((panels.c.panel == 'viewer', column)).label(column.key)
+                                    for column in (viewer.c.username, viewer.c.show_screen, viewer.c.show_playing,
+                                                   viewer.c.games_allowed, viewer.c.show_achievements, viewer.c.game_categories)))
     return screen_list.window_card_overlays(query, user_id, 'series', True, library_rows=panels.c.panel == 'watching')
 
 
@@ -114,9 +131,9 @@ def _watched_catalogue(watching):
     return candidates.subquery()
 
 
-async def read(db, claims, *, screen, games, today=None):
+async def read(db, claims, *, screen, games, today=None, sidebar=False):
     today = today or date.today()
-    rows = (await db.execute(_panels_query(claims, screen=screen, games=games, today=today))).all()
+    rows = (await db.execute(_panels_query(claims, screen=screen, games=games, today=today, sidebar=sidebar))).all()
     if not rows:
         raise invalid_session()
     show_anime = rows[0].show_anime
@@ -138,5 +155,15 @@ async def read(db, claims, *, screen, games, today=None):
                     library_available=row.library_available, library_desired=row.library_desired))
             elif (card := season_releases.upcoming_season_card(row.Media, row.Show, today)) is not None:
                 upcoming.append(card)
-    return {'progress': {'entries': entries, 'watching_count': movie_count + len(entries)},
-            'upcoming': {'results': upcoming}, 'playing': {'results': playing, 'total': game_total}}
+    result = {'progress': {'entries': entries, 'watching_count': movie_count + len(entries)},
+              'upcoming': {'results': upcoming}, 'playing': {'results': playing, 'total': game_total}}
+    if sidebar:
+        from core.list_categories import resolve
+        viewer = next(row for row in rows if row.panel == 'viewer')
+        presentation = resolve(preferences={'list_categories': {'game': viewer.game_categories}})
+        result['sidebar'] = {'viewer_id': claims[0], 'username': viewer.username, 'show_screen': viewer.show_screen,
+                             'show_playing': viewer.games_allowed and viewer.show_playing,
+                             'show_achievements': viewer.show_achievements,
+                             'playing_label': next(category.label for category in presentation.categories
+                                                   if category.id == 'playing')}
+    return result

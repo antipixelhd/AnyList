@@ -1211,11 +1211,11 @@ ScreenListScope = Literal['movie', 'series', 'all']
 @router.get('/home/panels')
 @reader
 async def home_panels(db: ScreenListDB, token: Annotated[str, Depends(oauth2_scheme)], response: Response,
-                      screen: bool = True, games: bool = True) -> dict:
+                      screen: bool = True, games: bool = True, sidebar: bool = False) -> dict:
     from core import home_panels as panels
 
     response.headers['Cache-Control'] = 'private, no-store'
-    return await panels.read(db, strict_session_claims(token), screen=screen, games=games)
+    return await panels.read(db, strict_session_claims(token), screen=screen, games=games, sidebar=sidebar)
 
 
 @router.get('/home/progress')

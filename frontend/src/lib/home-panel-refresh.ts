@@ -2,26 +2,40 @@ type Options = {
   signal: AbortSignal;
   isBusy: () => boolean;
   getRevision?: () => number;
-  replace: (fresh: Document) => void;
+  getValidator: () => string;
+  replace: (fresh: DocumentFragment, afterCommit: boolean) => void;
 };
 
-/** Reconcile structural home changes without navigating or disturbing the app shell. */
-export function createHomePanelRefresh({signal, isBusy, getRevision=()=>0, replace}: Options) {
-  let pending: Promise<void> | undefined;
-  return (onFailure?: () => void) => {
+/** Apply an authorized sidebar snapshot only if it still matches this page's write state. */
+export function createHomePanelRefresh({signal, isBusy, getRevision=()=>0, getValidator, replace}: Options) {
+  let pending: {done: Promise<void>; revision: number; afterCommit: boolean} | undefined;
+  const refresh = (afterCommit = false): Promise<void> => {
     if (signal.aborted || isBusy()) return Promise.resolve();
-    if (pending) return pending.catch(error => { if (!signal.aborted) { if (onFailure) onFailure(); else console.debug('Home panel refresh deferred.', error); } });
     const revision = getRevision();
-    pending = (async () => {
-      const response = await fetch('/home', {cache:'no-store', signal});
-      if (!response.ok) throw new Error('Home panel refresh failed.');
-      if (signal.aborted) return;
+    if (pending) {
+      if (pending.revision !== revision) return pending.done.then(() => refresh(afterCommit));
+      pending.afterCommit ||= afterCommit;
+      return pending.done;
+    }
+    const done = (async () => {
+      const response = await fetch('/partials/home-sidebar', {
+        cache:'no-store', signal, priority:'low', headers:{'X-AnyList-Home-Sidebar':getValidator()},
+      });
+      if (response.status === 204 || signal.aborted) return;
+      if (!response.ok || response.redirected || !response.headers.get('Content-Type')?.startsWith('text/html')) {
+        throw new Error('Home panel refresh failed.');
+      }
       const html = await response.text();
       if (signal.aborted || isBusy() || revision !== getRevision()) return;
-      const fresh = new DOMParser().parseFromString(html, 'text/html');
-      // Parsed scripts are never executed; only the server-rendered sidebar is adopted.
-      replace(fresh);
-    })().finally(() => { pending = undefined; });
-    return pending.catch(error => { if (!signal.aborted) { if (onFailure) onFailure(); else console.debug('Home panel refresh deferred.', error); } });
+      // Parse the same-origin, server-rendered fragment without loading its detached artwork.
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      replace(template.content, pending?.afterCommit ?? afterCommit);
+    })().catch(error => {
+      if (!signal.aborted) console.debug('Home panel refresh deferred.', error);
+    }).finally(() => { pending = undefined; });
+    pending = {done, revision, afterCommit};
+    return done;
   };
+  return refresh;
 }
