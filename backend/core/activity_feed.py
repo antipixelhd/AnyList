@@ -53,7 +53,7 @@ _CARD_FIELDS = """
     u.username, p.display_name, p.avatar_path IS NOT NULL AS has_avatar,
     m.title, m.poster_path, m.tmdb_data -> '_anylist_images' AS screen_images,
     m.tmdb_data -> 'seasons' AS seasons, g.name, g.image_url, g.attributes ->> 'game_class' AS game_class,
-    e.completion_seconds, s.preferences
+    e.completion_seconds
 """
 _CARD_JOINS = """
     LEFT JOIN users u ON u.id = c.author_id
@@ -61,8 +61,8 @@ _CARD_JOINS = """
     LEFT JOIN media m ON c.kind <> 'game' AND m.id = c.subject_id
     LEFT JOIN catalogue_entities g ON c.kind = 'game' AND g.id = c.subject_id
     LEFT JOIN game_entries e ON e.work_id = g.id AND e.user_id = c.author_id
-    LEFT JOIN user_settings s ON c.kind = 'game' AND s.user_id = c.author_id
 """
+_CATEGORY_JOIN = "LEFT JOIN user_settings s ON c.kind = 'game' AND s.user_id = c.author_id"
 _HOME_FIELDS = (
     'status_changed', 'started_watching', 'continued_watching', 'season_status', 'season_number', 'season_names',
     'series_completed', 'season_ratings', 'season_rating_group', 'rating_snapshot', 'rating_changed', 'rating_first',
@@ -91,7 +91,7 @@ def home_cards(cards):
     return results
 
 
-def _feed_query(*, session, following, title, cursor):
+def _feed_query(*, session, following, title, cursor, home):
     authors = _FOLLOWED if following else """
         SELECT u.id AS author_id FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id
         WHERE u.id = :owner AND (u.id = :viewer OR (p.privacy_level = 'public' AND (
@@ -102,7 +102,28 @@ def _feed_query(*, session, following, title, cursor):
     job_match = """AND j.subject_id = :subject
         AND j.domain = CASE WHEN :kind = 'game' THEN 'game' ELSE 'screen' END""" if title else ''
     older = 'AND (c.sort_at, c.card_id) < (:sort_at, :card_id)' if cursor else ''
-    common = f"{title_match} {older} AND {_ELIGIBLE}"
+    suppressed = """
+        suppressed AS MATERIALIZED (
+            SELECT j.author_id, j.subject_id, j.source_group, j.domain
+            FROM activity_card_jobs j JOIN authors a USING (author_id)
+            WHERE least(j.hide_stale_on, j.due_on) <= :today
+        ),
+    """ if home else ''
+    pending = """
+        AND NOT EXISTS (
+            SELECT FROM suppressed j
+            WHERE j.author_id = c.author_id AND j.subject_id = c.subject_id AND j.source_group = c.source_group
+              AND j.domain = CASE WHEN c.kind = 'game' THEN 'game' ELSE 'screen' END
+        )
+    """ if home else ''
+    common = f"{title_match} {older} AND {_ELIGIBLE} {pending}"
+    require_current = '' if home else f"""
+        AND NOT EXISTS (
+            SELECT FROM activity_card_jobs j JOIN authors a USING (author_id)
+            WHERE (j.due_on IS NULL OR j.due_on <= :today)
+              AND CASE WHEN j.domain = 'game' THEN ctx.games ELSE ctx.screen END {job_match}
+        )
+    """
     if following and not title and not cursor:
         # Try bounded per-author index scans. The full history is considered
         # only when eligibility has left the recent result underfilled.
@@ -137,29 +158,27 @@ def _feed_query(*, session, following, title, cursor):
         """
     return text(f"""
         WITH ctx AS MATERIALIZED ({context}), authors AS MATERIALIZED ({authors}),
+        {suppressed}
         readiness AS MATERIALIZED (
             SELECT ctx.*, (
                 (NOT ctx.screen OR EXISTS (SELECT FROM activity_card_backfill
                     WHERE domain = 'screen' AND scanned_id = stop_id))
                 AND (NOT ctx.games OR EXISTS (SELECT FROM activity_card_backfill
                     WHERE domain = 'game' AND scanned_id = stop_id))
-                AND NOT EXISTS (
-                    SELECT FROM activity_card_jobs j JOIN authors a USING (author_id)
-                    WHERE (j.due_on IS NULL OR j.due_on <= :today)
-                        AND CASE WHEN j.domain = 'game' THEN ctx.games ELSE ctx.screen END {job_match}
-                )
+                {require_current}
             ) AS ready FROM ctx
         ),
         {selection}
-        SELECT ctx.ready, ctx.screen, ctx.games, {_CARD_FIELDS}
+        SELECT ctx.ready, ctx.screen, ctx.games, {_CARD_FIELDS}{'' if home else ', s.preferences'}
         FROM readiness ctx LEFT JOIN selected picked ON true
         LEFT JOIN activity_cards c ON c.card_id = picked.card_id
         {_CARD_JOINS}
+        {'' if home else _CATEGORY_JOIN}
         ORDER BY picked.sort_at DESC, picked.card_id DESC
     """)
 
 
-def present(row):
+def present(row, *, home=False):
     created_at = datetime.fromisoformat(row.sort_at) if isinstance(row.sort_at, str) else row.sort_at
     card = dict(key=row.card_id, created_at=created_at, user_id=row.author_id,
                 username=row.username, display_name=row.display_name or row.username, has_avatar=row.has_avatar,
@@ -168,8 +187,9 @@ def present(row):
         card['media'] = dict(id=row.subject_id, type='game', title=row.name,
                              poster=image(row.image_url), game_class=row.game_class)
         card['payload']['completion_seconds'] = row.completion_seconds
-        categories = list_categories.resolve(preferences=row.preferences).categories
-        card['status_label'] = next((category.label for category in categories if category.id == row.status), None)
+        if not home:
+            categories = list_categories.resolve(preferences=row.preferences).categories
+            card['status_label'] = next((category.label for category in categories if category.id == row.status), None)
     else:
         images = row.screen_images or {}
         poster = images.get('primary_poster') if images.get('version') == IMAGE_POLICY_VERSION else None
@@ -208,7 +228,8 @@ def profile_projection(*, viewer_id, screen, games, games_allowed):
         )
         SELECT CASE WHEN EXISTS (SELECT FROM ready) THEN coalesce(
           (SELECT jsonb_agg(card ORDER BY card.sort_at DESC, card.card_id COLLATE "C" DESC) FROM (
-            SELECT {_CARD_FIELDS} FROM picked JOIN activity_cards c USING (card_id) {_CARD_JOINS}
+            SELECT {_CARD_FIELDS}, s.preferences FROM picked JOIN activity_cards c USING (card_id)
+            {_CARD_JOINS} {_CATEGORY_JOIN}
           ) card), '[]'::jsonb) END AS activity
     """).bindparams(viewer=viewer_id if viewer_id is not None else -1, shows_screen=screen,
                     shows_games=games, can_play=games_allowed, today=date.today())
@@ -222,7 +243,7 @@ async def present_profile(db, payload):
 
 
 async def read(db, *, viewer_id, screen, games, owner_id=None, title=None, cursor=None, limit=60,
-               version=None, ratings=True):
+               version=None, ratings=True, home=False):
     params = dict(viewer=viewer_id if viewer_id is not None else -1, owner=owner_id, screen=screen, games=games,
                   today=date.today(), limit=limit, version=version)
     if title:
@@ -230,13 +251,13 @@ async def read(db, *, viewer_id, screen, games, owner_id=None, title=None, curso
     if cursor:
         params.update(sort_at=cursor[0], card_id=cursor[1])
     rows = (await db.execute(_feed_query(session=version is not None, following=owner_id is None,
-        title=title is not None, cursor=cursor is not None), params)).all()
+        title=title is not None, cursor=cursor is not None, home=home), params)).all()
     if not rows:
         raise invalid_session()
     info = rows[0]
     cards = None
     if info.ready:
-        cards = [present(row) for row in rows if row.card_id is not None]
+        cards = [present(row, home=home) for row in rows if row.card_id is not None]
         if ratings:
             await attach_series_ratings(db, cards)
     return cards, (info.screen, info.games)

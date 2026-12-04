@@ -5,7 +5,7 @@ import unittest
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
-from sqlalchemy import event, text
+from sqlalchemy import event, select, text
 
 from core import activity_cards, activity_feed, tracking_projection
 from core.security import create_session_token
@@ -34,6 +34,9 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
     async def drain(self, today=None):
         for job in await activity_cards.pending(self.db, today=today):
             await activity_cards.reconcile(self.db, job, today=today)
+
+    async def friend_profile(self):
+        return (await self.db.scalars(select(UserProfileData).where(UserProfileData.user_id == self.friend.id))).one()
 
     async def test_history_and_live_writes_reconcile_same_cards(self):
         initial = datetime(2026, 5, 6, 12)
@@ -104,7 +107,7 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(corrected['payload']['series_completed'])
 
     async def test_combined_home_uses_current_privacy_and_domain_approval_with_sparse_history(self):
-        remote = await self.db.get(UserProfileData, self.friend.id)
+        remote = await self.friend_profile()
         remote.privacy_level = PrivacyLevel.public
         self.owner.games_access = True
         self.db.add(Follow(follower_id=self.owner.id, following_id=self.friend.id))
@@ -173,7 +176,7 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
         from routers.games import router
 
         self.client._transport.app.include_router(router)
-        remote = await self.db.get(UserProfileData, self.friend.id)
+        remote = await self.friend_profile()
         remote.privacy_level = PrivacyLevel.public
         self.owner.games_access = True
         self.db.add(Follow(follower_id=self.owner.id, following_id=self.friend.id))
@@ -203,19 +206,114 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
                 response = await self.client.get(path)
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual([card['media']['id'] for card in response.json()[field]], [child.id])
+            event_row.payload = {'status_changed': True, 'rating_changed': True}
+            event_row.score = 8
+            await self.db.flush()
+            await self.drain()
+            self.assertTrue((await self.client.get(home)).json()['results'][0]['payload']['rating_changed'])
+            event_row.payload = {'status_changed': True, 'rating_changed': False}
+            event_row.score = 7
+            await self.db.flush()
+            self.assertEqual((await self.client.get(home)).json()['results'], [])
+            await self.drain()
+            self.assertFalse((await self.client.get(home)).json()['results'][0]['payload']['rating_changed'])
             state.base_entry_id = None
             await self.db.flush()
             for dirty in (False, True):
                 if dirty:
-                    event_row.score = 8
+                    event_row.score = 9
                     await self.db.flush()
                 for path, field in ((home, 'results'), (profile, 'results'), (title, 'following_activities')):
                     response = await self.client.get(path)
                     self.assertEqual(response.status_code, 200, response.text)
                     self.assertEqual(response.json()[field], [])
 
+    async def test_home_reads_published_windows_during_edits_and_suppresses_removed_or_due_cards(self):
+        remote = await self.friend_profile()
+        remote.privacy_level = PrivacyLevel.public
+        self.db.add(Follow(follower_id=self.owner.id, following_id=self.friend.id))
+        writer = self.friend.id
+        event_row = TrackingActivity(user_id=writer, media_id=self.movie.id, status='completed',
+            created_at=datetime(2026, 1, 2), payload={'status_changed': True, 'rating_changed': True}, score=8)
+        another = TrackingActivity(user_id=writer, media_id=self.show.id, status='completed',
+            created_at=datetime(2026, 1, 1), payload={'status_changed': True, 'series_completed': True,
+            'season_completion_id': 'season-one', 'finished_seasons': [1]})
+        self.db.add_all([event_row, another])
+        await self.db.flush()
+        while await activity_cards.scan_history(self.db, 'screen'):
+            pass
+        await self.drain()
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.owner)
+        path = '/tracking/home/activity?games=false'
+
+        async def home():
+            response = await self.client.get(path)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()['results']
+
+        with patch.object(activity_cards.settings, 'activity_cards_read_model', True):
+            movie, series = await home()
+            event_row.score = 9
+            await self.db.flush()
+            statements = []
+            def observe(conn, cursor, statement, params, execution_context, executemany):
+                if not statement.startswith(('SAVEPOINT', 'RELEASE SAVEPOINT', 'ROLLBACK TO SAVEPOINT')):
+                    statements.append(statement)
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', observe)
+            try:
+                self.assertEqual(await home(), [movie, series])
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', observe)
+            self.assertEqual(len(statements), 1)
+            await self.drain()
+            movie, series = await home()
+            self.assertEqual(movie['score'], 9)
+            event_row.payload = {'status_changed': True, 'rating_changed': False}
+            event_row.score = 8
+            await self.db.flush()
+            self.assertEqual(await home(), [series])
+            await self.drain()
+            movie, series = await home()
+            self.assertFalse(movie['payload']['rating_changed'])
+
+            event_row.created_at += timedelta(days=1)
+            await self.db.flush()
+            self.assertEqual(await home(), [series])
+            await self.drain()
+            moved, series = await home()
+            self.assertNotEqual(moved['key'], movie['key'])
+            # An edit must not bring back a completion whose release receipt
+            # already became due before the publisher noticed the boundary.
+            await self.db.execute(text("""
+                INSERT INTO activity_card_jobs (domain, author_id, subject_id, source_group, due_on)
+                SELECT 'screen', author_id, subject_id, source_group, DATE '2026-02-01'
+                FROM activity_cards WHERE card_id = :key
+            """), {'key': series['key']})
+            another.score = 7
+            await self.db.flush()
+            self.assertEqual(await home(), [moved])
+            self.show.tmdb_data = {'seasons': [{'season_number': 2, 'air_date': '2026-02-01'}]}
+            await self.db.flush()
+            self.assertEqual(await home(), [moved])
+            await self.drain()
+            moved, corrected = await home()
+            self.assertFalse(corrected['payload']['series_completed'])
+            another.payload = {'status_changed': False, 'episodes_watched': 1, 'position': 'S1E1'}
+            await self.db.flush()
+            self.assertEqual(await home(), [moved])
+            await self.drain()
+            moved, corrected = await home()
+            self.assertNotIn('finished_seasons', corrected['payload'])
+            await self.db.delete(event_row)
+            await self.db.flush()
+            self.assertEqual(await home(), [corrected])
+
+            await self.db.delete(remote)
+            await self.db.flush()
+            self.assertEqual(await home(), [])
+
     async def test_title_summary_keeps_older_milestone_when_full_window_acquires_rating_and_progress(self):
-        remote = await self.db.get(UserProfileData, self.friend.id)
+        remote = await self.friend_profile()
         remote.privacy_level = PrivacyLevel.public
         self.db.add(Follow(follower_id=self.owner.id, following_id=self.friend.id))
         old = datetime(2020, 1, 1, 12)

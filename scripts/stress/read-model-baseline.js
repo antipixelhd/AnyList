@@ -26,6 +26,11 @@ const httpTime = new Trend('journey_ms', true);
 const browserFailed = new Rate('browser_failed');
 const firstContent = new Trend('first_content_ms', true);
 const coldComplete = new Trend('cold_complete_ms', true);
+const homeNavigation = Object.fromEntries(
+  ['ttfb', 'response_end', 'dom_interactive', 'dom_content_loaded', 'activity_frame',
+    'first_contentful_paint', 'visible_activity']
+    .map(name => [name, new Trend('home_' + name + '_ms', true)]),
+);
 
 export const options = {
   scenarios: {
@@ -152,6 +157,18 @@ export async function probe() {
     if (journey === 'home') {
       path = '/home';
       selector = '[data-activity-feed] [data-activity-key]';
+      await context.addInitScript(`
+        requestAnimationFrame(function sample() {
+          const card = document.querySelector('[data-activity-feed] [data-activity-key]');
+          const bounds = card?.getBoundingClientRect();
+          if (bounds?.width && bounds.height && bounds.top < innerHeight && bounds.bottom > 0 &&
+              card.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) {
+            window.homeActivityFrame = performance.now();
+          } else {
+            requestAnimationFrame(sample);
+          }
+        });
+      `);
     } else if (journey === 'detail_warm' || journey === 'detail_cold') {
       const index = journey === 'detail_cold' ? probeStart + Math.floor(turn / probeJourneys.length) : warmIndex(turn);
       if (journey === 'detail_cold' && index >= probeStart + 32) throw new Error('Browser cold pool exhausted');
@@ -179,6 +196,23 @@ export async function probe() {
       await page.locator('#tracking-editor[open] textarea[name="notes"]').waitFor({ state: 'visible', timeout: 8000 });
     }
     firstContent.add(Date.now() - started, tags);
+    if (journey === 'home') {
+      const timing = await page.evaluate(() => {
+        const nav = performance.getEntriesByType('navigation')[0];
+        const paint = performance.getEntriesByName('first-contentful-paint')[0]?.startTime;
+        const frame = window.homeActivityFrame;
+        const initiallyHidden = performance.getEntriesByType('visibility-state')[0]?.name === 'hidden';
+        if (initiallyHidden) throw new Error('Home browser probe began in a background tab');
+        return {
+          ttfb: nav.responseStart, response_end: nav.responseEnd, dom_interactive: nav.domInteractive,
+          dom_content_loaded: nav.domContentLoadedEventEnd, activity_frame: frame,
+          first_contentful_paint: paint, visible_activity: frame && paint ? Math.max(frame, paint) : null,
+        };
+      });
+      for (const [phase, ms] of Object.entries(timing)) {
+        if (ms > 0) homeNavigation[phase].add(ms);
+      }
+    }
     if (journey === 'detail_cold') {
       await page.locator('#detail-synopsis:not([aria-busy="true"])').waitFor({ state: 'visible', timeout: 8000 });
       await page.locator('[data-credit-preview] .detail-person-skeleton').nth(0).waitFor({ state: 'hidden', timeout: 8000 });

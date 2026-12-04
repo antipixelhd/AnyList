@@ -1238,7 +1238,7 @@ async def home_activity(db: ScreenListDB, token: Annotated[str, Depends(oauth2_s
     viewer_id, version = strict_session_claims(token)
     if activity_cards.enabled():
         cards, (screen, games) = await activity_feed.read(
-            db, viewer_id=viewer_id, version=version, screen=screen, games=games)
+            db, viewer_id=viewer_id, version=version, screen=screen, games=games, home=True)
         if cards is not None:
             return {'results': activity_feed.home_cards(cards), 'unavailable': []}
     viewer = await get_current_user(db=db, token=token)

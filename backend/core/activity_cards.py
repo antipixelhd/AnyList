@@ -58,7 +58,8 @@ async def scan_history(db, domain, *, limit=500):
             SELECT DISTINCT :domain, user_id, subject_id, source_group FROM batch
             ORDER BY user_id, subject_id, source_group
             ON CONFLICT (domain, author_id, subject_id, source_group)
-            DO UPDATE SET revision = EXCLUDED.revision, due_on = NULL, retry_at = NULL
+            DO UPDATE SET revision = EXCLUDED.revision, due_on = NULL, retry_at = NULL,
+                hide_stale_on = least(activity_card_jobs.hide_stale_on, activity_card_jobs.due_on)
             WHERE activity_card_jobs.due_on IS NOT NULL
         )
         UPDATE activity_card_backfill

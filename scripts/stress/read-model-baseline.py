@@ -320,17 +320,22 @@ async def run_home(state, client, db, fixture, *, parity_only=False):
     attempts = read('journey_started{journey:home}').get('count', 0)
     failed = read('journey_failed{journey:home}').get('passes', 0)
     dropped = read('dropped_iterations').get('count', 0)
-    content = read('first_content_ms{journey:home}')
+    probe_completion = read('first_content_ms{journey:home}')
+    content = read('home_visible_activity_ms')
     browser_failures = read('browser_failed{journey:home}').get('passes', 0)
     result = {
         'viewers': users, 'offered_per_second': users, 'attempts': attempts, 'failed': failed, 'dropped': dropped,
         'successful_per_second': (attempts - failed) / duration, 'k6_exit': code,
         'home_http_ms': read('journey_ms{journey:home}'), 'first_content_ms': content,
+        'probe_completion_ms': probe_completion,
         'browser_failures': browser_failures, 'editor_commits': committed,
         'imports': [dict(row) for row in imports], 'queue_before': before, 'queue_after': after,
         'route_cards': route_cards, 'activity_sql': activity_sql,
+        'browser_navigation_ms': {key: read(key) for key in metrics
+                                  if key.startswith('home_') and key.endswith('_ms')},
         'meets_one_second_target': content.get('p(95)', float('inf')) < 1000,
         'usable': ((failed + dropped) / (duration * users) < .01 and not browser_failures and
+                   content.get('count') == probe_completion.get('count') and
                    content.get('p(95)', float('inf')) < 2000 and after == before and code == 0),
     }
     (state / 'home-activity-results.json').write_text(json.dumps({**result, 'sql': sql, 'telemetry': stage.samples}))
