@@ -629,7 +629,7 @@
 
 ## 2.7.5 Home sidebar refresh
 
-**Status** Awaiting manual approval.
+**Status** Complete. The owner explicitly approved the deployed 2.7.5 checkpoint on 2026-12-04 and asked to continue.
 
 - Resumed from owner-approved 2.7.4 at [`c4eb0c12`](https://github.com/antipixelhd/AnyList/commit/c4eb0c12), with beta running [`9dafd453`](https://github.com/antipixelhd/AnyList/actions/runs/47434994954). The reference signed-in desktop and mobile direct visits and reloads rendered four progress cards, one upcoming release, 60 Following cards and an empty Playing shelf. First usable sidebar frames were 270–369 ms, with zero observed pending frames and no startup panel fetch. The data-change event read the combined panels and notifications. A structural replacement or editor commit reread the Home document, including page context and Following.
 - The candidate uses one current, owner-authorized sidebar read per refresh. The same Astro components render the initial Home and only the changed refresh sections. An unchanged snapshot returns HTTP 204. A request overtaken by a local edit cannot replace the mounted cards or editor state. The saved-editor refresh has no dependency on the Following response. No schema migration applies.
@@ -641,7 +641,14 @@
 - Initial Home still reads page context for the shell, the sidebar projection for owner progress, and the authorized Following feed. The normal sidebar refresh uses one backend statement for current session, panel policy and the projection. Unchanged refreshes use no browser body, compared with 5,880 standardized gzip bytes for the old panel JSON. Upcoming-only, Games-only and count-only fragments used 806, 379 and 243 bytes. A structural replacement formerly fetched the 37,263-byte Home document, with a preceding panel read on periodic detection. A progress-only fragment used 6,500 bytes and rendered the changed section server-side, compared with the old JSON and in-place progress patch. Backend JSON grew from 19,432 to 19,577 decoded bytes for the scoped preferences, while Home grew from 37,263 to 37,392 standardized gzip bytes. Parsing the sample and hashing its revisions took about 0.15 ms median in a local Node microbenchmark. This comparison measures requests and payload and does not establish a VPS CPU or throughput change.
 - Data-change notifications still make their own authorized refresh, and the shared Games editor runtime still refreshes current category membership and presentation after a game commit. These operations serve distinct data outside the sidebar. Following keeps its independent refresh and neither sidebar refresh reread it. Carry these shared calls into the [2.9 request ledger](2.9-verification.md). This milestone adds no provider demand or publication writes.
 - Browser traces, authenticated and anonymous response checks, size measurements, migrated tests, review and replay scripts are archived at `~/.local/share/anylist-stress-evidence/read-models/home-sidebar-062d8ddc/`. Verified manifest SHA-256 `1fe2ce691a06348cdea1d445a1b3a5efbf75f291208ab3016b2a909e7361d987`.
-- Owner inspection starts at [beta Home](https://beta.anylist.win/home). Sign in and reload. Expect Series in Progress, Upcoming releases, the Playing shelf if enabled, and Following to appear together. If you have an episode or game update to save, expect the sidebar to refresh in place with Following still visible. After explicit 2.7.5 approval, record the approval here and begin [2.7.6](2.7-home.md) by tracing the signed-in detail and Seasons journeys with the existing viewer-context data.
+- The owner reviewed [beta Home](https://beta.anylist.win/home) at deployed `062d8ddc` and explicitly approved 2.7.5. The handoff checkpoint is [`bd7f6edc`](https://github.com/antipixelhd/AnyList/commit/bd7f6edc). Continue with 2.7.6.
+
+## 2.7.6 Detail and Seasons session delivery
+
+**Status** In progress.
+
+- Resumed from the approved 2.7.5 checkpoint at `bd7f6edc`. The [delivery plan](2.7-home.md) compares one live session validation and a narrower Seasons response with the present page-context and title requests. The [approved viewer-state evidence](2.6.5-viewer-evidence.md) retained selective current overlays and viewer-scoped editor reuse. It did not persist the complete authorized page context or establish coverage for anonymous HTML with private overlays. Reuse its large and small account controls and the previous warm detail SQL evidence.
+- Next action is to trace the signed-in movie, series, Games and direct or in-page Seasons entry points, attribute API round trips and SQL per route, and identify which existing authorization and preference reads can be shared. No manual gate has opened for 2.7.6.
 
 ## 2.7.8 and 2.7.9 Refresh-gating design
 
