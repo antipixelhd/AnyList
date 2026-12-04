@@ -38,7 +38,7 @@ from schemas_contributors import (
     ContributorMediaScope, ContributorPage, ListScope, PersonCreditRole,
 )
 
-from core.tracking_access import catalog_access, profile_access, anime_is_visible
+from core.tracking_access import catalog_access, profile_access, anime_is_visible, require_catalog_access
 
 router = APIRouter()
 CategoryDB = Annotated[AsyncSession, Depends(get_db, scope="function")]
@@ -1452,13 +1452,6 @@ async def profile_stats(username: str, media_type: Literal["movie", "series", "a
             "activity":[{"month":month,**counts} for month,counts in sorted(activity.items())]}
 
 
-async def account_cinema_country(db, viewer):
-    if viewer is None:return None
-    from core.countries import country_code
-    value=await db.scalar(select(UserProfileData.country).where(UserProfileData.user_id==viewer.id))
-    return country_code(value) if isinstance(value,str) else None
-
-
 class BrowseContextItem(BaseModel):
     id: int | None = Field(None, gt=0)
     tmdb_id: int | None = Field(None, gt=0)
@@ -1529,13 +1522,14 @@ async def contributor_directory(
 
 @router.get('/browse/facets')
 @reader
-async def browse_facets(media_type: Literal['movie', 'series'] = 'movie', region: str | None = Query(None, pattern='^[A-Z]{2}$'), genres: Annotated[str, Query(max_length=200)] = '', db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
+async def browse_facets(response: Response, media_type: Literal['movie', 'series'] = 'movie', region: str | None = Query(None, pattern='^[A-Z]{2}$'), genres: Annotated[str, Query(max_length=200)] = '', db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from core.browse import GENRES, MOVIE_GENRES, TV_GENRES, local_providers
     from core import tmdb
-    await catalog_access(db, viewer)
-    country = region or await account_cinema_country(db, viewer)
-    region = country or 'US'
-    key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else None)
+    settings = await settings_store.screen_discovery_settings(db, viewer)
+    require_catalog_access(viewer, settings.allow_guests)
+    response.headers['Cache-Control'] = 'private, no-store'
+    region = region or settings.country or 'US'
+    key = settings.tmdb_key
     providers = []
     notice = None
     if key:
@@ -1552,7 +1546,7 @@ async def browse_facets(media_type: Literal['movie', 'series'] = 'movie', region
     options = [{'id': i, 'name': GENRES[i]} for i in sorted(allowed, key=lambda i: GENRES[i])]
     options.extend({'id': value, 'name': value[5:]} for value in browse_genres(genres) if isinstance(value, str))
     return {'genres': options, 'providers': providers, 'notice': notice,
-        'cinema_country':await account_cinema_country(db,viewer)}
+        'cinema_country':settings.country}
 
 
 def browse_genres(value: str) -> list[int | str]:
@@ -1581,19 +1575,15 @@ def browse_ids(value: str) -> list[int]:
 
 @router.get('/browse/sections')
 @reader
-async def browse_sections(media_type: Literal['movie', 'series'] = 'movie', region: str | None = Query(None, pattern='^[A-Z]{2}$'), min_score: Annotated[float, Query(ge=0, le=10)] = 0, unfiltered: Annotated[bool, Query()] = False, stream: Annotated[bool, Query()] = False, db: AsyncSession = Depends(get_db, scope="request"), viewer: User | None = Depends(get_optional_user_or_api_key)):
+async def browse_sections(response: Response, media_type: Literal['movie', 'series'] = 'movie', region: str | None = Query(None, pattern='^[A-Z]{2}$'), min_score: Annotated[float, Query(ge=0, le=10)] = 0, unfiltered: Annotated[bool, Query()] = False, stream: Annotated[bool, Query()] = False, db: AsyncSession = Depends(get_db, scope="request"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from core.browse import browse_sections as sections
-    from core.external_scores import effective_mdblist_key
-    await catalog_access(db, viewer)
-    country = region or await account_cinema_country(db, viewer)
-    region = country or 'US'
-    key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else None)
-    mdblist_key = await effective_mdblist_key(db, None) or (
-        await effective_mdblist_key(db, viewer.id) if viewer else None
-    )
-    options = dict(media_type=media_type, region=region,
-                              show_anime=await anime_is_visible(db), key=key, mdblist_key=mdblist_key,
-                              **await browse_result_filters(db, viewer, surface='popular', unfiltered=unfiltered),
+    settings = await settings_store.screen_discovery_settings(db, viewer)
+    require_catalog_access(viewer, settings.allow_guests)
+    response.headers['Cache-Control'] = 'private, no-store'
+    options = dict(media_type=media_type, region=region or settings.country or 'US',
+                              show_anime=settings.show_anime, key=settings.tmdb_key, mdblist_key=settings.mdblist_key,
+                              **browse_result_filters(settings.minimum_runtime, settings.excluded_categories,
+                                                      surface='popular', unfiltered=unfiltered),
                               unfiltered=unfiltered, min_score=min_score)
     if stream:
         from core.browse import iter_browse_sections
@@ -1613,7 +1603,7 @@ async def browse_sections(media_type: Literal['movie', 'series'] = 'movie', regi
 
 @router.get('/browse')
 @reader
-async def browse(q: str = Query('', max_length=200), media_type: Literal['movie', 'series'] = 'movie',
+async def browse(response: Response, q: str = Query('', max_length=200), media_type: Literal['movie', 'series'] = 'movie',
                  page: int = Query(1, ge=1, le=500), genres: str = Query('', max_length=200),
                  start: date | None = None, end: date | None = None, status: Literal['', 'airing', 'returning', 'finished', 'cancelled', 'upcoming', 'released'] = '',
                  provider: int | None = Query(None, ge=1), region: str | None = Query(None, pattern='^[A-Z]{2}$'),
@@ -1628,18 +1618,17 @@ async def browse(q: str = Query('', max_length=200), media_type: Literal['movie'
                  db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from core.browse import browse_page, MOVIE_GENRES, TV_GENRES
     from core.chronological_discovery import upcoming_request
-    from core.external_scores import effective_mdblist_key
     from core.browse_cursor import decode_search_cursor
     try:
         positions=decode_search_cursor(cursor)
     except ValueError:
         raise HTTPException(422,'Invalid search cursor') from None
-    await catalog_access(db, viewer)
+    settings = await settings_store.screen_discovery_settings(db, viewer)
+    require_catalog_access(viewer, settings.allow_guests)
+    response.headers['Cache-Control'] = 'private, no-store'
     if include_rereleases is None:
-        from models.users import UserSettings
-        settings = await db.scalar(select(UserSettings).where(UserSettings.user_id == viewer.id)) if viewer else None
-        include_rereleases = bool(settings and (settings.preferences or {}).get('include_rereleases', False))
-    country = region or await account_cinema_country(db, viewer)
+        include_rereleases = settings.include_rereleases
+    country = region or settings.country
     region = country or 'US'
     genre_ids = browse_genres(genres)
     allowed = MOVIE_GENRES if media_type == 'movie' else TV_GENRES
@@ -1647,19 +1636,16 @@ async def browse(q: str = Query('', max_length=200), media_type: Literal['movie'
         raise HTTPException(422, 'Check genres and release dates')
     if (media_type == 'movie' and status not in ('', 'released', 'upcoming')) or (media_type == 'series' and status == 'released'):
         raise HTTPException(422, 'Choose a status for this media type')
-    key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else None)
-    mdblist_key = await effective_mdblist_key(db, None) or (
-        await effective_mdblist_key(db, viewer.id) if viewer else None
-    )
     upcoming = upcoming_request({'status': status, 'sort': sort})
     try:
         return await browse_page(db, viewer, term=q.strip(), media_type=media_type, page=page, source=source, cursor=positions, event_view=timeline,
             season_context_size=None,
-            show_anime=await anime_is_visible(db), key=key, mdblist_key=mdblist_key, genres=genre_ids,
+            show_anime=settings.show_anime, key=settings.tmdb_key, mdblist_key=settings.mdblist_key, genres=genre_ids,
             start=start.isoformat() if start else None, end=end.isoformat() if end else None,
             status=status, provider=provider, region=region, sort=sort,
-            **await browse_result_filters(db, viewer, surface='upcoming' if upcoming else 'search' if q.strip() else sort,
-                                          unfiltered=unfiltered),
+            **browse_result_filters(settings.minimum_runtime, settings.excluded_categories,
+                                    surface='upcoming' if upcoming else 'search' if q.strip() else sort,
+                                    unfiltered=unfiltered),
             min_score=min_score, cinema=cinema and media_type=='movie', audience_curation=not unfiltered,
             include_returning=include_returning, include_rereleases=include_rereleases,
             cinema_country=country if cinema and media_type=='movie' else None)

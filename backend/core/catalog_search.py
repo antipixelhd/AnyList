@@ -27,12 +27,12 @@ async def result_filters(db, viewer):
     return result_filter_values(row.minimum_movie_runtime, row.excluded_categories) if row else result_filter_values(None, None)
 
 
-async def browse_result_filters(db, viewer, *, surface, unfiltered=False):
+def browse_result_filters(minimum_runtime, excluded_categories, *, surface, unfiltered=False):
     from core.discovery_policy import BROWSE_MIN_RUNTIME, screen_thresholds
 
     filters = {'min_runtime': 0, 'excluded_genres': []}
     if not unfiltered and surface != 'upcoming':
-        filters = await result_filters(db, viewer)
+        filters = result_filter_values(minimum_runtime, excluded_categories)
         if surface != 'search':
             filters['min_runtime'] = BROWSE_MIN_RUNTIME
     return {**filters, **screen_thresholds(surface, unfiltered=unfiltered)}

@@ -260,6 +260,73 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get('/auth/page-context?reuse_viewer=true')).status_code, expected)
             self.assertFalse(any(sql.startswith('SELECT') for sql in self.statements))
 
+    async def test_browse_uses_one_settings_read_and_current_profile_for_session_and_api_key(self):
+        from unittest.mock import AsyncMock, patch
+        from models import GlobalSettings, UserProfileData
+
+        profile = await self.db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.owner.id))
+        profile.country = 'DE'
+        profile.minimum_movie_runtime = 67
+        profile.excluded_categories = [99]
+        user_settings = await self.db.scalar(select(UserSettings).where(UserSettings.user_id == self.owner.id))
+        user_settings.tmdb_api_key = 'fixture-personal-tmdb'
+        user_settings.mdblist_api_key = 'fixture-personal-mdblist'
+        global_settings = await self.db.get(GlobalSettings, 1)
+        global_settings.tmdb_api_key = 'fixture-global-tmdb'
+        global_settings.mdblist_api_key = 'fixture-global-mdblist'
+        global_settings.show_anime = False
+        await self.db.commit()
+
+        path = '/tracking/browse?cinema=true&q=fixture'
+        with patch('core.browse.browse_page', new_callable=AsyncMock, return_value={'results': []}) as browse:
+            for headers in ({}, {'Authorization': '', 'X-Api-Key': self.owner.api_key}):
+                self.statements.clear()
+                response = await self.client.get(path, headers=headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.headers['cache-control'], 'private, no-store')
+                self.assertEqual(sum(sql.startswith('SELECT') for sql in self.statements), 2)
+                options = browse.await_args.kwargs
+                self.assertEqual(options['region'], 'DE')
+                self.assertEqual(options['cinema_country'], 'DE')
+                self.assertEqual(options['min_runtime'], 67)
+                self.assertEqual(options['excluded_genres'], [99])
+                self.assertTrue(options['include_rereleases'])
+                self.assertFalse(options['show_anime'])
+                self.assertEqual(options['key'], 'fixture-personal-tmdb')
+                self.assertEqual(options['mdblist_key'], 'fixture-global-mdblist')
+
+            changed = await self.client.patch('/tracking/preferences', json={'include_rereleases': False},
+                headers={'Authorization': 'Bearer ' + create_session_token(self.owner, oidc_auth_time=4)})
+            self.assertEqual(changed.status_code, 200, changed.text)
+            await self.get(path + '&region=US')
+            self.assertEqual(browse.await_args.kwargs['cinema_country'], 'US')
+            self.assertFalse(browse.await_args.kwargs['include_rereleases'])
+            await self.get(path + '&include_rereleases=true&unfiltered=true')
+            self.assertTrue(browse.await_args.kwargs['include_rereleases'])
+            self.assertEqual(browse.await_args.kwargs['excluded_genres'], [])
+
+            other = await self.client.get(path, headers={'Authorization': 'Bearer ' + create_session_token(self.friend)})
+            self.assertEqual(other.status_code, 200, other.text)
+            self.assertEqual(browse.await_args.kwargs['key'], 'fixture-global-tmdb')
+            self.assertEqual(browse.await_args.kwargs['region'], 'US')
+
+    async def test_browse_missing_global_settings_preserves_guest_and_account_fallbacks(self):
+        from unittest.mock import AsyncMock, patch
+        from models import GlobalSettings
+
+        global_settings = await self.db.get(GlobalSettings, 1)
+        await self.db.delete(global_settings)
+        user_settings = await self.db.scalar(select(UserSettings).where(UserSettings.user_id == self.owner.id))
+        user_settings.mdblist_api_key = 'fixture-personal-mdblist'
+        await self.db.commit()
+        with patch('core.browse.browse_page', new_callable=AsyncMock, return_value={'results': []}) as browse:
+            denied = await self.client.get('/tracking/browse', headers={'Authorization': ''})
+            self.assertEqual(denied.status_code, 401)
+            browse.assert_not_awaited()
+            await self.get('/tracking/browse')
+            self.assertEqual(browse.await_args.kwargs['mdblist_key'], 'fixture-personal-mdblist')
+            self.assertFalse(browse.await_args.kwargs['show_anime'])
+
     async def test_feed_keeps_the_existing_window_before_preference_filtering(self):
         now = datetime.utcnow()
         self.db.add_all([SyncReview(user_id=self.owner.id, kind='outbound_pending' if index < 100 else 'conflict',

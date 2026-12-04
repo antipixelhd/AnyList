@@ -4,12 +4,65 @@ Request lookups cache both present and missing values on the database session.
 Sync callers with an already-loaded UserSettings row resolve the global fallback
 afresh, preserving the lookup behavior of long-running jobs.
 """
-from sqlalchemy import select
+from dataclasses import dataclass, field
+
+from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from core.config import settings
+from core.countries import country_code
 from models.global_settings import GlobalSettings
-from models.users import UserSettings
+from models.profile import UserProfileData
+from models.users import User, UserSettings
+
+
+@dataclass(frozen=True)
+class ScreenDiscoverySettings:
+    """Settings for one authorized discovery request, including server-only keys."""
+
+    allow_guests: bool
+    show_anime: bool
+    country: str | None
+    minimum_runtime: int | None
+    excluded_categories: list[int] | None
+    include_rereleases: bool
+    tmdb_key: str | None = field(repr=False)
+    mdblist_key: str | None = field(repr=False)
+
+
+async def screen_discovery_settings(db: AsyncSession, viewer: User | None) -> ScreenDiscoverySettings:
+    # The anchor preserves one row for guests and installations without a global settings row.
+    anchor = select(literal(1).label('id')).subquery()
+    query = (select(GlobalSettings, anchor.c.id).select_from(anchor)
+             .outerjoin(GlobalSettings, GlobalSettings.id == anchor.c.id)
+             .options(load_only(GlobalSettings.enable_logged_out_navigation, GlobalSettings.show_anime,
+                                GlobalSettings.tmdb_api_key, GlobalSettings.mdblist_api_key)))
+    profile = vars(viewer).get('profile') if viewer else None
+    load_profile = viewer is not None and 'profile' not in vars(viewer)
+    if viewer:
+        query = query.outerjoin(UserSettings, UserSettings.user_id == viewer.id).add_columns(
+            UserSettings.tmdb_api_key.label('user_tmdb_key'), UserSettings.mdblist_api_key.label('user_mdblist_key'),
+            UserSettings.preferences['include_rereleases'].label('include_rereleases'))
+        if load_profile:
+            query = query.outerjoin(UserProfileData, UserProfileData.user_id == viewer.id).add_columns(
+                UserProfileData.country, UserProfileData.minimum_movie_runtime, UserProfileData.excluded_categories)
+    row = (await db.execute(query)).one()
+    global_settings = row[0]
+    profile_fields = row if load_profile else profile
+    country = profile_fields.country if profile_fields is not None else None
+    return ScreenDiscoverySettings(
+        allow_guests=bool(global_settings and global_settings.enable_logged_out_navigation),
+        show_anime=bool(global_settings and global_settings.show_anime),
+        country=country_code(country) if isinstance(country, str) else None,
+        minimum_runtime=profile_fields.minimum_movie_runtime if profile_fields is not None else None,
+        excluded_categories=profile_fields.excluded_categories if profile_fields is not None else None,
+        include_rereleases=bool(viewer and row.include_rereleases),
+        tmdb_key=(row.user_tmdb_key if viewer else None) or get_server_tmdb_key(global_settings),
+        # Discovery uses the shared ranking feed first. Personal score refresh uses its own precedence.
+        mdblist_key=(global_settings.mdblist_api_key if global_settings else None)
+            or (row.user_mdblist_key if viewer else None),
+    )
 
 
 def get_server_tmdb_key(global_settings: GlobalSettings | None) -> str | None:

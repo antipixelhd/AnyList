@@ -106,7 +106,11 @@ async def catalog_access(db, viewer):
     if viewer:
         return
     settings = await get_global_settings(db)
-    if not settings or not settings.enable_logged_out_navigation:
+    require_catalog_access(viewer, bool(settings and settings.enable_logged_out_navigation))
+
+
+def require_catalog_access(viewer, allow_guests: bool) -> None:
+    if viewer is None and not allow_guests:
         raise HTTPException(401, "Sign in to browse")
 
 
