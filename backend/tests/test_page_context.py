@@ -1,7 +1,7 @@
 """Real private page reads against the explicit disposable tracking database."""
 import os
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import event, literal_column, select
 
@@ -74,28 +74,101 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(actual['entries'][0]['entry']['progress'], 1)
         self.assertEqual(actual['entries'][0]['progress_season']['next_watch_id'], episodes[1].id)
         self.assertTrue(actual['entries'][0]['favorite'])
+        self.statements.clear()
+        combined = await self.get('/tracking/home/panels?games=false')
+        reads = [sql for sql in self.statements if not sql.startswith('SAVEPOINT')]
+        self.assertEqual(len(reads), 1, reads)
+        self.assertEqual(combined['progress'], actual)
+        self.assertEqual(combined['playing'], {'results': [], 'total': 0})
+
+        # A date-only release changes the next episode at the read-time boundary.
+        from core.home_panels import read
+        episodes[1].release_date = '2020-01-02'
+        await self.db.commit()
+        claims = (self.owner.id, self.owner.session_version)
+        before = await read(self.db, claims, screen=True, games=False, today=date(2020, 1, 1))
+        after = await read(self.db, claims, screen=True, games=False, today=date(2020, 1, 2))
+        self.assertIsNone(before['progress']['entries'][0]['progress_season']['next_watch_id'])
+        self.assertEqual(after['progress']['entries'][0]['progress_season']['next_watch_id'], episodes[1].id)
 
         settings.show_anime = True
         watching.status = 'completed'
         await self.db.commit()
         self.assertEqual(await self.get(path), {'entries': [], 'watching_count': 2})
+        self.assertEqual((await self.get('/tracking/home/panels'))['progress'], {'entries': [], 'watching_count': 2})
         self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.friend)
         self.assertEqual(await self.get(path), {'entries': [], 'watching_count': 0})
         self.client.headers.pop('Authorization')
         self.assertEqual((await self.client.get(path)).status_code, 401)
+        self.assertEqual((await self.client.get('/tracking/home/panels')).status_code, 401)
 
     async def test_home_upcoming_includes_planned_series_and_uses_show_metadata(self):
         self.show.tmdb_id = 901010
         self.show.tmdb_data = {'seasons': [{'season_number': 2, 'air_date': '2099-01-01'}]}
+        show = Show(tmdb_id=self.show.tmdb_id, title=self.show.title, tmdb_data={
+            'seasons': [{'season_number': 2, 'air_date': '2099-02-02', 'poster_path': '/season.jpg'}]})
         self.db.add_all([
             TrackedEntry(user_id=self.owner.id, media_id=self.show.id, status='planning'),
-            Show(tmdb_id=self.show.tmdb_id, title=self.show.title, tmdb_data={
-                'seasons': [{'season_number': 2, 'air_date': '2099-02-02', 'poster_path': '/season.jpg'}]}),
+            show,
         ])
         await self.db.commit()
         result = await self.get('/tracking/upcoming-seasons')
         self.assertEqual([(row['id'], row['release_date'], row['season_poster_path']) for row in result['results']],
                          [(self.show.id, '2099-02-02', '/season.jpg')])
+        self.assertEqual((await self.get('/tracking/home/panels'))['upcoming'], result)
+        from core.home_panels import read
+        later = await read(self.db, (self.owner.id, self.owner.session_version), screen=True, games=False,
+                           today=date(2099, 2, 3))
+        self.assertEqual(later['upcoming'], {'results': []})
+        show.tmdb_data = {'seasons': [{'season_number': 2, 'air_date': '2099-03-01'}]}
+        await self.db.commit()
+        current = (await self.get('/tracking/home/panels'))['upcoming']['results'][0]
+        self.assertEqual(current['release_date'], '2099-03-01')
+        self.assertTrue(current['season_artwork_fallback'])
+        show.tmdb_data = {'seasons': [{'season_number': 2, 'air_date': '20990302'}]}
+        await self.db.commit()
+        self.assertEqual((await self.get('/tracking/home/panels'))['upcoming']['results'][0]['release_date'], '2099-03-02')
+
+    async def test_home_panels_games_match_playing_shelf_and_require_current_approval(self):
+        from models.catalogue import CatalogueEntity
+        from models.games import GameEntry, GameFavorite
+        from routers.games import router as games_router
+
+        self.client._transport.app.include_router(games_router)
+        games = [CatalogueEntity(kind='game', name=f'Home Game {n}', attributes={'game_class': 'game'})
+                 for n in range(13)]
+        self.db.add_all(games)
+        await self.db.flush()
+        self.owner.games_access = True
+        entries = [GameEntry(user_id=self.owner.id, work_id=game.id, status='playing', total_seconds=9000)
+                   for game in games]
+        self.db.add_all(entries)
+        self.db.add(GameFavorite(user_id=self.owner.id, work_id=games[0].id))
+        await self.db.commit()
+
+        path = '/tracking/home/panels?screen=false'
+        self.statements.clear()
+        result = await self.client.get(path)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.headers['cache-control'], 'private, no-store')
+        self.assertEqual(len([s for s in self.statements if not s.startswith('SAVEPOINT')]), 1)
+        playing = result.json()['playing']
+        self.assertEqual(playing, await self.get('/tracking/games/playing?limit=12'))
+        self.assertEqual((len(playing['results']), playing['total']), (12, 13))
+        self.assertTrue(playing['results'][0]['favorite'])
+
+        entries[0].status = 'completed'
+        await self.db.commit()
+        result = (await self.get(path))['playing']
+        self.assertEqual(result['total'], 12)
+        self.assertNotIn(games[0].id, [row['subject']['catalogue_id'] for row in result['results']])
+
+        self.owner.games_access = False
+        await self.db.commit()
+        self.assertEqual((await self.get(path))['playing'], {'results': [], 'total': 0})
+        self.owner.session_version += 1
+        await self.db.commit()
+        self.assertEqual((await self.client.get(path)).status_code, 401)
 
     async def test_quiet_page_context_matches_existing_routes_with_one_read_and_no_writes(self):
         value = await self.get('/auth/page-context')

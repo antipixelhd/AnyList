@@ -654,10 +654,10 @@ async def upcoming_seasons_for_user(db: AsyncSession, user_id: int, today: date 
         .order_by(Media.title)
     )).unique().all()
 
-    results = []
-    for media, show in rows:
-        season = upcoming_season(_metadata_for(media, show), today)
-        if not season:
-            continue
-        results.append({**tracking_projection.media_data(media), **_season_art(media, season)})
-    return results
+    return [card for media, show in rows if (card := upcoming_season_card(media, show, today)) is not None]
+
+
+def upcoming_season_card(media, show, today):
+    season = upcoming_season(_metadata_for(media, show), today)
+    if season:
+        return {**tracking_projection.media_data(media), **_season_art(media, season)}

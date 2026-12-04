@@ -18,11 +18,14 @@ if(!Astro.locals.user)return Astro.redirect(shareLoginPath('/home'));
 const profile=`/user/${encodeURIComponent(Astro.locals.user.username)}`;
 const imageRoute='direct';
 const domains=await viewerMediaPreferences(Astro.locals);
+const showPlaying=domains.show_games&&!domains.list_categories?.game.categories.find(category=>category.id==='playing')?.hidden;
+const panelsPath=`home/panels?${new URLSearchParams({screen:String(domains.show_movies_series),games:String(showPlaying)})}`;
+const panels=domains.show_movies_series||showPlaying?tracker(panelsPath,Astro.locals.token):null;
 const [activityResult,progressResult,upcomingResult,gamesResult,gameActivityResult]=await Promise.allSettled([
   domains.show_movies_series?tracker('activity',Astro.locals.token):Promise.resolve({results:[]}),
-  domains.show_movies_series?tracker('home/progress',Astro.locals.token):Promise.resolve({entries:[],watching_count:0}),
-  domains.show_movies_series?tracker('upcoming-seasons',Astro.locals.token):Promise.resolve({results:[]}),
-  domains.show_games?tracker('games/playing?limit=12',Astro.locals.token):Promise.resolve({results:[],total:0}),
+  domains.show_movies_series?panels!.then(value=>value.progress,()=>tracker('home/progress',Astro.locals.token)):Promise.resolve({entries:[],watching_count:0}),
+  domains.show_movies_series?panels!.then(value=>value.upcoming,()=>tracker('upcoming-seasons',Astro.locals.token)):Promise.resolve({results:[]}),
+  showPlaying?panels!.then(value=>value.playing,()=>tracker('games/playing?limit=12',Astro.locals.token)):Promise.resolve({results:[],total:0}),
   domains.show_games?tracker('games/activity',Astro.locals.token):Promise.resolve({results:[]}),
 ]);
 activities=mergeActivityFeeds([activityResult.status==='fulfilled'?activityResult.value.results:[],gameActivityResult.status==='fulfilled'?gameActivityResult.value.results:[]]).map(activityPresentation);
@@ -69,7 +72,7 @@ const upcomingSeasonCards=upcomingSeasons.map((entry:any)=>({
         </div>
       </article>)}</div> : <p class="series-progress-empty" data-upcoming-empty>Tracked series with confirmed upcoming season dates will appear here.</p>}
     </section></section>}
-    {domains.show_games&&!domains.list_categories?.game.categories.find(category=>category.id==='playing')?.hidden&&<section class="home-playing-games" data-playing-games data-show-achievements={String(domains.show_game_achievements)} data-playing-revisions={gamesResult.status==='fulfilled'?JSON.stringify([playingGamesTotal,playingGames.map((entry:any)=>[entry.subject.catalogue_id,entry.revision])]):undefined}><div class="section-heading"><h2>{categoryName(domains.list_categories?.game||defaultGameCategories(),'playing')}</h2>{playingGamesTotal>0&&<a href={`${profile}/games?status=playing`}>View all</a>}</div>{gamesResult.status==='rejected'?<p class="series-progress-empty" role="status">Games are temporarily unavailable.</p>:playingGames.length?<div class="series-progress-grid">{playingGames.map((entry:any)=><GameProgressCard entry={entry} showAchievements={domains.show_game_achievements}/>)}</div>:<p class="series-progress-empty">Games you mark as {categoryName(domains.list_categories?.game||defaultGameCategories(),'playing')} will appear here.</p>}</section>}
+    {showPlaying&&<section class="home-playing-games" data-playing-games data-show-achievements={String(domains.show_game_achievements)} data-playing-revisions={gamesResult.status==='fulfilled'?JSON.stringify([playingGamesTotal,playingGames.map((entry:any)=>[entry.subject.catalogue_id,entry.revision])]):undefined}><div class="section-heading"><h2>{categoryName(domains.list_categories?.game||defaultGameCategories(),'playing')}</h2>{playingGamesTotal>0&&<a href={`${profile}/games?status=playing`}>View all</a>}</div>{gamesResult.status==='rejected'?<p class="series-progress-empty" role="status">Games are temporarily unavailable.</p>:playingGames.length?<div class="series-progress-grid">{playingGames.map((entry:any)=><GameProgressCard entry={entry} showAchievements={domains.show_game_achievements}/>)}</div>:<p class="series-progress-empty">Games you mark as {categoryName(domains.list_categories?.game||defaultGameCategories(),'playing')} will appear here.</p>}</section>}
   </aside><section class="activity-stream" aria-labelledby="activity-heading" data-activity-feed data-show-movies-series={String(domains.show_movies_series)} data-show-games={String(domains.show_games)}><div class="section-heading"><h2 id="activity-heading">Activity</h2><span>Following</span></div>
   <p class="section-empty" role="status" data-activity-refresh-status hidden={!activityFailures||!!error}>Some activity is temporarily unavailable.</p>
   {error?<p class="error-message" role="alert" data-activity-error>{error}</p>:activities.length?activities.map(a=><ActivityCard activity={a} showUser/>):<div class="empty-state" data-activity-empty><span class="empty-symbol"><Icon name="play" /></span><h2>Your following feed is quiet</h2><p>Follow public profiles to see their tracking updates here. Your own updates live on your profile.</p><a class="button-primary" href={`${profile}/social?section=search#social-search-input`}>Find people</a></div>}
@@ -97,15 +100,10 @@ import {editorStore, type EditorTitle} from '../lib/editor-store';
 import {showActionFailure} from '../lib/action-failure';
 
 let homeProgressListeners: AbortController | undefined;
-let homeSeriesRefresh: VisibleRefreshHandle | undefined;
-let homeUpcomingRefresh: VisibleRefreshHandle | undefined;
-let homeGamesRefresh:VisibleRefreshHandle|undefined;
+let homePanelsRefresh: VisibleRefreshHandle | undefined;
 function initializeHomeProgress() {
-  homeSeriesRefresh?.stop();
-  homeSeriesRefresh = undefined;
-  homeUpcomingRefresh?.stop();
-  homeUpcomingRefresh = undefined;
-  homeGamesRefresh?.stop();homeGamesRefresh=undefined;
+  homePanelsRefresh?.stop();
+  homePanelsRefresh = undefined;
   homeProgressListeners?.abort();
   if(!document.querySelector('.home-dashboard'))return;
   homeProgressListeners = new AbortController();
@@ -133,15 +131,8 @@ function initializeHomeProgress() {
     },
   });
   const grid = document.querySelector<HTMLElement>('[data-progress-grid]') || document.createElement('div');
-  const upcomingGrid = document.querySelector<HTMLElement>('[data-upcoming-grid]');
+  const upcomingPanel = document.querySelector<HTMLElement>('[data-upcoming-releases]');
   const gameShelf=document.querySelector<HTMLElement>('[data-playing-games]');
-  if(gameShelf)homeGamesRefresh=startVisibleRefresh({intervalMs:60_000,wakeIntervalMs:60_000,refresh:async refreshSignal=>{
-    if(document.querySelector('dialog[open]'))return;
-    const response=await fetch('/api/proxy/tracking/games/playing?limit=12',{cache:'no-store',signal:refreshSignal});if(!response.ok)return;
-    const data=await response.json();
-    const expected=JSON.stringify([data.total,data.results.map((entry:any)=>[entry.subject.catalogue_id,entry.revision])]);
-    if(expected!==gameShelf.dataset.playingRevisions)await refreshPanels();
-  }});
 
   const positionDetails = () => document.querySelectorAll<HTMLElement>('.series-progress-grid .progress-card')
     .forEach(card=>placeProgressCardDetails(card));
@@ -259,7 +250,7 @@ function initializeHomeProgress() {
       if(nextId&&!finishesSeries){
         const summary=await editorStore.prepareSeries(title.id!,signal);
         const next=summary.seasons.flatMap(season=>season.episodes).find(episode=>episode.id===nextId&&!episode.watched);
-        if(!next){void homeSeriesRefresh?.refresh();return;}
+        if(!next){void homePanelsRefresh?.refresh();return;}
         await editorStore.write(title,{series_editor:{order:summary.order,revision:summary.revision,
           action:'episode',episode_id:next.id}},{progress});
       }else await editorStore.write(title,{progress});
@@ -270,14 +261,16 @@ function initializeHomeProgress() {
   }, {signal}));
 
   const dashboard = document.querySelector<HTMLElement>('.home-dashboard');
-  if (!dashboard) return;
-  homeSeriesRefresh = startVisibleRefresh({intervalMs:60_000,wakeIntervalMs:60_000, refresh:async refreshSignal => {
+  if (!dashboard || (!upcomingPanel && !gameShelf)) return;
+  const panelsQuery=new URLSearchParams({screen:String(!!upcomingPanel),games:String(!!gameShelf)});
+  homePanelsRefresh = startVisibleRefresh({intervalMs:60_000,wakeIntervalMs:60_000, refresh:async refreshSignal => {
     if (editorStore.hasPendingWrites() || grid.querySelector('[data-updating="true"]')) return;
     const revision=progressRevision;
-    const response = await fetch('/api/proxy/tracking/home/progress', {cache:'no-store',signal:refreshSignal});
+    const response = await fetch(`/api/proxy/tracking/home/panels?${panelsQuery}`, {cache:'no-store',signal:refreshSignal,priority:'low'});
     if (!response.ok) return;
-    const {entries: series, watching_count: watchingCount} = await response.json();
+    const {progress, upcoming, playing} = await response.json();
     if(signal.aborted||refreshSignal.aborted||revision!==progressRevision||editorStore.hasPendingWrites()||grid.querySelector('[data-updating="true"]'))return;
+    const {entries: series, watching_count: watchingCount} = progress;
     if (!Array.isArray(series) || !Number.isInteger(watchingCount)) return;
     dashboard.dataset.watchingCount = String(watchingCount);
     const browse = dashboard.querySelector<HTMLElement>('[data-find-title]');
@@ -297,31 +290,25 @@ function initializeHomeProgress() {
       syncCardProgress(card,entry);
     }
     updateCountdowns();
-  }});
-  if(upcomingGrid)homeUpcomingRefresh = startVisibleRefresh({intervalMs:60_000,wakeIntervalMs:60_000, refresh:async refreshSignal => {
-    const response = await fetch('/api/proxy/tracking/upcoming-seasons', {cache:'no-store',signal:refreshSignal});
-    if (!response.ok) return;
-    const results = (await response.json()).results;
-    if (!Array.isArray(results)) return;
-    const actual = Array.from(upcomingGrid?.querySelectorAll<HTMLElement>('[data-upcoming-card]') || []).map(card => [
+    const actual = Array.from(upcomingPanel?.querySelectorAll<HTMLElement>('[data-upcoming-card]') || []).map(card => [
       card.dataset.mediaId, card.dataset.seasonNumber, card.dataset.releaseDate, card.dataset.seasonPoster,
       card.dataset.artworkFallback, card.dataset.artworkRetry,
     ].join('|')).sort();
-    const expected = results.map((entry:any) => [
+    const expected = upcoming.results.map((entry:any) => [
       String(entry.id), String(entry.season_number), String(entry.release_date || ''), String(entry.season_poster_path || ''),
       String(entry.season_artwork_fallback === true), String(entry.artwork_retry === true),
     ].join('|')).sort();
-    if (actual.length !== expected.length || actual.some((signature,index) => signature !== expected[index])) await refreshPanels();
+    const upcomingChanged=upcomingPanel&&(actual.length!==expected.length||actual.some((signature,index)=>signature!==expected[index]));
+    const playingRevision=JSON.stringify([playing.total,playing.results.map((entry:any)=>[entry.subject.catalogue_id,entry.revision])]);
+    const playingChanged=gameShelf&&!document.querySelector('dialog[open]')&&playingRevision!==gameShelf.dataset.playingRevisions;
+    if (upcomingChanged||playingChanged) await refreshPanels();
   }});
   document.addEventListener('anylist:data-changed', () => {
     progressRevision++;
-    void homeSeriesRefresh?.refresh();
-    void homeUpcomingRefresh?.refresh();
+    void homePanelsRefresh?.refresh();
   }, {signal});
   document.addEventListener('anylist:editor-committed', event => {
-    const title=(event as CustomEvent<{title:EditorTitle}>).detail.title;
-    void (async () => { if(title.type!=='game')await homeSeriesRefresh?.refresh(); if (!signal.aborted) await refreshPanels(); })();
-    if(title.type!=='game')void homeUpcomingRefresh?.refresh();
+    void refreshPanels();
   }, {signal});
 }
 document.addEventListener('astro:page-load', initializeHomeProgress);

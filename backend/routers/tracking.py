@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from db import get_db
-from dependencies import get_current_user, get_current_user_or_api_key, get_tracking_write_user, get_optional_user, get_optional_user_or_api_key
+from dependencies import get_current_user, get_current_user_or_api_key, get_tracking_write_user, get_optional_user, get_optional_user_or_api_key, oauth2_scheme, strict_session_claims
 from core.tracking_rules import TrackingStatus, normalize_score, effective_score, default_dates
 from core.status_provenance import mark_status_change
 from core.series_editor import SeriesEditorContext, SeriesEditorPatch, editor_context as series_editor_context, editor_summary
@@ -1205,6 +1205,16 @@ async def profile_list(username: str, media_type: Literal["movie", "series", "al
 ScreenListDB = Annotated[AsyncSession, Depends(get_db, scope="function")]
 ScreenListViewer = Annotated[User | None, Depends(get_optional_user_or_api_key)]
 ScreenListScope = Literal['movie', 'series', 'all']
+
+
+@router.get('/home/panels')
+@reader
+async def home_panels(db: ScreenListDB, token: Annotated[str, Depends(oauth2_scheme)], response: Response,
+                      screen: bool = True, games: bool = True) -> dict:
+    from core import home_panels as panels
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    return await panels.read(db, strict_session_claims(token), screen=screen, games=games)
 
 
 @router.get('/home/progress')

@@ -46,13 +46,21 @@ async def episode_history(db, user_id, metadata):
         imported_ids.update(data.get('tracking_import_episode_media_ids') or [])
     filters = [column == any_(literal(list(ids), type_=ARRAY(Integer))) for column, ids in (
         (Media.tmdb_id, tmdb_ids), (Media.tvdb_id, tvdb_ids), (Media.id, imported_ids)) if ids]
+    rows = (await db.execute(episode_history_query(user_id).where(or_(*filters)))).all() if filters else []
+    return episode_history_index(rows)
+
+
+def episode_history_query(user_id):
     imported = Media.tmdb_data['tracking_import_released'].as_boolean()
     watched = select(WatchEvent.id).where(WatchEvent.user_id == user_id, WatchEvent.media_id == Media.id,
         WatchEvent.completed.is_(True)).exists()
-    rows = (await db.execute(select(Media.id, Media.tmdb_id, Media.tvdb_id, Media.season_number,
+    return (select(Media.id, Media.tmdb_id, Media.tvdb_id, Media.season_number,
         Media.episode_number, Media.release_date, imported.label('imported'), watched.label('watched'))
-        .where(Media.media_type == MediaType.episode, Media.season_number > 0, or_(*filters),
-               or_(Media.release_date.is_not(None), imported.is_(True))))).all() if filters else []
+        .where(Media.media_type == MediaType.episode, Media.season_number > 0,
+               or_(Media.release_date.is_not(None), imported.is_(True))))
+
+
+def episode_history_index(rows):
     by_id, by_tmdb, by_tvdb = {}, {}, {}
     for row in rows:
         by_id[row.id] = row
@@ -81,7 +89,7 @@ async def completed_movies(db, user_id, ids):
         WatchEvent.media_id == any_(literal(ids, type_=ARRAY(Integer))), WatchEvent.completed.is_(True)).distinct())) if ids else set()
 
 
-def window_card_overlays(query, user_id, scope, owner):
+def window_card_overlays(query, user_id, scope, owner, *, library_rows=True):
     if scope != 'series':
         completed = select(WatchEvent.id).where(WatchEvent.user_id == user_id,
             WatchEvent.media_id == Media.id, WatchEvent.completed.is_(True)).exists()
@@ -96,7 +104,7 @@ def window_card_overlays(query, user_id, scope, owner):
             CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)),
             CollectionFile.connection_id.is_not(None)).exists()
         query = query.add_columns(available.label('library_available'),
-            case((available, func.coalesce(intent, observed)), else_=False).label('library_desired'))
+            case((and_(library_rows, available), func.coalesce(intent, observed)), else_=False).label('library_desired'))
     return query
 
 
@@ -185,6 +193,16 @@ def profile_entry(tracked, media, favorite, owner, episodes, movie_completed, se
             entry['has_season_ratings'] = bool(season_ratings or any(
                 int(number) > 0 and score and score > 0 for number, score in (tracked.season_scores or {}).items()))
         project_series(entry, media, episodes, today, owner, latest_activity=tracked.latest_episode_activity)
+    return entry
+
+
+def watching_series_entry(tracked, media, favorite, episodes, today, *, library_available, library_desired):
+    from core.tracking_editor import apply_editor_context
+
+    entry = profile_entry(tracked, media, favorite, True, episodes, False, False, today)
+    apply_editor_context(entry, media, tracked, favorite, available=library_available,
+                         desired=library_desired, include_background=True)
+    entry['entry'].update(progress=entry['progress'], season_position=entry.get('season_position'))
     return entry
 
 
