@@ -19,7 +19,8 @@ const generalPages: Record<string, string> = {
 /** Bump when rendering or preview delivery changes invalidate messenger images. */
 export const SHARE_IMAGE_REVISION = '2026-10-22-game-contributors';
 export function shareImagePath(path: string): string {
-  return `/api/proxy/sharing/image?${new URLSearchParams({path, v: SHARE_IMAGE_REVISION})}`;
+  const revision = /^\/games\/\d+$/.test(path) ? '2026-12-04-game-hero-thumbnail' : SHARE_IMAGE_REVISION;
+  return `/api/proxy/sharing/image?${new URLSearchParams({path, v: revision})}`;
 }
 
 export function generalSharePage(pathname: string, search = ''): {path: string; title: string} | null {

@@ -82,6 +82,36 @@ class ShareAsyncTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(await preview.fetch_image('https://example.com/x'))
             client.assert_not_called()
 
+    async def test_game_backdrop_prefers_the_small_hero_and_tries_the_scene_only_on_failure(self):
+        hero = 'https://cdn2.steamgriddb.com/hero/d1fcdf15cb97c47d0ed1e1e10773ae36.png'
+        thumb = 'https://cdn2.steamgriddb.com/hero_thumb/d1fcdf15cb97c47d0ed1e1e10773ae36.jpg'
+        scene = 'https://images.igdb.com/igdb/image/upload/t_1080p/ar1481.jpg'
+        artwork = {'backdrop': hero, 'backdrop_mobile': scene.replace('t_1080p', 't_thumb')}
+        card = preview.game_card({'title': 'Game with known art', **artwork})
+        self.assertEqual(card['background'], thumb)
+        self.assertEqual(card['background_fallback'], scene)
+
+        for thumbnail in ('available', 'missing', 'stalled'):
+            async def fetch(url):
+                if url == thumb:
+                    if thumbnail == 'stalled':
+                        await asyncio.Event().wait()
+                    return b'thumb' if thumbnail == 'available' else None
+                return b'scene' if url == scene else None
+
+            preview._images.clear()
+            with (patch.object(preview, 'fetch_image', AsyncMock(side_effect=fetch)) as read,
+                  patch.object(preview, 'render_card', return_value=b'jpeg') as render,
+                  patch.object(preview, '_PRIMARY_BACKGROUND_TIMEOUT', .05)):
+                await preview.image_bytes(card)
+                await preview.image_bytes(card)
+                render.assert_called_once_with(card, None, b'thumb' if thumbnail == 'available' else b'scene')
+                self.assertEqual(read.await_count, 2 if thumbnail == 'available' else 3)
+                self.assertFalse(any(call.args == (hero,) for call in read.await_args_list))
+
+        hero_only = preview.game_card({'title': 'No scene', 'backdrop': hero})
+        self.assertEqual(hero_only['background_fallback'], hero)
+
     async def test_concurrent_images_share_one_render_and_cache(self):
         card = {'kind':'media','title':'Film'}
         with patch.object(preview, 'fetch_image', AsyncMock(return_value=None)), patch.object(preview, 'render_card', return_value=b'jpeg') as render:

@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {SHARE_IMAGE_REVISION, shareImagePath, crawlerShareResponse, generalSharePage, loginSharePage, loginShareIdentity, shareMetadata, shareLoginPath, sharePagePath, sharePath, mediaShareDescription} from '../src/lib/share-preview.ts';
 
+test('game embeds revision-bust their JPEG URL independently of other previews',()=>{
+  const image = (path)=>new URL(shareImagePath(path),'https://anylist.test').searchParams;
+  assert.equal(image('/games/194').get('path'),'/games/194');
+  assert.notEqual(image('/games/194').get('v'),SHARE_IMAGE_REVISION);
+  assert.equal(image('/title/194').get('v'),SHARE_IMAGE_REVISION);
+});
+
 test('Games statistics share identity retains its approved-access boundary and only safe destination state',async()=>{
   const path='/user/alex/stats/games';
   assert.equal(sharePath(path),path);
@@ -83,7 +90,8 @@ test('messaging crawlers get custom metadata directly without a login redirect',
     assert.ok(html.includes('property="og:title" content="A title &lt;script&gt; &amp; &quot;quoted&quot;"'));
     assert.ok(html.includes('/api/proxy/sharing/image?path='));
     assert.ok(html.includes('name="twitter:image"'));
-    assert.ok(html.includes(`v=${SHARE_IMAGE_REVISION}`));
+    const image = new URL(shareImagePath(sharePath(path)), 'https://anylist.test');
+    assert.ok(html.includes(`property="og:image" content="${image.href.replaceAll('&', '&amp;')}"`));
     assert.ok(!html.includes('secret'));
     assert.ok(!html.includes('/login'));
   }

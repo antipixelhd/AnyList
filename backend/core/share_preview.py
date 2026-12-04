@@ -28,6 +28,8 @@ _pending = {}
 _slots = asyncio.Semaphore(2)
 MAX_IMAGES = 64
 MAX_BYTES = 16 * 1024 * 1024
+MAX_ART_BYTES = 4_000_000
+_PRIMARY_BACKGROUND_TIMEOUT = 1.5
 _BUILD_LOCK = text('SELECT pg_try_advisory_xact_lock(:namespace, :id)')
 
 
@@ -95,10 +97,21 @@ def game_preview_artwork(url, *, landscape=False):
 
 
 def game_card(data):
+    from core.game_artwork import hero_thumbnail
+
+    backdrop = data.get('backdrop')
+    scene = data.get('backdrop_mobile')
+    thumbnail = hero_thumbnail(backdrop or scene)
+    background = thumbnail or game_preview_artwork(backdrop or scene, landscape=True)
+    fallback = hero_thumbnail(scene) or game_preview_artwork(scene, landscape=True)
     card = media_card({'type': 'game', 'title': data['title'], 'game_class': data.get('game_class'),
                        'year': data.get('year'), 'genres': data.get('genres', []),
                        'poster': game_preview_artwork(data.get('poster')),
-                       'backdrop': game_preview_artwork(data.get('backdrop'), landscape=True)})
+                       'backdrop': background})
+    if fallback and fallback != background:
+        card['background_fallback'] = fallback
+    elif thumbnail:
+        card['background_fallback'] = backdrop or scene
     ratings = data.get('game_ratings') or {}
     if overall := ratings.get('all_time'):
         value = f"{overall['positive'] / overall['total']:.0%}"
@@ -287,10 +300,13 @@ async def fetch_image(url):
                 async with client.stream('GET', pinned, headers={'Host':parsed.hostname}, extensions={'sni_hostname':parsed.hostname}) as response:
                     if response.status_code != 200 or not response.headers.get('content-type', '').startswith('image/'):
                         return None
+                    size = response.headers.get('content-length', '')
+                    if size.isdecimal() and len(size) < 16 and int(size) > MAX_ART_BYTES:
+                        return None
                     content = bytearray()
                     async for chunk in response.aiter_bytes():
                         content.extend(chunk)
-                        if len(content) > 4_000_000:
+                        if len(content) > MAX_ART_BYTES:
                             return None
                     return bytes(content)
     except (OSError, ValueError, httpx.HTTPError, TimeoutError):
@@ -321,7 +337,21 @@ async def image_bytes(card, avatar=None):
                         try:return path.read_bytes() if not path.is_symlink() and path.stat().st_size<=5*1024*1024 else None
                         except OSError:return None
                     return await asyncio.to_thread(read)
-                return await fetch_image(card.get('background'))
+                background_url = card.get('background')
+                fallback = card.get('background_fallback')
+                if not fallback:
+                    return await fetch_image(background_url)
+                try:
+                    async with asyncio.timeout(3):
+                        try:
+                            background = await asyncio.wait_for(fetch_image(background_url), _PRIMARY_BACKGROUND_TIMEOUT)
+                        except TimeoutError:
+                            background = None
+                        if background is None:
+                            background = await fetch_image(fallback)
+                        return background
+                except TimeoutError:
+                    return None
             primary, background = await asyncio.gather(fetch_image(card.get('primary')), background_image())
             if avatar:
                 try:

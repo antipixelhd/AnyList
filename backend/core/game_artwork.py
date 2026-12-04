@@ -136,6 +136,10 @@ def list_editor_hero(work, source):
     # Older projections, and alternate pins, may have only the ranked original.
     # The CDN keys wide thumbnails by the same hash. JPEG is a best-effort
     # legacy candidate and the client retains the existing fallback artwork.
+    return hero_thumbnail(source)
+
+
+def hero_thumbnail(source):
     if asset_url(source):
         match = re.fullmatch(r'/(?:file/sgdb-cdn/)?hero/([a-f0-9]{32})\.(?:png|jpe?g|webp)', urlsplit(source).path)
         if match:
