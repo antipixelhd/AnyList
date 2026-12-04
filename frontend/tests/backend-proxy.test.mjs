@@ -6,6 +6,40 @@ function context(method = 'GET', headers = {}, query = '', locals = {}) {
   return { params: { path: 'media/example' }, request: new Request(`http://localhost/api/proxy/media/example${query}`, { method, headers }), locals };
 }
 
+test('only successful anonymous media preview JPEGs opt in to Cloudflare caching', async t => {
+  const title = 'path=%2Ftitle%2F457';
+  const cases = [
+    { query: title, eligible: true },
+    { query: 'path=%2Fgames%2F194&v=artwork-2', eligible: true },
+    { query: 'path=%2Fuser%2Falex' },
+    { query: 'path=%2Factor%2F123' },
+    { query: `${title}&path=%2Fuser%2Falex` },
+    { query: `${title}&v=first&v=second` },
+    { query: `${title}&token=fixture` },
+    { query: title, headers: { Cookie: 'theme=dark' } },
+    { query: title, headers: { Authorization: 'Bearer fixture' } },
+    { query: title, headers: { 'X-Api-Key': 'fixture' } },
+    { query: title, locals: { token: 'fixture' } },
+    { query: title, responseHeaders: { 'Set-Cookie': 'token=fixture' } },
+    { query: title, responseHeaders: { 'Content-Type': 'text/html' } },
+    { query: title, status: 404 },
+    { query: title, status: 503 },
+  ];
+  let upstream;
+  t.mock.method(globalThis, 'fetch', async () => upstream);
+  for (const {query, eligible, headers, locals = {}, responseHeaders, status = 200} of cases) {
+    const request = new Request(`https://anylist.test/api/proxy/sharing/image?${query}`, {headers});
+    upstream = new Response('fixture', {status, headers: {
+      'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', ...responseHeaders,
+    }});
+    const response = await GET({request, params: {path: 'sharing/image'}, locals});
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.equal(response.headers.get('Cloudflare-CDN-Cache-Control'), eligible ? 'public, s-maxage=86400' : null,
+      JSON.stringify({query, headers, locals, responseHeaders, status}));
+  }
+});
+
 test('credit revision waits forward cancellation without changing ordinary proxy reads',async t=>{
   const controller=new AbortController();
   const request=new Request('http://localhost/api/proxy/tracking/games/works/7/credits?revision=known',{signal:controller.signal});

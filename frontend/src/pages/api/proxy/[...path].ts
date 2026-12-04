@@ -13,10 +13,10 @@ const ALLOWED_REDIRECT_HOSTS = new Set(["image.tmdb.org", "artworks.thetvdb.com"
 
 async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Promise<Response> {
   const path = params.path ?? "";
-  const search = new URL(request.url).search;
+  const {search, searchParams} = new URL(request.url);
   const backendUrl = `${BACKEND}/${path}${search}`;
   const creditWait=request.method==='GET'&&/^tracking\/games\/works\/[1-9]\d*\/credits$/.test(path)
-    &&new URL(request.url).searchParams.has('revision');
+    &&searchParams.has('revision');
 
   const forwardHeaders = new Headers();
 
@@ -26,7 +26,7 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
       forwardHeaders.set("Authorization", auth);
     } else {
       // Video elements use query tokens or the session selected by middleware (verified by the backend).
-      const tokenQuery = new URL(request.url).searchParams.get("token");
+      const tokenQuery = searchParams.get("token");
       if (tokenQuery) {
         forwardHeaders.set("Authorization", `Bearer ${tokenQuery}`);
       } else {
@@ -123,6 +123,15 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
   for (const h of ["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "X-Accel-Buffering"]) {
     const v = res.headers.get(h);
     if (v) responseHeaders.set(h, v);
+  }
+
+  if (path === 'sharing/image' && request.method === 'GET' && res.status === 200 && resCt === 'image/jpeg'
+      && !res.headers.has('Set-Cookie') && !request.headers.has('Cookie') && !request.headers.has('Authorization')
+      && !forwardHeaders.has('Authorization') && !forwardHeaders.has('X-Api-Key')
+      && searchParams.getAll('path').length === 1 && searchParams.getAll('v').length <= 1
+      && [...searchParams.keys()].every(key => key === 'path' || key === 'v')
+      && /^\/(?:title|games)\/[1-9]\d{0,9}\/?$/.test(searchParams.get('path') ?? '')) {
+    responseHeaders.set('Cloudflare-CDN-Cache-Control', 'public, s-maxage=86400');
   }
 
   return new Response(request.method === 'HEAD' ? null : res.body, { status: res.status, headers: responseHeaders });
