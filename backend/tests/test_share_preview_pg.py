@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import event, select, text
+from sqlalchemy import delete, event, select, text
 import test_statistics_pg as fixture
 from core import movie_read_model, read_models
 from core import share_preview as preview
@@ -77,6 +77,9 @@ class ShareDatabaseTests(unittest.IsolatedAsyncioTestCase):
         for endpoint in ['metadata', 'image']:
             response = await self.client.get(f'/sharing/{endpoint}', params={'path':f'/title/{self.media_id}'})
             self.assertEqual(response.status_code, 401)
+        async with self.Session.begin() as db:
+            await db.execute(delete(GlobalSettings).where(GlobalSettings.id == 1))
+        self.assertEqual((await self.client.get('/sharing/metadata', params={'path': '/title/2147483647'})).status_code, 401)
 
     async def test_screen_card_reuses_published_detail_then_tracks_source_changes(self):
         await self.install_screen_projections()
@@ -117,7 +120,7 @@ class ShareDatabaseTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
         self.assertEqual(warm.json(), cold.json())
-        self.assertEqual(len(queries), 2)
+        self.assertEqual(len(queries), 1)
         print(f'Settled crawler metadata SQL {live_count} -> {len(queries)}')
         async with self.Session.begin() as db:
             document = await read_models.read_document(db, share_key, allow_stale=False)
@@ -136,7 +139,9 @@ class ShareDatabaseTests(unittest.IsolatedAsyncioTestCase):
             media = await db.get(Media, self.media_id)
             media.tmdb_data = {'genres': ['Animation'], 'original_language': 'ja'}
             (await db.get(GlobalSettings, 1)).show_anime = False
-        self.assertEqual((await self.client.get('/sharing/metadata', params=params)).status_code, 404)
+        for endpoint in ('metadata', 'image'):
+            self.assertEqual((await self.client.get(f'/sharing/{endpoint}', params=params)).status_code, 404)
+        self.assertEqual((await self.client.get('/sharing/metadata', params={'path': '/title/2147483647'})).status_code, 404)
 
     async def test_correction_racing_first_screen_publication_rejects_the_outdated_card(self):
         await self.install_screen_projections()
@@ -222,7 +227,7 @@ class ShareDatabaseTests(unittest.IsolatedAsyncioTestCase):
         for result in (reference, fallback, prepared):
             self.assertEqual([row[1:] for row in result], [(2, 1), (0, 0)])
         for result in (fallback, prepared):
-            self.assertEqual(result[1][0], [(2, 0), (2, 0)])
+            self.assertEqual(result[1][0], [(1, 0), (1, 0)])
             self.assertLess(sum(sql for sql, _ in result[1][0]), sum(sql for sql, _ in reference[1][0]))
 
     async def test_contributor_counts_exceed_page_size_and_latest_excludes_future(self):

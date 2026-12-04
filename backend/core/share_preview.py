@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import select, text, true
+from sqlalchemy import literal, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from core.config import settings
@@ -20,6 +20,7 @@ from core.share_cards import render_card
 from core.credit_roles import creator_role
 from core.read_models import DocumentKey, Source, SourceRevision, current_document, observe_sources, publish
 from models.base import MediaType
+from models.global_settings import GlobalSettings
 from models.media import Media
 
 _images = OrderedDict()
@@ -142,19 +143,24 @@ async def _build_screen_card(db, key, media):
 
 
 async def _screen_card(db, media_id, *, allow_build):
-    from core.tracking_access import anime_is_visible
+    from core.tracking_access import require_catalog_access
     from core.tracking_projection import is_anime_data
 
     key = DocumentKey('screen_share_card', str(media_id), 'default', 1)
     document = current_document(key).subquery()
-    # Keep the live visibility inputs in the result and leave the larger
-    # provider metadata in PostgreSQL on a prepared hit.
+    # Keep the anonymous gate and only the live visibility fields in the same
+    # read as the prepared card. The anchor also covers an unset global row.
+    anchor = select(literal(1).label('id')).subquery()
+    allow_guests = GlobalSettings.enable_logged_out_navigation
     visibility_fields = ('genres', 'origin_country', 'production_countries', 'original_language')
-    row = (await db.execute(select(document.c.payload,
-        *(Media.tmdb_data[field].label(field) for field in visibility_fields)).select_from(Media)
-        .outerjoin(document, true()).where(Media.id == media_id,
-            Media.media_type.in_((MediaType.movie, MediaType.series))))).one_or_none()
-    if row is None or is_anime_data(row._mapping) and not await anime_is_visible(db):
+    row = (await db.execute(select(allow_guests, GlobalSettings.show_anime, Media.id.label('media_id'),
+        document.c.payload, *(Media.tmdb_data[field].label(field) for field in visibility_fields))
+        .select_from(anchor).outerjoin(GlobalSettings, GlobalSettings.id == anchor.c.id)
+        .outerjoin(Media, allow_guests.is_(True) & (Media.id == media_id)
+                   & Media.media_type.in_((MediaType.movie, MediaType.series)))
+        .outerjoin(document, Media.id.is_not(None)))).one()
+    require_catalog_access(None, bool(row.enable_logged_out_navigation))
+    if row.media_id is None or (not row.show_anime and is_anime_data(row._mapping)):
         raise HTTPException(404, 'Title not found')
     if row.payload is not None:
         return row.payload
@@ -182,11 +188,12 @@ async def card_data(db, path):
         raise HTTPException(403, 'Games access requires approval')
     if game_contributor:
         kind = kind.removeprefix('game_')
-    # This check deliberately runs before every cache lookup, even with a cookie.
+    # Check anonymous access before delivering any cached output, even with a cookie.
     new_screen_transaction = kind == 'title' and not db.in_transaction()
     if new_screen_transaction:
         await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
-    await catalog_access(db, None)
+    if kind != 'title':
+        await catalog_access(db, None)
     avatar = None
     if kind == 'profile':
         user, _ = await profile_access(db, key, None)
