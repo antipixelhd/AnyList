@@ -278,9 +278,14 @@ def group_outbound_delivery(stream_actions, cloud_actions, review_rows, markers,
 
 @router.get('/notifications')
 async def notifications(db: CategoryDB, viewer: CategoryViewer, response: Response) -> dict:
-    from core.notification_feed import notification_feed
+    from core.notification_feed import NotificationSources, notification_feed, notification_source_columns
+
     response.headers['Cache-Control'] = 'private, no-store'
-    return await notification_feed(db, viewer.id, await db.get(TrackingPreferences, viewer.id))
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    prefs, *sources = (await db.execute(select(TrackingPreferences, *notification_source_columns(viewer.id, now))
+        .select_from(User).outerjoin(TrackingPreferences, TrackingPreferences.user_id == User.id)
+        .where(User.id == viewer.id))).one()
+    return await notification_feed(db, viewer.id, prefs, sources=NotificationSources(*sources), now=now)
 
 
 @router.get('/recent-events')

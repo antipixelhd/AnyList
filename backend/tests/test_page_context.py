@@ -3,13 +3,14 @@ import os
 import unittest
 from datetime import datetime, timedelta
 
-from sqlalchemy import event, select
+from sqlalchemy import event, literal_column, select
 
 import test_tracking_api as fixture
 from core.security import create_session_token
 from dependencies import get_current_user, get_current_user_or_api_key, get_optional_user, get_optional_user_or_api_key
 from models import MediaServerConnection, UserSettings
 from models.base import CollectionSource
+from models.netflix_import import NetflixImportSession
 from models.sync import SyncJob, SyncStatus
 from models.tracking import SyncReview, TrackingPreferences
 from routers.auth import router as auth_router
@@ -43,11 +44,12 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
-    async def test_one_page_context_matches_existing_routes_with_five_reads_and_no_writes(self):
+    async def test_quiet_page_context_matches_existing_routes_with_two_reads_and_no_writes(self):
         value = await self.get('/auth/page-context')
         reads = [sql for sql in self.statements if not sql.startswith('SAVEPOINT')]
-        self.assertEqual(len(reads), 5, reads)
+        self.assertEqual(len(reads), 2, reads)
         self.assertTrue(all(sql.lstrip().startswith('SELECT') for sql in reads))
+        self.assertNotIn('media.', reads[-1])
         self.assertEqual(value['user'], await self.get('/auth/me'))
         self.assertEqual(value['settings'], await self.get('/auth/settings'))
         self.assertEqual(value['preferences'], await self.get('/tracking/preferences'))
@@ -94,6 +96,43 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(value['preferences']['combine_lists'])
         self.assertIsNone(value['notifications'])
 
+    async def test_source_query_failure_does_not_discard_valid_account_context(self):
+        from unittest.mock import patch
+
+        with patch('core.notification_feed.notification_source_columns', return_value=(literal_column('1 / 0'),)):
+            with self.assertLogs('routers.auth', level='ERROR'):
+                value = await self.get('/auth/page-context?include_library_availability=true')
+        self.assertEqual(value['user']['username'], self.owner.username)
+        self.assertFalse(value['preferences']['combine_lists'])
+        self.assertFalse(value['has_streaming_library'])
+        self.assertIsNone(value['notifications'])
+
+    async def test_source_checks_keep_prompts_current_across_sessions_and_expiry(self):
+        from unittest.mock import patch
+
+        now = datetime(2026, 12, 4, 12)
+        read_token = create_session_token(self.owner, oidc_auth_time=1)
+        writer = {'Authorization': 'Bearer ' + create_session_token(self.owner, oidc_auth_time=2)}
+        self.client.headers['Authorization'] = 'Bearer ' + read_token
+        path = '/auth/page-context'
+        notice = SyncReview(user_id=self.owner.id, kind='new_season_release_date', state='pending', priority='low',
+                            media_id=self.movie.id, message='Season release date', created_at=now)
+        draft = NetflixImportSession(id='page-context-draft', user_id=self.owner.id, status='review',
+                                     expires_at=now+timedelta(seconds=30))
+        self.db.add_all([notice, draft])
+        await self.db.commit()
+        with patch('routers.auth.datetime', wraps=datetime) as clock:
+            clock.now.return_value = now
+            value = (await self.get(path))['notifications']
+            self.assertEqual([event['kind'] for event in value['results']], ['import_ready', 'new_season_release_date'])
+            self.assertEqual(value['results'][1]['media']['id'], self.movie.id)
+            response = await self.client.delete(f'/tracking/recent-events/{notice.id}', headers=writer)
+            self.assertEqual(response.status_code, 200, response.text)
+            clock.now.return_value = now + timedelta(seconds=31)
+            self.statements.clear()
+            self.assertEqual((await self.get(path))['notifications'], {'pending': 0, 'results': [], 'outbound': []})
+            self.assertEqual(sum(sql.startswith('SELECT') for sql in self.statements), 2)
+
     async def test_library_availability_is_opt_in_current_and_viewer_scoped(self):
         context = '/auth/page-context?include_notifications=false'
         path = context + '&include_library_availability=true'
@@ -136,6 +175,9 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(light['results'][0]['kind'], 'connection_failure')
         self.assertTrue(all('sync_jobs.stats' not in sql and 'sync_jobs.warnings' not in sql for sql in self.statements))
         self.assertEqual(light, await self.get('/tracking/recent-events'))
+        self.statements.clear()
+        self.assertEqual(light, (await self.get('/auth/page-context'))['notifications'])
+        self.assertEqual(sum(sql.startswith('SELECT') for sql in self.statements), 3)
         self.db.add(SyncJob(user_id=self.owner.id, source=CollectionSource.trakt, status=SyncStatus.completed))
         await self.db.commit()
         self.assertEqual((await self.get('/tracking/notifications'))['results'], [])

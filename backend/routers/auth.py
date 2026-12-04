@@ -13,7 +13,8 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import delete, func, or_, and_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.exc import StaleDataError
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
@@ -467,7 +468,7 @@ async def statistics_page_context(
 async def _page_context(
     db: AsyncSession, current_user: User, include_notifications: bool, include_library_availability: bool,
 ) -> PageContext:
-    from core.notification_feed import notification_feed
+    from core.notification_feed import NotificationSources, notification_feed, notification_source_columns
     from core.profile_images import configured_background_url
     from core.viewer_preferences import preference_data
     from models.tracking import TrackingPreferences
@@ -482,7 +483,27 @@ async def _page_context(
             MediaServerConnection.type.in_(('stremio', 'nuvio')),
         ).exists()
         query = query.add_columns(availability)
-    settings, prefs, global_settings, *library = (await db.execute(query)).one()
+    sources = row = None
+    if include_notifications:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        session_version = current_user.session_version
+        try:
+            row = (await db.execute(query.add_columns(*notification_source_columns(current_user.id, now)))).one()
+        except SQLAlchemyError:
+            logger.exception('Optional notification source checks unavailable')
+            # Rollback expires the authenticated ORM object. Reload it with the
+            # same session version and its profile in the base query.
+            await db.rollback()
+            fallback = query.add_columns(User).options(joinedload(User.profile)).where(User.session_version == session_version)
+            recovered = (await db.execute(fallback)).one_or_none()
+            if recovered is None:
+                raise HTTPException(401, 'Could not validate credentials', headers={'WWW-Authenticate': 'Bearer'})
+            *row, current_user = recovered
+        else:
+            sources = NotificationSources(*row[-3:])
+    if row is None:
+        row = (await db.execute(query)).one()
+    settings, prefs, global_settings, *optional = row
     # Normal registration creates settings; retain legacy first-visit defaults.
     settings_data = (_project_settings_response(settings, global_settings) if settings
         else await get_user_settings(db, current_user))
@@ -494,10 +515,10 @@ async def _page_context(
             profile_data.avatar_url = f'/profile/avatar/{current_user.id}'
     result = PageContext(user=schemas.User.model_validate(current_user), settings=settings_data,
         preferences=preference_data(prefs, settings), profile=profile_data, notifications=None,
-        has_streaming_library=library[0] if library else None)
-    if include_notifications:
+        has_streaming_library=optional[0] if include_library_availability else None)
+    if sources is not None:
         try:
-            result.notifications = await notification_feed(db, result.user.id, prefs)
+            result.notifications = await notification_feed(db, result.user.id, prefs, sources=sources, now=now)
         except Exception:
             logger.exception('Optional page notifications unavailable')
             await db.rollback()

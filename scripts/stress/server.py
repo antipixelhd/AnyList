@@ -185,6 +185,8 @@ def observe_database(engine):
             statement = ' '.join(statement.lower().split())
             if 'from tracking_reviews' in statement or 'from netflix_import_sessions' in statement or 'from sync_jobs' in statement:
                 sql['notification_table:'+origin] += 1
+                if 'exists (select' not in statement:
+                    sql['notification_hydration:'+origin] += 1
         if statement == 'SELECT pg_advisory_xact_lock(735903601)':
             origin = lock_origin()
             waited = (time.perf_counter()-context.stress_start)*1000

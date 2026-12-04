@@ -21,6 +21,7 @@ export default async function () {
   const layout = scenario.iterationInTest % 2 ? 'mobile' : 'desktop';
   const large = scenario.iterationInTest % 4 >= 2;
   const user = fixture.users[large ? 1 : 0];
+  const checkNotifications = __ENV.STRESS_VIEWER_NOTIFY === '1';
   const context = await browser.newContext({
     viewport: layout === 'mobile' ? {width: 390, height: 844} : {width: 1440, height: 900},
   });
@@ -36,6 +37,10 @@ export default async function () {
     ]) {
       const page = await context.newPage();
       try {
+        let notificationRequests = 0;
+        if (checkNotifications) page.on('request', request => {
+          if (request.url() === origin+'/api/proxy/tracking/notifications') notificationRequests++;
+        });
         await page.route(/^https:\/\//, async route => route.abort());
         if (layout === 'mobile') await page.throttleNetwork({latency:75, download:500000, upload:125000});
         const start = Date.now();
@@ -45,6 +50,13 @@ export default async function () {
         await first.waitFor({state:'visible', timeout:12000});
         if (!(await first.textContent()).includes('Stress Atlas')) throw new Error('Unexpected '+phase+' title');
         paint.add(Date.now()-start, {phase, layout, account:large?'large':'typical'});
+        if (checkNotifications) {
+          const label = large ? 'Notifications: 0 need attention, 1 other' : 'Notifications: none unread';
+          if (await page.locator('[data-notification-link]').first().getAttribute('aria-label') !== label) {
+            throw new Error('Unexpected '+phase+' notification badge');
+          }
+          if (notificationRequests) throw new Error('Notification data was fetched again during '+phase+' startup');
+        }
       } finally {
         await page.close();
       }

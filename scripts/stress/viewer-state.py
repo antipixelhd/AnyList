@@ -109,7 +109,7 @@ async def sample(client, db, fixture, width, count, state):
                  if count != before['providers'].get(name, 0)}
     def attribution(first, last):
         return {name: round(total-first['sql'].get(name, 0), 3) for name, total in last['sql'].items()
-                if name.startswith(('origin:', 'origin_ms:', 'notification_table:'))}
+                if name.startswith(('origin:', 'origin_ms:', 'notification_table:', 'notification_hydration:'))}
     result = {**replay.summary(), 'users': width, 'rounds': count, 'elapsed_seconds': round(elapsed, 3),
               'successes': successes, 'successful_journeys_per_second': round(successes/elapsed, 3),
               'upstream_routes': routes, 'provider_requests': providers,
@@ -185,12 +185,47 @@ async def notification_navigation(client, fixture, state):
                 transferred += size
         after = await metrics()
         relevant = {name: after.get(name, 0)-before.get(name, 0) for name in (
-            'origin:http:GET /auth/page-context', 'notification_table:http:GET /auth/page-context')}
+            'origin:http:GET /auth/page-context', 'notification_table:http:GET /auth/page-context',
+            'notification_hydration:http:GET /auth/page-context')}
         report[label] = {'requests': len(samples), 'seconds': percentiles(samples), 'gzip_bytes': transferred,
                          'request_sql': relevant, 'retained': retained}
     for account, other in zip(report['always_full'].pop('retained'), report['retained_feed'].pop('retained'), strict=True):
         assert account == other, 'An intervening notification change invalidated this reuse sample'
     (state/'viewer-state-notification-navigation.json').write_text(json.dumps(report, indent=2))
+
+
+async def seed_notification_cases(db, fixture):
+    """Include a live prompt, failed and recovered sync, and current import in both arms."""
+    identifiers = [user['username'] for user in fixture['users'][:5]]
+    await db.execute("""
+        INSERT INTO tracking_reviews (user_id, media_id, kind, state, priority, message)
+        SELECT id, $2, 'rating_needed', 'pending', 'low', 'Fixture rating prompt'
+        FROM users WHERE username = $1
+        """, identifiers[1], fixture['media'][0])
+    await db.execute("""
+        INSERT INTO sync_jobs (user_id, source, status, error_message, updated_at)
+        SELECT id, 'trakt', 'failed', '401 Unauthorized', now() - interval '1 minute'
+        FROM users WHERE username = ANY($1::text[])
+        """, [identifiers[2], identifiers[4]])
+    await db.execute("""
+        INSERT INTO sync_jobs (user_id, source, status)
+        SELECT id, 'trakt', 'completed' FROM users WHERE username = $1
+        """, identifiers[4])
+    await db.execute("""
+        INSERT INTO netflix_import_sessions (id, user_id, status, expires_at)
+        SELECT 'viewer-journey-draft', id, 'review', now() + interval '1 day'
+        FROM users WHERE username = $1
+        """, identifiers[3])
+
+
+async def verify_notification_cases(client, fixture):
+    for user, kinds in zip(fixture['users'][:5],
+                           ([], ['rating_needed'], ['connection_failure'], ['import_ready'], []), strict=True):
+        auth = {'Authorization': f"Bearer {user['token']}"}
+        context = (await client.get(BACKEND+'/auth/page-context', headers=auth)).raise_for_status().json()
+        feed = (await client.get(BACKEND+'/tracking/notifications', headers=auth)).raise_for_status().json()
+        assert context['notifications'] == feed
+        assert [event['kind'] for event in feed['results']] == kinds, feed
 
 
 async def main(state):
@@ -199,6 +234,10 @@ async def main(state):
     db = await asyncpg.connect(host='127.0.0.1', port=57639, user='anylist_stress', database='anylist_test_stress')
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=12) as client:
+            notification_journey = '--notification-journey' in sys.argv[2:]
+            if notification_journey:
+                await seed_notification_cases(db, fixture)
+                await verify_notification_cases(client, fixture)
             if '--profile-reuse' in sys.argv[2:]:
                 shapes = {}
                 for user in fixture['users'][:2]:
@@ -227,8 +266,11 @@ async def main(state):
                 await sample(client, db, fixture, 12, 8, state)
                 await notification_navigation(client, fixture, state)
                 return
-            await inspect_selective(client, db, fixture, state)
-            save(state, await compare(db, fixture))
+            if notification_journey:
+                await notification_navigation(client, fixture, state)
+            else:
+                await inspect_selective(client, db, fixture, state)
+                save(state, await compare(db, fixture))
             await sample(client, db, fixture, 1, 8, state)
             await sample(client, db, fixture, 12, 8, state)
             if os.environ.get('STRESS_K6'):
@@ -237,6 +279,7 @@ async def main(state):
                     str(Path(__file__).with_suffix('.js')), env={**os.environ,
                         'STRESS_FIXTURE': str(state/'fixture.json'),
                         'STRESS_K6_SUMMARY': str(state/'viewer-state-browser.json'),
+                        'STRESS_VIEWER_NOTIFY': str(int(notification_journey)),
                     })
                 if await browser.wait():
                     raise RuntimeError('Viewer-state browser probe failed')

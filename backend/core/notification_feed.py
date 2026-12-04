@@ -1,21 +1,55 @@
 """Private notification reads, separate from operational delivery queues."""
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, func, literal_column, or_, select, update
 
 from core import tracking_projection
-from core.import_notifications import active_import_events
+from core.import_notifications import active_import_drafts, active_import_events
 from models import Media, MediaServerConnection
 from models.sync import SyncJob, SyncStatus
-from models.tracking import SyncReview
+from models.tracking import SyncReview, TrackingPreferences
 
 HIGH_REVIEW_KINDS = ('initial_import', 'initial_cloud_import', 'conflict', 'cloud_conflict', 'rating_conflict',
     'deletion_conflict', 'unmatched_import', 'library_conflict', 'watch_conflict', 'progress_conflict', 'resume_conflict')
+FAILURE_PROVIDERS = ('trakt', 'simkl', 'mdblist')
+
+
+class NotificationSources(NamedTuple):
+    reviews: bool = True
+    failures: bool = True
+    drafts: bool = True
 
 
 def priority_expression():
     return case((SyncReview.kind.in_(HIGH_REVIEW_KINDS), 'high'),
         (SyncReview.kind == 'outbound_pending', 'medium'), else_=func.coalesce(func.nullif(SyncReview.priority, ''), 'low'))
+
+
+def retained_reviews(user_id, cutoff):
+    return select(SyncReview.id).where(
+        SyncReview.user_id == user_id, SyncReview.dismissed_at.is_(None),
+        or_(SyncReview.state == 'pending', SyncReview.state.is_(None),
+            SyncReview.created_at >= cutoff, priority_expression() != 'low'),
+    )
+
+
+def notification_source_columns(user_id, now):
+    """Prove absence in the existing viewer read before hydrating any sources."""
+    prefs = TrackingPreferences
+    cutoff = now - func.make_interval(0, 0, 0, func.coalesce(prefs.low_priority_retention_days, 7))
+    reviews = retained_reviews(user_id, cutoff).where(
+        SyncReview.kind != 'outbound_pending',
+        or_(func.coalesce(prefs.low_priority_notifications, True),
+            SyncReview.state == 'pending', priority_expression() != 'low'),
+    ).correlate(prefs)
+    failures = select(SyncJob.id).where(
+        SyncJob.user_id == user_id,
+        # A constant predicate lets PostgreSQL use the partial index with a generic plan.
+        SyncJob.status == literal_column("'failed'"),
+        or_(SyncJob.connection_id.is_not(None), SyncJob.source.in_(FAILURE_PROVIDERS)),
+    )
+    return reviews.exists(), failures.exists(), active_import_drafts(user_id, now).exists()
 
 
 async def retire_expired_reviews(db, user_id, retention_days):
@@ -87,19 +121,23 @@ async def review_feed_data(db, user_id, rows):
     return events
 
 
-async def notification_feed(db, user_id, prefs):
-    """Only user notifications: never hydrate delivery queues or sync statistics."""
-    now = datetime.utcnow()
+async def review_notifications(db, user_id, prefs, now):
     cutoff = now - timedelta(days=prefs.low_priority_retention_days if prefs else 7)
-    priority = priority_expression()
     # Apply retention before the existing 100-item window, matching the inbox.
     # Expiration is a read predicate here; opening the full inbox persists cleanup.
-    rows = (await db.execute(select(SyncReview, Media).outerjoin(Media, Media.id == SyncReview.media_id)
-        .where(SyncReview.user_id == user_id, SyncReview.dismissed_at.is_(None),
-            or_(SyncReview.state == 'pending', SyncReview.state.is_(None), SyncReview.created_at >= cutoff, priority != 'low'))
+    rows = (await db.execute(retained_reviews(user_id, cutoff).with_only_columns(SyncReview, Media)
+        .outerjoin(Media, Media.id == SyncReview.media_id)
         .order_by(SyncReview.created_at.desc(), SyncReview.id.desc()).limit(100))).all()
     rows = [(r, m) for r, m in rows if r.kind != 'outbound_pending'
         and (not prefs or prefs.low_priority_notifications or review_priority(r) != 'low' or r.state == 'pending')]
+    from core.watch_removal_reviews import project_watch_reviews, watch_removal_sources
+    sources = {source for review, _ in rows for source in watch_removal_sources(review)}
+    connection_types = dict((await db.execute(select(MediaServerConnection.id, MediaServerConnection.type)
+        .where(MediaServerConnection.user_id == user_id, MediaServerConnection.id.in_(sources)))).all()) if sources else {}
+    return await project_watch_reviews(db, rows, await review_feed_data(db, user_id, rows), connection_types)
+
+
+async def failure_notifications(db, user_id):
     jobs = (await db.execute(select(SyncJob.source, SyncJob.status, SyncJob.connection_id,
         SyncJob.error_message, SyncJob.updated_at, MediaServerConnection.name)
         .outerjoin(MediaServerConnection, (MediaServerConnection.id == SyncJob.connection_id)
@@ -107,13 +145,16 @@ async def notification_feed(db, user_id, prefs):
         .where(SyncJob.user_id == user_id)
         .order_by(SyncJob.updated_at.desc(), SyncJob.id.desc()).limit(200))).all()
     names = {row.connection_id: row.name for row in jobs if row.name is not None}
-    failures = connection_failure_events(jobs, names)
-    imports = await active_import_events(db, user_id, now)
-    from core.watch_removal_reviews import project_watch_reviews, watch_removal_sources
-    sources = {source for review, _ in rows for source in watch_removal_sources(review)}
-    connection_types = dict((await db.execute(select(MediaServerConnection.id, MediaServerConnection.type)
-        .where(MediaServerConnection.user_id == user_id, MediaServerConnection.id.in_(sources)))).all()) if sources else {}
-    events = await project_watch_reviews(db, rows, await review_feed_data(db, user_id, rows), connection_types)
+    return connection_failure_events(jobs, names)
+
+
+async def notification_feed(db, user_id, prefs, *, sources=NotificationSources(), now=None):
+    """Only user notifications: never hydrate delivery queues or sync statistics."""
+    if now is None:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+    events = await review_notifications(db, user_id, prefs, now) if sources.reviews else []
+    failures = await failure_notifications(db, user_id) if sources.failures else []
+    imports = await active_import_events(db, user_id, now) if sources.drafts else []
     return {'pending': sum(event['state'] == 'pending' for event in events) + len(failures) + len(imports),
         'results': imports + failures + events, 'outbound': []}
 
@@ -142,7 +183,7 @@ def connection_failure_events(jobs, connection_names):
             key = f'connection:{job.connection_id}'
             title = connection_names.get(job.connection_id, source.title())
             resolve_url = f'/connections#conn-body-{job.connection_id}'
-        elif source in {'trakt', 'simkl', 'mdblist'}:
+        elif source in FAILURE_PROVIDERS:
             key = f'provider:{source}'
             title = source.title() if source != 'mdblist' else 'MDBList'
             resolve_url = f'/connections#{source}-body'
