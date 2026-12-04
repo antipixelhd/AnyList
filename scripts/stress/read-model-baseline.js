@@ -12,13 +12,14 @@ const users = Number(__ENV.STRESS_VUS);
 const seconds = Number(__ENV.STRESS_SECONDS);
 const coldStart = Number(__ENV.STRESS_COLD_START);
 const probeStart = Number(__ENV.STRESS_PROBE_START);
+const home = __ENV.STRESS_HOME_ACTIVITY === '1';
 const journeys = [
   'detail_warm', 'browse', 'detail_warm', 'search', 'detail_warm',
   'profile', 'detail_warm', 'edit', 'detail_warm', 'detail_cold',
   'browse', 'detail_warm', 'search', 'detail_warm', 'profile',
   'detail_warm', 'edit', 'detail_warm', 'search', 'browse',
 ];
-const probeJourneys = ['detail_warm', 'search', 'browse', 'profile', 'edit', 'detail_cold'];
+const probeJourneys = home ? ['home'] : ['detail_warm', 'search', 'browse', 'profile', 'edit', 'detail_cold'];
 const httpStarted = new Counter('journey_started');
 const httpFailed = new Rate('journey_failed');
 const httpTime = new Trend('journey_ms', true);
@@ -28,7 +29,10 @@ const coldComplete = new Trend('cold_complete_ms', true);
 
 export const options = {
   scenarios: {
-    load: {
+    load: home ? {
+      executor: 'constant-arrival-rate', exec: 'loadHome', rate: users, timeUnit: '1s',
+      preAllocatedVUs: users, maxVUs: users * 2, duration: seconds + 's', gracefulStop: '20s',
+    } : {
       executor: 'constant-vus', exec: 'load', vus: users,
       duration: seconds + 's', gracefulStop: '20s',
     },
@@ -121,6 +125,16 @@ export function load() {
   }
 }
 
+export function loadHome() {
+  const tags = { journey: 'home' };
+  const user = accounts[exec.scenario.iterationInTest % users];
+  const started = Date.now();
+  httpStarted.add(1, tags);
+  const page = request(user, 'home', '/home');
+  httpTime.add(Date.now() - started, tags);
+  httpFailed.add(page.status !== 200 || !/<article\b[^>]*data-activity-key=/.test(page.body || ''), tags);
+}
+
 export async function probe() {
   const turn = exec.scenario.iterationInTest;
   const journey = probeJourneys[turn % probeJourneys.length];
@@ -135,7 +149,10 @@ export async function probe() {
     // so DNS retries outside the namespace never affect the timed browser work.
     await page.route(/^https:\/\//, async (route) => route.abort());
     let path, selector, expected;
-    if (journey === 'detail_warm' || journey === 'detail_cold') {
+    if (journey === 'home') {
+      path = '/home';
+      selector = '[data-activity-feed] [data-activity-key]';
+    } else if (journey === 'detail_warm' || journey === 'detail_cold') {
       const index = journey === 'detail_cold' ? probeStart + Math.floor(turn / probeJourneys.length) : warmIndex(turn);
       if (journey === 'detail_cold' && index >= probeStart + 32) throw new Error('Browser cold pool exhausted');
       path = '/title/' + media[index];

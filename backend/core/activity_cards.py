@@ -57,7 +57,9 @@ async def scan_history(db, domain, *, limit=500):
             INSERT INTO activity_card_jobs (domain, author_id, subject_id, source_group)
             SELECT DISTINCT :domain, user_id, subject_id, source_group FROM batch
             ORDER BY user_id, subject_id, source_group
-            ON CONFLICT (domain, author_id, subject_id, source_group) DO NOTHING
+            ON CONFLICT (domain, author_id, subject_id, source_group)
+            DO UPDATE SET revision = EXCLUDED.revision, due_on = NULL, retry_at = NULL
+            WHERE activity_card_jobs.due_on IS NOT NULL
         )
         UPDATE activity_card_backfill
         SET scanned_id = COALESCE((SELECT max(id) FROM batch), stop_id)
@@ -83,13 +85,13 @@ async def _project(db, job, today):
             func.activity_game_group(GameActivity.payload, GameActivity.id) == group,
         ).order_by(GameActivity.created_at.desc(), GameActivity.id.desc()).limit(1))
         if activity is None:
-            return [], None
+            return [], None, {}
         details = activity.payload or {}
         return [{
             'key': f'game:{author}:{subject}:{details.get("window_started_at", activity.id)}',
             'kind': 'game', 'created_at': activity.created_at, 'status': activity.status, 'score': activity.score,
             'payload': {field: details[field] for field in PUBLIC_FIELDS if field in details},
-        }], None
+        }], None, {}
 
     # A release correction and its trigger take the Media lock before touching
     # jobs. Taking it in the same order also covers a correction racing a
@@ -97,7 +99,7 @@ async def _project(db, job, today):
     title = (await db.execute(select(Media.id, Media.media_type, Media.tmdb_data['seasons'].label('seasons'))
         .where(Media.id == subject).with_for_update(read=True))).one_or_none()
     if title is None or title.media_type.value not in ('movie', 'series'):
-        return [], None
+        return [], None, {}
     activities = (await db.scalars(select(TrackingActivity)
         .where(TrackingActivity.user_id == author, TrackingActivity.media_id == subject,
                func.activity_screen_group(TrackingActivity.payload, TrackingActivity.created_at) == group)
@@ -114,12 +116,24 @@ async def _project(db, job, today):
         dates = (parse_release_day(season.get('air_date')) for season in ((media.tmdb_data or {}).get('seasons') or [])
                  if isinstance(season, dict) and (season.get('season_number') or 0) > 0)
         due = min((day for day in dates if day is not None and day > today), default=None)
-    return [{**card, 'kind': kind} for card in cards], due
+    sources = {}
+    for activity in activities:
+        details = activity.payload or {}
+        status = details.get('status_changed') is True and (
+            activity.status in ('completed', 'dropped', 'paused', 'planning')
+            or activity.status == 'watching' and details.get('started_watching') is True
+        )
+        finished = bool(details.get('finished_seasons'))
+        if status or finished:
+            milestone = 'completed' if status and activity.status == 'completed' else 'season' if finished else 'status'
+            sources.setdefault(milestone, {'kind': kind, 'milestone': milestone, 'event_id': activity.id,
+                                           'sort_at': activity.created_at.isoformat()})
+    return [{**card, 'kind': kind} for card in cards], due, sources
 
 
 async def reconcile(db, job, *, today=None):
     """Publish only if the exact invalidation read by the projector is still current."""
-    cards, due = await _project(db, job, today or date.today())
+    cards, due, title_sources = await _project(db, job, today or date.today())
     if not await db.scalar(text(f"""
         DELETE FROM activity_card_jobs WHERE {_GROUP} AND revision = :revision RETURNING revision
     """), job):
@@ -148,6 +162,22 @@ async def reconcile(db, job, *, today=None):
                    activity_cards.score, activity_cards.payload) IS DISTINCT FROM
                   (EXCLUDED.kind, EXCLUDED.sort_at, EXCLUDED.status, EXCLUDED.score, EXCLUDED.payload)
         """), params)
+    if job['domain'] == 'screen':
+        await db.execute(text("""
+            WITH input AS MATERIALIZED (
+                SELECT * FROM jsonb_to_recordset(CAST(:sources AS jsonb)) AS c(
+                    kind text, milestone text, event_id integer, sort_at timestamp)
+            ), removed AS (
+                DELETE FROM activity_title_sources WHERE author_id = :author_id AND subject_id = :subject_id
+                    AND source_group = :source_group AND milestone NOT IN (SELECT milestone FROM input)
+            )
+                INSERT INTO activity_title_sources (author_id, kind, subject_id, source_group, milestone, event_id, sort_at)
+                SELECT :author_id, kind, :subject_id, :source_group, milestone, event_id, sort_at FROM input
+                ON CONFLICT (author_id, subject_id, source_group, milestone)
+                DO UPDATE SET kind = EXCLUDED.kind, event_id = EXCLUDED.event_id, sort_at = EXCLUDED.sort_at
+                WHERE (activity_title_sources.kind, activity_title_sources.event_id, activity_title_sources.sort_at)
+                    IS DISTINCT FROM (EXCLUDED.kind, EXCLUDED.event_id, EXCLUDED.sort_at)
+        """), {**params, 'sources': json.dumps(list(title_sources.values()))})
     if due:
         await db.execute(text("""
             INSERT INTO activity_card_jobs (domain, author_id, subject_id, source_group, due_on)

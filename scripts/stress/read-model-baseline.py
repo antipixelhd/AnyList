@@ -11,7 +11,6 @@ from pathlib import Path
 
 import asyncpg
 import httpx
-
 from fixture import check_environment
 from load import BACKEND, FRONTEND, Stage
 
@@ -128,13 +127,118 @@ async def verify_local_visibility(state, client, db, fixture):
     print(json.dumps(result), flush=True)
 
 
+async def home_queue(db):
+    queue = await queue_state(db)
+    if await db.fetchval("SELECT to_regclass('activity_card_jobs') IS NOT NULL"):
+        queue['activity_due'] = await db.fetchval("""
+            SELECT count(*) FROM activity_card_jobs WHERE due_on IS NULL OR due_on <= CURRENT_DATE
+        """)
+    return queue
+
+
+async def seed_home(db, fixture):
+    authors = [user['username'] for user in fixture['users'][:12]]
+    await db.execute("""
+        UPDATE user_profiles p SET privacy_level = 'public'
+        FROM users u WHERE u.id = p.user_id AND u.username = ANY($1::text[])
+    """, authors)
+    await db.execute("""
+        INSERT INTO follows (follower_id, following_id)
+        SELECT viewer.id, author.id FROM users viewer CROSS JOIN users author
+        WHERE viewer.username LIKE 'stress-%' AND author.username = ANY($1::text[])
+            AND viewer.id <> author.id
+        ON CONFLICT DO NOTHING
+    """, authors)
+    await db.execute("""
+        INSERT INTO tracking_activity (user_id, media_id, status, payload, created_at)
+        SELECT u.id, m.id, 'completed', jsonb_build_object('status_changed', true),
+            timestamp '2026-01-01' + m.n * INTERVAL '1 day' + u.id * INTERVAL '1 minute'
+        FROM users u CROSS JOIN unnest($2::int[]) WITH ORDINALITY AS m(id, n)
+        WHERE u.username = ANY($1::text[])
+    """, authors, fixture['media'][:40])
+    await db.execute("""
+        INSERT INTO game_activity (user_id, work_id, status, payload, created_at)
+        SELECT u.id, g.id, 'playing', jsonb_build_object('status_changed', true),
+            timestamp '2026-01-01' + g.n * INTERVAL '1 day' + u.id * INTERVAL '1 minute'
+        FROM users u CROSS JOIN unnest($2::int[]) WITH ORDINALITY AS g(id, n)
+        WHERE u.username = ANY($1::text[])
+    """, authors, fixture['games'][:40])
+
+
+async def run_home(state, client, db, fixture):
+    """Measure production-built Home at one arrival/viewer/second during real editor writes and imports."""
+    users = int(os.getenv('STRESS_HOME_VIEWERS', '16'))
+    duration, cooldown = 30, 20
+    if not 0 < users < len(fixture['users']):
+        raise ValueError('Home needs load accounts and a dedicated browser account')
+    await seed_home(db, fixture)
+    for _ in range(90):
+        if not (await home_queue(db)).get('activity_due'):
+            break
+        await asyncio.sleep(1)
+    else:
+        raise RuntimeError('The fixture activity backlog did not settle')
+
+    before = await home_queue(db)
+    await db.execute('SELECT stress_metrics.pg_stat_statements_reset()')
+    summary = state / 'k6-home.json'
+    stage = Stage(client, db, fixture, 0, users, duration + cooldown, 3.5)
+    stage.started = time.perf_counter()
+    stage.finished = stage.started + duration + cooldown
+
+    async def writes():
+        await asyncio.sleep(2)
+        connected = [user for user in fixture['users'][:12] if user['connection']]
+        await asyncio.gather(*(stage.start_sync(user) for user in connected[:2]))
+        user = fixture['users'][1]
+        completed = 0
+        for index in range(20):
+            step = time.perf_counter()
+            response = await client.patch(f'/api/proxy/tracking/entry/{fixture["media"][200 + index]}',
+                json={'status': 'completed', 'manual_score': 8},
+                headers={'Cookie': 'token=' + user['token'], 'Origin': FRONTEND, 'Referer': FRONTEND + '/home'})
+            completed += response.status_code == 200 and response.json().get('status') == 'completed'
+            await asyncio.sleep(max(0, 1 - (time.perf_counter() - step)))
+        return completed
+
+    with (state / 'k6-home.log').open('x') as log:
+        process = await asyncio.create_subprocess_exec(
+            os.environ['STRESS_K6'], 'run', '--quiet', '--no-usage-report', str(Path(__file__).with_suffix('.js')),
+            stdout=log, stderr=subprocess.STDOUT, env={
+                **os.environ, 'STRESS_FIXTURE': str(state / 'fixture.json'), 'STRESS_VUS': str(users),
+                'STRESS_SECONDS': str(duration), 'STRESS_K6_SUMMARY': str(summary), 'STRESS_HOME_ACTIVITY': '1',
+            },
+        )
+        (state / 'load-pid').write_text(str(process.pid))
+        code, committed, _ = await asyncio.gather(process.wait(), writes(), stage.telemetry())
+    sql = await sql_totals(db)
+    after = await home_queue(db)
+    imports = await db.fetch("SELECT status, total_items FROM sync_jobs WHERE id = ANY($1::int[])",
+                             stage.sync_started_ids)
+    metrics = json.loads(summary.read_text())['metrics']
+    def read(key):
+        return metrics.get(key, {}).get('values', {})
+    attempts = read('journey_started{journey:home}').get('count', 0)
+    failed = read('journey_failed{journey:home}').get('passes', 0)
+    dropped = read('dropped_iterations').get('count', 0)
+    result = {
+        'viewers': users, 'offered_per_second': users, 'attempts': attempts, 'failed': failed, 'dropped': dropped,
+        'successful_per_second': (attempts - failed) / duration, 'k6_exit': code,
+        'home_http_ms': read('journey_ms{journey:home}'), 'first_content_ms': read('first_content_ms{journey:home}'),
+        'browser_failures': read('browser_failed{journey:home}').get('passes', 0), 'editor_commits': committed,
+        'imports': [dict(row) for row in imports], 'queue_before': before, 'queue_after': after,
+    }
+    (state / 'home-activity-results.json').write_text(json.dumps({**result, 'sql': sql, 'telemetry': stage.samples}))
+    print(json.dumps(result), flush=True)
+
+
 async def run(state, mode):
     check_environment()
     smoke = mode == '--smoke'
     accounts = state / 'fixture.json'
     fixture = json.loads(accounts.read_text())
     levels, duration, cooldown = ((4,), 40, 5) if smoke else (LEVELS, STAGE_SECONDS, COOLDOWN_SECONDS)
-    if mode != '--controls' and len(fixture['users']) <= max(levels):
+    if mode not in ('--controls', '--home-activity') and len(fixture['users']) <= max(levels):
         raise SystemExit('A dedicated browser account is required in addition to the load accounts.')
 
     db = await asyncpg.connect(host='127.0.0.1', port=57639, user='anylist_stress', database='anylist_test_stress')
@@ -142,6 +246,9 @@ async def run(state, mode):
     cold_start = 1100
     try:
         async with httpx.AsyncClient(base_url=FRONTEND, trust_env=False, timeout=8) as client:
+            if mode == '--home-activity':
+                await run_home(state, client, db, fixture)
+                return
             if mode == '--controls':
                 await verify_local_visibility(state, client, db, fixture)
                 return

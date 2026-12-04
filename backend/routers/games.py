@@ -798,18 +798,33 @@ async def following_activity(db: DB, viewer: Reader) -> dict:
 @reader
 async def profile_activity(username: str, db: DB, viewer: Viewer,
                            limit: Annotated[int, Query(ge=1, le=60)] = 12) -> dict:
-    from core import game_activity
+    from core import activity_cards, activity_feed, game_activity
     user, _ = await profile_access(db, username, viewer)
+    if activity_cards.enabled():
+        cards, _ = await activity_feed.read(db, viewer_id=viewer.id, owner_id=user.id,
+                                            screen=False, games=True, limit=limit)
+        if cards is not None:
+            return {'results': cards}
     return {'results': await game_activity.rows(db, [user.id], limit=limit)}
 
 
 @router.get('/works/{work_id}/social')
 @reader
 async def game_social(work_id: WorkId, db: DB, viewer: Reader) -> dict:
-    from core import game_activity
+    from core import activity_cards, activity_feed, game_activity
     work=await tracking.work(db, work_id)
     people = await game_activity.social_people(db, viewer.id, work_id)
-    return {'people': people,'game_class':capabilities(work.attributes).game_class,
-        'activities': await game_activity.rows(db, [viewer.id], limit=30, work_id=work_id),
-        'following_activities': await game_activity.rows(db, game_activity.following_ids(viewer.id),
-            limit=30, work_id=work_id, public_only=True)}
+    activities = following = None
+    if activity_cards.enabled():
+        title = ('game', work_id)
+        activities, _ = await activity_feed.read(db, viewer_id=viewer.id, owner_id=viewer.id,
+                                                 screen=False, games=True, title=title, limit=30)
+        following, _ = await activity_feed.read(db, viewer_id=viewer.id,
+                                                screen=False, games=True, title=title, limit=30)
+    if activities is None:
+        activities = await game_activity.rows(db, [viewer.id], limit=30, work_id=work_id)
+    if following is None:
+        following = await game_activity.rows(db, game_activity.following_ids(viewer.id),
+                                              limit=30, work_id=work_id, public_only=True)
+    return {'people': people, 'game_class': capabilities(work.attributes).game_class,
+            'activities': activities, 'following_activities': following}

@@ -4,7 +4,7 @@ import {categoryName,defaultGameCategories} from '../lib/list-categories.ts';
 import GameProgressCard from '../components/GameProgressCard.astro';
 import {viewerMediaPreferences} from '../lib/viewer-media-preferences';
 import {gameListEditorTitle} from '../lib/game-list-data';
-import {mergeActivityFeeds,activityPresentation} from '../lib/activity-feed';
+import {activityPresentation} from '../lib/activity-feed';
 import Tracker from '../layouts/Tracker.astro';
 import ActivityCard from '../components/ActivityCard.astro';
 import ActivityRating from '../components/ActivityRating.astro';
@@ -21,17 +21,18 @@ const domains=await viewerMediaPreferences(Astro.locals);
 const showPlaying=domains.show_games&&!domains.list_categories?.game.categories.find(category=>category.id==='playing')?.hidden;
 const panelsPath=`home/panels?${new URLSearchParams({screen:String(domains.show_movies_series),games:String(showPlaying)})}`;
 const panels=domains.show_movies_series||showPlaying?tracker(panelsPath,Astro.locals.token):null;
-const [activityResult,progressResult,upcomingResult,gamesResult,gameActivityResult]=await Promise.allSettled([
-  domains.show_movies_series?tracker('activity',Astro.locals.token):Promise.resolve({results:[]}),
+const activityPath=domains.show_movies_series||domains.show_games
+  ? `home/activity?${new URLSearchParams({screen:String(domains.show_movies_series),games:String(domains.show_games)})}`
+  : null;
+const [activityResult,progressResult,upcomingResult,gamesResult]=await Promise.allSettled([
+  activityPath?tracker(activityPath,Astro.locals.token):Promise.resolve({results:[],unavailable:[]}),
   domains.show_movies_series?panels!.then(value=>value.progress,()=>tracker('home/progress',Astro.locals.token)):Promise.resolve({entries:[],watching_count:0}),
   domains.show_movies_series?panels!.then(value=>value.upcoming,()=>tracker('upcoming-seasons',Astro.locals.token)):Promise.resolve({results:[]}),
   showPlaying?panels!.then(value=>value.playing,()=>tracker('games/playing?limit=12',Astro.locals.token)):Promise.resolve({results:[],total:0}),
-  domains.show_games?tracker('games/activity',Astro.locals.token):Promise.resolve({results:[]}),
 ]);
-activities=mergeActivityFeeds([activityResult.status==='fulfilled'?activityResult.value.results:[],gameActivityResult.status==='fulfilled'?gameActivityResult.value.results:[]]).map(activityPresentation);
-const activitySources=[...(domains.show_movies_series?[activityResult]:[]),...(domains.show_games?[gameActivityResult]:[])];
-const activityFailures=activitySources.filter(result=>result.status==='rejected').length;
-if(activitySources.length&&activityFailures===activitySources.length)error='Activity is temporarily unavailable.';
+activities=activityResult.status==='fulfilled'?activityResult.value.results.map(activityPresentation):[];
+const partialActivity=activityResult.status==='fulfilled'&&activityResult.value.unavailable.length>0;
+if(activityResult.status==='rejected')error='Activity is temporarily unavailable.';
 if(progressResult.status==='fulfilled'){
   seriesInProgress=progressResult.value.entries;
   watchingCount=progressResult.value.watching_count;
@@ -73,8 +74,8 @@ const upcomingSeasonCards=upcomingSeasons.map((entry:any)=>({
       </article>)}</div> : <p class="series-progress-empty" data-upcoming-empty>Tracked series with confirmed upcoming season dates will appear here.</p>}
     </section></section>}
     {showPlaying&&<section class="home-playing-games" data-playing-games data-show-achievements={String(domains.show_game_achievements)} data-playing-revisions={gamesResult.status==='fulfilled'?JSON.stringify([playingGamesTotal,playingGames.map((entry:any)=>[entry.subject.catalogue_id,entry.revision])]):undefined}><div class="section-heading"><h2>{categoryName(domains.list_categories?.game||defaultGameCategories(),'playing')}</h2>{playingGamesTotal>0&&<a href={`${profile}/games?status=playing`}>View all</a>}</div>{gamesResult.status==='rejected'?<p class="series-progress-empty" role="status">Games are temporarily unavailable.</p>:playingGames.length?<div class="series-progress-grid">{playingGames.map((entry:any)=><GameProgressCard entry={entry} showAchievements={domains.show_game_achievements}/>)}</div>:<p class="series-progress-empty">Games you mark as {categoryName(domains.list_categories?.game||defaultGameCategories(),'playing')} will appear here.</p>}</section>}
-  </aside><section class="activity-stream" aria-labelledby="activity-heading" data-activity-feed data-show-movies-series={String(domains.show_movies_series)} data-show-games={String(domains.show_games)}><div class="section-heading"><h2 id="activity-heading">Activity</h2><span>Following</span></div>
-  <p class="section-empty" role="status" data-activity-refresh-status hidden={!activityFailures||!!error}>Some activity is temporarily unavailable.</p>
+  </aside><section class="activity-stream" aria-labelledby="activity-heading" data-activity-feed data-activity-path={activityPath??undefined}><div class="section-heading"><h2 id="activity-heading">Activity</h2><span>Following</span></div>
+  <p class="section-empty" role="status" data-activity-refresh-status hidden={!partialActivity}>Some activity is temporarily unavailable.</p>
   {error?<p class="error-message" role="alert" data-activity-error>{error}</p>:activities.length?activities.map(a=><ActivityCard activity={a} showUser/>):<div class="empty-state" data-activity-empty><span class="empty-symbol"><Icon name="play" /></span><h2>Your following feed is quiet</h2><p>Follow public profiles to see their tracking updates here. Your own updates live on your profile.</p><a class="button-primary" href={`${profile}/social?section=search#social-search-input`}>Find people</a></div>}
   </section></div>
 </div>
@@ -337,7 +338,7 @@ document.addEventListener('astro:page-load',()=>{
   if(!feed||!template)return;
   const seeded=JSON.parse(document.querySelector('#home-activity-data')?.textContent||'[]');
   const signatures=new Map<string,string>(seeded.map((activity:any)=>[activity.key,JSON.stringify(activity)]));
-  let movieActivity=seeded.filter((row:any)=>row.media.type!=='game'),gameActivity=seeded.filter((row:any)=>row.media.type==='game');
+  let visibleActivity=seeded;
 
   const updateTimes=()=>document.querySelectorAll<HTMLTimeElement>('[data-relative-time]').forEach(time=>{
     if(!time.dateTime)return;
@@ -403,18 +404,19 @@ document.addEventListener('astro:page-load',()=>{
 
   const refresh=async(signal:AbortSignal)=>{
     updateTimes();
+    const path=feed.dataset.activityPath;
+    if(!path)return;
     try{
-      const read=async(path:string)=>{const response=await fetch(path,{cache:'no-store',signal});if(!response.ok)throw new Error('Activity unavailable');return (await response.json()).results.map(activityPresentation);};
-      const results=await Promise.allSettled([
-        feed.dataset.showMoviesSeries!=='false'?read('/api/proxy/tracking/activity'):Promise.resolve([]),
-        feed.dataset.showGames!=='false'?read('/api/proxy/tracking/games/activity'):Promise.resolve([]),
-      ]);
+      const response=await fetch(`/api/proxy/tracking/${path}`,{cache:'no-store',signal});
+      if(!response.ok)throw new Error('Activity unavailable');
+      const {results,unavailable}=await response.json();
       if(signal.aborted)return;
-      if(results[0].status==='fulfilled')movieActivity=results[0].value;
-      if(results[1].status==='fulfilled')gameActivity=results[1].value;
-      const enabled=[feed.dataset.showMoviesSeries!=='false',feed.dataset.showGames!=='false'];
-      const notice=feed.querySelector<HTMLElement>('[data-activity-refresh-status]');if(notice)notice.hidden=!results.some((result,index)=>enabled[index]&&result.status==='rejected');
-      if(results.some((result,index)=>enabled[index]&&result.status==='fulfilled'))reconcile(mergeActivityFeeds([movieActivity,gameActivity]));
+      const incoming=results.map(activityPresentation);
+      visibleActivity=unavailable.length
+        ? mergeActivityFeeds([incoming,visibleActivity.filter((row:any)=>unavailable.includes(row.media.type==='game'?'game':'screen'))])
+        : incoming;
+      const notice=feed.querySelector<HTMLElement>('[data-activity-refresh-status]');if(notice)notice.hidden=!unavailable.length;
+      reconcile(visibleActivity);
     }catch(error){if(!signal.aborted)console.debug('Activity refresh deferred.',error);}
   };
 

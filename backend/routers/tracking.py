@@ -9,6 +9,7 @@ from core import settings_store, season_releases, tracking_projection
 import base64
 import binascii
 import json
+import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Literal
 
@@ -1226,6 +1227,48 @@ async def home_progress(db: ScreenListDB, viewer: Annotated[User, Depends(get_cu
     return await screen_list.home_progress(db, viewer)
 
 
+@router.get('/home/activity')
+@reader
+async def home_activity(db: ScreenListDB, token: Annotated[str, Depends(oauth2_scheme)], response: Response,
+                        screen: bool = True, games: bool = True) -> dict:
+    from core import activity_cards, activity_feed, game_activity
+    from core.game_access import allowed
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    viewer_id, version = strict_session_claims(token)
+    if activity_cards.enabled():
+        cards, (screen, games) = await activity_feed.read(
+            db, viewer_id=viewer_id, version=version, screen=screen, games=games)
+        if cards is not None:
+            return {'results': cards, 'unavailable': []}
+    viewer = await get_current_user(db=db, token=token)
+    reads = {}
+    if screen:
+        reads['screen'] = lambda: activity(db, viewer)
+    if games and allowed(viewer):
+        async def game_results():
+            return {'results': await game_activity.rows(db, game_activity.following_ids(viewer.id), public_only=True)}
+        reads['game'] = game_results
+    cards = {}
+    unavailable = []
+    for domain, load in reads.items():
+        try:
+            async with db.begin_nested():
+                payload = await load()
+        except Exception as error:
+            logging.getLogger(__name__).warning('Home %s activity unavailable (%s)', domain, type(error).__name__)
+            unavailable.append(domain)
+            continue
+        for card in payload['results']:
+            previous = cards.get(card['key'])
+            if previous is None or card['created_at'] > previous['created_at']:
+                cards[card['key']] = card
+    if reads and len(unavailable) == len(reads):
+        raise HTTPException(503, 'Activity is temporarily unavailable.')
+    ordered = sorted(cards.values(), key=lambda card: (card['created_at'], card['key']), reverse=True)
+    return {'results': ordered[:60], 'unavailable': unavailable}
+
+
 @router.get('/profile/{username}/{media_type}/list')
 @reader
 async def profile_list_page(username: str, media_type: ScreenListScope, db: ScreenListDB,
@@ -2041,6 +2084,7 @@ async def title_episode_images(media_id: Annotated[int, Path(gt=0)],
 async def title_social(media_id: Annotated[int, Path(gt=0)],
                        db: Annotated[AsyncSession, Depends(get_db, scope="function")],
                        viewer: Annotated[User, Depends(get_current_user)]) -> dict:
+    from core import activity_cards, activity_feed
     from core.activity_ratings import attach_series_ratings
 
     media = await db.get(Media, media_id)
@@ -2062,38 +2106,50 @@ async def title_social(media_id: Annotated[int, Path(gt=0)],
               for entry, user, profile in entries]
     status_rank = {status: rank for rank, status in enumerate(('completed', 'watching', 'paused', 'dropped', 'planning'))}
     people.sort(key=lambda person: (status_rank.get(person['status'], len(status_rank)), person['score'] is None, -(person['score'] or 0), not person['self'], (person['display_name'] or person['username']).casefold()))
-    activity_rows = (await db.execute(select(TrackingActivity, Media, User, UserProfileData)
-        .join(Media, Media.id == TrackingActivity.media_id)
-        .join(User, User.id == TrackingActivity.user_id)
-        .outerjoin(UserProfileData, UserProfileData.user_id == User.id)
-        .where(TrackingActivity.media_id == media_id, TrackingActivity.user_id == viewer.id)
-        .order_by(TrackingActivity.created_at.desc(), TrackingActivity.id.desc()).limit(60))).all()
-    # Keep at most three candidates per person: later status changes must
-    # neither hide a season milestone nor drown it in episode/rating traffic.
-    allowed = select(User.id).outerjoin(UserProfileData, UserProfileData.user_id == User.id).where(
-        User.id.in_(followed), User.id != viewer.id, UserProfileData.privacy_level == PrivacyLevel.public,
-    )
-    payload = TrackingActivity.payload
-    status_event = payload['status_changed'].as_boolean().is_(True) & (
-        TrackingActivity.status.in_(('completed', 'dropped', 'paused', 'planning')) |
-        ((TrackingActivity.status == 'watching') & payload['started_watching'].as_boolean().is_(True))
-    )
-    season_event = func.jsonb_array_length(payload['finished_seasons']) > 0
-    milestone = case((status_event & (TrackingActivity.status == 'completed'), 'completed'),
-                     (season_event, 'season'), else_='status')
-    ranked = select(TrackingActivity.id, func.row_number().over(
-        partition_by=(TrackingActivity.user_id, milestone),
-        order_by=(TrackingActivity.created_at.desc(), TrackingActivity.id.desc()),
-    ).label('rank')).where(
-        TrackingActivity.media_id == media_id, TrackingActivity.user_id.in_(allowed),
-        or_(status_event, season_event),
-    ).subquery()
-    following_rows = (await db.execute(select(TrackingActivity, User, UserProfileData)
-        .join(ranked, (ranked.c.id == TrackingActivity.id) & (ranked.c.rank == 1))
-        .join(User, User.id == TrackingActivity.user_id)
-        .outerjoin(UserProfileData, UserProfileData.user_id == User.id)
-        .order_by(TrackingActivity.created_at.desc(), TrackingActivity.id.desc()))).all()
-    activities = tracking_projection.activity_data(activity_rows, include_user=True, limit=30)
+    activities = None
+    if activity_cards.enabled():
+        activities, _ = await activity_feed.read(db, viewer_id=viewer.id, owner_id=viewer.id,
+            screen=True, games=False, title=(media.media_type.value, media_id), limit=30, ratings=False)
+        if activities:
+            details = tracking_projection.media_data(media)
+            for card in activities:
+                card['media'] = {**details, 'poster': card['media']['poster']}
+    if activities is None:
+        activity_rows = (await db.execute(select(TrackingActivity, Media, User, UserProfileData)
+            .join(Media, Media.id == TrackingActivity.media_id)
+            .join(User, User.id == TrackingActivity.user_id)
+            .outerjoin(UserProfileData, UserProfileData.user_id == User.id)
+            .where(TrackingActivity.media_id == media_id, TrackingActivity.user_id == viewer.id)
+            .order_by(TrackingActivity.created_at.desc(), TrackingActivity.id.desc()).limit(60))).all()
+        activities = tracking_projection.activity_data(activity_rows, include_user=True, limit=30)
+    following_rows = await activity_feed.screen_title_sources(db, viewer_id=viewer.id,
+        kind=media.media_type.value, media_id=media_id) if activity_cards.enabled() else None
+    if following_rows is None:
+        # Keep at most three candidates per person: later status changes must
+        # neither hide a season milestone nor drown it in episode/rating traffic.
+        allowed = select(User.id).outerjoin(UserProfileData, UserProfileData.user_id == User.id).where(
+            User.id.in_(followed), User.id != viewer.id, UserProfileData.privacy_level == PrivacyLevel.public,
+        )
+        payload = TrackingActivity.payload
+        status_event = payload['status_changed'].as_boolean().is_(True) & (
+            TrackingActivity.status.in_(('completed', 'dropped', 'paused', 'planning')) |
+            ((TrackingActivity.status == 'watching') & payload['started_watching'].as_boolean().is_(True))
+        )
+        season_event = func.jsonb_array_length(payload['finished_seasons']) > 0
+        milestone = case((status_event & (TrackingActivity.status == 'completed'), 'completed'),
+                         (season_event, 'season'), else_='status')
+        ranked = select(TrackingActivity.id, func.row_number().over(
+            partition_by=(TrackingActivity.user_id, milestone),
+            order_by=(TrackingActivity.created_at.desc(), TrackingActivity.id.desc()),
+        ).label('rank')).where(
+            TrackingActivity.media_id == media_id, TrackingActivity.user_id.in_(allowed),
+            or_(status_event, season_event),
+        ).subquery()
+        following_rows = (await db.execute(select(TrackingActivity, User, UserProfileData)
+            .join(ranked, (ranked.c.id == TrackingActivity.id) & (ranked.c.rank == 1))
+            .join(User, User.id == TrackingActivity.user_id)
+            .outerjoin(UserProfileData, UserProfileData.user_id == User.id)
+            .order_by(TrackingActivity.created_at.desc(), TrackingActivity.id.desc()))).all()
     following_activities = tracking_projection.following_title_activity(following_rows, media)
     await attach_series_ratings(db, [*activities, *following_activities], entries=(entry for entry, _, _ in entries))
     return {'type': media.media_type.value, 'people': people,

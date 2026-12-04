@@ -3,10 +3,14 @@
 import os
 import unittest
 from datetime import date, datetime, timedelta
+from unittest.mock import patch
 
 from sqlalchemy import text
 
-from core import activity_cards, tracking_projection
+from core import activity_cards, activity_feed, tracking_projection
+from core.security import create_session_token
+from models import Follow, GlobalSettings, Media, UserProfileData
+from models.base import MediaType, PrivacyLevel
 from models.catalogue import CatalogueEntity
 from models.games import GameActivity
 from models.tracking import TrackingActivity
@@ -98,3 +102,83 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
         await self.drain(after)
         corrected, = await self.cards()
         self.assertTrue(corrected['payload']['series_completed'])
+
+    async def test_combined_home_uses_current_privacy_and_domain_approval_with_sparse_history(self):
+        remote = await self.db.get(UserProfileData, self.friend.id)
+        remote.privacy_level = PrivacyLevel.public
+        self.owner.games_access = True
+        self.db.add(Follow(follower_id=self.owner.id, following_id=self.friend.id))
+        anime = Media(media_type=MediaType.movie, title='Fixture anime',
+                      tmdb_data={'genres': [{'name': 'aNIMATION'}], 'production_countries': [{'iso_3166_1': 'jp'}]})
+        game = CatalogueEntity(kind='game', name='Fixture game')
+        self.db.add_all([anime, game])
+        flags = await self.db.get(GlobalSettings, 1)
+        flags.show_anime = False
+        await self.db.flush()
+        for author, work, day in ((self.friend, self.movie, 1), (self.friend, anime, 2), (self.owner, self.movie, 3)):
+            self.db.add(TrackingActivity(user_id=author.id, media_id=work.id, status='completed',
+                created_at=datetime(2000, 1, day), payload={'status_changed': True}))
+        self.db.add(GameActivity(user_id=self.friend.id, work_id=game.id, status='playing',
+                                 created_at=datetime(2000, 1, 1), payload={'status_changed': True}))
+        self.db.add(GameActivity(user_id=self.owner.id, work_id=game.id, status='playing',
+                                 created_at=datetime(2026, 1, 1), payload={'status_changed': True}))
+        await self.db.flush()
+
+        while await activity_cards.scan_history(self.db, 'screen'):
+            pass
+        while await activity_cards.scan_history(self.db, 'game'):
+            pass
+        await self.drain()
+        path = '/tracking/home/activity'
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.owner)
+        with patch.object(activity_cards.settings, 'activity_cards_read_model', True):
+            response = await self.client.get(path)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.headers['cache-control'], 'private, no-store')
+            cards = response.json()['results']
+            self.assertEqual({card['media']['type'] for card in cards}, {'movie', 'game'})
+            self.assertEqual([card['user_id'] for card in cards], [self.friend.id, self.friend.id])
+
+            first, second = cards
+            result, _ = await activity_feed.read(self.db, viewer_id=self.owner.id, screen=True, games=True,
+                limit=1, cursor=(datetime.fromisoformat(first['created_at']), first['key']))
+            self.assertEqual([card['key'] for card in result], [second['key']])
+
+            self.owner.games_access = False
+            await self.db.flush()
+            self.assertEqual([card['media']['type'] for card in (await self.client.get(path)).json()['results']], ['movie'])
+            remote.privacy_level = PrivacyLevel.private
+            await self.db.flush()
+            self.assertEqual((await self.client.get(path)).json()['results'], [])
+            self.owner.session_version += 1
+            await self.db.flush()
+            self.assertEqual((await self.client.get(path)).status_code, 401)
+
+    async def test_title_summary_keeps_older_milestone_when_full_window_acquires_rating_and_progress(self):
+        remote = await self.db.get(UserProfileData, self.friend.id)
+        remote.privacy_level = PrivacyLevel.public
+        self.db.add(Follow(follower_id=self.owner.id, following_id=self.friend.id))
+        old = datetime(2020, 1, 1, 12)
+        later = old + timedelta(hours=1)
+        start = TrackingActivity(user_id=self.friend.id, media_id=self.show.id, status='watching', created_at=old,
+            payload={'status_changed': True, 'started_watching': True})
+        progress = TrackingActivity(user_id=self.friend.id, media_id=self.show.id, status='watching', created_at=later,
+            score=8, payload={'episodes_watched': 1, 'position': 'S1E1', 'rating_changed': True})
+        self.db.add_all([start, progress])
+        await self.db.flush()
+        path = f'/tracking/title/{self.show.id}/social'
+        reference = (await self.client.get(path)).json()
+        self.assertEqual(len(reference['following_activities']), 1)
+        while await activity_cards.scan_history(self.db, 'screen'):
+            pass
+        await self.drain()
+        with patch.object(activity_cards.settings, 'activity_cards_read_model', True):
+            candidate = await self.client.get(path)
+            self.assertEqual(candidate.status_code, 200, candidate.text)
+            self.assertEqual(candidate.json(), reference)
+            self.assertEqual((await self.client.get(f'/tracking/people/{self.owner.username}/overview')).status_code, 200)
+            await self.db.delete(start)
+            await self.db.flush()
+            self.assertEqual((await self.client.get(path)).json()['following_activities'], [])
+            await self.drain()
+            self.assertEqual((await self.client.get(path)).json()['following_activities'], [])
