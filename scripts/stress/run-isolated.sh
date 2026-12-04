@@ -33,12 +33,16 @@ else
 fi
 baseline=0
 viewer_state=0
+activity_burst=0
 if [[ ${1:-} == '--read-model-baseline' ]]; then
     baseline=1
     shift
 elif [[ ${1:-} == '--viewer-state' ]]; then
     viewer_state=1
     export STRESS_VIEWER_TRACE=1
+    shift
+elif [[ ${1:-} == '--activity-burst' ]]; then
+    activity_burst=1
     shift
 fi
 if [[ ${STRESS_REUSE:-0} == 1 ]]; then
@@ -120,6 +124,12 @@ if (( viewer_state )); then
     "$python" "$root/scripts/stress/viewer-state.py" "$state" "$@" &
     load_pid=$!
     printf '%s\n' "$load_pid" >"$state/load-pid"
+    wait "$load_pid"
+    exit
+fi
+if (( activity_burst )); then
+    "$python" "$root/scripts/stress/activity-burst.py" "$state" "$@" &
+    load_pid=$!
     wait "$load_pid"
     exit
 fi

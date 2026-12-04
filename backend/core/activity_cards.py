@@ -4,28 +4,37 @@ import asyncio
 import json
 import logging
 import os
+from collections import defaultdict
 from datetime import date
 from types import SimpleNamespace
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 
 from core.config import settings
 from core.game_activity import PUBLIC_FIELDS
 from core.season_releases import parse_release_day
 from core.tracking_projection import group_screen_activity
-from models import Media
+from models import Media, User
 from models.games import GameActivity
 from models.tracking import TrackingActivity
 
 
 _GROUP = """domain = :domain AND author_id = :author_id AND subject_id = :subject_id
            AND source_group = :source_group"""
-_DOMAIN = "CASE WHEN kind = 'game' THEN 'game' ELSE 'screen' END"
+_JOB_COLUMNS = ('domain', 'author_id', 'subject_id', 'source_group')
+_JOB_RECORDS = """jsonb_to_recordset(CAST(:jobs AS jsonb)) AS input(
+    domain text, author_id integer, subject_id integer, source_group text, revision bigint,
+    cards jsonb, milestones jsonb, due_on date
+)"""
+_JOB_MATCH = """j.domain = input.domain AND j.author_id = input.author_id
+    AND j.subject_id = input.subject_id AND j.source_group = input.source_group"""
 _SOURCES = {
     'screen': ('tracking_activity', 'media_id', 'activity_screen_group(payload, created_at)'),
     'game': ('game_activity', 'work_id', 'activity_game_group(payload, id)'),
 }
+_PUBLICATION_BATCH_SIZE = 12
+_PUBLISHER_SQL = '/* activity_publisher */'
 log = logging.getLogger(__name__)
 
 
@@ -78,33 +87,22 @@ async def pending(db, *, today=None, limit=50):
     """), {'today': today or date.today(), 'limit': limit})).mappings().all()
 
 
-async def _project(db, job, today):
-    author, subject, group = job['author_id'], job['subject_id'], job['source_group']
-    if job['domain'] == 'game':
-        activity = await db.scalar(select(GameActivity).where(
-            GameActivity.user_id == author, GameActivity.work_id == subject,
-            func.activity_game_group(GameActivity.payload, GameActivity.id) == group,
-        ).order_by(GameActivity.created_at.desc(), GameActivity.id.desc()).limit(1))
-        if activity is None:
-            return [], None, {}
-        details = activity.payload or {}
-        return [{
-            'key': f'game:{author}:{subject}:{details.get("window_started_at", activity.id)}',
-            'kind': 'game', 'created_at': activity.created_at, 'status': activity.status, 'score': activity.score,
-            'payload': {field: details[field] for field in PUBLIC_FIELDS if field in details},
-        }], None, {}
+def _game_cards(activities):
+    if not activities:
+        return []
+    activity = activities[0]
+    details = activity.payload or {}
+    window = details.get('window_started_at', activity.id)
+    return [{
+        'key': f'game:{activity.user_id}:{activity.work_id}:{window}',
+        'kind': 'game', 'created_at': activity.created_at, 'status': activity.status, 'score': activity.score,
+        'payload': {field: details[field] for field in PUBLIC_FIELDS if field in details},
+    }]
 
-    # A release correction and its trigger take the Media lock before touching
-    # jobs. Taking it in the same order also covers a correction racing a
-    # just-inserted activity row the correction's snapshot could not see.
-    title = (await db.execute(select(Media.id, Media.media_type, Media.tmdb_data['seasons'].label('seasons'))
-        .where(Media.id == subject).with_for_update(read=True))).one_or_none()
-    if title is None or title.media_type.value not in ('movie', 'series'):
-        return [], None, {}
-    activities = (await db.scalars(select(TrackingActivity)
-        .where(TrackingActivity.user_id == author, TrackingActivity.media_id == subject,
-               func.activity_screen_group(TrackingActivity.payload, TrackingActivity.created_at) == group)
-        .order_by(TrackingActivity.created_at.desc(), TrackingActivity.id.desc()))).all()
+
+def _screen_cards(activities, title, today):
+    if title is None:
+        return [], None, []
     kind = title.media_type.value
     media = SimpleNamespace(id=title.id, media_type=title.media_type, tmdb_data={'seasons': title.seasons or []})
     cards = group_screen_activity(((activity, media) for activity in activities), today=today)
@@ -129,62 +127,154 @@ async def _project(db, job, today):
             milestone = 'completed' if status and activity.status == 'completed' else 'season' if finished else 'status'
             sources.setdefault(milestone, {'kind': kind, 'milestone': milestone, 'event_id': activity.id,
                                            'sort_at': activity.created_at.isoformat()})
-    return [{**card, 'kind': kind} for card in cards], due, sources
+    return [{**card, 'kind': kind} for card in cards], due, list(sources.values())
+
+
+async def _available_ids(db, column, ids):
+    """Distinguish a busy source row from a row that was deleted."""
+    return set(await db.scalars(select(column).prefix_with(_PUBLISHER_SQL).where(column.in_(ids)))) if ids else set()
+
+
+async def _project(db, jobs, today):
+    keys = defaultdict(list)
+    for job in jobs:
+        keys[job['domain']].append(tuple(job[key] for key in _JOB_COLUMNS[1:]))
+    activities = defaultdict(list)
+    titles = {}
+    busy_titles = set()
+    for domain, model, subject, stamp in (
+        ('screen', TrackingActivity, TrackingActivity.media_id, TrackingActivity.created_at),
+        ('game', GameActivity, GameActivity.work_id, GameActivity.id),
+    ):
+        if domain not in keys:
+            continue
+        if domain == 'screen':
+            # Lock the screen catalogue rows before reading activity. Release
+            # corrections take the catalogue lock before invalidating receipts.
+            subjects = {key[1] for key in keys[domain]}
+            rows = (await db.execute(select(Media.id, Media.media_type, Media.tmdb_data['seasons'].label('seasons'))
+                .where(Media.id.in_(subjects)).order_by(Media.id).with_for_update(read=True, skip_locked=True))).all()
+            busy_titles = await _available_ids(db, Media.id, subjects - {row.id for row in rows})
+            titles = {row.id: row for row in rows if row.media_type.value in ('movie', 'series')}
+        group = getattr(func, f'activity_{domain}_group')(model.payload, stamp)
+        rows = await db.execute(select(model, subject, group)
+            .where(tuple_(model.user_id, subject, group).in_(keys[domain]), ~subject.in_(busy_titles) if domain == 'screen' else True)
+            .order_by(model.created_at.desc(), model.id.desc()))
+        for activity, subject_id, source_group in rows:
+            activities[domain, activity.user_id, subject_id, source_group].append(activity)
+    records = []
+    for job in jobs:
+        key = tuple(job[field] for field in _JOB_COLUMNS)
+        if job['domain'] == 'screen':
+            if job['subject_id'] in busy_titles:
+                continue
+            cards, due, sources = _screen_cards(activities[key], titles.get(job['subject_id']), today)
+        else:
+            cards, due, sources = _game_cards(activities[key]), None, []
+        records.append({**job, 'due_on': due.isoformat() if due else None, 'milestones': sources, 'cards': [{
+            'card_id': card['key'], 'kind': card['kind'], 'sort_at': card['created_at'].isoformat(),
+            'status': card['status'], 'score': card['score'], 'payload': card['payload'],
+        } for card in cards]})
+    return records
+
+
+async def _reconcile_batch(db, jobs, today):
+    records = await _project(db, jobs, today)
+    if not records:
+        return 0
+    # Card upserts need the author FK lock. Acquire it after grouping and before
+    # touching receipts. Leave rows locked by editors for the next turn.
+    authors = {record['author_id'] for record in records}
+    locked = set(await db.scalars(select(User.id).prefix_with(_PUBLISHER_SQL).where(User.id.in_(authors)).order_by(User.id)
+        .with_for_update(read=True, key_share=True, skip_locked=True)))
+    busy = await _available_ids(db, User.id, authors - locked)
+    records = [record for record in records if record['author_id'] not in busy]
+    if not records:
+        return 0
+    # A newer write may have replaced a receipt while grouping was in progress.
+    # Skip busy rows and fence the entire publication by the exact revisions.
+    claimed = set((await db.execute(text(f"""
+        WITH locked AS MATERIALIZED (
+            SELECT j.{', j.'.join(_JOB_COLUMNS)} FROM activity_card_jobs j
+            JOIN {_JOB_RECORDS} ON {_JOB_MATCH} AND j.revision = input.revision
+            ORDER BY j.domain, j.author_id, j.subject_id, j.source_group
+            FOR UPDATE OF j SKIP LOCKED
+        )
+        DELETE FROM activity_card_jobs j USING locked input
+        WHERE {_JOB_MATCH} RETURNING j.{', j.'.join(_JOB_COLUMNS)}
+    """), {'jobs': json.dumps([{**{key: record[key] for key in _JOB_COLUMNS}, 'revision': record['revision']}
+                               for record in records])})).tuples())
+    records = [record for record in records if tuple(record[key] for key in _JOB_COLUMNS) in claimed]
+    if not records:
+        return 0
+    params = {'jobs': json.dumps(records, ensure_ascii=False)}
+    await db.execute(text(f"""
+        WITH windows AS MATERIALIZED (SELECT * FROM {_JOB_RECORDS}),
+        incoming_cards AS MATERIALIZED (
+            SELECT w.author_id, w.subject_id, w.source_group, c.*
+            FROM windows w CROSS JOIN LATERAL jsonb_to_recordset(w.cards) AS c(
+                card_id text, kind text, sort_at timestamp, status text, score double precision, payload jsonb)
+        ), removed_cards AS (
+            DELETE FROM activity_cards c USING windows w
+            WHERE c.author_id = w.author_id AND c.subject_id = w.subject_id AND c.source_group = w.source_group
+                AND (CASE WHEN c.kind = 'game' THEN 'game' ELSE 'screen' END) = w.domain
+                AND NOT EXISTS (SELECT FROM incoming_cards i WHERE i.card_id = c.card_id)
+        ), saved_cards AS (
+            INSERT INTO activity_cards (card_id, kind, author_id, subject_id, source_group, sort_at, status, score, payload)
+            SELECT card_id, kind, author_id, subject_id, source_group, sort_at, status, score, payload FROM incoming_cards
+            ON CONFLICT (card_id) DO UPDATE SET kind = EXCLUDED.kind, source_group = EXCLUDED.source_group,
+                sort_at = EXCLUDED.sort_at, status = EXCLUDED.status, score = EXCLUDED.score, payload = EXCLUDED.payload
+            WHERE (activity_cards.kind, activity_cards.source_group, activity_cards.sort_at, activity_cards.status,
+                   activity_cards.score, activity_cards.payload) IS DISTINCT FROM
+                  (EXCLUDED.kind, EXCLUDED.source_group, EXCLUDED.sort_at, EXCLUDED.status, EXCLUDED.score, EXCLUDED.payload)
+        ), incoming_milestones AS MATERIALIZED (
+            SELECT w.author_id, w.subject_id, w.source_group, m.*
+            FROM windows w CROSS JOIN LATERAL jsonb_to_recordset(w.milestones) AS m(
+                kind text, milestone text, event_id integer, sort_at timestamp)
+        ), removed_milestones AS (
+            DELETE FROM activity_title_sources m USING windows w
+            WHERE w.domain = 'screen' AND (m.author_id, m.subject_id, m.source_group) =
+                (w.author_id, w.subject_id, w.source_group)
+                AND NOT EXISTS (SELECT FROM incoming_milestones i WHERE (i.author_id, i.subject_id, i.source_group,
+                    i.milestone) = (m.author_id, m.subject_id, m.source_group, m.milestone))
+        )
+        INSERT INTO activity_title_sources (author_id, kind, subject_id, source_group, milestone, event_id, sort_at)
+        SELECT author_id, kind, subject_id, source_group, milestone, event_id, sort_at FROM incoming_milestones
+        ON CONFLICT (author_id, subject_id, source_group, milestone)
+        DO UPDATE SET kind = EXCLUDED.kind, event_id = EXCLUDED.event_id, sort_at = EXCLUDED.sort_at
+        WHERE (activity_title_sources.kind, activity_title_sources.event_id, activity_title_sources.sort_at)
+            IS DISTINCT FROM (EXCLUDED.kind, EXCLUDED.event_id, EXCLUDED.sort_at)
+    """), params)
+    if any(record['due_on'] for record in records):
+        await db.execute(text(f"""
+            INSERT INTO activity_card_jobs (domain, author_id, subject_id, source_group, due_on)
+            SELECT domain, author_id, subject_id, source_group, due_on FROM {_JOB_RECORDS} WHERE due_on IS NOT NULL
+        """), params)
+    return len(records)
 
 
 async def reconcile(db, job, *, today=None):
-    """Publish only if the exact invalidation read by the projector is still current."""
-    cards, due, title_sources = await _project(db, job, today or date.today())
-    if not await db.scalar(text(f"""
-        DELETE FROM activity_card_jobs WHERE {_GROUP} AND revision = :revision RETURNING revision
-    """), job):
-        return False
-    records = [{
-        'card_id': card['key'], 'kind': card['kind'], 'sort_at': card['created_at'].isoformat(),
-        'status': card['status'], 'score': card['score'], 'payload': card['payload'],
-    } for card in cards]
-    params = {**job, 'records': json.dumps(records, ensure_ascii=False), 'due': due}
-    await db.execute(text(f"""
-        DELETE FROM activity_cards
-        WHERE author_id = :author_id AND subject_id = :subject_id AND source_group = :source_group
-          AND ({_DOMAIN}) = :domain
-          AND card_id NOT IN (SELECT value ->> 'card_id' FROM jsonb_array_elements(CAST(:records AS jsonb)))
-    """), params)
-    if records:
-        await db.execute(text("""
-            INSERT INTO activity_cards (card_id, kind, author_id, subject_id, source_group, sort_at, status, score, payload)
-            SELECT card_id, kind, :author_id, :subject_id, :source_group, sort_at, status, score, payload
-            FROM jsonb_to_recordset(CAST(:records AS jsonb)) AS c(
-                card_id text, kind text, sort_at timestamp, status text, score double precision, payload jsonb
-            )
-            ON CONFLICT (card_id) DO UPDATE SET kind = EXCLUDED.kind, sort_at = EXCLUDED.sort_at,
-                status = EXCLUDED.status, score = EXCLUDED.score, payload = EXCLUDED.payload
-            WHERE (activity_cards.kind, activity_cards.sort_at, activity_cards.status,
-                   activity_cards.score, activity_cards.payload) IS DISTINCT FROM
-                  (EXCLUDED.kind, EXCLUDED.sort_at, EXCLUDED.status, EXCLUDED.score, EXCLUDED.payload)
-        """), params)
-    if job['domain'] == 'screen':
-        await db.execute(text("""
-            WITH input AS MATERIALIZED (
-                SELECT * FROM jsonb_to_recordset(CAST(:sources AS jsonb)) AS c(
-                    kind text, milestone text, event_id integer, sort_at timestamp)
-            ), removed AS (
-                DELETE FROM activity_title_sources WHERE author_id = :author_id AND subject_id = :subject_id
-                    AND source_group = :source_group AND milestone NOT IN (SELECT milestone FROM input)
-            )
-                INSERT INTO activity_title_sources (author_id, kind, subject_id, source_group, milestone, event_id, sort_at)
-                SELECT :author_id, kind, :subject_id, :source_group, milestone, event_id, sort_at FROM input
-                ON CONFLICT (author_id, subject_id, source_group, milestone)
-                DO UPDATE SET kind = EXCLUDED.kind, event_id = EXCLUDED.event_id, sort_at = EXCLUDED.sort_at
-                WHERE (activity_title_sources.kind, activity_title_sources.event_id, activity_title_sources.sort_at)
-                    IS DISTINCT FROM (EXCLUDED.kind, EXCLUDED.event_id, EXCLUDED.sort_at)
-        """), {**params, 'sources': json.dumps(list(title_sources.values()))})
-    if due:
-        await db.execute(text("""
-            INSERT INTO activity_card_jobs (domain, author_id, subject_id, source_group, due_on)
-            VALUES (:domain, :author_id, :subject_id, :source_group, CAST(:due AS date))
-        """), params)
-    return True
+    return bool(await _reconcile_batch(db, [dict(job)], today or date.today()))
+
+
+async def _publish(factory, jobs):
+    try:
+        async with factory.begin() as db:
+            return await _reconcile_batch(db, [dict(job) for job in jobs], date.today())
+    except (SQLAlchemyError, ValueError, TypeError, KeyError):
+        if len(jobs) > 1:
+            # A bad window must not prevent unrelated authors from publishing.
+            count = 0
+            for job in jobs:
+                count += await _publish(factory, [job])
+            return count
+        log.exception('Activity cards could not be published; projection job retained')
+        async with factory.begin() as db:
+            await db.execute(text(f"""
+                UPDATE activity_card_jobs SET retry_at = clock_timestamp() + INTERVAL '30 seconds'
+                WHERE {_GROUP} AND revision = :revision
+            """), jobs[0])
+        return 0
 
 
 async def run_batch(factory, history, *, limit=50, history_limit=100):
@@ -199,17 +289,8 @@ async def run_batch(factory, history, *, limit=50, history_limit=100):
                     finished.add(domain)
             jobs = await pending(db, limit=limit)
         history.difference_update(finished)
-    for job in jobs:
-        try:
-            async with factory.begin() as db:
-                await reconcile(db, job)
-        except (SQLAlchemyError, ValueError, TypeError, KeyError):
-            log.exception('Activity cards could not be published; projection job retained')
-            async with factory.begin() as db:
-                await db.execute(text(f"""
-                    UPDATE activity_card_jobs SET retry_at = clock_timestamp() + INTERVAL '30 seconds'
-                    WHERE {_GROUP} AND revision = :revision
-                """), job)
+    for offset in range(0, len(jobs), _PUBLICATION_BATCH_SIZE):
+        await _publish(factory, jobs[offset:offset + _PUBLICATION_BATCH_SIZE])
     return len(jobs)
 
 

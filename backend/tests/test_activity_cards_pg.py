@@ -1,15 +1,17 @@
 """Verify the shared activity projection using a migrated disposable database."""
 
+import asyncio
 import os
 import unittest
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
-from sqlalchemy import event, select, text
+from sqlalchemy import delete, event, select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from core import activity_cards, activity_feed, tracking_projection
 from core.security import create_session_token
-from models import Follow, GlobalSettings, Media, UserProfileData
+from models import Follow, GlobalSettings, Media, User, UserProfileData
 from models.base import MediaType, PrivacyLevel
 from models.catalogue import CatalogueEntity, CatalogueRelationship
 from models.games import GameActivity, GameChildState, GameEntry
@@ -32,8 +34,9 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
         """), {'author': self.owner.id})).mappings().all()
 
     async def drain(self, today=None):
-        for job in await activity_cards.pending(self.db, today=today):
-            await activity_cards.reconcile(self.db, job, today=today)
+        jobs = await activity_cards.pending(self.db, today=today)
+        if jobs:
+            await activity_cards._reconcile_batch(self.db, [dict(job) for job in jobs], today or date.today())
 
     async def friend_profile(self):
         return (await self.db.scalars(select(UserProfileData).where(UserProfileData.user_id == self.friend.id))).one()
@@ -62,6 +65,9 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await activity_cards.scan_history(self.db, 'screen', limit=1))
         self.assertFalse(await activity_cards.scan_history(self.db, 'screen', limit=1))
         self.assertTrue(await activity_cards.scan_history(self.db, 'game', limit=1))
+        game_job = next(job for job in await activity_cards.pending(self.db) if job['domain'] == 'game')
+        self.assertEqual(await activity_cards._reconcile_batch(self.db, [dict(captured), dict(game_job)], date.today()), 1)
+        self.assertEqual([card['kind'] for card in await self.cards()], ['game'])
         await self.drain()
         screen, game_card = await self.cards()
         expected = tracking_projection.activity_data([(newer, self.movie), (older, self.movie)])[0]
@@ -105,6 +111,52 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
         await self.drain(after)
         corrected, = await self.cards()
         self.assertTrue(corrected['payload']['series_completed'])
+
+    async def test_worker_retries_a_bad_window_without_delaying_other_authors(self):
+        source = TrackingActivity(user_id=self.owner.id, media_id=self.movie.id, status='completed',
+            payload={'status_changed': True, 'completion_batch_date': 'invalid'})
+        valid = TrackingActivity(user_id=self.friend.id, media_id=self.movie.id, status='completed',
+            payload={'status_changed': True})
+        self.db.add_all([source, valid])
+        await self.db.commit()
+        factory = async_sessionmaker(self.connection, expire_on_commit=False, join_transaction_mode='create_savepoint')
+        with self.assertLogs('core.activity_cards', level='ERROR'):
+            await activity_cards.run_batch(factory, set())
+        authors = (await self.db.execute(text('SELECT author_id FROM activity_cards'))).scalars().all()
+        self.assertEqual(authors, [self.friend.id])
+        self.assertEqual(await activity_cards.pending(self.db), [])
+        self.assertEqual(await self.db.scalar(text('SELECT count(*) FROM activity_card_jobs WHERE retry_at IS NOT NULL')), 1)
+        source.payload = {'status_changed': True}
+        await self.db.commit()
+        await activity_cards.run_batch(factory, set())
+        self.assertEqual(await self.db.scalar(text('SELECT count(*) FROM activity_cards')), 2)
+
+    async def test_worker_leaves_locked_editor_receipt_and_publishes_other_author(self):
+        factory = async_sessionmaker(self.engine, expire_on_commit=False)
+        async with factory.begin() as db:
+            actors = [User(username=name, email=f'{name}@example.test', api_key=name)
+                      for name in ('activity-locked-editor', 'activity-unlocked-editor')]
+            movie = Media(media_type=MediaType.movie, title='Concurrent activity fixture')
+            db.add_all([*actors, movie])
+            await db.flush()
+            ids = [actor.id for actor in actors]
+            db.add_all([TrackingActivity(user_id=actor, media_id=movie.id, status='completed',
+                                         payload={'status_changed': True}) for actor in ids])
+        try:
+            async with factory.begin() as editor:
+                await editor.scalar(select(User.id).where(User.id == ids[0]).with_for_update())
+                await asyncio.wait_for(activity_cards.run_batch(factory, set()), timeout=3)
+                async with factory() as db:
+                    self.assertEqual((await db.execute(text('SELECT author_id FROM activity_cards'))).scalars().all(), ids[1:])
+                    self.assertEqual([job['author_id'] for job in await activity_cards.pending(db)], ids[:1])
+            await activity_cards.run_batch(factory, set())
+            async with factory() as db:
+                self.assertEqual(await db.scalar(text('SELECT count(*) FROM activity_cards')), 2)
+        finally:
+            async with factory.begin() as db:
+                await db.execute(delete(User).where(User.id.in_(ids)))
+                await db.execute(delete(Media).where(Media.id == movie.id))
+                await db.execute(text('DELETE FROM activity_card_jobs WHERE author_id = ANY(:ids)'), {'ids': ids})
 
     async def test_combined_home_uses_current_privacy_and_domain_approval_with_sparse_history(self):
         remote = await self.friend_profile()

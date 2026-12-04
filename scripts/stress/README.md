@@ -108,6 +108,17 @@ Microbenchmarks do not establish whole-system capacity. Apply repository migrati
 before starting updated workers. Regression tests retain transaction cutoffs,
 private viewer state, cancellation and migrated expression-index compatibility.
 
+For the activity publisher, run the isolated runner with
+`--split-catalogue --activity-burst 64`, at least 65 fixture accounts, and the pinned
+`STRESS_K6` executable. Enable `ACTIVITY_CARDS_READ_MODEL` in both arms. Each
+editor makes eight authenticated movie and game requests, including rating and
+playtime reversions and movie deletion. An independent observer polls Following
+twice per second. Compare `activity-burst-results.json` across fresh disposable
+fixtures. It separates source writes from publisher statements and records idle
+polls, database WAL and buffer work, cgroup CPU, the queue drain, and verification
+of final list and card state. The private fixture containing session tokens stays
+outside the evidence archive.
+
 [Recorded results and verification limits](RESULTS.md)
 
 ## Read-model capacity baseline
