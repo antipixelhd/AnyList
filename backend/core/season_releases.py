@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from models import Media, Show, WatchEvent
 from core import tracking_projection
@@ -642,18 +643,19 @@ async def upcoming_seasons_for_user(db: AsyncSession, user_id: int, today: date 
     """Project one next confirmed regular-season release per tracked series."""
     today = today or date.today()
     rows = (await db.execute(
-        select(TrackedEntry, Media, Show)
-        .join(Media, Media.id == TrackedEntry.media_id)
+        select(Media, Show)
+        .join_from(TrackedEntry, Media, Media.id == TrackedEntry.media_id)
         .outerjoin(Show, or_(
             (Media.tmdb_id.is_not(None) & (Show.tmdb_id == Media.tmdb_id)),
             (Media.tvdb_id.is_not(None) & (Show.tvdb_id == Media.tvdb_id)),
         ))
         .where(TrackedEntry.user_id == user_id, Media.media_type == MediaType.series)
+        .options(load_only(Show.canonical_source, Show.tmdb_data, raiseload=True))
         .order_by(Media.title)
     )).unique().all()
 
     results = []
-    for _entry, media, show in rows:
+    for media, show in rows:
         season = upcoming_season(_metadata_for(media, show), today)
         if not season:
             continue

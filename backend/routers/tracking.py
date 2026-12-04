@@ -1207,6 +1207,15 @@ ScreenListViewer = Annotated[User | None, Depends(get_optional_user_or_api_key)]
 ScreenListScope = Literal['movie', 'series', 'all']
 
 
+@router.get('/home/progress')
+@reader
+async def home_progress(db: ScreenListDB, viewer: Annotated[User, Depends(get_current_user)], response: Response) -> dict:
+    from core import screen_list
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    return await screen_list.home_progress(db, viewer)
+
+
 @router.get('/profile/{username}/{media_type}/list')
 @reader
 async def profile_list_page(username: str, media_type: ScreenListScope, db: ScreenListDB,

@@ -8,11 +8,11 @@ from sqlalchemy import event, literal_column, select
 import test_tracking_api as fixture
 from core.security import create_access_token, create_session_token
 from dependencies import get_current_user, get_current_user_or_api_key, get_optional_user, get_optional_user_or_api_key
-from models import MediaServerConnection, UserSettings
-from models.base import CollectionSource
+from models import GlobalSettings, Media, MediaServerConnection, Show, UserSettings, WatchEvent
+from models.base import CollectionSource, MediaType
 from models.netflix_import import NetflixImportSession
 from models.sync import SyncJob, SyncStatus
-from models.tracking import SyncReview, TrackingPreferences
+from models.tracking import MediaFavorite, SyncReview, TrackedEntry, TrackingPreferences
 from routers.auth import router as auth_router
 
 
@@ -43,6 +43,59 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get(path)
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
+
+    async def test_home_progress_matches_legacy_watching_rows_and_current_owner(self):
+        episodes = [Media(media_type=MediaType.episode, title=f'Episode {n}', tmdb_id=901000+n,
+                          season_number=1, episode_number=n, release_date='2020-01-01') for n in (1, 2)]
+        anime = Media(media_type=MediaType.movie, title='Anime Film',
+                      tmdb_data={'genres': ['aNiMaTiOn'], 'production_countries': [{'iso_3166_1': 'jp'}]})
+        self.show.tmdb_data = {'tracking_catalogue_refreshed_at': '2020-01-01',
+                               'tracking_episode_ids': [episode.tmdb_id for episode in episodes],
+                               'seasons': [{'season_number': 1, 'episode_count': 2, 'name': 'First Season'}]}
+        self.db.add_all([*episodes, anime])
+        await self.db.flush()
+        watching = TrackedEntry(user_id=self.owner.id, media_id=self.show.id, status='watching', notes='Private note')
+        self.db.add_all([watching, TrackedEntry(user_id=self.owner.id, media_id=self.movie.id, status='watching'),
+                         TrackedEntry(user_id=self.owner.id, media_id=anime.id, status='watching'),
+                         MediaFavorite(user_id=self.owner.id, media_id=self.show.id),
+                         WatchEvent(user_id=self.owner.id, media_id=episodes[0].id, completed=True)])
+        settings = await self.db.get(GlobalSettings, 1)
+        settings.show_anime = False
+        await self.db.commit()
+
+        path = '/tracking/home/progress'
+        response = await self.client.get(path)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers['cache-control'], 'private, no-store')
+        actual = response.json()
+        legacy = await self.get(f'/tracking/profile/{self.owner.username}/all')
+        self.assertEqual(actual, {'entries': [row for row in legacy['entries'] if row['type'] == 'series'],
+                                  'watching_count': 2})
+        self.assertEqual(actual['entries'][0]['entry']['progress'], 1)
+        self.assertEqual(actual['entries'][0]['progress_season']['next_watch_id'], episodes[1].id)
+        self.assertTrue(actual['entries'][0]['favorite'])
+
+        settings.show_anime = True
+        watching.status = 'completed'
+        await self.db.commit()
+        self.assertEqual(await self.get(path), {'entries': [], 'watching_count': 2})
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.friend)
+        self.assertEqual(await self.get(path), {'entries': [], 'watching_count': 0})
+        self.client.headers.pop('Authorization')
+        self.assertEqual((await self.client.get(path)).status_code, 401)
+
+    async def test_home_upcoming_includes_planned_series_and_uses_show_metadata(self):
+        self.show.tmdb_id = 901010
+        self.show.tmdb_data = {'seasons': [{'season_number': 2, 'air_date': '2099-01-01'}]}
+        self.db.add_all([
+            TrackedEntry(user_id=self.owner.id, media_id=self.show.id, status='planning'),
+            Show(tmdb_id=self.show.tmdb_id, title=self.show.title, tmdb_data={
+                'seasons': [{'season_number': 2, 'air_date': '2099-02-02', 'poster_path': '/season.jpg'}]}),
+        ])
+        await self.db.commit()
+        result = await self.get('/tracking/upcoming-seasons')
+        self.assertEqual([(row['id'], row['release_date'], row['season_poster_path']) for row in result['results']],
+                         [(self.show.id, '2099-02-02', '/season.jpg')])
 
     async def test_quiet_page_context_matches_existing_routes_with_one_read_and_no_writes(self):
         value = await self.get('/auth/page-context')

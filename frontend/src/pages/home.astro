@@ -18,9 +18,9 @@ if(!Astro.locals.user)return Astro.redirect(shareLoginPath('/home'));
 const profile=`/user/${encodeURIComponent(Astro.locals.user.username)}`;
 const imageRoute='direct';
 const domains=await viewerMediaPreferences(Astro.locals);
-const [activityResult,listResult,upcomingResult,gamesResult,gameActivityResult]=await Promise.allSettled([
+const [activityResult,progressResult,upcomingResult,gamesResult,gameActivityResult]=await Promise.allSettled([
   domains.show_movies_series?tracker('activity',Astro.locals.token):Promise.resolve({results:[]}),
-  domains.show_movies_series?tracker(`profile/${encodeURIComponent(Astro.locals.user.username)}/all`,Astro.locals.token):Promise.resolve({entries:[]}),
+  domains.show_movies_series?tracker('home/progress',Astro.locals.token):Promise.resolve({entries:[],watching_count:0}),
   domains.show_movies_series?tracker('upcoming-seasons',Astro.locals.token):Promise.resolve({results:[]}),
   domains.show_games?tracker('games/playing?limit=12',Astro.locals.token):Promise.resolve({results:[],total:0}),
   domains.show_games?tracker('games/activity',Astro.locals.token):Promise.resolve({results:[]}),
@@ -29,10 +29,9 @@ activities=mergeActivityFeeds([activityResult.status==='fulfilled'?activityResul
 const activitySources=[...(domains.show_movies_series?[activityResult]:[]),...(domains.show_games?[gameActivityResult]:[])];
 const activityFailures=activitySources.filter(result=>result.status==='rejected').length;
 if(activitySources.length&&activityFailures===activitySources.length)error='Activity is temporarily unavailable.';
-if(listResult.status==='fulfilled'){
-  const watching=listResult.value.entries.filter((entry:any)=>entry.status==='watching');
-  seriesInProgress=watching.filter((entry:any)=>entry.type==='series');
-  watchingCount=watching.length;
+if(progressResult.status==='fulfilled'){
+  seriesInProgress=progressResult.value.entries;
+  watchingCount=progressResult.value.watching_count;
 }
 if(upcomingResult.status==='fulfilled')upcomingSeasons=upcomingResult.value.results||[];
 const playingGames=gamesResult.status==='fulfilled'?gamesResult.value.results||[]:[];
@@ -271,21 +270,18 @@ function initializeHomeProgress() {
   }, {signal}));
 
   const dashboard = document.querySelector<HTMLElement>('.home-dashboard');
-  const username = dashboard?.dataset.username;
-  if (!dashboard || !username) return;
+  if (!dashboard) return;
   homeSeriesRefresh = startVisibleRefresh({intervalMs:60_000,wakeIntervalMs:60_000, refresh:async refreshSignal => {
     if (editorStore.hasPendingWrites() || grid.querySelector('[data-updating="true"]')) return;
     const revision=progressRevision;
-    const response = await fetch(`/api/proxy/tracking/profile/${encodeURIComponent(username)}/all`, {cache:'no-store',signal:refreshSignal});
+    const response = await fetch('/api/proxy/tracking/home/progress', {cache:'no-store',signal:refreshSignal});
     if (!response.ok) return;
-    const entries = (await response.json()).entries;
+    const {entries: series, watching_count: watchingCount} = await response.json();
     if(signal.aborted||refreshSignal.aborted||revision!==progressRevision||editorStore.hasPendingWrites()||grid.querySelector('[data-updating="true"]'))return;
-    if (!Array.isArray(entries)) return;
-    const watching = entries.filter((entry:any) => entry.status === 'watching');
-    dashboard.dataset.watchingCount = String(watching.length);
+    if (!Array.isArray(series) || !Number.isInteger(watchingCount)) return;
+    dashboard.dataset.watchingCount = String(watchingCount);
     const browse = dashboard.querySelector<HTMLElement>('[data-find-title]');
-    if (browse) browse.hidden = watching.length !== 0;
-    const series = watching.filter((entry:any) => entry.type === 'series');
+    if (browse) browse.hidden = watchingCount !== 0;
     const cards = Array.from(grid.querySelectorAll<HTMLElement>('[data-progress-card]'));
     const byId = new Map(series.map((entry:any) => [String(entry.id), entry]));
     if (cards.length !== series.length || cards.some(card => !byId.has(card.dataset.mediaId || ''))) {

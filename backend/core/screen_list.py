@@ -100,8 +100,10 @@ def window_card_overlays(query, user_id, scope, owner):
     return query
 
 
-async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=None, placements=None, *, show_anime=None):
+async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=None, placements=None, *,
+                           show_anime=None, status=None):
     query = membership(user_id, scope, (TrackedEntry, Media, MediaFavorite.media_id))
+    inline_overlays = ids is not None or status is not None
     if not owner:
         rated = select(Rating.id).where(Rating.user_id == user_id, Rating.media_id == Media.id,
             Rating.season_number > 0, Rating.rating > 0).exists()
@@ -110,13 +112,16 @@ async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=N
         if not ids:
             return []
         query = query.where(Media.id.in_({media_id_for_row(identifier) for identifier in ids}))
+    if status is not None:
+        query = query.where(TrackedEntry.status == status)
+    if inline_overlays:
         query = window_card_overlays(query, user_id, scope, owner)
     loaded = (await db.execute(query.order_by(Media.title, Media.id))).all()
     if show_anime is None:
         show_anime = await anime_is_visible(db)
     if not show_anime:
         loaded = [row for row in loaded if not tracking_projection.is_anime(row[1])]
-    if ids is None:
+    if not inline_overlays:
         watched_movies = await completed_movies(db, user_id, [row[1].id for row in loaded if row[1].media_type == MediaType.movie])
     else:
         watched_movies = {row[1].id for row in loaded if row.movie_completed} if scope != 'series' else set()
@@ -127,7 +132,7 @@ async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=N
                for row in loaded]
     if owner:
         from core.tracking_editor import apply_editor_context, attach_editor_context
-        if ids is None:
+        if not inline_overlays:
             await attach_editor_context(db, viewer, entries, media_rows=[row[1] for row in loaded],
                 tracked_rows={media.id: (tracked, favorite is not None) for tracked, media, favorite in loaded})
         else:
@@ -153,6 +158,21 @@ async def rows_for_profile(db, user_id, viewer, owner, scope: ScreenScope, ids=N
         released_episodes(history(media.tmdb_data or {}), EpisodeRelease(media.tvdb_air_schedule))
         if not episode.watched), default=0) for _, media, *_ in loaded if media.id in placements}
     return present_window_rows(entries, ids, placements, season_display, last_unwatched_season)
+
+
+async def home_progress(db, viewer):
+    show_anime = await anime_is_visible(db)
+    entries = await rows_for_profile(db, viewer.id, viewer, True, 'series', show_anime=show_anime, status='watching')
+    movies = (select().select_from(TrackedEntry).join(Media, Media.id == TrackedEntry.media_id)
+              .where(TrackedEntry.user_id == viewer.id, TrackedEntry.status == 'watching',
+                     Media.media_type == MediaType.movie))
+    if show_anime:
+        movie_count = await db.scalar(movies.add_columns(func.count()))
+    else:
+        keys = ('genres', 'origin_country', 'production_countries', 'original_language')
+        rows = (await db.execute(movies.add_columns(*(Media.tmdb_data[key].label(key) for key in keys)))).mappings()
+        movie_count = sum(not tracking_projection.is_anime_data(row) for row in rows)
+    return {'entries': entries, 'watching_count': movie_count + len(entries)}
 
 
 def profile_entry(tracked, media, favorite, owner, episodes, movie_completed, season_ratings, today):

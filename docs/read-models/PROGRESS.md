@@ -502,6 +502,21 @@
 **Status** In progress. Resumed from the approved Browse deployment `65e31ef5` and its handoff `24862d0a`.
 
 - The owner approved 2.6.5 and asked to continue. Next action is to measure the signed-in Home journey and attribute screen activity, game activity, screen progress, upcoming seasons, Playing Games, and shared viewer context separately. Compare the targeted owner progress read on the same fixtures, preserving episode progress and the combined Watching count.
+- The production-build comparison used the restored disposable viewer seed at reference `24862d0a`, with a Watching series, its episode catalogue, a Watching movie and a planned upcoming release. Each arm ran a first sample and eight repeats for each route with 203- and 3,003-title accounts. The new session-owned `/tracking/home/progress` returns only Watching series entries and the exact visible movie-plus-series Watching count. It reuses the owner list's series progress and editor logic. The upcoming lookup selects only the Show fields it needs and preserves confirmed releases from planned and other tracked series. The legacy profile route is still available to its other callers.
+
+| Warm Home foreground SQL per visit | 203-title reference → candidate | 3,003-title reference → candidate |
+| --- | ---: | ---: |
+| Shared page context | 1 → 1 | 1 → 1 |
+| Screen activity | 3 → 3 | 3 → 3 |
+| Games activity | 2 → 2 | 2 → 2 |
+| Screen owner progress | 9 → 5 | 11 → 5 |
+| Upcoming seasons | 3 → 3 | 3 → 3 |
+| Playing Games | 8 → 8 | 8 → 8 |
+| Total | 26 → 22 | 28 → 22 |
+
+- The progress response fell from 5,137 to 646 gzip bytes at 203 titles and from 49,229 to 650 bytes at 3,003 titles. The signed-in HTML size was effectively flat. The progress seed and Watching count matched exactly in both arms. No foreground provider requests or writes were observed. Warm `/home` HTTP p95 was 401→119 ms and 1,508→326 ms respectively. The short serial samples include other active lab processes and establish the foreground SQL and payload savings. They do not qualify capacity.
+- The five progress statements cover current authorization, current anime visibility, Watching series with its editor overlays, release and watch evidence, and the Watching movie count. The existing upcoming read retains session, global anime policy and current season eligibility. The feed reads retain current followed-author visibility and cursor eligibility. [2.7.2](2.7.2-activity.md) owns shared activity delivery and [2.7.5](2.7-home.md) owns stale-panel refresh and reusing data on mount, including Playing Games. The common shell continues the [2.6.5](#265-viewer-state-cache-evaluation) viewer-context contract.
+- Forty disposable PostgreSQL and season checks passed, including legacy card parity, anonymous and account isolation, next-episode selection, mixed-format anime metadata, and planned releases from current Show metadata. Six Home frontend tests, Astro check and production build passed. GPT-6.2-Sol approved the implementation in one round with no findings. Next deploy the reviewed commit and verify signed-in Home on beta at desktop and mobile widths before opening the owner gate.
 
 ## 2.7.8 and 2.7.9 Refresh-gating design
 
