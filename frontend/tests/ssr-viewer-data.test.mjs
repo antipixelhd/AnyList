@@ -6,6 +6,7 @@ import {runInNewContext} from 'node:vm';
 import {needsPageContext,resolveViewerContext} from '../src/lib/viewer-context.ts';
 const read=path=>readFileSync(new URL(path,import.meta.url),'utf8');
 const deferred=()=>{let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};};
+const fullContext = (id, rest={}) => ({user:{id}, settings:{has_rpdb_key:true}, profile:{}, preferences:{}, ...rest});
 
 test('SSR profile consumers share one private read per request, including failures and anonymous defaults',async()=>{
   const requests=[];
@@ -38,7 +39,7 @@ test('page requests select full/essential context or session-only validation',as
     ['/login',false,false,'me'],['/register',false,false,'me'],['/logout',false,false,'me'],
     ['/api/proxy/tracking/notifications',false,false,'me'],['/asset.js',false,true,'me'],
   ]){
-    const calls=[],context={user:{id:1},settings:{has_rpdb_key:true}};
+    const calls=[],context=fullContext(1);
     const auth={pageContext:async(_,notifications)=>{calls.push(notifications?'full':'essential');return context;},
       me:async()=>{calls.push('me');return context.user;}};
     const result=await resolveViewerContext(auth,'private',{pathname,profilePanel,isStaticAsset});
@@ -60,7 +61,7 @@ test('context failures preserve session validation and propagate actual auth rej
 test('only title and requested profile pages opt in to library availability',async()=>{
   const choices=[];
   const auth={pageContext:async(_token,_notifications,availability)=>{
-    choices.push(availability);return {user:{id:1}};
+    choices.push(availability);return fullContext(1);
   },me:async()=>{throw new Error('unexpected auth retry');}};
   for(const [pathname,profilePanel] of [
     ['/title/1',false],['/user/alex/movies',false],['/user/alex/movies',true],
@@ -74,7 +75,7 @@ test('only title and requested profile pages opt in to library availability',asy
 
 test('signed-in Statistics SSR requests its scope with the same page context',async()=>{
   const calls=[];
-  const context={user:{id:1},statistics:{status_code:200,data:{generation:7}}};
+  const context=fullContext(1,{statistics:{status_code:200,data:{generation:7}}});
   const auth={statisticsPageContext:async(...args)=>{calls.push(args);return context;},
     pageContext:async()=>{throw new Error('separate page context');},me:async()=>{throw new Error('separate session check');}};
   for(const [path,panel,params] of [
@@ -89,7 +90,7 @@ test('signed-in Statistics SSR requests its scope with the same page context',as
 });
 
 test('concurrent SSR viewers keep separate context and do not repeat successful authentication',async()=>{
-  const waiting=deferred(),first={user:{id:1}},second={user:{id:2}};
+  const waiting=deferred(),first=fullContext(1),second=fullContext(2);
   const auth={pageContext:async token=>token==='a'?waiting.promise:second,
     me:async()=>{throw new Error('duplicate authentication');}};
   const a=resolveViewerContext(auth,'a',{pathname:'/browse',isStaticAsset:false});
@@ -97,10 +98,95 @@ test('concurrent SSR viewers keep separate context and do not repeat successful 
   waiting.resolve(first);assert.equal((await a).pageContext,first);
 });
 
+test('SSR reuses matching private state, always using the current shell fields and notification feed',async()=>{
+  const token = 'retained-viewer-session';
+  const shell = value => ({user:{id:123}, profile:{country:value}, preferences:{sort:value},
+    settings:{time_format_24h:value === 'DE'}, viewer_revision:value, notifications:{pending:1}});
+  const calls = [];
+  let current = shell('DE');
+  const auth = {
+    pageContext: async (session, _, availability, revision) => {
+      calls.push({session, availability, revision});
+      if (session !== token) return {...shell('FR'), user:{id:456}};
+      return revision === current.viewer_revision
+        ? {...current, profile:null, preferences:null, settings:null, notifications:{pending:2}}
+        : current;
+    },
+    me: async () => ({id:123}),
+  };
+  const visit = (pathname, extras={}) => resolveViewerContext(auth, token, {pathname,isStaticAsset:false,...extras});
+  await visit('/title/1');
+  const hit = await visit('/browse');
+  assert.equal(hit.pageContext.profile.country, 'DE');
+  assert.equal(hit.pageContext.settings.time_format_24h, true);
+  assert.equal(hit.pageContext.notifications.pending, 2);
+  assert.equal(calls.at(-1).revision, 'DE');
+
+  current = shell('GB');
+  assert.equal((await visit('/title/1')).pageContext.profile.country, 'GB');
+  assert.equal(calls.at(-1).revision, 'DE');
+  assert.equal((await resolveViewerContext(auth, 'different-session', {pathname:'/browse',isStaticAsset:false}))
+    .pageContext.profile.country, 'FR');
+  assert.equal(calls.at(-1).revision, undefined);
+  await visit('/title/1', {reload:true});
+  assert.equal(calls.at(-1).revision, undefined);
+  const now = Date.now;
+  try {
+    Date.now = () => now()+61_000;
+    await visit('/browse');
+    assert.equal(calls.at(-1).revision, undefined);
+  } finally { Date.now = now; }
+  await visit('/logout');
+  await visit('/browse');
+  assert.equal(calls.at(-1).revision, undefined);
+});
+
+test('SSR expiry evicts an idle context even when its wall-clock age has not changed',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const hints = [];
+  const auth = {
+    pageContext: async (_, _notifications, _availability, revision) => {
+      hints.push(revision);
+      return fullContext(4,{viewer_revision:'idle'});
+    },
+  };
+  const visit = () => resolveViewerContext(auth, 'idle-expiry', {pathname:'/browse',isStaticAsset:false});
+  await visit();
+  t.mock.timers.tick(60_000);
+  await visit();
+  assert.deepEqual(hints, [undefined, undefined]);
+});
+
+test('requests started before logout, rejection or reload cannot repopulate invalidated contexts',async()=>{
+  for (const invalidation of ['logout', 'rejected', 'reload']) {
+    const waiting = deferred();
+    const hints = [];
+    const auth = {
+      pageContext: async (_, _notifications, _availability, revision) => {
+        hints.push(revision);
+        if (hints.length === 1) return waiting.promise;
+        if (hints.length === 2 && invalidation === 'rejected') throw new Error('API 401: revoked');
+        return fullContext(5);
+      },
+      me: async () => ({id:5}),
+    };
+    const visit = (pathname='/browse', reload=false) => resolveViewerContext(
+      auth, 'pending-'+invalidation, {pathname,isStaticAsset:false,reload});
+    const old = visit();
+    if (invalidation === 'logout') await visit('/logout');
+    else if (invalidation === 'reload') await visit('/browse', true);
+    else await assert.rejects(visit(), /API 401/);
+    waiting.resolve(fullContext(5,{viewer_revision:'stale'}));
+    await old;
+    await visit();
+    assert.equal(hints.at(-1), undefined);
+  }
+});
+
 test('Statistics SSR falls back for an unavailable route and skips retries for an expired session',async()=>{
   const url=new URL('https://example.test/user/alex/stats');
   const request={url,pathname:url.pathname,isStaticAsset:false};
-  const context={user:{id:1}};
+  const context=fullContext(1);
   let pageReads=0;
   const auth={statisticsPageContext:async()=>{throw new Error('API 404: route unavailable');},
     pageContext:async()=>{pageReads++;return context;},me:async()=>{throw new Error('unexpected auth retry');}};

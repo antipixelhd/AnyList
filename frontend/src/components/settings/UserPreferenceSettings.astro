@@ -27,12 +27,12 @@ const GAME_AI_FILTERS = [
   ['hide_ai_music', 'Hide AI-generated music'],
 ] as const;
 const { token } = Astro.locals;
-const settings = Astro.locals.settings;
-const [profileData, me, trackingPrefs, notificationPrefs] = await Promise.all([
+const [profileData, me, trackingPrefs, notificationPrefs, settings] = await Promise.all([
   viewerProfilePreferences(Astro.locals),
   api.auth.me(token!),
   viewerMediaPreferences(Astro.locals),
   category === 'notifications' ? tracker('preferences', token) : null,
+  category === 'media' && token ? api.auth.getSettings(token).catch(() => undefined) : undefined,
 ]);
 
 const prefs: UserPreferences = {

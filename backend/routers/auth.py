@@ -12,9 +12,9 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import delete, func, or_, and_
+from sqlalchemy import and_, case, delete, func, literal_column, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import contains_eager, load_only
 from sqlalchemy.orm.exc import StaleDataError
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
@@ -24,6 +24,7 @@ from db import get_db
 from models.base import UserRole
 from models.users import User, UserSettings, TotpBackupCode
 from models.global_settings import GlobalSettings
+from models.profile import UserProfileData
 from models.connections import MediaServerConnection
 from models.scrobble_connection import ScrobbleConnection
 from models.email_activation import EmailActivation
@@ -50,7 +51,7 @@ from core.nuvio import NuvioAPIError, parse_profile_id
 import schemas
 from schemas_game_statistics import GameStatsResponse, GameStatsSection, GameStatsSort
 from schemas_statistics import MediaScope, OverviewResponse
-from dependencies import get_current_user, DEVICE_TOKEN_TYPE, oauth2_scheme
+from dependencies import get_current_user, invalid_session, strict_session_claims, _work_user, DEVICE_TOKEN_TYPE, oauth2_scheme
 from fastapi import File, UploadFile
 
 logger = logging.getLogger(__name__)
@@ -400,13 +401,22 @@ async def read_users_me(current_user: User = Depends(get_current_user)):
     return current_user
 
 
+class PageDisplaySettings(BaseModel):
+    blur_explicit: bool | None = None
+    time_format_24h: bool | None = None
+    has_rpdb_key: bool = False
+    radarr_customize_on_add: bool | None = None
+    sonarr_customize_on_add: bool | None = None
+
+
 class PageContext(BaseModel):
     user: schemas.User
-    settings: schemas.UserSettings
-    preferences: dict
-    profile: schemas.UserProfileResponse
+    settings: schemas.UserSettings | PageDisplaySettings | None
+    preferences: dict | None
+    profile: schemas.UserProfileResponse | None
     notifications: dict | None
     has_streaming_library: bool | None = None
+    viewer_revision: str | None = None
 
 
 class StatisticsPageData(BaseModel):
@@ -421,22 +431,25 @@ class StatisticsPageContext(PageContext):
 @router.get('/page-context', response_model=PageContext)
 async def page_context(
     db: Annotated[AsyncSession, Depends(get_db, scope='function')],
-    current_user: Annotated[User, Depends(get_current_user)],
+    token: Annotated[str, Depends(oauth2_scheme)],
     response: Response,
     include_notifications: Annotated[bool, Query()] = True,
     include_library_availability: Annotated[bool, Query()] = False,
     library_profile: Annotated[str | None, Query()] = None,
+    reuse_viewer: Annotated[bool, Query()] = False,
+    viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
 ) -> PageContext:
     response.headers['Cache-Control'] = 'private, no-store'
-    return await _page_context(db, current_user, include_notifications,
-                               include_library_availability or library_profile == current_user.username)
+    context, _ = await _page_context(db, strict_session_claims(token), include_notifications,
+                                     include_library_availability, library_profile, reuse_viewer, viewer_revision)
+    return context
 
 
 @router.get('/page-context/statistics/{username}', response_model=StatisticsPageContext)
 async def statistics_page_context(
     username: str,
     db: Annotated[AsyncSession, Depends(get_db, scope='function')],
-    current_user: Annotated[User, Depends(get_current_user)],
+    token: Annotated[str, Depends(oauth2_scheme)],
     response: Response,
     domain: Literal['screen', 'game'] = 'screen',
     media_type: MediaScope = 'all',
@@ -444,10 +457,15 @@ async def statistics_page_context(
     sort: GameStatsSort = 'count',
     include_notifications: bool = True,
     include_library_availability: bool = False,
+    reuse_viewer: Annotated[bool, Query()] = False,
+    viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
 ) -> StatisticsPageContext:
     from core import game_access, game_statistics, statistics_snapshots
 
     response.headers['Cache-Control'] = 'private, no-store'
+    context, current_user = await _page_context(db, strict_session_claims(token), include_notifications,
+                                                False, username if include_library_availability else None,
+                                                reuse_viewer, viewer_revision)
     try:
         if domain == 'game':
             game_access.require(current_user)
@@ -461,68 +479,104 @@ async def statistics_page_context(
             raise
         # A denied target keeps its page status without invalidating the viewer's session.
         statistics = StatisticsPageData(status_code=error.status_code, data=None)
-    context = await _page_context(db, current_user, include_notifications, include_library_availability and username == current_user.username)
-    return StatisticsPageContext(**context.model_dump(), statistics=statistics)
+    return StatisticsPageContext(**dict(context), statistics=statistics)
 
 
 async def _page_context(
-    db: AsyncSession, current_user: User, include_notifications: bool, include_library_availability: bool,
-) -> PageContext:
+    db: AsyncSession, session: tuple[int, int], include_notifications: bool,
+    include_library_availability: bool, library_profile: str | None,
+    reuse_viewer: bool, known_revision: str | None,
+) -> tuple[PageContext, User]:
     from core.notification_feed import NotificationSources, notification_feed, notification_source_columns
     from core.profile_images import configured_background_url
     from core.viewer_preferences import preference_data
     from models.tracking import TrackingPreferences
 
-    query = (select(UserSettings, TrackingPreferences, GlobalSettings)
-        .select_from(User).outerjoin(UserSettings, UserSettings.user_id == User.id)
+    user_id, session_version = session
+    query = (select(User, UserSettings, TrackingPreferences, GlobalSettings)
+        .outerjoin(User.profile).options(contains_eager(User.profile))
+        .outerjoin(UserSettings, UserSettings.user_id == User.id)
         .outerjoin(TrackingPreferences, TrackingPreferences.user_id == User.id)
-        .outerjoin(GlobalSettings, GlobalSettings.id == 1).where(User.id == current_user.id))
-    if include_library_availability:
+        .outerjoin(GlobalSettings, GlobalSettings.id == 1)
+        .where(User.id == user_id, User.session_version == session_version))
+    if reuse_viewer:
+        # PostgreSQL row versions let committed edits invalidate reuse without
+        # adding write hooks to settings, profile and tracking preferences.
+        versions = [literal_column(f'{model.__tablename__}.xmin::text')
+                    for model in (UserSettings, TrackingPreferences, UserProfileData, GlobalSettings)]
+        query = query.add_columns(func.md5(func.concat_ws(':', 'viewer-context-v1', User.id, User.session_version,
+                                   *(func.coalesce(version, '-') for version in versions))))
+        query = query.options(
+            load_only(UserSettings.user_id, UserSettings.preferences, UserSettings.blur_explicit,
+                      UserSettings.time_format_24h, UserSettings.rpdb_api_key,
+                      UserSettings.radarr_customize_on_add, UserSettings.sonarr_customize_on_add),
+            load_only(GlobalSettings.image_cache_enabled),
+        )
+    if include_library_availability or library_profile is not None:
         availability = select(MediaServerConnection.id).where(
-            MediaServerConnection.user_id == current_user.id,
+            MediaServerConnection.user_id == User.id,
             MediaServerConnection.type.in_(('stremio', 'nuvio')),
-        ).exists()
-        query = query.add_columns(availability)
-    sources = row = None
+        ).correlate(User).exists()
+        if not include_library_availability:
+            availability = case((User.username == library_profile, availability))
+    else:
+        availability = literal_column('NULL')
+    query = query.add_columns(availability)
+    sources = None
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     if include_notifications:
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        session_version = current_user.session_version
         try:
-            row = (await db.execute(query.add_columns(*notification_source_columns(current_user.id, now)))).one()
+            row = (await db.execute(query.add_columns(*notification_source_columns(user_id, now)))).one_or_none()
         except SQLAlchemyError:
             logger.exception('Optional notification source checks unavailable')
-            # Rollback expires the authenticated ORM object. Reload it with the
-            # same session version and its profile in the base query.
             await db.rollback()
-            fallback = query.add_columns(User).options(joinedload(User.profile)).where(User.session_version == session_version)
-            recovered = (await db.execute(fallback)).one_or_none()
-            if recovered is None:
-                raise HTTPException(401, 'Could not validate credentials', headers={'WWW-Authenticate': 'Bearer'})
-            *row, current_user = recovered
+            row = (await db.execute(query)).one_or_none()
         else:
-            sources = NotificationSources(*row[-3:])
+            if row is not None:
+                *row, source_reviews, source_failures, source_drafts = row
+                sources = NotificationSources(source_reviews, source_failures, source_drafts)
+    else:
+        row = (await db.execute(query)).one_or_none()
     if row is None:
-        row = (await db.execute(query)).one()
-    settings, prefs, global_settings, *optional = row
-    # Normal registration creates settings; retain legacy first-visit defaults.
-    settings_data = (_project_settings_response(settings, global_settings) if settings
-        else await get_user_settings(db, current_user))
-    profile = current_user.profile  # Already joined by strict session authentication.
-    profile_data = schemas.UserProfileResponse.model_validate(profile) if profile else schemas.UserProfileResponse()
-    if profile:
-        profile_data.background_url = configured_background_url(profile, global_settings)
-        if profile.avatar_path:
-            profile_data.avatar_url = f'/profile/avatar/{current_user.id}'
+        raise invalid_session()
+    current_user, settings, prefs, global_settings, *optional, has_library = row
+    revision = optional[0] if optional and settings else None
+    _work_user(current_user)
+    settings_data = None
+    if not reuse_viewer:
+        # Preserve default initialization for callers of the legacy full settings contract.
+        settings_data = (_project_settings_response(settings, global_settings) if settings
+                         else await get_user_settings(db, current_user))
+    profile_data = preferences = None
+    if revision is None or revision != known_revision:
+        if reuse_viewer:
+            settings_data = PageDisplaySettings(
+                blur_explicit=settings.blur_explicit, time_format_24h=settings.time_format_24h,
+                has_rpdb_key=bool(settings.rpdb_api_key),
+                radarr_customize_on_add=settings.radarr_customize_on_add,
+                sonarr_customize_on_add=settings.sonarr_customize_on_add,
+            ) if settings else PageDisplaySettings()
+        profile = current_user.profile
+        profile_data = schemas.UserProfileResponse.model_validate(profile) if profile else schemas.UserProfileResponse()
+        if profile:
+            profile_data.background_url = configured_background_url(profile, global_settings)
+            if profile.avatar_path:
+                profile_data.avatar_url = f'/profile/avatar/{current_user.id}'
+        preferences = preference_data(prefs, settings)
     result = PageContext(user=schemas.User.model_validate(current_user), settings=settings_data,
-        preferences=preference_data(prefs, settings), profile=profile_data, notifications=None,
-        has_streaming_library=optional[0] if include_library_availability else None)
+        preferences=preferences, profile=profile_data, notifications=None,
+        has_streaming_library=has_library, viewer_revision=revision)
     if sources is not None:
         try:
             result.notifications = await notification_feed(db, result.user.id, prefs, sources=sources, now=now)
         except Exception:
             logger.exception('Optional page notifications unavailable')
             await db.rollback()
-    return result
+            current_user = (await db.execute(query)).one_or_none()
+            if current_user is None:
+                raise invalid_session()
+            current_user = current_user[0]
+    return result, current_user
 
 @router.delete("/me")
 async def delete_user_me(

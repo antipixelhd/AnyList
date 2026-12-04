@@ -11,7 +11,6 @@ from models.users import User
 from models.oauth_device import OAuthDeviceGrant
 from core.config import settings
 from core.security import ALGORITHM, session_is_current
-import schemas
 
 # Scopes carried by device-authorization-grant access tokens (#331). These
 # tokens are deliberately weaker than a full session: they authorize data
@@ -73,15 +72,16 @@ oauth2_scheme_optional = OAuth2PasswordBearer(tokenUrl="auth/login", auto_error=
 # exactly the anonymous-safe result.
 ANON_USER_ID = -1
 
-async def get_current_user(
-    db: AsyncSession = Depends(get_db, scope="function"),
-    token: str = Depends(oauth2_scheme)
-) -> User:
-    credentials_exception = HTTPException(
+def invalid_session() -> HTTPException:
+    return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+def strict_session_claims(token: str) -> tuple[int, int]:
+    credentials_exception = invalid_session()
     try:
         payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
         if payload.get("type") not in (None, DEVICE_TOKEN_TYPE):
@@ -94,16 +94,25 @@ async def get_current_user(
                 detail="This access token has limited scope and cannot be used for account operations",
             )
         user_id = int(payload.get("sub"))
-        token_data = schemas.TokenPayload(sub=user_id)
+        version = payload.get("session_version", 0)
+        if type(version) is not int or not -(2**31) <= version < 2**31:
+            raise credentials_exception
+        return user_id, version
     except (JWTError, TypeError, ValueError):
         raise credentials_exception
 
-    query = select(User).where(User.id == token_data.sub).options(joinedload(User.profile))
+
+async def get_current_user(
+    db: AsyncSession = Depends(get_db, scope="function"),
+    token: str = Depends(oauth2_scheme)
+) -> User:
+    user_id, version = strict_session_claims(token)
+    query = select(User).where(User.id == user_id, User.session_version == version).options(joinedload(User.profile))
     result = await db.execute(query)
     user = result.scalar_one_or_none()
     
-    if user is None or not session_is_current(user, payload):
-        raise credentials_exception
+    if user is None:
+        raise invalid_session()
     return _work_user(user)
 
 async def require_admin(current_user: User = Depends(get_current_user)) -> User:

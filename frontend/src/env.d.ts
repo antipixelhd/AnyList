@@ -6,7 +6,7 @@ declare namespace App {
     profilePanel?: boolean;
     user: import('./lib/api').UserProfile | null;
     token: string | undefined;
-    settings?: import('./lib/api').UserSettings;
+    settings?: import('./lib/api').PageDisplaySettings;
     hasRpdbKey?: boolean;
     pageContext?: import('./lib/api').PageContext;
     notifications?: Promise<import('./lib/notification-store').NotificationSnapshot|null>;

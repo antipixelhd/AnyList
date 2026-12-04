@@ -231,6 +231,8 @@ def configure_app(*, role='primary'):
         @app.middleware('http')
         async def count_viewer_routes(request, call_next):
             path = request.url.path
+            if path == '/auth/page-context' and request.query_params.get('viewer_revision'):
+                sql['viewer_context_revision_requests'] += 1
             if not path.startswith('/__stress/'):
                 path = re.sub(r'/(?:stress-\d+|\d+)(?=/|$)', '/:id', path)
                 viewer_routes[path] += 1

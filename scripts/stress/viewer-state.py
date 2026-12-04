@@ -109,7 +109,7 @@ async def sample(client, db, fixture, width, count, state):
                  if count != before['providers'].get(name, 0)}
     def attribution(first, last):
         return {name: round(total-first['sql'].get(name, 0), 3) for name, total in last['sql'].items()
-                if name.startswith(('origin:', 'origin_ms:', 'notification_table:', 'notification_hydration:'))}
+                if name.startswith(('origin:', 'origin_ms:', 'notification_table:', 'notification_hydration:', 'viewer_context_revision_'))}
     result = {**replay.summary(), 'users': width, 'rounds': count, 'elapsed_seconds': round(elapsed, 3),
               'successes': successes, 'successful_journeys_per_second': round(successes/elapsed, 3),
               'upstream_routes': routes, 'provider_requests': providers,
@@ -228,6 +228,29 @@ async def verify_notification_cases(client, fixture):
         assert [event['kind'] for event in feed['results']] == kinds, feed
 
 
+async def compare_context_delivery(client, fixture, state):
+    results = {}
+    for label, user in zip(('typical', 'large'), fixture['users'][:2], strict=True):
+        auth = {'Authorization': f"Bearer {user['token']}"}
+        url = BACKEND+'/auth/page-context'
+        reference = (await client.get(url, headers=auth)).raise_for_status().json()
+        full = (await client.get(url, params={'reuse_viewer': 'true'}, headers=auth)).raise_for_status().json()
+        revision = full.get('viewer_revision')
+        hit = (await client.get(url, params={'reuse_viewer': 'true', 'viewer_revision': revision or ''},
+                                headers=auth)).raise_for_status().json()
+        assert full['profile'] == reference['profile'] and full['preferences'] == reference['preferences']
+        assert full['user'] == reference['user'] == hit['user']
+        assert full['notifications'] == reference['notifications'] == hit['notifications']
+        assert all(value == reference['settings'][key] for key, value in full['settings'].items())
+        if revision is not None:
+            assert hit['profile'] is None and hit['preferences'] is None and hit['settings'] is None
+        results[label] = {'reuse_supported': revision is not None}
+        for variant, value in [('legacy', reference), ('initial', full), ('repeat', hit)]:
+            body = json.dumps(value, separators=(',', ':')).encode()
+            results[label][variant] = {'bytes': len(body), 'gzip_bytes': len(gzip.compress(body, mtime=0))}
+    (state/'viewer-state-context-delivery.json').write_text(json.dumps(results, indent=2))
+
+
 async def main(state):
     check_environment()
     fixture = json.loads((state/'fixture.json').read_text())
@@ -242,6 +265,7 @@ async def main(state):
             if notification_journey:
                 await seed_notification_cases(db, fixture)
                 await verify_notification_cases(client, fixture)
+                await compare_context_delivery(client, fixture, state)
             if '--profile-reuse' in sys.argv[2:]:
                 shapes = {}
                 for user in fixture['users'][:2]:

@@ -188,6 +188,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
       // Verify token and get user info
       const {user,pageContext} = await resolveViewerContext(api.auth, token, {
         pathname, url: context.url, isStaticAsset, profilePanel: context.locals.profilePanel,
+        reload: /(?:^|,)\s*(?:no-cache|max-age=0)(?:\s*,|\s*$)/i.test(context.request.headers.get('Cache-Control') || ''),
       });
       context.locals.pageContext = pageContext;
       context.locals.user = user;

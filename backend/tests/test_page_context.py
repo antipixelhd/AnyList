@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import event, literal_column, select
 
 import test_tracking_api as fixture
-from core.security import create_session_token
+from core.security import create_access_token, create_session_token
 from dependencies import get_current_user, get_current_user_or_api_key, get_optional_user, get_optional_user_or_api_key
 from models import MediaServerConnection, UserSettings
 from models.base import CollectionSource
@@ -44,10 +44,10 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
-    async def test_quiet_page_context_matches_existing_routes_with_two_reads_and_no_writes(self):
+    async def test_quiet_page_context_matches_existing_routes_with_one_read_and_no_writes(self):
         value = await self.get('/auth/page-context')
         reads = [sql for sql in self.statements if not sql.startswith('SAVEPOINT')]
-        self.assertEqual(len(reads), 2, reads)
+        self.assertEqual(len(reads), 1, reads)
         self.assertTrue(all(sql.lstrip().startswith('SELECT') for sql in reads))
         self.assertNotIn('media.', reads[-1])
         self.assertEqual(value['user'], await self.get('/auth/me'))
@@ -84,7 +84,7 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
             value = await self.get('/auth/page-context?include_notifications=false')
         self.assertIsNone(value['notifications'])
         optional.assert_not_awaited()
-        self.assertEqual(sum(sql.startswith('SELECT') for sql in self.statements), 2)
+        self.assertEqual(sum(sql.startswith('SELECT') for sql in self.statements), 1)
 
     async def test_optional_notification_failure_does_not_discard_valid_account_context(self):
         from unittest.mock import AsyncMock, patch
@@ -131,7 +131,7 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
             clock.now.return_value = now + timedelta(seconds=31)
             self.statements.clear()
             self.assertEqual((await self.get(path))['notifications'], {'pending': 0, 'results': [], 'outbound': []})
-            self.assertEqual(sum(sql.startswith('SELECT') for sql in self.statements), 2)
+            self.assertEqual(sum(sql.startswith('SELECT') for sql in self.statements), 1)
 
     async def test_library_availability_is_opt_in_current_and_viewer_scoped(self):
         context = '/auth/page-context?include_notifications=false'
@@ -147,13 +147,13 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(value['has_streaming_library'])
         self.assertNotIn('fixture-token', str(value))
         selects = [sql for sql in self.statements if sql.startswith('SELECT')]
-        self.assertEqual(len(selects), 2)
+        self.assertEqual(len(selects), 1)
         self.assertNotIn('media_server_connections.token', selects[-1])
 
         self.statements.clear()
         visitor = await self.get(context + '&library_profile=' + self.friend.username)
         self.assertIsNone(visitor['has_streaming_library'])
-        self.assertFalse(any('media_server_connections' in sql for sql in self.statements))
+        self.assertTrue(any('CASE WHEN (users.username' in sql for sql in self.statements))
         owner = await self.get(context + '&library_profile=' + self.owner.username)
         self.assertTrue(owner['has_streaming_library'])
 
@@ -177,7 +177,7 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(light, await self.get('/tracking/recent-events'))
         self.statements.clear()
         self.assertEqual(light, (await self.get('/auth/page-context'))['notifications'])
-        self.assertEqual(sum(sql.startswith('SELECT') for sql in self.statements), 3)
+        self.assertEqual(sum(sql.startswith('SELECT') for sql in self.statements), 2)
         self.db.add(SyncJob(user_id=self.owner.id, source=CollectionSource.trakt, status=SyncStatus.completed))
         await self.db.commit()
         self.assertEqual((await self.get('/tracking/notifications'))['results'], [])
@@ -198,6 +198,67 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.friend.session_version += 1
         await self.db.commit()
         self.assertEqual((await self.client.get('/auth/page-context')).status_code, 401)
+
+    async def test_context_revision_reuses_projection_and_rechecks_writes_and_authority(self):
+        path = '/auth/page-context?reuse_viewer=true'
+        first = await self.get(path)
+        self.assertIsNotNone(first['viewer_revision'])
+        self.assertEqual(set(first['settings']), {
+            'blur_explicit', 'time_format_24h', 'has_rpdb_key',
+            'radarr_customize_on_add', 'sonarr_customize_on_add',
+        })
+        hint = path + '&viewer_revision=' + first['viewer_revision']
+        self.statements.clear()
+        repeated = await self.get(hint)
+        self.assertEqual(repeated['viewer_revision'], first['viewer_revision'])
+        self.assertIsNone(repeated['profile'])
+        self.assertIsNone(repeated['preferences'])
+        self.assertIsNone(repeated['settings'])
+        self.assertEqual(repeated['notifications'], first['notifications'])
+        self.assertEqual(sum(sql.startswith('SELECT') for sql in self.statements), 1)
+
+        writer = {'Authorization': 'Bearer ' + create_session_token(self.owner, oidc_auth_time=3)}
+        change = await self.client.patch('/tracking/preferences', json={'combine_lists': True}, headers=writer)
+        self.assertEqual(change.status_code, 200, change.text)
+        second = await self.get(hint)
+        self.assertNotEqual(second['viewer_revision'], first['viewer_revision'])
+        self.assertTrue(second['preferences']['combine_lists'])
+        profile = await self.client.patch('/profile/me', json={'country': 'DE'}, headers=writer)
+        self.assertEqual(profile.status_code, 200, profile.text)
+        third = await self.get(path + '&viewer_revision=' + second['viewer_revision'])
+        self.assertEqual(third['profile']['country'], 'DE')
+        self.assertNotEqual(third['viewer_revision'], second['viewer_revision'])
+        settings = await self.client.patch('/auth/settings', json={'time_format_24h': True}, headers=writer)
+        self.assertEqual(settings.status_code, 200, settings.text)
+        fourth = await self.get(path + '&viewer_revision=' + third['viewer_revision'])
+        self.assertTrue(fourth['settings']['time_format_24h'])
+        self.assertNotEqual(fourth['viewer_revision'], third['viewer_revision'])
+
+        outsider = {'Authorization': 'Bearer ' + create_session_token(self.friend)}
+        other = await self.client.get(hint, headers=outsider)
+        self.assertEqual(other.status_code, 200, other.text)
+        self.assertEqual(other.json()['user']['id'], self.friend.id)
+        self.assertIsNotNone(other.json()['profile'])
+        self.owner.session_version += 1
+        await self.db.commit()
+        self.assertEqual((await self.client.get(hint)).status_code, 401)
+
+    async def test_statistics_context_reuses_viewer_but_checks_target_access(self):
+        context = await self.get('/auth/page-context?reuse_viewer=true')
+        value = await self.get(f'/auth/page-context/statistics/{self.friend.username}'
+                               f'?reuse_viewer=true&viewer_revision={context["viewer_revision"]}')
+        self.assertEqual(value['statistics'], {'status_code': 403, 'data': None})
+        self.assertIsNone(value['profile'])
+        self.assertIsNone(value['settings'])
+        self.assertEqual(value['user']['id'], self.owner.id)
+
+    async def test_page_context_rejects_non_session_tokens_and_invalid_versions(self):
+        for claims, expected in (({'type': 'device'}, 403), ({'session_version': True}, 401),
+                                 ({'session_version': 2**31}, 401)):
+            self.client.headers['Authorization'] = 'Bearer ' + create_access_token(self.owner.id, extra_claims=claims)
+            self.statements.clear()
+            self.assertEqual((await self.client.get('/auth/page-context?reuse_viewer=true')).status_code, expected)
+            self.assertFalse(any(sql.startswith('SELECT') for sql in self.statements))
 
     async def test_feed_keeps_the_existing_window_before_preference_filtering(self):
         now = datetime.utcnow()

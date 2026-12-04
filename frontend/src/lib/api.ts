@@ -668,7 +668,7 @@ export interface PublicProfile {
 // API calls
 export type PageContext = {
   user: UserProfile;
-  settings: UserSettings;
+  settings: PageDisplaySettings;
   preferences: Record<string, any>;
   profile: UserPreferences;
   notifications: import('./notification-store').NotificationSnapshot | null;
@@ -677,6 +677,16 @@ export type PageContext = {
     status_code: 200 | 403 | 404;
     data: import('./stats-overview-data').OverviewResponse | import('./game-statistics-data').GameStatsResponse | null;
   };
+};
+
+export type PageDisplaySettings = Pick<UserSettings, 'blur_explicit' | 'time_format_24h' |
+  'has_rpdb_key' | 'radarr_customize_on_add' | 'sonarr_customize_on_add'>;
+
+export type ViewerContextResponse = Omit<PageContext, 'profile' | 'preferences' | 'settings'> & {
+  profile: PageContext['profile'] | null;
+  preferences: PageContext['preferences'] | null;
+  settings: PageContext['settings'] | null;
+  viewer_revision?: string | null;
 };
 
 export const api = {
@@ -697,13 +707,17 @@ export const api = {
       post<{ message: string }>(`/auth/reset-password/${token}`, { new_password }),
     me: (token: string) =>
       get<UserProfile>("/auth/me", undefined, token),
-    pageContext: (token: string, notifications = true, libraryAvailability?: true | string) => get<PageContext>('/auth/page-context', {
+    pageContext: (token: string, notifications = true, libraryAvailability?: true | string, revision?: string) =>
+      get<ViewerContextResponse>('/auth/page-context', {
+      reuse_viewer: true,
+      viewer_revision: revision,
       ...(!notifications && {include_notifications:false}),
       ...(libraryAvailability===true ? {include_library_availability:true} :
         libraryAvailability ? {library_profile:libraryAvailability} : {}),
     }, token),
     statisticsPageContext: (token: string, username: string, params: Record<string, ParamValue>) =>
-      get<PageContext>(`/auth/page-context/statistics/${encodeURIComponent(username)}`, params, token),
+      get<ViewerContextResponse>(`/auth/page-context/statistics/${encodeURIComponent(username)}`,
+        {...params, reuse_viewer: true}, token),
     devicePending: (userCode: string, token: string) =>
       get<DevicePending>("/auth/device/pending", { user_code: userCode }, token),
     deviceGrants: (token: string) =>
