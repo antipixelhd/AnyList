@@ -464,7 +464,7 @@
 
 ## 2.6.5 Viewer-state cache evaluation
 
-**Status** Awaiting manual approval. The combined viewer context and Browse settings follow-up are deployed on beta.
+**Status** Complete. The owner explicitly approved the deployed 2.6.5 checkpoint on 2026-12-04. This closes 2.6 Profile.
 
 - Owner requested a [disposable stress comparison and decision](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state) before adopting a cross-page viewer cache. Benchmark favorites, followed-account IDs, own scores, account-level streaming-library connection availability, and per-title library membership. Compare a compact list index with reuse of the whole list editor, including progress and own score, across detail, lists, and results. Favor the full editor when costs are comparable. Keep current authorization and other viewers' visibility checks. Run this work when 2.6 is reached.
 - The owner requested [2.6.5.9 combined viewer context](2.6-profile.md#2659-combined-viewer-context). Compare one authorized account-context read with selective reads, then reuse the context until its revision changes. Adopt the combined payload only if measured bytes, parsing and mobile first paint support it. This is a planning checkpoint. Next, when 2.6.5 is reached, inventory the fields and measure the selective baseline, including invalidation and large accounts, before implementing the combined path.
@@ -496,6 +496,12 @@
 - [Beta deployed `65e31ef5`](https://github.com/antipixelhd/AnyList/actions/runs/47328639862). Both services were healthy and mt123 had zero pending migrations. The signed-in desktop and mobile smoke rendered all eight Browse views, including Popular Movies, Drama, default sections and a repeat visit. Grid, facets and sections responses returned 200 with `private, no-store`. The seven-statement result covers the shell and first result window. The desktop browser also fetched facets and a second result window. Warm browser returns fetched viewer context. [2.7.10](2.7-home.md#2710-browse-and-search-window-delivery) owns that remaining work.
 - Raw paired search benchmarks, SQL traces and the sanitized beta browser trace are archived at `~/.local/share/anylist-stress-evidence/read-models/viewer-state-a9188a76/browse-settings-65e31ef5/`. The verified SHA-256 manifest is `23a6ad0371c340f9c20fd253a92eea0ad0dd0970a4e2fc22957873932c01517a`.
 - For owner approval, sign in and open [Popular Movies](https://beta.anylist.win/browse?type=movie&sort=popular), apply Drama or open the [Drama grid](https://beta.anylist.win/browse?type=movie&sort=popular&genres=18), then return to Popular Movies. Expect the usual curated cards, the Drama filter to narrow the results, and the original grid to render again on return. The [default sections](https://beta.anylist.win/browse?type=movie) also render. Wait for explicit approval of `65e31ef5`. Then record approval, mark 2.6.5 and 2.6 complete, and start [2.7.1](2.7-home.md) by measuring Home's activity and owner-progress reads separately.
+
+## 2.7.1 Home owner progress
+
+**Status** In progress. Resumed from the approved Browse deployment `65e31ef5` and its handoff `24862d0a`.
+
+- The owner approved 2.6.5 and asked to continue. Next action is to measure the signed-in Home journey and attribute screen activity, game activity, screen progress, upcoming seasons, Playing Games, and shared viewer context separately. Compare the targeted owner progress read on the same fixtures, preserving episode progress and the combined Watching count.
 
 ## 2.7.8 and 2.7.9 Refresh-gating design
 
