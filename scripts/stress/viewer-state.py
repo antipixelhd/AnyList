@@ -234,6 +234,10 @@ async def main(state):
     db = await asyncpg.connect(host='127.0.0.1', port=57639, user='anylist_stress', database='anylist_test_stress')
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=12) as client:
+            if '--warm-recheck' in sys.argv[2:]:
+                from viewer_state_warm import run
+                await run(client, db, fixture, state, Replay, counters)
+                return
             notification_journey = '--notification-journey' in sys.argv[2:]
             if notification_journey:
                 await seed_notification_cases(db, fixture)

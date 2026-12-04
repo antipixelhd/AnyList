@@ -99,6 +99,9 @@ async def benchmark_transport(self, request):
     path = request.url.path
     classification = '/'.join(part for part in path.strip('/').split('/')[:3] if not part.isdigit())
     provider_requests[f'{host}/{classification}'] += 1
+    if os.getenv('STRESS_VIEWER_TRACE') == '1':
+        from cpu_profile import task_origin
+        sql['provider_origin:'+task_origin()] += 1
     await asyncio.sleep(provider_delay)
     if host == 'api.themoviedb.org':
         return httpx.Response(200, json=tmdb_payload(path, request.url.params))
@@ -183,6 +186,8 @@ def observe_database(engine):
             elapsed = (time.perf_counter()-context.stress_start)*1000
             sql['origin_ms:'+origin] += elapsed
             statement = ' '.join(statement.lower().split())
+            if statement.startswith(('insert ', 'update ', 'delete ', 'merge ')):
+                sql['write_origin:'+origin] += 1
             if 'from tracking_reviews' in statement or 'from netflix_import_sessions' in statement or 'from sync_jobs' in statement:
                 sql['notification_table:'+origin] += 1
                 if 'exists (select' not in statement:
