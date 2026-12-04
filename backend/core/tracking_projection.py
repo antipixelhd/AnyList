@@ -132,6 +132,23 @@ def entry_data(entry, media, owner=False, *, favorite=None):
 
 
 def activity_data(rows, *, include_user=False, limit=12, today=None):
+    subjects = {(row[0].user_id, row[1].id): row[1:] for row in rows}
+    cards = group_screen_activity(rows, today=today)[:limit]
+    for card in cards:
+        media, *author = subjects[card['user_id'], card.pop('media_id')]
+        if include_user and author and author[0]:
+            user, profile = author
+            card.update(username=user.username, display_name=(profile.display_name if profile else None) or user.username,
+                        has_avatar=bool(profile and profile.avatar_path))
+        else:
+            card.pop('user_id')
+        card['media'] = media_data(media)
+        if media.media_type.value == 'series':
+            present_season_artwork(card, media)
+    return cards
+
+
+def group_screen_activity(rows, *, today=None):
     """Present fixed-window cards, retaining UTC-day grouping for legacy rows."""
     from core.activity import has_activity_event, merge_activity_payload
     from core.streaming_evidence import streaming_episode_span
@@ -141,8 +158,6 @@ def activity_data(rows, *, include_user=False, limit=12, today=None):
     for row in rows:
         activity, media = row[0], row[1]
         details = present_series_activity(activity, media, today=today)
-        user = row[2] if include_user else None
-        profile = row[3] if include_user else None
         window = (details.get('window_key') or details.get('window_started_at')
                   or activity.created_at.date().isoformat())
         parts = (season_activity_parts(activity, details) if media.media_type.value == 'series'
@@ -161,26 +176,15 @@ def activity_data(rows, *, include_user=False, limit=12, today=None):
                 continue
             grouped[key] = {
                 "key": f"{key[0]}:{key[1]}:{key[2]}",
-                **(
-                    {
-                        "user_id": user.id,
-                        "username": user.username,
-                        "display_name": (profile.display_name if profile else None) or user.username,
-                        "has_avatar": bool(profile and profile.avatar_path),
-                    }
-                    if user
-                    else {}
-                ),
+                "user_id": activity.user_id,
+                "media_id": media.id,
                 "status": activity.status,
                 "score": activity.score,
                 "payload": part,
                 "created_at": created_at,
-                "media": media_data(media),
-                "_media_record": media,
             }
     for activity in grouped.values():
         details = activity['payload']
-        media = activity.pop('_media_record')
         if details.get('completion_batch_date') and activity['created_at'].date().isoformat() != details['completion_batch_date']:
             activity['created_at'] = datetime.fromisoformat(details['completion_batch_date'])
         if details.get('watch_batch') and details.get('finished_seasons') and details.get('episodes_watched'):
@@ -192,8 +196,6 @@ def activity_data(rows, *, include_user=False, limit=12, today=None):
             span = streaming_episode_span(details)
             if span:
                 details['position_start'], details['position'] = span
-        if media.media_type.value == 'series':
-            present_season_artwork(activity, media)
         if activity["score"] is None:
             # A known previous score means the rating was cleared. A legacy row
             # with no old or new score cannot establish that an edit occurred.
@@ -204,7 +206,7 @@ def activity_data(rows, *, include_user=False, limit=12, today=None):
         item
         for item in sorted(grouped.values(), key=lambda item: item['created_at'], reverse=True)
         if has_activity_event(item["status"], item["payload"])
-    ][:limit]
+    ]
 
 
 def present_season_artwork(card, media):

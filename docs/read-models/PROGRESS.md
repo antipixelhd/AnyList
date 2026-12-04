@@ -532,6 +532,14 @@
 - The paired lab outputs, initial and final query plans, sanitized beta traces, game editor smoke and replay scripts are archived at `~/.local/share/anylist-stress-evidence/read-models/home-panels-88c4bc95/`. The verified SHA-256 manifest is `2830541bc66223d7e2f20e8a6dd06eea72db5c5ae48b86f99945a5346599913e`.
 - Owner approval is recorded for the verified [beta Home](https://beta.anylist.win/home) deployment. Resume only when the owner asks to continue. The next action is to read [2.7.2](2.7.2-activity.md) and trace the Following, Mine and title activity cards and their current access rules.
 
+## 2.7.2 Shared activity cards
+
+**Status** In progress. No owner approval is due during projection setup.
+
+- Resumed from the approved Home sidebar at `cd8ebb6e`. Beta had 364 screen events and 353 game events at mt123. The previous [Home replay](#271-home-owner-progress) attributes five foreground SQL statements and two app requests to Following. The [synthetic benchmark](../../scripts/benchmark_activity.py) measures indexed lookup and write scaling separately from real grouping. Compare the same signed-in workload with one Following app request, fewer foreground statements, and zero provider calls or publication writes on settled reads.
+- [2.7.2.1](2.7.2-activity.md#2721-project-and-backfill) adds [mt124](../../backend/migrations/versions/mt124_activity_cards.py) and a [bounded publisher](../../backend/core/activity_cards.py). Source statements record one dirty receipt per affected author, typed title and window, including both sides of a move. History scan cursors persist with their queued batches. A revision check fences publication against concurrent edits. Series completion windows also become due at a season premiere or after a schedule correction. The current Following, profile and title delivery paths remain active.
+- The [projection tests](../../backend/tests/test_activity_cards_pg.py) check scoped grouping, legacy output parity, window moves and deletes, an edit during backfill, typed IDs and the premiere/correction path. Disposable PostgreSQL applied mt124 and passed 30 projection, neighbouring activity and scheduler-ownership checks. The existing season worker emitted connection-close warnings during fixture shutdown. Next deploy the projection setup to beta, confirm both backfill cursors reach their captured bounds, then implement the authorized read paths in [2.7.2.2](2.7.2-activity.md#2722-select-and-render).
+
 ## 2.7.8 and 2.7.9 Refresh-gating design
 
 **Status** Planned. The owner selected the Games approach on 2026-12-02. Implementation remains in milestone order.
