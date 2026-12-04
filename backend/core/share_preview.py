@@ -12,16 +12,22 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import HTTPException
+from sqlalchemy import select, text, true
+from sqlalchemy.exc import SQLAlchemyError
 
 from core.config import settings
 from core.share_cards import render_card
 from core.credit_roles import creator_role
+from core.read_models import DocumentKey, Source, SourceRevision, current_document, observe_sources, publish
+from models.base import MediaType
+from models.media import Media
 
 _images = OrderedDict()
 _pending = {}
 _slots = asyncio.Semaphore(2)
 MAX_IMAGES = 64
 MAX_BYTES = 16 * 1024 * 1024
+_BUILD_LOCK = text('SELECT pg_try_advisory_xact_lock(:namespace, :id)')
 
 
 def target(path):
@@ -101,11 +107,70 @@ def profile_card(user, overview):
                 **({'background_upload_user_id':user.id} if local else {}))
 
 
+async def _live_screen_card(db, media, *, include_sources=False):
+    from core.media_details import screen_work, work_details
+    from core.movie_read_model import screen_sources
+    from core.tracking_projection import media_data
+
+    work = await screen_work(db, media)
+    sources = screen_sources(media, work) if include_sources else None
+    details = await work_details(db, work, extras=False, projection_sources=sources)
+    return media_card({**media_data(media), **details}), sources
+
+
+async def _build_screen_card(db, key, media):
+    from core.movie_read_model import screen_key
+    from core.tracking_projection import media_data
+
+    prepared = current_document(screen_key(media.id, media.media_type), include_dependencies=True).subquery()
+    row = (await db.execute(select(prepared.c.payload['details']['people'], prepared.c.dependencies))).one_or_none()
+    if row is not None:
+        people, dependencies = row
+        card = media_card({**media_data(media), 'people': people or []})
+        revisions = {Source(item['scope'], item['source_id']): SourceRevision(item['revision'])
+                     for item in dependencies}
+    else:
+        card, sources = await _live_screen_card(db, media, include_sources=True)
+        revisions = await observe_sources(db, sources)
+    try:
+        async with db.begin_nested():
+            await publish(db, key, revisions, card)
+    except SQLAlchemyError:
+        # A concurrent correction can reject publication. The next read can retry.
+        pass
+    return card
+
+
+async def _screen_card(db, media_id, *, allow_build):
+    from core.tracking_access import anime_is_visible
+    from core.tracking_projection import is_anime_data
+
+    key = DocumentKey('screen_share_card', str(media_id), 'default', 1)
+    document = current_document(key).subquery()
+    # Keep the live visibility inputs in the result and leave the larger
+    # provider metadata in PostgreSQL on a prepared hit.
+    visibility_fields = ('genres', 'origin_country', 'production_countries', 'original_language')
+    row = (await db.execute(select(document.c.payload,
+        *(Media.tmdb_data[field].label(field) for field in visibility_fields)).select_from(Media)
+        .outerjoin(document, true()).where(Media.id == media_id,
+            Media.media_type.in_((MediaType.movie, MediaType.series))))).one_or_none()
+    if row is None or is_anime_data(row._mapping) and not await anime_is_visible(db):
+        raise HTTPException(404, 'Title not found')
+    if row.payload is not None:
+        return row.payload
+    media = await db.get(Media, media_id)
+    if not media or media.media_type not in (MediaType.movie, MediaType.series):
+        raise HTTPException(404, 'Title not found')
+    if allow_build and await db.scalar(_BUILD_LOCK, {'namespace': 724174, 'id': media_id}):
+        for slot in range(2):
+            if await db.scalar(_BUILD_LOCK, {'namespace': 724175, 'id': slot}):
+                return await _build_screen_card(db, key, media)
+    card, _ = await _live_screen_card(db, media)
+    return card
+
+
 async def card_data(db, path):
-    from core.tracking_access import catalog_access, profile_access, anime_is_visible
-    from core import tracking_projection
-    from models.media import Media
-    from models.base import MediaType
+    from core.tracking_access import catalog_access, profile_access
     from models.statistics import UserStatsSnapshot, UserStatsState
     from core.statistics_snapshots import CONTRACT_VERSION
 
@@ -118,6 +183,9 @@ async def card_data(db, path):
     if game_contributor:
         kind = kind.removeprefix('game_')
     # This check deliberately runs before every cache lookup, even with a cookie.
+    new_screen_transaction = kind == 'title' and not db.in_transaction()
+    if new_screen_transaction:
+        await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
     await catalog_access(db, None)
     avatar = None
     if kind == 'profile':
@@ -126,6 +194,13 @@ async def card_data(db, path):
         snapshot = await db.get(UserStatsSnapshot, state.active_snapshot_id) if state and state.active_snapshot_id else None
         overview = snapshot.payload.get('all') if snapshot and snapshot.contract_version == CONTRACT_VERSION else None
         card = profile_card(user, overview)
+        if card.get('background_upload_user_id'):
+            background = settings.data_dir / 'avatars' / f'{user.id}.banner.webp'
+            if not background.is_symlink():
+                try:
+                    card['background_revision'] = background.stat().st_mtime_ns
+                except OSError:
+                    pass
         if user.profile and user.profile.avatar_path:
             avatar = settings.data_dir / 'avatars' / user.profile.avatar_path
             if not avatar.resolve().is_relative_to((settings.data_dir / 'avatars').resolve()):
@@ -137,14 +212,9 @@ async def card_data(db, path):
             except OSError:
                 avatar = None
     elif kind == 'title':
-        media = await db.get(Media, int(key))
-        if not media or media.media_type not in (MediaType.movie, MediaType.series):
-            raise HTTPException(404, 'Title not found')
-        if tracking_projection.is_anime(media) and not await anime_is_visible(db):
-            raise HTTPException(404, 'Title not found')
-        from core.media_details import screen_work, work_details
-        details = await work_details(db, await screen_work(db, media), extras=False)
-        card = media_card({**tracking_projection.media_data(media), **details})
+        card = await _screen_card(db, int(key), allow_build=new_screen_transaction)
+        if new_screen_transaction:
+            await db.commit()
     elif kind == 'games':
         from models.catalogue import CatalogueEntity
         from core.game_types import capabilities

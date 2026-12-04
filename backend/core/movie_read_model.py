@@ -37,6 +37,19 @@ def screen_key(media_id, kind):
     return DocumentKey(f'{kind.value}_detail', str(media_id), 'original', 3)
 
 
+def screen_sources(media, work):
+    prefix = media.media_type.value
+    scope = 'media' if media.media_type == MediaType.movie else 'series_media'
+    sources = {Source(scope, media.id), Source('media_link', media.id)}
+    for provider in ('tmdb', 'tvdb'):
+        if native := getattr(media, provider + '_id'):
+            sources.add(Source(f'{provider}.{prefix}', native))
+    if work:
+        sources.update({Source('entity', work.id), Source(f'{prefix}_credits', work.id),
+                        Source(f'{prefix}_snapshots', work.id)})
+    return sources
+
+
 async def read(db, media_id, authorize):
     return await available_document(db, movie_key(media_id), authorize=authorize, enabled=True, allow_stale=False)
 
@@ -76,16 +89,8 @@ async def build(engine, media_id, kind=MediaType.movie):
         media = await db.get(Media, media_id)
         if not media or media.media_type != kind:
             return False
-        prefix = kind.value
-        scope = 'media' if kind == MediaType.movie else 'series_media'
-        sources = {Source(scope, media.id), Source('media_link', media.id)}
-        for provider in ('tmdb', 'tvdb'):
-            if native := getattr(media, provider + '_id'):
-                sources.add(Source(f'{provider}.{prefix}', native))
         work = await screen_work(db, media)
-        if work:
-            sources.update({Source('entity', work.id), Source(f'{prefix}_credits', work.id),
-                            Source(f'{prefix}_snapshots', work.id)})
+        sources = screen_sources(media, work)
         details = await work_details(db, work, include_related=False, projection_sources=sources)
         if kind == MediaType.series:
             schedule_fields = {}

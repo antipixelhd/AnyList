@@ -64,7 +64,7 @@ _PUBLISH = text("""
        IS DISTINCT FROM (EXCLUDED.payload, EXCLUDED.dependencies)
 """).bindparams(bindparam('payload', type_=JSONB), bindparam('dependencies', type_=JSONB))
 _READ_QUERY = """
-    SELECT document.payload, document.revision, validity.stale, document.variant
+    SELECT document.payload, document.revision, validity.stale, document.variant{extra}
     FROM read_model_documents AS document
     CROSS JOIN LATERAL (
         SELECT bool_or(coalesce(source.revision, 0) <> dep.revision) AS stale,
@@ -76,8 +76,9 @@ _READ_QUERY = """
         = (:namespace, {identity}, :schema_version)
       AND NOT validity.deleted
 """
-_READ = text(_READ_QUERY.format(identity=':identity') + ' AND document.variant = :variant')
-_READ_VARIANTS = text(_READ_QUERY.format(identity=':identity') + ' AND NOT validity.stale AND document.variant IN :variants').bindparams(
+_READ = text(_READ_QUERY.format(identity=':identity', extra='') + ' AND document.variant = :variant')
+_READ_WITH_DEPENDENCIES = text(_READ_QUERY.format(identity=':identity', extra=', document.dependencies') + ' AND document.variant = :variant')
+_READ_VARIANTS = text(_READ_QUERY.format(identity=':identity', extra='') + ' AND NOT validity.stale AND document.variant IN :variants').bindparams(
     bindparam('variants', expanding=True))
 
 
@@ -139,15 +140,19 @@ async def read_document(db: AsyncSession, key: DocumentKey, *, allow_stale: bool
     return Document(row.payload, row.revision, row.stale)
 
 
-def current_document(key: DocumentKey):
+def current_document(key: DocumentKey, *, include_dependencies: bool = False):
     """Revision-checked document selectable for readers that co-load local inputs."""
-    document = _READ.bindparams(**asdict(key)).columns(payload=JSONB, revision=BigInteger, stale=Boolean).subquery()
-    return select(document.c.payload, document.c.revision).where(document.c.stale.is_(False))
+    types = dict(payload=JSONB, revision=BigInteger, stale=Boolean)
+    if include_dependencies:
+        types['dependencies'] = JSONB
+    document = (_READ_WITH_DEPENDENCIES if include_dependencies else _READ).bindparams(**asdict(key)).columns(**types).subquery()
+    columns = (document.c.payload, document.c.revision, document.c.dependencies) if include_dependencies else (document.c.payload, document.c.revision)
+    return select(*columns).where(document.c.stale.is_(False))
 
 
 def current_profile_document(namespace: str, variant: str, schema_version: int):
     """Join a revision-checked document to a query whose owner is users.id."""
-    query = _READ_QUERY.format(identity='CAST(users.id AS text)')
+    query = _READ_QUERY.format(identity='CAST(users.id AS text)', extra='')
     return text(query + ' AND NOT validity.stale AND document.variant = :variant').bindparams(
         namespace=namespace, variant=variant, schema_version=schema_version,
     ).unique_params().columns(payload=JSONB, revision=BigInteger, stale=Boolean).lateral()
