@@ -1,9 +1,11 @@
 """Run the pinned read-model comparison staircase inside the existing stress lab."""
 
 import asyncio
+import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -157,6 +159,12 @@ async def seed_home(db, fixture):
         WHERE u.username = ANY($1::text[])
     """, authors, fixture['media'][:40])
     await db.execute("""
+        INSERT INTO game_entries (user_id, work_id, status)
+        SELECT u.id, g.id, 'planning' FROM users u CROSS JOIN unnest($2::int[]) AS g(id)
+        WHERE u.username = ANY($1::text[])
+        ON CONFLICT (user_id, work_id) DO NOTHING
+    """, authors, fixture['games'][:40])
+    await db.execute("""
         INSERT INTO game_activity (user_id, work_id, status, payload, created_at)
         SELECT u.id, g.id, 'playing', jsonb_build_object('status_changed', true),
             timestamp '2026-01-01' + g.n * INTERVAL '1 day' + u.id * INTERVAL '1 minute'
@@ -165,7 +173,81 @@ async def seed_home(db, fixture):
     """, authors, fixture['games'][:40])
 
 
-async def run_home(state, client, db, fixture):
+async def verify_home_cards(client, user, candidate):
+    headers = {'Cookie': 'token=' + user['token'], 'Origin': FRONTEND, 'Referer': FRONTEND + '/home'}
+
+    def display_fields(rows, *, local_identity=True):
+        display = []
+        for row in rows:
+            media, payload = row['media'], row['payload']
+            identity = [row['key'], row['created_at'], media['id']] if local_identity else []
+            display.append([*identity, row['status'], row['score'],
+                            [media.get(field) for field in ('type', 'title', 'poster', 'game_class')],
+                            [payload.get(field) for field in ('status_changed', 'finished_seasons', 'completion_seconds')],
+                            row.get('rating_breakdown')])
+        return display
+
+    def fingerprint(rows):
+        display = display_fields(rows, local_identity=False)
+        canonical = json.dumps(display, sort_keys=True, separators=(',', ':'))
+        return {'cards': len(display), 'sha256': hashlib.sha256(canonical.encode()).hexdigest()}
+
+    checks, reference = {}, []
+    for domain, path, query in (
+        ('screen', '/tracking/activity', 'screen=true&games=false'),
+        ('game', '/tracking/games/activity', 'screen=false&games=true'),
+    ):
+        legacy = (await client.get('/api/proxy' + path, headers=headers)).raise_for_status().json()['results']
+        ordered = sorted(legacy, key=lambda row: (row['created_at'], row['key']), reverse=True)
+        reference.extend(ordered)
+        checks[domain] = fingerprint(ordered)
+        if not ordered:
+            raise RuntimeError(f'Home fixture lacks {domain} activity')
+        if candidate:
+            response = await client.get('/api/proxy/tracking/home/activity?' + query, headers=headers)
+            payload = response.raise_for_status().json()
+            if payload['unavailable'] or display_fields(payload['results']) != display_fields(ordered):
+                raise RuntimeError(f'Prepared {domain} activity differs from its ordered reference')
+    page = (await client.get('/home', headers=headers)).raise_for_status().text
+    seed = re.search(r'<script[^>]+id="home-activity-data"[^>]*>(.*?)</script>', page, re.DOTALL)
+    if not seed:
+        raise RuntimeError('Home did not render its activity seed')
+    shown = json.loads(seed[1])
+    expected = sorted(reference, key=lambda row: (row['created_at'], row['key']), reverse=True)[:60]
+    if display_fields(shown) != display_fields(expected):
+        mismatch = next((pair for pair in zip(display_fields(shown), display_fields(expected))
+                         if pair[0] != pair[1]), None)
+        raise RuntimeError(f'Home differed from merged legacy activity ({len(shown)} vs {len(expected)} cards): {mismatch}')
+    checks['mixed'] = fingerprint(shown)
+    return checks
+
+
+async def home_sql(db):
+    rows = await db.fetch("""
+        WITH classified AS (
+            SELECT CASE
+                WHEN query LIKE '%WITH ctx AS MATERIALIZED%' AND query LIKE '%activity_card_backfill%'
+                    THEN 'shared_feed'
+                WHEN query LIKE 'SELECT tracking_activity.id,%' AND query LIKE '%follows.follower_id%'
+                    THEN 'legacy_screen'
+                WHEN query LIKE 'SELECT game_activity.id,%' AND query LIKE '%follows.follower_id%'
+                    THEN 'legacy_game'
+                WHEN query LIKE '%activity_card_jobs%' OR query LIKE '%activity_title_sources%'
+                    OR query LIKE '%activity_screen_group%' OR query LIKE '%activity_game_group%'
+                    OR query LIKE 'INSERT INTO activity_cards%' OR query LIKE 'DELETE FROM activity_cards%'
+                    THEN 'publication'
+                END AS kind, calls, rows, total_exec_time, wal_bytes
+            FROM stress_metrics.pg_stat_statements
+            WHERE dbid = (SELECT oid FROM pg_database WHERE datname=current_database())
+        )
+        SELECT kind, sum(calls)::bigint AS calls, sum(rows)::bigint AS rows,
+            round(sum(total_exec_time)::numeric, 2)::float AS execution_ms, sum(wal_bytes)::bigint AS wal_bytes
+        FROM classified WHERE kind IS NOT NULL GROUP BY kind
+    """)
+    return {row['kind']: {key: value for key, value in dict(row).items() if key != 'kind'} for row in rows}
+
+
+async def run_home(state, client, db, fixture, *, parity_only=False):
     """Measure production-built Home at one arrival/viewer/second during real editor writes and imports."""
     users = int(os.getenv('STRESS_HOME_VIEWERS', '16'))
     duration, cooldown = 30, 20
@@ -180,6 +262,19 @@ async def run_home(state, client, db, fixture):
         raise RuntimeError('The fixture activity backlog did not settle')
 
     before = await home_queue(db)
+    await db.execute('SELECT stress_metrics.pg_stat_statements_reset()')
+    route_cards = await verify_home_cards(client, fixture['users'][-1], 'activity_due' in before)
+    parity_sql = await home_sql(db)
+    if 'activity_due' in before and (
+        parity_sql.get('shared_feed', {}).get('calls') != 3
+        or any(parity_sql.get(f'legacy_{domain}', {}).get('calls') != 1 for domain in ('screen', 'game'))
+    ):
+        raise RuntimeError('The parity probe reached the legacy fallback')
+    parity = {'route_cards': route_cards, 'activity_sql': parity_sql}
+    (state / 'home-activity-parity.json').write_text(json.dumps(parity))
+    if parity_only:
+        print(json.dumps(parity), flush=True)
+        return
     edit_ids = await db.fetch("""
         SELECT id FROM media WHERE media_type = 'movie' AND id = ANY($1::int[]) ORDER BY id LIMIT 20
     """, fixture['media'][200:240])
@@ -215,6 +310,7 @@ async def run_home(state, client, db, fixture):
         (state / 'load-pid').write_text(str(process.pid))
         code, committed, _ = await asyncio.gather(process.wait(), writes(), stage.telemetry())
     sql = await sql_totals(db)
+    activity_sql = await home_sql(db)
     after = await home_queue(db)
     imports = await db.fetch("SELECT status, total_items FROM sync_jobs WHERE id = ANY($1::int[])",
                              stage.sync_started_ids)
@@ -232,6 +328,7 @@ async def run_home(state, client, db, fixture):
         'home_http_ms': read('journey_ms{journey:home}'), 'first_content_ms': content,
         'browser_failures': browser_failures, 'editor_commits': committed,
         'imports': [dict(row) for row in imports], 'queue_before': before, 'queue_after': after,
+        'route_cards': route_cards, 'activity_sql': activity_sql,
         'meets_one_second_target': content.get('p(95)', float('inf')) < 1000,
         'usable': ((failed + dropped) / (duration * users) < .01 and not browser_failures and
                    content.get('p(95)', float('inf')) < 2000 and after == before and code == 0),
@@ -246,7 +343,7 @@ async def run(state, mode):
     accounts = state / 'fixture.json'
     fixture = json.loads(accounts.read_text())
     levels, duration, cooldown = ((4,), 40, 5) if smoke else (LEVELS, STAGE_SECONDS, COOLDOWN_SECONDS)
-    if mode not in ('--controls', '--home-activity') and len(fixture['users']) <= max(levels):
+    if mode not in ('--controls', '--home-activity', '--home-activity-parity') and len(fixture['users']) <= max(levels):
         raise SystemExit('A dedicated browser account is required in addition to the load accounts.')
 
     db = await asyncpg.connect(host='127.0.0.1', port=57639, user='anylist_stress', database='anylist_test_stress')
@@ -254,8 +351,8 @@ async def run(state, mode):
     cold_start = 1100
     try:
         async with httpx.AsyncClient(base_url=FRONTEND, trust_env=False, timeout=8) as client:
-            if mode == '--home-activity':
-                await run_home(state, client, db, fixture)
+            if mode in ('--home-activity', '--home-activity-parity'):
+                await run_home(state, client, db, fixture, parity_only=mode == '--home-activity-parity')
                 return
             if mode == '--controls':
                 await verify_local_visibility(state, client, db, fixture)

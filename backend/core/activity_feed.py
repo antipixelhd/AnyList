@@ -30,8 +30,8 @@ _ELIGIBLE = f"""
             AND (ctx.show_anime OR NOT coalesce(({_ANIME}), false))
     )) OR (c.kind = 'game' AND ctx.games AND EXISTS (
         SELECT FROM catalogue_entities g WHERE g.id = c.subject_id AND g.kind = 'game'
-    ) AND ({_GAME_EVENT}
-        OR EXISTS (SELECT FROM game_entries e WHERE e.user_id = c.author_id AND e.work_id = c.subject_id)
+    ) AND ({_GAME_EVENT})
+      AND (EXISTS (SELECT FROM game_entries e WHERE e.user_id = c.author_id AND e.work_id = c.subject_id)
         OR EXISTS (SELECT FROM game_child_states e WHERE e.user_id = c.author_id AND e.work_id = c.subject_id
                    AND e.base_entry_id IS NOT NULL))))
 """

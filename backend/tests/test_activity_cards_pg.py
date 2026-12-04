@@ -11,8 +11,8 @@ from core import activity_cards, activity_feed, tracking_projection
 from core.security import create_session_token
 from models import Follow, GlobalSettings, Media, UserProfileData
 from models.base import MediaType, PrivacyLevel
-from models.catalogue import CatalogueEntity
-from models.games import GameActivity
+from models.catalogue import CatalogueEntity, CatalogueRelationship
+from models.games import GameActivity, GameChildState, GameEntry
 from models.tracking import TrackingActivity
 import test_tracking_api as fixture
 
@@ -110,11 +110,13 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
         self.db.add(Follow(follower_id=self.owner.id, following_id=self.friend.id))
         anime = Media(media_type=MediaType.movie, title='Fixture anime',
                       tmdb_data={'genres': [{'name': 'aNIMATION'}], 'production_countries': [{'iso_3166_1': 'jp'}]})
-        game = CatalogueEntity(kind='game', name='Fixture game')
+        game = CatalogueEntity(kind='game', name='Fixture game', attributes={'game_class': 'game'})
         self.db.add_all([anime, game])
         flags = await self.db.get(GlobalSettings, 1)
         flags.show_anime = False
         await self.db.flush()
+        self.db.add_all([GameEntry(user_id=self.friend.id, work_id=game.id),
+                         GameEntry(user_id=self.owner.id, work_id=game.id)])
         for author, work, day in ((self.friend, self.movie, 1), (self.friend, anime, 2), (self.owner, self.movie, 3)):
             self.db.add(TrackingActivity(user_id=author.id, media_id=work.id, status='completed',
                 created_at=datetime(2000, 1, day), payload={'status_changed': True, 'notes': 'Private',
@@ -166,6 +168,51 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
             self.owner.session_version += 1
             await self.db.flush()
             self.assertEqual((await self.client.get(path)).status_code, 401)
+
+    async def test_unlisted_child_and_nonpublic_game_event_are_ineligible_on_all_read_surfaces(self):
+        from routers.games import router
+
+        self.client._transport.app.include_router(router)
+        remote = await self.db.get(UserProfileData, self.friend.id)
+        remote.privacy_level = PrivacyLevel.public
+        self.owner.games_access = True
+        self.db.add(Follow(follower_id=self.owner.id, following_id=self.friend.id))
+        base = CatalogueEntity(kind='game', name='Listed game', attributes={'game_class': 'game'})
+        child = CatalogueEntity(kind='game', name='Listed child', attributes={'game_class': 'expansion'})
+        self.db.add_all([base, child])
+        await self.db.flush()
+        self.db.add(CatalogueRelationship(source_id=child.id, target_id=base.id, relation='expansion', provider='igdb'))
+        entry = GameEntry(user_id=self.friend.id, work_id=base.id)
+        self.db.add(entry)
+        await self.db.flush()
+        state = GameChildState(user_id=self.friend.id, work_id=child.id, base_work_id=base.id, base_entry_id=entry.id)
+        event_row = GameActivity(user_id=self.friend.id, work_id=child.id, status='completed',
+                                 payload={'status_changed': True})
+        self.db.add_all([state, GameActivity(user_id=self.friend.id, work_id=base.id, status='playing', payload={}),
+                         event_row])
+        await self.db.flush()
+        while await activity_cards.scan_history(self.db, 'game'):
+            pass
+        await self.drain()
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.owner)
+        profile = f'/tracking/games/users/{self.friend.username}/activity'
+        title = f'/tracking/games/works/{child.id}/social'
+        home = '/tracking/home/activity?screen=false'
+        with patch.object(activity_cards.settings, 'activity_cards_read_model', True):
+            for path, field in ((home, 'results'), (profile, 'results'), (title, 'following_activities')):
+                response = await self.client.get(path)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual([card['media']['id'] for card in response.json()[field]], [child.id])
+            state.base_entry_id = None
+            await self.db.flush()
+            for dirty in (False, True):
+                if dirty:
+                    event_row.score = 8
+                    await self.db.flush()
+                for path, field in ((home, 'results'), (profile, 'results'), (title, 'following_activities')):
+                    response = await self.client.get(path)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json()[field], [])
 
     async def test_title_summary_keeps_older_milestone_when_full_window_acquires_rating_and_progress(self):
         remote = await self.db.get(UserProfileData, self.friend.id)
