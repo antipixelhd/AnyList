@@ -180,6 +180,9 @@ async def run_home(state, client, db, fixture):
         raise RuntimeError('The fixture activity backlog did not settle')
 
     before = await home_queue(db)
+    edit_ids = await db.fetch("""
+        SELECT id FROM media WHERE media_type = 'movie' AND id = ANY($1::int[]) ORDER BY id LIMIT 20
+    """, fixture['media'][200:240])
     await db.execute('SELECT stress_metrics.pg_stat_statements_reset()')
     summary = state / 'k6-home.json'
     stage = Stage(client, db, fixture, 0, users, duration + cooldown, 3.5)
@@ -192,9 +195,9 @@ async def run_home(state, client, db, fixture):
         await asyncio.gather(*(stage.start_sync(user) for user in connected[:2]))
         user = fixture['users'][1]
         completed = 0
-        for index in range(20):
+        for row in edit_ids:
             step = time.perf_counter()
-            response = await client.patch(f'/api/proxy/tracking/entry/{fixture["media"][200 + index]}',
+            response = await client.patch(f'/api/proxy/tracking/entry/{row["id"]}',
                 json={'status': 'completed', 'manual_score': 8},
                 headers={'Cookie': 'token=' + user['token'], 'Origin': FRONTEND, 'Referer': FRONTEND + '/home'})
             completed += response.status_code == 200 and response.json().get('status') == 'completed'
@@ -221,12 +224,17 @@ async def run_home(state, client, db, fixture):
     attempts = read('journey_started{journey:home}').get('count', 0)
     failed = read('journey_failed{journey:home}').get('passes', 0)
     dropped = read('dropped_iterations').get('count', 0)
+    content = read('first_content_ms{journey:home}')
+    browser_failures = read('browser_failed{journey:home}').get('passes', 0)
     result = {
         'viewers': users, 'offered_per_second': users, 'attempts': attempts, 'failed': failed, 'dropped': dropped,
         'successful_per_second': (attempts - failed) / duration, 'k6_exit': code,
-        'home_http_ms': read('journey_ms{journey:home}'), 'first_content_ms': read('first_content_ms{journey:home}'),
-        'browser_failures': read('browser_failed{journey:home}').get('passes', 0), 'editor_commits': committed,
+        'home_http_ms': read('journey_ms{journey:home}'), 'first_content_ms': content,
+        'browser_failures': browser_failures, 'editor_commits': committed,
         'imports': [dict(row) for row in imports], 'queue_before': before, 'queue_after': after,
+        'meets_one_second_target': content.get('p(95)', float('inf')) < 1000,
+        'usable': ((failed + dropped) / (duration * users) < .01 and not browser_failures and
+                   content.get('p(95)', float('inf')) < 2000 and after == before and code == 0),
     }
     (state / 'home-activity-results.json').write_text(json.dumps({**result, 'sql': sql, 'telemetry': stage.samples}))
     print(json.dumps(result), flush=True)

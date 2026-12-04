@@ -63,6 +63,32 @@ _CARD_JOINS = """
     LEFT JOIN game_entries e ON e.work_id = g.id AND e.user_id = c.author_id
     LEFT JOIN user_settings s ON c.kind = 'game' AND s.user_id = c.author_id
 """
+_HOME_FIELDS = (
+    'status_changed', 'started_watching', 'continued_watching', 'season_status', 'season_number', 'season_names',
+    'series_completed', 'season_ratings', 'season_rating_group', 'rating_snapshot', 'rating_changed', 'rating_first',
+    'previous_score', 'finished_seasons', 'season_completion_id', 'completion_date_source', 'episode_order',
+    'episodes_watched', 'position_start', 'position', 'progress', 'bulk_progress', 'hours_changed',
+    'achievements_changed', 'added_to_list', 'completion_seconds',
+)
+
+
+def home_cards(cards):
+    results = []
+    for card in cards:
+        media = card['media']
+        fields = ('id', 'type', 'title', 'poster', 'game_class')
+        result = {
+            **{key: card[key] for key in ('key', 'created_at', 'user_id', 'username', 'display_name', 'has_avatar',
+                                          'status', 'score')},
+            'media': {key: media[key] for key in fields if key in media},
+            'payload': {key: card['payload'][key] for key in _HOME_FIELDS if key in card['payload']},
+        }
+        if rating := card.get('rating_breakdown'):
+            result['rating_breakdown'] = {
+                key: rating[key] for key in ('series_score', 'season_scores') if key in rating
+            }
+        results.append(result)
+    return results
 
 
 def _feed_query(*, session, following, title, cursor):

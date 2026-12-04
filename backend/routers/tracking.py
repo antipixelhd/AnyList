@@ -1240,7 +1240,7 @@ async def home_activity(db: ScreenListDB, token: Annotated[str, Depends(oauth2_s
         cards, (screen, games) = await activity_feed.read(
             db, viewer_id=viewer_id, version=version, screen=screen, games=games)
         if cards is not None:
-            return {'results': cards, 'unavailable': []}
+            return {'results': activity_feed.home_cards(cards), 'unavailable': []}
     viewer = await get_current_user(db=db, token=token)
     reads = {}
     if screen:
@@ -1266,7 +1266,7 @@ async def home_activity(db: ScreenListDB, token: Annotated[str, Depends(oauth2_s
     if reads and len(unavailable) == len(reads):
         raise HTTPException(503, 'Activity is temporarily unavailable.')
     ordered = sorted(cards.values(), key=lambda card: (card['created_at'], card['key']), reverse=True)
-    return {'results': ordered[:60], 'unavailable': unavailable}
+    return {'results': activity_feed.home_cards(ordered[:60]), 'unavailable': unavailable}
 
 
 @router.get('/profile/{username}/{media_type}/list')

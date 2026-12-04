@@ -4,7 +4,6 @@ import {categoryName,defaultGameCategories} from '../lib/list-categories.ts';
 import GameProgressCard from '../components/GameProgressCard.astro';
 import {viewerMediaPreferences} from '../lib/viewer-media-preferences';
 import {gameListEditorTitle} from '../lib/game-list-data';
-import {activityPresentation} from '../lib/activity-feed';
 import Tracker from '../layouts/Tracker.astro';
 import ActivityCard from '../components/ActivityCard.astro';
 import ActivityRating from '../components/ActivityRating.astro';
@@ -30,7 +29,7 @@ const [activityResult,progressResult,upcomingResult,gamesResult]=await Promise.a
   domains.show_movies_series?panels!.then(value=>value.upcoming,()=>tracker('upcoming-seasons',Astro.locals.token)):Promise.resolve({results:[]}),
   showPlaying?panels!.then(value=>value.playing,()=>tracker('games/playing?limit=12',Astro.locals.token)):Promise.resolve({results:[],total:0}),
 ]);
-activities=activityResult.status==='fulfilled'?activityResult.value.results.map(activityPresentation):[];
+activities=activityResult.status==='fulfilled'?activityResult.value.results:[];
 const partialActivity=activityResult.status==='fulfilled'&&activityResult.value.unavailable.length>0;
 if(activityResult.status==='rejected')error='Activity is temporarily unavailable.';
 if(progressResult.status==='fulfilled'){
@@ -316,7 +315,7 @@ document.addEventListener('astro:page-load', initializeHomeProgress);
 </script>
 <script>
 import {activityAction,activityCompletionSuffix,activityRating,activityTime,scoreLabel} from '../lib/tracker';
-import {mergeActivityFeeds,activityPresentation} from '../lib/activity-feed';
+import {mergeActivityFeeds} from '../lib/activity-feed';
 import {renderActivityRating} from '../lib/activity-rating';
 import {applyResponsiveArtwork} from '../lib/responsive-artwork';
 import {startVisibleRefresh, type VisibleRefreshHandle} from '../lib/visible-refresh';
@@ -411,10 +410,9 @@ document.addEventListener('astro:page-load',()=>{
       if(!response.ok)throw new Error('Activity unavailable');
       const {results,unavailable}=await response.json();
       if(signal.aborted)return;
-      const incoming=results.map(activityPresentation);
       visibleActivity=unavailable.length
-        ? mergeActivityFeeds([incoming,visibleActivity.filter((row:any)=>unavailable.includes(row.media.type==='game'?'game':'screen'))])
-        : incoming;
+        ? mergeActivityFeeds([results,visibleActivity.filter((row:any)=>unavailable.includes(row.media.type==='game'?'game':'screen'))])
+        : results;
       const notice=feed.querySelector<HTMLElement>('[data-activity-refresh-status]');if(notice)notice.hidden=!unavailable.length;
       reconcile(visibleActivity);
     }catch(error){if(!signal.aborted)console.debug('Activity refresh deferred.',error);}

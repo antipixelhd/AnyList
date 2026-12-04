@@ -5,7 +5,7 @@ import unittest
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from core import activity_cards, activity_feed, tracking_projection
 from core.security import create_session_token
@@ -117,7 +117,8 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
         await self.db.flush()
         for author, work, day in ((self.friend, self.movie, 1), (self.friend, anime, 2), (self.owner, self.movie, 3)):
             self.db.add(TrackingActivity(user_id=author.id, media_id=work.id, status='completed',
-                created_at=datetime(2000, 1, day), payload={'status_changed': True}))
+                created_at=datetime(2000, 1, day), payload={'status_changed': True, 'notes': 'Private',
+                                                          'watched_start_ids': [1, 2, 3]}))
         self.db.add(GameActivity(user_id=self.friend.id, work_id=game.id, status='playing',
                                  created_at=datetime(2000, 1, 1), payload={'status_changed': True}))
         self.db.add(GameActivity(user_id=self.owner.id, work_id=game.id, status='playing',
@@ -132,12 +133,24 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
         path = '/tracking/home/activity'
         self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.owner)
         with patch.object(activity_cards.settings, 'activity_cards_read_model', True):
-            response = await self.client.get(path)
+            statements = []
+            def observe(conn, cursor, statement, params, execution_context, executemany):
+                if not statement.startswith(('SAVEPOINT', 'RELEASE SAVEPOINT', 'ROLLBACK TO SAVEPOINT')):
+                    statements.append(statement)
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', observe)
+            try:
+                response = await self.client.get(path)
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', observe)
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.headers['cache-control'], 'private, no-store')
+            self.assertEqual(len(statements), 1)
             cards = response.json()['results']
             self.assertEqual({card['media']['type'] for card in cards}, {'movie', 'game'})
             self.assertEqual([card['user_id'] for card in cards], [self.friend.id, self.friend.id])
+            movie, = [card for card in cards if card['media']['type'] == 'movie']
+            self.assertEqual(movie['payload'], {'status_changed': True, 'rating_changed': False, 'rating_first': False})
+            self.assertEqual(set(movie['media']), {'id', 'type', 'title', 'poster'})
 
             first, second = cards
             result, _ = await activity_feed.read(self.db, viewer_id=self.owner.id, screen=True, games=True,
