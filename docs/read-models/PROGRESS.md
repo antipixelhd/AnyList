@@ -581,12 +581,13 @@
 
 ## 2.7.3 Redirects
 
-**Status** In progress. Implementation and focused checks passed. Beta deployment and the paired HTTP smoke are pending.
+**Status** Complete. Technical checks and deployed redirect parity passed. The milestone has no manual gate.
 
 - The initial route trace found three redirect families that request data before deciding the destination. Numeric Profile and Stats load a full public profile for its username. TVDB show, season, and episode bookmarks load a full provider-backed show for the cross-ID or title. Game aliases reuse the normal game detail response after resolution. Literal redirects and choices based on the verified session already have their destination inputs. Next action is to capture baseline responses, then move redirect-only work to compact responses with the existing visibility rules.
 - The candidate uses the current username and shared live profile privacy checks. TVDB uses the same authenticated provider lookup and title/cross-ID formatting, and skips episode, viewer and library assembly. Game navigation asks for a compact response when the existing authorization and identity resolution find another destination. It preserves current edition ownership and skips full detail assembly for the redirected request. The client forwards the query and retains 301 for permanent aliases and private 302 for bundle aliases.
 - The disposable numeric-profile fixture used 17 → 1 SQL statements and 496 → 19 JSON bytes, with caller authentication stubbed. The game bundle fixture used 2,657 → 86 bytes and asserted no detail assembly or credit demand on the redirect. All 18 focused checks passed, covering public/private/anonymous profiles, rename and missing IDs, TVDB locale and provider failure, permanent port and temporary bundle targets, approval denial and private edition ownership. Ruff, Astro check, production build and whitespace passed. The direct reference beta replay covers 17 HTTP cases.
-- Next action is deploy, verify the revision and repeat the same HTTP cases. Close the technical milestone after equal status and Location, then proceed to 2.7.4.
+- [`d1e0aff0`](https://github.com/antipixelhd/AnyList/commit/d1e0aff0) deployed through [Preview Deploy 47417918064](https://github.com/antipixelhd/AnyList/actions/runs/47417918064). Both services were active at mt126 and the due activity queue was empty. All 17 HTTP cases matched status and Location before and after deployment, including signed-in TVDB show, season and episode, both game redirect codes with the original query, and signed-out denial for both game aliases. Replay and checks are archived at `~/.local/share/anylist-stress-evidence/read-models/redirects/`, manifest SHA-256 `0cf239b3a0ca1d1e0544062aaa2ad40f32adc7e5835efa78d8870cff7e7d8f46`.
+- Next action is [2.7.4 share previews](2.7-home.md), beginning with its crawler access and image-rendering baseline.
 
 ## 2.7.8 and 2.7.9 Refresh-gating design
 
