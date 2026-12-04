@@ -534,7 +534,7 @@
 
 ## 2.7.2 Shared activity cards
 
-**Status** Awaiting manual approval of [`d7cc27d5`](https://github.com/antipixelhd/AnyList/commit/d7cc27d5) on beta after the concurrent-edit follow-up.
+**Status** Complete. The owner explicitly approved the deployed [`d7cc27d5`](https://github.com/antipixelhd/AnyList/commit/d7cc27d5) on 2026-12-04 and asked to continue.
 
 - Resumed from the approved Home sidebar at `cd8ebb6e`. Beta had 364 screen events and 353 game events at mt123. The previous [Home replay](#271-home-owner-progress) attributes five foreground SQL statements and two app requests to Following. The [synthetic benchmark](../../scripts/benchmark_activity.py) measures indexed lookup and write scaling separately from real grouping. Compare the same signed-in workload with one Following app request, fewer foreground statements, and zero provider calls or publication writes on settled reads.
 - [2.7.2.1](2.7.2-activity.md#2721-project-and-backfill) adds [mt124](../../backend/migrations/versions/mt124_activity_cards.py) and a [bounded publisher](../../backend/core/activity_cards.py). Source statements record one dirty receipt per affected author, typed title and window, including both sides of a move. History scan cursors persist with their queued batches. A revision check fences publication against concurrent edits. Series completion windows also become due at a season premiere or after a schedule correction. The current Following, profile and title delivery paths remain active.
@@ -554,7 +554,7 @@
 
 ### 2.7.2 Home activity timing and pending writes
 
-**Status** Awaiting manual approval. The owner asked to address fallback reads and first-content timing before approving 2.7.2.
+**Status** Complete. The owner approved this follow-up with 2.7.2 on 2026-12-04.
 
 - The previous 1,096 ms p95 was the k6 navigation and locator completion time. The probe waited for `DOMContentLoaded` before checking the server-rendered card. The instrumented reference replay measured 223 ms p95 for the document response to finish, 510 ms for the first in-viewport activity frame boundary, 551 ms for first contentful paint and 887 ms for `DOMContentLoaded`. The updated Home runner records both probe completion and the activity visibility estimate, which uses the later of the frame boundary and first contentful paint. The measurement requires a complete set of visibility samples for qualification.
 - The signed-in beta comparison held the browser cache cold and alternated normal loads with Astro JavaScript blocked. The two later matched observations saw the first card and first contentful paint at 328 and 344 ms normally, and 312 and 296 ms with the modules blocked. `DOMContentLoaded` moved from 421 and 464 ms to 249 and 244 ms. Deferred modules explain much of the old probe's wait. This control disables the page's client interactions, so the change focuses on the measured Home read bottleneck instead of changing shared startup modules.
@@ -564,11 +564,11 @@
 - Home HTTP p95 was 180 → 165 ms. First visible activity estimated median was 364 → 332 ms and p95 was 454 → 500 ms over 19 browser probes per arm. The earlier materialized candidate run measured 436 ms p95. The reads improved in count and avoided full legacy reconstruction during publication. The short runs show variation in browser p95. Integrated capacity remains in [2.9](2.9-verification.md). Sol reviewed the final replay and confirmed its approval.
 - Beta deployed [`fa000c99`](https://github.com/antipixelhd/AnyList/commit/fa000c99). Both services were active at mt126, both history cursors remained complete, and there were zero due jobs. Signed-in Home at 1440 × 900 and 390 × 844 matched the same 60 cards and their order on direct visits and reloads. Activity became visible in 293–552 ms with zero sampled pending frames. The browser sent one Following request on focus and zero dedicated Following requests after each simulated own-editor commit.
 - The raw browser replay, paired runs, prototype comparison, host monitoring, migration test and replay commands are archived at `~/.local/share/anylist-stress-evidence/read-models/activity-mt126/`. Verified SHA-256 manifest `a6bd8a1e7f939f435169208b298493841f29395a5d990546e4e4fa0b7c903c2b`.
-- On [beta Home](https://beta.anylist.win/home), reload and expect the same Following cards in order. After an own-list edit, the Following cards stay visible and the browser sends no dedicated Following request. The latest owner approval instructions follow the concurrent-edit checkpoint.
+- The [beta Home](https://beta.anylist.win/home) inspection covered card order and persistence through an own-list edit with no dedicated Following request.
 
 ### 2.7.2 Concurrent list edits and activity publication
 
-**Status** Awaiting manual approval. Automated and Sol checks passed and the publisher is deployed on beta.
+**Status** Complete. Automated and Sol checks passed, the publisher is deployed on beta, and the owner approved it on 2026-12-04.
 
 - The earlier 4 arrivals/s run mixed imports and a single editor. The new [k6 replay](../../scripts/stress/activity-burst.js) used 64 authenticated editors and a separate Following observer in an isolated VPS cgroup capped at three CPUs. Each editor made eight requests, including movie score reversion, an add then delete, and game score and playtime reversion using the saved revision. Each final arm confirmed all 512 requests, all 128 expected cards and zero ghosts, with no failed or dropped Home reads. Five settled signed-in Home requests in each arm returned 60 cards. Both arms logged zero deadlocks and zero lock waits beyond PostgreSQL's logging threshold.
 - The previous worker already merged repeated edits in each author, typed title and window. The new worker publishes up to 12 windows per transaction and preserves the 50-receipt turn limit and existing polling intervals. It takes the author lock after grouping, leaves busy authors and titles queued, and claims only the exact receipt revisions that it projected. A failed batch retries windows independently. The editor paints pending saves and deletions locally before requesting a durable save. Other viewers see shared activity after publication and their next refresh. There is no schema change.
@@ -577,7 +577,13 @@
 - An undeployed prototype exposed a deadlock between editor author locks and publication receipts. One calibration with a 10-second client deadline also timed out after the save committed. The final matched runs used the same 15-second harness deadline in both arms. Eight disposable PostgreSQL activity checks passed, including revision supersession, busy-author isolation, error retry, release corrections, and visibility parity. Ruff, runner syntax and whitespace checks passed. GPT-6.2-Sol approved after two rounds. The first round prompted reverse-order comparison and more precise SQL attribution. The final round verified the shorter lock window and reviewed per-operation latency and equal-size settled Home samples.
 - [`d7cc27d5`](https://github.com/antipixelhd/AnyList/commit/d7cc27d5) shipped in [Preview Deploy 47400033562](https://github.com/antipixelhd/AnyList/actions/runs/47400033562). Both beta services were active at mt126. The screen and game backfills remained complete with zero due jobs. Signed-in Following returned HTTP 200, 60 cards and `private, no-store` in a single request. All 32 host production health probes in the final pair passed.
 - The nine load runs, k6 summaries, host monitoring, lock counts, prototype sources, tests, Sol review, and beta smoke are archived at `~/.local/share/anylist-stress-evidence/read-models/activity-burst/`. Verified manifest SHA-256 `f68b67373546e56a2250b3ebaa8a7bcf858682b3b07cd958947f77a08a3064fb`.
-- Next action is explicit owner approval of 2.7.2. Open [beta Home](https://beta.anylist.win/home), change and undo a rating on a list entry, then reload Home. Expect immediate editor feedback and Following to remain available. A following account should see the final rating after publication and refresh. Record approval and mark 2.7.2 complete before starting 2.7.3 by tracing redirect status, destination and current session-dependent access in the [delivery plan](2.7-home.md).
+- The signed-in smoke and the recorded stress evidence close the technical checks. Next action is [2.7.3 redirects](2.7-home.md), beginning with the current status, destination and session-dependent choices.
+
+## 2.7.3 Redirects
+
+**Status** In progress. Started from deployed `d7cc27d5` and the approved 2.7.2 handoff.
+
+- The initial route trace found three redirect families that request data before deciding the destination. Numeric Profile and Stats load a full public profile for its username. TVDB show, season, and episode bookmarks load a full provider-backed show for the cross-ID or title. Game aliases reuse the normal game detail response after resolution. Literal redirects and choices based on the verified session already have their destination inputs. Next action is to capture baseline responses, then move redirect-only work to compact responses with the existing visibility rules.
 
 ## 2.7.8 and 2.7.9 Refresh-gating design
 
