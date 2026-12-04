@@ -100,18 +100,14 @@ def game_card(data):
     from core.game_artwork import hero_thumbnail
 
     backdrop = data.get('backdrop')
-    scene = data.get('backdrop_mobile')
-    thumbnail = hero_thumbnail(backdrop or scene)
-    background = thumbnail or game_preview_artwork(backdrop or scene, landscape=True)
-    fallback = hero_thumbnail(scene) or game_preview_artwork(scene, landscape=True)
+    scene = game_preview_artwork(data.get('ranked_scene'), landscape=True)
+    background = hero_thumbnail(backdrop) or game_preview_artwork(backdrop, landscape=True) or scene
     card = media_card({'type': 'game', 'title': data['title'], 'game_class': data.get('game_class'),
                        'year': data.get('year'), 'genres': data.get('genres', []),
                        'poster': game_preview_artwork(data.get('poster')),
                        'backdrop': background})
-    if fallback and fallback != background:
-        card['background_fallback'] = fallback
-    elif thumbnail:
-        card['background_fallback'] = backdrop or scene
+    if scene and scene != background:
+        card['background_fallback'] = scene
     ratings = data.get('game_ratings') or {}
     if overall := ratings.get('all_time'):
         value = f"{overall['positive'] / overall['total']:.0%}"

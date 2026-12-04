@@ -86,7 +86,7 @@ class ShareAsyncTests(unittest.IsolatedAsyncioTestCase):
         hero = 'https://cdn2.steamgriddb.com/hero/d1fcdf15cb97c47d0ed1e1e10773ae36.png'
         thumb = 'https://cdn2.steamgriddb.com/hero_thumb/d1fcdf15cb97c47d0ed1e1e10773ae36.jpg'
         scene = 'https://images.igdb.com/igdb/image/upload/t_1080p/ar1481.jpg'
-        artwork = {'backdrop': hero, 'backdrop_mobile': scene.replace('t_1080p', 't_thumb')}
+        artwork = {'backdrop': hero, 'backdrop_mobile': hero, 'ranked_scene': scene.replace('t_1080p', 't_thumb')}
         card = preview.game_card({'title': 'Game with known art', **artwork})
         self.assertEqual(card['background'], thumb)
         self.assertEqual(card['background_fallback'], scene)
@@ -110,7 +110,7 @@ class ShareAsyncTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(any(call.args == (hero,) for call in read.await_args_list))
 
         hero_only = preview.game_card({'title': 'No scene', 'backdrop': hero})
-        self.assertEqual(hero_only['background_fallback'], hero)
+        self.assertNotIn('background_fallback', hero_only)
 
     async def test_concurrent_images_share_one_render_and_cache(self):
         card = {'kind':'media','title':'Film'}

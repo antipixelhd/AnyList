@@ -147,19 +147,23 @@ def hero_thumbnail(source):
     return None
 
 
-def primary_background(work):
-    """The detail hero policy, without constructing galleries or doing I/O."""
+def ranked_scene(attrs):
+    """Return the first locally ranked scene used by mobile details."""
     from core.catalogue_normalize import image, GAME_ARTWORK_VERSION
 
-    def first_image(values):
-        return next((url for value in values or [] if (url := image(value))), None)
+    field = 'scene_artwork' if attrs.get('artwork_policy_version') in range(1, GAME_ARTWORK_VERSION + 1) else 'artwork'
+    return next((url for value in attrs.get(field) or [] if (url := image(value))), None)
+
+
+def primary_background(work):
+    """The detail hero policy, without constructing galleries or doing I/O."""
+    from core.catalogue_normalize import image
 
     attrs = work.attributes or {}
     selected = image(attrs.get('backdrop_path'))
     if not selected and 'attributes.artwork' in (work.protected_fields or []):
-        selected = first_image(attrs.get('artwork'))
-    scenes = 'scene_artwork' if attrs.get('artwork_policy_version') in range(1, GAME_ARTWORK_VERSION + 1) else 'artwork'
-    scene = first_image(attrs.get(scenes))
+        selected = next((url for value in attrs.get('artwork') or [] if (url := image(value))), None)
+    scene = ranked_scene(attrs)
     hero = asset_url((attrs.get('steamgriddb_hero') or {}).get('image'))
     return {'backdrop': selected or hero or scene, 'backdrop_mobile': selected or scene or hero,
             'background_status': background_status(work)}

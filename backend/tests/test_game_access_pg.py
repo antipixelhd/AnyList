@@ -87,7 +87,11 @@ class GameAccessTests(unittest.IsolatedAsyncioTestCase):
         credits = f'/tracking/games/works/{self.base}/credits'
         async with self.Session.begin() as db:
             work = await db.get(CatalogueEntity, self.base)
-            work.attributes = {**work.attributes, 'game_ratings': {'steam_app_id': '1245620',
+            ranked = 'https://images.igdb.com/igdb/image/upload/t_original/ranked.jpg'
+            selected = 'https://images.igdb.com/igdb/image/upload/t_original/selected.jpg'
+            work.attributes = {**work.attributes, 'artwork_policy_version': 1, 'backdrop_path': selected,
+                'scene_artwork': [ranked, 'https://images.igdb.com/igdb/image/upload/t_original/second.jpg'],
+                'game_ratings': {'steam_app_id': '1245620',
                 'all_time': {'positive': 91, 'total': 100}, 'recent': {'positive': 10, 'total': 100},
                 'critic': {'score': 95, 'source': 'steam_store'}}}
         self.viewer = None
@@ -101,6 +105,8 @@ class GameAccessTests(unittest.IsolatedAsyncioTestCase):
             cold = await self.client.get(public)
             self.assertEqual(cold.status_code, 200, cold.text)
             self.assertFalse(cold.json()['tracking_available'])
+            self.assertEqual(cold.json()['backdrop_mobile'], selected)
+            self.assertEqual(cold.json()['ranked_scene'], ranked)
             self.assertEqual(cold.json()['game_ratings']['all_time']['positive'], 91)
             for field in ('entry', 'people', 'organizations', 'recent', 'game_state', 'friends'):
                 self.assertNotIn(f'"{field}"', cold.text)

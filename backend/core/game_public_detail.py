@@ -4,6 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, literal, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from core.game_artwork import ranked_scene
 from core.game_content import erotic_game
 from core.game_edition_sources import BUNDLE_ALIAS, original_game, steam_store
 from core.game_identity_reconciliation import alias_target
@@ -24,7 +25,7 @@ _PRIMARY = ('id', 'type', 'title', 'overview', 'poster', 'posters', 'backdrop', 
 
 
 def key(work_id):
-    return DocumentKey('game_detail', str(work_id), 'public', 2)
+    return DocumentKey('game_detail', str(work_id), 'public', 3)
 
 
 async def _inputs(db, work_id, viewer):
@@ -58,7 +59,7 @@ async def _facts(db, work, *, prepare):
     payload = {field: raw[field] for field in _PRIMARY if field in raw}
     payload.update(game_class=capabilities(work.attributes).game_class, tracking_available=False,
                    releases=await game_releases(db, work, projection_sources=sources),
-                   artwork=raw['artwork'][:8])
+                   artwork=raw['artwork'][:8], ranked_scene=ranked_scene(work.attributes or {}))
     if prepare and await db.scalar(_LOCK, {'namespace': 724176, 'id': work.id}):
         for slot in range(2):
             if await db.scalar(_LOCK, {'namespace': 724177, 'id': slot}):
