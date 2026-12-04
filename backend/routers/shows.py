@@ -6,8 +6,9 @@ from core.descriptive_metadata import tvdb_fields
 from core import settings_store
 import asyncio
 from datetime import datetime, date, timezone
+from typing import Annotated
 from pydantic import BaseModel
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy import select, update, func, case, cast as sa_cast, Text, or_, and_
 from sqlalchemy.exc import IntegrityError
@@ -2183,12 +2184,7 @@ async def refresh_show_metadata(
 # ── TVDB Show Endpoints ─────────────────────────────────────────────────────
 
 
-@router.get("/tvdb/{tvdb_id}")
-async def get_tvdb_show(
-    tvdb_id: int,
-    db: AsyncSession = Depends(get_db, scope="function"),
-    current_user: User = Depends(get_current_user_or_api_key),
-):
+async def _load_tvdb_show(tvdb_id: int, db: AsyncSession, current_user: User | None):
     if current_user is None:
         await media_presentation.require_anon_nav_allowed(db)
     effective_user_id = current_user.id if current_user else ANON_USER_ID
@@ -2204,6 +2200,28 @@ async def get_tvdb_show(
         raw = await tvdb_client.get_series(tvdb_id, api_key)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"TVDB fetch failed: {e}")
+    return raw, api_key, metadata_lang, tvdb_lang, effective_user_id
+
+
+@router.get('/tvdb/{tvdb_id}/redirect-target')
+async def tvdb_redirect_target(
+    tvdb_id: int,
+    db: Annotated[AsyncSession, Depends(get_db, scope='function')],
+    current_user: Annotated[User | None, Depends(get_current_user_or_api_key)],
+    response: Response,
+) -> dict[str, str | int | None]:
+    raw, _, _, tvdb_lang, _ = await _load_tvdb_show(tvdb_id, db, current_user)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return tvdb_client.format_series_redirect(raw, tvdb_lang)
+
+
+@router.get("/tvdb/{tvdb_id}")
+async def get_tvdb_show(
+    tvdb_id: int,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    raw, api_key, metadata_lang, tvdb_lang, effective_user_id = await _load_tvdb_show(tvdb_id, db, current_user)
 
     show_data = tvdb_client.format_series(raw, language=tvdb_lang)
     cast = tvdb_client.format_cast(raw)

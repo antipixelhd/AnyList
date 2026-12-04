@@ -48,6 +48,48 @@ class ProfileSocialTests(unittest.IsolatedAsyncioTestCase):
             db.add(UserProfileData(user_id=peer.id, privacy_level=PrivacyLevel.public))
         return peer
 
+    async def test_numeric_redirect_looks_up_only_current_authorized_username(self):
+        self.app.include_router(profile_router, prefix='/profile')
+        self.app.dependency_overrides[get_optional_user_or_api_key] = lambda: self.viewer
+        peer = await self.add_peer()
+        legacy = f'/profile/{peer.id}'
+        redirect = legacy + '/redirect-target'
+        queries = []
+
+        def capture(conn, cursor, statement, params, context, many):
+            queries.append(statement)
+
+        event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+        try:
+            previous = await self.client.get(legacy)
+            previous_count = len(queries)
+            queries.clear()
+            current = await self.client.get(redirect)
+        finally:
+            event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+        self.assertEqual(previous.status_code, 200, previous.text)
+        self.assertEqual(current.json(), {'username': previous.json()['username']})
+        self.assertEqual(current.headers['cache-control'], 'private, no-store')
+        self.assertEqual(len(queries), 1)
+        self.assertGreater(previous_count, len(queries))
+        print(f'Numeric profile target SQL {previous_count} -> {len(queries)}, '
+              f'response bytes {len(previous.content)} -> {len(current.content)}')
+
+        self.viewer = None
+        self.assertEqual((await self.client.get(redirect)).status_code, 200)
+        async with self.Session.begin() as db:
+            (await db.get(GlobalSettings, 1)).enable_logged_out_navigation = False
+        self.assertEqual((await self.client.get(redirect)).status_code, 403)
+        async with self.Session.begin() as db:
+            profile = await db.get(UserProfileData, peer.id)
+            profile.privacy_level = PrivacyLevel.private
+            (await db.get(User, peer.id)).username = 'renamed-peer'
+        self.assertEqual((await self.client.get(redirect)).status_code, 403)
+        self.viewer = peer
+        owner = await self.client.get(redirect)
+        self.assertEqual(owner.json(), {'username': 'renamed-peer'})
+        self.assertEqual((await self.client.get('/profile/2147483647/redirect-target')).status_code, 404)
+
     async def source_state(self, *owners):
         async with self.Session() as db:
             sources = [read_models.Source(profile_social.NAMESPACE, owner) for owner in owners]

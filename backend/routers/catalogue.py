@@ -304,7 +304,7 @@ async def screen_character(character_id: Annotated[int, Path(gt=0)], db: DB, cur
 @router.get("/entities/{entity_id}/details")
 @reader
 async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_user: OptionalCaller, response:Response, background:BackgroundTasks,
-    country:Annotated[str|None,Query(pattern=r'^[A-Za-z]{2}$')]=None) -> dict:
+    country:Annotated[str|None,Query(pattern=r'^[A-Za-z]{2}$')]=None, compact_redirect: bool = False) -> dict:
     from core.media_details import catalogue_title
     from core.tracking_access import catalog_access
     from core import game_read_model
@@ -360,7 +360,8 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
                     raise HTTPException(404, 'Game not found')
                 await authorize_entity(db, work, current_user)
                 loaded_id = work.id
-            credit_state=await request_credits(db,work.id)
+            if not compact_redirect or work.id == entity_id:
+                credit_state=await request_credits(db,work.id)
             if identities is None:
                 identities=list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work.id)))
             attributes = work.attributes
@@ -374,6 +375,9 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
                 break
         else:
             raise HTTPException(404, 'Game not found')
+        if compact_redirect and work.id != entity_id:
+            return {'type': 'game', 'subject': {'kind': 'game', 'catalogue_id': work.id},
+                    'game_bundle_redirect': bundle_redirect}
         background.add_task(observe_work,work.id,db.bind,current_user.id if current_user else None)
         use_related = related_read_model.enabled()
         if game_document is not None:

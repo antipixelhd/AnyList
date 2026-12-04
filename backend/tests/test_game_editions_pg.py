@@ -188,6 +188,16 @@ class EditionDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(details.json()['subject']['catalogue_id'], original['id'])
             self.assertTrue(details.json()['game_bundle_redirect'])
             self.assertNotIn(bundle_id, [row['id'] for row in details.json()['relations'] + details.json()['similar']])
+            with (
+                patch('core.media_details.catalogue_title', side_effect=AssertionError('Rendered an unused detail')),
+                patch('core.game_imdb_enrichment.request', side_effect=AssertionError('Requested unused credits')),
+            ):
+                target = await self.client.get(f'/catalogue/entities/{bundle_id}/details?compact_redirect=true')
+            self.assertEqual(target.status_code, 200, target.text)
+            self.assertEqual(target.json(), {'type': 'game',
+                'subject': {'kind': 'game', 'catalogue_id': original['id']}, 'game_bundle_redirect': True})
+            self.assertEqual(target.headers['cache-control'], 'private, no-store')
+            print(f'Game bundle redirect response bytes {len(details.content)} -> {len(target.content)}')
             resolved = await self.client.post(f'/tracking/games/resolve/{CONSOLE_BUNDLE["id"]}')
             self.assertEqual(resolved.json(), {'id': original['id']})
             save = await self.client.patch(f'/tracking/games/entries/{bundle_id}', json={'status': 'planning'})
@@ -208,6 +218,9 @@ class EditionDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 await db.commit()
             legacy = await self.client.get(f'/catalogue/entities/{bundle_id}/details')
             self.assertEqual(legacy.json()['subject']['catalogue_id'], bundle_id)
+            owned = await self.client.get(f'/catalogue/entities/{bundle_id}/details?compact_redirect=true')
+            self.assertEqual(owned.json()['subject']['catalogue_id'], bundle_id)
+            self.assertIn('relations', owned.json())
             edited = await self.client.patch(f'/tracking/games/entries/{bundle_id}',
                 json={'notes': 'Existing playthrough', 'revision': 1})
             self.assertEqual(edited.status_code, 200, edited.text)

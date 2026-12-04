@@ -6,7 +6,7 @@ const id = Number(Astro.params.id);
 let error = 'This profile is unavailable.';
 if (Number.isSafeInteger(id) && id > 0) {
   try {
-    const profile = await api.profile.getPublic(id, Astro.locals.token);
+    const profile = await api.profile.getRedirectTarget(id, Astro.locals.token);
     return Astro.redirect(`/user/${encodeURIComponent(profile.username)}/`, 302);
   } catch (cause) {
     if (cause instanceof Error && cause.message.includes('403')) error = 'This profile is private.';

@@ -56,11 +56,23 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
         ):
             details = await self.client.get(f'/catalogue/entities/{port_id}/details')
             missing = await self.client.get(f'/catalogue/entities/{orphan_id}/details')
+            compact = '?compact_redirect=true'
+            target = await self.client.get(f'/catalogue/entities/{port_id}/details' + compact)
+            missing_target = await self.client.get(f'/catalogue/entities/{orphan_id}/details' + compact)
+            self.viewer = None
+            previous_blocked = await self.client.get(f'/catalogue/entities/{port_id}/details')
+            blocked = await self.client.get(f'/catalogue/entities/{port_id}/details' + compact)
+            self.viewer = self.user
         self.assertEqual(details.status_code, 200, details.text)
         self.assertEqual(details.json()['subject']['catalogue_id'], self.base)
         self.assertNotIn(port_id, {entry['id'] for entry in details.json()['relations']})
         self.assertNotIn(port_id, {entry['id'] for entry in details.json()['similar']})
         self.assertEqual(missing.status_code, 404)
+        self.assertEqual(target.json(), {'type': 'game', 'subject': {'kind': 'game', 'catalogue_id': self.base},
+                                         'game_bundle_redirect': False})
+        self.assertEqual(missing_target.status_code, 404)
+        self.assertEqual(blocked.status_code, 403)
+        self.assertEqual(blocked.json(), previous_blocked.json())
 
         save = await self.client.patch(f'/tracking/games/entries/{port_id}', json={'status':'planning','revision':None})
         favorite = await self.client.put(f'/tracking/games/favorites/{port_id}', json={'favorite':True})

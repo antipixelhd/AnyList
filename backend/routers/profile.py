@@ -59,16 +59,17 @@ async def get_public_access_status(
 
 async def _check_profile_access(user_id: int, current_user, db: AsyncSession):
     """Returns (user, profile) or raises 404/403."""
-    user_result = await db.execute(select(User).where(User.id == user_id))
-    user = user_result.scalar_one_or_none()
-    if not user:
+    user = await db.scalar(select(User).where(User.id == user_id))
+    if user is None:
         raise HTTPException(status_code=404, detail="User not found")
+    profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == user_id))
+    await _require_profile_access(user_id, current_user, db, profile.privacy_level if profile else None)
+    return user, profile
 
-    profile_result = await db.execute(select(UserProfileData).where(UserProfileData.user_id == user_id))
-    profile = profile_result.scalar_one_or_none()
 
+async def _require_profile_access(user_id: int, current_user: User | None, db: AsyncSession,
+                                  privacy: PrivacyLevel | None):
     is_owner = current_user and current_user.id == user_id
-    privacy = profile.privacy_level if profile else PrivacyLevel.private
 
     # Stage two exposes profiles through one-way following only when the
     # profile itself is public. Treat the inherited friends-only value as
@@ -84,12 +85,9 @@ async def _check_profile_access(user_id: int, current_user, db: AsyncSession):
     # carrying an api_key query param (even an invalid one), which the proxy
     # treats as "public route" before ever checking this setting.
     if not current_user and privacy == PrivacyLevel.public:
-        gs_result = await db.execute(select(GlobalSettings).where(GlobalSettings.id == 1))
-        gs = gs_result.scalar_one_or_none()
-        if not (gs and gs.enable_logged_out_navigation):
+        enabled = await db.scalar(select(GlobalSettings.enable_logged_out_navigation).where(GlobalSettings.id == 1))
+        if not enabled:
             raise HTTPException(status_code=403, detail="This profile is private")
-
-    return user, profile
 
 
 def _latest_episode_per_show_subquery(user_id: int):
@@ -673,6 +671,22 @@ async def unfollow_user(
 
     await profile_social.remove_follow(db, background, current_user.id, user_id)
     return {"status": "unfollowed"}
+
+
+@router.get('/{user_id}/redirect-target')
+async def profile_redirect_target(
+    user_id: int,
+    db: Annotated[AsyncSession, Depends(get_db, scope='function')],
+    current_user: Annotated[User | None, Depends(get_optional_user_or_api_key)],
+    response: Response,
+) -> dict[str, str]:
+    row = (await db.execute(select(User.username, UserProfileData.privacy_level).outerjoin(
+        UserProfileData, UserProfileData.user_id == User.id).where(User.id == user_id))).one_or_none()
+    if row is None:
+        raise HTTPException(404, 'User not found')
+    await _require_profile_access(user_id, current_user, db, row.privacy_level)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return {'username': row.username}
 
 
 @router.get("/{user_id}", response_model=schemas.PublicProfileResponse)

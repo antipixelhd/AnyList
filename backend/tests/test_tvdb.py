@@ -1,6 +1,6 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -11,6 +11,51 @@ from core import tvdb
 
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
+
+
+class TvdbRedirectTests(unittest.IsolatedAsyncioTestCase):
+    async def test_redirect_route_uses_live_access_and_only_formats_title_and_cross_id(self):
+        from fastapi import FastAPI, HTTPException
+        from db import get_db
+        from dependencies import get_current_user_or_api_key
+        from routers import shows
+
+        app = FastAPI()
+        app.include_router(shows.router, prefix='/shows')
+        db = object()
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[get_current_user_or_api_key] = lambda: None
+        raw = {'name': 'Original', 'translations': {'nameTranslations': [
+            {'language': 'eng', 'name': 'English'}, {'language': 'deu', 'name': 'Deutsch'}]},
+            'remoteIds': [{'sourceName': 'TheMovieDB.com', 'id': 'invalid'},
+                          {'sourceName': 'TheMovieDB.com', 'id': '456'}]}
+        expected = tvdb.format_series(raw, 'deu')
+        client = await self.enterAsyncContext(_REAL_ASYNC_CLIENT(transport=httpx.ASGITransport(app=app), base_url='http://test'))
+        with (
+            patch.object(shows.media_presentation, 'require_anon_nav_allowed', AsyncMock()) as authorize,
+            patch.object(shows.settings_store, 'get_user_tvdb_key', AsyncMock(return_value='key')) as key,
+            patch.object(shows, 'get_user_metadata_language', AsyncMock(return_value='de')),
+            patch.object(tvdb, 'get_series', AsyncMock(return_value=raw)) as series,
+            patch.object(tvdb, 'format_series', side_effect=AssertionError('Loaded full show')),
+        ):
+            url = '/shows/tvdb/123/redirect-target'
+            response = await client.get(url)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), {field: expected[field] for field in ('title', 'tmdb_id_cross')})
+            self.assertEqual(response.headers['cache-control'], 'private, no-store')
+            authorize.assert_awaited_once_with(db)
+            series.assert_awaited_once_with(123, 'key')
+
+            authorize.side_effect = HTTPException(401)
+            self.assertEqual((await client.get(url)).status_code, 401)
+            self.assertEqual(series.await_count, 1)
+            authorize.side_effect = None
+            key.return_value = None
+            self.assertEqual((await client.get(url)).status_code, 400)
+            self.assertEqual(series.await_count, 1)
+            key.return_value = 'key'
+            series.side_effect = RuntimeError('Unavailable in fixture')
+            self.assertEqual((await client.get(url)).status_code, 502)
 
 
 class GetSeriesCacheBypassTests(unittest.IsolatedAsyncioTestCase):

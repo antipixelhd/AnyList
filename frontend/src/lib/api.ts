@@ -784,6 +784,8 @@ export const api = {
 
     getTvdb: (tvdbId: number, token?: string) =>
       get<TvdbShow>(`/shows/tvdb/${tvdbId}`, undefined, token),
+    getTvdbRedirectTarget: (tvdbId: number, token?: string) =>
+      get<Pick<TvdbShow, 'title' | 'tmdb_id_cross'>>(`/shows/tvdb/${tvdbId}/redirect-target`, undefined, token),
   },
 
   sync: {
@@ -799,6 +801,8 @@ export const api = {
       get<UserPreferences>("/profile/me", undefined, token),
     getPublic: (userId: number, token?: string) =>
       get<PublicProfile>(`/profile/${userId}`, undefined, token),
+    getRedirectTarget: (userId: number, token?: string) =>
+      get<Pick<PublicProfile, 'username'>>(`/profile/${userId}/redirect-target`, undefined, token),
     publicAccessStatus: () =>
       get<{ enable_logged_out_navigation: boolean; disable_comments: boolean; image_cache_enabled: boolean }>("/profile/public-access-status"),
   },
