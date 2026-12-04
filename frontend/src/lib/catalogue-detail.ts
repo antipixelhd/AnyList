@@ -1,11 +1,12 @@
-export async function catalogueDetail(id: number, kind: 'game' | 'book', token?: string,country?:string) {
+export async function catalogueDetail(id: number, kind: 'game' | 'book', token?: string,country?:string, publicGame=false) {
   const params=new URLSearchParams();
-  if(kind==='game') {
+  if(kind==='game'&&!publicGame) {
     params.set('compact_redirect','true');
     if(country)params.set('country',country);
   }
   const query=params.size?`?${params}`:'';
-  const response = await fetch(`http://127.0.0.1:${process.env.BACKEND_PORT || '7331'}/catalogue/entities/${id}/details${query}`, {
+  const section=kind==='game'&&publicGame?'public-details':'details';
+  const response = await fetch(`http://127.0.0.1:${process.env.BACKEND_PORT || '7331'}/catalogue/entities/${id}/${section}${query}`, {
     cache:'no-store',
     headers:token ? {Authorization:`Bearer ${token}`} : {},
   });

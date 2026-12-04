@@ -130,6 +130,7 @@ class EditionDatabaseTests(unittest.IsolatedAsyncioTestCase):
         from core.game_browse_sources import GameBrowseSources
         from core.game_metadata import GameMetadata
 
+        await fixture.GamesDatabaseTests.install_public_game_read_models(self)
         provider = CatalogueProviders()
         provider._igdb_pages = AsyncMock(return_value=([], True))
         provider.igdb = AsyncMock(side_effect=[[CONSOLE_BUNDLE], [ONLINE, STORY], [ORIGINAL],
@@ -188,6 +189,12 @@ class EditionDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(details.json()['subject']['catalogue_id'], original['id'])
             self.assertTrue(details.json()['game_bundle_redirect'])
             self.assertNotIn(bundle_id, [row['id'] for row in details.json()['relations'] + details.json()['similar']])
+            self.viewer = None
+            public = await self.client.get(f'/catalogue/entities/{bundle_id}/public-details')
+            self.assertEqual(public.status_code, 200, public.text)
+            self.assertEqual(public.json()['subject']['catalogue_id'], original['id'])
+            self.assertTrue(public.json()['game_bundle_redirect'])
+            self.viewer = self.user
             with (
                 patch('core.media_details.catalogue_title', side_effect=AssertionError('Rendered an unused detail')),
                 patch('core.game_imdb_enrichment.request', side_effect=AssertionError('Requested unused credits')),

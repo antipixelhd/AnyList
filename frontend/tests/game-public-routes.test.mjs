@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {anonymousGameDiscoveryRoute as allowed,approvedGamesPage,reusableGamesPage} from '../src/lib/game-public-routes.ts';
+import {anonymousGameDiscoveryRoute as allowed,approvedGamesPage,publicGameDetailsPage,reusableGamesPage} from '../src/lib/game-public-routes.ts';
 
 test('Games routing reachability is independent of backend approval',()=>{
   for(const path of ['/browse/games','/discover-game','/api/proxy/tracking/games/search','/api/proxy/tracking/games/browse','/api/proxy/tracking/games/browse/facets']){
@@ -27,6 +27,12 @@ test('Games documents always require a fresh authorized navigation',()=>{
   for(const path of ['/browse','/user/alex/movies','/user/alex/series','/actors/tmdb:1?media_type=movie']){
     assert.equal(approvedGamesPage(new URL(path,'https://anylist.example')),false,path);
   }
+});
+
+test('only canonical game detail paths participate in public page rendering',()=>{
+  for(const path of ['/games/194','/games/194/'])assert.equal(publicGameDetailsPage(path),true);
+  for(const path of ['/games/194/social','/games/0','/browse/games','/user/alex/games','/actors/catalogue:1'])
+    assert.equal(publicGameDetailsPage(path),false,path);
 });
 
 test('metadata permission never opens private tracking or malformed resolver routes',()=>{

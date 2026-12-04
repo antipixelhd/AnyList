@@ -3,14 +3,16 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 import test_games_pg as fixture
 from core import contributor_search
+from core import game_public_detail, read_models, share_preview
 from core.share_preview import card_data
-from models import User
+from models import GlobalSettings, User
 from models.catalogue import CatalogueCredit, CatalogueEntity, CatalogueIdentity
 from routers.admin import router as admin_router
+from routers.sharing import router as sharing_router
 
 
 @unittest.skipUnless(fixture.URL, 'Requires explicit disposable Games PostgreSQL')
@@ -78,10 +80,85 @@ class GameAccessTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(denied.exception.status_code,403)
             games.assert_not_awaited()
 
-    async def test_anonymous_previews_never_reuse_a_game_card(self):
+    async def test_public_game_keeps_credits_private_and_embeds_use_overall_score(self):
+        await fixture.GamesDatabaseTests.install_public_game_read_models(self)
+        self.client._transport.app.include_router(sharing_router)
+        public = f'/catalogue/entities/{self.base}/public-details'
+        credits = f'/tracking/games/works/{self.base}/credits'
+        async with self.Session.begin() as db:
+            work = await db.get(CatalogueEntity, self.base)
+            work.attributes = {**work.attributes, 'game_ratings': {'steam_app_id': '1245620',
+                'all_time': {'positive': 91, 'total': 100}, 'recent': {'positive': 10, 'total': 100},
+                'critic': {'score': 95, 'source': 'steam_store'}}}
+        self.viewer = None
+        params = {'path': f'/games/{self.base}'}
+        statements = []
+
+        def record(conn, cursor, statement, params, context, many):
+            statements.append(statement)
+
+        with patch('core.media_details._work_credits', side_effect=AssertionError('Public view tried to read credits')):
+            cold = await self.client.get(public)
+            self.assertEqual(cold.status_code, 200, cold.text)
+            self.assertFalse(cold.json()['tracking_available'])
+            self.assertEqual(cold.json()['game_ratings']['all_time']['positive'], 91)
+            for field in ('entry', 'people', 'organizations', 'recent', 'game_state', 'friends'):
+                self.assertNotIn(f'"{field}"', cold.text)
+            async with self.Session() as db:
+                document = await read_models.read_document(db, game_public_detail.key(self.base), allow_stale=False)
+                self.assertNotIn('people', document.payload)
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', record)
+            try:
+                warm = await self.client.get(public)
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', record)
+            self.assertEqual(warm.json(), cold.json())
+            self.assertEqual(len(statements), 1)
+            metadata = await self.client.get('/sharing/metadata', params=params)
+            self.assertIn('91% Steam · All time', metadata.json()['description'])
+            self.assertNotIn('Restricted performer', metadata.text)
+            with patch.object(share_preview, 'fetch_image', AsyncMock(return_value=None)):
+                image = await self.client.get('/sharing/image', params=params)
+            self.assertEqual(image.status_code, 200)
+            self.assertEqual(image.headers['content-type'], 'image/jpeg')
+        self.assertEqual((await self.client.get(credits)).status_code, 401)
+        self.viewer = self.other
+        self.assertEqual((await self.client.get(public)).json(), cold.json())
+        self.assertEqual((await self.client.get(credits)).status_code, 403)
+        self.viewer = self.user
+        self.assertIn('Restricted performer', (await self.client.get(credits)).text)
+
+        async with self.Session.begin() as db:
+            db.add(CatalogueIdentity(entity_id=self.base, namespace='steam.app', external_id='999999', source='reviewed'))
+            work = await db.get(CatalogueEntity, self.base)
+            work.attributes = {**work.attributes, 'steam_primary_app_id': '999999'}
+        rebound = await self.client.get('/sharing/metadata', params=params)
+        self.assertNotIn('91%', rebound.json()['description'])
+        async with self.Session.begin() as db:
+            work = await db.get(CatalogueEntity, self.base)
+            previous = work.attributes['game_ratings']
+            work.attributes = {**work.attributes, 'steam_primary_app_id': '1245620',
+                               'game_ratings': {key: value for key, value in previous.items() if key != 'all_time'}}
+        metadata = await self.client.get('/sharing/metadata', params=params)
+        self.assertIn('95/100 Metacritic', metadata.json()['description'])
+        self.assertNotIn('Steam', metadata.json()['description'])
+        async with self.Session.begin() as db:
+            work = await db.get(CatalogueEntity, self.base)
+            previous = work.attributes['game_ratings']
+            work.attributes = {**work.attributes, 'game_ratings': {key: value for key, value in previous.items() if key != 'critic'}}
+        metadata = await self.client.get('/sharing/metadata', params=params)
+        self.assertEqual(metadata.json()['description'], 'Game')
+        async with self.Session.begin() as db:
+            settings = await db.get(GlobalSettings, 1)
+            settings.enable_logged_out_navigation = False
+        for endpoint in ('metadata', 'image'):
+            self.assertEqual((await self.client.get(f'/sharing/{endpoint}', params=params)).status_code, 401)
+        self.viewer = None
+        self.assertEqual((await self.client.get(public)).status_code, 401)
+
+    async def test_game_contributor_and_profile_previews_still_require_approval(self):
         async with self.Session() as db:
-            for path in [f'/games/{self.base}', f'/games/{self.child}',
-                         f'/actors/catalogue:{self.person_id}?media_type=game','/user/player/games']:
+            for path in [f'/actors/catalogue:{self.person_id}?media_type=game', '/user/player/games']:
                 with self.assertRaises(HTTPException) as denied:
                     await card_data(db,path)
                 self.assertEqual(denied.exception.status_code,403)

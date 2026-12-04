@@ -36,18 +36,32 @@ URL = os.getenv('GAMES_TEST_DATABASE_URL')
 
 @unittest.skipUnless(URL, 'Requires explicit disposable games PostgreSQL')
 class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
+    async def install_public_game_read_models(self):
+        def migrate(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                for version in ('mt108_read_model_foundation', 'mt109_movie_detail_sources',
+                                'mt110_series_detail_sources', 'mt111_game_detail_sources'):
+                    importlib.import_module(f'migrations.versions.{version}').upgrade()
+
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
+
     async def test_port_details_resolve_to_parent_and_ports_cannot_create_list_entries(self):
         from core.game_metadata import GameMetadata
 
+        await self.install_public_game_read_models()
         async with self.Session() as db:
             port = CatalogueEntity(kind='game', name='Console port', attributes={'game_class':'port'})
             orphan = CatalogueEntity(kind='game', name='Unresolved port', attributes={'game_class':'port'})
-            db.add_all([port, orphan])
+            mobile = CatalogueEntity(kind='game', name='Phone port', attributes={'game_class': 'port', 'mobile_only': True})
+            db.add_all([port, orphan, mobile])
             await db.flush()
-            port_id, orphan_id = port.id, orphan.id
+            port_id, orphan_id, mobile_id = port.id, orphan.id, mobile.id
             db.add_all([
                 CatalogueRelationship(source_id=port_id, target_id=self.base, relation='port', provider='igdb'),
+                CatalogueRelationship(source_id=mobile_id, target_id=self.base, relation='port', provider='igdb'),
                 CatalogueRelationship(source_id=self.base, target_id=port_id, relation='recommendation', provider='igdb'),
+                MetadataSnapshot(provider='catalogue', kind='game_root_alias', external_id='2147483300', entity_id=self.base),
             ])
             await db.commit()
         with (
@@ -62,6 +76,12 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.viewer = None
             previous_blocked = await self.client.get(f'/catalogue/entities/{port_id}/details')
             blocked = await self.client.get(f'/catalogue/entities/{port_id}/details' + compact)
+            for alias in (port_id, mobile_id, 2147483300):
+                public = await self.client.get(f'/catalogue/entities/{alias}/public-details')
+                self.assertEqual(public.status_code, 200, public.text)
+                self.assertEqual(public.json()['subject']['catalogue_id'], self.base)
+                self.assertFalse(public.json()['game_bundle_redirect'])
+            self.assertEqual((await self.client.get(f'/catalogue/entities/{orphan_id}/public-details')).status_code, 404)
             self.viewer = self.user
         self.assertEqual(details.status_code, 200, details.text)
         self.assertEqual(details.json()['subject']['catalogue_id'], self.base)
@@ -700,14 +720,18 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(child['base_game']['id'], self.base)
         self.assertIsNone(child['entry'])
 
-    async def test_game_and_expansion_share_cards_require_approval(self):
+    async def test_game_and_expansion_share_cards_exclude_private_tracking(self):
         from core.share_preview import card_data
+        await self.install_public_game_read_models()
         await self.save(notes='Never in a preview',score=9)
         async with self.Session() as db:
-            for identifier in (self.base,self.child,self.pack):
-                with self.assertRaises(HTTPException) as denied:
-                    await card_data(db,f'/games/{identifier}')
-                self.assertEqual(denied.exception.status_code,403)
+            for identifier in (self.base, self.child):
+                card, _ = await card_data(db, f'/games/{identifier}')
+                self.assertNotIn('Never in a preview', str(card))
+                self.assertEqual(card['stats'], [])
+            with self.assertRaises(HTTPException) as excluded:
+                await card_data(db, f'/games/{self.pack}')
+            self.assertEqual(excluded.exception.status_code, 404)
 
     async def test_anonymous_game_details_are_restricted_without_changing_public_navigation(self):
         await self.save(notes='Private game note',status='playing')

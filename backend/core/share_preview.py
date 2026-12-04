@@ -94,6 +94,20 @@ def game_preview_artwork(url, *, landscape=False):
     return re.sub(r'/t_[^/]+/', f'/t_{bucket}/', url, count=1)
 
 
+def game_card(data):
+    card = media_card({'type': 'game', 'title': data['title'], 'game_class': data.get('game_class'),
+                       'year': data.get('year'), 'genres': data.get('genres', []),
+                       'poster': game_preview_artwork(data.get('poster')),
+                       'backdrop': game_preview_artwork(data.get('backdrop'), landscape=True)})
+    ratings = data.get('game_ratings') or {}
+    if overall := ratings.get('all_time'):
+        value = f"{overall['positive'] / overall['total']:.0%}"
+        card['stats'] = [{'value': value, 'label': 'Steam · All time', 'icon': 'steam'}]
+    elif critic := ratings.get('critic'):
+        card['stats'] = [{'value': f"{critic['score']}/100", 'label': 'Metacritic'}]
+    return card
+
+
 def profile_card(user, overview):
     formats = {row['key']:row['titles'] for row in (overview or {}).get('formats', [])}
     stats = [] if overview is None else [
@@ -183,8 +197,12 @@ async def card_data(db, path):
     kind, key = target(path)
     if kind == 'game_statistics':
         raise HTTPException(403, 'Games access requires approval')
+    if kind == 'games':
+        from core.game_public_detail import read
+
+        return game_card(await read(db, int(key))), None
     game_contributor = kind.startswith('game_')
-    if kind == 'games' or game_contributor or re.fullmatch(r'/user/[^/?#\\]{1,100}/games/?', unquote(path)):
+    if game_contributor or re.fullmatch(r'/user/[^/?#\\]{1,100}/games/?', unquote(path)):
         raise HTTPException(403, 'Games access requires approval')
     if game_contributor:
         kind = kind.removeprefix('game_')
@@ -222,33 +240,6 @@ async def card_data(db, path):
         card = await _screen_card(db, int(key), allow_build=new_screen_transaction)
         if new_screen_transaction:
             await db.commit()
-    elif kind == 'games':
-        from models.catalogue import CatalogueEntity
-        from core.game_types import capabilities
-        from core.media_details import work_details
-        from core.catalogue_normalize import image
-        from core.game_tracking import base_work_id
-        work = await db.get(CatalogueEntity, int(key))
-        if work is None:
-            from core.game_identity_reconciliation import alias_target
-            canonical = await alias_target(db, int(key))
-            if canonical:
-                work = await db.get(CatalogueEntity, canonical)
-        if not work or work.kind != 'game' or not capabilities(work.attributes).searchable:
-            raise HTTPException(404, 'Game not found')
-        attrs = work.attributes or {}
-        details = await work_details(db, work, extras=False)
-        card = media_card({**details, 'type': 'game', 'game_class': attrs.get('game_class'),
-            'title': work.name, 'year': str(attrs.get('release_date') or '')[:4],
-            'poster': game_preview_artwork(image(work.image_url)),
-            'backdrop': game_preview_artwork(next(iter(details.get('artwork') or []), None), landscape=True),
-            'genres': [g if isinstance(g, str) else g['name'] for g in attrs.get('genres') or []
-                       if isinstance(g, str) or isinstance(g, dict) and g.get('name')]})
-        if capabilities(attrs).expansion_page:
-            try:
-                await base_work_id(db, work)
-            except HTTPException:
-                raise HTTPException(404, 'Verified base game not found') from None
     else:
         from core.contributor_details import contributor_page
         async with asyncio.timeout(6):

@@ -6,7 +6,7 @@ import { isSameOrigin, requiresSameOrigin } from "./lib/request-security";
 import { crawlerShareResponse, shareLoginPath } from "./lib/share-preview";
 import { legalConfig } from './lib/legal';
 import { publicLegalPage } from './lib/legal-routes';
-import {anonymousGameDiscoveryRoute,approvedGamesPage} from './lib/game-public-routes';
+import {anonymousGameDiscoveryRoute,approvedGamesPage,publicGameDetailsPage} from './lib/game-public-routes';
 import {viewerMediaPreferences} from './lib/viewer-media-preferences';
 import {viewerProfilePreferences} from './lib/viewer-profile-preferences';
 import {viewerNotifications} from './lib/viewer-notifications';
@@ -49,7 +49,7 @@ const PUBLIC_CATALOG_IMPORT_RE = /^\/api\/proxy\/tracking\/catalog\/(?:movie|ser
 const PUBLIC_PERSON_IMAGES_RE = /^\/api\/proxy\/tracking\/contributors\/(?:person|actor|staff)\/(?:catalogue|tmdb)(?:%3[Aa]|:)[1-9][0-9]*\/images\/?$/;
 const PUBLIC_PERSON_CREDIT_DETAILS_RE = /^\/api\/proxy\/tracking\/contributors\/person\/(?:catalogue|tmdb)(?:%3[Aa]|:)[1-9][0-9]*\/(?:availability|series\/[1-9][0-9]*\/episode-credits)\/?$/;
 const PUBLIC_STUDIO_DETAILS_RE = /^\/api\/proxy\/tracking\/contributors\/studio\/(?:catalogue|tmdb)(?:%3[Aa]|:)[1-9][0-9]*(?:\/availability)?\/?$/;
-const PUBLIC_GAME_DETAIL_RE = /^\/(?:games\/[1-9][0-9]*|api\/proxy\/catalogue\/entities\/[1-9][0-9]*\/details)\/?$/;
+const PUBLIC_GAME_DETAIL_RE = /^\/(?:games\/[1-9][0-9]*|api\/proxy\/catalogue\/entities\/[1-9][0-9]*\/(?:public-)?details)\/?$/;
 const PUBLIC_GAME_LIST_RE = /^\/(?:user\/[^/]+\/(?:games|favorites)|api\/proxy\/tracking\/games\/users\/[^/]+\/(?:list|favorites|index|rows)|api\/proxy\/tracking\/people\/[^/]+\/header)\/?$/;
 // Movie/episode and show/season/episode detail pages (TMDB- and TVDB-numbered
 // variants), gated the same way as PUBLIC_EXPLORE_PAGE_RE above.
@@ -226,7 +226,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
     }
   }
 
-  if (approvedGamesPage(context.url) && context.locals.user?.can_access_games!==true) {
+  if (approvedGamesPage(context.url) && !publicGameDetailsPage(pathname) && context.locals.user?.can_access_games!==true) {
     return context.rewrite('/games-access');
   }
 

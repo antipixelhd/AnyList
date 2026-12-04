@@ -408,6 +408,16 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
     return data
 
 
+@router.get('/entities/{entity_id}/public-details')
+async def public_game_details(entity_id: Annotated[int, Path(gt=0, le=2147483647)], db: DB,
+                              current_user: OptionalCaller, response: Response) -> dict:
+    from core.game_public_detail import read
+
+    result = await read(db, entity_id, current_user)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return result
+
+
 @router.get("/entities/{entity_id}/{section}")
 @reader
 async def related(

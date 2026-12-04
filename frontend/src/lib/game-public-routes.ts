@@ -4,6 +4,8 @@ export function anonymousGameDiscoveryRoute(method:string,path:string){
   return method==='POST'&&/^\/api\/proxy\/tracking\/games\/resolve\/[1-9][0-9]*\/?$/.test(path);
 }
 
+export const publicGameDetailsPage=(path:string)=>/^\/games\/[1-9][0-9]*\/?$/.test(path);
+
 /** Restricted routes require fresh authorization before navigation reuse. */
 export function approvedGamesPage(url:URL){
   return /^\/(?:games(?:\/|$)|browse\/games\/?$|discover-game\/?$|user\/[^/]+\/games\/?$)/.test(url.pathname)
