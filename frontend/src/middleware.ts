@@ -12,6 +12,8 @@ import {viewerProfilePreferences} from './lib/viewer-profile-preferences';
 import {viewerNotifications} from './lib/viewer-notifications';
 import {needsPageContext,resolveViewerContext} from './lib/viewer-context';
 import {profilePanelRequest,profilePanelHeader,profilePagePath} from './lib/profile-panel-request';
+import {DEVICE_COUNTRY_COOKIE} from './lib/store-country';
+import {streamingCountry} from './lib/streaming-region';
 
 const PUBLIC_ROUTES = ["/login", "/register", "/logout", "/oidc-callback", "/oidc-start", "/link", "/site.webmanifest", "/favicon-96x96.png", "/apple-touch-icon.png", "/sw.js", "/offline.html"];
 // /api/proxy/auth/device/code and /device/token are the RFC 8628 endpoints a
@@ -135,7 +137,9 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // API endpoints validate the forwarded session and their own permissions.
   // A separate /auth/me preflight adds a round trip to every request without
   // strengthening that check. Keep cookie-write CSRF protection above this.
-  if ((token && pathname.startsWith('/api/proxy/')) || /^\/partials\/home-sidebar\/?$/.test(pathname)) {
+  // These private fragments validate their own session and load their data with it.
+  if ((token && pathname.startsWith('/api/proxy/')) || /^\/partials\/home-sidebar\/?$/.test(pathname) ||
+      (context.request.method === 'GET' && /^\/title\/[1-9]\d*\/seasons\/?$/.test(pathname))) {
     context.locals.token = token;
     const response = await next();
     for (const [header, value] of Object.entries(SECURITY_HEADERS)) response.headers.set(header, value);
@@ -189,6 +193,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
       const {user,pageContext} = await resolveViewerContext(api.auth, token, {
         pathname, url: context.url, isStaticAsset, profilePanel: context.locals.profilePanel,
         reload: /(?:^|,)\s*(?:no-cache|max-age=0)(?:\s*,|\s*$)/i.test(context.request.headers.get('Cache-Control') || ''),
+        deviceCountry: streamingCountry(context.cookies.get(DEVICE_COUNTRY_COOKIE)?.value),
       });
       context.locals.pageContext = pageContext;
       context.locals.user = user;

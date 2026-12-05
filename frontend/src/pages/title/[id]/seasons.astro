@@ -1,8 +1,9 @@
 ---
 import MediaDetailSeasons from '../../../components/MediaDetailSeasons.astro';
 import {localMediaId,prepareDetail} from '../../../lib/media-detail-data';
-import {tracker} from '../../../lib/tracker';
-import {viewerMediaPreferences} from '../../../lib/viewer-media-preferences';
+import {tracker, TrackerRequestError} from '../../../lib/tracker';
+import {sessionCookieName} from '../../../lib/session-cookies';
+import {shareLoginPath} from '../../../lib/share-preview';
 import type {DetailSeason} from '../../../lib/season-detail-data';
 const id=localMediaId(Astro.params.id);
 Astro.response.headers.set('Cache-Control','private, no-store');
@@ -10,10 +11,23 @@ let data=null;
 if(!id)Astro.response.status=404;
 else try{
   const revision=Astro.url.searchParams.get('revision');
-  data=await tracker(`title/${id}/seasons${revision?`?${new URLSearchParams({revision})}`:''}`,Astro.locals.token);
+  const path=`title/${id}/seasons-fragment${revision?`?${new URLSearchParams({revision})}`:''}`;
+  try {
+    data=await tracker(path,Astro.locals.token);
+  } catch (error) {
+    if (!Astro.locals.token || !(error instanceof TrackerRequestError) || ![401,403].includes(error.status)) throw error;
+    if (error.status === 401) Astro.cookies.delete(sessionCookieName('token'), {path:'/'});
+    data=await tracker(path);
+  }
 }
-catch{Astro.response.status=503;}
-const removeSpecials=(await viewerMediaPreferences(Astro.locals)).remove_specials_seasons!==false;
+catch(error){
+  if (error instanceof TrackerRequestError && error.status === 401) {
+    const redirect=Astro.redirect(shareLoginPath(Astro.url.pathname,Astro.url.search));
+    redirect.headers.set('Cache-Control','private, no-store');
+    return redirect;
+  }
+  Astro.response.status=503;
+}
 const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
 const payload=data&&{id:data.id,type:data.type,season_status:data.season_status,
   catalogue_revision:data.catalogue_revision,entry:data.entry,progress_positions:data.progress_positions,
@@ -21,4 +35,4 @@ const payload=data&&{id:data.id,type:data.type,season_status:data.season_status,
     episode_count:season.episode_count,released_count:season.released_count,watched_count:season.watched_count,
     episodes:season.episodes?.map(({id,episode_number,title,watched,released})=>({id,episode_number,title,watched,released}))}))};
 ---
-{data&&<><MediaDetailSeasons title={prepareDetail(data)} signedIn={!!Astro.locals.user} {removeSpecials}/><script type="application/json" data-season-payload set:html={encode(payload)}/></>}
+{data&&<><MediaDetailSeasons title={prepareDetail(data)} signedIn={data.signed_in} removeSpecials={data.remove_specials}/><script type="application/json" data-season-payload set:html={encode(payload)}/></>}

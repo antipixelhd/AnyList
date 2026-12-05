@@ -677,6 +677,7 @@ export type PageContext = {
     status_code: 200 | 403 | 404;
     data: import('./stats-overview-data').OverviewResponse | import('./game-statistics-data').GameStatsResponse | null;
   };
+  detail?: {status_code: number; data: Record<string, any> | null};
 };
 
 export type PageDisplaySettings = Pick<UserSettings, 'blur_explicit' | 'time_format_24h' |
@@ -718,6 +719,8 @@ export const api = {
     statisticsPageContext: (token: string, username: string, params: Record<string, ParamValue>) =>
       get<ViewerContextResponse>(`/auth/page-context/statistics/${encodeURIComponent(username)}`,
         {...params, reuse_viewer: true}, token),
+    detailPageContext: (token: string, kind: 'title' | 'game', id: number, revision?: string, country?: string) =>
+      get<ViewerContextResponse>(`/auth/page-context/detail/${kind}/${id}`, {viewer_revision: revision, country}, token),
     devicePending: (userCode: string, token: string) =>
       get<DevicePending>("/auth/device/pending", { user_code: userCode }, token),
     deviceGrants: (token: string) =>

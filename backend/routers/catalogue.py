@@ -305,6 +305,11 @@ async def screen_character(character_id: Annotated[int, Path(gt=0)], db: DB, cur
 @reader
 async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_user: OptionalCaller, response:Response, background:BackgroundTasks,
     country:Annotated[str|None,Query(pattern=r'^[A-Za-z]{2}$')]=None, compact_redirect: bool = False) -> dict:
+    response.headers['Cache-Control']='private, no-store'
+    return await read_media_detail(db, entity_id, current_user, background, country=country, compact_redirect=compact_redirect)
+
+
+async def read_media_detail(db, entity_id, current_user, background, *, country=None, compact_redirect=False) -> dict:
     from core.media_details import catalogue_title
     from core.tracking_access import catalog_access
     from core import game_read_model
@@ -334,7 +339,6 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
     if not work or work.kind not in ('game', 'book'):
         raise HTTPException(404, "Game or book not found")
     await authorize_entity(db, work, current_user)
-    response.headers['Cache-Control']='private, no-store'
     metadata_status=None
     related_edges=None
     related_cards=None

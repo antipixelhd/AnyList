@@ -8,10 +8,12 @@ from sqlalchemy import event, select
 import test_games_pg as fixture
 from core import contributor_search
 from core import game_public_detail, read_models, share_preview
+from core.security import create_session_token
 from core.share_preview import card_data
 from models import GlobalSettings, User
 from models.catalogue import CatalogueCredit, CatalogueEntity, CatalogueIdentity
 from routers.admin import router as admin_router
+from routers.auth import router as auth_router
 from routers.sharing import router as sharing_router
 
 
@@ -171,6 +173,47 @@ class GameAccessTests(unittest.IsolatedAsyncioTestCase):
         self.viewer = None
         self.assertEqual((await self.client.get(f'/catalogue/entities/{self.base}/details')).status_code,403)
         self.assertEqual((await self.client.get('/tracking/people/player/header')).status_code,200)
+
+    async def test_composed_game_detail_observes_approval_and_publishes_public_fallback(self):
+        await fixture.GamesDatabaseTests.install_public_game_read_models(self)
+        self.client._transport.app.include_router(auth_router, prefix='/auth')
+        self.viewer = self.other
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.other)
+        path = f'/auth/page-context/detail/game/{self.base}'
+        public = (await self.client.get(path)).raise_for_status().json()
+        self.assertFalse(public['user']['can_access_games'])
+        public_detail = public['detail']['data']
+        self.assertFalse(public_detail['tracking_available'])
+        self.assertNotIn('people', public_detail)
+        self.assertNotIn('entry', public_detail)
+        async with self.Session.begin() as db:
+            document = await read_models.read_document(db, game_public_detail.key(self.base), allow_stale=False)
+            self.assertIsNotNone(document)
+            user = await db.get(User, self.other.id)
+            user.games_access = True
+
+        approved = (await self.client.get(path)).raise_for_status().json()
+        self.assertTrue(approved['user']['can_access_games'])
+        self.assertEqual(approved['detail']['data']['subject'], public_detail['subject'])
+        self.assertIn('people', approved['detail']['data'])
+        with patch('routers.catalogue.read_media_detail', side_effect=HTTPException(503, 'Provider unavailable')) as reader:
+            failed = (await self.client.get(path)).raise_for_status().json()
+            self.assertTrue(failed['user']['can_access_games'])
+            self.assertEqual(failed['detail'], {'status_code': 503, 'data': None})
+            reader.assert_awaited_once()
+        async with self.Session.begin() as db:
+            book = CatalogueEntity(kind='book', name='Book outside Games')
+            db.add(book)
+            await db.flush()
+            book_id = book.id
+        book_response = await self.client.get(f'/auth/page-context/detail/game/{book_id}')
+        self.assertEqual(book_response.raise_for_status().json()['detail'], {'status_code': 404, 'data': None})
+        async with self.Session.begin() as db:
+            user = await db.get(User, self.other.id)
+            user.games_access = False
+        downgraded = (await self.client.get(path)).raise_for_status().json()
+        self.assertFalse(downgraded['user']['can_access_games'])
+        self.assertEqual(downgraded['detail']['data'], public_detail)
 
     async def test_environment_default_is_only_applied_to_new_accounts(self):
         from core.account_defaults import initialize_account_defaults

@@ -1,6 +1,6 @@
 ---
 import MediaDetailPage from '../../components/MediaDetailPage.astro';
-import {tracker} from '../../lib/tracker';
+import {tracker, TrackerRequestError} from '../../lib/tracker';
 import {localMediaId} from '../../lib/media-detail-data';
 import {hasStreamingLibraryConnection} from '../../lib/streaming-library-availability';
 
@@ -11,7 +11,11 @@ if (!id) { Astro.response.status = 404; error = 'Media not found.'; }
 else {
   const connection = Astro.locals.user
     ? hasStreamingLibraryConnection(Astro.locals) : Promise.resolve(false);
-  try { media = await tracker(`title/${id}?episodes=false`,Astro.locals.token); }
+  try {
+    const detail = Astro.locals.pageContext?.detail;
+    if (detail && detail.status_code !== 200) throw new TrackerRequestError(detail.status_code);
+    media = detail ? detail.data : await tracker(`title/${id}?episodes=false`,Astro.locals.token);
+  }
   catch (cause) { error = (cause as Error).message; Astro.response.status = error === 'Not found.' ? 404 : 503; }
   if (media && Astro.locals.user) {
     canUseLibrary = await connection;

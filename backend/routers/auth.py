@@ -1,13 +1,14 @@
 from core import security
 from core.account_bootstrap import lock_account_bootstrap
 from core.account_defaults import initialize_account_defaults
+from core.api_roles import reader
 from core import trakt_auth
 import secrets
 import pyotp
 import logging
 from pydantic import BaseModel
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -428,6 +429,15 @@ class StatisticsPageContext(PageContext):
     statistics: StatisticsPageData
 
 
+class DetailPageData(BaseModel):
+    status_code: int
+    data: dict | None
+
+
+class DetailPageContext(PageContext):
+    detail: DetailPageData
+
+
 @router.get('/page-context', response_model=PageContext)
 async def page_context(
     db: Annotated[AsyncSession, Depends(get_db, scope='function')],
@@ -443,6 +453,42 @@ async def page_context(
     context, _ = await _page_context(db, strict_session_claims(token), include_notifications,
                                      include_library_availability, library_profile, reuse_viewer, viewer_revision)
     return context
+
+
+@router.get('/page-context/detail/{kind}/{media_id}', response_model=DetailPageContext)
+@reader
+async def detail_page_context(
+    kind: Literal['title', 'game'],
+    media_id: Annotated[int, Path(gt=0, le=2147483647)],
+    db: Annotated[AsyncSession, Depends(get_db, scope='function')],
+    token: Annotated[str, Depends(oauth2_scheme)],
+    response: Response,
+    background: BackgroundTasks,
+    viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
+    country: Annotated[str | None, Query(pattern=r'^[A-Za-z]{2}$')] = None,
+) -> DetailPageContext:
+    from core import game_access, game_public_detail
+    from routers import catalogue, tracking
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    context, viewer = await _page_context(db, strict_session_claims(token), True, kind == 'title',
+                                          None, True, viewer_revision)
+    try:
+        if kind == 'title':
+            data = await tracking.read_title(db, media_id, viewer, background, episodes=False, profile_loaded=True)
+        elif game_access.allowed(viewer):
+            data = await catalogue.read_media_detail(db, media_id, viewer, background, country=country, compact_redirect=True)
+        else:
+            # A public document miss needs its own repeatable-read transaction for publication.
+            await db.commit()
+            data = await game_public_detail.read(db, media_id, viewer)
+        if kind == 'game' and data.get('type') != 'game':
+            raise HTTPException(404, 'Game not found')
+        detail = DetailPageData(status_code=200, data=data)
+    except HTTPException as error:
+        # A detail failure does not invalidate the already authorized shell.
+        detail = DetailPageData(status_code=error.status_code, data=None)
+    return DetailPageContext(**dict(context), detail=detail)
 
 
 @router.get('/page-context/statistics/{username}', response_model=StatisticsPageContext)

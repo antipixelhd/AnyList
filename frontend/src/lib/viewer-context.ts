@@ -1,10 +1,12 @@
 import {createHash} from 'node:crypto';
 import {gameStatsQuery} from './game-statistics-data.ts';
 import {profilePanelKey} from './profile-panel.ts';
+import {localMediaId} from './media-detail-data.ts';
 import type {PageContext, ViewerContextResponse} from './api';
 
-type ViewerAuth = Pick<typeof import('./api').api.auth, 'me' | 'pageContext' | 'statisticsPageContext'>;
-type PageRequest = {pathname: string; url?: URL; isStaticAsset: boolean; profilePanel?: boolean; reload?: boolean};
+type ViewerAuth = Pick<typeof import('./api').api.auth, 'me' | 'pageContext' | 'statisticsPageContext'> &
+  Partial<Pick<typeof import('./api').api.auth, 'detailPageContext'>>;
+type PageRequest = {pathname: string; url?: URL; isStaticAsset: boolean; profilePanel?: boolean; reload?: boolean; deviceCountry?: string};
 const AUTH_REDIRECTS = new Set(['/login', '/register', '/logout']);
 const CONTEXT_TTL_MS = 60_000;
 const MAX_CONTEXTS = 512;
@@ -90,6 +92,15 @@ async function readViewerContext(
   const libraryAvailability=route
     ? (!request.profilePanel||route.key==='library' ? route.username : undefined)
     : (/^\/title\/\d+\/?$/.test(request.pathname) ? true : undefined);
+  const detail = /^\/(title|games)\/(\d+)\/?$/.exec(request.pathname);
+  const detailId = localMediaId(detail?.[2]);
+  if (detail && detailId && auth.detailPageContext) {
+    const kind = detail[1] === 'title' ? 'title' : 'game';
+    const response = await auth.detailPageContext(token, kind, detailId, cached?.revision,
+      kind === 'game' ? request.deviceCountry : undefined).catch(recover);
+    const context = response?.detail && restore(response);
+    if (context) return {user:context.user, pageContext:context};
+  }
   if(request.url&&(route?.key==='stats'||route?.key==='stats/games')){
     const search=request.url.searchParams;
     const games=route.key==='stats/games';

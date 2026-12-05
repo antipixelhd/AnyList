@@ -1,7 +1,8 @@
 """Real private page reads against the explicit disposable tracking database."""
 import os
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from unittest.mock import patch
 
 from sqlalchemy import event, literal_column, select
 
@@ -228,6 +229,109 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(value['notifications'], await self.get('/tracking/notifications'))
         self.assertNotIn('trakt_access_token', value['settings'])
         self.assertEqual((await self.client.get('/auth/page-context')).headers['cache-control'], 'private, no-store')
+
+    async def test_detail_context_preserves_title_and_reuses_authenticated_profile(self):
+        from core.config import settings
+        from models.profile import UserProfileData
+
+        profile = await self.db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.owner.id))
+        profile.minimum_movie_runtime = 90
+        profile.excluded_categories = [27]
+        self.db.add(TrackedEntry(user_id=self.owner.id, media_id=self.movie.id, status='watching', notes='Mine'))
+        await self.db.commit()
+        context_path = '/auth/page-context?reuse_viewer=true&include_library_availability=true'
+        title_path = f'/tracking/title/{self.movie.id}?episodes=false'
+        combined_path = f'/auth/page-context/detail/title/{self.movie.id}'
+        with patch.object(settings, 'movie_detail_read_model', False), patch('core.related_read_model.enabled', return_value=False):
+            self.statements.clear()
+            context, title = await self.get(context_path), await self.get(title_path)
+            split = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
+            self.statements.clear()
+            response = await self.client.get(combined_path)
+            combined = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.headers['cache-control'], 'private, no-store')
+            actual = response.json()
+            self.assertEqual(actual.pop('detail'), {'status_code': 200, 'data': title})
+            self.assertEqual(actual, context)
+            self.assertEqual(len(combined), len(split) - 1)
+            self.assertEqual(sum('FROM users ' in sql for sql in combined), 1)
+            self.assertTrue(any('LEFT OUTER JOIN user_profiles' in sql for sql in split if 'FROM media ' in sql))
+            self.assertFalse(any('LEFT OUTER JOIN user_profiles' in sql for sql in combined if 'FROM media ' in sql))
+            reused = await self.get(f'{combined_path}?viewer_revision={context["viewer_revision"]}')
+            self.assertIsNone(reused['profile'])
+            self.assertEqual(reused['detail']['data'], title)
+
+        self.assertEqual((await self.get('/auth/page-context/detail/title/2147483647'))['detail'],
+                         {'status_code': 404, 'data': None})
+        self.client.headers.pop('Authorization')
+        self.client.headers['X-Api-Key'] = self.owner.api_key
+        self.assertEqual((await self.client.get(combined_path)).status_code, 401)
+        with patch.object(settings, 'movie_detail_read_model', False), patch('core.related_read_model.enabled', return_value=False):
+            self.assertEqual((await self.get(title_path))['entry']['notes'], 'Mine')
+        self.client.headers['Authorization'] = 'Bearer ' + create_access_token(
+            self.owner.id, extra_claims={'type': 'device', 'scope': 'tracking:write'})
+        self.assertEqual((await self.client.get(combined_path)).status_code, 403)
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.owner)
+        self.owner.session_version += 1
+        await self.db.commit()
+        self.assertEqual((await self.client.get(combined_path)).status_code, 401)
+
+    async def test_seasons_fragment_uses_only_current_specials_policy_and_private_watch_state(self):
+        from core.config import settings
+        from core.tracking_episode_loading import fresh
+        from models import User
+
+        show = Show(tmdb_id=901011, title=self.show.title)
+        self.db.add(show)
+        await self.db.flush()
+        episode = Media(media_type=MediaType.episode, title='Fixture Episode', tmdb_id=901012, show_id=show.id,
+                        season_number=1, episode_number=1, release_date='2020-01-01')
+        self.db.add(episode)
+        self.show.tmdb_id = show.tmdb_id
+        self.show.status = 'Ended'
+        self.show.tmdb_data = {'tracking_catalogue_refreshed_at': datetime.now(timezone.utc).isoformat(),
+            'tracking_episode_details_version': 1, 'tracking_episode_ids': [episode.tmdb_id],
+            'seasons': [{'season_number': 0, 'episode_count': 0}, {'season_number': 1, 'episode_count': 1}]}
+        await self.db.flush()
+        self.db.add(WatchEvent(user_id=self.owner.id, media_id=episode.id, completed=True))
+        prefs = await self.db.get(TrackingPreferences, self.owner.id)
+        prefs.remove_specials_seasons = False
+        await self.db.commit()
+        self.assertTrue(fresh(self.show))
+        path = f'/tracking/title/{self.show.id}/seasons'
+        with patch.object(settings, 'series_detail_read_model', False):
+            self.statements.clear()
+            await self.get('/auth/page-context?reuse_viewer=true')
+            original = await self.get(path)
+            split = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
+            self.statements.clear()
+            actual = await self.get(path + '-fragment')
+            combined = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
+            self.assertEqual(len(combined), len(split) - 1)
+            self.assertEqual(sum('FROM users ' in sql for sql in combined), 1)
+            self.assertNotIn('users.password_hash', combined[0])
+            self.assertNotIn('user_profiles', combined[0])
+            self.assertEqual(actual['seasons'], original['seasons'])
+            self.assertTrue(actual['seasons'][1]['episodes'][0]['watched'])
+            self.assertTrue(actual['signed_in'])
+            self.assertFalse(actual['remove_specials'])
+            self.assertNotIn('overview', actual)
+            self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.friend)
+            visitor = await self.get(path + '-fragment')
+            self.assertTrue(visitor['remove_specials'])
+            self.assertFalse(visitor['seasons'][1]['episodes'][0]['watched'])
+            await self.db.execute(User.__table__.update().where(User.id == self.friend.id).values(session_version=1))
+            await self.db.commit()
+            self.assertEqual((await self.client.get(path + '-fragment')).status_code, 401)
+            self.client.headers.pop('Authorization')
+            self.assertEqual((await self.client.get(path + '-fragment')).status_code, 401)
+            global_settings = await self.db.get(GlobalSettings, 1)
+            global_settings.enable_logged_out_navigation = True
+            await self.db.commit()
+            visitor = await self.get(path + '-fragment')
+            self.assertFalse(visitor['signed_in'])
+            self.assertFalse(visitor['seasons'][1]['episodes'][0]['watched'])
 
     async def test_feed_matches_inbox_reviews_retention_priority_and_empty_delivery_boundary(self):
         now = datetime.utcnow()

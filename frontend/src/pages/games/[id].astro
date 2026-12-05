@@ -10,7 +10,11 @@ let media=null,error='';
 if (!id) { Astro.response.status=404; error='Game not found.'; }
 else {
   try {
-    media=await catalogueDetail(id,'game',Astro.locals.token,streamingCountry(Astro.cookies.get(DEVICE_COUNTRY_COOKIE)?.value),publicGame);
+    const detail = Astro.locals.pageContext?.detail;
+    if (detail && detail.status_code !== 200) throw new Error(detail.status_code === 404 ? 'Not found.' : 'Unable to load this page. Please try again.');
+    const game = detail ? detail.data : await catalogueDetail(id,'game',Astro.locals.token,streamingCountry(Astro.cookies.get(DEVICE_COUNTRY_COOKIE)?.value),publicGame);
+    if (game?.type !== 'game') throw new Error('Not found.');
+    media = game;
     if (media.subject?.kind==='game' && media.subject.catalogue_id!==id) {
       const redirect=Astro.redirect(`/games/${media.subject.catalogue_id}${Astro.url.search}`,media.game_bundle_redirect?302:301);
       if(media.game_bundle_redirect)redirect.headers.set('Cache-Control','private, no-store');

@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from db import get_db
-from dependencies import get_current_user, get_current_user_or_api_key, get_tracking_write_user, get_optional_user, get_optional_user_or_api_key, oauth2_scheme, strict_session_claims
+from dependencies import get_current_user, get_current_user_or_api_key, get_tracking_write_user, get_optional_user, get_optional_user_or_api_key, invalid_session, oauth2_scheme, oauth2_scheme_optional, strict_session_claims, _work_user
 from core.tracking_rules import TrackingStatus, normalize_score, effective_score, default_dates
 from core.status_provenance import mark_status_change
 from core.series_editor import SeriesEditorContext, SeriesEditorPatch, editor_context as series_editor_context, editor_summary
@@ -1850,13 +1850,38 @@ async def title_seasons(media_id: Annotated[int, Path(gt=0)], db: Annotated[Asyn
         viewer: Annotated[User | None, Depends(get_optional_user_or_api_key)], response: Response,
         background_tasks: BackgroundTasks,
         revision: Annotated[str | None, Query(max_length=80)] = None):
+    response.headers['Cache-Control'] = 'private, no-store'
+    return await read_title_seasons(db, media_id, viewer, background_tasks, revision)
+
+
+@router.get('/title/{media_id}/seasons-fragment')
+@reader
+async def title_seasons_fragment(media_id: Annotated[int, Path(gt=0, le=2147483647)], db: ScreenListDB,
+        token: Annotated[str | None, Depends(oauth2_scheme_optional)], response: Response,
+        background_tasks: BackgroundTasks, revision: Annotated[str | None, Query(max_length=80)] = None) -> dict:
+    viewer, remove_specials = None, True
+    if token:
+        user_id, version = strict_session_claims(token)
+        row = (await db.execute(select(User, func.coalesce(TrackingPreferences.remove_specials_seasons, True))
+            .options(load_only(User.id, raiseload=True))
+            .outerjoin(TrackingPreferences, TrackingPreferences.user_id == User.id)
+            .where(User.id == user_id, User.session_version == version))).one_or_none()
+        if row is None:
+            raise invalid_session()
+        user, remove_specials = row
+        viewer = _work_user(user)
+    data = await read_title_seasons(db, media_id, viewer, background_tasks, revision, fragment=True)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return {**data, 'signed_in': viewer is not None, 'remove_specials': remove_specials}
+
+
+async def read_title_seasons(db, media_id, viewer, background_tasks, revision, *, fragment=False):
     await catalog_access(db, viewer)
     media = await db.get(Media, media_id)
     if not media or media.media_type != MediaType.series:
         raise HTTPException(404, 'Series not found')
     if tracking_projection.is_anime(media) and not await anime_is_visible(db):
         raise HTTPException(404, 'Series not found')
-    response.headers['Cache-Control'] = 'private, no-store'
     from core.tracking_episode_loading import ensure, fresh
     from core.tracking_metadata import airtime_cache_needs_refresh
     if fresh(media):
@@ -1871,7 +1896,8 @@ async def title_seasons(media_id: Annotated[int, Path(gt=0)], db: Annotated[Asyn
     editor_entry = tracking_projection.entry_data(entry, media, True) if entry else None
     from core.tracking_editor import progress_context
     progress = await progress_context(db, media, editor_entry) if status['ready'] else {}
-    return {**tracking_projection.media_data(media), 'season_status': status,
+    header = {'id': media.id, 'type': media.media_type.value} if fragment else tracking_projection.media_data(media)
+    return {**header, 'season_status': status,
         'catalogue_revision': (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at'),
         'episodes_loaded': status['ready'], 'seasons': await detail_seasons(db, media, viewer,
             include_episodes=status['ready'], background_tasks=background_tasks),
@@ -1883,6 +1909,10 @@ async def title_seasons(media_id: Annotated[int, Path(gt=0)], db: Annotated[Asyn
 async def title(media_id: int, background_tasks: BackgroundTasks,
         db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key),
         episodes: Annotated[bool, Query()] = True):
+    return await read_title(db, media_id, viewer, background_tasks, episodes)
+
+
+async def read_title(db, media_id, viewer, background_tasks, episodes, *, profile_loaded=False):
     await catalog_access(db, viewer)
     from core import related_read_model
     from core.screen_character_art import KIND as character_kind, character_readiness
@@ -1895,11 +1925,12 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
             MetadataSnapshot.error_code, MetadataSnapshot.next_attempt_at, MetadataSnapshot.lease_token,
             MetadataSnapshot.lease_until))
     if viewer:
-        query = query.add_columns(TrackedEntry, MediaFavorite.media_id, UserProfileData.minimum_movie_runtime,
-            UserProfileData.excluded_categories).outerjoin(TrackedEntry,
+        query = query.add_columns(TrackedEntry, MediaFavorite.media_id).outerjoin(TrackedEntry,
             (TrackedEntry.media_id == Media.id) & (TrackedEntry.user_id == viewer.id)).outerjoin(MediaFavorite,
-            (MediaFavorite.media_id == Media.id) & (MediaFavorite.user_id == viewer.id)).outerjoin(
-            UserProfileData, UserProfileData.user_id == viewer.id)
+            (MediaFavorite.media_id == Media.id) & (MediaFavorite.user_id == viewer.id))
+        if not profile_loaded:
+            query = query.add_columns(UserProfileData.minimum_movie_runtime, UserProfileData.excluded_categories).outerjoin(
+                UserProfileData, UserProfileData.user_id == viewer.id)
     use_related = related_read_model.enabled()
     if use_related:
         query = query.add_columns(related_read_model.current(False, media_id).scalar_subquery())
@@ -1916,7 +1947,12 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     minimum_runtime, excluded_categories = None, None
     friends = []
     if viewer:
-        entry, favorite_id, minimum_runtime, excluded_categories = row[2:6]
+        entry, favorite_id = row[2:4]
+        if not profile_loaded:
+            minimum_runtime, excluded_categories = row[4:6]
+        elif viewer.profile:
+            minimum_runtime = viewer.profile.minimum_movie_runtime
+            excluded_categories = viewer.profile.excluded_categories
         favorite = bool(entry and entry.favorite) or favorite_id is not None
         rows = (await db.execute(select(TrackedEntry, User, UserProfileData).join(User, User.id == TrackedEntry.user_id)
             .join(UserProfileData, UserProfileData.user_id == User.id)

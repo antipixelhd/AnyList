@@ -89,6 +89,44 @@ test('signed-in Statistics SSR requests its scope with the same page context',as
   }
 });
 
+test('signed-in details reuse their current context and keep title data scoped to the request',async()=>{
+  const calls=[];
+  const auth={
+    detailPageContext:async(...args)=>{
+      calls.push(args);
+      const [,kind,id,revision]=args;
+      const status_code=id===99?404:id===98?503:200;
+      const detail={status_code,data:status_code===200?{id,kind}:null};
+      return revision==='known'
+        ? {user:{id:42},profile:null,preferences:null,settings:null,viewer_revision:'known',detail}
+        : fullContext(42,{viewer_revision:'known',detail});
+    },
+    pageContext:async()=>assert.fail('separate page context'),me:async()=>assert.fail('separate session check'),
+  };
+  const visit=pathname=>resolveViewerContext(auth,'detail-fixture',{pathname,isStaticAsset:false,deviceCountry:'DE'});
+  for(const [path,kind,id,revision,country,status_code] of [
+    ['/title/12','title',12,undefined,undefined,200],['/games/34/','game',34,'known','DE',200],
+    ['/title/99','title',99,'known',undefined,404],['/games/98','game',98,'known','DE',503],
+  ]){
+    const result=await visit(path);
+    assert.deepEqual(calls.shift(),['detail-fixture',kind,id,revision,country]);
+    assert.equal(result.pageContext.settings.has_rpdb_key,true);
+    assert.deepEqual(result.pageContext.detail,{status_code,data:status_code===200?{id,kind}:null});
+  }
+});
+
+test('a rejected detail session skips fallback while an unavailable combined route can use normal delivery',async()=>{
+  const request={pathname:'/title/1',isStaticAsset:false};
+  let pageReads=0;
+  const context=fullContext(1);
+  const auth={detailPageContext:async()=>{throw new Error('API 404: route unavailable');},
+    pageContext:async()=>{pageReads++;return context;},me:async()=>assert.fail('unexpected auth retry')};
+  assert.equal((await resolveViewerContext(auth,'detail-fallback',request)).pageContext,context);
+  auth.detailPageContext=async()=>{throw new Error('API 401: revoked');};
+  await assert.rejects(resolveViewerContext(auth,'detail-fallback',request),/API 401/);
+  assert.equal(pageReads,1);
+});
+
 test('concurrent SSR viewers keep separate context and do not repeat successful authentication',async()=>{
   const waiting=deferred(),first=fullContext(1),second=fullContext(2);
   const auth={pageContext:async token=>token==='a'?waiting.promise:second,
