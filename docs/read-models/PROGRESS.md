@@ -818,3 +818,11 @@
 - The [initial plan](https://github.com/antipixelhd/AnyList/commit/14f5ebb9) now includes the Impeccable motion workflow and Sol scoring before and after the fixes, with a target of at least 9.5/10 in each of the four interaction categories.
 - Local document links and diff whitespace passed. Runtime checks and deployment apply when the milestone runs.
 - After 2.9 closes, pin its qualified revision and build the visual coverage matrix from current routes and shared components. Record the baseline on beta before making fixes.
+
+## 3.1.1 Provider mirror inventory and 5.1 background artwork evaluation
+
+**Status** Planned. The owner requested both planning additions on 2026-12-05.
+
+- The [3.1.1 owner gate](3.1-ingestion.md#311-provider-mirror-inventory-and-owner-gate) requires review of what AnyList will mirror from every provider before bulk retrieval. The existing IGDB readers request cover image IDs or URLs. The plan now explicitly requires verifying capture and updates of these references in the mirror and proving first poster delivery with the metadata API offline.
+- The [first Phase 5 milestone](README.md#51-background-artwork-acquisition-and-caching) evaluates mapper work made redundant by provider mirrors, a bounded worker for missing heroes and posters, and a SteamGridDB mirror limited to one main hero per game. It compares metadata references and image bytes separately. This planning checkpoint has no app deployment or database migration. When Phase 3 starts, prepare the provider scope table for approval before bulk retrieval. At the start of Phase 5, use the approved inventory and measured coverage to check mapper responsibilities before comparing artwork options.
+- Local links and whitespace checks passed. The deployed 2.7.8.5 owner gate remains the active implementation checkpoint.
