@@ -14,7 +14,7 @@ import {createBrowsePaginationDemand} from './browse-pagination';
 import {appendBrowseTimeline} from './browse-timeline';
 import {genreSelectionLabel} from './browse-view';
 import {formatDate} from './date-time';
-import {gameBrowseValues,gameBrowseIsCategories,gameBrowseHasFilters,gameBrowseCategory,gameBrowseSnapshot,gameBrowseRequest,gameBrowseHref,gamePlatformSelection,gameSourceContext,type GamePlatformGroup} from './game-browse-data';
+import {gameBrowseValues,gameBrowseIsCategories,gameBrowseHasFilters,gameBrowseCategory,gameBrowseSnapshot,gameBrowseRequest,gameBrowseHref,gameBrowseStatus,gamePlatformSelection,gameSourceContext,type GamePlatformGroup} from './game-browse-data';
 import {createBrowseFacetLoader} from './browse-facet-loading';
 import {writeReturnSeed} from './return-view-cache';
 
@@ -175,8 +175,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     const current=values(),category=gameBrowseIsCategories(current),timeline=current.get('view')==='timeline';
     const showCritic=gameBrowseCategory(current)==='trending';
     if(!showCritic){field('min_metacritic').value='0';paintRanges();}
-    status.options[0].textContent=timeline?'Released':'Any';
-    status.options[1].hidden=timeline;
+    status.options[0].hidden=timeline;
     status.value=current.get('status')||'';
     refreshSelect(status);
     root.dataset.browseView=timeline?'timeline':'grid';
@@ -192,7 +191,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     const chip=(name:string,label:string)=>{const button=document.createElement('button');button.type='button';button.textContent=label;button.append(find<HTMLTemplateElement>('[data-browse-close-icon]').content.cloneNode(true));button.setAttribute('aria-label',`Remove ${label} filter`);button.dataset.gameChip=name;chips.append(button);};
     const genres=field('genres').value.split(',');for(const genre of initial.facets.genres)if(genres.includes(String(genre.id)))chip(`genre:${genre.id}`,genre.name);
     for(const platform of gamePlatformSelection(field('platforms').value.split(','),groups))chip(`platform:${platform.id}`,platform.name);
-    if(current.has('status'))chip('status',status.selectedOptions[0].text);
+    if(current.has('status')&&(!timeline||status.value==='upcoming'))chip('status',status.selectedOptions[0].text);
     for(const key of ['start','end'])if(current.has(key))chip(key,`${key==='start'?'After':'Before'} ${formatDate(current.get(key))}`);
     if(current.has('min_metacritic'))chip('min_metacritic',`${current.get('min_metacritic')}+ Metacritic`);
     if(current.get('q'))chip('q',`“${current.get('q')}”`);
@@ -411,9 +410,11 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   else if(initial.pending||payload.verification_pending)void load(false);
   const applyContext = (values: URLSearchParams) => {
     const q = values.get('q') || '', view = values.get('view')==='timeline' ? 'timeline' : 'grid';
-    if (field('q').value===q && field('view').value===view) return;
+    const nextStatus = gameBrowseStatus(values.get('status'), view === 'timeline');
+    if (field('q').value===q && field('view').value===view && status.value===nextStatus) return;
     field('q').value=q;
     field('view').value=view;
+    status.value=nextStatus;
     if (q) field('unfiltered').value='';
     changed();
   };

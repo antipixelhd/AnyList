@@ -24,7 +24,6 @@ const tabContext=createBrowseTabContext();
 tabContext.capture('game',values);
 const categories=gameBrowseIsCategories(values),timeline=values.get('view')==='timeline';
 const status=values.get('status')||'';
-const defaultStatus=timeline?'Released':'Any';
 const pending=Astro.url.searchParams.get('static')!=='1';
 let facets:any={genres:[],platform_groups:[]},payload:any={results:[],has_more:false},error='';
 let facetsPending=pending;
@@ -69,9 +68,9 @@ const staticValues=new URLSearchParams(values);staticValues.set('static','1');
         <BrowseGenreFilter genres={facets.genres} value={values.get('genres')||''}/>
         <label class="browse-filter">
           <span>Release status</span>
-          <BrowseSelect name="status" valueLabel={status==='upcoming'?'Upcoming':status==='released'?'Released':defaultStatus}>
-            <option value="">{defaultStatus}</option>
-            <option value="released" selected={status==='released'} hidden={timeline}>Released</option>
+          <BrowseSelect name="status" valueLabel={status==='upcoming'?'Upcoming':status==='released'?'Released':'Any'}>
+            <option value="" hidden={timeline}>Any</option>
+            <option value="released" selected={status==='released'}>Released</option>
             <option value="upcoming" selected={status==='upcoming'}>Upcoming</option>
           </BrowseSelect>
         </label>

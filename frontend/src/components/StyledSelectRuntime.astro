@@ -39,14 +39,15 @@
     function sync(control: StyledSelect, rebuild = false) {
       const { select, trigger, value, menu } = control;
       if (rebuild) {
-        menu.replaceChildren(...Array.from(select.options, (option, index) => {
+        menu.replaceChildren(...Array.from(select.options).flatMap((option, index) => {
+          if (option.hidden) return [];
           const button = document.createElement('button');
           button.type = 'button';
           button.setAttribute('role', 'option');
           button.dataset.optionIndex = String(index);
           button.textContent = option.textContent;
           button.disabled = option.disabled || option.parentElement instanceof HTMLOptGroupElement && option.parentElement.disabled;
-          return button;
+          return [button];
         }));
       }
       const selected = select.selectedOptions[0];
@@ -148,7 +149,7 @@
       const observer = new MutationObserver(() => sync(control, true));
       const control: StyledSelect = { select, wrapper, trigger, value, menu, labels, originalTabIndex, originalAriaHidden, observer, serverRendered };
       controls.set(select, control);
-      observer.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'selected', 'label', 'value'] });
+      observer.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'selected', 'label', 'value'] });
       sync(control, true);
 
       trigger.addEventListener('click', () => {

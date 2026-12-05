@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {browseCardKey,browseCardHref,browseStatusLabel,expansionCard} from '../src/lib/browse-card-data.ts';
-import {gameBrowseValues,gameBrowseIsCategories,gameBrowseRequest,gameBrowseHref,gamePlatformSelection,gameBrowseSnapshot} from '../src/lib/game-browse-data.ts';
+import {gameBrowseValues,gameBrowseIsCategories,gameBrowseHasFilters,gameBrowseRequest,gameBrowseHref,gamePlatformSelection,gameBrowseSnapshot} from '../src/lib/game-browse-data.ts';
 
 test('restored Games windows retain earlier card data and the latest continuation',()=>{
   const rows=[{igdb_id:1},{igdb_id:2},{igdb_id:3}];
@@ -63,7 +63,14 @@ test('Game release status and local day reach the timeline API without overwriti
   assert.equal(request.get('cursor'),'next');
   const grid=gameBrowseValues(new URLSearchParams('status=released'));
   assert.equal(gameBrowseIsCategories(grid),false);
-  assert.equal(new URL(gameBrowseRequest(grid),'https://example.test').searchParams.get('category'),'newest');
+  const gridRequest=new URL(gameBrowseRequest(grid),'https://example.test').searchParams;
+  assert.equal(gridRequest.get('category'),'newest');
+  assert.equal(gridRequest.get('status'),'released');
+  const releasedTimeline=gameBrowseValues(new URLSearchParams('view=timeline'));
+  assert.equal(releasedTimeline.get('status'),'released');
+  assert.equal(gameBrowseHasFilters(releasedTimeline),false);
+  assert.equal(gameBrowseRequest(releasedTimeline,24,null,'2027-03-07'),'games/browse?timeline=true&today=2027-03-07&category=newest&limit=24');
+  assert.match(gameBrowseHref(releasedTimeline,{view:null}), /[?&]status=released(?:&|$)/);
 });
 
 test('Show all retains explicit game filters and stays out of title search',()=>{

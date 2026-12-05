@@ -7,11 +7,11 @@ import {gameBrowseRequest,gameBrowseValues} from '../src/lib/game-browse-data.ts
 import {mediaDomains} from '../src/lib/media-domains.ts';
 
 test('Browse opens Movies by default and respects enabled media domains',()=>{
-  const domains=mediaDomains({can_access_games:true});
+  const domains=mediaDomains({can_access_games:true,show_game_discovery:true});
   assert.equal(browseHomeHref(domains),'/browse');
   assert.equal(browseHomeHref({...domains,can_access_games:false}),'/browse');
   assert.equal(browseHomeHref({...domains,show_movies_series:false}),'/browse/games');
-  assert.equal(browseHomeHref({...domains,show_movies_series:false,can_access_games:false}),'/browse');
+  assert.equal(browseHomeHref({...domains,show_movies_series:false,can_access_games:false,show_game_discovery:false}),'/browse');
 });
 
 test('Browse shortcuts open the selected category with the existing ranking and timeline requests',()=>{
@@ -63,7 +63,7 @@ test('cold and retained tabs share live search and layout with compatible screen
   assert.equal(movie.moreOpen,true);
 });
 
-test('upcoming carries across screen tabs without changing the Games status',()=>{
+test('upcoming carries across all tabs and replaces the retained Games status',()=>{
   const context = createBrowseTabContext();
   context.capture('movie', new URLSearchParams('sort=upcoming&view=timeline'));
   const series = new URL(browseTabHref('series', context.forTab('series').values), 'https://example.test');
@@ -73,31 +73,42 @@ test('upcoming carries across screen tabs without changing the Games status',()=
   assert.equal(context.forTab('movie').values.get('status'), 'upcoming');
 
   const game = new URL(browseTabHref('game', context.forTab('game').values, '/browse/games?status=released'), 'https://example.test');
-  assert.equal(game.searchParams.get('status'), 'released');
+  assert.equal(game.searchParams.get('status'), 'upcoming');
   context.capture('game', game.searchParams);
   assert.equal(context.forTab('series').values.get('status'), 'upcoming');
 });
 
 test('released and finished map both ways, including over a retained upcoming sort',()=>{
   const context = createBrowseTabContext();
-  context.capture('movie', new URLSearchParams('status=released'));
+  context.capture('game', new URLSearchParams('status=released'));
   const series = new URL(browseTabHref('series', context.forTab('series').values, '/browse?type=series&sort=upcoming&status=upcoming'), 'https://example.test');
   assert.equal(series.searchParams.get('status'), 'finished');
   assert.equal(browseRequestParams(series.searchParams).get('sort'), 'newest');
   context.capture('series', new URLSearchParams('status=finished'));
   assert.equal(context.forTab('movie').values.get('status'), 'released');
+  assert.equal(context.forTab('game').values.get('status'), 'released');
   context.capture('series', new URLSearchParams('status='));
   const movie = new URL(browseTabHref('movie', context.forTab('movie').values, '/browse?status=released'), 'https://example.test');
   assert.equal(movie.searchParams.has('status'), false);
+  assert.equal(new URL(browseTabHref('game', context.forTab('game').values, '/browse/games?status=released'), 'https://example.test').searchParams.has('status'), false);
 });
 
-test('a Series-only status survives a round trip through Movies',()=>{
+test('a Series-only status survives a round trip through Movies and the Games Timeline',()=>{
   const context = createBrowseTabContext();
   context.capture('series', new URLSearchParams('status=airing'));
   const movie = context.forTab('movie').values;
   assert.equal(movie.get('status'), '');
   context.capture('movie', movie);
   assert.equal(context.forTab('series').values.get('status'), 'airing');
+  context.capture('game',gameBrowseValues(new URLSearchParams('view=timeline')));
+  assert.equal(context.forTab('series').values.get('status'), 'airing');
+});
+
+test('a direct Games Timeline carries its default Released status to the screen tabs',()=>{
+  const context = createBrowseTabContext();
+  context.capture('game',gameBrowseValues(new URLSearchParams('view=timeline')));
+  assert.equal(context.forTab('series').values.get('status'), 'finished');
+  assert.equal(context.forTab('movie').values.get('status'), 'released');
 });
 
 test('a retained tab is returned synchronously and warming shares the demand load',async()=>{

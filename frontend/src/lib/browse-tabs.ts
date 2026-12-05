@@ -16,9 +16,9 @@ function screenGenres(value: string, tab: 'movie'|'series') {
   return [...new Set(ids)].slice(0,12).join(',');
 }
 
-function screenStatus(value: string, tab: 'movie'|'series') {
+function browseStatus(value: string, tab: BrowseTab) {
   if (value === 'upcoming') return value;
-  if (value === 'released' || value === 'finished') return tab === 'movie' ? 'released' : 'finished';
+  if (value === 'released' || value === 'finished') return tab === 'series' ? 'finished' : 'released';
   return tab === 'series' ? value : '';
 }
 
@@ -26,7 +26,7 @@ export function sortAfterBrowseStatus(sort: string, status: string) {
   return sort === 'upcoming' && status !== 'upcoming' ? 'newest' : sort;
 }
 
-/** One search/layout across all media, and compatible facets across screen media. */
+/** Share search, layout and compatible statuses across media. Other facets stay screen-specific. */
 export function createBrowseTabContext(region = '') {
   const common = new URLSearchParams(), screen = new URLSearchParams();
   if (region) screen.set('region', region);
@@ -39,10 +39,13 @@ export function createBrowseTabContext(region = '') {
     capture(tab: BrowseTab, values: URLSearchParams, open?: boolean) {
       copy(commonFields, values, common);
       common.set('q',values.get('q')?.trim() || '');
-      if (tab==='game') return;
       const selectedStatus = values.get('status') ?? (values.get('sort') === 'upcoming' ? 'upcoming' : '');
-      // An unfiltered Movies tab may be showing the projection of a Series-only status.
-      if (status === undefined || screenStatus(status, tab) !== selectedStatus) status = selectedStatus;
+      // Another tab can show its default while a Series-only status is retained.
+      const defaultStatus = tab === 'game' && values.get('view') === 'timeline' ? 'released' : '';
+      if (status === undefined || (browseStatus(status, tab) || defaultStatus) !== (selectedStatus || defaultStatus)) {
+        status = selectedStatus || defaultStatus;
+      }
+      if (tab==='game') return;
       const previous = screen.get('genres') || '';
       copy(screenFields, values, screen);
       const selected = (screen.get('genres') || '').split(',').filter(Boolean);
@@ -59,8 +62,8 @@ export function createBrowseTabContext(region = '') {
       if (tab!=='game') {
         for (const [name,value] of screen) values.set(name,value);
         if (values.has('genres')) values.set('genres',screenGenres(values.get('genres') || '',tab));
-        if (status !== undefined) values.set('status', screenStatus(status, tab));
       }
+      if (status !== undefined) values.set('status', browseStatus(status, tab));
       return {values, moreOpen:tab==='game'?undefined:moreOpen};
     },
   };

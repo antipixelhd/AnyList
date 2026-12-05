@@ -1,15 +1,19 @@
 import {formatDateTime,localToday} from './date-time.ts';
 export const gameBrowseCategories=[['trending','Trending'],['most_played','Most Played'],['sellers','Top sellers'],['newest','Newest'],['popular','All-time popular'],['score','Highest rated']] as const;
 const filters=['q','genres','platforms','start','end','min_metacritic','status'];
+export const gameBrowseStatus = (status: string | null, timeline: boolean) =>
+  status === 'upcoming' || status === 'released' ? status : timeline ? 'released' : '';
+
 export function gameBrowseValues(input:URLSearchParams){
   const values=new URLSearchParams();
   for(const key of filters){const value=(input.get(key)||'').trim();if(value&&value!=='0')values.set(key,value);}
-  if (!['released','upcoming'].includes(values.get('status') || '')) values.delete('status');
+  const timeline = input.get('view') === 'timeline';
+  const status = gameBrowseStatus(values.get('status'), timeline);
+  if (status) values.set('status', status); else values.delete('status');
   const sort=input.get('sort')||input.get('category')||'all';
   if(gameBrowseCategories.some(([key])=>key===sort))values.set('sort',sort);
-  if(input.get('view')==='timeline'){
+  if(timeline){
     values.set('sort','newest');values.set('view','timeline');
-    if(values.get('status')==='released')values.delete('status');
   }
   if(gameBrowseCategory(values)!=='trending')values.delete('min_metacritic');
   if(!values.has('q')&&input.get('unfiltered')==='true')values.set('unfiltered','true');
@@ -18,7 +22,10 @@ export function gameBrowseValues(input:URLSearchParams){
 export function gameBrowseIsCategories(values:URLSearchParams){
   return !values.has('sort')&&!values.has('view')&&!values.has('unfiltered')&&!gameBrowseHasFilters(values);
 }
-export const gameBrowseHasFilters=(values:URLSearchParams)=>filters.some(key=>!!values.get(key)&&values.get(key)!=='0');
+const isDefaultTimelineStatus = (values: URLSearchParams) =>
+  values.get('view') === 'timeline' && values.get('status') === 'released';
+export const gameBrowseHasFilters=(values:URLSearchParams)=>filters.some(key=>
+  !!values.get(key)&&values.get(key)!=='0'&&(key!=='status'||!isDefaultTimelineStatus(values)));
 export const gameBrowseCategory=(values:URLSearchParams)=>values.get('sort') || (values.has('status') ? 'newest' : 'trending');
 /** A mounted window needs every card's data plus the latest continuation. */
 export function gameBrowseSnapshot(state:{loading:boolean;failed:boolean;categories:boolean;values:string;activeValues:string;sections:unknown[];payload:Record<string,any>;rows:unknown[]}){
@@ -29,6 +36,8 @@ export function gameBrowseSnapshot(state:{loading:boolean;failed:boolean;categor
 export function gameBrowseRequest(values:URLSearchParams,limit=24,cursor?:string|null,today=localToday()){
   const params=new URLSearchParams(values);params.delete('view');params.delete('sort');
   const timeline=values.get('view')==='timeline';
+  // The API already filters non-upcoming timelines to released games.
+  if(isDefaultTimelineStatus(values))params.delete('status');
   if(timeline)params.set('timeline','true');
   if(timeline||values.has('status'))params.set('today',today);
   params.set('category',gameBrowseCategory(values));params.set('limit',String(limit));
