@@ -60,15 +60,23 @@ export function trackBrowseSkeleton(element: HTMLElement) {
 
 export function handoffBrowseSkeletons(source: HTMLElement, cards: Iterable<HTMLElement>) {
   const slots = [...source.querySelectorAll<HTMLElement>('.browse-skeleton-body')];
+  const shimmer=source.querySelector<HTMLElement>('.browse-skeleton-poster')?.getAnimations()
+    .find(animation => (animation as CSSAnimation).animationName === 'skeleton-shimmer');
+  const timing=shimmer?.effect?.getTiming();
+  const phase=typeof shimmer?.currentTime==='number' && typeof timing?.duration==='number' && timing.duration
+    ? (shimmer.currentTime - timing.delay) % timing.duration : 0;
   for (const [index, card] of [...cards].entries()) {
     const slot = slots[index];
+    card.removeAttribute('data-browse-initial-entrance');
     if (!slot?.hasAttribute('data-browse-appeared')) continue;
     card.setAttribute('data-browse-appeared', '');
     card.classList.remove('browse-scroll-reveal');
     const cover = card.querySelector<HTMLElement>('.browse-cover');
     if (cover) inheritedSkeletons.add(cover);
+    if (phase) (cover ?? card).style.setProperty('--skeleton-delay', `-${phase}ms`);
     const entrance = slot.getAnimations().find(animation => animation.playState === 'running' &&
-      (animation.effect as KeyframeEffect | null)?.getKeyframes().some(frame => frame.scale === '0.92'));
+      ((animation as CSSAnimation).animationName === 'browse-initial-entrance' ||
+        (animation.effect as KeyframeEffect | null)?.getKeyframes().some(frame => frame.scale === '0.92')));
     const effect = entrance?.effect as KeyframeEffect | undefined;
     if (effect && entrance?.startTime != null) {
       const continuation = card.animate(effect.getKeyframes(), {...effect.getTiming(), fill: 'none'});
@@ -147,9 +155,10 @@ export function createBrowseLoading(region: HTMLElement, skeleton: HTMLElement) 
       const fresh = skeleton.hidden || !timing;
       skeleton.hidden = false;
       if (fresh) {
-        for (const slot of active.querySelectorAll<HTMLElement>('.browse-skeleton-body[data-browse-appeared], .browse-skeleton-body.browse-scroll-reveal')) {
+        for (const slot of active.querySelectorAll<HTMLElement>('.browse-skeleton-body:is([data-browse-initial-entrance],[data-browse-appeared],.browse-scroll-reveal)')) {
           const clone = slot.cloneNode(true) as HTMLElement;
           clone.removeAttribute('data-browse-appeared');
+          clone.removeAttribute('data-browse-initial-entrance');
           clone.classList.remove('browse-scroll-reveal');
           slot.replaceWith(clone);
         }

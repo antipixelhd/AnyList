@@ -133,6 +133,7 @@ test('a poster continues its skeleton entrance from the same timeline position',
   const attributes = [];
   const card = {
     setAttribute: name => attributes.push(name),
+    removeAttribute:()=>{},
     classList:{remove(){}},
     querySelector:()=>null,
     animate(keyframes, timing) {
@@ -141,9 +142,22 @@ test('a poster continues its skeleton entrance from the same timeline position',
       return continuation;
     },
   };
-  handoffBrowseSkeletons({querySelectorAll:()=>[skeleton]},[card]);
+  handoffBrowseSkeletons({querySelector:()=>null,querySelectorAll:()=>[skeleton]},[card]);
   assert.deepEqual(attributes,['data-browse-appeared']);
   assert.equal(continuation.startTime,120);
+});
+
+test('streamed placeholders and loading posters continue the visible shimmer phase', () => {
+  const shimmer={animationName:'skeleton-shimmer',currentTime:480,effect:{getTiming:()=>({delay:-120,duration:1500})}};
+  const slot={hasAttribute:()=>true,getAnimations:()=>[]};
+  const source={querySelectorAll:()=>[slot],querySelector:()=>({getAnimations:()=>[shimmer]})};
+  const styles=[];
+  const cover={style:{setProperty:(name,value)=>styles.push([name,value])}};
+  const card={style:cover.style,removeAttribute(){},setAttribute(){},classList:{remove(){}},querySelector:()=>null};
+  handoffBrowseSkeletons(source,[card]);
+  card.querySelector=()=>cover;
+  handoffBrowseSkeletons(source,[card]);
+  assert.deepEqual(styles,[['--skeleton-delay','-600ms'],['--skeleton-delay','-600ms']]);
 });
 
 test("cached posters fade immediately; uncached posters start with an entrance skeleton", t => {

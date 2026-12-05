@@ -1,0 +1,11 @@
+---
+import {scaleEntranceDuration,scaleEntranceFrames} from '../lib/scroll-motion';
+
+const frames=scaleEntranceFrames.map(({offset,opacity,scale,easing})=>
+  `${offset*100}%{opacity:${opacity};${scale?`scale:${scale};`:''}${easing?`animation-timing-function:${easing};`:''}}`).join('');
+const css=`@media (prefers-reduced-motion:no-preference){
+  [data-browse-initial-entrance] { animation:browse-initial-entrance ${scaleEntranceDuration}ms linear both; }
+  @keyframes browse-initial-entrance { ${frames} }
+}`;
+---
+<style is:inline set:html={css}></style>

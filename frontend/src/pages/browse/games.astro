@@ -9,6 +9,7 @@ import BrowseYearRange from '../../components/BrowseYearRange.astro';
 import BrowseSelect from '../../components/BrowseSelect.astro';
 import BrowseCard from '../../components/BrowseCard.astro';
 import BrowseSkeleton from '../../components/BrowseSkeleton.astro';
+import BrowseInitialEntrance from '../../components/BrowseInitialEntrance.astro';
 import BrowseLoadingSkeletons from '../../components/BrowseLoadingSkeletons.astro';
 import Icon from '../../components/Icon.astro';
 import {tracker} from '../../lib/tracker';
@@ -50,7 +51,9 @@ const firstYear=1900,lastYear=Math.max(new Date().getFullYear()+3,Number(values.
 const staticValues=new URLSearchParams(values);staticValues.set('static','1');
 ---
 <Tracker title="Browse Games">
+  <div data-browse-shell>
   <div class="page-width browse-page" data-browse-page data-game-browse data-browse-view={timeline?'timeline':'grid'} data-browse-sorted={!categories?'':undefined}>
+    <BrowseInitialEntrance />
     <script is:inline data-astro-rerun>document.currentScript.parentElement.dataset.browseScripted='';</script>
     <header class="browse-header"><h1>Browse</h1><div class="browse-header-controls">
       <BrowseMediaTypes active="game" movieHref={browseTabHref('movie',tabContext.forTab('movie').values)} seriesHref={browseTabHref('series',tabContext.forTab('series').values)} showMovies={domains.show_movies_series} showGames={domains.show_game_discovery}/>
@@ -115,6 +118,7 @@ const staticValues=new URLSearchParams(values);staticValues.set('static','1');
     <template data-browse-close-icon><Icon name="close"/></template>
     <template data-browse-template><BrowseCard item={{type:'game',title:''}} {signedIn} template/></template>
     <script id="game-browse-data" type="application/json" set:html={JSON.stringify({payload,facets,sections,categories,error,pending,facets_pending:facetsPending,values:values.toString()}).replaceAll('<','\\u003c')}/>
+  </div>
   </div>
 </Tracker>
 <script>import "../../lib/browse-shell";</script>

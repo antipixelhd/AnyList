@@ -9,6 +9,7 @@ import { formatDate, requestDateLocale } from '../lib/date-time';
 import { STREAMING_REGION_COOKIE, streamingCountry, streamingRegionPreference } from '../lib/streaming-region';
 import BrowseCard from "../components/BrowseCard.astro";
 import BrowseSkeleton from "../components/BrowseSkeleton.astro";
+import BrowseInitialEntrance from "../components/BrowseInitialEntrance.astro";
 import BrowseSelect from "../components/BrowseSelect.astro";
 import Icon from "../components/Icon.astro";
 import {timelineGroups} from '../lib/browse-timeline-data';
@@ -160,7 +161,9 @@ if(params.has('cinema'))initialChips.push(cinemaLabel);
 
 <Tracker title="Browse">
 
+  <div data-browse-shell>
   <div class="page-width browse-page" data-browse-page data-browse-screen-enabled={String(domains.show_movies_series)} data-browse-view={view} data-browse-sorted={hasSort ? '' : undefined} data-browse-chips={initialChips.length ? '' : undefined}>
+    <BrowseInitialEntrance />
     <script is:inline data-astro-rerun>
       document.currentScript.parentElement.dataset.browseScripted = "";
     </script>
@@ -429,6 +432,7 @@ if(params.has('cinema'))initialChips.push(cinemaLabel);
         "\\u003c",
       )}
     />
+  </div>
   </div>
 </Tracker>
 <script>import "../lib/browse-shell";</script>

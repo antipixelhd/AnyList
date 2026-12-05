@@ -20,7 +20,7 @@ function setup(){
   const first:HTMLElement=initialRoot;
   const initial=browseTab(new URL(location.href));if(!initial)return;
   const controller=session=new AbortController(),{signal}=controller,viewer=document.body.dataset.cacheUser;
-  const host=mounted=document.createElement('div');host.dataset.browseShell='';first.before(host);host.append(first);
+  const host=mounted=first.closest<HTMLElement>('[data-browse-shell]')!;
   const nav=first.querySelector<HTMLElement>('.browse-types')!;
   const region=(first.querySelector('[name=region]') as HTMLInputElement)?.value||new URL(location.href).searchParams.get('region');
   const context=createBrowseTabContext(region||'');
@@ -52,9 +52,15 @@ function setup(){
     const view=tab==='game'?initializeGameBrowse(root,panelSignal):initializeBrowse(root,panelSignal);
     applyContext.set(root,view.applyContext);
     captures.set(root,view.capture);
+    for (const slot of root.querySelectorAll<HTMLElement>('[data-browse-initial-entrance]')) {
+      const bounds=slot.getBoundingClientRect();
+      if (root!==first || !bounds.height || bounds.top>=innerHeight || bounds.bottom<=0) {
+        slot.removeAttribute('data-browse-initial-entrance');
+      }
+    }
     const motion = initializeScrollMotion(root, panelSignal, '.browse-card-body, .browse-skeleton-body', 'browse-scroll-reveal', {
-      // The server-rendered slots can paint before this module runs. Admit them
-      // as already visible so hydration never fades or shrinks that first frame.
+      // Initial placeholders enter during document paint. Reuse that entrance
+      // when the shell mounts and keep the normal animation for later views.
       animateInitial: false, deferHidden: true, downwardOnly: true, scaleEntrance: true,
       once: true, appearedAttribute: 'data-browse-appeared',
     });
@@ -130,7 +136,10 @@ function setup(){
       root.querySelectorAll('.browse-scroll-reveal').forEach(card=>card.classList.remove('browse-scroll-reveal'));
       // The live mobile controls have been moved away from their form slots.
       resetSavedBrowseFilterPositions(root);
-      content.append(root);
+      const shell=content.ownerDocument.createElement('div');
+      shell.dataset.browseShell='';
+      shell.append(root);
+      content.append(shell);
       return true;
     });
   },{signal});

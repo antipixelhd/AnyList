@@ -1,3 +1,10 @@
+export const scaleEntranceDuration = 300;
+export const scaleEntranceFrames = [
+  { opacity: 0, scale: "0.92", offset: 0, easing: "cubic-bezier(.39,.575,.565,1)" },
+  { opacity: 1, offset: 0.6 },
+  { opacity: 1, scale: "1", offset: 1 },
+];
+
 // Replay the short entrance only after a module has fully left the viewport.
 export function initializeScrollMotion(
   root: HTMLElement,
@@ -6,12 +13,7 @@ export function initializeScrollMotion(
   revealClass = "lab-scroll-reveal",
   options: { animateInitial?: boolean; animateVisibleArrivals?: boolean; downwardOnly?: boolean; scaleEntrance?: boolean; once?: boolean; appearedAttribute?: string; prepareBeforeEntry?: boolean; deferHidden?: boolean } = {},
 ) {
-  const scaleTiming = { duration: 300, easing: "linear" };
-  const scaleFrames = [
-    { opacity: 0, scale: "0.92", offset: 0, easing: "cubic-bezier(.39,.575,.565,1)" },
-    { opacity: 1, offset: 0.6 },
-    { opacity: 1, scale: "1", offset: 1 },
-  ];
+  const scaleTiming = { duration: scaleEntranceDuration, easing: "linear" };
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   if (reduced.matches || signal.aborted) return;
   const mobile = matchMedia("(max-width: 650px), (pointer: coarse)");
@@ -45,7 +47,7 @@ export function initializeScrollMotion(
     markAppeared(element);
     element.classList.add(revealClass);
     const animation = element.animate(
-      options.scaleEntrance ? scaleFrames : [
+      options.scaleEntrance ? scaleEntranceFrames : [
         { opacity: .2, translate: `0 ${mobile.matches ? 8 : 12}px` },
         { opacity: 1, translate: "0 0" },
       ],
@@ -71,7 +73,7 @@ export function initializeScrollMotion(
   };
   const enter = (element: HTMLElement) => {
     const animation = element.animate(
-      options.scaleEntrance ? scaleFrames : [
+      options.scaleEntrance ? scaleEntranceFrames : [
         { opacity: 0, transform: "translateY(7px)" },
         { opacity: 1, transform: "translateY(0)" },
       ],
