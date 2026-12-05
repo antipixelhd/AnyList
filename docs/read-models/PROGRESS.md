@@ -763,6 +763,14 @@
 
 - SQL and UX recheck on `14a8071a`. Three disposable PostgreSQL regressions passed, including one statement for settled approved and guest Overview projections and the private Steam overlay regression. The deployed Elden Ring browser trace made zero Achievements requests on Overview, one on first open, zero on return to the mounted tab, and one on direct entry. The gold border stays within the row and its pointer events are disabled so it cannot block a reveal. Evidence and replays are in `~/.local/share/anylist-stress-evidence/read-models/achievement-sql-recheck-14a8071a/`, manifest `c640248e35f39c2ac4d2964eafe120f5ecf870e14c45bf36fd4024b665204053`. The follow-up remains at the owner inspection gate.
 
+#### Steam import handoff and secret rows
+
+**Status** In progress. Owner requested efficient first-import and recurring exact Steam reads before approving the Achievements follow-up.
+
+- Import returns before achievement work. It joins any current review job or schedules the existing job after the response, only when accepted titles still have work due. Active review scans narrow to accepted games at the next batch. The worker reuses the established lease, freshness and provider budget, skips a per-batch cache reread, and uses current checkpoints to avoid overwriting a newer recurring sync. No schema change.
+- Counts and exact IDs remain in the same private cache row from the same Steam response. Sol approved this design and the implementation in round 2 after restoring artwork's existing place in the background task queue. Confirmed locked secrets use muted artwork and retain their state after reveal. Earned secrets start revealed. Each page of rows includes secret details so reveal performs no AnyList or Steam read.
+- Twenty-one focused Steam and disposable PostgreSQL tests passed, including early exit, cached and pending-review paths, recurring request counts, overlapping claims, multi-app and silent baseline behavior, private exact status, and the one-statement Overview regression. Production build, Astro check, scoped Ruff and the design detector passed. Next action is deploying to beta and exercising the secret reveal path on desktop and mobile.
+
 ## 2.7.8.5 Game banner delivery
 
 **Status** Planned. GPT-6.2-Sol approved the design direction in one round. Implementation remains in milestone order.

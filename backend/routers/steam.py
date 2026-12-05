@@ -112,15 +112,25 @@ async def owned(db, user_id, connection_id, *, lock=False):
 @router.post('/{connection_id}/background')
 async def background_details(connection_id: int, background: BackgroundTasks, db: DB, viewer: Viewer) -> dict:
     state = await owned(db, viewer.id, connection_id, lock=True)
-    job = await db.scalar(select(SyncJob).where(SyncJob.connection_id == connection_id,
-        SyncJob.user_id == viewer.id, SyncJob.job_type == 'steam_details',
+    if state.imported:
+        raise HTTPException(409, 'This library has already been imported.')
+    job = await queue_details(db, state, background, len(state.library))
+    await db.commit()
+    return {'job_id': job.id}
+
+
+async def queue_details(db, state, background, total):
+    # Both callers hold the connection lock, so the review and early import join one job.
+    job = await db.scalar(select(SyncJob).where(SyncJob.connection_id == state.connection_id,
+        SyncJob.user_id == state.user_id, SyncJob.job_type == 'steam_details',
+        SyncJob.stats['generation'].as_integer() == state.generation,
         SyncJob.status.in_((SyncStatus.pending, SyncStatus.running))).order_by(SyncJob.id.desc()).limit(1))
     if job is None:
-        job = SyncJob(user_id=viewer.id, connection_id=connection_id, source=CollectionSource.steam,
-            job_type='steam_details', status=SyncStatus.pending, total_items=len(state.library))
-        db.add(job); await db.commit()
-        background.add_task(steam_sync.background_details, AsyncSessionLocal, viewer.id, connection_id, job.id)
-    return {'job_id': job.id}
+        job = SyncJob(user_id=state.user_id, connection_id=state.connection_id, source=CollectionSource.steam,
+            job_type='steam_details', status=SyncStatus.pending, total_items=total, stats={'generation': state.generation})
+        db.add(job); await db.flush()
+        background.add_task(steam_sync.background_details, AsyncSessionLocal, state.user_id, state.connection_id, job.id)
+    return job
 
 
 @router.get('/{connection_id}/achievement-progress')
@@ -361,9 +371,13 @@ async def commit_import(connection_id: int, body: ImportSelection, background: B
     state.wishlist = None
     conn = await db.get(MediaServerConnection, connection_id)
     conn.libraries_confirmed = True
-    await db.commit()
     from core.steam_artwork import refresh as refresh_artwork
     background.add_task(refresh_artwork, AsyncSessionLocal, library)
+    if state.sync_achievements and accepted:
+        accepted_ids = set(accepted)
+        if any(game['app_id'] in accepted_ids and steam_sync.progress_pending(game) for game in library):
+            await queue_details(db, state, background, len(accepted))
+    await db.commit()
     skipped = len(selected_ids - existing - state.checkpoints.keys())
     return {'imported': len(created) + wishlist_result['wishlist_added'],
         **(wishlist_result if wishlist else {}), 'selected': sum(app not in existing for app in accepted),

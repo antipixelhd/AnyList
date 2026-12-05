@@ -62,6 +62,8 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
       const progress=completed(row);
       card.toggleAttribute('data-achievement-locked',progress===false);
       card.toggleAttribute('data-achievement-unlocked',progress===true);
+      card.querySelector('.game-achievement-secret')!.setAttribute('aria-label',
+        progress===false?'Reveal locked secret achievement':'Reveal secret achievement');
       card.querySelector('[data-achievement-state]')!.textContent=progress===true?'Unlocked':progress===false?'Locked':row.unlocked?'Saved selection':'';
     }
   };
@@ -94,7 +96,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
       secret.hidden=true;
       if(animate)reveal(body);
     };
-    if(row.hidden&&row.steam_unlocked!==true&&!revealed.has(key)){
+    if(row.hidden&&completed(row)!==true&&!revealed.has(key)){
       body.hidden=true;secret.hidden=false;
       secret.addEventListener('click',()=>{
         revealed.add(key);

@@ -32,44 +32,80 @@ def verified_import_native(evidence):
     return candidate if recent and candidate.isdecimal() and 0 < int(candidate) <= 2147483647 else None
 
 
+def progress_pending(game):
+    return game['achievement_refresh_due'] or game.get('achievement_refreshing')
+
+
+def imported_progress_games(state, apps):
+    return [{'app_id': app, 'playtime_minutes': checkpoint['observed_playtime_minutes'],
+             'last_played': checkpoint.get('last_played')}
+            for app in apps if (checkpoint := state.checkpoints.get(app)) and 'observed_playtime_minutes' in checkpoint]
+
+
 async def background_details(factory, user_id, connection_id, job_id):
     """Owned by the server, so dismissing or leaving the picker cannot stop it."""
     async with factory() as db:
         if not await mark_job_running_unless_cancelled(db, job_id):
             return
         state = await db.get(SteamConnection, connection_id)
-        if state is None or state.user_id != user_id:
+        job = await db.get(SyncJob, job_id)
+        if job is None or job.status != SyncStatus.running:
             return
-        library, native, generation = list(state.library), state.steam_id, state.generation
+        if (state is None or state.user_id != user_id or not allowed(await db.get(User, user_id))
+                or (job.stats or {}).get('generation', state.generation) != state.generation):
+            job.status = SyncStatus.cancelled
+            await db.commit()
+            return
+        native, generation = state.steam_id, state.generation
+        if state.imported:
+            library = imported_progress_games(state, state.selection) if state.sync_achievements else []
+        else:
+            library = list(state.library)
     try:
+        from core.game_work import Priority, work_context
         source = SteamSource(factory)
-        library.sort(key=lambda game: -game['playtime_minutes'])
         async with factory() as db:
             library = await attach_dates(db, library)
-            observed = await steam_cache.read_progress(db, user_id, native, library)
-        observed = [game for game in observed if game.get('steam_app_type') != 'software']
         library = [game for game in library if game.get('steam_app_type') != 'software']
-        pending = [game for game in observed if game['achievement_refresh_due'] or game['achievement_state'] == 'loading' or game.get('achievement_refreshing')]
-        while pending:
-            for offset in range(0, len(pending), 4):
-                await steam_cache.load_progress(factory, user_id, native, pending[offset:offset+4], source)
-                async with factory() as db:
-                    await raise_if_cancelled(db, job_id)
-                    job = await running_job(db, job_id)
-                    job.processed_items = min(len(library)-len(pending)+offset+4, len(library))
-                    await db.commit()
+        library.sort(key=lambda game: -game['playtime_minutes'])
+        while library:
             async with factory() as db:
                 observed = await steam_cache.read_progress(db, user_id, native, library)
-            pending = [game for game in observed if game['achievement_refresh_due'] or game['achievement_state'] == 'loading' or game.get('achievement_refreshing')]
-            if pending:
+            pending = [game for game in observed if progress_pending(game)]
+            if not pending:
+                break
+            requests = 0
+            while pending:
+                async with factory() as db:
+                    job = await running_job(db, job_id)
+                    state = await db.get(SteamConnection, connection_id)
+                    if not state or state.generation != generation:
+                        job.status = SyncStatus.cancelled
+                        await db.commit()
+                        return
+                    if state.imported:
+                        # A regular sync may have published a newer library observation.
+                        library = imported_progress_games(state, state.selection) if state.sync_achievements else []
+                        current = {game['app_id']: game for game in library}
+                        pending = [current[game['app_id']] for game in pending if game['app_id'] in current]
+                    batch, pending = pending[:4], pending[4:]
+                    job.total_items = len(library)
+                    job.processed_items = len(library) - len(pending) - len(batch)
+                    await db.commit()
+                if batch:
+                    with work_context(Priority.CONNECTION, f'user:{user_id}', replace=True):
+                        _, claimed = await steam_cache.load_progress(factory, user_id, native, batch, source, read_back=False)
+                    requests += claimed
+            if not requests:
                 await asyncio.sleep(1.5)
         async with factory() as db:
             await game_tracking.lock_owner(db, user_id)
             state = await db.get(SteamConnection, connection_id, with_for_update=True)
-            if state and state.generation == generation and state.imported:
+            job = await running_job(db, job_id)
+            if state and state.generation == generation and state.imported and state.sync_achievements:
+                library = imported_progress_games(state, state.selection)
                 games = await steam_cache.read_progress(db, user_id, native, library)
                 await apply_games(db, state, games, state.selection)
-            job = await running_job(db, job_id)
             job.status = SyncStatus.completed
             job.processed_items = job.total_items = len(library)
             await db.commit()

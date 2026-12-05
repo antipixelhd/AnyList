@@ -66,7 +66,7 @@ async def read_progress(db, user_id, steam_id, games):
     return result
 
 
-async def load_progress(factory, user_id, steam_id, games, source):
+async def load_progress(factory, user_id, steam_id, games, source, *, read_back=True):
     """Claim bounded missing reads; provider failures never invalidate the library."""
     if not games:
         return [], 0
@@ -112,8 +112,10 @@ async def load_progress(factory, user_id, steam_id, games, source):
             await db.commit()
         await publish_totals(factory, {app: value['achievement_total'] for app, value in results.items()
             if value is not None and value.get('achievement_total') is not None})
-    async with factory() as db:
-        return await read_progress(db, user_id, steam_id, games), len(due)
+    if read_back:
+        async with factory() as db:
+            return await read_progress(db, user_id, steam_id, games), len(due)
+    return [], len(due)
 
 
 async def save_public(factory, games, *, release_checked=False):

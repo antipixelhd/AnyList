@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import delete, select, text, func
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from starlette.background import BackgroundTasks
 
 import test_games_pg as fixture
 from core import steam_sync
@@ -591,6 +592,58 @@ class SteamDatabaseTests(unittest.IsolatedAsyncioTestCase):
         details = await self.client.get(f'/connections/steam/{self.id}/achievement-progress')
         self.assertEqual(details.status_code, 200, details.text)
         self.assertTrue(all(row['achievement_state'] == 'ready' for row in details.json()['games']))
+
+    async def test_early_import_queues_only_selected_due_exact_progress_after_response(self):
+        from core.steam import achievement_data
+        self.source.achievements.side_effect = lambda *_: achievement_data({'playerstats': {
+            'success': True, 'achievements': [{'apiname': 'SECRET', 'achieved': 1}, {'apiname': 'A2', 'achieved': 0}],
+        }})
+        await self.connect()
+        await self.progress(['1245620'])
+        calls = []
+        add_task = BackgroundTasks.add_task
+
+        def capture(tasks, function, *args, **kwargs):
+            if function is steam_sync.background_details:
+                calls.append(args)
+            else:
+                add_task(tasks, function, *args, **kwargs)
+
+        with patch.object(BackgroundTasks, 'add_task', capture):
+            result = await self.client.post(f'/connections/steam/{self.id}/import',
+                json={'generation': 1, 'selected_apps': ['1245620', '20']})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['selected'], 2)
+        self.assertEqual(len(calls), 1)
+        self.source.achievements.assert_awaited_once()
+        await steam_sync.background_details(*calls[0])
+        self.assertEqual([call.args[-1] for call in self.source.achievements.await_args_list], ['1245620', '20'])
+        async with self.Session() as db:
+            flags = dict((await db.execute(select(SteamPlayerGame.app_id, SteamPlayerGame.achievement_flags))).all())
+            self.assertEqual(flags, {'1245620': {'SECRET': 1, 'A2': 0}, '20': {'SECRET': 1, 'A2': 0}})
+        self.assertEqual((await self.sync())['achievement_requests'], 0)
+        self.assertEqual(self.source.achievements.await_count, 2)
+
+    async def test_early_import_joins_review_job_and_narrows_pending_games(self):
+        await self.connect()
+        path = f'/connections/steam/{self.id}'
+        calls = []
+        add_task = BackgroundTasks.add_task
+
+        def capture(tasks, function, *args, **kwargs):
+            if function is steam_sync.background_details:
+                calls.append(args)
+            else:
+                add_task(tasks, function, *args, **kwargs)
+
+        with patch.object(BackgroundTasks, 'add_task', capture):
+            self.assertEqual((await self.client.post(path+'/background')).status_code, 200)
+            result = await self.client.post(path+'/import', json={'generation':1,'selected_apps':['1245620']})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(len(calls), 1)
+        self.source.achievements.assert_not_awaited()
+        await steam_sync.background_details(*calls[0])
+        self.source.achievements.assert_awaited_once_with('76561198000000000', '1245620')
 
     async def asyncSetUp(self):
         await fixture.GamesDatabaseTests.asyncSetUp(self)
