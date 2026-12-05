@@ -59,6 +59,7 @@ export type DetailMedia = EditorTitle & {
   game_info?:import('./game-info-data').GameInfo|null;
   image_status?: {state:string;error?:string|null;retry_after?:number};
   background_status?: {state:string;error?:string|null;retry_after?:number};
+  game_banner?: {binding:string;animation?:string|null;until?:number};
   backdrop_fallback?:string;
   backdrop_mobile?:string;
   backdrop_fallbacks?:string[];

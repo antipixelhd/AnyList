@@ -793,6 +793,13 @@
 - [Candidate `7ad63b89`](https://github.com/antipixelhd/AnyList/commit/7ad63b8961b71811556923863106532a035b522f) [deployed to beta](https://github.com/antipixelhd/AnyList/actions/runs/47552517549). The [deployed checks](2.7.8.5-banner-evidence.md#deployed-beta-verification) confirmed selected-image requests, cold and warm metadata counts, reduced motion, current pins across isolated browser contexts, pin cleanup, and nonzero scroll restoration on the authenticated game and profile at both widths. An actual test-account pin and unpin each added zero optional background reads after opening the gallery. No migration was required.
 - Owner inspection. Sign in on desktop and open [Elden Ring](https://beta.anylist.win/games/194). In **Banner settings**, turn on **Use animated banner** and reload. Expect the animation to be the first visible banner. Switch animation off, turn on **Cycle banners**, and reload. Expect the next banner without a flash of the previous image. To check precedence, open **Expand artwork**, select an image and choose **Use for this game**. Reload and expect that image to stay selected until **Use automatic banner** is chosen. After explicit owner approval, record 2.7.8.5 complete and begin [2.7.9](2.7-home.md#279-movie-and-series-refresh-gating) with the existing warm movie/series eligibility-read baseline.
 
+### 2.7.8.5 follow-up · Cold animation
+
+**Status** In progress. The owner confirmed the deployed interactions and requested a follow-up for cold animated visits before moving to 2.7.9.
+
+- The [cold animation evidence](2.7.8.5-banner-evidence.md#cold-animation-follow-up) traces browser, AnyList and provider work separately. The deployed Elden Ring reference requested the animation only. Its cold browser waited for one optional metadata response before downloading the 24.24 MB image. Sol chose demand-driven publication of the selected reference. Next action is implementation review and beta deployment of the follow-up.
+- Eighty focused frontend checks, twelve backend checks, a production build, Astro check and scoped Ruff passed. GPT-6.2-Sol approved implementation in round 2 after checking animated cycle fallback, late gallery recovery and isolated publication during lock contention. The new observation uses the existing catalogue column, so there is no migration. Next action is to deploy and verify a first animation demand followed by a fresh browser session on beta.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.

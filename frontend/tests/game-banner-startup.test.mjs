@@ -28,6 +28,10 @@ function fixture(options = {}) {
     gameBannerVisit(() => localStorage, key, false, false, '', undefined).remember(first, [first, second]);
   }
   if (options.scenes) root.dataset.gameBannerScenes = JSON.stringify(options.scenes);
+  if (options.prepared) {
+    root.dataset.gameBannerAnimation = options.prepared.animation ?? '';
+    root.dataset.gameBannerUntil = String(options.prepared.until);
+  }
   if (options.pinned) root.querySelector = () => null;
   const context = {localStorage, matchMedia: query => ({matches: query.includes('650') ? !!options.mobile : !!options.reduced}),
     document: {currentScript: {closest: () => root}}};
@@ -56,6 +60,20 @@ test('mobile uses prepared scenes and reduced motion uses static artwork', () =>
   const reduced = fixture({reduced: true, stored: {[key]: '{"animated":true}'}});
   assert.equal(reduced.image.src, primary);
   assert.equal(reduced.stored.get(key), '{"animated":true}');
+});
+
+test('a shared fresh animation supplies the first image in a browser with no game references', () => {
+  const until = Date.now()+60_000;
+  const options = {stored: {'game-banner:viewer:defaults': '{"animated":true}'}, prepared: {animation: first, until}};
+  assert.equal(fixture(options).image.src, first);
+  assert.equal(fixture({...options, reduced:true}).image.src, primary);
+  assert.equal(fixture({...options, mobile:true}).image.src, mobilePrimary);
+  assert.equal(fixture({...options, prepared:{animation:null, until}}).image.src, primary);
+  const expired=fixture({...options, prepared:{animation:first, until:Date.now()-1}});
+  assert.equal(expired.image.src, undefined);
+  assert.equal(expired.root.dataset.gameBannerPending, 'true');
+  const override=fixture({...options, stored:{...options.stored,[key]:'{"animated":false}'}});
+  assert.equal(override.image.src, primary);
 });
 
 test('an incoming account uses its own preferences and a prepared image is assigned once', () => {

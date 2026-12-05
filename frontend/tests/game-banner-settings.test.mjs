@@ -122,21 +122,21 @@ test('a late acquisition cannot replace a successful pin write', async t => {
   assert.deepEqual(output.map(data => data.backdrop), [pin]);
 });
 
-test('a removed cached asset and a new source binding both require fresh references', async t => {
+test('a removed cached asset is skipped and a new source binding needs fresh references', async t => {
   const read = t.mock.method(globalThis, 'fetch', async () => response(cycle));
   const f = fixture(t, {[key]: '{"cycle":true}'});
-  const a = f.mount({...ready, binding: 'steam:10'});
+  const a = f.mount({...ready, seed: {binding: '2:10'}});
   await turn();
-  const b = f.mount({...ready, binding: 'steam:10'});
+  const b = f.mount({...ready, seed: {binding: '2:10'}});
   assert.equal(read.mock.callCount(), 1);
   b.banner.forget(second);
   a.controller.abort(); b.controller.abort();
-  f.mount({...ready, binding: 'steam:10'});
+  const c = f.mount({...ready, seed: {binding: '2:10'}});
+  assert.equal(c.output.at(-1).backdrop, first);
+  assert.equal(read.mock.callCount(), 1);
+  f.mount({...ready, seed: {binding: '2:11'}});
   await turn();
   assert.equal(read.mock.callCount(), 2);
-  f.mount({...ready, binding: 'steam:11'});
-  await turn();
-  assert.equal(read.mock.callCount(), 3);
 });
 
 test('a failed optional request keeps the prepared primary available', async t => {
@@ -167,4 +167,68 @@ test('a provider outage displays the prepared primary during the retry cooldown'
   const {output} = fixture(t, {[key]: '{"animated":true}'}).mount();
   await turn();
   assert.equal(output.at(-1).backdrop, primary);
+});
+
+test('a fresh shared animation starts with an empty browser cache and ignores an older browser miss', async t => {
+  const read = t.mock.method(globalThis, 'fetch', async () => response({...ready, banners: []}));
+  const f = fixture(t, {[key]: '{"animated":true}'});
+  const seed = {binding: '2:10'};
+  const staleBrowser = f.mount({...ready, seed});
+  await turn();
+  assert.equal(staleBrowser.output.at(-1).backdrop, primary);
+  const current = f.mount({...ready, seed: {...seed, animation: first, until: Date.now()+60_000}});
+  assert.equal(current.output.at(-1).backdrop, first);
+  assert.equal(read.mock.callCount(), 1);
+  current.banner.forget(first);
+  const recovered = f.mount({...ready, seed: {...seed, animation: first, until: Date.now()+60_000}});
+  assert.equal(recovered.output.at(-1).backdrop, primary);
+  assert.equal(read.mock.callCount(), 1);
+});
+
+test('first hydration of a missing Steam binding starts animation directly', async t => {
+  const read = t.mock.method(globalThis, 'fetch', async () => response({...cycle, backdrop: first}));
+  const f = fixture(t, {[key]: '{"animated":true}'});
+  const {banner, output} = f.mount({...ready, seed: {binding: '2:'}, primaryPending: true});
+  assert.equal(read.mock.callCount(), 0);
+  assert.deepEqual(output, []);
+  banner.updatePrimary({...ready, game_banner: {binding: '2:10'}});
+  await turn();
+  assert.deepEqual(output.map(data => data.backdrop), [first]);
+  assert.equal(read.mock.calls[0].arguments[0].endsWith('?animated=true'), true);
+});
+
+test('animation plus cycling uses the cycle list and verified empty results use the prepared static', async t => {
+  const read = t.mock.method(globalThis, 'fetch', async () => response(cycle));
+  const f = fixture(t, {[key]: '{"animated":true,"cycle":true}'});
+  const seed = {binding: '2:10', until: Date.now()+60_000};
+  const {output} = f.mount({...ready, seed: {...seed, animation: first}});
+  await turn();
+  assert.equal(output.at(-1).backdrop, first);
+  assert.equal(read.mock.callCount(), 1);
+  const empty = f.mount({...ready, seed: {...seed, animation: null}});
+  assert.equal(empty.output.at(-1).backdrop, primary);
+  assert.equal(read.mock.callCount(), 1);
+});
+
+test('switching to cycling after a failed shared animation can acquire an eligible alternate', async t => {
+  const read = t.mock.method(globalThis, 'fetch', async () => response(cycle));
+  const f = fixture(t, {[key]: '{"animated":true}'});
+  const {banner, output} = f.mount({...ready, seed: {binding: '2:10', animation: first, until: Date.now()+60_000}});
+  banner.forget(first);
+  f.toggle('cycle', true);
+  await turn();
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(output.at(-1).backdrop, second);
+});
+
+test('late gallery fallback fills an empty banner and preserves an available animation', async t => {
+  t.mock.method(globalThis, 'fetch', async () => response({background_status: {state: 'unavailable'}}));
+  const f = fixture(t, {[key]: '{"animated":true}'});
+  const missing = f.mount({});
+  await turn();
+  missing.banner.updateFallback(primary);
+  assert.equal(missing.output.at(-1).backdrop, primary);
+  const selected = f.mount({seed: {binding: '2:10', animation: first, until: Date.now()+60_000}});
+  selected.banner.updateFallback(primary);
+  assert.deepEqual(selected.output.map(data => data.backdrop), [first]);
 });

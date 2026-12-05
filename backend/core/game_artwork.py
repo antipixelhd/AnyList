@@ -1,18 +1,22 @@
 """Optional SteamGridDB artwork, shared durably and fetched only on exposure."""
 import asyncio
+import logging
 import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from sqlalchemy import case, select
+from sqlalchemy.exc import SQLAlchemyError
 
-from core.artwork_freshness import artwork_expiry, saved_expiry
+from core.artwork_freshness import artwork_expiry, cache_time, saved_expiry
 from core.catalogue_providers import ProviderHTTP, ProviderError
 from core.config import settings
-from models.catalogue import CatalogueIdentity
+from models.catalogue import CatalogueEntity, CatalogueIdentity
 
 VERSION=2
 BANNER_ARTWORK_IDS = '_artwork_ids'
+ANIMATED_HERO = 'steamgriddb_animated_hero'
+log = logging.getLogger(__name__)
 
 
 def now():
@@ -107,14 +111,55 @@ async def retrieve(http,app,kind):
     return candidates(raw['data'],kind)
 
 
+def artwork_apps(work, identities):
+    apps=sorted({row.external_id for row in identities if row.namespace=='steam.app'
+        and row.external_id.isascii() and row.external_id.isdecimal() and 0<int(row.external_id)<=4294967295},key=int)
+    primary=str((work.attributes or {}).get('steam_primary_app_id') or '')
+    return [primary] if primary in apps else apps if len(apps)<=8 else []
+
+
+async def bound_artwork_apps(db, work):
+    identities = await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id == work.id,
+        CatalogueIdentity.namespace == 'steam.app'))
+    return artwork_apps(work, identities)
+
+
+def animation_overview(work, identities):
+    """Project the latest usable animation from the already-loaded game row."""
+    apps = artwork_apps(work, identities)
+    key = f'{VERSION}:'+','.join(apps)
+    saved = (work.game_refresh_observations or {}).get(ANIMATED_HERO, {})
+    expiry = saved_expiry(saved, work.attributes or {}, legacy_days=14)
+    data = {'binding': key}
+    if apps and saved.get('binding') == key and expiry and expiry > now():
+        data.update(animation=asset_url(saved.get('image')), until=int(expiry.replace(tzinfo=timezone.utc).timestamp()*1000))
+    return data
+
+
+async def publish_animation(sessions, work, apps, observation):
+    prior = (work.game_refresh_observations or {}).get(ANIMATED_HERO, {})
+    if prior.get('binding') == observation['binding'] and prior.get('fetched_at', '') >= observation['fetched_at']:
+        return
+    # A busy or merged title must not delay an already available image.
+    try:
+        async with asyncio.timeout(.2), sessions.begin() as writer:
+            current = await writer.get(CatalogueEntity, work.id, with_for_update={'nowait': True})
+            if not current:
+                return
+            observations = current.game_refresh_observations or {}
+            prior = observations.get(ANIMATED_HERO, {})
+            if prior.get('binding') == observation['binding'] and prior.get('fetched_at', '') >= observation['fetched_at']:
+                return
+            if await bound_artwork_apps(writer, current) == apps:
+                current.game_refresh_observations = {**observations, ANIMATED_HERO: observation}
+    except (TimeoutError, SQLAlchemyError) as error:
+        log.debug('Animated hero preparation deferred for %s (%s)', work.id, type(error).__name__)
+
+
 async def images(db,work,kind,*,http=None):
     from core.game_source_cache import GameSourceCache,session_factory
-    identities=list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work.id,
-        CatalogueIdentity.namespace=='steam.app')))
-    apps=sorted({row.external_id for row in identities if row.external_id.isdecimal() and 0<int(row.external_id)<=4294967295},key=int)
-    primary=str((work.attributes or {}).get('steam_primary_app_id') or '')
-    if primary in apps:apps=[primary]
-    if not apps or len(apps)>8:return [],{'state':'unavailable'}
+    apps = await bound_artwork_apps(db, work)
+    if not apps:return [],{'state':'unavailable'}
     key=f'{VERSION}:'+','.join(apps)
     if not settings.steamgriddb_api_key:
         row = await db.scalar(GameSourceCache.query('steamgriddb', 'game_art_'+kind, key))
@@ -154,6 +199,12 @@ async def images(db,work,kind,*,http=None):
         if projection!=previous:
             work.attributes={**(work.attributes or {}),'steamgriddb_hero':projection}
         await db.commit()
+    if kind in ('heroes', 'heroes_animated') and state['state']=='ready' and (observed := cache_time(fetched)):
+        if kind == 'heroes_animated':
+            await publish_animation(factory, work, apps, {'binding': key, 'fetched_at': fetched,
+                'image': values[0]['url'] if values else None})
+        state['banner_until'] = int(expiry(observed).replace(tzinfo=timezone.utc).timestamp()*1000)
+        state['banner_binding'] = key
     return values,state
 
 

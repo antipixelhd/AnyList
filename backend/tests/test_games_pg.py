@@ -232,6 +232,63 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await game_artwork.images(db,work,'heroes',http=http))[0],first)
             self.assertEqual(http.request.await_count,1)
 
+    async def test_animation_acquisition_prepares_overview_without_fetching_static(self):
+        from core import game_artwork
+        from test_game_artwork import asset
+        from sqlalchemy import event
+
+        work_id = self.base
+        background = f'/tracking/games/works/{work_id}/background'
+        cover = asset(99)
+        initial = {'scene_artwork': ['https://images.igdb.com/igdb/image/upload/t_thumb/scene.jpg'],
+            'steam_primary_app_id': '1578650'}
+        async with self.Session.begin() as db:
+            work = await db.get(CatalogueEntity, work_id)
+            work.attributes = {**work.attributes, **initial}
+            db.add(CatalogueIdentity(entity_id=work_id, namespace='steam.app', external_id='1578650', source='igdb'))
+        source = AsyncMock(return_value={'success': True, 'data': [cover]})
+        async def projection():
+            async with self.Session() as db:
+                work = await db.get(CatalogueEntity, work_id)
+                identities = (await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work_id))).all()
+                return game_artwork.animation_overview(work, identities)
+        self.assertNotIn('animation', await projection())
+        statements = []
+        def capture(conn, cursor, statement, params, context, executemany):
+            statements.append(statement)
+        with patch.object(game_artwork.settings, 'steamgriddb_api_key', 'fixture'), patch.object(game_artwork.ProviderHTTP, 'request', source):
+            chosen = (await self.client.get(background, params={'animated': 'true'})).raise_for_status().json()
+            self.assertEqual(chosen['backdrop'], cover['url'])
+            self.assertEqual((await projection())['animation'], cover['url'])
+            self.assertEqual(source.await_count, 1)
+            self.assertEqual(source.call_args.kwargs['params']['types'], 'animated')
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+            try:
+                await self.client.get(background, params={'animated': 'true'})
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+            self.assertEqual(source.await_count, 1)
+            self.assertFalse(any(query.lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE')) for query in statements))
+            async with self.Session.begin() as db:
+                work = await db.get(CatalogueEntity, work_id)
+                work.game_refresh_observations = {}
+            async with self.Session.begin() as locked:
+                await locked.get(CatalogueEntity, work_id, with_for_update=True)
+                still_available = (await self.client.get(background, params={'animated': 'true'})).raise_for_status().json()
+                self.assertEqual(still_available['backdrop'], cover['url'])
+                self.assertNotIn('animation', await projection())
+            self.assertEqual(source.await_count, 1)
+            async with self.Session.begin() as db:
+                work = await db.get(CatalogueEntity, work_id)
+                self.assertNotIn('steamgriddb_hero', work.attributes)
+                work.attributes = {**work.attributes, 'steam_primary_app_id': '1578651'}
+                db.add(CatalogueIdentity(entity_id=work_id, namespace='steam.app', external_id='1578651', source='igdb'))
+            self.assertNotIn('animation', await projection())
+            source.return_value = {'success': True, 'data': []}
+            empty = (await self.client.get(background, params={'animated': 'true'})).raise_for_status().json()
+            self.assertEqual(empty['background_status']['state'], 'ready')
+            self.assertIsNone((await projection())['animation'])
+
     async def test_steamgriddb_failure_preserves_stale_artwork_and_cools_down(self):
         from core import game_artwork
         from core.catalogue_providers import ProviderError

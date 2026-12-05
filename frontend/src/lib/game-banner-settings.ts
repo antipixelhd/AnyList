@@ -7,11 +7,12 @@ type Background = {
   pinned_banner?: string | null;
   pinned_banner_artwork_id?: string | null;
   banner_artwork_ids?: Record<string, string>;
-  background_status?: DetailLoadState;
+  background_status?: DetailLoadState & {banner_binding?:string;banner_until?:number};
   banners?: string[];
   cycle_banners?: string[];
 };
-type InitialBanner = Background & {binding?: string; scenes?: string[]; galleryScenes?: string[]; selected?: string};
+type BannerSeed = {binding?: string; animation?: string | null; until?: number};
+type InitialBanner = Background & {seed?: BannerSeed; scenes?: string[]; galleryScenes?: string[]; selected?: string; primaryPending?: boolean};
 
 export function mountGameBannerSettings(root: HTMLElement, id: number, viewer: string, signal: AbortSignal,
   apply: (data: Background) => void, mobile = false, initial: InitialBanner = {}) {
@@ -27,9 +28,14 @@ export function mountGameBannerSettings(root: HTMLElement, id: number, viewer: s
       } catch { memory.set(name, value); }
     },
   };
-  const localScenes = mobile && initial.backdrop ? initial.scenes : undefined;
-  const resolveVisit = () => gameBannerVisit(() => storage, key, mobile, !!motion?.matches, initial.binding, localScenes);
+  let seed = initial.seed;
+  let primaryPending = !!initial.primaryPending;
+  let localScenes = mobile && initial.backdrop ? initial.scenes : undefined;
+  let galleryScenes = initial.galleryScenes;
+  const resolveVisit = () => gameBannerVisit(() => storage, key, mobile, !!motion?.matches, seed?.binding, localScenes, seed);
   let visit = resolveVisit();
+  let waitingForChoice = false;
+  let selectedBanner: string | undefined;
   const cycleOnEntry = visit.settings.cycle;
   let advanced = false, cycleChoice = initial.selected, pin = initial.pinned_banner || null;
   let pinnedArtworkId = initial.pinned_banner_artwork_id;
@@ -56,6 +62,8 @@ export function mountGameBannerSettings(root: HTMLElement, id: number, viewer: s
 
   function show(references = visit.available, gallery?: Background) {
     const selected = pin || visit.choose(references, primary, cycleChoice);
+    selectedBanner = selected;
+    waitingForChoice = false;
     if (!pin && visit.settings.cycle && references?.cycle.includes(selected)) {
       cycleChoice = selected;
       if (cycleOnEntry && !advanced) {
@@ -91,7 +99,10 @@ export function mountGameBannerSettings(root: HTMLElement, id: number, viewer: s
         const retry = ['pending', 'deferred'].includes(data.background_status?.state || '');
         const animation = animated ? detailHeroArtwork(data.banners?.[0], 'direct')?.src : undefined;
         const cycle = bannerReferences(data.cycle_banners);
-        const references = settled ? visit.remember(animation, cycle) : {animation, cycle};
+        const {banner_binding, banner_until} = data.background_status ?? {};
+        const references = settled && (!animated || data.background_status?.state === 'ready')
+          && (!banner_binding || banner_binding === seed?.binding)
+          ? visit.remember(animation, cycle, banner_until) : visit.filter(animation, cycle);
         if (!pin && (!animated || !animation) && data.backdrop) {
           primary = data.backdrop;
           primaryReady = settled;
@@ -115,13 +126,14 @@ export function mountGameBannerSettings(root: HTMLElement, id: number, viewer: s
   }
 
   function resolve() {
+    waitingForChoice = visit.automatic && !pin && !visit.available;
     const gallery = galleries.get(visit.mode);
     if (gallery) {
-      show({animation: visit.animated ? detailHeroArtwork(gallery.banners?.[0], 'direct')?.src : undefined,
-        cycle: bannerReferences(gallery.cycle_banners)}, gallery);
+      show(visit.filter(visit.animated ? detailHeroArtwork(gallery.banners?.[0], 'direct')?.src : undefined,
+        bannerReferences(gallery.cycle_banners)), gallery);
     } else if (pin || visit.automatic && visit.available || !visit.automatic && primary && primaryReady) {
       show();
-    } else void read();
+    } else if (!visit.animated || !primaryPending || seed?.binding && !seed.binding.endsWith(':')) void read();
   }
 
   for (const input of controls) {
@@ -151,10 +163,31 @@ export function mountGameBannerSettings(root: HTMLElement, id: number, viewer: s
   resolve();
   return {
     load() {
-      if (localScenes) show(visit.available, {banners: initial.galleryScenes ?? localScenes});
+      if (localScenes) show(visit.available, {banners: galleryScenes ?? localScenes});
       return localScenes || galleries.has(visit.mode) ? Promise.resolve() : read();
     },
     forget: (url: string) => resolveVisit().forget(url),
+    updateFallback(backdrop?: string, mobileBackdrop?: string) {
+      primary = (mobile ? mobileBackdrop || backdrop : backdrop) || primary;
+      if (primary && !selectedBanner && !waitingForChoice && !request) show();
+    },
+    updatePrimary(data: Background & {game_banner?: BannerSeed; backdrop_mobile?: string; backdrop_fallbacks?: string[]}) {
+      primaryPending = false;
+      primary = (mobile ? data.backdrop_mobile || data.backdrop : data.backdrop) || primary;
+      primaryReady = !!primary && (mobile || ['ready', 'unavailable'].includes(data.background_status?.state || ''));
+      if (mobile && data.backdrop_fallbacks) {
+        galleryScenes = data.backdrop_fallbacks;
+        localScenes = bannerReferences(galleryScenes);
+      }
+      if (data.game_banner && data.game_banner.binding !== seed?.binding) {
+        galleries.clear();
+        cycleChoice = undefined;
+        stop();
+      }
+      seed = data.game_banner ?? seed;
+      visit = resolveVisit();
+      resolve();
+    },
   };
 }
 

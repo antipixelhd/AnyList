@@ -111,6 +111,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
 
         from core import game_read_model, related_read_model
         from core.config import settings
+        from core.game_artwork import ANIMATED_HERO, VERSION
         from core.game_info import GameInfo, view as info_view
         from core.game_imdb_enrichment import GameIMDbEnrichment, JOB, request, snapshot
         from core.game_metadata import GameMetadata
@@ -165,7 +166,12 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             prices = SimpleNamespace(steam_prices=AsyncMock(return_value=source_price()))
             self.assertEqual((await catalogue.refresh_prices(db, prices, self.base, '1245620', 'DE'))['status'], 'updated')
         self.assertTrue(await game_read_model.build(self.engine, self.base))
+        banner = 'https://cdn2.steamgriddb.com/hero/animated.webp'
         async with self.Session.begin() as db:
+            work = await db.get(CatalogueEntity, self.base)
+            work.game_refresh_observations = {**(work.game_refresh_observations or {}), ANIMATED_HERO: {
+                'binding': f'{VERSION}:1245620', 'fetched_at': now().isoformat(), 'image': banner,
+            }}
             dependencies = await observe_sources(db, {Source('entity', self.base)})
             self.assertTrue(await publish(db, related_read_model.document_key(True, self.base), dependencies,
                 {'relations': [], 'similar': [{'id': 42, 'type': 'series', 'url': '/title/42', '_anime': True}]}))
@@ -204,6 +210,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             mapper.assert_not_awaited()
             self.assertEqual(all_sql, documents)
             self.assertEqual(len(all_sql), 1)
+            self.assertEqual(first['game_banner']['animation'], banner)
             self.assertEqual(first['prices'][0]['current']['amountInt'], 549)
             self.assertEqual(first['completion_estimates']['main_story_seconds'], 3600)
             self.assertEqual(first['game_ratings']['critic']['score'], 94)

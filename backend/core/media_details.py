@@ -349,9 +349,11 @@ async def game_primary_details(db, work):
     identities = list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id == work.id,
         CatalogueIdentity.namespace == 'steam.app')))
     from core.game_children import has_children
+    from core.game_artwork import animation_overview
     from core.game_edition_sources import steam_store
     _, app = await steam_store(db, work, identities)
-    return {**primary_details(work), 'has_game_children':await has_children(db,work), 'steam_app_id':app,
+    return {**primary_details(work), 'game_banner':animation_overview(work, identities),
+        'has_game_children':await has_children(db,work), 'steam_app_id':app,
         'sources':game_source_links(work,sources,identities,app=app), 'releases':await game_releases(db, work)}
 
 
@@ -382,6 +384,7 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
     if work.kind == 'game':
         from core.game_types import capabilities
         from core.game_edition_sources import steam_store
+        from core.game_artwork import animation_overview
         from core import game_tracking
         from core.game_children import has_children
         caps = capabilities(work.attributes)
@@ -406,6 +409,8 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
             'entry': state.model_dump(mode='json') if state and state.listed else None,
             'favorite': bool(state and state.favorite),
             'tracking_available': caps.independent or (caps.expansion_page and base is not None)}
+        if viewer_id:
+            personal['game_banner'] = animation_overview(work, identities)
         if viewer_id and personal['tracking_available']:
             from core.game_activity import social_people
             friends = overview_friends if overview_friends is not None else await social_people(db, viewer_id, work.id, rated_following=True)

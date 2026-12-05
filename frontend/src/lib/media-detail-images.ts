@@ -53,7 +53,7 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
   }
   const artworkLimit=info.type==='game'?Infinity:10;
   const posterLimit=info.type==='game'?Infinity:10;
-  let gameBannerSelected:string|undefined;
+  let gameBannerSettings:ReturnType<typeof mountGameBannerSettings>|undefined;
   const imagePath=info.type==='game'?`/api/proxy/tracking/games/works/${info.id}`:`/api/proxy/tracking/title/${info.id}`;
   const galleries:Galleries&{hero:string[]}={posters:uniqueDetailImages(info.posters||[],posterLimit),artwork:uniqueDetailImages(info.artwork||[],artworkLimit),hero:initialHero?[initialHero]:[]};
   const galleryLimit=standalone&&!standalone.logo?5:10;
@@ -403,7 +403,8 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
         if(coverImage&&imageKey(coverImage.src)!==imageKey(primary))applyResponsiveArtwork(coverImage,primary,{size:'w500',sizes:coverImage.sizes||'(max-width:650px) 108px, 210px',route:'auto'});
       }
       fallback=data.backdrop_fallback||fallback;
-      paintHero(info.type==='game'&&gameBannerSelected?gameBannerSelected:mobileGameHero?data.backdrop_mobile||data.backdrop:data.backdrop);
+      if(gameBannerSettings)gameBannerSettings.updateFallback(data.backdrop,data.backdrop_mobile);
+      else paintHero(mobileGameHero?data.backdrop_mobile||data.backdrop:data.backdrop);
       if(!standalone)publishDetailArtwork(editorStore,info,{poster:primary});
       paintPreview();
       const grid=root.querySelector<HTMLElement>('[data-detail-artwork-grid]');
@@ -433,6 +434,7 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
     const data=(event as CustomEvent).detail;
     if(signal.aborted||info.type!=='game'||data?.type!=='game'||data.id!==info.id)return;
     previewInfo=data.artwork_preview;info.backdropFallbacks=data.backdrop_fallbacks||info.backdropFallbacks;
+    gameBannerSettings?.updatePrimary(data);
     applyImages({...data,
       posters:uniqueDetailImages([...(data.posters||[]),...galleries.posters]),
       artwork:uniqueDetailImages(data.artwork||galleries.artwork,artworkLimit),image_status:{state:'ready'}});
@@ -444,6 +446,7 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
       if(empty&&focused)root.querySelector<HTMLButtonElement>('[data-detail-tab="overview"]')?.focus({preventScroll:true});
     }
   },{signal});
+  root.addEventListener('anylist:game-primary-unavailable',()=>gameBannerSettings?.updatePrimary({}),{signal});
   const resource=detailBackground<Galleries&{artwork_preview?:{image?:string;thumbnail?:string};image_status?:DetailLoadState}>(standalone?.imagesPath||`${imagePath}/images`,signal,data=>{
     if(info.type==='game'&&data.artwork_preview)previewInfo=data.artwork_preview;
     return applyImages(data);
@@ -471,7 +474,6 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
     },()=>{});
   loadPreview=()=>previewResource.load();
   if(pending)applyImages({...galleries,image_status:{state:'pending'}});
-  let gameBannerSettings:ReturnType<typeof mountGameBannerSettings>|undefined;
   if(initialHero&&!(info.type==='game'&&info.heroAvailable))paintHero(initialHero);
   if(info.heroAvailable){
     // One preview is visible content; full gallery analysis still waits for intent.
@@ -511,7 +513,6 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
   if(info.type==='game'&&info.heroAvailable)gameBannerSettings=mountGameBannerSettings(root,info.id,String(info.bannerViewer||''),signal,data=>{
     gameBannerResolving=false;
     gameBannerKnown=true;gamePinnedBanner=data.pinned_banner||null;
-    gameBannerSelected=data.backdrop;
     Object.assign(bannerArtworkIds,data.banner_artwork_ids);
     artworkActions(data.pinned_banner||'',data.pinned_banner_artwork_id||undefined);
     const selected=active==='hero'?galleries.hero[current]:undefined;
@@ -521,9 +522,11 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
     if(lightbox.open&&active==='hero')showImage(Math.max(0,galleries.hero.findIndex(url=>imageKey(url)===imageKey(selected||''))));
   },mobileGameHero,{backdrop:defaultHero,pinned_banner:info.pinnedBanner,
     pinned_banner_artwork_id:info.pinnedBannerArtworkId,background_status:info.backgroundStatus,
-    binding:root.dataset.gameBannerBinding,selected:root.dataset.gameBannerInitial,
+    seed:{binding:root.dataset.gameBannerBinding,
+      animation:root.dataset.gameBannerAnimation===undefined?undefined:root.dataset.gameBannerAnimation||null,
+      until:Number(root.dataset.gameBannerUntil)},selected:root.dataset.gameBannerInitial,
     scenes:root.dataset.gameBannerScenes?JSON.parse(root.dataset.gameBannerScenes):undefined,
-    galleryScenes:info.backdropFallbacks});
+    galleryScenes:info.backdropFallbacks,primaryPending:info.gamePrimaryPending});
   if(info.heroAvailable&&info.type!=='game'){
     const background=detailBackground<Partial<Galleries>&{artwork_preview?:{image?:string;thumbnail?:string};backdrop?:string;backdrop_fallback?:string;background_status?:DetailLoadState}>(
       `${imagePath}/background`,signal,data=>{

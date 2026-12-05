@@ -1,5 +1,5 @@
 /** Shared by the parser-time hero and the mounted settings. Keep this function self-contained. */
-export function gameBannerVisit(storage, key, mobile, reducedMotion, binding = '', scenes) {
+export function gameBannerVisit(storage, key, mobile, reducedMotion, binding = '', scenes, prepared) {
   const viewerKey = key.slice(0, key.lastIndexOf(':'));
   const defaultsKey = `${viewerKey}:defaults`;
   const read = (name, fallback) => {
@@ -22,9 +22,16 @@ export function gameBannerVisit(storage, key, mobile, reducedMotion, binding = '
   const storageKey = 'game-banner:references:v1';
   const slot = `${key}:${mode}:${binding}`;
   const isImage = value => typeof value === 'string' && value.startsWith('https://') && value.length <= 2048;
+  const failedKey = 'game-banner:failed:v1';
+  const failed = () => {
+    const stored = read(failedKey, []);
+    const now = Date.now();
+    return Array.isArray(stored) ? stored.slice(0, 24).filter(row => isImage(row?.url) && row.until > now) : [];
+  };
+  const rejected = new Set(automatic ? failed().map(row => row.url) : []);
   const references = (animation, cycle) => ({
-    animation: isImage(animation) ? animation : undefined,
-    cycle: Array.isArray(cycle) ? cycle.slice(0, 6).filter(isImage) : [],
+    animation: isImage(animation) && !rejected.has(animation) ? animation : undefined,
+    cycle: Array.isArray(cycle) ? cycle.slice(0, 6).filter(url => isImage(url) && !rejected.has(url)) : [],
   });
   const entries = () => {
     const stored = read(storageKey, []);
@@ -33,8 +40,13 @@ export function gameBannerVisit(storage, key, mobile, reducedMotion, binding = '
       typeof row?.slot === 'string' && row.until > now && row.until <= now + 15 * 60_000) : [];
   };
   const saved = automatic && !Array.isArray(scenes) ? entries().find(row => row.slot === slot) : undefined;
-  const available = mobile && Array.isArray(scenes) ? references(undefined, scenes)
-    : saved ? references(saved.animation, saved.cycle) : undefined;
+  const confirmed = animated && prepared?.until > Date.now() ? prepared : undefined;
+  const savedCycle = !confirmed || confirmed.animation === saved?.animation ? saved?.cycle : undefined;
+  let available;
+  if (mobile && Array.isArray(scenes)) available = references(undefined, scenes);
+  else if (confirmed && (!settings.cycle || confirmed.animation === null || savedCycle)) {
+    available = references(confirmed.animation, savedCycle);
+  } else if (!confirmed && saved) available = references(saved.animation, saved.cycle);
 
   return {
     settings, animated, automatic, mode, available,
@@ -54,18 +66,19 @@ export function gameBannerVisit(storage, key, mobile, reducedMotion, binding = '
       write(key, currentOverrides);
       write(defaultsKey, {...flags(read(defaultsKey, {})), [name]: checked});
     },
-    remember(animation, cycle) {
+    remember(animation, cycle, until = Infinity) {
       const next = references(animation, cycle);
       if (!Array.isArray(scenes)) {
-        write(storageKey, [{slot, until: Date.now() + 15 * 60_000, ...next},
+        write(storageKey, [{slot, until: Math.min(until, Date.now() + 15 * 60_000), ...next,
+          animation: isImage(animation) ? animation : undefined},
           ...entries().filter(row => row.slot !== slot)].slice(0, 24));
       }
       return next;
     },
+    filter: references,
     forget(url) {
-      if (available?.animation === url || available?.cycle.includes(url)) {
-        write(storageKey, entries().filter(row => row.slot !== slot));
-      }
+      if (!automatic || !isImage(url)) return;
+      write(failedKey, [{url, until: Date.now() + 15 * 60_000}, ...failed().filter(row => row.url !== url)].slice(0, 24));
     },
   };
 }
@@ -78,8 +91,11 @@ export function prepareGameBanner(root, select) {
   const mobile = matchMedia('(max-width:650px)').matches;
   const fallback = mobile && image.dataset.mobile || image.dataset.desktop;
   const scenes = mobile && root.dataset.gameBannerScenes ? JSON.parse(root.dataset.gameBannerScenes) : undefined;
+  const prepared = root.dataset.gameBannerAnimation === undefined ? undefined : {
+    animation: root.dataset.gameBannerAnimation || null, until: Number(root.dataset.gameBannerUntil),
+  };
   const visit = select(() => localStorage, root.dataset.gameBannerKey, mobile,
-    matchMedia('(prefers-reduced-motion: reduce)').matches, root.dataset.gameBannerBinding, scenes);
+    matchMedia('(prefers-reduced-motion: reduce)').matches, root.dataset.gameBannerBinding, scenes, prepared);
   if (visit.automatic && !visit.available) {
     root.dataset.gameBannerPending = 'true';
     return;
