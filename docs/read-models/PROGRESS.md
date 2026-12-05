@@ -774,6 +774,10 @@
 - [Candidate `4cf9208c`](https://github.com/antipixelhd/AnyList/commit/4cf9208c) is active on both beta services with the existing `mt130_steam_achievement_flags` schema. The isolated first-import fixture made no synchronous achievement call, reused one fresh selection, fetched one missing selection in the worker, skipped the declined game and sent zero calls on the next unchanged sync. Desktop and mobile with controlled signed player flags displayed the earned secret immediately and kept the locked secret dimmed before and after a reveal that sent zero additional Achievements requests. The public control showed no personal status. Evidence and replays are in the VPS archive at `~/.local/share/anylist-stress-evidence/read-models/steam-import-exact-4cf9208c/`, manifest `9630a67bff3c32c3f7fb4daf9295221788fbeb37e2693b8833c93cf79ba2b1e0`.
 - Owner inspection. Finish a first Steam import before its review counts settle, or use an already linked game with both earned and unearned secrets after its next due Steam refresh. Open the game's Achievements tab, such as [Elden Ring](https://beta.anylist.win/games/194?tab=achievements). Expect earned secrets to be visible and locked secrets to remain dimmed after a manual reveal. After explicit approval of the follow-up, begin the 2.7.8.5 banner baseline comparison.
 
+#### Import notification cleanup
+
+**Status** In progress. A completed import could leave the existing resume notice in the browser's notification snapshot. Streaming and Steam completion now emit the same invalidation used by cancellation. The shared store refreshes the inbox and prompt together and discards an in-flight older response. The feed continues filtering terminal drafts. Twenty-three focused frontend tests, the disposable PostgreSQL terminal-state test and the production build passed. Next action is deploying to beta and checking the completion event through the rendered import flow.
+
 ## 2.7.8.5 Game banner delivery
 
 **Status** Planned. GPT-6.2-Sol approved the design direction in one round. Implementation remains in milestone order.

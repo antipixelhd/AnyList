@@ -675,6 +675,7 @@ function init() {
     get<HTMLButtonElement>('later').disabled = true;
     void writes.catch(() => {}).then(() => request<{ imported: number; skipped?: number }>(`/${active!.id}/import`, 'POST', selection))
       .then(async result => {
+        document.dispatchEvent(new Event('media-tracker:notifications-changed'));
         sessionStorage.removeItem(`steam-import:${active!.id}:${active!.generation}`);
         get('review').hidden = true; get('resume').hidden = true; void closeDialog(dialog); active = undefined; await list();
         message(result.imported ? `Imported ${result.imported} ${result.imported === 1 ? 'game' : 'games'}. Steam now uses your account sync schedule.` : 'Steam connected.');

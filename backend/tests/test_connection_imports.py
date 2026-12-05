@@ -525,7 +525,7 @@ class ConnectionDraftDatabaseTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException):
             await update_import_decisions(draft.id, body, self.db, self.user)
 
-    async def test_import_notifications_follow_owner_expiry_and_cancellation(self):
+    async def test_import_notifications_follow_owner_expiry_and_terminal_status(self):
         from datetime import datetime, timedelta
         from core.import_notifications import active_import_events
         await self.stage(progress=[movie()])
@@ -537,9 +537,10 @@ class ConnectionDraftDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('connection=', events[0]['payload']['resolve_url'])
         self.assertEqual(await active_import_events(self.db, self.user.id + 99999, now), [])
         self.assertEqual(await active_import_events(self.db, self.user.id, now + timedelta(days=8)), [])
-        draft.status = 'cancelled'
-        await self.db.flush()
-        self.assertEqual(await active_import_events(self.db, self.user.id, now), [])
+        for status in ('committed', 'cancelled'):
+            draft.status = status
+            await self.db.flush()
+            self.assertEqual(await active_import_events(self.db, self.user.id, now), [])
 
     async def test_connection_stays_blocked_until_owned_handoff_finishes(self):
         from core.connection_imports import onboarding_pending, handoff_connection, release_handoff

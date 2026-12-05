@@ -64,6 +64,31 @@ test('an inbox subscription supersedes an in-flight lightweight response',async(
   badge();inbox();
 });
 
+test('import completion replaces stale resume notices for the inbox and popup',async()=>{
+  const pending=[],notice={id:'import:finished',kind:'import_ready'};
+  const env=environment({
+    seed:{textContent:JSON.stringify({user:'1',snapshot:{results:[notice],pending:1}})},
+    fetch:(url,options)=>new Promise(resolve=>pending.push({url,options,resolve})),
+  });
+  const popup=[],inbox=[];
+  const unsubscribePopup=env.subscribeNotifications(value=>popup.push(value));
+  const unsubscribeInbox=env.subscribeNotifications(value=>inbox.push(value),{full:true});
+  const refreshed=new Promise(resolve=>env.document.addEventListener('anylist:notifications-snapshot',resolve,{once:true}));
+  env.document.dispatchEvent(new Event('media-tracker:notifications-changed'));
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(pending.length,2);
+  assert.equal(pending[0].options.signal.aborted,true);
+  const remaining={id:'import:unfinished',kind:'import_ready'};
+  pending[1].resolve({ok:true,json:async()=>({results:[remaining],pending:1})});
+  await refreshed;
+  pending[0].resolve({ok:true,json:async()=>({results:[notice],pending:1})});
+  await flush();
+  assert.equal(popup[0].results[0].id,notice.id);
+  assert.deepEqual(popup.at(-1).results,[remaining]);
+  assert.deepEqual(inbox.at(-1).results,[remaining]);
+  unsubscribePopup();unsubscribeInbox();
+});
+
 test('SSR data from a different viewer is ignored and session changes reject late responses',async()=>{
   const pending=[];
   const env=environment({seed:seedFor('2'),fetch:(url,options)=>new Promise(resolve=>pending.push({options,resolve}))});

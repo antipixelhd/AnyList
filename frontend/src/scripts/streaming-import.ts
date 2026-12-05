@@ -551,7 +551,8 @@ function mountStreamingImport(app: HTMLElement) {
     const nextAdmissionState = session ? `${session.id}:${session.status}` : checkingConnection ? `connection:${connectionId}:checking` : "";
     if (nextAdmissionState !== admissionState) {
       admissionState = nextAdmissionState;
-      document.dispatchEvent(new CustomEvent('streaming:session-changed'));
+      document.dispatchEvent(new Event(session?.status === 'committed'
+        ? 'media-tracker:notifications-changed' : 'streaming:session-changed'));
     }
     app.dataset.reviewLayout = mobileReview.matches ? 'single' : 'list';
     app.dataset.importStep = String(step);
