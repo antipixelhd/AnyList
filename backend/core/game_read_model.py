@@ -5,7 +5,7 @@ import logging
 import os
 from typing import NamedTuple
 
-from sqlalchemy import func, select, text, true
+from sqlalchemy import case, func, select, text, true
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
 
@@ -26,6 +26,8 @@ _pending = set()
 class ProviderIdentity(NamedTuple):
     namespace: str
     external_id: str
+    source: str | None = None
+    evidence: dict | None = None
 
 
 def enabled():
@@ -38,8 +40,14 @@ def key(work_id):
 
 
 async def read_inputs(db, work_id):
+    from core.game_imdb_bindings import DISPLAY_BINDING_FIELDS
+
+    title = CatalogueIdentity.namespace == 'imdb.title'
+    proof = func.jsonb_build_object(*(item for field in DISPLAY_BINDING_FIELDS
+                                     for item in (field, CatalogueIdentity.evidence[field])))
     bindings = select(func.jsonb_agg(func.jsonb_build_array(
-        CatalogueIdentity.namespace, CatalogueIdentity.external_id))).where(
+        CatalogueIdentity.namespace, CatalogueIdentity.external_id,
+        case((title, CatalogueIdentity.source)), case((title, proof))))).where(
         CatalogueIdentity.entity_id == CatalogueEntity.id).correlate(CatalogueEntity).scalar_subquery()
     document = current_document(key(work_id)).subquery()
     row = (await db.execute(select(CatalogueEntity, bindings, document.c.payload, document.c.revision)

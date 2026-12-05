@@ -23,6 +23,7 @@ JOB='game_credit_job'
 COMPONENT='game_credits'
 PAGE='game_credit_page'
 ACCESS='game_credit_access'
+CREDIT_OBSERVATION = 'imdb_credits'
 DATASET_RETRY_LIMIT = 3
 DATASET_RECHECK_LIMIT = timedelta(days=30)
 _flights={}
@@ -43,6 +44,33 @@ def now():
 def snapshot(kind,key,*,provider='imdb'):
     return select(MetadataSnapshot).where(MetadataSnapshot.provider==provider,
         MetadataSnapshot.kind==kind,MetadataSnapshot.external_id==str(key))
+
+
+def prepared_overview_status(work, identities):
+    from core.game_title_match import SUPPORTED_VERSIONS
+    from core.game_types import capabilities
+
+    observed = (work.game_refresh_observations or {}).get(CREDIT_OBSERVATION)
+    if (not observed or observed['expires_at'] <= now().replace(tzinfo=timezone.utc).timestamp()
+            or observed['access_revision'] != settings.imdb_title_credit_access_revision
+            or not capabilities(work.attributes).searchable):
+        return None
+    titles = [row for row in identities if row.namespace == 'imdb.title']
+    if len(titles) != 1:
+        return None
+    binding = titles[0]
+    proof = binding.evidence or {}
+    roots = {row.external_id for row in identities if row.namespace == 'igdb.game'}
+    native = (work.attributes or {}).get('igdb_id')
+    if (binding.external_id != observed['imdb_id'] or binding.source not in ('reviewed', 'matched', 'wikidata')
+            or proof.get('mapping_state') not in (None, 'active') or proof.get('title_type') != 'videoGame'
+            or binding.source == 'matched' and proof.get('matcher_version') not in SUPPORTED_VERSIONS
+            or proof.get('evidence_revision') != observed['binding_revision']
+            or proof.get('igdb_id') != observed['igdb_id'] or observed['igdb_id'] not in roots
+            or (str(native) != observed['igdb_id'] if native is not None else len(roots) != 1)):
+        return None
+    return {'state': 'ready', 'pending': False, 'complete': True, 'coverage': 'complete',
+            'received': observed['received'], 'total': observed['total'], 'error': None, 'retry_after': 2}
 
 
 async def request(db,work_id,*,kind=JOB,entity_id=None,provider='imdb'):
@@ -425,6 +453,13 @@ class GameIMDbEnrichment:
             job.fetched_at=now()
             job.error_code=None
             job.attempts=0
+            if state['complete']:
+                work.game_refresh_observations = {**(work.game_refresh_observations or {}), CREDIT_OBSERVATION: {
+                    'imdb_id': state['title_id'], 'igdb_id': native, 'binding_revision': state.get('binding_revision'),
+                    'access_revision': settings.imdb_title_credit_access_revision,
+                    'expires_at': job.expires_at.replace(tzinfo=timezone.utc).timestamp(),
+                    'received': state['received'], 'total': state['total'],
+                }}
             await db.commit()
             from core.game_credit_updates import published
             published(db.bind,work_id)

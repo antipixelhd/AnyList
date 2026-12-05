@@ -19,6 +19,7 @@ from core.game_types import capabilities
 from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueCredit, CatalogueRelationship, MetadataSnapshot
 
 BINDING_REVISION='game_binding_revision'
+DISPLAY_BINDING_FIELDS = ('igdb_id', 'mapping_state', 'evidence_revision', 'title_type', 'matcher_version')
 
 
 class GameNotEligible(catalogue.IdentityConflict):

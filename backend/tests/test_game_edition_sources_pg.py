@@ -98,19 +98,75 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = fixture.GamesDatabaseTests.asyncSetUp
     cleanup = fixture.GamesDatabaseTests.cleanup
 
+    async def install_read_model(self):
+        def migrate(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                for version in ('mt108_read_model_foundation', 'mt111_game_detail_sources', 'mt112_game_detail_dlc', 'mt113_game_dlc_cards'):
+                    importlib.import_module('migrations.versions.' + version).upgrade()
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
+
+    async def test_prepared_overview_reuses_complete_credits_until_access_or_binding_changes(self):
+        from core.config import settings
+        from core.game_imdb_enrichment import GameIMDbEnrichment, JOB, request, snapshot
+        from core.game_metadata import GameMetadata
+        from test_game_imdb_enrichment_pg import page
+
+        await self.install_read_model()
+        async with self.Session.begin() as db:
+            work = await db.get(CatalogueEntity, self.base)
+            work.attributes = {**work.attributes, 'igdb_id': '10'}
+            db.add_all([CatalogueIdentity(entity_id=self.base, namespace='igdb.game', external_id='10', source='igdb'),
+                        CatalogueIdentity(entity_id=self.base, namespace='imdb.title', external_id='tt123', source='reviewed',
+                                          evidence={'igdb_id': '10', 'evidence_revision': 'v1', 'title_type': 'videoGame'})])
+            await request(db, self.base)
+
+        source = SimpleNamespace(credits=AsyncMock(return_value=page([], 0)))
+        bindings = SimpleNamespace(source=source, resolve=AsyncMock(return_value={
+            'status': 'bound', 'binding': {'id': 'tt123', 'evidence': {'evidence_revision': 'v1'}}}))
+        self.assertEqual(await GameIMDbEnrichment(self.Session, bindings=bindings).run(self.base), 'ready')
+        statements = []
+
+        def capture(conn, cursor, statement, params, context, many):
+            if JOB in params:
+                statements.append(statement)
+
+        async def overview():
+            statements.clear()
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+            try:
+                response = await self.client.get(f'/catalogue/entities/{self.base}/details')
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()['game_credit_status']
+
+        with (patch.object(GameMetadata, 'ensure', AsyncMock(return_value=({'primary_ready': True}, False))),
+              patch('core.game_background.observe_work', AsyncMock()),
+              patch.object(settings, 'game_detail_read_model', True)):
+            settled = await overview()
+            self.assertEqual((settled['complete'], settled['received'], settled['total']), (True, 0, 0))
+            self.assertFalse(statements)
+            with patch.object(settings, 'imdb_title_credit_access_revision', settings.imdb_title_credit_access_revision + 1):
+                self.assertEqual(await overview(), settled)
+                self.assertEqual(len(statements), 1)
+            async with self.Session.begin() as db:
+                binding = await db.scalar(select(CatalogueIdentity).where(CatalogueIdentity.namespace == 'imdb.title'))
+                binding.evidence = {**binding.evidence, 'mapping_state': 'stale', 'evidence_revision': 'v2'}
+                job = await db.scalar(snapshot(JOB, self.base))
+                job.next_attempt_at = now()
+                job.expires_at = None
+            self.assertTrue((await overview())['pending'])
+            self.assertEqual(len(statements), 1)
+        source.credits.assert_awaited_once()
+
     async def test_prepared_detail_preserves_viewer_state_and_invalidates_changed_artwork(self):
         from core import game_read_model
         from core.config import settings
         from core.game_metadata import GameMetadata
         from core.read_models import read_document
 
-        def migrate(conn):
-            with Operations.context(MigrationContext.configure(conn)):
-                for version in ('mt108_read_model_foundation', 'mt111_game_detail_sources', 'mt112_game_detail_dlc', 'mt113_game_dlc_cards'):
-                    importlib.import_module('migrations.versions.' + version).upgrade()
-
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
+        await self.install_read_model()
         work_id = self.base
         path = f'/catalogue/entities/{work_id}/details'
         async with self.Session.begin() as db:

@@ -345,7 +345,7 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
     if work.kind=='game':
         from core import related_read_model
         from core.game_edition_sources import original_game
-        from core.game_imdb_enrichment import request as request_credits
+        from core.game_imdb_enrichment import prepared_overview_status, request as request_credits
         from core.game_background import observe_work
         from core.game_metadata import GameMetadata
         from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -364,10 +364,10 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
                     raise HTTPException(404, 'Game not found')
                 await authorize_entity(db, work, current_user)
                 loaded_id = work.id
-            if not compact_redirect or work.id == entity_id:
-                credit_state=await request_credits(db,work.id)
             if identities is None:
                 identities=list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work.id)))
+            if not compact_redirect or work.id == entity_id:
+                credit_state=prepared_overview_status(work, identities) or await request_credits(db,work.id)
             attributes = work.attributes
             metadata_status,changed=await service.ensure(db,work,identities=identities,wait_seconds=.25)
             if changed:
