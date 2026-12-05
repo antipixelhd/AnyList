@@ -834,3 +834,11 @@
 - The owner reported that the first-load change in `9cb2cf82` removed the Browse zoom and left the placeholder restart. [`c95ccbdf`](https://github.com/antipixelhd/AnyList/commit/c95ccbdf) gives server-rendered placeholders the Timeline entrance timing and preserves the animation phase when streamed placeholders or poster cards replace them. The typecheck correction in `51347f3d` shipped in the [verified beta deployment](https://github.com/antipixelhd/AnyList/actions/runs/47574242316).
 - The production build, Astro check, and 65 focused tests passed, including [the shimmer handoff regression](../../frontend/tests/browse-loading.test.mjs). Signed-in Chrome checks covered fresh Movies, Series and Games visits, direct Timeline URLs, the in-app Timeline switch, and a Timeline refresh. At desktop and mobile widths the cold entrance progressed from 92% scale and zero opacity to full size and opacity without a second fade. Reduced motion kept the slots fully visible. Refresh can still show placeholders while the results initialize.
 - Next action for the migration is the [2.7.8.5 owner inspection](#2785-follow-up--cold-animation). Begin 2.7.9 only after explicit approval.
+
+## Browse release-status follow-up
+
+**Status** Complete. No separate migration approval applies.
+
+- [`dd5a8bd9`](https://github.com/antipixelhd/AnyList/commit/dd5a8bd9) shipped one Released choice in Games Timeline and preserves release status across Games, Series and Movies. Games and Movies use Released, Series uses Finished, and Upcoming carries across all three. The released Games Timeline keeps its existing API request.
+- The production build, Astro check, and 34 focused tests passed. Signed-in beta Chrome reproduced the duplicate before deployment and confirmed the two expected Timeline choices afterward. Games → Series → Movies → Games, clearing in Grid, Series → Games, and reload all passed. The [tab mapping regression](../../frontend/tests/browse-tabs.test.mjs) and [request shape regression](../../frontend/tests/game-browse-data.test.mjs) cover the corresponding parameters. The benchmark requires a configured disposable PostgreSQL database, which was unavailable.
+- Next action for the migration is the [2.7.8.5 owner inspection](#2785-follow-up--cold-animation).
