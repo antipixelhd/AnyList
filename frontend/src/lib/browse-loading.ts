@@ -64,7 +64,7 @@ export function handoffBrowseSkeletons(source: HTMLElement, cards: Iterable<HTML
     .find(animation => (animation as CSSAnimation).animationName === 'skeleton-shimmer');
   const timing=shimmer?.effect?.getTiming();
   const phase=typeof shimmer?.currentTime==='number' && typeof timing?.duration==='number' && timing.duration
-    ? (shimmer.currentTime - timing.delay) % timing.duration : 0;
+    ? (shimmer.currentTime - (timing.delay ?? 0)) % timing.duration : 0;
   for (const [index, card] of [...cards].entries()) {
     const slot = slots[index];
     card.removeAttribute('data-browse-initial-entrance');
