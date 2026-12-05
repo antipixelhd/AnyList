@@ -1,5 +1,6 @@
 """Prepared series routes use local sources and current viewer/release state."""
 
+import asyncio
 import importlib
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -7,12 +8,13 @@ from unittest.mock import AsyncMock, patch
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import event, select
+from sqlalchemy import delete, event, select, text
 
 from core.config import settings
 from core.movie_read_model import screen_key
 from core.read_models import DocumentKey, read_document
-from core import series_changes
+from core import series_changes, series_read_model, series_release_index
+from core.episode_release import EpisodeRelease
 from core.tracking_episode_persistence import reconcile_native_episodes
 from dependencies import get_current_user
 from models import CatalogueEntity, CatalogueLegacyLink, Media, MediaTranslation, MediaType, Show, WatchEvent
@@ -29,7 +31,7 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
                 for name in ('mt108_read_model_foundation', 'mt109_movie_detail_sources',
-                             'mt110_series_detail_sources'):
+                             'mt110_series_detail_sources', 'mt127_series_release_sources'):
                     importlib.import_module('migrations.versions.' + name).upgrade()
 
         async with self.engine.begin() as conn:
@@ -55,6 +57,7 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
             db.add(WatchEvent(user_id=self.user_id, media_id=first.id, completed=True))
         self.addCleanup(patch.stopall)
         patch.object(settings, 'series_detail_read_model', True).start()
+        patch.object(settings, 'series_release_read_model', True).start()
         self.app.dependency_overrides[get_current_user] = lambda: self.viewer
         self.path = f'/tracking/title/{self.series_id}'
 
@@ -100,6 +103,9 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(document.stale)
         self.assertTrue((await self.season_document(1)).stale)
         self.assertFalse((await self.season_document(2)).stale)
+        async with self.Session() as db:
+            release = await read_document(db, series_release_index.key(self.series_id), allow_stale=False)
+            self.assertEqual(release.revision, 1)
         seasons = (await self.get('/seasons'))['seasons']
         self.assertEqual(seasons[1]['episodes'][0]['image'], '/late.jpg')
         self.assertIsNone(seasons[2]['episodes'][0]['air_date'])
@@ -135,20 +141,146 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
                       season_number=9, episode_number=1, tmdb_data={'tracking_import_released': True}),
             ))
         await self.get('?episodes=false')
-        releases = []
+        await self.get('/seasons')
+        statements = []
 
         def capture(conn, cursor, statement, params, context, executemany):
-            if 'media.show_id =' in statement:
-                releases.append(statement)
+            if statement.lstrip().startswith(('SELECT', 'WITH')):
+                statements.append(statement)
 
         event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
         try:
+            with patch.object(settings, 'series_release_read_model', False):
+                previous = await self.get('?episodes=false')
+                previous_seasons = await self.get('/seasons')
+            reference = list(statements)
+            statements.clear()
             overview = await self.get('?episodes=false')
+            seasons = await self.get('/seasons')
         finally:
             event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
-        self.assertEqual(len(releases), 1)
+        self.assertGreaterEqual(sum('media.show_id =' in sql for sql in reference), 2)
+        self.assertFalse(any('media.show_id =' in sql or 'FROM shows' in sql for sql in statements))
+        self.assertEqual(len(reference) - len(statements), 3)
+        self.assertEqual(previous, overview)
+        self.assertEqual(previous_seasons, seasons)
         self.assertEqual(overview['series_airing']['air_date'], future)
         self.assertEqual(overview['progress_positions'], ['S1E1', 'S9E1'])
+
+    async def test_prepared_release_crosses_airtime_and_date_boundaries_without_publication(self):
+        today = datetime.now(timezone.utc).date()
+        base = datetime(today.year, today.month, today.day, tzinfo=timezone.utc)
+        async with self.Session.begin() as db:
+            media = await db.get(Media, self.series_id)
+            media.status = 'Continuing'
+            media.tmdb_data = {**media.tmdb_data, 'seasons': [
+                {'season_number': 1, 'episode_count': 2, 'air_date': '2024-01-01'},
+                {'season_number': 2, 'episode_count': 1, 'air_date': today.isoformat()}]}
+            media.tvdb_air_schedule = {'time': '16:00', 'zone': 'UTC', 'weekdays': [(today.weekday() - 1) % 7]}
+            episode = await db.get(Media, self.first_id)
+            episode.release_date = today.isoformat()
+            episode.season_number = 2
+            scheduled = await db.scalar(select(Media).where(Media.tvdb_id == 7522))
+            scheduled.season_number = 1
+            scheduled.release_date = (today - timedelta(days=1)).isoformat()
+        moments = (base - timedelta(hours=9), base - timedelta(hours=7), base)
+        expected = [[], ['S1E1'], ['S1E1', 'S2E1']]
+        for instant, positions in zip(moments, expected, strict=True):
+            def clock(schedule):
+                return EpisodeRelease(schedule, today=instant.date(), now=instant)
+
+            with (patch('core.tracking_metadata.EpisodeRelease', side_effect=clock),
+                  patch('core.series_read_model.EpisodeRelease', side_effect=clock),
+                  patch.object(series_release_index, 'EpisodeRelease', side_effect=clock)):
+                self.assertEqual((await self.get('?episodes=false'))['progress_positions'], positions)
+                self.assertEqual((await self.get('/seasons'))['progress_positions'], positions)
+        async with self.Session() as db:
+            document = await read_document(db, series_release_index.key(self.series_id), allow_stale=False)
+            self.assertEqual(document.revision, 1)
+            self.assertEqual(len(document.payload['transitions']), 2)
+
+    async def test_show_rebind_and_episode_correction_invalidate_current_release_and_seasons(self):
+        await self.get('/seasons')
+        async with self.Session.begin() as db:
+            old_show = await db.get(Show, self.show_id)
+            old_show.tvdb_id = None
+            await db.flush()
+            replacement = Show(tvdb_id=44321, title='Corrected binding', canonical_source='tvdb')
+            db.add(replacement)
+            await db.flush()
+            replacement_id = replacement.id
+            episode = await db.get(Media, self.first_id)
+            episode.show_id = replacement_id
+            episode.episode_number = 7
+        async with self.Session() as db:
+            self.assertIsNone(await read_document(db, series_release_index.key(self.series_id), allow_stale=False))
+        self.assertEqual((await self.get('?episodes=false'))['progress_positions'], ['S1E7'])
+        corrected = (await self.get('/seasons'))['seasons'][1]['episodes']
+        self.assertEqual([(row['id'], row['episode_number'], row['watched']) for row in corrected], [(self.first_id, 7, True)])
+        async with self.Session.begin() as db:
+            document = await read_document(db, series_release_index.key(self.series_id), allow_stale=False)
+            self.assertEqual(document.payload['show'], replacement_id)
+            episode = await db.get(Media, self.first_id)
+            episode.release_date = '2099-01-01'
+        self.assertEqual((await self.get('/seasons'))['progress_positions'], [])
+        async with self.Session.begin() as db:
+            await db.execute(delete(Media).where(Media.id == self.first_id))
+        self.assertEqual((await self.get('/seasons'))['seasons'][1]['episodes'], [])
+
+    async def test_release_publish_rejects_a_concurrent_source_change(self):
+        started = asyncio.Event()
+        resume = asyncio.Event()
+        original = series_release_index.observe_sources
+
+        async def hold(*args):
+            observed = await original(*args)
+            started.set()
+            await resume.wait()
+            return observed
+
+        with patch.object(series_release_index, 'observe_sources', side_effect=hold):
+            builder = asyncio.create_task(series_release_index._run_build(self.engine, self.series_id))
+            try:
+                await asyncio.wait_for(started.wait(), 3)
+                self.assertFalse(await series_release_index.build(self.engine, self.series_id))
+                async with self.Session.begin() as db:
+                    episode = await db.get(Media, self.first_id)
+                    episode.release_date = '2099-01-01'
+            finally:
+                resume.set()
+            await asyncio.wait_for(builder, 5)
+        async with self.Session() as db:
+            self.assertIsNone(await read_document(db, series_release_index.key(self.series_id), allow_stale=False))
+        self.assertEqual((await self.get('/seasons'))['progress_positions'], [])
+
+    async def test_partial_season_bundle_reloads_parent_and_episodes_after_concurrent_move(self):
+        await self.get('/seasons')
+        async with self.Session.begin() as db:
+            await db.execute(text("DELETE FROM read_model_documents WHERE namespace='series_season' "
+                                  "AND identity=:show AND variant='2'"), {'show': str(self.show_id)})
+        original = series_read_model.prepared_seasons
+
+        async def move_after_selection(*args):
+            bundle = await original(*args)
+            self.assertFalse(bundle[2])
+            self.assertIn(1, bundle[1])
+            async with self.Session.begin() as db:
+                media = await db.get(Media, self.series_id)
+                media.tmdb_data = {**media.tmdb_data, 'seasons': [
+                    {'season_number': 1, 'episode_count': 0, 'name': 'Corrected first season'},
+                    {'season_number': 2, 'episode_count': 2}]}
+                moved = await db.get(Media, self.first_id)
+                moved.season_number = 2
+                moved.episode_number = 2
+            return bundle
+
+        with patch.object(series_read_model, 'prepared_seasons', side_effect=move_after_selection):
+            corrected = await self.get('/seasons')
+        first, second = corrected['seasons']
+        self.assertEqual(first['name'], 'Corrected first season')
+        self.assertEqual(first['episodes'], [])
+        self.assertEqual(corrected['progress_positions'], ['S2E2'])
+        self.assertEqual([(row['id'], row['watched']) for row in second['episodes'] if row['watched']], [(self.first_id, True)])
 
     async def test_image_read_requests_only_missing_stills_from_current_catalogue(self):
         async with self.Session.begin() as db:

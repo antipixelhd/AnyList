@@ -75,13 +75,15 @@ def native_show_query(media):
     return query.order_by(desc(terms[0]).nulls_last()) if len(terms) > 1 else query
 
 
-def catalogue_episode_query(media):
-    show_query = native_show_query(media)
-    if show_query is None:
+def catalogue_episode_query(media, *, show_id=None):
+    binding = show_id if show_id is not None else native_show_query(media)
+    if binding is None:
         return None
+    if show_id is None:
+        binding = binding.scalar_subquery()
     imported_release = Media.tmdb_data["tracking_import_released"].as_boolean().is_(True)
     query = select(Media).where(
-        Media.show_id == show_query.scalar_subquery(),
+        Media.show_id == binding,
         Media.media_type == MediaType.episode,
         Media.season_number > 0,
     )
@@ -95,11 +97,11 @@ def catalogue_episode_query(media):
 
 
 async def released_episodes(db, media, *, include_unreleased=False, positions_only=False,
-                            release_details_only=False, release=None):
+                            release_details_only=False, release=None, show_id=None):
     """Read the same regular-episode catalogue for edits and reconciliation."""
     if media.media_type == MediaType.movie:
         return [media] if not media.release_date or media.release_date[:10] <= date.today().isoformat() else []
-    catalogue = catalogue_episode_query(media)
+    catalogue = catalogue_episode_query(media, show_id=show_id)
     if catalogue is None:
         return []
     query, imported_release = catalogue
@@ -119,20 +121,27 @@ async def released_episodes(db, media, *, include_unreleased=False, positions_on
 class SeriesReleaseRows:
     """Share release rows between airing and editor progress within one title response."""
 
-    def __init__(self, media):
+    def __init__(self, media, *, show_id=None, binding_resolved=False):
         self.media = media
         self.release = EpisodeRelease(media.tvdb_air_schedule)
         self.rows = None
+        self.show_id = show_id
+        self.binding_resolved = binding_resolved
+        self.released_counts = None
 
     async def details(self, db):
+        if self.binding_resolved and self.show_id is None:
+            return []
         if self.rows is None:
             self.rows = await released_episodes(db, self.media, include_unreleased=True,
-                release_details_only=True, release=self.release)
+                release_details_only=True, release=self.release, show_id=self.show_id)
         return self.rows
 
     async def positions(self, db):
+        if self.binding_resolved and self.show_id is None:
+            return []
         if self.rows is None:
-            return await released_episodes(db, self.media, positions_only=True, release=self.release)
+            return await released_episodes(db, self.media, positions_only=True, release=self.release, show_id=self.show_id)
         return [(season, number) for season, _, _, _, number, released in self.rows if released]
 
 

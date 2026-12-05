@@ -5,14 +5,15 @@ import logging
 import os
 from collections import defaultdict
 
-from sqlalchemy import select, text
+from sqlalchemy import func, literal_column, select, text, true
 from sqlalchemy.exc import SQLAlchemyError
 
-from core import movie_read_model
+from core import movie_read_model, series_release_index
 from core.config import settings
 from core.episode_release import EpisodeRelease
 from core.game_source_cache import session_factory
-from core.read_models import DocumentKey, Source, available_document, observe_sources, publish, read_current_variants
+from core.read_models import (DocumentKey, Source, available_document, current_document, current_variants_lateral,
+                              observe_sources, publish, read_current_variants)
 from core.screen_primary import series_airing
 from core.tracking_metadata import native_show_query
 from models import Media, MediaType, WatchEvent
@@ -22,6 +23,7 @@ _SEASON_NAMESPACE = 'series_season'
 _VERSION = 1
 _LOCK = text('SELECT pg_try_advisory_xact_lock(:namespace, :id)')
 _scheduled = set()
+PARENT_VERSION = literal_column('media.xmin::text')
 
 
 def enabled():
@@ -92,17 +94,48 @@ async def _build_seasons(engine, show_id, seasons):
         _scheduled.discard((engine, show_id))
 
 
-async def seasons(db, media, viewer, *, include_episodes, background_tasks=None):
+async def prepared_seasons(db, media, version):
+    """Use the same SQL snapshot for the parent binding and each independently current season."""
+    numbers = _season_numbers((media.tmdb_data or {}).get('seasons', []))
+    manifest = current_document(series_release_index.key(media.id)).subquery('release_index')
+    query = select(manifest.c.payload).where(select(Media.id).where(
+        Media.id == media.id, PARENT_VERSION == version).exists())
+    if not numbers:
+        payload = await db.scalar(query)
+        return (payload, {}, True) if payload is not None else None
+    seasons = current_variants_lateral(_SEASON_NAMESPACE, "(release_index.payload ->> 'show')", _VERSION, map(str, numbers))
+    episodes = (select(func.jsonb_object_agg(seasons.c.variant, seasons.c.payload['episodes']).label('payloads'))
+                .select_from(seasons).lateral())
+    # Keep one release payload on the wire even for series with many seasons.
+    row = (await db.execute(query.select_from(manifest.join(episodes, true())).add_columns(episodes.c.payloads))).one_or_none()
+    if row is not None:
+        payload, current = row
+        season_rows = {int(number): rows for number, rows in (current or {}).items()}
+        return payload, season_rows, payload['show'] is None or season_rows.keys() == numbers
+    return None
+
+
+def _season_numbers(summaries):
+    return {row['season_number'] for row in summaries if isinstance(row.get('season_number'), int)
+            and row['season_number'] > 0}
+
+
+async def seasons(db, media, viewer, *, include_episodes, background_tasks=None, season_inputs=None, release=None):
     metadata = media.tmdb_data or {}
     summaries = metadata.get('seasons', [])
-    numbers = {row['season_number'] for row in summaries if isinstance(row.get('season_number'), int)
-               and row['season_number'] > 0}
+    numbers = _season_numbers(summaries)
     rows = {}
     if include_episodes and numbers:
-        query = native_show_query(media)
-        show_id = await db.scalar(query) if query is not None else None
+        if season_inputs is not None:
+            show_id, prepared_rows = season_inputs
+        else:
+            query = native_show_query(media)
+            show_id = await db.scalar(query) if query is not None else None
+            prepared_rows = None
         if show_id:
-            if background_tasks is not None:
+            if prepared_rows is not None:
+                rows = prepared_rows
+            elif background_tasks is not None:
                 documents = await read_current_variants(db, _SEASON_NAMESPACE, str(show_id), _VERSION, map(str, numbers))
                 rows = {int(number): document.payload['episodes'] for number, document in documents.items()}
             missing = numbers - rows.keys()
@@ -122,7 +155,7 @@ async def seasons(db, media, viewer, *, include_episodes, background_tasks=None)
         if ids:
             watched = set(await db.scalars(select(WatchEvent.media_id).where(
                 WatchEvent.user_id == viewer.id, WatchEvent.media_id.in_(ids), WatchEvent.completed.is_(True))))
-    release = EpisodeRelease(media.tvdb_air_schedule)
+    release = release or EpisodeRelease(media.tvdb_air_schedule)
     result = []
     for summary in summaries:
         episodes = []

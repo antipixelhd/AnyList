@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
 
-from sqlalchemy import BigInteger, Boolean, bindparam, select, text
+from sqlalchemy import BigInteger, Boolean, String, bindparam, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -164,3 +164,11 @@ async def read_current_variants(db: AsyncSession, namespace: str, identity: str,
     rows = await db.execute(_READ_VARIANTS, dict(namespace=namespace, identity=identity,
         schema_version=schema_version, variants=tuple(variants)))
     return {row.variant: Document(row.payload, row.revision, row.stale) for row in rows}
+
+
+def current_variants_lateral(namespace: str, identity_sql: str, schema_version: int, variants: Iterable[str]):
+    """Co-load current variants using a trusted SQL expression from the outer query."""
+    query = _READ_QUERY.format(identity=identity_sql, extra='')
+    return text(query + ' AND NOT validity.stale AND document.variant IN :variants').bindparams(
+        bindparam('variants', expanding=True, value=tuple(variants)), namespace=namespace, schema_version=schema_version,
+    ).unique_params().columns(payload=JSONB, revision=BigInteger, stale=Boolean, variant=String).lateral()

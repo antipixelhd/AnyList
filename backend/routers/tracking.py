@@ -1812,11 +1812,11 @@ async def editor_context(media_id: int, db: Annotated[AsyncSession, Depends(get_
     return rows[0]
 
 
-async def detail_seasons(db, media, viewer, *, include_episodes=True, background_tasks=None):
+async def detail_seasons(db, media, viewer, *, include_episodes=True, background_tasks=None, season_inputs=None, release=None):
     from core import series_read_model
     if media.media_type == MediaType.series and series_read_model.enabled():
         return await series_read_model.seasons(db, media, viewer, include_episodes=include_episodes,
-                                               background_tasks=background_tasks)
+                                               background_tasks=background_tasks, season_inputs=season_inputs, release=release)
     seasons = [dict(s) for s in (media.tmdb_data or {}).get('seasons', [])]
     if not include_episodes:
         return [{**season, 'episodes': [], 'released_count': None, 'watched_count': 0} for season in seasons]
@@ -1875,32 +1875,75 @@ async def title_seasons_fragment(media_id: Annotated[int, Path(gt=0, le=21474836
     return {**data, 'signed_in': viewer is not None, 'remove_specials': remove_specials}
 
 
-async def read_title_seasons(db, media_id, viewer, background_tasks, revision, *, fragment=False):
-    await catalog_access(db, viewer)
-    media = await db.get(Media, media_id)
+async def _season_parent(db, media_id, *, prepared):
+    if prepared:
+        from core.series_read_model import PARENT_VERSION
+
+        parent = select(Media, PARENT_VERSION).where(Media.id == media_id).execution_options(populate_existing=True)
+        media, version = (await db.execute(parent)).one_or_none() or (None, None)
+    else:
+        media, version = await db.get(Media, media_id), None
     if not media or media.media_type != MediaType.series:
         raise HTTPException(404, 'Series not found')
     if tracking_projection.is_anime(media) and not await anime_is_visible(db):
         raise HTTPException(404, 'Series not found')
-    from core.tracking_episode_loading import ensure, fresh
-    from core.tracking_metadata import airtime_cache_needs_refresh
+    return media, version
+
+
+async def read_title_seasons(db, media_id, viewer, background_tasks, revision, *, fragment=False):
+    from core import series_read_model, series_release_index
+    from core.tracking_episode_loading import complete, ensure, fresh, state
+    from core.tracking_metadata import SeriesReleaseRows, airtime_cache_needs_refresh, native_show_query
+
+    await catalog_access(db, viewer)
+    prepared = series_release_index.enabled()
+    media, version = await _season_parent(db, media_id, prepared=prepared)
     if fresh(media):
         status = {'state': 'ready', 'ready': True, 'pending': False}
     else:
         status = await ensure(db, media, viewer.id if viewer else None,
             wait_for_refresh=airtime_cache_needs_refresh(media, media.status) or
             bool(revision and revision == (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at')))
-        await db.refresh(media)
+        if prepared:
+            media, version = await _season_parent(db, media_id, prepared=True)
+        else:
+            await db.refresh(media)
+    season_inputs = release_rows = None
+    if prepared and status['ready']:
+        bundle = await series_read_model.prepared_seasons(db, media, version)
+        if bundle is not None:
+            payload, season_rows, all_current = bundle
+            prepared_releases = series_release_index.PreparedReleaseRows(media, payload)
+            if all_current and prepared_releases.ready:
+                release_rows = prepared_releases
+                season_inputs = (release_rows.show_id, season_rows)
+        if season_inputs is None:
+            # Reload all catalogue inputs in one snapshot before mixing live
+            # positions with season documents and any missing live episode rows.
+            await db.commit()
+            await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+            await catalog_access(db, viewer)
+            media, _ = await _season_parent(db, media_id, prepared=True)
+            if complete(media):
+                if bundle is None:
+                    series_release_index.schedule(background_tasks, db.bind, media.id)
+                show_query = native_show_query(media)
+                show_id = await db.scalar(show_query) if show_query is not None else None
+                release_rows = SeriesReleaseRows(media, show_id=show_id, binding_resolved=True)
+                season_inputs = (show_id, None)
+            else:
+                status = state(False)
     entry = await db.scalar(select(TrackedEntry).where(TrackedEntry.user_id == viewer.id,
         TrackedEntry.media_id == media.id)) if viewer else None
     editor_entry = tracking_projection.entry_data(entry, media, True) if entry else None
     from core.tracking_editor import progress_context
-    progress = await progress_context(db, media, editor_entry) if status['ready'] else {}
+    progress = await progress_context(db, media, editor_entry, release_rows=release_rows) if status['ready'] else {}
     header = {'id': media.id, 'type': media.media_type.value} if fragment else tracking_projection.media_data(media)
     return {**header, 'season_status': status,
         'catalogue_revision': (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at'),
         'episodes_loaded': status['ready'], 'seasons': await detail_seasons(db, media, viewer,
-            include_episodes=status['ready'], background_tasks=background_tasks),
+            include_episodes=status['ready'], background_tasks=background_tasks, season_inputs=season_inputs,
+            release=release_rows.release if release_rows else None),
         'entry': editor_entry, **progress}
 
 
@@ -1914,7 +1957,8 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
 
 async def read_title(db, media_id, viewer, background_tasks, episodes, *, profile_loaded=False):
     await catalog_access(db, viewer)
-    from core import related_read_model
+    from core import related_read_model, series_release_index
+    from core.read_models import current_document
     from core.screen_character_art import KIND as character_kind, character_readiness
     from models.catalogue import MetadataSnapshot
     query = select(Media, MetadataSnapshot).select_from(Media).outerjoin(MetadataSnapshot,
@@ -1931,6 +1975,11 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
         if not profile_loaded:
             query = query.add_columns(UserProfileData.minimum_movie_runtime, UserProfileData.excluded_categories).outerjoin(
                 UserProfileData, UserProfileData.user_id == viewer.id)
+    use_release_index = not episodes and series_release_index.enabled()
+    if use_release_index:
+        release_payload = current_document(series_release_index.key(media_id)).subquery()
+        query = query.add_columns(case((Media.media_type == MediaType.series,
+            select(release_payload.c.payload).scalar_subquery())).label('series_release_payload'))
     use_related = related_read_model.enabled()
     if use_related:
         query = query.add_columns(related_read_model.current(False, media_id).scalar_subquery())
@@ -1974,6 +2023,11 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
     from core.tracking_metadata import SeriesReleaseRows
     model = movie_read_model if media.media_type == MediaType.movie else series_read_model
     release_rows = SeriesReleaseRows(media) if model is series_read_model and not episodes else None
+    if use_release_index and release_rows is not None and (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at'):
+        if row.series_release_payload is not None:
+            release_rows = series_release_index.PreparedReleaseRows(media, row.series_release_payload)
+        else:
+            series_release_index.schedule(background_tasks, db.bind, media.id)
     use_prepared = model.enabled()
     document = await model.read(db, media.id, lambda: catalog_access(db, viewer)) if use_prepared else None
     artwork = {}

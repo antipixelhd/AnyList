@@ -57,7 +57,7 @@ def season_availability(premiere, episode_dates, released_count, release, *, com
     return None
 
 
-def availability_dot(tmdb_data, episodes, watched_episode_ids, status, today=None, *, release=None):
+def availability_dot(tmdb_data, episodes, watched_episode_ids, status, today=None, *, release=None, released_counts=None):
     """Return the availability indicator and reason from cached season/episode data.
 
     ``episodes`` is an iterable of ``(season_number, release_date, media_id)``
@@ -98,6 +98,9 @@ def availability_dot(tmdb_data, episodes, watched_episode_ids, status, today=Non
         else:
             future_by_season.setdefault(season, []).append(media_id)
 
+    def released_count(number):
+        return (released_counts or {}).get(number, 0) + len(released_by_season.get(number, ()))
+
     # Airing takes priority and applies regardless of the user's tracking status.
     next_episode = data.get('next_episode_to_air')
     if isinstance(next_episode, dict):
@@ -106,10 +109,10 @@ def availability_dot(tmdb_data, episodes, watched_episode_ids, status, today=Non
         next_at = release.air_at(next_day.isoformat()) if next_day else None
         if next_season in regular and next_day and (next_at > release.now if next_at else next_day >= today):
             expected, premiered = regular[next_season]
-            if premiered <= today and len(released_by_season.get(next_season, ())) < expected:
+            if premiered <= today and released_count(next_season) < expected:
                 return True, 'airing'
     for number, (expected, premiered) in regular.items():
-        if premiered <= today and len(released_by_season.get(number, ())) < expected and future_by_season.get(number):
+        if premiered <= today and released_count(number) < expected and future_by_season.get(number):
             return True, 'airing'
 
     # Only the newest season that has premiered can be a recent new season.
@@ -130,7 +133,7 @@ def current_airing_details(tmdb_data, episodes, today=None, *, release=None):
     return airing, next_episode['air_date'] if next_episode else None
 
 
-def current_airing_episode(tmdb_data, episodes, today=None, *, release=None):
+def current_airing_episode(tmdb_data, episodes, today=None, *, release=None, released_counts=None):
     """Return active-release state and the selected next episode, when known.
 
     TMDB's broad status can stay at ``Returning Series`` between seasons, so
@@ -155,7 +158,7 @@ def current_airing_episode(tmdb_data, episodes, today=None, *, release=None):
             data = {**data}
             data.pop('next_episode_to_air', None)
             next_episode = None
-    _, reason = availability_dot(data, episode_rows, set(), 'watching', release=release)
+    _, reason = availability_dot(data, episode_rows, set(), 'watching', release=release, released_counts=released_counts)
     if reason != 'airing':
         return False, None
 
