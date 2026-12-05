@@ -661,7 +661,7 @@
 
 ## 2.7.7 Series release index and Seasons delivery
 
-**Status** Awaiting manual approval.
+**Status** Complete. The owner explicitly approved the deployed 2.7.7 milestone and asked to continue.
 
 - Resumes from deployed `5d598d1a` and the [2.7.6 handoff](https://github.com/antipixelhd/AnyList/commit/69ddeb0c). Use the [2.7.7 plan](2.7-home.md), the [2.3 series contract](2.3-series.md), and the [warm SQL evidence](#2333-warm-detail-sql-and-episode-artwork). The current Overview coalesces its release work only within the request. Seasons resolves the same native Show for its release positions and prepared season documents.
 - The candidate uses one shared, revision-checked release index and native Show identity. Overview reads it beside the series and private overlays. Seasons co-loads it and the independently current season documents. On a missing or incompatible bundle, the route rereads the parent, resolves Show once and uses a consistent live snapshot. The compact baseline stores historical positions and only near or future date transitions. Read-time dates and airtimes update without a database write. The existing due-provider path and authoritative editor reads remain in place.
@@ -681,6 +681,12 @@
 - The selected design in `df0ce5a2` uses display-side observations for Games refresh decisions and projects the cached quote for the effective region. The [shared field policy](1.2-refresh.md) now applies the settled-read principle to future delivery work. [2.7.9](2.7-home.md#279-movie-and-series-refresh-gating) owns the remaining screen opportunity. This checkpoint ships documentation.
 - Reviewed the live route source on beta and the recorded SQL for [deployed `db3663b6`](https://github.com/antipixelhd/AnyList/actions/runs/46741161053). Prepared movie and active-series Overview took 5 and 6 statements respectively in each of three repetitions, with zero writes or provider requests. Both media statements joined the character-art snapshot. The prepared Seasons route took 7 statements and skipped that join. Its fresh episode catalogue bypasses refresh job state. The source also confirms that fresh movie and series primary, credits, scores, backdrop and preview readiness use already-loaded data. Raw evidence remains in `~/.local/share/anylist-stress-evidence/read-models/detail-warm-sql/`. Documentation whitespace checks passed.
 - Next action is explicit owner approval of deployed [2.4 Games](#24-game-detail), then begin 2.5. When 2.7.8 is reached, implement the approved Games design. For 2.7.9, compare deferring character readiness to exposure with co-loading a compact verified observation and trace the steady-state and expiry paths before shipping.
+
+## 2.7.8 One-statement Games Overview
+
+**Status** In progress.
+
+- Resumes from deployed `c669786f` and the [approved 2.7.7 handoff](https://github.com/antipixelhd/AnyList/commit/04345062). Use the [2.7.8 plan](2.7-home.md#278-one-statement-games-overview), the [Games contract](2.4-games.md), the [viewer-country reuse](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state) and the approved [refresh-gating design](#278-and-279-refresh-gating-design). First trace the settled authorized Game detail, its composed shell and post-response interest work, then implement 2.7.8.1 starting with observations that already live beside the fields they describe.
 
 ## 2.7.8.5 Game banner delivery
 
