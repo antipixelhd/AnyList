@@ -312,16 +312,16 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
 async def read_media_detail(db, entity_id, current_user, background, *, country=None, compact_redirect=False) -> dict:
     from core.media_details import catalogue_title
     from core.tracking_access import catalog_access
-    from core import game_offers, game_read_model
+    from core import game_offers, game_read_model, related_read_model
     await catalog_access(db, current_user)
     prepared = games_allowed(current_user) and game_read_model.enabled()
     viewer_id = current_user.id if current_user else None
-    viewer_state = None
-    quote = None
+    inputs = game_read_model.OverviewInputs()
+    use_related = prepared and related_read_model.enabled()
     if prepared:
         quote_region = game_offers.overview_region(current_user, country)
-        work, identities, game_document, viewer_state, quote = await game_read_model.read_inputs(
-            db, entity_id, viewer_id, quote_region)
+        inputs = await game_read_model.read_inputs(db, entity_id, viewer_id, quote_region, include_related=use_related)
+        work, identities, game_document = inputs[:3]
     else:
         work, identities, game_document = await db.get(CatalogueEntity, entity_id), None, None
     bundle_redirect = False
@@ -347,15 +347,15 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
     metadata_status=None
     related_edges=None
     related_cards=None
+    show_related_anime = None
     if work.kind=='game':
-        from core import related_read_model
+        from core import game_metadata
         from core.game_edition_sources import original_game
         from core.game_imdb_enrichment import prepared_overview_status, request as request_credits
         from core.game_background import observe_work
-        from core.game_metadata import GameMetadata
         from sqlalchemy.ext.asyncio import async_sessionmaker
-        service=GameMetadata(async_sessionmaker(db.bind,expire_on_commit=False),scope=db.bind)
         loaded_id = entity_id if prepared else None
+        settled = False
         # A sparse catalogue record can be identified as a port during enrichment.
         for _ in range(2):
             if (work.attributes or {}).get('game_class') == 'port':
@@ -364,17 +364,25 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
                     raise HTTPException(404, 'Game not found')
                 await authorize_entity(db, work, current_user)
             if prepared and work.id != loaded_id:
-                work, identities, game_document, viewer_state, quote = await game_read_model.read_inputs(
-                    db, work.id, viewer_id, quote_region)
+                inputs = await game_read_model.read_inputs(db, work.id, viewer_id, quote_region, include_related=use_related)
+                work, identities, game_document = inputs[:3]
                 if work is None:
                     raise HTTPException(404, 'Game not found')
                 await authorize_entity(db, work, current_user)
                 loaded_id = work.id
             if identities is None:
                 identities=list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work.id)))
+            credit_ready = prepared_overview_status(work, identities)
             if not compact_redirect or work.id == entity_id:
-                credit_state=prepared_overview_status(work, identities) or await request_credits(db,work.id)
+                credit_state = credit_ready or await request_credits(db, work.id)
+            if game_document is not None and credit_ready:
+                native = await game_metadata.native_id(db, work, identities)
+                metadata_status = game_metadata.prepared_status(work, native, game_metadata.now())
+                if metadata_status:
+                    settled = True
+                    break  # Both source observations and the display document share this statement's snapshot.
             attributes = work.attributes
+            service = game_metadata.GameMetadata(async_sessionmaker(db.bind, expire_on_commit=False), scope=db.bind)
             metadata_status,changed=await service.ensure(db,work,identities=identities,wait_seconds=.25)
             if changed:
                 await db.refresh(work)
@@ -388,11 +396,14 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
         if compact_redirect and work.id != entity_id:
             return {'type': 'game', 'subject': {'kind': 'game', 'catalogue_id': work.id},
                     'game_bundle_redirect': bundle_redirect}
-        background.add_task(observe_work,work.id,db.bind,current_user.id if current_user else None)
-        use_related = related_read_model.enabled()
+        if not settled:
+            background.add_task(observe_work, work.id, db.bind, viewer_id)
         if game_document is not None:
             if use_related:
-                current, related_cards = await game_read_model.check_with_related_cards(db, work.id, game_document)
+                if settled:
+                    current, related_cards, show_related_anime = True, inputs.related, inputs.show_anime
+                else:
+                    current, related_cards = await game_read_model.check_with_related_cards(db, work.id, game_document)
             else:
                 current, related_edges = await game_read_model.check_with_related_edges(db, work.id, game_document)
             game_document = game_document.payload if current else None
@@ -403,13 +414,14 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
         if identities is None:
             identities=list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work.id)))
     if game_document is None:
-        viewer_state, quote = None, None
+        inputs = game_read_model.OverviewInputs()
     try:
         data = await catalogue_title(
             db, work, viewer_id, store_country=country, enqueue_offers=True, enqueue_ratings=True,
             enqueue_info=True, enqueue_achievements=True, identities=identities, game_document=game_document,
             related_edges=related_edges, related_cards=related_cards, viewer=current_user,
-            viewer_state=viewer_state, quote=quote,
+            viewer_state=inputs.viewer_state, quote=inputs.quote, overview_friends=inputs.friends,
+            show_related_anime=show_related_anime,
         )
     except ProviderError as error:
         raise safe_error(error) from None

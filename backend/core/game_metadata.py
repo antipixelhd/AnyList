@@ -99,6 +99,17 @@ def policy_refresh_needed(work, coverage):
             or game_class == 'bundle' and coverage.get('release_bundle_version') != RELEASE_BUNDLE_VERSION)
 
 
+def prepared_status(work, native, stamp):
+    observed = (work.game_refresh_observations or {}).get(PRIMARY_OBSERVATION)
+    if (native and observed and observed['igdb_id'] == native
+            and observed['expires_at'] > stamp.replace(tzinfo=timezone.utc).timestamp()
+            and not policy_refresh_needed(work, observed['policy'])):
+        return {'primary_ready': True, 'entity_id': work.id, 'primary_revision': observed['revision'],
+                'complete': observed['characters_complete'], 'state': 'ready', 'pending': False,
+                'error': None, 'retry_after': 2}
+    return None
+
+
 async def upgrade_cached_artwork(db,work,native):
     """Re-rank already retrieved geometry without fetching credits/characters again."""
     await catalogue.write_lock(db)
@@ -144,13 +155,8 @@ async def request(db,work,*,identities=None):
     if not native:return None,{'state':'unavailable','primary_ready':False,'pending':False,'complete':False,
         'error':'identity_unavailable','retry_after':0}
     stamp = now()
-    observed = (work.game_refresh_observations or {}).get(PRIMARY_OBSERVATION)
-    if (observed and observed['igdb_id'] == native
-            and observed['expires_at'] > stamp.replace(tzinfo=timezone.utc).timestamp()
-            and not policy_refresh_needed(work, observed['policy'])):
-        return native, {'primary_ready': True, 'entity_id': work.id, 'primary_revision': observed['revision'],
-                        'complete': observed['characters_complete'], 'state': 'ready', 'pending': False,
-                        'error': None, 'retry_after': 2}
+    if ready := prepared_status(work, native, stamp):
+        return native, ready
     row=await header(db,native)
     if not row or row.next_attempt_at or not row.expires_at or row.expires_at<=stamp:
         from core.game_work import demand, job_key

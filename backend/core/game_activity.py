@@ -116,8 +116,10 @@ def following_ids(viewer_id):
     return select(Follow.following_id).where(Follow.follower_id == viewer_id)
 
 
-async def social_people(db, viewer_id, work_id, *, rated_following=False):
+def social_people_query(viewer_id, work_id, *, rated_following=False):
     from sqlalchemy import union_all
+    from models import UserSettings
+
     membership = union_all(
         select(GameEntry.user_id, GameEntry.status, GameEntry.score, GameEntry.total_seconds).where(GameEntry.work_id == work_id),
         select(GameChildState.user_id, GameChildState.status, GameChildState.score, literal(None).label('total_seconds')).where(
@@ -125,15 +127,25 @@ async def social_people(db, viewer_id, work_id, *, rated_following=False):
     ).subquery()
     following = and_(User.id.in_(following_ids(viewer_id)), UserProfileData.privacy_level == PrivacyLevel.public)
     visible = and_(following, membership.c.score.is_not(None), User.id != viewer_id) if rated_following else or_(User.id == viewer_id, following)
-    from models import UserSettings
+    return select(User.id, User.username, UserProfileData.display_name, UserProfileData.avatar_path,
+        membership.c.status, membership.c.score, membership.c.total_seconds, UserSettings.preferences['list_categories'].label('categories')
+    ).join(membership, membership.c.user_id == User.id).outerjoin(
+        UserProfileData, UserProfileData.user_id == User.id).outerjoin(UserSettings, UserSettings.user_id == User.id).where(visible)
+
+
+def present_social_people(rows, viewer_id):
     from core.list_categories import resolve
-    data = (await db.execute(select(User.id, User.username, UserProfileData.display_name, UserProfileData.avatar_path, membership.c.status, membership.c.score, membership.c.total_seconds, UserSettings.preferences)
-        .join(membership, membership.c.user_id == User.id)
-        .outerjoin(UserProfileData, UserProfileData.user_id == User.id).outerjoin(UserSettings,UserSettings.user_id==User.id).where(visible))).all()
+
     rank = {'completed': 0, 'played': 0, 'playing': 1, 'paused': 2, 'dropped': 3, 'planning': 4}
-    people = [dict(id=user_id, username=username, display_name=display_name or username,
-        has_avatar=bool(avatar_path), status=status, score=score, total_seconds=total_seconds,
-        status_label=next(category.label for category in resolve(preferences=preferences).categories if category.id==status), self=user_id == viewer_id)
-        for user_id, username, display_name, avatar_path, status, score, total_seconds, preferences in data]
+    people = [dict(id=row['id'], username=row['username'], display_name=row['display_name'] or row['username'],
+        has_avatar=bool(row['avatar_path']), status=row['status'], score=row['score'], total_seconds=row['total_seconds'],
+        status_label=next(category.label for category in resolve(preferences={'list_categories': row['categories']}).categories
+                          if category.id == row['status']), self=row['id'] == viewer_id)
+        for row in rows]
     people.sort(key=lambda row: (rank.get(row['status'], 99), row['score'] is None, -(row['score'] or 0), not row['self'], row['display_name'].casefold()))
     return people
+
+
+async def social_people(db, viewer_id, work_id, *, rated_following=False):
+    rows = (await db.execute(social_people_query(viewer_id, work_id, rated_following=rated_following))).mappings()
+    return present_social_people(rows, viewer_id)

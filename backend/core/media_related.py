@@ -255,12 +255,13 @@ async def screen_related_candidates(db, media, details, *, projection_sources=No
     return {'relations': relations, 'similar': candidates}
 
 
-async def visible_related_cards(db, prepared):
+async def visible_related_cards(db, prepared, *, show_anime=None):
     from core.tracking_access import anime_is_visible
 
     relations, candidates = prepared['relations'], prepared['similar']
     if any(row.get('_anime') for group in (relations, candidates) for row in group):
-        show_anime = await anime_is_visible(db)
+        if show_anime is None:
+            show_anime = await anime_is_visible(db)
         relations, candidates = (
             [{key: value for key, value in row.items() if key != '_anime'} if row.get('_anime') else row
              for row in group if show_anime or not row.get('_anime')]
@@ -268,8 +269,8 @@ async def visible_related_cards(db, prepared):
     return relations, candidates
 
 
-async def deliver_game_related(db, prepared, *, edition_ids=()):
-    relations, candidates = await visible_related_cards(db, prepared)
+async def deliver_game_related(db, prepared, *, edition_ids=(), show_anime=None):
+    relations, candidates = await visible_related_cards(db, prepared, show_anime=show_anime)
     excluded = {(row['type'], row['url']) for row in relations}
     similar = (row for row in candidates if row['type'] != 'game' or row['id'] not in edition_ids)
     return {'relations': relations, 'similar': unique(similar, excluded)[:12]}

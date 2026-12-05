@@ -107,10 +107,14 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             await conn.run_sync(migrate)
 
     async def test_prepared_overview_reuses_complete_credits_until_access_or_binding_changes(self):
+        from core import game_read_model, related_read_model
         from core.config import settings
         from core.game_imdb_enrichment import GameIMDbEnrichment, JOB, request, snapshot
         from core.game_metadata import GameMetadata
+        from core.read_models import Source, observe_sources, publish
+        from models import GlobalSettings
         from test_game_imdb_enrichment_pg import page
+        from test_game_metadata_pg import Provider
 
         await self.install_read_model()
         async with self.Session.begin() as db:
@@ -121,34 +125,59 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                                           evidence={'igdb_id': '10', 'evidence_revision': 'v1', 'title_type': 'videoGame'})])
             await request(db, self.base)
 
+        provider = Provider()
+        provider.release.set()
+        async with self.Session() as db:
+            result = await catalogue.refresh_metadata(db, provider, 'igdb', 'game', '10', expected_entity_id=self.base)
+            self.assertEqual(result['status'], 'updated')
         source = SimpleNamespace(credits=AsyncMock(return_value=page([], 0)))
         bindings = SimpleNamespace(source=source, resolve=AsyncMock(return_value={
             'status': 'bound', 'binding': {'id': 'tt123', 'evidence': {'evidence_revision': 'v1'}}}))
         self.assertEqual(await GameIMDbEnrichment(self.Session, bindings=bindings).run(self.base), 'ready')
+        self.assertTrue(await game_read_model.build(self.engine, self.base))
+        async with self.Session.begin() as db:
+            dependencies = await observe_sources(db, {Source('entity', self.base)})
+            self.assertTrue(await publish(db, related_read_model.document_key(True, self.base), dependencies,
+                {'relations': [], 'similar': [{'id': 42, 'type': 'series', 'url': '/title/42', '_anime': True}]}))
         statements = []
+        documents = []
 
         def capture(conn, cursor, statement, params, context, many):
             if JOB in params:
                 statements.append(statement)
+            if 'read_model_documents' in statement:
+                documents.append(statement)
 
         async def overview():
             statements.clear()
+            documents.clear()
             event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
             try:
                 response = await self.client.get(f'/catalogue/entities/{self.base}/details')
             finally:
                 event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
             self.assertEqual(response.status_code, 200, response.text)
-            return response.json()['game_credit_status']
+            return response.json()
 
-        with (patch.object(GameMetadata, 'ensure', AsyncMock(return_value=({'primary_ready': True}, False))),
-              patch('core.game_background.observe_work', AsyncMock()),
-              patch.object(settings, 'game_detail_read_model', True)):
-            settled = await overview()
+        with (patch.object(GameMetadata, 'ensure', AsyncMock(return_value=({'primary_ready': True}, False))) as ensure,
+              patch('core.game_background.observe_work', AsyncMock()) as mapper,
+              patch.object(settings, 'game_detail_read_model', True), patch.object(settings, 'related_detail_read_model', True)):
+            first = await overview()
+            settled = first['game_credit_status']
             self.assertEqual((settled['complete'], settled['received'], settled['total']), (True, 0, 0))
             self.assertFalse(statements)
+            ensure.assert_not_awaited()
+            mapper.assert_not_awaited()
+            self.assertEqual(len(documents), 1)
+            self.assertEqual(first['similar'], [])
+            async with self.Session.begin() as db:
+                settings_row = await db.get(GlobalSettings, 1)
+                settings_row.show_anime = True
+            show = await overview()
+            self.assertEqual(show['similar'], [{'id': 42, 'type': 'series', 'url': '/title/42'}])
+            self.assertEqual(len(documents), 1)
             with patch.object(settings, 'imdb_title_credit_access_revision', settings.imdb_title_credit_access_revision + 1):
-                self.assertEqual(await overview(), settled)
+                self.assertEqual((await overview())['game_credit_status'], settled)
                 self.assertEqual(len(statements), 1)
             async with self.Session.begin() as db:
                 binding = await db.scalar(select(CatalogueIdentity).where(CatalogueIdentity.namespace == 'imdb.title'))
@@ -156,7 +185,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                 job = await db.scalar(snapshot(JOB, self.base))
                 job.next_attempt_at = now()
                 job.expires_at = None
-            self.assertTrue((await overview())['pending'])
+            self.assertTrue((await overview())['game_credit_status']['pending'])
             self.assertEqual(len(statements), 1)
         source.credits.assert_awaited_once()
 
@@ -167,7 +196,9 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         from core.config import settings
         from core.game_metadata import GameMetadata
         from core.read_models import read_document
-        from models import UserProfileData
+        from models import User, UserProfileData, UserSettings
+        from models.base import PrivacyLevel
+        from models.follows import Follow
         from models.games import GameFavorite
 
         await self.install_read_model()
@@ -188,6 +219,14 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             profile.country = 'DE'
             profile.game_banners = {str(work_id): pin}
             set_committed_value(self.user, 'profile', profile)
+            friend = User(username='fixture-friend', email='fixture-friend@example.test', api_key='fixture-friend')
+            db.add(friend)
+            await db.flush()
+            friend_id = friend.id
+            db.add_all([Follow(follower_id=self.user.id, following_id=friend_id),
+                        UserProfileData(user_id=friend_id, privacy_level=PrivacyLevel.public),
+                        UserSettings(user_id=friend_id, preferences={'list_categories': {'game': {'labels': {'playing': 'On rotation'}}}}),
+                        GameEntry(user_id=friend_id, work_id=work_id, status='playing', score=8, notes='friend private')])
             for country, currency, amount in (('DE', 'EUR', 100), ('US', 'USD', 200)):
                 db.add(SteamPriceSnapshot(work_id=work_id, steam_app_id='1245620', country=country,
                     current={'currency': currency, 'amountInt': amount}, payload={}, refresh_after=now()+timedelta(hours=1)))
@@ -218,6 +257,9 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(before['favorite'])
             self.assertEqual(before['game_state']['achievements']['exact_count'], 1)
             self.assertEqual([(price['country'], price['current']['currency']) for price in before['prices']], [('DE', 'EUR')])
+            self.assertEqual([(row['id'], row['score'], row['status_label']) for row in before['friends']],
+                             [(friend_id, 8, 'On rotation')])
+            self.assertNotIn('friend private', str(before))
             self.assertEqual([row['id'] for row in fallback['results']], [self.child, self.dlc])
             achievements = before['game_achievement_catalogue']
             self.assertEqual(achievements['catalogue'], {'work_id': work_id, 'steam_app_id': '1245620',
@@ -240,7 +282,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                       'catalogue_identities' in s and 'catalogue_entities' in s]
             self.assertEqual(len(inputs), 1)
             for field in ('game_entries.notes', 'game_child_states.start_date', 'game_favorites',
-                          'game_achievement_unlocks', 'catalogue_steam_prices'):
+                          'game_achievement_unlocks', 'catalogue_steam_prices', 'follows.follower_id'):
                 self.assertEqual([s for s in counts[True] if field in s], inputs, field)
             self.assertFalse(any('characters_complete' in s or '!~*' in s for s in counts[True]))
             self.assertFalse(any('SELECT catalogue_identities.external_id' in s for s in counts[True]))
@@ -271,6 +313,10 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                 self.viewer = None
                 self.assertEqual((await self.client.get(path)).status_code, 403)
             self.viewer = self.user
+            async with self.Session.begin() as db:
+                profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == friend_id))
+                profile.privacy_level = PrivacyLevel.private
+            self.assertEqual((await self.client.get(path)).raise_for_status().json()['friends'], [])
             async with self.Session.begin() as db:
                 snapshot = await db.scalar(select(MetadataSnapshot).where(
                     MetadataSnapshot.entity_id == work_id, MetadataSnapshot.provider == 'igdb'))

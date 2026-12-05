@@ -30,6 +30,17 @@ class ProviderIdentity(NamedTuple):
     evidence: dict | None = None
 
 
+class OverviewInputs(NamedTuple):
+    work: CatalogueEntity | None = None
+    identities: list[ProviderIdentity] | None = None
+    document: Document | None = None
+    viewer_state: object = None
+    quote: object = None
+    friends: list[dict] | None = None
+    related: dict | None = None
+    show_anime: bool | None = None
+
+
 def with_overview_quote(query, document, region):
     from core.game_offers import selected_quote
 
@@ -56,8 +67,8 @@ def key(work_id):
     return DocumentKey('game_detail', str(work_id), 'original', 2)
 
 
-async def read_inputs(db, work_id, viewer_id=None, quote_region=None):
-    from core import game_offers, game_tracking
+async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include_related=False):
+    from core import game_activity, game_offers, game_tracking
     from core.game_imdb_bindings import DISPLAY_BINDING_FIELDS
 
     title = CatalogueIdentity.namespace == 'imdb.title'
@@ -73,22 +84,36 @@ async def read_inputs(db, work_id, viewer_id=None, quote_region=None):
         .where(CatalogueEntity.id == work_id))
     if viewer_id is not None:
         query = game_tracking.with_overview_state(query, viewer_id, document.c.revision.is_not(None))
+        scores = game_activity.social_people_query(viewer_id, work_id, rated_following=True).subquery()
+        summary = select(func.jsonb_agg(func.to_jsonb(scores.table_valued()))).scalar_subquery()
+        query = query.add_columns(case((document.c.revision.is_not(None), summary)).label('overview_friends'))
     if quote_region is not None:
         query = with_overview_quote(query, document, quote_region)
+    if include_related:
+        from core import related_read_model
+        from models import GlobalSettings
+
+        related = related_read_model.current(True, work_id).scalar_subquery()
+        show_anime = select(GlobalSettings.show_anime).where(GlobalSettings.id == 1).scalar_subquery()
+        query = query.add_columns(case((document.c.revision.is_not(None), related)).label('overview_related'),
+                                  case((document.c.revision.is_not(None), show_anime)).label('overview_show_anime'))
     row = (await db.execute(query)).one_or_none()
     if row is None:
-        return None, None, None, None, None
+        return OverviewInputs()
     work, identities, payload, revision = row[:4]
     viewer_state = None
+    friends = None
     if payload is not None and viewer_id is not None:
         entry, child, pin, favorite, exact_count = row[4:9]
         viewer_state = game_tracking.present(work, entry or child, pinned_banner=pin, favorite=favorite, exact_count=exact_count)
+        friends = game_activity.present_social_people(row.overview_friends or (), viewer_id)
     quote = None
     if quote_region is not None and row.app is not None:
         offer = {column.key: row._mapping[column.key] for column in game_offers.QUOTE_COLUMNS}
         quote = game_offers.OverviewQuote(row.app, quote_region, offer if offer['steam_app_id'] is not None else None)
-    return work, [ProviderIdentity(*identity) for identity in identities or ()], (
-        Document(payload, revision, False) if payload is not None else None), viewer_state, quote
+    return OverviewInputs(work, [ProviderIdentity(*identity) for identity in identities or ()], (
+        Document(payload, revision, False) if payload is not None else None), viewer_state, quote, friends,
+        row.overview_related if include_related else None, bool(row.overview_show_anime) if include_related else None)
 
 
 async def check_with_related_edges(db, work_id, document):

@@ -357,7 +357,8 @@ async def game_primary_details(db, work):
 
 async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enqueue_offers=False,enqueue_ratings=False,
                           enqueue_info=False,enqueue_achievements=False,identities=None, game_document=None,
-                          related_edges=None, related_cards=None, viewer=None, viewer_state=None, quote=None):
+                          related_edges=None, related_cards=None, viewer=None, viewer_state=None, quote=None,
+                          overview_friends=None, show_related_anime=None):
     from core.media_related import catalogue_related, deliver_game_related
     if game_document is None:
         details = await work_details(db, work, include_game_characters=False, include_related=work.kind != 'game')
@@ -406,7 +407,7 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
             'tracking_available': caps.independent or (caps.expansion_page and base is not None)}
         if viewer_id and personal['tracking_available']:
             from core.game_activity import social_people
-            friends = await social_people(db, viewer_id, work.id, rated_following=True)
+            friends = overview_friends if overview_friends is not None else await social_people(db, viewer_id, work.id, rated_following=True)
         if game_document is not None:
             from core.game_editions import cached_editions
             if edition_data := await cached_editions(db, work, identities):
@@ -415,7 +416,7 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
             related_cards = await catalogue_related(db, work.id, 'game', edges=related_edges, all_candidates=True)
         editions = personal.get('game_newer_editions', {}).get('editions', ())
         edition_ids = {row['id'] for row in editions} if viewer_id else ()
-        details.update(await deliver_game_related(db, related_cards, edition_ids=edition_ids))
+        details.update(await deliver_game_related(db, related_cards, edition_ids=edition_ids, show_anime=show_related_anime))
         from core.game_ratings import view as ratings_view
         store=await steam_store(db,work,identities)
         if viewer_id and caps.independent:
