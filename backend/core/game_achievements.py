@@ -86,7 +86,7 @@ class GameAchievements(GameRatings):
 
     def retention(self,part):return timedelta(hours=6) if part=='globals' else SUMMARY_TTL
 
-    async def publish_component(self,db,work,app,part,value):
+    async def publish_component(self, db, work, app, part, value, *, expires_at=None):
         if not capabilities(work.attributes).independent:raise catalogue.IdentityConflict('Achievements require an independent game')
         if 'attributes.achievement_catalogue' in (work.protected_fields or []):return
         if part=='schema' and value.get('available'):

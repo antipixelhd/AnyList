@@ -56,7 +56,7 @@ class GameInfo(GameRatings):
 
     def retention(self,part):return timedelta(days=7)
 
-    def publish(self,work,app,part,value):
+    async def publish_component(self, db, work, app, part, value, *, expires_at=None):
         from core.game_release_dates import KEYS
         catalogue.merge_fields(work,{'attributes':{'game_info':{**value,'steam_app_id':app},
             **{key:value[key] for key in KEYS if key in value}}},'steam')

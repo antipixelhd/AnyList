@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 from sqlalchemy import select,delete,func,event
 
 import test_games_pg as fixture
-from core.game_ratings import GameRatings,JOB,PARTS,snapshot,view,_flights
+from core.game_ratings import ATTRIBUTE, GameRatings,JOB,PARTS,snapshot,view,_flights
 from core.game_imdb_enrichment import now
 from core.catalogue_providers import ProviderError
 from models.catalogue import CatalogueEntity,CatalogueIdentity,MetadataSnapshot
@@ -195,6 +195,57 @@ class GameRatingsDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any('catalogue_metadata_snapshots.payload' in sql for sql in statements))
         self.viewer=self.other;self.other.games_access=False;self.assertEqual((await self.request()).status_code,403)
         self.viewer=None;self.assertIn((await self.request()).status_code,(401,403))
+
+    async def test_overview_reuses_independent_checks_including_empty_critic_until_first_expiry(self):
+        def values(app, part, stamp):
+            return {**component(part), 'score': None, 'url': None} if part == 'critic' else component(part)
+
+        self.source.fetch.side_effect = values
+        self.assertEqual(await self.service.run(self.base), 'ready')
+        statements = []
+
+        def capture(conn, cursor, statement, params, context, many):
+            if JOB in params:
+                statements.append(statement)
+
+        async def overview():
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+            try:
+                response = await self.client.get(f'/catalogue/entities/{self.base}/details')
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        warm = await overview()
+        self.assertEqual(warm['game_ratings']['all_time']['total'], 100)
+        self.assertIsNone(warm['game_ratings']['critic']['score'])
+        self.assertTrue(warm['game_rating_status']['complete'])
+        self.assertFalse(statements)
+
+        async with self.Session.begin() as db:
+            work = await db.get(CatalogueEntity, self.base)
+            observed = work.game_refresh_observations[ATTRIBUTE]
+            self.assertEqual(observed['critic']['state'], 'empty')
+            self.assertGreater(observed['critic']['expires_at'], observed['recent']['expires_at'])
+            work.game_refresh_observations = {**work.game_refresh_observations, ATTRIBUTE: {
+                **observed, 'recent': {**observed['recent'], 'expires_at': 0}}}
+            job = await db.scalar(snapshot(JOB, self.base))
+            job.expires_at = now() - timedelta(seconds=1)
+            recent = await db.scalar(snapshot('game_rating_recent', self.base))
+            recent.expires_at = job.expires_at
+
+        due = await overview()
+        self.assertTrue(due['game_rating_status']['pending'])
+        self.assertEqual(due['game_ratings'], warm['game_ratings'])
+        self.assertEqual(len(statements), 2)  # Existing job header and conditional admission.
+        self.source.fetch.reset_mock()
+        self.assertEqual(await self.service.run(self.base), 'ready')
+        self.source.fetch.assert_awaited_once()
+        self.assertEqual(self.source.fetch.call_args.args[1], 'recent')
+        statements.clear()
+        self.assertTrue((await overview())['game_rating_status']['complete'])
+        self.assertFalse(statements)
 
     async def test_protected_richer_values_are_not_overwritten_by_refresh(self):
         async with self.Session() as db:

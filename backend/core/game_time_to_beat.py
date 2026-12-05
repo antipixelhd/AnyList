@@ -95,7 +95,9 @@ def publish_estimates(work, values, stamp, expiry, received):
     else:
         payload = {**values, 'fetched_at': fetched_at}
     catalogue.merge_fields(work, {'attributes': {ATTRIBUTE: payload}}, 'igdb')
-    if (work.attributes or {}).get(ATTRIBUTE) == payload and (work.field_sources or {}).get(f'attributes.{ATTRIBUTE}') == 'igdb':
+    if ((work.attributes or {}).get(ATTRIBUTE) == payload
+            and (work.field_sources or {}).get(f'attributes.{ATTRIBUTE}') == 'igdb'
+            and f'attributes.{ATTRIBUTE}' not in (work.protected_fields or ())):
         work.game_refresh_observations = {**(work.game_refresh_observations or {}), ATTRIBUTE: {
             'source_game_id': values['source_game_id'], 'content_fetched_at': payload.get('fetched_at'),
             'state': 'available' if any(values[key] for key in FIELDS) else 'empty', 'received': received,

@@ -14,6 +14,7 @@ from core.game_imdb_enrichment import now,snapshot as metadata,request as admit,
 from models.catalogue import CatalogueEntity,CatalogueIdentity,MetadataSnapshot
 
 JOB='game_ratings_job'
+ATTRIBUTE = 'game_ratings'
 _flights={}
 _slots=asyncio.Semaphore(2)
 
@@ -31,8 +32,34 @@ async def app_id(db,work,identities=None):
 
 
 def projection(work,app):
-    value=(work.attributes or {}).get('game_ratings')
-    return {**value} if app and isinstance(value,dict) and value.get('steam_app_id')==app else None
+    value = (work.attributes or {}).get(ATTRIBUTE)
+    return dict(value) if app and isinstance(value, dict) and value.get('steam_app_id') == app else None
+
+
+def coverage_state(part, value):
+    available = value.get('score') is not None if part == 'critic' else bool(value.get('total'))
+    return 'available' if available else 'empty'
+
+
+def rating_inputs(work, app):
+    ratings = projection(work, app)
+    if not ratings or (work.field_sources or {}).get(f'attributes.{ATTRIBUTE}') != 'steam':
+        return ratings, False
+    observed = (work.game_refresh_observations or {}).get(ATTRIBUTE) or {}
+    if observed.get('steam_app_id') != app:
+        return ratings, False
+    current = now().replace(tzinfo=timezone.utc).timestamp()
+    fresh = True
+    for part in PARTS:
+        component = observed.get(part)
+        display = ratings.get(part)
+        if (not component or not isinstance(display, dict) or component['content_fetched_at'] != display.get('fetched_at')
+                or component['state'] != coverage_state(part, display)):
+            fresh = False
+            continue
+        ratings[part] = {**display, 'fetched_at': component['fetched_at']}
+        fresh = fresh and current < component['expires_at']
+    return ratings, fresh
 
 
 async def critic_fallback(db,work,identities=None):
@@ -51,20 +78,24 @@ async def critic_fallback(db,work,identities=None):
 
 async def view(db,work,*,enqueue=False,identities=None,store=None):
     owner,app=store if store is not None else await steam_store(db,work,identities)
-    values=projection(owner,app)
+    values, fresh = rating_inputs(owner, app)
     if not values or (values.get('critic') or {}).get('score') is None:
         fallback=await critic_fallback(db,work,identities) if work.kind=='game' and capabilities(work.attributes).searchable else None
         if fallback:values={**(values or {'steam_app_id':app}),'critic':fallback}
     if not app:
         ready=bool(values) and not edition_sources_unknown(work)
         return {'ratings':values,'status':{'state':'ready' if ready else 'unavailable','pending':False,'complete':ready}}
-    previous=(owner.attributes or {}).get('game_ratings') or {}
-    if enqueue and isinstance(previous,dict) and previous.get('steam_app_id') and previous['steam_app_id']!=app:
-        await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.provider=='steam',MetadataSnapshot.kind==JOB,
-            MetadataSnapshot.external_id==str(owner.id),MetadataSnapshot.coverage['steam_app_id'].astext.is_distinct_from(app),
-            MetadataSnapshot.next_attempt_at.is_(None),or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
-            .values(expires_at=None).execution_options(synchronize_session=False))
-    state=await (admit(db,owner.id,kind=JOB,provider='steam',entity_id=owner.id) if enqueue else job_status(db,owner.id,kind=JOB,provider='steam'))
+    if fresh:
+        state = {'state': 'ready', 'pending': False, 'complete': True, 'coverage': 'complete',
+                 'received': 0, 'total': None, 'error': None, 'retry_after': 2}
+    else:
+        previous=(owner.attributes or {}).get(ATTRIBUTE) or {}
+        if enqueue and isinstance(previous,dict) and previous.get('steam_app_id') and previous['steam_app_id']!=app:
+            await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.provider=='steam',MetadataSnapshot.kind==JOB,
+                MetadataSnapshot.external_id==str(owner.id),MetadataSnapshot.coverage['steam_app_id'].astext.is_distinct_from(app),
+                MetadataSnapshot.next_attempt_at.is_(None),or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
+                .values(expires_at=None).execution_options(synchronize_session=False))
+        state=await (admit(db,owner.id,kind=JOB,provider='steam',entity_id=owner.id) if enqueue else job_status(db,owner.id,kind=JOB,provider='steam'))
     from core.game_release_dates import steam_release_projection
     return {'ratings':values,'status':state,'release':steam_release_projection(work)}
 
@@ -81,14 +112,30 @@ class GameRatings:
 
     def retention(self,part):return timedelta(days=30) if part=='critic' else timedelta(hours=6)
 
-    def publish(self,work,app,part,value):
+    async def publish_component(self, db, work, app, part, value, *, expires_at=None):
         from core.game_release_dates import KEYS
-        previous=projection(work,app) or {'steam_app_id':app}
-        catalogue.merge_fields(work,{'attributes':{'game_ratings':{**previous,part:value},
+        previous = (work.attributes or {}).get(ATTRIBUTE)
+        if not isinstance(previous, dict) or previous.get('steam_app_id') != app:
+            previous = {'steam_app_id': app}
+        content = {key: item for key, item in value.items() if key != 'fetched_at'}
+        old_part = previous.get(part)
+        old_part = old_part if isinstance(old_part, dict) else {}
+        payload = old_part if {key: item for key, item in old_part.items() if key != 'fetched_at'} == content else value
+        ratings = {**previous, part: payload}
+        catalogue.merge_fields(work,{'attributes':{ATTRIBUTE:ratings,
             **{key:value[key] for key in KEYS if key in value}}},'steam')
-
-    async def publish_component(self,db,work,app,part,value):
-        self.publish(work,app,part,value)
+        if (expires_at is not None and (work.attributes or {}).get(ATTRIBUTE) == ratings
+                and (work.field_sources or {}).get(f'attributes.{ATTRIBUTE}') == 'steam'
+                and f'attributes.{ATTRIBUTE}' not in (work.protected_fields or ())):
+            observations = work.game_refresh_observations or {}
+            previous_checks = observations.get(ATTRIBUTE) or {}
+            if previous_checks.get('steam_app_id') != app:
+                previous_checks = {'steam_app_id': app}
+            work.game_refresh_observations = {**observations, ATTRIBUTE: {**previous_checks, part: {
+                'content_fetched_at': payload.get('fetched_at'), 'fetched_at': value['fetched_at'],
+                'expires_at': expires_at.replace(tzinfo=timezone.utc).timestamp(),
+                'state': coverage_state(part, value),
+            }}}
 
     async def run(self,work_id):
         key=(id(self.factory),self.job,work_id);task=_flights.get(key)
@@ -143,7 +190,7 @@ class GameRatings:
                         record.payload=value;record.coverage={'state':'complete','complete':True,'steam_app_id':app}
                         record.fetched_at=now();record.expires_at=now()+self.retention(part)
                         record.error_code=record.next_attempt_at=None;record.attempts=0
-                        await self.publish_component(db,work,app,part,value)
+                        await self.publish_component(db, work, app, part, value, expires_at=record.expires_at)
                         await db.commit()
                 except catalogue.IdentityConflict:raise
                 except Exception as error:
