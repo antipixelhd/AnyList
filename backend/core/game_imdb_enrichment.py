@@ -518,7 +518,6 @@ class GameIMDbEnrichment:
                     if generation != local_miss['dataset_generation']:
                         job.expires_at = stamp
                     elif checked_no_connection and state == 'unmapped':
-                        from models.catalogue import CatalogueEntity
                         try:
                             work, native, binding, _ = await context(db, work_id)
                         except catalogue.IdentityConflict:
@@ -528,11 +527,7 @@ class GameIMDbEnrichment:
                                         'local_revision': local_miss['local_revision'],
                                         'access_revision': settings.imdb_title_credit_access_revision,
                                         'expires_at': job.expires_at.replace(tzinfo=timezone.utc).timestamp()}
-                            # Prevent a clock write from invalidating the local evidence it records.
-                            await db.execute(update(CatalogueEntity).where(CatalogueEntity.id == work_id).values(
-                                updated_at=CatalogueEntity.updated_at,
-                                game_refresh_observations={**(work.game_refresh_observations or {}), CREDIT_OBSERVATION: observed},
-                            ).execution_options(synchronize_session=False))
+                            work.game_refresh_observations = {**(work.game_refresh_observations or {}), CREDIT_OBSERVATION: observed}
                 job.fetched_at = stamp
                 job.error_code=None;job.attempts=0
                 await db.commit()

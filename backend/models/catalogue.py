@@ -17,10 +17,13 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     func,
+    inspect,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm.attributes import flag_modified
 
 from .base import Base
 
@@ -80,6 +83,20 @@ class CatalogueEntity(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
     )
+
+
+@event.listens_for(CatalogueEntity, 'before_update')
+def preserve_content_clock_for_game_observations(_mapper, _connection, entity):
+    state = inspect(entity)
+    if (state.attrs.game_refresh_observations.history.has_changes()
+            and not any(state.attrs[column.key].history.has_changes() for column in state.mapper.column_attrs
+                        if column.key != 'game_refresh_observations')):
+        # A clock-only refresh does not change matching evidence. The timestamp
+        # may already be expired after flushing an earlier content update.
+        if 'updated_at' in state.dict:
+            flag_modified(entity, 'updated_at')
+        else:
+            entity.updated_at = CatalogueEntity.updated_at
 
 
 class ContributorSearch(Base):

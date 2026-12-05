@@ -242,6 +242,16 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(all_sql), 1)
             mapper.assert_not_awaited()
 
+            from core.game_ratings import JOB as RATINGS_JOB, snapshot as ratings_snapshot
+            async with self.Session.begin() as db:
+                rating_job = await db.scalar(ratings_snapshot(RATINGS_JOB, self.base))
+                recent = await db.scalar(ratings_snapshot('game_rating_recent', self.base))
+                recent.expires_at = rating_job.next_attempt_at = rating_job.expires_at = now() - timedelta(seconds=1)
+            self.assertEqual(await GameRatings(self.Session, ratings).run(self.base), 'ready')
+            self.assertEqual((await overview())['game_credit_status'], empty)
+            self.assertEqual(len(all_sql), 1)
+            mapper.assert_not_awaited()
+
             async with self.Session.begin() as db:
                 generation = await db.get(GameMappingGeneration, 'fixture-imdb-generation')
                 generation.active = False
