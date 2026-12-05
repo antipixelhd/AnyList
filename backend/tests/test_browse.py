@@ -616,6 +616,26 @@ class BrowseFilterApiTests(unittest.IsolatedAsyncioTestCase):
                     response = await self.client.get(f"/tracking/{endpoint}", params={"min_score": value})
                     self.assertEqual(response.status_code, 422)
 
+    async def test_upcoming_series_honors_saved_categories_without_audience_floors(self):
+        from core.settings_store import ScreenDiscoverySettings
+
+        params = {'media_type': 'series', 'sort': 'upcoming', 'timeline': 'true'}
+        for saved, unfiltered, expected in (
+            ([10763, 10764, 10767], False, [10763, 10764, 10767]),
+            ([], False, []),
+            ([10763, 10764, 10767], True, []),
+        ):
+            settings = ScreenDiscoverySettings(allow_guests=True, show_anime=True, country='US',
+                minimum_runtime=30, excluded_categories=saved, include_rereleases=False,
+                tmdb_key='fixture', mdblist_key=None)
+            with patch('core.settings_store.screen_discovery_settings', AsyncMock(return_value=settings)), \
+                 patch('core.browse.browse_page', AsyncMock(return_value={'results': []})) as browse:
+                response = await self.client.get('/tracking/browse', params={**params, 'unfiltered': str(unfiltered)})
+            self.assertEqual(response.status_code, 200, response.text)
+            filters = browse.await_args.kwargs
+            self.assertEqual(filters['excluded_genres'], expected)
+            self.assertEqual((filters['min_runtime'], filters['min_votes'], filters['min_popularity']), (0, 0, 0))
+
     async def test_show_all_quick_search_retains_low_vote_and_unknown_titles(self):
         with patch("core.tmdb.search_movies", AsyncMock(return_value={"results": [
             {"id": 1, "title": "Low vote title", "vote_count": 249},

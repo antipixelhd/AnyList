@@ -31,10 +31,10 @@ def browse_result_filters(minimum_runtime, excluded_categories, *, surface, unfi
     from core.discovery_policy import BROWSE_MIN_RUNTIME, screen_thresholds
 
     filters = {'min_runtime': 0, 'excluded_genres': []}
-    if not unfiltered and surface != 'upcoming':
+    if not unfiltered:
         filters = result_filter_values(minimum_runtime, excluded_categories)
         if surface != 'search':
-            filters['min_runtime'] = BROWSE_MIN_RUNTIME
+            filters['min_runtime'] = 0 if surface == 'upcoming' else BROWSE_MIN_RUNTIME
     return {**filters, **screen_thresholds(surface, unfiltered=unfiltered)}
 
 
