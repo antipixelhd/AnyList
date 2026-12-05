@@ -1,8 +1,8 @@
 export async function catalogueDetail(id: number, kind: 'game' | 'book', token?: string,country?:string, publicGame=false,includeRequirements=true) {
   const params=new URLSearchParams();
-  if(kind==='game'&&!publicGame) {
-    params.set('compact_redirect','true');
-    if(!includeRequirements)params.set('include_requirements','false');
+  if(kind==='game') {
+    if(!publicGame)params.set('compact_redirect','true');
+    params.set('include_requirements',String(includeRequirements));
     if(country)params.set('country',country);
   }
   const query=params.size?`?${params}`:'';

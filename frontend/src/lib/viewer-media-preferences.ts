@@ -8,6 +8,6 @@ export function viewerMediaPreferences(locals:App.Locals):Promise<MediaDomains>{
       .then(mediaDomains).catch(()=>mediaDomains(null))
     :Promise.resolve(mediaDomains(null))).then(value=>{
       const approved=locals.user?.can_access_games===true;
-      return {...value,can_access_games:approved,show_games:approved&&value.show_games};
+      return {...value,can_access_games:approved,show_games:approved&&value.show_games,show_game_discovery:value.show_games};
     });
 }

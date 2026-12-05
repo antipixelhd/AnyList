@@ -483,7 +483,8 @@ async def detail_page_context(
         else:
             # A public document miss needs its own repeatable-read transaction for publication.
             await db.commit()
-            data = await game_public_detail.read(db, media_id, viewer)
+            data = await game_public_detail.read(db, media_id, viewer, country=country,
+                                                include_requirements=include_requirements)
         if kind == 'game' and data.get('type') != 'game':
             raise HTTPException(404, 'Game not found')
         detail = DetailPageData(status_code=200, data=data)

@@ -48,7 +48,8 @@ def relationship_edges(work_id):
         or_(CatalogueRelationship.source_id == work_id, CatalogueRelationship.target_id == work_id))
 
 
-async def catalogue_related(db, work_id, kind, *, edges=None, projection_sources=None, all_candidates=False):
+async def catalogue_related(db, work_id, kind, *, edges=None, projection_sources=None, all_candidates=False,
+                            hide_erotic_games=False):
     if work_id is None:
         return {'relations': [], 'similar': []}
     if edges is None:
@@ -130,9 +131,11 @@ async def catalogue_related(db, work_id, kind, *, edges=None, projection_sources
                 or target.id in adult_targets or (target.attributes or {}).get('adult')):
             return None
         if kind=='game' and target.kind=='game':
+            from core.game_content import erotic_game
             from core.game_types import capabilities
             caps = capabilities(target.attributes)
-            if not caps.independent or caps.game_class == 'port' or target.id in release_bundles:
+            if (not caps.independent or caps.game_class == 'port' or target.id in release_bundles
+                    or hide_erotic_games and erotic_game(target.attributes or {})):
                 return None
         url = f'/title/{links[target.id]}' if target.id in links else None
         if target.kind in ('game', 'book'):

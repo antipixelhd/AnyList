@@ -9,6 +9,7 @@ import {beginDetailTabLoading} from './detail-tab-loading';
 export function mountDetailDlc(root:HTMLElement,id:number,signal:AbortSignal,deferArtwork?:(image:HTMLImageElement)=>void){
   const host=root.querySelector<HTMLElement>('[data-game-dlc]');
   if(!host)return ()=>{};
+  const publicGame=root.hasAttribute('data-public-game');
   const tab=root.querySelector<HTMLButtonElement>('[data-detail-tab="dlc"]');
   root.addEventListener('anylist:game-primary',event=>{
     const data=(event as CustomEvent).detail;
@@ -57,7 +58,11 @@ export function mountDetailDlc(root:HTMLElement,id:number,signal:AbortSignal,def
     date.hidden=!formatted;date.textContent=formatted?` · ${formatted}`:'';
     card.querySelector('[data-dlc-overview]')!.textContent=title.overview||'No synopsis available yet.';
     link.hidden=!expansion;if(expansion)link.href=`/games/${title.id}`;
-    rows.append(card);paint(editorStore.seed(bind(title,card)));
+    rows.append(card);
+    if(publicGame){
+      card.querySelector('[data-dlc-editor]')?.remove();
+      mountDetailsMotion(card.querySelector('details')!,signal);
+    }else paint(editorStore.seed(bind(title,card)));
     if(art){
       image.hidden=false;image.dataset.deferredSrc=art.src;
       if(art.srcset)image.dataset.deferredSrcset=art.srcset;

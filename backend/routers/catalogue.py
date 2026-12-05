@@ -444,10 +444,11 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
 
 @router.get('/entities/{entity_id}/public-details')
 async def public_game_details(entity_id: Annotated[int, Path(gt=0, le=2147483647)], db: DB,
-                              current_user: OptionalCaller, response: Response) -> dict:
+                              current_user: OptionalCaller, response: Response, include_requirements: bool = False,
+                              country: Annotated[str | None, Query(pattern=r'^[A-Za-z]{2}$')] = None) -> dict:
     from core.game_public_detail import read
 
-    result = await read(db, entity_id, current_user)
+    result = await read(db, entity_id, current_user, include_requirements=include_requirements, country=country)
     response.headers['Cache-Control'] = 'private, no-store'
     return result
 

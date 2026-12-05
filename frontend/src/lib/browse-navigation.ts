@@ -33,7 +33,7 @@ export function browseShortcutHref(tab: BrowseTab, shortcut: (typeof browseNavig
 }
 
 export function browseNavigationEnabled(tab: BrowseTab, domains: MediaDomains) {
-  return tab === 'game' ? domains.show_games && domains.can_access_games !== false : domains.show_movies_series;
+  return tab === 'game' ? domains.show_game_discovery ?? domains.show_games : domains.show_movies_series;
 }
 
 export function cleanBrowseHref(tab: BrowseTab) {

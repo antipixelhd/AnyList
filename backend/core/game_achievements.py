@@ -41,6 +41,18 @@ def summary_is_fresh(previous, total):
     return checked > now().replace(tzinfo=timezone.utc) - SUMMARY_TTL
 
 
+def stored_catalogue(work, owner, app):
+    if not capabilities(work.attributes).independent:
+        owner, app = work, None
+    availability,total,definitions=achievement_metadata(owner)
+    previous=(owner.attributes or {}).get('achievement_catalogue') or {}
+    valid=bool(app and (not previous.get('steam_app_id') or previous['steam_app_id']==app))
+    data={'work_id':work.id,'steam_app_id':app,'availability':availability if valid else 'unknown',
+        'total':total if valid else None,'definitions_available':definitions if valid else False}
+    return {'catalogue':data,'status':{'state':'ready' if valid else 'unavailable','pending':False,
+                                       'complete':valid and (definitions or total==0)}}
+
+
 async def view(db,work,*,enqueue=False,include_store=False,store=None,summary=False):
     owner,app=work,None
     if capabilities(work.attributes).independent:
@@ -50,14 +62,14 @@ async def view(db,work,*,enqueue=False,include_store=False,store=None,summary=Fa
             owner,app=await steam_store(db,work)
         else:
             app=await app_id(db,work)
-    availability,total,definitions=achievement_metadata(owner)
+    stored = stored_catalogue(work, owner, app)
+    data = stored['catalogue']
+    total = data['total']
     previous=(owner.attributes or {}).get('achievement_catalogue') or {}
     valid=bool(app and (not previous.get('steam_app_id') or previous['steam_app_id']==app))
-    data={'work_id':work.id,'steam_app_id':app,'availability':availability if valid else 'unknown',
-        'total':total if valid else None,'definitions_available':definitions if valid else False}
-    if not app:return {'catalogue':data,'status':{'state':'unavailable','pending':False,'complete':False}}
+    if not app:return stored
     if summary and valid and summary_is_fresh(previous,total):
-        return {'catalogue':data,'status':{'state':'ready','pending':False,'complete':definitions or total==0}}
+        return stored
     # Installing a key enables schema enrichment immediately, without waiting
     # for a previous keyless capability observation to expire.
     if enqueue and settings.steam_web_api_key and (not previous.get('schema_enabled') or previous.get('definitions_stale')):

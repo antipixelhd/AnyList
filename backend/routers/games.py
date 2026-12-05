@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query,Response,Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -13,7 +13,7 @@ from core.catalogue_providers import ProviderError
 from core import game_tracking as tracking
 from core import game_profile_list, list_categories, profile_list_read_model
 from core.game_types import capabilities
-from core.game_access import approved_games_viewer
+from core.game_access import approved_games_viewer, allowed as games_allowed
 from core.tracking_access import profile_access, profile_header
 from core.tracking_access import catalog_access
 from core.catalogue import IdentityConflict
@@ -27,7 +27,8 @@ from schemas_games import (AchievementOut, AchievementPage, ChildPatch, Favorite
 from schemas_game_statistics import GameStatsResponse,GameStatsSection,GameStatsSort
 from core.limiter import limiter
 
-router = APIRouter(prefix='/tracking/games', tags=['games'], dependencies=[Depends(approved_games_viewer)])
+router = APIRouter(prefix='/tracking/games', tags=['games'])
+approved_router = APIRouter(dependencies=[Depends(approved_games_viewer)])
 DB = Annotated[AsyncSession, Depends(get_db, scope="function")]
 Reader = Annotated[User, Depends(get_current_user_or_api_key)]
 Writer = Annotated[User, Depends(get_current_user)]
@@ -41,12 +42,24 @@ WorkId = Annotated[int, Depends(canonical_game_id)]
 Admin = Annotated[User, Depends(require_admin)]
 
 
+async def visible_game(db, work_id, viewer, response):
+    response.headers['Cache-Control'] = 'private, no-store'
+    approved = games_allowed(viewer)
+    if not approved:
+        await catalog_access(db, viewer)
+    work = await tracking.work(db, work_id)
+    if not approved:
+        from core.game_public_detail import require_public_game
+        require_public_game(work)
+    return work, approved
+
+
 def backloggd_preview_owner(request: Request, viewer: Writer) -> User:
     request.state.backloggd_owner = str(viewer.id)
     return viewer
 
 
-@router.post('/import/backloggd/preview')
+@approved_router.post('/import/backloggd/preview')
 @limiter.limit('4/minute', key_func=lambda request: request.state.backloggd_owner)
 async def preview_backloggd(request: Request, db: DB,
                            viewer: Annotated[User, Depends(backloggd_preview_owner)]) -> backloggd_import.ImportSummary:
@@ -65,7 +78,7 @@ async def preview_backloggd(request: Request, db: DB,
         raise HTTPException(503, 'The Games catalogue is temporarily unavailable. Try the upload again.') from exc
 
 
-@router.post('/import/backloggd')
+@approved_router.post('/import/backloggd')
 async def import_backloggd(body: backloggd_import.ImportSelection, db: DB, viewer: Writer) -> backloggd_import.ImportSummary:
     return await backloggd_import.apply(db, viewer.id, body.games)
 
@@ -75,7 +88,7 @@ class BannerChoice(BaseModel):
     image:str|None=Field(default=None,max_length=2048)
 
 
-@router.put('/works/{work_id}/banner')
+@approved_router.put('/works/{work_id}/banner')
 async def save_game_banner(work_id:WorkId,body:BannerChoice,db:DB,viewer:Writer) -> dict:
     from models import UserProfileData
     from core.catalogue_normalize import image
@@ -93,7 +106,7 @@ async def save_game_banner(work_id:WorkId,body:BannerChoice,db:DB,viewer:Writer)
     return {'pinned_banner':body.image}
 
 
-@router.get('/works/{work_id}/editions')
+@approved_router.get('/works/{work_id}/editions')
 @reader
 async def game_editions(work_id:WorkId,db:DB,viewer:Reader,response:Response) -> dict:
     from core.game_editions import GameEditions
@@ -107,7 +120,7 @@ async def game_editions(work_id:WorkId,db:DB,viewer:Reader,response:Response) ->
     except ProviderError:raise HTTPException(503,'Edition information is temporarily unavailable') from None
 
 
-@router.get('/works/{work_id}/background')
+@approved_router.get('/works/{work_id}/background')
 @reader
 async def game_background(work_id:WorkId,db:DB,viewer:Reader,animated:bool=False,
         provider:Literal['steamgriddb','igdb']='steamgriddb') -> dict:
@@ -135,7 +148,7 @@ async def game_background(work_id:WorkId,db:DB,viewer:Reader,animated:bool=False
         'background_status':state}
 
 
-@router.get('/works/{work_id}/images')
+@approved_router.get('/works/{work_id}/images')
 @reader
 async def game_images(work_id:WorkId,db:DB,viewer:Reader) -> dict:
     from core.game_artwork import images
@@ -151,7 +164,7 @@ async def game_images(work_id:WorkId,db:DB,viewer:Reader) -> dict:
         'image_status':state}
 
 
-@router.get('/users/{username}/statistics')
+@approved_router.get('/users/{username}/statistics')
 @reader
 async def game_statistics(username:str,response:Response,db:DB,viewer:Reader,section:GameStatsSection='overview',
     sort:GameStatsSort='count',page:Annotated[int,Query(ge=1,le=5000)]=1,
@@ -165,28 +178,34 @@ async def game_statistics(username:str,response:Response,db:DB,viewer:Reader,sec
 
 @router.get('/works/{work_id}/offers')
 @reader
-async def game_offers(work_id:WorkId,db:DB,viewer:Reader,
+async def game_offers(work_id:WorkId,db:DB,viewer:Viewer,response:Response,
     country:Annotated[str|None,Query(pattern=r'^[A-Za-z]{2}$')]=None) -> dict:
     from core.game_offers import view,notify_refresh
     from core.catalogue_providers import ProviderError
-    work=await tracking.work(db,work_id)
-    try:result=await view(db,work,viewer.id,hint=country,enqueue=True,viewer=viewer)
+    work, approved = await visible_game(db, work_id, viewer, response)
+    try:result=await view(db,work,viewer.id if viewer else None,hint=country,enqueue=approved,
+                          viewer=viewer,published_only=not approved)
     except ProviderError:raise HTTPException(422,'Invalid store country') from None
-    await db.commit()
-    notify_refresh(result)
+    if approved:
+        await db.commit()
+        notify_refresh(result)
     return result
 
 
 @router.get('/works/{work_id}/ratings')
 @reader
-async def game_ratings(work_id:WorkId,db:DB,viewer:Reader) -> dict:
+async def game_ratings(work_id:WorkId,db:DB,viewer:Viewer,response:Response) -> dict:
     from core.game_ratings import view
-    result=await view(db,await tracking.work(db,work_id),enqueue=True)
+    work, approved = await visible_game(db, work_id, viewer, response)
+    if not approved:
+        from core.game_public_detail import score_data
+        return {'ratings': await score_data(db, work), 'status': {'state': 'ready', 'pending': False}}
+    result=await view(db,work,enqueue=True)
     await db.commit()
     return result
 
 
-@router.get('/people/{native}/imdb')
+@approved_router.get('/people/{native}/imdb')
 @reader
 async def imdb_person_status(native: Annotated[str,Path(pattern=r'^nm[0-9]+$',max_length=30)],db:DB,viewer:Reader,
     work_id:Annotated[list[Annotated[int,Field(gt=0)]],Query(max_length=100)]=[],
@@ -212,13 +231,13 @@ class PersonImageBatch(BaseModel):
     ids:list[Annotated[int,Field(gt=0,strict=True)]]=Field(min_length=1,max_length=16)
 
 
-@router.post('/people/images')
+@approved_router.post('/people/images')
 async def game_person_images(body:PersonImageBatch,db:DB,viewer:Reader) -> dict:
     from core.game_person_images import portraits
     return await portraits(db,list(dict.fromkeys(body.ids)))
 
 
-@router.get('/companies/{company_id}/works/status')
+@approved_router.get('/companies/{company_id}/works/status')
 @reader
 async def company_works_status(company_id:Annotated[int,Path(gt=0)],db:DB,viewer:Reader) -> dict:
     from core.game_company_works import status
@@ -228,7 +247,7 @@ async def company_works_status(company_id:Annotated[int,Path(gt=0)],db:DB,viewer
     return await bulk_status(db,company_id,'studio',result)
 
 
-@router.get('/people/{native}/imdb/titles')
+@approved_router.get('/people/{native}/imdb/titles')
 @reader
 async def imdb_person_titles(native: Annotated[str,Path(pattern=r'^nm[0-9]+$',max_length=30)],db:DB,viewer:Admin,
         page:Annotated[int,Query(ge=1,le=500)]=1,q:Annotated[str,Query(max_length=100)]='',
@@ -242,7 +261,7 @@ async def imdb_person_titles(native: Annotated[str,Path(pattern=r'^nm[0-9]+$',ma
     return result
 
 
-@router.get('/people/{native}/imdb/titles/{title_id}')
+@approved_router.get('/people/{native}/imdb/titles/{title_id}')
 @reader
 async def imdb_person_title(native: Annotated[str,Path(pattern=r'^nm[0-9]+$',max_length=30)],
         title_id:Annotated[str,Path(pattern=r'^tt[0-9]+$',max_length=30)],db:DB,viewer:Admin,
@@ -276,7 +295,7 @@ async def request_game_metadata(work_id,engine):
         logging.getLogger(__name__).warning('Game metadata could not be queued')
 
 
-@router.get('/works/{work_id}/time-to-beat')
+@approved_router.get('/works/{work_id}/time-to-beat')
 @reader
 async def game_completion_estimates(work_id:WorkId,db:DB,viewer:Reader) -> dict:
     from core.game_time_to_beat import view
@@ -288,19 +307,30 @@ async def game_completion_estimates(work_id:WorkId,db:DB,viewer:Reader) -> dict:
 
 @router.get('/works/{work_id}/info')
 @reader
-async def game_store_info(work_id:WorkId,db:DB,viewer:Reader,country:Annotated[str|None,Query(min_length=2,max_length=2)]=None,
+async def game_store_info(work_id:WorkId,db:DB,viewer:Viewer,response:Response,country:Annotated[str|None,Query(min_length=2,max_length=2)]=None,
                           include_requirements:bool=True) -> dict:
     from core.game_info import view
     from core.game_offers import country as effective_country, loaded_country
     from core.catalogue_providers import ProviderError
-    work=await tracking.work(db,work_id)
-    try:region=await effective_country(db,viewer.id,country,saved=loaded_country(viewer))
+    work, approved = await visible_game(db, work_id, viewer, response)
+    try:region=await effective_country(db,viewer.id if viewer else None,country,saved=loaded_country(viewer))
     except ProviderError:raise HTTPException(422,'Invalid country') from None
-    result=await view(db,work,enqueue=True,include_requirements=include_requirements);await db.commit()
+    if approved:
+        result=await view(db,work,enqueue=True,include_requirements=include_requirements)
+        await db.commit()
+    else:
+        from core.game_info import READY
+        from core.game_public_detail import store_info
+        from core.game_edition_sources import steam_store
+        from models.catalogue import CatalogueIdentity
+        identities = list(await db.scalars(select(CatalogueIdentity).where(
+            CatalogueIdentity.entity_id == work.id, CatalogueIdentity.namespace.in_(('steam.app', 'igdb.game')))))
+        store = await steam_store(db, work, identities)
+        result = {'info': store_info(work, identities, store, include_requirements), 'status': READY.copy()}
     return {**result,'country':region['country'],'country_source':region['source']}
 
 
-@router.get('/works/{work_id}/credits')
+@approved_router.get('/works/{work_id}/credits')
 @reader
 async def game_credits(work_id: WorkId, db: DB, viewer: Reader, request_context:Request,
         revision:Annotated[str|None,Query(max_length=64)]=None) -> dict:
@@ -332,7 +362,7 @@ async def game_credits(work_id: WorkId, db: DB, viewer: Reader, request_context:
         'game_credit_status':state,'credit_updates':{'revision':token,'waitable':waitable}}
 
 
-@router.get('/works/{work_id}/metadata')
+@approved_router.get('/works/{work_id}/metadata')
 @reader
 async def game_metadata_status(work_id:WorkId,db:DB,viewer:Reader,
     primary:bool=False,revision:Annotated[str|None,Query(max_length=100)]=None) -> dict:
@@ -351,7 +381,7 @@ async def game_metadata_status(work_id:WorkId,db:DB,viewer:Reader,
     return state
 
 
-@router.get('/works/{work_id}/primary')
+@approved_router.get('/works/{work_id}/primary')
 @reader
 async def game_primary(work_id:WorkId,db:DB,viewer:Reader,response:Response) -> dict:
     from core.media_details import game_primary_details
@@ -365,7 +395,7 @@ class IMDbBindingReview(BaseModel):
     confirmed_game_and_edition: Literal[True]
 
 
-@router.get('/works/{work_id}/imdb')
+@approved_router.get('/works/{work_id}/imdb')
 @reader
 async def imdb_binding(work_id: WorkId, db: DB, viewer: Reader) -> dict:
     from core.game_imdb_bindings import context, binding_view
@@ -382,7 +412,7 @@ async def imdb_binding(work_id: WorkId, db: DB, viewer: Reader) -> dict:
         'credit_status':await status(db,work_id)}
 
 
-@router.get('/works/{work_id}/imdb/candidates')
+@approved_router.get('/works/{work_id}/imdb/candidates')
 @reader
 async def imdb_candidates(work_id: WorkId, db: DB, viewer: Admin,
         q: Annotated[str, Query(min_length=2,max_length=100)]) -> dict:
@@ -396,7 +426,7 @@ async def imdb_candidates(work_id: WorkId, db: DB, viewer: Admin,
     except ProviderError as error:raise HTTPException(503,'IMDb candidates are temporarily unavailable') from error
 
 
-@router.get('/works/{work_id}/imdb/candidates/{title_id}')
+@approved_router.get('/works/{work_id}/imdb/candidates/{title_id}')
 @reader
 async def imdb_candidate(work_id: WorkId,title_id: Annotated[str,Path(pattern=r'^tt[0-9]+$',max_length=30)],
         db: DB,viewer: Admin) -> dict:
@@ -412,7 +442,7 @@ async def imdb_candidate(work_id: WorkId,title_id: Annotated[str,Path(pattern=r'
             'Select a verified IMDb video game' if error.code=='identity_conflict' else 'IMDb is temporarily unavailable') from None
 
 
-@router.post('/works/{work_id}/imdb')
+@approved_router.post('/works/{work_id}/imdb')
 async def review_imdb(work_id: WorkId,body:IMDbBindingReview,db:DB,viewer:Admin) -> dict:
     from core.game_imdb_bindings import GameIMDbBindings
     from core.catalogue import IdentityConflict
@@ -434,22 +464,24 @@ async def review_imdb(work_id: WorkId,body:IMDbBindingReview,db:DB,viewer:Admin)
 
 @router.get('/search')
 @reader
-async def search_games(db: DB, viewer: Viewer, q: Annotated[str, Query(min_length=2, max_length=100)]) -> dict:
+async def search_games(db: DB, viewer: Viewer, response: Response,
+                       q: Annotated[str, Query(min_length=2, max_length=100)]) -> dict:
     from core import game_discovery
     from core.catalogue_providers import ProviderError
     await catalog_access(db, viewer)
+    response.headers['Cache-Control'] = 'private, no-store'
     if len(q.strip()) < 2:
         raise HTTPException(422, 'Enter at least two characters')
     try:
         from core.game_content import hide_erotic_games
-        hide_erotic=await hide_erotic_games(db,viewer.id if viewer else None)
+        hide_erotic=await hide_erotic_games(db,viewer.id) if games_allowed(viewer) else True
         await db.close()
         return await game_discovery.search(db, q.strip(),hide_erotic_games=hide_erotic)
     except ProviderError:
         raise HTTPException(503, 'Game search is temporarily unavailable') from None
 
 
-@router.post('/warm/{namespace}/{identifier}',status_code=204)
+@approved_router.post('/warm/{namespace}/{identifier}',status_code=204)
 @limiter.limit('12/minute')
 async def warm_game(request:Request,namespace:Literal['work','igdb'],
         identifier:Annotated[int,Path(gt=0,le=2147483647)],db:DB,viewer:Reader,response:Response):
@@ -471,17 +503,23 @@ async def warm_game(request:Request,namespace:Literal['work','igdb'],
 
 
 @router.post('/resolve/{igdb_id}')
-async def resolve_game(igdb_id: Annotated[int,Path(gt=0,le=2147483647)], db: DB, viewer: Viewer) -> dict:
+async def resolve_game(igdb_id: Annotated[int,Path(gt=0,le=2147483647)], db: DB, viewer: Viewer,
+                       response: Response) -> dict:
     from core.game_metadata import GameMetadata
     from core.catalogue_providers import ProviderError
     from sqlalchemy.ext.asyncio import async_sessionmaker
     await catalog_access(db, viewer)
+    response.headers['Cache-Control'] = 'private, no-store'
     sessions=async_sessionmaker(db.bind,expire_on_commit=False)
-    try:identifier=await GameMetadata(sessions,scope=db.bind).resolve(db,str(igdb_id))
+    approved=games_allowed(viewer)
+    try:identifier=await GameMetadata(sessions,scope=db.bind).resolve(db,str(igdb_id),prepare_cast=approved)
     except ProviderError:raise HTTPException(503,'Game details are temporarily unavailable') from None
     if not identifier:
         raise HTTPException(503, 'Game details are still loading. Please try again.')
     entity = await tracking.work(db, identifier)
+    if not approved:
+        from core.game_public_detail import require_public_game
+        require_public_game(entity)
     caps = capabilities(entity.attributes)
     if not caps.searchable:
         raise HTTPException(422, 'This add-on does not have a separate game page')
@@ -493,10 +531,11 @@ async def resolve_game(igdb_id: Annotated[int,Path(gt=0,le=2147483647)], db: DB,
 
 @router.get('/browse/facets')
 @reader
-async def browse_facets(db: DB, viewer: Viewer) -> dict:
+async def browse_facets(db: DB, viewer: Viewer, response: Response) -> dict:
     from core.game_browse_sources import GameBrowseSources
     from core.catalogue_providers import ProviderError
     await catalog_access(db, viewer)
+    response.headers['Cache-Control'] = 'private, no-store'
     await db.close()
     try:
         return await GameBrowseSources().facets()
@@ -506,7 +545,7 @@ async def browse_facets(db: DB, viewer: Viewer) -> dict:
 
 @router.get('/browse')
 @reader
-async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks,
+async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, response:Response,
         category: Literal['trending','most_played','sellers','newest','popular','score'] = 'trending',
         genres: Annotated[str, Query(max_length=1000)] = '',
         platforms: Annotated[str, Query(max_length=5000)] = '',
@@ -523,9 +562,11 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks,
     from core import game_browse_policy
     from core.catalogue_providers import ProviderError
     await catalog_access(db, viewer)
+    response.headers['Cache-Control'] = 'private, no-store'
     viewer_id = viewer.id if viewer else None
+    approved = games_allowed(viewer)
     saved = await game_browse_policy.viewer_preferences(db, viewer_id)
-    hide_erotic = saved.get('hide_erotic_games') is not False
+    hide_erotic = not approved or saved.get('hide_erotic_games') is not False
     policy = game_browse_policy.policy(saved, upcoming=status=='upcoming',
         released=status=='released' or status is None and (timeline or category=='newest'),
         unfiltered=unfiltered)
@@ -539,8 +580,8 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks,
             hide_erotic_games=hide_erotic,status=status,today=today,policy=policy)
         page = await service.page(query,limit=limit,cursor=cursor,
             wait_seconds=.15 if min_metacritic else None)
-        result=await game_browse.project(db,viewer_id,page)
-        if cursor is None and not q and not genres and not platforms and not start and not end and not timeline and not status:
+        result=await game_browse.project(db,viewer_id if approved else None,page)
+        if approved and cursor is None and not q and not genres and not platforms and not start and not end and not timeline and not status:
             from core.game_background import observe_browse
             background.add_task(observe_browse,db.bind,viewer_id,category,result['results'])
         return result
@@ -550,12 +591,12 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks,
         raise HTTPException(code,message) from None
 
 
-@router.post('/state')
+@approved_router.post('/state')
 async def batch_state(body: GameStateBatch, db: DB, viewer: Reader) -> list[GameEntryOut]:
     return await tracking.states(db, viewer.id, body.work_ids)
 
 
-@router.get('/works/{work_id}')
+@approved_router.get('/works/{work_id}')
 @reader
 async def editor_state(work_id: WorkId, db: DB, viewer: Reader) -> GameEntryOut:
     entity = await tracking.work(db, work_id)
@@ -565,7 +606,7 @@ async def editor_state(work_id: WorkId, db: DB, viewer: Reader) -> GameEntryOut:
     return state
 
 
-@router.get('/works/{work_id}/steam-progress')
+@approved_router.get('/works/{work_id}/steam-progress')
 @reader
 async def steam_progress(work_id: WorkId, db: DB, viewer: Writer, response: Response) -> dict:
     from core.game_steam_progress import context
@@ -574,7 +615,7 @@ async def steam_progress(work_id: WorkId, db: DB, viewer: Writer, response: Resp
     return await context(db, viewer.id, work_id)
 
 
-@router.post('/steam-progress/warnings/{field}')
+@approved_router.post('/steam-progress/warnings/{field}')
 async def acknowledge_steam_warning(field: Literal['playtime', 'achievements'], db: DB, viewer: Writer) -> dict:
     from core.game_steam_progress import acknowledge
     await acknowledge(db, viewer.id, field)
@@ -583,13 +624,14 @@ async def acknowledge_steam_warning(field: Literal['playtime', 'achievements'], 
 
 @router.get('/works/{work_id}/children')
 @reader
-async def game_children(work_id:WorkId,db:DB,viewer:Reader,
+async def game_children(work_id:WorkId,db:DB,viewer:Viewer,response:Response,
         offset:Annotated[int,Query(ge=0)]=0,limit:Annotated[int,Query(ge=1,le=50)]=24) -> dict:
     from core.game_children import children
-    return await children(db,work_id,viewer.id,offset=offset,limit=limit)
+    work, approved = await visible_game(db, work_id, viewer, response)
+    return await children(db,work_id,viewer.id if approved else None,offset=offset,limit=limit,base=work)
 
 
-@router.patch('/entries/{work_id}')
+@approved_router.patch('/entries/{work_id}')
 async def save_entry(work_id: WorkId, body: GamePatch, db: DB, viewer: Writer,background:BackgroundTasks) -> GameEntryOut:
     result=await tracking.save_entry(db, viewer.id, work_id, body)
     background.add_task(request_game_metadata,work_id,db.bind)
@@ -598,7 +640,7 @@ async def save_entry(work_id: WorkId, body: GamePatch, db: DB, viewer: Writer,ba
     return result
 
 
-@router.delete('/entries/{work_id}')
+@approved_router.delete('/entries/{work_id}')
 async def remove_entry(work_id: WorkId, db: DB, viewer: Writer,background:BackgroundTasks,
                        revision: Annotated[int, Query(ge=1)],
                        confirmed: bool = False) -> dict:
@@ -610,7 +652,7 @@ async def remove_entry(work_id: WorkId, db: DB, viewer: Writer,background:Backgr
     return {'deleted': True}
 
 
-@router.patch('/children/{work_id}')
+@approved_router.patch('/children/{work_id}')
 async def save_child(work_id: WorkId, body: ChildPatch, db: DB, viewer: Writer,background:BackgroundTasks,
                      listed: bool = True) -> GameEntryOut:
     result=await tracking.save_child(db, viewer.id, work_id, body, listed=listed)
@@ -619,7 +661,7 @@ async def save_child(work_id: WorkId, body: ChildPatch, db: DB, viewer: Writer,b
     return result
 
 
-@router.delete('/children/{work_id}')
+@approved_router.delete('/children/{work_id}')
 async def unlist_child(work_id: WorkId, db: DB, viewer: Writer,background:BackgroundTasks,
                        revision: Annotated[int, Query(ge=1)]) -> GameEntryOut:
     await tracking.lock_owner(db, viewer.id)
@@ -636,13 +678,13 @@ async def unlist_child(work_id: WorkId, db: DB, viewer: Writer,background:Backgr
     return (await tracking.states(db, viewer.id, [work_id]))[0]
 
 
-@router.put('/favorites/order')
+@approved_router.put('/favorites/order')
 async def favorite_order(body: GameFavoriteOrder, db: DB, viewer: Writer) -> dict:
     await tracking.reorder_favorites(db, viewer.id, body.work_ids)
     return {'work_ids': body.work_ids}
 
 
-@router.put('/favorites/{work_id}')
+@approved_router.put('/favorites/{work_id}')
 async def set_favorite(work_id: WorkId, body: FavoritePatch, db: DB, viewer: Writer,background:BackgroundTasks) -> GameEntryOut:
     await tracking.lock_owner(db, viewer.id)
     entity = await tracking.work(db, work_id)
@@ -658,37 +700,42 @@ async def set_favorite(work_id: WorkId, body: FavoritePatch, db: DB, viewer: Wri
 
 @router.get('/works/{work_id}/achievements')
 @reader
-async def achievement_page(work_id: WorkId, db: DB, viewer: Reader,
+async def achievement_page(work_id: WorkId, db: DB, viewer: Viewer, response: Response,
                             offset: Annotated[int, Query(ge=0)] = 0,
                             limit: Annotated[int, Query(ge=1, le=200)] = 50,
                             include_store: bool = False) -> AchievementPage:
-    work=await tracking.work(db, work_id)
+    work, approved = await visible_game(db, work_id, viewer, response)
     from core.game_edition_sources import steam_store
     from core.game_ratings import app_id
-    owner,app=await steam_store(db,work) if include_store else (work,await app_id(db,work))
+    owner,app=await steam_store(db,work) if include_store or not approved else (work,await app_id(db,work))
     catalogue=None
     if include_store and offset==0 and capabilities(work.attributes).independent:
-        from core.game_achievements import view as achievement_catalogue
-        # A ready status must describe rows read after that refresh finished.
-        catalogue=await achievement_catalogue(db,work,store=(owner,app),enqueue=bool(app))
-    query = select(GameAchievement, GameAchievementUnlock.achievement_id).outerjoin(
-        GameAchievementUnlock, (GameAchievementUnlock.achievement_id == GameAchievement.id)
-        & (GameAchievementUnlock.user_id == viewer.id)
-        & (GameAchievementUnlock.work_id == work.id)).where(GameAchievement.work_id == owner.id,
-            GameAchievement.active.is_(True),GameAchievement.app_id==app)
-    total = await db.scalar(select(func.count()).select_from(GameAchievement).where(GameAchievement.work_id==owner.id,
-        GameAchievement.active.is_(True),GameAchievement.app_id==app))
-    listed = await db.scalar(select(GameEntry.work_id).where(GameEntry.user_id==viewer.id,GameEntry.work_id==work_id))
+        from core.game_achievements import stored_catalogue, view as achievement_catalogue
+        if approved:
+            # A ready status must describe rows read after that refresh finished.
+            catalogue=await achievement_catalogue(db,work,store=(owner,app),enqueue=bool(app))
+        else:
+            catalogue=stored_catalogue(work,owner,app)
+    filters = (GameAchievement.work_id == owner.id, GameAchievement.active.is_(True), GameAchievement.app_id == app)
+    if approved:
+        query = select(GameAchievement, GameAchievementUnlock.achievement_id).outerjoin(
+            GameAchievementUnlock, (GameAchievementUnlock.achievement_id == GameAchievement.id)
+            & (GameAchievementUnlock.user_id == viewer.id) & (GameAchievementUnlock.work_id == work.id))
+        listed = await db.scalar(select(GameEntry.work_id).where(GameEntry.user_id==viewer.id,GameEntry.work_id==work_id))
+    else:
+        query = select(GameAchievement, literal(None))
+        listed = None
+    total = await db.scalar(select(func.count()).select_from(GameAchievement).where(*filters))
     order = GameAchievement.sort_order.asc().nulls_last() if listed is not None else GameAchievement.global_percentage.desc().nulls_last()
-    rows = (await db.execute(query.order_by(order,GameAchievement.id).offset(offset).limit(limit))).all()
+    rows = (await db.execute(query.where(*filters).order_by(order,GameAchievement.id).offset(offset).limit(limit))).all()
     result = AchievementPage(results=[AchievementOut.model_validate(row).model_copy(update={'unlocked': unlocked is not None})
         for row, unlocked in rows], total=total, offset=offset, limit=limit, steam_app_id=app, achievement_catalogue=catalogue)
-    if catalogue and app:
+    if approved and catalogue and app:
         await db.commit()
     return result
 
 
-@router.get('/works/{work_id}/achievement-catalogue')
+@approved_router.get('/works/{work_id}/achievement-catalogue')
 @reader
 async def achievement_catalogue(work_id:WorkId,db:DB,viewer:Reader,include_store:bool=False) -> dict:
     from core.game_achievements import view
@@ -697,7 +744,7 @@ async def achievement_catalogue(work_id:WorkId,db:DB,viewer:Reader,include_store
     return result
 
 
-@router.get('/users/{username}/index')
+@approved_router.get('/users/{username}/index')
 @reader
 async def game_list_index(username: str, db: DB, viewer: Viewer, response: Response, background_tasks: BackgroundTasks,
     limit: Annotated[int, Query(ge=1, le=10000)] = 10000) -> GameListIndexOut:
@@ -712,7 +759,7 @@ async def game_list_index(username: str, db: DB, viewer: Viewer, response: Respo
         category_presentation=await list_categories.read(db, user.id))
 
 
-@router.get('/users/{username}/rows')
+@approved_router.get('/users/{username}/rows')
 @reader
 async def game_list_rows(username: str, db: DB, viewer: Viewer, response: Response,
     ids: Annotated[list[Annotated[int, Field(gt=0, le=2147483647)]], Query(min_length=1, max_length=100)]) -> list[GameEntryOut]:
@@ -724,7 +771,7 @@ async def game_list_rows(username: str, db: DB, viewer: Viewer, response: Respon
     return [rows[id] for id in dict.fromkeys(ids) if id in rows]
 
 
-@router.get('/users/{username}/list')
+@approved_router.get('/users/{username}/list')
 @reader
 async def user_list(username: str, db: DB, viewer: Viewer, response: Response, background_tasks: BackgroundTasks,
                     status: GameStatus | None = None,
@@ -758,7 +805,7 @@ async def user_list(username: str, db: DB, viewer: Viewer, response: Response, b
         profile=GameListProfile.model_validate(await profile_header(db, user, owner, viewer)))
 
 
-@router.get('/users/{username}/favorites')
+@approved_router.get('/users/{username}/favorites')
 @reader
 async def favorites(username: str, db: DB, viewer: Viewer,
                     offset: Annotated[int, Query(ge=0)] = 0,
@@ -775,7 +822,7 @@ async def favorites(username: str, db: DB, viewer: Viewer,
         profile=GameListProfile.model_validate(await profile_header(db, user, owner, viewer)))
 
 
-@router.get('/playing')
+@approved_router.get('/playing')
 @reader
 async def playing_games(db: DB, viewer: Reader,
                        limit: Annotated[int, Query(ge=1, le=50)] = 12) -> GamePlayingOut:
@@ -788,14 +835,14 @@ async def playing_games(db: DB, viewer: Reader,
     return GamePlayingOut(results=[states[identifier] for identifier in ids], total=total)
 
 
-@router.get('/activity')
+@approved_router.get('/activity')
 @reader
 async def following_activity(db: DB, viewer: Reader) -> dict:
     from core import game_activity
     return {'results': await game_activity.rows(db, game_activity.following_ids(viewer.id), public_only=True)}
 
 
-@router.get('/users/{username}/activity')
+@approved_router.get('/users/{username}/activity')
 @reader
 async def profile_activity(username: str, db: DB, viewer: Viewer,
                            limit: Annotated[int, Query(ge=1, le=60)] = 12) -> dict:
@@ -809,7 +856,7 @@ async def profile_activity(username: str, db: DB, viewer: Viewer,
     return {'results': await game_activity.rows(db, [user.id], limit=limit)}
 
 
-@router.get('/works/{work_id}/social')
+@approved_router.get('/works/{work_id}/social')
 @reader
 async def game_social(work_id: WorkId, db: DB, viewer: Reader) -> dict:
     from core import activity_cards, activity_feed, game_activity
@@ -829,3 +876,6 @@ async def game_social(work_id: WorkId, db: DB, viewer: Reader) -> dict:
                                               limit=30, work_id=work_id, public_only=True)
     return {'people': people, 'game_class': capabilities(work.attributes).game_class,
             'activities': activities, 'following_activities': following}
+
+
+router.include_router(approved_router)

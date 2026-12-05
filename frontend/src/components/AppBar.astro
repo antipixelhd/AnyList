@@ -111,7 +111,7 @@ const mobileNavigation = appMobileNavigation({profile, pathname, signedIn: !!use
 </header>
 {user && notificationResult.status === 'fulfilled' && notificationResult.value && <script id="viewer-notifications" type="application/json" set:html={JSON.stringify({user:String(user.id),snapshot:notificationResult.value}).replaceAll('<','\\u003c')} />}
 <MobileNavigation {...mobileNavigation} mediaDomains={domains} quiet={quietNotifications} attention={attentionNotifications} notificationLabel={notificationLabel}/>
-{user && <QuickSearch combineLists={combineLists} showMoviesSeries={domains.show_movies_series} showGames={domains.show_games} hideTrigger/>}
+{user && <QuickSearch combineLists={combineLists} showMoviesSeries={domains.show_movies_series} showGames={domains.show_game_discovery} hideTrigger/>}
 {user && <TrackingEditor />}
 {user && <script>
   import {subscribeNotifications, type NotificationSnapshot} from '../lib/notification-store';

@@ -9,6 +9,7 @@ import {paintGameSection,gameSectionPending,gameSectionFailure} from './game-sec
 
 export function mountGameOffers(root:HTMLElement,id:number,signal:AbortSignal,initial?:GameOffers) {
   const section=root.querySelector<HTMLElement>('[data-game-offer]');if(!section)return;
+  const publicGame=root.hasAttribute('data-public-game');
   const node=<T extends HTMLElement=HTMLElement>(selector:string)=>section.querySelector<T>(selector)!;
   let lifetime:AbortController|undefined,resource:ReturnType<typeof detailBackground<GameOffers>>|undefined,hint='';
   let expiresAt=NaN,expiryTimer:ReturnType<typeof setTimeout>|undefined;
@@ -25,15 +26,16 @@ export function mountGameOffers(root:HTMLElement,id:number,signal:AbortSignal,in
   };
   function start() {
     const detected=deviceStoreCountry();rememberDeviceCountry(undefined,detected);
-    if(resource&&hint===detected)return resource;
+    if(lifetime&&hint===detected)return resource;
     lifetime?.abort();lifetime=new AbortController();hint=detected;
     const matches=offerRegionMatches(section!.dataset.gameOfferSource,section!.dataset.gameOfferRegion,detected);
     if(!matches){
       expiresAt=NaN;clearTimeout(expiryTimer);
-      paintGameSection(section!,false,{pending:true});
+      paintGameSection(section!,false,{state:publicGame?'unavailable':'pending'});
       node('[data-game-offer-low]').hidden=true;node('[data-game-offer-link]').hidden=true;
     }
-    resource=detailBackground<GameOffers>(`/api/proxy/tracking/games/works/${id}/offers?country=${detected}`,lifetime.signal,data=>{
+    const path=`/api/proxy/tracking/games/works/${id}/offers?country=${detected}`;
+    const apply=(data:GameOffers)=>{
       const price=selectedGameOffer(data);section!.dataset.gameOfferSource=data.country_source;section!.dataset.gameOfferRegion=data.country;
       const entering=section!.hidden;paintGameSection(section!,!!price,data.status,root.dataset.gamePrimaryPending==='true');
       if(!price){node('[data-game-offer-low]').hidden=true;node('[data-game-offer-link]').hidden=true;}
@@ -47,18 +49,30 @@ export function mountGameOffers(root:HTMLElement,id:number,signal:AbortSignal,in
       }
       expiresAt=offerExpiry(price);checkExpiry();
       return data.status;
-    },(state,error)=>gameSectionFailure(section!,state,error));
+    };
+    if(publicGame){
+      const requestSignal=lifetime.signal;
+      if(!matches)void fetch(path,{signal:requestSignal}).then(async response=>{
+        if(!response.ok)return;
+        const data=await response.json();
+        if(!requestSignal.aborted)apply(data);
+      }).catch(()=>{});
+      return;
+    }
+    resource=detailBackground<GameOffers>(path,lifetime.signal,apply,(state,error)=>gameSectionFailure(section!,state,error));
     if(!matches||gameSectionPending(initial?.status,root.dataset.gamePrimaryPending==='true')||initial?.status.error)resource.start();
     return resource;
   }
   expiresAt=offerExpiry(selectedGameOffer(initial,true,0));checkExpiry();
   start();
-  const visibility=startVisibleRefresh({intervalMs:15*60_000,wakeIntervalMs:15*60_000,refresh:async()=>{await start()?.retry();}});
   window.addEventListener('languagechange',()=>{start();},{signal});
   document.addEventListener('visibilitychange',checkExpiry,{signal});
+  signal.addEventListener('abort',()=>{lifetime?.abort();clearTimeout(expiryTimer);},{once:true});
+  if(publicGame)return;
+  const visibility=startVisibleRefresh({intervalMs:15*60_000,wakeIntervalMs:15*60_000,refresh:async()=>{await start()?.retry();}});
   const needsPrimary=gameSectionPending(initial?.status,root.dataset.gamePrimaryPending==='true')||!initial?.steam_app_id;
   root.addEventListener('anylist:game-primary',()=>{if(needsPrimary)void start()?.retry(true);},{signal});
   root.addEventListener('anylist:game-primary-unavailable',()=>void start()?.retry(true),{signal});
   section.querySelector('[data-game-section-retry]')?.addEventListener('click',()=>void start()?.retry(),{signal});
-  signal.addEventListener('abort',()=>{lifetime?.abort();visibility.stop();clearTimeout(expiryTimer);},{once:true});
+  signal.addEventListener('abort',()=>visibility.stop(),{once:true});
 }

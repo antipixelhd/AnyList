@@ -181,7 +181,7 @@ class GameRatingsDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.source.fetch.side_effect=changed;self.assertEqual(await self.service.run(self.base),'retry')
         async with self.Session() as db:self.assertNotIn('game_ratings',(await db.get(CatalogueEntity,self.base)).attributes)
 
-    async def test_warm_reads_do_not_write_or_hydrate_raw_components_and_denials_do_not_expose_cache(self):
+    async def test_warm_and_public_reads_do_not_write_or_hydrate_raw_components(self):
         await self.service.run(self.base)
         async with self.Session() as db:
             job=await db.scalar(snapshot(JOB,self.base));job.payload={'raw':'REVIEW_SENTINEL '*5000};await db.commit()
@@ -193,8 +193,11 @@ class GameRatingsDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code,200);self.assertNotIn('SENTINEL',response.text)
         self.assertFalse(any(sql.lstrip().upper().startswith(('INSERT','UPDATE','DELETE')) for sql in statements))
         self.assertFalse(any('catalogue_metadata_snapshots.payload' in sql for sql in statements))
-        self.viewer=self.other;self.other.games_access=False;self.assertEqual((await self.request()).status_code,403)
-        self.viewer=None;self.assertIn((await self.request()).status_code,(401,403))
+        self.viewer=self.other;self.other.games_access=False
+        public = (await self.request()).raise_for_status().json()
+        self.assertEqual(public['ratings']['all_time']['total'],response.json()['ratings']['all_time']['total'])
+        self.viewer=None
+        self.assertEqual((await self.request()).raise_for_status().json(),public)
 
     async def test_overview_reuses_independent_checks_including_empty_critic_until_first_expiry(self):
         def values(app, part, stamp):

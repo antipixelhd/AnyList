@@ -11,7 +11,7 @@ from core import game_public_detail, read_models, share_preview
 from core.security import create_session_token
 from core.share_preview import card_data
 from models import GlobalSettings, User
-from models.catalogue import CatalogueCredit, CatalogueEntity, CatalogueIdentity
+from models.catalogue import CatalogueCredit, CatalogueEntity, CatalogueIdentity, CatalogueRelationship
 from routers.admin import router as admin_router
 from routers.auth import router as auth_router
 from routers.sharing import router as sharing_router
@@ -67,8 +67,7 @@ class GameAccessTests(unittest.IsolatedAsyncioTestCase):
     async def test_denied_routes_do_not_call_providers_or_expose_shared_game_evidence(self):
         self.viewer = self.other
         with patch('core.game_discovery.search', AsyncMock()) as provider:
-            for url in ['/tracking/games/search?q=Elden','/tracking/games/browse',
-                        f'/catalogue/entities/{self.base}', f'/catalogue/entities/{self.base}/credits',
+            for url in [f'/catalogue/entities/{self.base}', f'/catalogue/entities/{self.base}/credits',
                         f'/catalogue/entities/{self.person_id}', f'/catalogue/entities/{self.person_id}/sources',
                         '/catalogue/search?kind=game&q=Elden']:
                 response = await self.client.get(url)
@@ -95,7 +94,9 @@ class GameAccessTests(unittest.IsolatedAsyncioTestCase):
                 'scene_artwork': [ranked, 'https://images.igdb.com/igdb/image/upload/t_original/second.jpg'],
                 'game_ratings': {'steam_app_id': '1245620',
                 'all_time': {'positive': 91, 'total': 100}, 'recent': {'positive': 10, 'total': 100},
-                'critic': {'score': 95, 'source': 'steam_store'}}}
+                'critic': {'score': 95, 'source': 'steam_store'}},
+                'game_info': {'steam_app_id': '1245620', 'requirements': {
+                    'platform': 'PC', 'source': 'steam', 'minimum': [{'label': 'Memory', 'value': '12 GB'}]}}}
         self.viewer = None
         params = {'path': f'/games/{self.base}'}
         statements = []
@@ -110,7 +111,12 @@ class GameAccessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cold.json()['backdrop_mobile'], selected)
             self.assertEqual(cold.json()['ranked_scene'], ranked)
             self.assertEqual(cold.json()['game_ratings']['all_time']['positive'], 91)
-            for field in ('entry', 'people', 'organizations', 'recent', 'game_state', 'friends'):
+            self.assertEqual(cold.json()['game_ratings']['recent']['positive'], 10)
+            self.assertFalse(cold.json()['game_rating_status']['pending'])
+            self.assertEqual(cold.json()['game_offer_context']['country_source'], 'fallback')
+            self.assertTrue(cold.json()['game_info']['requirements_available'])
+            self.assertNotIn('requirements', cold.json()['game_info'])
+            for field in ('entry', 'people', 'organizations', 'game_state', 'friends'):
                 self.assertNotIn(f'"{field}"', cold.text)
             async with self.Session() as db:
                 document = await read_models.read_document(db, game_public_detail.key(self.base), allow_stale=False)
@@ -122,6 +128,18 @@ class GameAccessTests(unittest.IsolatedAsyncioTestCase):
                 event.remove(self.engine.sync_engine, 'before_cursor_execute', record)
             self.assertEqual(warm.json(), cold.json())
             self.assertEqual(len(statements), 1)
+            work = f'/tracking/games/works/{self.base}'
+            with patch('core.game_info.view', side_effect=AssertionError('Public view tried to queue store info')):
+                info = (await self.client.get(work+'/info')).raise_for_status().json()['info']
+                direct = (await self.client.get(public, params={'include_requirements': True})).raise_for_status().json()
+                self.assertEqual(info, direct['game_info'])
+                self.assertEqual(info['requirements']['minimum'][0]['value'], '12 GB')
+            self.assertEqual((await self.client.get(work+'/ratings')).raise_for_status().json()['ratings'],
+                cold.json()['game_ratings'])
+            self.assertTrue(cold.json()['has_game_children'])
+            children = (await self.client.get(work+'/children')).raise_for_status().json()['results']
+            self.assertTrue(children)
+            self.assertTrue(all('game_state' not in row and 'entry' not in row for row in children))
             metadata = await self.client.get('/sharing/metadata', params=params)
             self.assertIn('91% Steam · All time', metadata.json()['description'])
             self.assertNotIn('Restricted performer', metadata.text)
@@ -163,6 +181,7 @@ class GameAccessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get(f'/sharing/{endpoint}', params=params)).status_code, 401)
         self.viewer = None
         self.assertEqual((await self.client.get(public)).status_code, 401)
+        self.assertEqual((await self.client.get(f'/tracking/games/works/{self.base}/info')).status_code,401)
 
     async def test_game_contributor_and_profile_previews_still_require_approval(self):
         async with self.Session() as db:
@@ -173,6 +192,27 @@ class GameAccessTests(unittest.IsolatedAsyncioTestCase):
         self.viewer = None
         self.assertEqual((await self.client.get(f'/catalogue/entities/{self.base}/details')).status_code,403)
         self.assertEqual((await self.client.get('/tracking/people/player/header')).status_code,200)
+
+    async def test_public_related_cards_follow_current_anime_visibility(self):
+        await fixture.GamesDatabaseTests.install_public_game_read_models(self)
+        async with self.Session.begin() as db:
+            anime = CatalogueEntity(kind='series', name='Related animation',
+                                    attributes={'genres': ['Animation'], 'origin_country': ['JP']})
+            db.add(anime)
+            await db.flush()
+            db.add(CatalogueIdentity(entity_id=anime.id, namespace='tmdb.series', external_id='123456', source='tmdb'))
+            db.add(CatalogueRelationship(source_id=self.base, target_id=anime.id, relation='adaptation', provider='reviewed'))
+            settings = await db.get(GlobalSettings, 1)
+            settings.show_anime = False
+        self.viewer = None
+        public = f'/catalogue/entities/{self.base}/public-details'
+        self.assertEqual((await self.client.get(public)).raise_for_status().json()['relations'], [])
+        async with self.Session.begin() as db:
+            settings = await db.get(GlobalSettings, 1)
+            settings.show_anime = True
+        cards = (await self.client.get(public)).raise_for_status().json()['relations']
+        self.assertEqual([row['title'] for row in cards], ['Related animation'])
+        self.assertNotIn('_anime', cards[0])
 
     async def test_composed_game_detail_observes_approval_and_publishes_public_fallback(self):
         await fixture.GamesDatabaseTests.install_public_game_read_models(self)

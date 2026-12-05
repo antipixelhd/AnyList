@@ -29,6 +29,17 @@ def projection(work,app,identities,*,owner=None):
     return {**data,'steam_app_id':app} if data else None
 
 
+def summarize_requirements(data):
+    if data is None or 'requirements' not in data:
+        return
+    requirements = data.pop('requirements')
+    data['requirements_available'] = bool(isinstance(requirements, dict)
+        and requirements.get('platform') == 'PC' and requirements.get('source') == 'steam'
+        and any(isinstance(row, dict) and isinstance(row.get('value'), str) and row['value'].strip()
+                and (not row.get('label') or isinstance(row['label'], str))
+                for part in ('minimum', 'recommended') for row in requirements.get(part) or ()))
+
+
 async def view(db,work,*,enqueue=False,identities=None,store=None,include_requirements=True):
     if not capabilities(work.attributes).searchable:return {'info':None,'status':{'state':'unavailable','pending':False,'complete':False}}
     if identities is None:
@@ -52,13 +63,8 @@ async def view(db,work,*,enqueue=False,identities=None,store=None,include_requir
         data['fetched_at'] = observed['fetched_at']
         fresh = observed['expires_at'] > now().replace(tzinfo=timezone.utc).timestamp()
     if not include_requirements and data is not None:
-        requirements = data.pop('requirements', None)
+        summarize_requirements(data)
         if stored and 'requirements' in previous:
-            data['requirements_available'] = bool(isinstance(requirements, dict)
-                and requirements.get('platform') == 'PC' and requirements.get('source') == 'steam'
-                and any(isinstance(row, dict) and isinstance(row.get('value'), str) and row['value'].strip()
-                        and (not row.get('label') or isinstance(row['label'], str))
-                        for part in ('minimum', 'recommended') for row in requirements.get(part) or ()))
             if data['requirements_available'] or fresh:
                 return {'info': data, 'release': release, 'status': READY.copy()}
             # A checked-empty title has no tab to open when a later Steam

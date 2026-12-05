@@ -40,7 +40,7 @@ if(results[1].status==='fulfilled')facets=results[1].value;
 else facetsPending=true;
 }
 const sections=gameBrowseCategories.map(([key,title])=>({key,title,payload:categories&&!pending&&key==='trending'&&!error?payload:null}));
-const signedIn=!!Astro.locals.user;
+const signedIn=domains.can_access_games===true;
 const sort=values.get('sort')||'all';
 const sortOptions=[['all','All categories'],...gameBrowseCategories];
 const effectiveSort=categories?sort:gameBrowseCategory(values);
@@ -53,7 +53,7 @@ const staticValues=new URLSearchParams(values);staticValues.set('static','1');
   <div class="page-width browse-page" data-browse-page data-game-browse data-browse-view={timeline?'timeline':'grid'} data-browse-sorted={!categories?'':undefined}>
     <script is:inline data-astro-rerun>document.currentScript.parentElement.dataset.browseScripted='';</script>
     <header class="browse-header"><h1>Browse</h1><div class="browse-header-controls">
-      <BrowseMediaTypes active="game" movieHref={browseTabHref('movie',tabContext.forTab('movie').values)} seriesHref={browseTabHref('series',tabContext.forTab('series').values)} showMovies={domains.show_movies_series} showGames={domains.show_games}/>
+      <BrowseMediaTypes active="game" movieHref={browseTabHref('movie',tabContext.forTab('movie').values)} seriesHref={browseTabHref('series',tabContext.forTab('series').values)} showMovies={domains.show_movies_series} showGames={domains.show_game_discovery}/>
       <nav class="browse-view-switch" aria-label="Browse layout"><a href={gameBrowseHref(values,{view:null})} data-game-layout="grid" aria-current={!timeline?'page':undefined}><Icon name="grid"/><span>Grid</span></a><a href={gameBrowseHref(values,{view:'timeline'})} data-game-layout="timeline" aria-current={timeline?'page':undefined}><Icon name="calendar"/><span>Timeline</span></a></nav>
     </div></header>
     <BrowseContributorLinks mobileOnly/>

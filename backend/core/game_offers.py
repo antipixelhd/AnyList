@@ -118,13 +118,16 @@ def selected_quote(work_id, app, region):
         SteamPriceSnapshot.work_id == work_id, SteamPriceSnapshot.steam_app_id == app, SteamPriceSnapshot.country == region)
 
 
-async def view(db,work,user_id,*,hint=None,identities=None,enqueue=False,store=None,viewer=None,quote=None):
+def empty_view(effective, app=None):
+    return {'country':effective['country'],'country_source':effective['source'],'steam_app_id':app,'offers':[],
+            'status':{'state':'unavailable','pending':False,'retry_after':0}}
+
+
+async def view(db,work,user_id,*,hint=None,identities=None,enqueue=False,store=None,viewer=None,quote=None,published_only=False):
     effective=await country(db,user_id,hint,saved=loaded_country(viewer) if viewer is not None else UNLOADED_COUNTRY)
-    base={'country':effective['country'],'country_source':effective['source'],'steam_app_id':None,'offers':[],
-        'status':{'state':'unavailable','pending':False,'retry_after':0}}
     owner,app=store if store is not None else await steam_store(db,work,identities)
+    base=empty_view(effective, app)
     if not app:return base
-    base['steam_app_id']=app
     if quote is not None and owner.id == work.id and quote.app == app and quote.region == effective['country']:
         row = quote.row
     else:
@@ -140,7 +143,7 @@ async def view(db,work,user_id,*,hint=None,identities=None,enqueue=False,store=N
             price = None
         base['offers'].append({**display, 'current': price, 'url': public_link(display['url'])})
     key=f'{app}:{effective["country"]}'
-    if not settings.itad_api_key:
+    if published_only or not settings.itad_api_key:
         state={'state':'ready' if base['offers'] else 'unavailable','pending':False,'retry_after':0}
     elif deadline and deadline > stamp:
         state = {'state': 'ready', 'pending': False, 'retry_after': 1, 'error': None, 'complete': True}

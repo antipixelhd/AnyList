@@ -3,7 +3,8 @@ import test from 'node:test';
 import {anonymousGameDiscoveryRoute as allowed,approvedGamesPage,publicGameDetailsPage,reusableGamesPage} from '../src/lib/game-public-routes.ts';
 
 test('Games routing reachability is independent of backend approval',()=>{
-  for(const path of ['/browse/games','/discover-game','/api/proxy/tracking/games/search','/api/proxy/tracking/games/browse','/api/proxy/tracking/games/browse/facets']){
+  for(const path of ['/browse/games','/discover-game','/api/proxy/tracking/games/search','/api/proxy/tracking/games/browse','/api/proxy/tracking/games/browse/facets',
+    ...['info','children','ratings','offers','achievements'].map(section=>`/api/proxy/tracking/games/works/1/${section}`)]){
     assert.equal(allowed('GET',path),true);assert.equal(allowed('HEAD',path+'/'),true);
     assert.equal(allowed('POST',path),false);
   }
@@ -19,12 +20,12 @@ test('Games People portfolios use the same authorized reuse as Browse and profil
 });
 
 test('Games documents always require a fresh authorized navigation',()=>{
-  for(const path of ['/games/1','/games/1/social','/browse/games','/discover-game?id=1',
+  for(const path of ['/games/1','/games/1/social',
     '/user/alex/games','/actors/catalogue:1?media_type=game','/person/tmdb:2?media_type=game','/studio/catalogue:3?media_type=game',
     '/actors/catalogue:1?domain=game','/person/tmdb:2?domain=game']){
     assert.equal(approvedGamesPage(new URL(path,'https://anylist.example')),true,path);
   }
-  for(const path of ['/browse','/user/alex/movies','/user/alex/series','/actors/tmdb:1?media_type=movie']){
+  for(const path of ['/browse','/browse/games','/discover-game?id=1','/user/alex/movies','/user/alex/series','/actors/tmdb:1?media_type=movie']){
     assert.equal(approvedGamesPage(new URL(path,'https://anylist.example')),false,path);
   }
 });
@@ -39,6 +40,7 @@ test('metadata permission never opens private tracking or malformed resolver rou
   for(const method of ['GET','HEAD','POST','PATCH','PUT','DELETE'])for(const path of [
     '/api/proxy/tracking/games/state','/api/proxy/tracking/games/entries/1',
     '/api/proxy/tracking/games/children/1','/api/proxy/tracking/games/favorites',
+    '/api/proxy/tracking/games/works/1/credits','/api/proxy/tracking/games/people/nm123/imdb/titles',
     '/api/proxy/tracking/games/resolve/0','/api/proxy/tracking/games/resolve/-1',
     '/api/proxy/tracking/games/resolve/1/extra','/browse/games/private'])assert.equal(allowed(method,path),false);
   assert.equal(allowed('GET','/api/proxy/tracking/games/resolve/1960'),false);

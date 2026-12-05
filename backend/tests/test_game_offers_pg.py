@@ -318,8 +318,9 @@ class GameOffersDatabaseTests(unittest.IsolatedAsyncioTestCase):
             db.add(CatalogueIdentity(entity_id=self.base,namespace='steam.app',external_id='999999',source='igdb'));await db.commit()
         self.assertIsNone((await self.request('DE')).json()['steam_app_id'])
         self.viewer=self.other;self.other.games_access=False
-        self.assertEqual((await self.request('DE')).status_code,403)
-        self.viewer=None;self.assertIn((await self.request('DE')).status_code,(401,403))
+        self.assertEqual((await self.request('DE')).raise_for_status().json()['offers'],[])
+        self.viewer=None
+        self.assertEqual((await self.request('DE')).raise_for_status().json()['offers'],[])
 
     async def test_legacy_refresh_uses_account_country_and_rejects_invalid_iso_codes(self):
         await self.set_country('DE');await self.expire()

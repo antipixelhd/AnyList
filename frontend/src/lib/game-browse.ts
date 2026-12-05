@@ -25,7 +25,8 @@ class BrowseReadError extends Error {status:number;constructor(message:string,st
 /** Games supplies retrieval/progress semantics; the visible controls and cards are shared. */
 export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   root.dataset.enhanced='';root.dataset.browseScripted='';
-  editorStore.scope(document.body.dataset.cacheUser||'anonymous');
+  const canEdit=document.body.dataset.gamesApproved==='true';
+  if(canEdit)editorStore.scope(document.body.dataset.cacheUser||'anonymous');
   const find=<T extends HTMLElement>(selector:string)=>browseElement<T>(root,selector);
   const form=find<HTMLFormElement>('[data-browse-form]');
   const field=(name:string)=>form.elements.namedItem(name) as HTMLInputElement|HTMLSelectElement;
@@ -71,7 +72,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   root.dataset.returnCheckedAt=String(contextAt);
   root.addEventListener('anylist:browse-active',event=>{
     const returned=(event as CustomEvent<{restored?:boolean}>).detail?.restored;
-    if(loading||!returned&&Date.now()-contextAt<60_000||document.body.dataset.cacheUser==='anonymous')return;
+    if(!canEdit||loading||!returned&&Date.now()-contextAt<60_000)return;
     contextAt=Date.now();const started=writeVersion;
     root.dataset.returnCheckedAt=String(contextAt);
     const candidates=returned?[...items].filter(([card])=>{const rect=card.getBoundingClientRect();return rect.bottom>0&&rect.top<innerHeight;}).map(([,item])=>item):[...items.values()];
@@ -98,11 +99,12 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     for(const page of cache.values())for(const item of page.results)if(item.igdb_id===resolved.igdb_id)item.id=resolved.id;
     for(const [card,item] of items)if(item.igdb_id===resolved.igdb_id){item.id=resolved.id;const href=browseCardHref(item);if(href)card.querySelectorAll<HTMLAnchorElement>('a').forEach(link=>link.href=href);}
   },{signal});
-  document.addEventListener('anylist:editor-state',event=>{
+  if(canEdit)document.addEventListener('anylist:editor-state',event=>{
     const title=(event as CustomEvent<EditorTitle>).detail;if(title.type!=='game'||!title.id)return;
     edits.set(title.id,{version:++writeVersion,status:title.entry?.status||null,score:title.entry?.score??null});
   },{signal});
   const reconcile=(page:Payload,started:number)=>{
+    if(!canEdit)return page;
     for(const item of page.results){
       if(!item.id)continue;
       const subject={kind:'game' as const,catalogue_id:item.id},edit=edits.get(item.id);
@@ -155,16 +157,19 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     host.querySelectorAll<HTMLElement>('[data-game-view-all]').forEach(link=>{link.title=context;link.setAttribute('aria-description',context);});
   };
   for(const shelf of shelves.values())if(shelf.payload){
-    if(initial.restored)shelf.payload.results.forEach(restoreBrowseItemState);else reconcile(shelf.payload,-1);
+    if(canEdit&&initial.restored)shelf.payload.results.forEach(restoreBrowseItemState);else reconcile(shelf.payload,-1);
     if(gameBrowseCacheable(shelf.payload))cache.set(gameBrowseRequest(new URLSearchParams({sort:shelf.key}),6),shelf.payload);
     register(find(`[data-game-shelf="${shelf.key}"]`),shelf.payload.results);paintSource(shelf);
   }
   if(!initial.categories){
-    if(initial.restored)payload.results.forEach(restoreBrowseItemState);else reconcile(payload,-1);
+    if(canEdit&&initial.restored)payload.results.forEach(restoreBrowseItemState);else reconcile(payload,-1);
     register(grid,payload.results);
     if(!initial.restored&&!initial.pending&&!initial.error&&gameBrowseCacheable(payload))cache.set(gameBrowseRequest(initialValues),payload);
   }
-  bindBrowseCardActions(region,items,signal,syncItem,message=>{notice.textContent=message;notice.hidden=false;});bindBrowseCardTouch(region,signal);
+  if(canEdit){
+    bindBrowseCardActions(region,items,signal,syncItem,message=>{notice.textContent=message;notice.hidden=false;});
+    bindBrowseCardTouch(region,signal);
+  }
   function updateControls(){
     syncing=true;
     const current=values(),category=gameBrowseIsCategories(current),timeline=current.get('view')==='timeline';

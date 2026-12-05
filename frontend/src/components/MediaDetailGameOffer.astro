@@ -5,9 +5,9 @@ import {moneyLabel} from '../lib/media-detail-data';
 import {selectedGameOffer,offerLink,type GameOffers} from '../lib/game-offer-data';
 import GameSectionLoading from './GameSectionLoading.astro';
 import {gameSectionPending} from '../lib/game-section-loading';
-interface Props {data:GameOffers|null;primaryPending?:boolean}
-const {data,primaryPending=false}=Astro.props,price=selectedGameOffer(data,true),low=moneyLabel(price?.historical_low),url=offerLink(price?.url||null);
-const loading=!price&&(gameSectionPending(data?.status,primaryPending)||!!data?.steam_app_id&&data.country_source==='fallback');
+interface Props {data:GameOffers|null;primaryPending?:boolean;publicGame?:boolean}
+const {data,primaryPending=false,publicGame=false}=Astro.props,price=selectedGameOffer(data,true),low=moneyLabel(price?.historical_low),url=offerLink(price?.url||null);
+const loading=!publicGame&&!price&&(gameSectionPending(data?.status,primaryPending)||!!data?.steam_app_id&&data.country_source==='fallback');
 ---
 <section class="lab-game-offer lab-module" data-game-offer data-game-offer-source={data?.country_source} data-game-offer-region={data?.country} hidden={!price&&!loading} aria-busy={loading}>
   <div class="lab-offer-edition"><h2>Steam<span data-game-section-content hidden={!price}> · <span data-game-offer-country>{price?.country}</span></span></h2><p data-game-section-content hidden={!price}>Updated <LocalDateTime value={price?.fetched_at} style="timestamp-date" class="game-offer-updated"/></p></div>

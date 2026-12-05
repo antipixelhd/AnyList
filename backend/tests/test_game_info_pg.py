@@ -77,8 +77,10 @@ class GameInfoTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             work=await db.get(CatalogueEntity,self.base);entry=await db.scalar(select(GameEntry).where(GameEntry.work_id==self.base))
             self.assertEqual(work.attributes['selected_artwork'],'keep');self.assertEqual((entry.status,entry.score,entry.total_seconds),('completed',9,12345))
-        self.viewer=self.other;self.other.games_access=False;self.assertEqual((await self.request()).status_code,403)
-        self.viewer=None;self.assertIn((await self.request()).status_code,(401,403))
+        self.viewer=self.other;self.other.games_access=False
+        self.assertEqual((await self.request()).raise_for_status().json()['info']['requirements'],data['info']['requirements'])
+        self.viewer=None
+        self.assertEqual((await self.request()).raise_for_status().json()['info']['requirements'],data['info']['requirements'])
 
     async def test_overview_defers_due_requirements_until_an_authorized_exposure(self):
         self.assertEqual(await self.service.run(self.base),'ready')

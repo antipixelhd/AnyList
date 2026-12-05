@@ -13,7 +13,8 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   const status=host.querySelector<HTMLElement>('[data-achievement-status]')!;
   const rows=host.querySelector<HTMLElement>('[data-achievement-rows]')!;
   const more=host.querySelector<HTMLButtonElement>('[data-achievement-more]')!;
-  let title=editorStore.findSubject({kind:'game',catalogue_id:id});
+  const publicGame=root.hasAttribute('data-public-game');
+  let title=publicGame?undefined:editorStore.findSubject({kind:'game',catalogue_id:id});
   let catalogue:AchievementCatalogue|undefined,offset=0,total=0,busy=false,loaded=false;
   let request:AbortController|undefined,generation=0,needsReset=false;
   let rowApp:string|null|undefined;
@@ -38,7 +39,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   const paint=()=>{
     const summary={...state(),...(catalogue?.total!=null?{total:catalogue.total}: {})};
     const progress=gameProgress({achievements:summary}).achievement;
-    heading.textContent=summary.mode?`Your progress${progress?` · ${progress}`:''}`:'Not tracked';
+    heading.textContent=publicGame?'Achievements':summary.mode?`Your progress${progress?` · ${progress}`:''}`:'Not tracked';
     for(const card of rows.querySelectorAll<HTMLElement>('[data-achievement-id]')){
       const row=definitions.get(Number(card.dataset.achievementId));
       const earned=card.querySelector<HTMLElement>('[data-achievement-earned]')!;

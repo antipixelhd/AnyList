@@ -284,11 +284,15 @@ class GameMetadata:
         state=status(await header(db,native),work.id);await db.commit()
         return state,identity_changed or state['primary_ready'] and not initial
 
-    async def resolve(self,db,native,*,wait_seconds=15):
+    async def resolve(self,db,native,*,wait_seconds=15,prepare_cast=True):
         identity=await catalogue.resolve_identity(db,'igdb.game',native)
         if identity:
             from models.catalogue import CatalogueEntity
             work=await db.get(CatalogueEntity,identity.entity_id)
+            if not prepare_cast:
+                # The public page can already render this canonical work. Do
+                # not refresh optional metadata on a public discovery click.
+                return work.id
             from core.game_imdb_enrichment import request as request_credits
             await request_credits(db,work.id)
             state,changed=await self.ensure(db,work,wait_seconds=wait_seconds)
@@ -297,7 +301,7 @@ class GameMetadata:
         from core.game_work import demand, job_key
         await demand(db,job_key('igdb','game',native))
         await db.commit()
-        flight=self.start(native,None,prepare_cast=True)
+        flight=self.start(native,None,prepare_cast=prepare_cast,primary_only=not prepare_cast)
         if not flight:return None
         deadline=monotonic()+wait_seconds
         while monotonic()<deadline:

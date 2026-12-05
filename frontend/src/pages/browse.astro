@@ -27,11 +27,11 @@ import {
 const params = new URLSearchParams(Astro.url.search);
 const [domains,account]=await Promise.all([viewerMediaPreferences(Astro.locals),viewerProfilePreferences(Astro.locals)]);
 const explicitType=params.get('type')||params.get('media_type');
-if(explicitType==='game'||!explicitType&&!domains.show_movies_series&&domains.show_games){
+if(explicitType==='game'||!explicitType&&!domains.show_movies_series&&domains.show_game_discovery){
   params.delete('type');params.delete('media_type');
   return Astro.redirect(`/browse/games${params.size?'?'+params:''}`);
 }
-if(!explicitType&&!domains.show_movies_series&&!domains.show_games)return Astro.redirect('/settings/lists');
+if(!explicitType&&!domains.show_movies_series&&!domains.show_game_discovery)return Astro.redirect('/settings/lists');
 
 const staticBrowse = params.get('static') === '1';
 const staticPage = Math.max(1, Math.min(100, Number(params.get('page')) || 1));
@@ -167,7 +167,7 @@ if(params.has('cinema'))initialChips.push(cinemaLabel);
     <header class="browse-header">
       <h1>Browse</h1>
       <div class="browse-header-controls">
-      <BrowseMediaTypes active={type} movieHref={typeHref('movie')} seriesHref={typeHref('series')} gameHref={typeHref('game')} showMovies={domains.show_movies_series} showGames={domains.show_games}/>
+      <BrowseMediaTypes active={type} movieHref={typeHref('movie')} seriesHref={typeHref('series')} gameHref={typeHref('game')} showMovies={domains.show_movies_series} showGames={domains.show_game_discovery}/>
       <nav class="browse-view-switch" aria-label="Browse layout">
         <a href={viewHref('grid')} data-browse-layout="grid" aria-current={view==='grid'?'page':undefined}><Icon name="grid"/><span>Grid</span></a>
         <a href={viewHref('timeline')} data-browse-layout="timeline" aria-current={view==='timeline'?'page':undefined}><Icon name="calendar"/><span>Timeline</span></a>

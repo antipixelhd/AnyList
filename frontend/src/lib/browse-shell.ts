@@ -94,7 +94,6 @@ function setup(){
     if(requestSignal.aborted||!predictionManifest(html,viewer||'anonymous',tab==='game'))throw new Error('Account changed.');
     const doc=new DOMParser().parseFromString(html,'text/html');
     if(requestSignal.aborted||doc.body.dataset.cacheUser!==viewer)throw new Error('Account changed.');
-    if(tab==='game'&&doc.body.dataset.gamesApproved!=='true')throw new Error('Games access requires approval.');
     await preparePanelStyles(doc,new URL(url,location.origin).href,requestSignal);
     const root=doc.querySelector<HTMLElement>('[data-browse-page]');if(!root)throw new Error('Unable to load this tab.');
     root.querySelectorAll('noscript').forEach(node=>node.remove());

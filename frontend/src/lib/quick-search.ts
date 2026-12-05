@@ -159,7 +159,8 @@ export function mountQuickSearch() {
     const addLabel = document.createElement('span');
     addLabel.textContent = 'List';
     add.append(addLabel);
-    row.append(link, add);
+    row.append(link);
+    if(item.type!=='game'||document.body.dataset.gamesApproved==='true')row.append(add);
     return row;
   }
   function contributorNode(kind:SearchSection, item:ContributorResult) {
@@ -345,7 +346,7 @@ export function mountQuickSearch() {
       if (isCurrent()) progress.classList.add('visible');
     }, PROGRESS_DELAY_MS);
 
-    const requests = quickSearchRequests(query, undefined, showMoviesSeries(), showGames());
+    const requests = quickSearchRequests(query, undefined, showMoviesSeries(), showGames(), document.body.dataset.gamesApproved==='true');
     const titleSections = order.filter(kind => kind === 'all' || kind === 'movie' || kind === 'series');
     const titles = (async () => {
       if (!titleSections.length) return;
