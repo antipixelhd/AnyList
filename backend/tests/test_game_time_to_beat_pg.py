@@ -5,12 +5,15 @@ from datetime import date,timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from sqlalchemy import select,func
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import event, select, func, text
 
 import test_games_pg as fixture
-from core.game_time_to_beat import GameTimeToBeat,JOB,COMPONENT,view,snapshot,normalized,refresh_interval
+from core.game_time_to_beat import ATTRIBUTE, GameTimeToBeat,JOB,COMPONENT,view,snapshot,normalized,refresh_interval
 from core.game_imdb_enrichment import now
 from core.catalogue_providers import ProviderError
+from migrations.versions import mt108_read_model_foundation
 from models.catalogue import CatalogueEntity,CatalogueIdentity,MetadataSnapshot
 from models.games import GameEntry
 
@@ -46,10 +49,91 @@ class TimeToBeatTests(unittest.IsolatedAsyncioTestCase):
 
     cleanup=fixture.GamesDatabaseTests.cleanup
 
-    async def due(self):
+    async def due(self, *, admit=True):
         async with self.Session() as db:
             job=await db.scalar(snapshot(JOB,self.base));job.expires_at=now()-timedelta(seconds=1)
-            job.next_attempt_at=now()-timedelta(seconds=1);await db.commit()
+            job.next_attempt_at=job.expires_at if admit else None
+            work = await db.get(CatalogueEntity, self.base)
+            if observed := (work.game_refresh_observations or {}).get(ATTRIBUTE):
+                work.game_refresh_observations = {**work.game_refresh_observations, ATTRIBUTE: {**observed, 'expires_at': 0}}
+            await db.commit()
+
+    async def test_overview_reuses_fresh_and_checked_empty_estimates_without_job_sql(self):
+        statements = []
+
+        def capture(conn, cursor, statement, params, context, many):
+            if JOB in params:
+                statements.append(statement)
+
+        async def overview():
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+            try:
+                response = await self.client.get(f'/catalogue/entities/{self.base}/details')
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        await self.service.run(self.base)
+        warm = await overview()
+        self.assertEqual(warm['completion_estimates']['main_story_seconds'], 3600)
+        self.assertTrue(warm['game_estimate_status']['complete'])
+        self.assertEqual(len(statements), 0)
+
+        async with self.Session.begin() as db:
+            work = await db.get(CatalogueEntity, self.base)
+            work.game_refresh_observations = None  # Legacy display values still use their settled job.
+        legacy = await overview()
+        self.assertEqual(legacy['completion_estimates'], warm['completion_estimates'])
+        self.assertEqual(legacy['game_estimate_status'], warm['game_estimate_status'])
+        self.assertEqual(len(statements), 1)
+
+        await self.due()
+        self.source.igdb.return_value = []
+        await self.service.run(self.base)
+        statements.clear()
+        empty = await overview()
+        self.assertIsNone(empty['completion_estimates']['main_story_seconds'])
+        self.assertTrue(empty['game_estimate_status']['complete'])
+        self.assertEqual(empty['game_estimate_status']['received'], 0)
+        self.assertEqual(len(statements), 0)
+        self.assertEqual(self.source.igdb.await_count, 2)
+
+    async def test_concurrent_expiry_admits_one_job_and_unchanged_refresh_keeps_content_revision(self):
+        def install_revisions(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                mt108_read_model_foundation.upgrade()
+
+        async with self.engine.begin() as conn:
+            await conn.run_sync(install_revisions)
+
+        async def read_revision(db):
+            return await db.scalar(text("SELECT revision FROM read_model_source_revisions WHERE scope = 'entity' AND source_id = :id"), {'id': self.base})
+
+        self.assertEqual(await self.service.run(self.base), 'ready')
+        async with self.Session() as db:
+            revision = await read_revision(db)
+            self.assertIsNotNone(revision)
+            before = await view(db, await db.get(CatalogueEntity, self.base))
+
+        await self.due(admit=False)
+
+        async def visit():
+            async with self.Session.begin() as db:
+                return await view(db, await db.get(CatalogueEntity, self.base), enqueue=True)
+
+        for result in await asyncio.gather(*(visit() for _ in range(4))):
+            self.assertTrue(result['status']['pending'])
+            self.assertEqual(result['estimates']['main_story_seconds'], 3600)
+        async with self.Session() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(snapshot(JOB, self.base).subquery())), 1)
+        self.assertEqual(await self.service.run(self.base), 'ready')
+        self.assertEqual(self.source.igdb.await_count, 2)
+        async with self.Session() as db:
+            self.assertEqual(await read_revision(db), revision)
+            after = await view(db, await db.get(CatalogueEntity, self.base))
+            self.assertTrue(after['status']['complete'])
+            self.assertGreater(after['estimates']['fetched_at'], before['estimates']['fetched_at'])
 
     async def test_cached_ingestion_is_idempotent_and_preserves_personal_facts_and_artwork(self):
         self.assertEqual(await self.service.run(self.base),'ready')

@@ -687,6 +687,8 @@
 **Status** In progress.
 
 - Resumes from deployed `c669786f` and the [approved 2.7.7 handoff](https://github.com/antipixelhd/AnyList/commit/04345062). Use the [2.7.8 plan](2.7-home.md#278-one-statement-games-overview), the [Games contract](2.4-games.md), the [viewer-country reuse](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state) and the approved [refresh-gating design](#278-and-279-refresh-gating-design). First trace the settled authorized Game detail, its composed shell and post-response interest work, then implement 2.7.8.1 starting with observations that already live beside the fields they describe.
+- 2.7.8.1 completion estimates. Successful IGDB ingestion publishes a source-bound deadline alongside the display values, including checked-empty results. The Overview skips one estimate job query on fresh verified data. A four-request expiry test kept the last usable estimates and admitted one durable refresh. An unchanged result advanced the public check timestamp and retained the entity content revision. Existing rows acquire observations on their next successful refresh, without a backfill or new provider demand.
+- Applied `mt128_game_refresh_observations` on disposable PostgreSQL. The estimate and edition route suite passed 20 tests. After simplifying observation lookup, the affected estimate and edition checks passed 13 tests. Scoped Ruff and whitespace passed. Next action is to verify the beta deployment and its migration, then trace the primary IGDB readiness and Steam ratings paths for the remaining 2.7.8.1 probes. The Games Overview owner gate is pending the one-statement implementation and comparison.
 
 ## 2.7.8.5 Game banner delivery
 

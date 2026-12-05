@@ -72,6 +72,8 @@ class CatalogueEntity(Base):
     protected_fields: Mapped[list] = mapped_column(
         JSONB, nullable=False, default=list, server_default="[]"
     )
+    # Worker observations travel with the display row without versioning content.
+    game_refresh_observations: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )

@@ -17,6 +17,7 @@ from models.catalogue import CatalogueEntity,CatalogueIdentity,MetadataSnapshot
 JOB='game_estimate_job'
 COMPONENT='game_time_to_beat'
 FIELDS={'main_story_seconds':'hastily','main_sides_seconds':'normally','completionist_seconds':'completely'}
+ATTRIBUTE = 'completion_estimates'
 _flights={}
 _slots=asyncio.Semaphore(2)
 
@@ -54,20 +55,53 @@ def normalized(rows,native):
 
 
 def projection(work,native):
-    value=(work.attributes or {}).get('completion_estimates')
+    value=(work.attributes or {}).get(ATTRIBUTE)
     if not isinstance(value,dict) or value.get('source_game_id')!=native:return None
     return {**{key:value.get(key) for key in ('source','source_game_id','source_record_id','samples','fetched_at')},
         **{key:value.get(key) if type(value.get(key)) is int and value[key]>0 else None for key in FIELDS}}
 
 
-async def estimate_status(db, work, native, enqueue):
-    previous=(work.attributes or {}).get('completion_estimates') or {}
+def estimate_inputs(work, native):
+    values = projection(work, native)
+    if not values or (work.field_sources or {}).get(f'attributes.{ATTRIBUTE}') != 'igdb':
+        return values, None
+    observed = (work.game_refresh_observations or {}).get(ATTRIBUTE)
+    if (observed and observed['source_game_id'] == values['source_game_id']
+            and observed['content_fetched_at'] == values['fetched_at']
+            and observed['state'] == ('available' if any(values[key] for key in FIELDS) else 'empty')):
+        return {**values, 'fetched_at': observed['fetched_at']}, observed
+    return values, None
+
+
+async def estimate_status(db, work, native, enqueue, observed):
+    if observed and now().replace(tzinfo=timezone.utc).timestamp() < observed['expires_at']:
+        return {'state': 'ready', 'pending': False, 'complete': True, 'coverage': 'complete',
+                'received': observed['received'], 'total': observed['received'], 'error': None, 'retry_after': 2}
+    previous=(work.attributes or {}).get(ATTRIBUTE) or {}
     if enqueue and isinstance(previous,dict) and previous.get('source_game_id') and previous['source_game_id']!=native:
         await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.provider=='igdb',MetadataSnapshot.kind==JOB,
             MetadataSnapshot.external_id==str(work.id),MetadataSnapshot.coverage['source_game_id'].astext!=native,
             MetadataSnapshot.next_attempt_at.is_(None),
             or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now())).values(expires_at=None))
     return await (admit(db,work.id,kind=JOB,provider='igdb',entity_id=work.id) if enqueue else job_status(db,work.id,kind=JOB,provider='igdb'))
+
+
+def publish_estimates(work, values, stamp, expiry, received):
+    previous = (work.attributes or {}).get(ATTRIBUTE)
+    fetched_at = stamp.replace(tzinfo=timezone.utc).isoformat()
+    if isinstance(previous, dict) and {key: value for key, value in previous.items() if key != 'fetched_at'} == values:
+        # Keep the display record stable when just the successful check time changed.
+        payload = previous
+    else:
+        payload = {**values, 'fetched_at': fetched_at}
+    catalogue.merge_fields(work, {'attributes': {ATTRIBUTE: payload}}, 'igdb')
+    if (work.attributes or {}).get(ATTRIBUTE) == payload and (work.field_sources or {}).get(f'attributes.{ATTRIBUTE}') == 'igdb':
+        work.game_refresh_observations = {**(work.game_refresh_observations or {}), ATTRIBUTE: {
+            'source_game_id': values['source_game_id'], 'content_fetched_at': payload.get('fetched_at'),
+            'state': 'available' if any(values[key] for key in FIELDS) else 'empty', 'received': received,
+            'fetched_at': fetched_at, 'expires_at': expiry.replace(tzinfo=timezone.utc).timestamp(),
+        }}
+    return {**values, 'fetched_at': fetched_at}
 
 
 def refresh_interval(work, complete, today):
@@ -90,22 +124,22 @@ async def view(db,work,*,enqueue=False,identities=None):
             work, identities = edition, None
     native=await primary_id(db,work,identities)
     if not native:return {'estimates':None,'status':{'state':'unavailable','pending':False,'complete':False}}
-    values=projection(work,native)
+    values, observed = estimate_inputs(work, native)
     has_own_result=values is not None
-    state=await estimate_status(db,work,native,enqueue)
+    state=await estimate_status(db, work, native, enqueue, observed)
     if values and any(values[key] for key in FIELDS):
         return {'estimates':values,'status':state}
 
     original=await original_game(db,work)
     original_id=await primary_id(db,original) if original else None
     if original_id and original_id!=native:
-        fallback=projection(original,original_id)
+        fallback, original_observed = estimate_inputs(original, original_id)
         if fallback and any(fallback[key] for key in FIELDS):
             values=fallback
         # Let a cold edition check its own ID first. Once an empty result is
         # known, share any pending refresh with the original game's page.
         if state['complete'] or has_own_result:
-            original_state=await estimate_status(db,original,original_id,enqueue)
+            original_state=await estimate_status(db, original, original_id, enqueue, original_observed)
             if original_state['pending'] and not state['pending']:
                 state=original_state
     if not state['pending'] and not (values and any(values[key] for key in FIELDS)) and edition_sources_unknown(work):
@@ -147,7 +181,7 @@ class GameTimeToBeat:
                 rows=await self.source.igdb('game_time_to_beats',
                     f'fields id,game_id,hastily,normally,completely,count; where game_id={int(native)}; limit 2;')
             stamp=now()
-            values=normalized(rows,native);values['fetched_at']=stamp.replace(tzinfo=timezone.utc).isoformat()
+            values=normalized(rows,native)
             async with self.sessions() as db:
                 await catalogue.write_lock(db)
                 job=await db.scalar(snapshot(JOB,work_id).with_for_update())
@@ -157,9 +191,9 @@ class GameTimeToBeat:
                 component=await db.scalar(snapshot(COMPONENT,work_id))
                 if not component:
                     component=MetadataSnapshot(provider='igdb',kind=COMPONENT,external_id=str(work_id),entity_id=work_id);db.add(component)
-                catalogue.merge_fields(work,{'attributes':{'completion_estimates':values}},'igdb')
                 complete=any(values[key] is not None for key in FIELDS)
                 expiry=now()+refresh_interval(work, complete, stamp.date())
+                values=publish_estimates(work, values, stamp, expiry, len(rows))
                 component.payload=values;component.coverage={'state':'available' if complete else 'empty','complete':True}
                 component.fetched_at=now();component.expires_at=expiry
                 job.coverage={'state':'complete','complete':True,'received':len(rows),'total':len(rows),'source_game_id':native}
