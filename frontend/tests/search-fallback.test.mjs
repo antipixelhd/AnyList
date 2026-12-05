@@ -32,12 +32,15 @@ test('automatic browse expansion lasts through pagination but resets on every qu
   }
 });
 
-test('empty Upcoming searches keep the viewer’s exclusions in Movies and Series', () => {
+test('empty Upcoming text searches retry with the same release selection in Movies and Series', () => {
   for (const mediaType of ['movie', 'series']) {
     for (const selector of ['sort', 'status']) {
       const input = values();
       input.set('media_type', mediaType);
       input.set(selector, 'upcoming');
+      assert.equal(shouldBroadenSearch(input, empty), true);
+      assert.equal(broadSearchParams(input).get(selector), 'upcoming');
+      input.delete('q');
       assert.equal(shouldBroadenSearch(input, empty), false);
     }
   }
