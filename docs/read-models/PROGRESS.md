@@ -754,6 +754,10 @@
 - [Candidate `96cdd513`](https://github.com/antipixelhd/AnyList/commit/96cdd513) [deployed](https://github.com/antipixelhd/AnyList/actions/runs/47539646207). The approved account returned 200 from the new column-backed query with private, no-store Cache-Control, confirming the beta schema is active. The guest API returned no personal state. A controlled browser response on desktop and mobile verified normal unlocked text, muted locked text, automatic display of an earned secret, accessible status, and no checkboxes or horizontal overflow. The browser check used controlled unlock values and did not query the owner's Steam profile. Evidence and replays are in `~/.local/share/anylist-stress-evidence/read-models/steam-exact-96cdd513/`, manifest `7becc16801bb69b676fee0c6c812b3aa5fd901f2b71db21ab77c11c526ef58a8`.
 - Owner inspection. After the next eligible achievement refresh on a linked Steam account, open the Achievements tab for a selected game with both locked and unlocked achievements, such as [Elden Ring](https://beta.anylist.win/games/194?tab=achievements). Expect normal artwork and titles for earned rows and muted titles and greyscale artwork for confirmed locked rows. Global ordering is preserved. After explicit approval of the Achievements follow-up, begin the 2.7.8.5 banner baseline comparison.
 
+#### Rare achievement border
+
+**Status** In progress. Added the owner-requested soft gold border for a known global unlock rate strictly below 5%, including secrets. The styling uses the existing page data. The production build and Sol review passed. Next action is deploying the refinement and checking the threshold, secret interaction and real paginated rows on beta.
+
 ## 2.7.8.5 Game banner delivery
 
 **Status** Planned. GPT-6.2-Sol approved the design direction in one round. Implementation remains in milestone order.

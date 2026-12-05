@@ -69,6 +69,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
     definitions.set(row.id,row);
     const card=template.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
     card.dataset.achievementId=String(row.id);
+    card.toggleAttribute('data-achievement-rare',row.global_percentage!=null&&row.global_percentage<5);
     const secret=card.querySelector<HTMLButtonElement>('.game-achievement-secret')!;
     const body=card.querySelector<HTMLElement>('.game-detail-achievement-body')!;
     const heading=body.querySelector('h3')!;

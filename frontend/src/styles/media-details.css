@@ -151,6 +151,15 @@
 .game-achievements-columns,.game-detail-achievement{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding-inline:12px}
 .game-achievements-columns{margin-top:16px;padding-block:8px;color:var(--muted);font-size:var(--type-label-size)}
 .game-detail-achievement{min-height:68px;border-top:1px solid color-mix(in srgb,var(--muted) 20%,transparent)}
+.game-detail-achievement[data-achievement-rare]{position:relative;border-top-color:transparent}
+.game-detail-achievement[data-achievement-rare]::after{
+  content:"";
+  position:absolute;
+  inset:1px 0;
+  border:1px solid rgb(222 180 92 / .46);
+  border-radius:8px;
+  pointer-events:none;
+}
 .game-detail-achievement-body,.game-achievement-secret{display:flex;align-items:center;gap:12px;min-width:0;padding:10px 0}
 .game-achievement-copy{min-width:0}
 .game-achievement-icon{position:relative;display:grid;place-items:center;flex:none;width:44px;height:44px;overflow:hidden;border-radius:8px;background:var(--panel);color:var(--muted)}
