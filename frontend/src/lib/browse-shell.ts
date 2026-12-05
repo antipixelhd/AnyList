@@ -53,7 +53,9 @@ function setup(){
     applyContext.set(root,view.applyContext);
     captures.set(root,view.capture);
     const motion = initializeScrollMotion(root, panelSignal, '.browse-card-body, .browse-skeleton-body', 'browse-scroll-reveal', {
-      animateInitial: !restoring, deferHidden: true, downwardOnly: true, scaleEntrance: true,
+      // The server-rendered slots can paint before this module runs. Admit them
+      // as already visible so hydration never fades or shrinks that first frame.
+      animateInitial: false, deferHidden: true, downwardOnly: true, scaleEntrance: true,
       once: true, appearedAttribute: 'data-browse-appeared',
     });
     if (motion) posterMotion.set(root, motion);
