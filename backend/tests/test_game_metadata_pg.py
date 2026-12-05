@@ -515,7 +515,9 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
              'platform':{'id':6,'name':'PC (Microsoft Windows)'}}]}
         async with self.Session() as db:
             work=await db.get(CatalogueEntity,self.base)
-            work.attributes={**work.attributes,'release_date':'2027-03-01','steam_primary_app_id':'42'}
+            work.attributes={**work.attributes,'release_date':'2027-03-01','steam_primary_app_id':'42',
+                'metacritic_review':{'igdb_id':'119133','igdb_slug':'hydrated-game',
+                                     'url':'https://www.metacritic.com/game/example'}}
             work.field_sources={**work.field_sources,'attributes.release_date':'igdb'}
             old=CatalogueEntity(kind='release',name='Superseded release')
             db.add(old);await db.flush()
@@ -523,7 +525,7 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
                 platform_id='6',platform_name='PC (Microsoft Windows)',release_date='2026-04-22'))
             db.add(CatalogueIdentity(entity_id=self.base,namespace='steam.app',external_id='42',source='igdb'))
             db.add(MetadataSnapshot(provider='steam',kind='store',external_id='42',entity_id=self.base,
-                payload={'url':'https://www.metacritic.com/game/example'},fetched_at=now()))
+                payload={'url':'https://www.metacritic.com/game/obsolete'},fetched_at=now()))
             db.add(MetadataSnapshot(provider='igdb',kind='game',external_id='119133',entity_id=self.base,
                 fetched_at=now(),expires_at=now()+timedelta(days=30),coverage={'characters_complete':True},payload={}))
             await db.commit()
@@ -537,6 +539,7 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(primary['releases'],data['releases'])
         self.assertIn({'name':'Steam','url':'https://store.steampowered.com/app/42/'},primary['sources'])
         self.assertIn({'name':'Metacritic','url':'https://www.metacritic.com/game/example'},primary['sources'])
+        self.assertNotIn({'name':'Metacritic','url':'https://www.metacritic.com/game/obsolete'},primary['sources'])
         async with self.Session() as db:
             release=await db.scalar(select(GameRelease).where(GameRelease.work_id==self.base))
             self.assertEqual(release.release_date,'2027-03')
@@ -595,13 +598,19 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
             row=await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.provider=='igdb',MetadataSnapshot.kind=='game'))
             row.payload={'raw':'METADATA_SENTINEL '*50000};await db.commit()
         statements=[]
-        def record(conn,cursor,sql,params,context,many):statements.append(sql)
+        def record(conn,cursor,sql,params,context,many):
+            if '119133' in params and 'catalogue_metadata_snapshots.expires_at' in sql:
+                self.fail('Fresh primary called the IGDB job header')
+            statements.append(sql)
         event.listen(self.engine.sync_engine,'before_cursor_execute',record)
-        try:response=await self.client.get(f'/tracking/games/works/{self.base}/metadata')
+        try:
+            response=await self.client.get(f'/tracking/games/works/{self.base}/metadata')
+            self.assertFalse(any('catalogue_metadata_snapshots.payload' in sql for sql in statements))
+            self.assertFalse(any(sql.lstrip().upper().startswith(('INSERT','UPDATE','DELETE')) for sql in statements))
+            overview=await self.detail()
         finally:event.remove(self.engine.sync_engine,'before_cursor_execute',record)
         self.assertTrue(response.json()['primary_ready']);self.assertEqual(response.headers['cache-control'],'private, no-store')
-        self.assertFalse(any('catalogue_metadata_snapshots.payload' in sql for sql in statements))
-        self.assertFalse(any(sql.lstrip().upper().startswith(('INSERT','UPDATE','DELETE')) for sql in statements))
+        self.assertEqual(overview.json()['game_metadata_status'], response.json())
         self.viewer=self.other;self.other.games_access=False;self.assertEqual((await self.detail()).status_code,403)
         self.assertEqual((await self.client.get(f'/tracking/games/works/{self.base}/metadata')).status_code,403)
         self.viewer=None;self.assertIn((await self.detail()).status_code,(401,403));self.assertEqual(self.provider.called,1)
@@ -639,10 +648,17 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.provider.called,0)
 
     async def test_stale_refresh_never_replaces_last_complete_content_with_failed_primary_stage(self):
+        from core.game_metadata import PRIMARY_OBSERVATION
+
         await self.detail();await self.finish()
         async with self.Session() as db:
             row=await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.provider=='igdb',MetadataSnapshot.kind=='game'))
-            row.expires_at=now()-timedelta(seconds=1);await db.commit()
+            row.expires_at=now()-timedelta(seconds=1)
+            work = await db.get(CatalogueEntity, self.base)
+            observations = work.game_refresh_observations
+            work.game_refresh_observations = {**observations, PRIMARY_OBSERVATION: {
+                **observations[PRIMARY_OBSERVATION], 'expires_at': 0}}
+            await db.commit()
         self.provider.release.clear();self.provider.characters.clear();self.provider.title='Incomplete new title';self.provider.fail_characters=True
         response=await self.detail();self.assertEqual(response.json()['title'],'Hydrated game')
         await asyncio.wait_for(self.provider.characters.wait(),5)

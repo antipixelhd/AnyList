@@ -865,6 +865,9 @@ async def refresh_metadata(
             row.attempts = 0
             row.error_code = None
             row.next_attempt_at = None
+            if provider == 'igdb' and kind == 'game':
+                from core.game_metadata import publish_primary_observation
+                publish_primary_observation(entity, row)
             if publish_in_transaction is not None:
                 # Database-only projection: this callback shares the publication
                 # transaction and short identity lock, before the final commit.

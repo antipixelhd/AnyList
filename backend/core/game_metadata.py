@@ -3,7 +3,7 @@ import asyncio
 import logging
 from dataclasses import dataclass,field
 from time import monotonic
-from datetime import timedelta
+from datetime import timedelta, timezone
 
 from sqlalchemy import or_,select,update,case
 from sqlalchemy.dialects.postgresql import insert
@@ -21,6 +21,9 @@ _flights={}
 _slots=asyncio.Semaphore(2)
 _character_slots=asyncio.Semaphore(2)
 IDENTITY_JOB='game_steam_identity'
+PRIMARY_OBSERVATION = 'igdb_primary'
+PRIMARY_POLICY_KEYS = ('primary_only', 'release_precision_version', 'edition_source_version',
+                       'works_bundle_version', 'release_bundle_version', 'artwork_policy_version')
 
 
 @dataclass
@@ -71,6 +74,31 @@ def status(row,expected=None):
         'pending':active or queued,'error':error,'retry_after':min(3600,retry)}
 
 
+def publish_primary_observation(work, row):
+    coverage = row.coverage or {}
+    work.game_refresh_observations = {**(work.game_refresh_observations or {}), PRIMARY_OBSERVATION: {
+        'igdb_id': row.external_id,
+        'expires_at': row.expires_at.replace(tzinfo=timezone.utc).timestamp(),
+        'revision': f"{row.fetched_at.isoformat()}:{coverage.get('artwork_policy_version')}",
+        'characters_complete': coverage.get('characters_complete') is True,
+        'policy': {key: coverage[key] for key in PRIMARY_POLICY_KEYS if key in coverage},
+    }}
+
+
+def policy_refresh_needed(work, coverage):
+    from core.game_edition_sources import ATTRIBUTE, EDITION_CLASSES, VERSION, WORKS_BUNDLE_VERSION, works_bundle_candidate
+    from core.game_release_bundles import VERSION as RELEASE_BUNDLE_VERSION
+
+    attrs = work.attributes or {}
+    game_class = attrs.get('game_class')
+    return (coverage.get('release_precision_version') != RELEASE_VERSION
+            or coverage.get('artwork_policy_version') != GAME_ARTWORK_VERSION
+            or bool(coverage.get('primary_only'))
+            or game_class in EDITION_CLASSES and coverage.get('edition_source_version') != VERSION
+            or works_bundle_candidate(game_class, attrs.get(ATTRIBUTE)) and coverage.get('works_bundle_version') != WORKS_BUNDLE_VERSION
+            or game_class == 'bundle' and coverage.get('release_bundle_version') != RELEASE_BUNDLE_VERSION)
+
+
 async def upgrade_cached_artwork(db,work,native):
     """Re-rank already retrieved geometry without fetching credits/characters again."""
     await catalogue.write_lock(db)
@@ -112,13 +140,18 @@ async def upgrade_cached_artwork(db,work,native):
 
 
 async def request(db,work,*,identities=None):
-    from core.game_edition_sources import ATTRIBUTE, EDITION_CLASSES, VERSION, WORKS_BUNDLE_VERSION, works_bundle_candidate
-    from core.game_release_bundles import VERSION as RELEASE_BUNDLE_VERSION
-
     native=await native_id(db,work,identities)
     if not native:return None,{'state':'unavailable','primary_ready':False,'pending':False,'complete':False,
         'error':'identity_unavailable','retry_after':0}
-    row=await header(db,native);stamp=now()
+    stamp = now()
+    observed = (work.game_refresh_observations or {}).get(PRIMARY_OBSERVATION)
+    if (observed and observed['igdb_id'] == native
+            and observed['expires_at'] > stamp.replace(tzinfo=timezone.utc).timestamp()
+            and not policy_refresh_needed(work, observed['policy'])):
+        return native, {'primary_ready': True, 'entity_id': work.id, 'primary_revision': observed['revision'],
+                        'complete': observed['characters_complete'], 'state': 'ready', 'pending': False,
+                        'error': None, 'retry_after': 2}
+    row=await header(db,native)
     if not row or row.next_attempt_at or not row.expires_at or row.expires_at<=stamp:
         from core.game_work import demand, job_key
         await demand(db,job_key('igdb','game',native))
@@ -127,14 +160,7 @@ async def request(db,work,*,identities=None):
     if row and row.fetched_at and row.artwork_policy_version in range(1,GAME_ARTWORK_VERSION):
         await upgrade_cached_artwork(db,work,native)
         row=await header(db,native)
-    attrs = work.attributes or {}
-    needs_edition_sources = (attrs.get('game_class') in EDITION_CLASSES
-        and getattr(row, 'edition_source_version', None) != VERSION)
-    needs_works_bundle = (works_bundle_candidate(attrs.get('game_class'), attrs.get(ATTRIBUTE))
-        and getattr(row, 'works_bundle_version', None) != WORKS_BUNDLE_VERSION)
-    needs_release_bundle = (attrs.get('game_class') == 'bundle'
-        and getattr(row, 'release_bundle_version', None) != RELEASE_BUNDLE_VERSION)
-    if (row and row.fetched_at and (row.release_precision_version!=RELEASE_VERSION or row.artwork_policy_version!=GAME_ARTWORK_VERSION or getattr(row,'primary_only',False) or needs_edition_sources or needs_works_bundle or needs_release_bundle) and not row.next_attempt_at
+    if (row and row.fetched_at and policy_refresh_needed(work, {key: getattr(row, key, None) for key in PRIMARY_POLICY_KEYS}) and not row.next_attempt_at
             and not (row.lease_until and row.lease_until>stamp) and row.expires_at and row.expires_at>stamp):
         await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.provider=='igdb',MetadataSnapshot.kind=='game',
             MetadataSnapshot.external_id==native,MetadataSnapshot.next_attempt_at.is_(None),
