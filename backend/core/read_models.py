@@ -145,7 +145,9 @@ def current_document(key: DocumentKey, *, include_dependencies: bool = False):
     types = dict(payload=JSONB, revision=BigInteger, stale=Boolean)
     if include_dependencies:
         types['dependencies'] = JSONB
-    document = (_READ_WITH_DEPENDENCIES if include_dependencies else _READ).bindparams(**asdict(key)).columns(**types).subquery()
+    query = _READ_WITH_DEPENDENCIES if include_dependencies else _READ
+    # Each document can be a different key in the same outer statement.
+    document = query.bindparams(**asdict(key)).unique_params().columns(**types).subquery()
     columns = (document.c.payload, document.c.revision, document.c.dependencies) if include_dependencies else (document.c.payload, document.c.revision)
     return select(*columns).where(document.c.stale.is_(False))
 

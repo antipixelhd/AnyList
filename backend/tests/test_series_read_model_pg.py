@@ -199,6 +199,16 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(document.revision, 1)
             self.assertEqual(len(document.payload['transitions']), 2)
 
+    async def test_overview_co_loads_distinct_release_and_related_keys(self):
+        from core import related_read_model
+
+        with patch.object(settings, 'related_detail_read_model', True):
+            expected = await self.get('?episodes=false')
+            with (patch.object(related_read_model, 'schedule', side_effect=AssertionError('Related document was missed')),
+                  patch('core.tracking_metadata.released_episodes', side_effect=AssertionError('Release index was missed'))):
+                self.assertEqual(await self.get('?episodes=false'), expected)
+        self.assertEqual(expected['progress_positions'], ['S1E1'])
+
     async def test_show_rebind_and_episode_correction_invalidate_current_release_and_seasons(self):
         await self.get('/seasons')
         async with self.Session.begin() as db:
