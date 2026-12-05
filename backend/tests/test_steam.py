@@ -140,6 +140,11 @@ class SteamTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(achievement_data({'playerstats': {'success': True}})['achievement_count'])
         self.assertEqual(achievement_data({'playerstats': {'success': True, 'achievements': [{'achieved': 1}, {'achieved': 0}]}}),
                          {'achievement_count': 1, 'achievement_total': 2})
+        rows = [{'apiname': 'A0', 'achieved': 1}, {'apiname': 'A1', 'achieved': 0}]
+        self.assertEqual(achievement_data({'playerstats': {'success': True, 'achievements': rows}}),
+                         {'achievement_count': 1, 'achievement_total': 2, 'achievement_flags': {'A0': 1, 'A1': 0}})
+        rows[1]['apiname'] = 'A0'
+        self.assertNotIn('achievement_flags', achievement_data({'playerstats': {'success': True, 'achievements': rows}}))
 
     def test_selection_or_thresholds_manual_overrides_reset_and_unknown(self):
         rows = [{'app_id': '1', 'playtime_minutes': 30, 'achievement_count': None},

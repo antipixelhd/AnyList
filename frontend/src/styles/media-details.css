@@ -158,7 +158,8 @@
 .game-achievement-icon img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .game-detail-achievement h3{margin:0;font-size:var(--type-control-size);font-weight:600;overflow-wrap:anywhere}
 .game-detail-achievement p{margin:3px 0 0;color:var(--muted);overflow-wrap:anywhere}
-.game-detail-achievement [data-achievement-earned]{color:var(--blue);font-size:var(--type-label-size)}
+.game-detail-achievement[data-achievement-locked] h3{color:var(--muted)}
+.game-detail-achievement[data-achievement-locked] img{filter:grayscale(1);opacity:.7}
 .game-achievement-global{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
 .game-achievement-secret{border:0;background:transparent;color:var(--muted);font:inherit;text-align:start;cursor:pointer}
 .game-achievement-caption{display:grid}

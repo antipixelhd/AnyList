@@ -743,6 +743,14 @@
 - [Candidate `3915aaae`](https://github.com/antipixelhd/AnyList/commit/3915aaae) [deployed to beta](https://github.com/antipixelhd/AnyList/actions/runs/47538871529). Guest browser checks at 1440 × 900 and 390 × 844 saw all 42 Elden Ring rows in descending global order, retained the reveal on refresh and after returning, and made zero entry writes. The normal probe saw one reveal animation and the reduced-motion probe saw zero. Evidence and replays are in the VPS archive at `~/.local/share/anylist-stress-evidence/read-models/achievements-3915aaae/`, manifest `3c0c5bbe847f84e4e5303ea48c9a1a7c5eb87bac5c192c17120b90f6d0e7988a`.
 - Owner inspection. Open [Elden Ring Achievements](https://beta.anylist.win/games/194?tab=achievements). Secret rows keep their position and percentage. Hover or focus a Secret row to see Reveal, activate it, then reload the same browser tab. Expect the name and artwork to remain revealed. Next action after explicit approval of the follow-up is to start the 2.7.8.5 banner baseline comparison.
 
+#### Exact Steam unlocks
+
+**Status** In progress. Owner requested exact Steam unlocks and Steam-style row emphasis before approving the Achievements follow-up.
+
+- Save only Steam achievement API names and binary unlock observations in the existing per-viewer, per-profile, per-app cache. The nullable column is deferred from bulk library reads. Migration `mt130_steam_achievement_flags` adds it without a backfill. Previously synced titles populate it on the next eligible achievement refresh under the existing sync lease, request budget and cadence.
+- The Achievements tab reads flags for selected apps on imported connections with achievement sync enabled. The flags share the existing count query and remain private. Provider failure preserves the last known flags. A successful response with aggregate counts and no usable exact identities clears them. Unknown status remains neutral, verified locked rows use muted text and greyscale artwork, and Steam-unlocked secret rows show their details. Manual editor inputs retain their existing contract.
+- Fifteen disposable PostgreSQL and Steam unit tests passed after fixing Sol S1, and Sol approved in round 2. Cases cover provider-shaped parsing, cache reuse, aggregate-only replacement, actor isolation, disabled sync, existing order and overlapping claims. Production build, Astro check and scoped Ruff passed. Next action is deploying to beta, verifying the migration and visually inspecting the exact-row states with a controlled browser response.
+
 ## 2.7.8.5 Game banner delivery
 
 **Status** Planned. GPT-6.2-Sol approved the design direction in one round. Implementation remains in milestone order.

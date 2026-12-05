@@ -8,9 +8,20 @@ from sqlalchemy.dialects.postgresql import JSONB, insert
 
 from core.steam import SteamError
 from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
-from models.steam import SteamPlayerGame
+from models.steam import SteamConnection, SteamPlayerGame
 
 PUBLIC_KIND = 'steam_import_app'
+
+
+def player_achievement_flags(user_id, app):
+    """Only show observations from imported profiles still syncing this app."""
+    cache = SteamPlayerGame
+    connection = SteamConnection
+    return select(func.jsonb_agg(cache.achievement_flags)).join(connection,
+        (connection.user_id == cache.user_id) & (connection.steam_id == cache.steam_id)).where(
+        cache.user_id == user_id, cache.app_id == app, cache.achievement_flags.is_not(None),
+        connection.imported.is_(True), connection.sync_achievements.is_(True),
+        connection.selection.contains([app])).scalar_subquery()
 
 
 def now():
@@ -92,6 +103,7 @@ async def load_progress(factory, user_id, steam_id, games, source):
                 row.lease_token = row.lease_until = None
                 if value is not None and value.get('achievement_count') is not None:
                     row.achievement_count, row.achievement_total = value['achievement_count'], value.get('achievement_total')
+                    row.achievement_flags = value.get('achievement_flags')
                     row.fetched_at, row.observed_playtime, row.retry_at = now(), by_app[row.app_id]['playtime_minutes'], None
                     if by_app[row.app_id].get('last_played') is not None:
                         row.observed_last_played = by_app[row.app_id]['last_played']

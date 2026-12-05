@@ -43,6 +43,8 @@ class SteamPlayerGame(Base):
     app_id: Mapped[str] = mapped_column(String(20), primary_key=True)
     achievement_count: Mapped[int | None] = mapped_column(Integer)
     achievement_total: Mapped[int | None] = mapped_column(Integer)
+    # Omit exact player data from bulk library/cache reads.
+    achievement_flags: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), deferred=True)
     observed_playtime: Mapped[int | None] = mapped_column(Integer)
     observed_last_played: Mapped[int | None] = mapped_column(BigInteger)
     fetched_at: Mapped[datetime | None] = mapped_column(DateTime)

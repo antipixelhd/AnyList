@@ -726,11 +726,23 @@ async def achievement_page(work_id: WorkId, db: DB, viewer: Viewer, response: Re
         query = select(GameAchievement, literal(None))
     listed = await db.scalar(select(GameEntry.work_id).where(
         GameEntry.user_id==viewer.id, GameEntry.work_id==work_id)) if approved and sort == 'default' else None
-    total = await db.scalar(select(func.count()).select_from(GameAchievement).where(*filters))
+    count = select(func.count()).select_from(GameAchievement).where(*filters)
+    if approved and app and include_store and sort == 'global':
+        from core.steam_cache import player_achievement_flags
+        count = count.add_columns(player_achievement_flags(viewer.id, app))
+        total, flags = (await db.execute(count)).one()
+    else:
+        total, flags = await db.scalar(count), None
     order = GameAchievement.sort_order.asc().nulls_last() if listed is not None else GameAchievement.global_percentage.desc().nulls_last()
     rows = (await db.execute(query.where(*filters).order_by(order,GameAchievement.id).offset(offset).limit(limit))).all()
-    result = AchievementPage(results=[AchievementOut.model_validate(row).model_copy(update={'unlocked': unlocked is not None})
-        for row, unlocked in rows], total=total, offset=offset, limit=limit, steam_app_id=app, achievement_catalogue=catalogue)
+    results = []
+    for row, unlocked in rows:
+        observations = [profile[row.api_name] for profile in flags or () if row.api_name in profile]
+        results.append(AchievementOut.model_validate(row).model_copy(update={
+            'unlocked': unlocked is not None, 'steam_unlocked': any(observations) if observations else None,
+        }))
+    result = AchievementPage(results=results, total=total, offset=offset, limit=limit,
+                             steam_app_id=app, achievement_catalogue=catalogue)
     if approved and catalogue and app:
         await db.commit()
     return result

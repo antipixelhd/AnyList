@@ -16,6 +16,9 @@ from core.game_achievements import GameAchievements,JOB,PREFIX,view
 from core.game_imdb_enrichment import now
 from core.game_ratings import snapshot
 from core.game_tracking import states
+from core.steam import SteamSource
+from core.steam_cache import load_progress
+from models import MediaServerConnection, SteamConnection
 from models.catalogue import CatalogueEntity,CatalogueIdentity,MetadataSnapshot
 from models.games import GameAchievement,GameAchievementUnlock,GameEntry
 from models.game_statistics import GameStatsState
@@ -150,6 +153,52 @@ class AchievementDatabaseTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             rows=list(await db.scalars(select(GameAchievement).order_by(GameAchievement.sort_order)))
             self.assertEqual([(row.api_name,row.sort_order) for row in rows],[('A0',0),('A1',1),('A2',2)])
+
+    async def test_steam_exact_unlocks_follow_existing_cache_and_current_connection(self):
+        await self.service.run(self.base)
+        native, app = '76561198000000000', '1245620'
+        async with self.Session.begin() as db:
+            connection = MediaServerConnection(user_id=self.user.id, type='steam', name='Steam',
+                                               url='https://steamcommunity.com', token='')
+            db.add(connection)
+            await db.flush()
+            connection_id = connection.id
+            db.add(SteamConnection(connection_id=connection_id, user_id=self.user.id, steam_id=native,
+                                   imported=True, selection=[app]))
+        data = {'playerstats': {'success': True, 'achievements': [
+            {'apiname': 'A0', 'achieved': 1}, {'apiname': 'A1', 'achieved': 0},
+        ]}}
+        source = SteamSource(key='test-only', http=SimpleNamespace(request=AsyncMock(return_value=data)))
+        library = [{'app_id': app, 'playtime_minutes': 10}]
+        view, calls = await load_progress(self.Session, self.user.id, native, library, source)
+        self.assertEqual(calls, 1)
+        self.assertNotIn('achievement_flags', view[0])
+        self.assertEqual((await load_progress(self.Session, self.user.id, native, library, source))[1], 0)
+        source.http.request.assert_awaited_once()
+        path = f'/tracking/games/works/{self.base}/achievements'
+        params = {'include_store': True, 'sort': 'global', 'offset': 0}
+        async def flags():
+            rows = (await self.client.get(path, params=params)).raise_for_status().json()['results']
+            return {row['api_name']: row['steam_unlocked'] for row in rows}
+
+        self.assertEqual(await flags(), {'A0': True, 'A1': False, 'A2': None})
+        self.viewer = self.other
+        self.assertEqual(await flags(), dict.fromkeys(('A0', 'A1', 'A2')))
+        self.viewer = None
+        self.assertEqual(await flags(), dict.fromkeys(('A0', 'A1', 'A2')))
+        self.viewer = self.user
+        data['playerstats']['achievements'] = [{'achieved': 0}]
+        refreshed, calls = await load_progress(self.Session, self.user.id, native,
+                                               [{'app_id': app, 'playtime_minutes': 11}], source)
+        self.assertEqual((calls, refreshed[0]['achievement_count']), (1, 0))
+        self.assertEqual(await flags(), dict.fromkeys(('A0', 'A1', 'A2')))
+        data['playerstats']['achievements'] = [{'apiname': 'A0', 'achieved': 1}, {'apiname': 'A1', 'achieved': 0}]
+        await load_progress(self.Session, self.user.id, native, [{'app_id': app, 'playtime_minutes': 12}], source)
+        self.assertEqual(await flags(), {'A0': True, 'A1': False, 'A2': None})
+        async with self.Session.begin() as db:
+            connection = await db.get(SteamConnection, connection_id)
+            connection.sync_achievements = False
+        self.assertEqual(await flags(), dict.fromkeys(('A0', 'A1', 'A2')))
 
     async def test_complete_idempotent_source_catalogue_and_unknown_personal_progress(self):
         self.assertEqual(await self.service.run(self.base),'ready')

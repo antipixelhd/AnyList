@@ -153,6 +153,7 @@ class AchievementOut(BaseModel):
     hidden: bool
     global_percentage: float | None = None
     unlocked: bool = False
+    steam_unlocked: bool | None = None
 
 
 class AchievementPage(BaseModel):

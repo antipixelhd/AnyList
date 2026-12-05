@@ -7,7 +7,7 @@ import {beginDetailTabLoading} from './detail-tab-loading';
 type AchievementRow = {
   id:number; app_id:string; api_name:string; name:string; description:string|null;
   icon_url:string|null; locked_icon_url:string|null; hidden:boolean;
-  global_percentage:number|null; unlocked:boolean;
+  global_percentage:number|null; unlocked:boolean; steam_unlocked:boolean|null;
 };
 
 /** Catalogue evidence is shared; unlocked rows are fetched only for this viewer. */
@@ -49,6 +49,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
     status.hidden=header.hidden||!status.textContent;
   };
   const state=()=>title?.entry?.achievements||title?.game_state?.achievements||{};
+  const completed=(row:AchievementRow)=>row.steam_unlocked ?? (state().mode==='targeted'?row.unlocked:null);
   const visible=()=>tab.getAttribute('aria-selected')==='true';
   const paint=()=>{
     const summary={...state(),...(catalogue?.total!=null?{total:catalogue.total}: {})};
@@ -57,8 +58,11 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
     columns.hidden=!definitions.size;
     for(const card of rows.querySelectorAll<HTMLElement>('[data-achievement-id]')){
       const row=definitions.get(Number(card.dataset.achievementId));
-      const earned=card.querySelector<HTMLElement>('[data-achievement-earned]')!;
-      earned.hidden=!row?.unlocked;earned.textContent=summary.mode==='targeted'?'Unlocked':'Saved selection';
+      if(!row)continue;
+      const progress=completed(row);
+      card.toggleAttribute('data-achievement-locked',progress===false);
+      card.toggleAttribute('data-achievement-unlocked',progress===true);
+      card.querySelector('[data-achievement-state]')!.textContent=progress===true?'Unlocked':progress===false?'Locked':row.unlocked?'Saved selection':'';
     }
   };
   const append=(row:AchievementRow)=>{
@@ -77,7 +81,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
       const description=body.querySelector('p')!;
       description.textContent=row.description;
       description.hidden=!row.description;
-      const art=row.unlocked?row.icon_url||row.locked_icon_url:row.locked_icon_url||row.icon_url;
+      const art=completed(row)===false?row.locked_icon_url||row.icon_url:row.icon_url||row.locked_icon_url;
       if(art){
         const image=document.createElement('img');
         image.alt='';image.loading='lazy';image.width=image.height=44;image.src=art;
@@ -89,7 +93,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
       secret.hidden=true;
       if(animate)reveal(body);
     };
-    if(row.hidden&&!revealed.has(key)){
+    if(row.hidden&&row.steam_unlocked!==true&&!revealed.has(key)){
       body.hidden=true;secret.hidden=false;
       secret.addEventListener('click',()=>{
         revealed.add(key);

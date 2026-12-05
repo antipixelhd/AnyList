@@ -53,7 +53,11 @@ def achievement_data(raw):
         return {'achievement_count': None, 'achievement_total': None}
     if any(not isinstance(row, dict) or row.get('achieved') not in (0, 1) for row in rows):
         raise SteamError('Steam returned invalid achievement progress. Try again.')
-    return {'achievement_count': sum(row['achieved'] for row in rows), 'achievement_total': len(rows)}
+    data = {'achievement_count': sum(row['achieved'] for row in rows), 'achievement_total': len(rows)}
+    names = [row.get('apiname') for row in rows]
+    if all(isinstance(name, str) and 0 < len(name) <= 200 and '\x00' not in name for name in names) and len(set(names)) == len(rows):
+        data['achievement_flags'] = {name: int(row['achieved']) for name, row in zip(names, rows)}
+    return data
 
 
 class SteamSource:
