@@ -216,6 +216,36 @@ class BrowseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.service.page(impossible))['rows'], [])
         self.assertEqual(self.sources.catalogue_feed.await_count, 2)
 
+    async def test_upcoming_games_keep_genres_platforms_and_content_exclusions(self):
+        from core.game_browse_policy import AI_KEYWORDS, policy
+
+        preferences = dict.fromkeys(AI_KEYWORDS, True)
+        upcoming = policy(preferences, upcoming=True)
+        params = dict(category='newest', status='upcoming', timeline=True, today='2027-04-02',
+                      genres='igdb.genre:5', platforms='pc')
+        query = await browse.filters(self.sources, **params, policy=upcoming)
+        future = dict(release_date='2027-04-03', hypes=5)
+        rows = [
+            dict(row(1), **future),
+            dict(row(2), **future, genres=[{'id': 'igdb.genre:9'}]),
+            dict(row(3), **future, platform_ids=['igdb.platform:167']),
+            dict(row(4), **future, is_erotic=True),
+            *(dict(row(i), **future, ai_keywords=[keyword]) for i, keyword in enumerate(AI_KEYWORDS.values(), 5)),
+        ]
+        self.sources.catalogue_feed.return_value = {
+            'data': {'rows': rows, 'has_more': False, 'source': 'IGDB release dates'}, 'stale': False,
+        }
+        page = await self.service.page(query)
+        self.assertEqual([item['igdb_id'] for item in page['rows']], [1])
+        options = self.sources.catalogue_feed.await_args.kwargs
+        self.assertEqual(options['genres'], [5])
+        self.assertEqual(options['platforms'], [3, 6, 14])
+        self.assertEqual(options['policy'], {'follows': 5, 'exclude': sorted(AI_KEYWORDS.values())})
+
+        show_all = await browse.filters(self.sources, **params, policy=policy(preferences, upcoming=True, unfiltered=True))
+        page = await self.service.page(show_all)
+        self.assertEqual([item['igdb_id'] for item in page['rows']], [1])
+
     async def test_partial_query_mode_stays_in_continuations_after_buffered_rows_are_consumed(self):
         async def feed(*args,offset=0,search_mode=0,**kwargs):
             if offset:

@@ -37,6 +37,23 @@ test('unavailable session storage does not break browsing', () => {
   clearStoredBrowseCache(storage);
 });
 
+test('results saved before Upcoming honored exclusions are discarded while facets are retained', () => {
+  const data = new Map([
+    ['anylist:browse:v2:results', JSON.stringify({viewer: 'alice', entries: [
+      ['browse?sort=upcoming', {value: {results: ['excluded title']}, expires: 100}],
+    ]})],
+    ['anylist:browse:v2:facets', JSON.stringify({viewer: 'alice', entries: [
+      ['facets', {value: {genres: ['Drama']}, expires: 100}],
+    ]})],
+  ]);
+  const storage = {getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key)};
+  const results = createBrowseCache(() => 0, 100, 2, {storage, name: 'results', viewer: 'alice'});
+  const facets = createBrowseCache(() => 0, 100, 2, {storage, name: 'facets', viewer: 'alice'});
+  assert.equal(results.get('browse?sort=upcoming'), undefined);
+  assert.equal(data.has('anylist:browse:v2:results'), false);
+  assert.deepEqual(facets.get('facets'), {genres: ['Drama']});
+});
+
 test('queries and pages cache independently, expire, and remain bounded', () => {
   let now = 0;
   const cache = createBrowseCache(() => now, 100, 2);

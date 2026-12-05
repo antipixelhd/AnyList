@@ -1,4 +1,8 @@
-const BROWSE_STORAGE_PREFIX = 'anylist:browse:v2:';
+const BROWSE_STORAGE_KEYS = {
+  results: 'anylist:browse:v3:results',
+  facets: 'anylist:browse:v2:facets',
+};
+const LEGACY_RESULTS_KEY = 'anylist:browse:v2:results';
 
 const MINUTE = 60_000;
 
@@ -62,7 +66,8 @@ export function createBrowseSharedRequests<T>(fetcher: (key: string, signal: Abo
 
 export function clearStoredBrowseCache(storage: Storage) {
   try {
-    for (const name of ['results', 'facets']) storage.removeItem(BROWSE_STORAGE_PREFIX + name);
+    storage.removeItem(LEGACY_RESULTS_KEY);
+    for (const key of Object.values(BROWSE_STORAGE_KEYS)) storage.removeItem(key);
   } catch { /* Storage is optional. */ }
 }
 
@@ -70,8 +75,9 @@ export function clearStoredBrowseCache(storage: Storage) {
 export function createBrowseCache<T>(now = () => Date.now(), ttl: number | ((key: string, now: number) => number) = 5 * MINUTE, limit = 40,
   persistence?: {storage: Storage; name: 'results' | 'facets'; viewer: string}) {
   const entries = new Map<string, {value: T; expires: number}>();
-  const storageKey = persistence && BROWSE_STORAGE_PREFIX + persistence.name;
+  const storageKey = persistence && BROWSE_STORAGE_KEYS[persistence.name];
   try {
+    if (persistence?.name === 'results') persistence.storage.removeItem(LEGACY_RESULTS_KEY);
     const saved = storageKey && persistence?.storage.getItem(storageKey);
     const data = saved && JSON.parse(saved);
     if (data?.viewer === persistence?.viewer && Array.isArray(data.entries)) {

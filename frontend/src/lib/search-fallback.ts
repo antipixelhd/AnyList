@@ -7,7 +7,8 @@ export function verifiedEmptySearch(data: SearchPage): boolean {
 }
 
 export function shouldBroadenSearch(values: URLSearchParams, data: SearchPage): boolean {
-  return !!values.get('q')?.trim() && values.get('unfiltered') !== 'true' && verifiedEmptySearch(data);
+  return values.get('sort') !== 'upcoming' && values.get('status') !== 'upcoming'
+    && !!values.get('q')?.trim() && values.get('unfiltered') !== 'true' && verifiedEmptySearch(data);
 }
 
 export function broadSearchParams(values: URLSearchParams): URLSearchParams {
