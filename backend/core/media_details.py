@@ -357,7 +357,7 @@ async def game_primary_details(db, work):
 
 async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enqueue_offers=False,enqueue_ratings=False,
                           enqueue_info=False,enqueue_achievements=False,identities=None, game_document=None,
-                          related_edges=None, related_cards=None, viewer=None):
+                          related_edges=None, related_cards=None, viewer=None, viewer_state=None, quote=None):
     from core.media_related import catalogue_related, deliver_game_related
     if game_document is None:
         details = await work_details(db, work, include_game_characters=False, include_related=work.kind != 'game')
@@ -383,7 +383,9 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
         from core import game_tracking
         from core.game_children import has_children
         caps = capabilities(work.attributes)
-        state = (await game_tracking.states(db, viewer_id, [work.id]))[0] if viewer_id else None
+        state = viewer_state
+        if viewer_id and state is None:
+            state = (await game_tracking.states(db, viewer_id, [work.id]))[0]
         base = None
         if caps.playable_child:
             try:
@@ -433,7 +435,7 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
     if work.kind == 'game':
         releases = game_document['releases'] if game_document is not None else await game_releases(db, work)
         from core.game_offers import view as offers_view
-        offers=await offers_view(db,work,viewer_id,hint=store_country,enqueue=enqueue_offers,store=store,viewer=viewer)
+        offers=await offers_view(db,work,viewer_id,hint=store_country,enqueue=enqueue_offers,store=store,viewer=viewer,quote=quote)
         prices=offers['offers'];personal['game_offer_context']={key:value for key,value in offers.items() if key!='offers'}
         from core.game_info import view as info_view
         info=await info_view(db,work,identities=identities,enqueue=enqueue_info,store=store)

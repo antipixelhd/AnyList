@@ -6,7 +6,7 @@ while holding a tracking lock; reads and writes never infer missing progress.
 from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import String, cast, delete, func, literal, select, text
+from sqlalchemy import String, and_, case, cast, delete, func, literal, select, text
 from sqlalchemy.orm import defer
 
 from core.game_release_bundles import original_id as release_original_id
@@ -147,6 +147,21 @@ def present(entity, row=None, *, owner=True, favorite=False, exact_count=0, pinn
         favorite=favorite, revision=row.revision if owner and row else None,
         updated_at=row.updated_at if row else None,
         achievements=achievement_summary(entity, row, exact_count))
+
+
+def with_overview_state(query, viewer_id, ready):
+    work_id = CatalogueEntity.id
+    favorite = select(GameFavorite.work_id).where(
+        GameFavorite.user_id == viewer_id, GameFavorite.work_id == work_id).correlate(CatalogueEntity).exists()
+    exact_count = select(func.count()).select_from(GameAchievementUnlock).join(
+        GameAchievement, GameAchievement.id == GameAchievementUnlock.achievement_id).where(
+        GameAchievement.active.is_(True), GameAchievementUnlock.user_id == viewer_id,
+        GameAchievementUnlock.work_id == work_id).correlate(CatalogueEntity).scalar_subquery()
+    return query.add_columns(GameEntry, GameChildState, UserProfileData.game_banners[cast(work_id, String)].astext,
+                             case((ready, favorite), else_=False), case((ready, exact_count), else_=0)).outerjoin(
+        GameEntry, and_(ready, GameEntry.user_id == viewer_id, GameEntry.work_id == work_id)).outerjoin(
+        GameChildState, and_(ready, GameChildState.user_id == viewer_id, GameChildState.work_id == work_id)).outerjoin(
+        UserProfileData, and_(ready, UserProfileData.user_id == viewer_id))
 
 
 async def states(db, user_id, work_ids, *, owner=True):

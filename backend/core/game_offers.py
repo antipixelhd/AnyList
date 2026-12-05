@@ -3,6 +3,7 @@ import asyncio
 import logging
 import re
 from datetime import datetime,timedelta,timezone
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from sqlalchemy import or_,select,update
@@ -22,6 +23,15 @@ from models.catalogue import CatalogueEntity,MetadataSnapshot,SteamPriceSnapshot
 log=logging.getLogger(__name__)
 _wake=asyncio.Event()
 UNLOADED_COUNTRY = object()
+QUOTE_COLUMNS = (SteamPriceSnapshot.steam_app_id, SteamPriceSnapshot.country, SteamPriceSnapshot.current,
+                 SteamPriceSnapshot.historical_low, SteamPriceSnapshot.historical_low_at, SteamPriceSnapshot.url,
+                 SteamPriceSnapshot.fetched_at, SteamPriceSnapshot.refresh_after)
+
+
+class OverviewQuote(NamedTuple):
+    app: str
+    region: str
+    row: dict | None
 
 
 def notify_refresh(result):
@@ -77,10 +87,21 @@ def loaded_country(viewer):
 async def country(db,user_id,hint=None,*,saved=UNLOADED_COUNTRY):
     if saved is UNLOADED_COUNTRY:
         saved = await db.scalar(select(UserProfileData.country).where(UserProfileData.user_id==user_id)) if user_id else None
+    return effective_country(saved, hint)
+
+
+def effective_country(saved, hint):
     account=country_code(saved) if isinstance(saved,str) else None
     detected=country_code(hint) if isinstance(hint,str) else None
     if hint is not None and not detected:raise ProviderError('invalid_request')
     return {'country':account or detected or 'US','source':'account' if account else 'device' if detected else 'fallback'}
+
+
+def overview_region(viewer, hint):
+    saved = loaded_country(viewer)
+    if saved is UNLOADED_COUNTRY or hint is not None and not country_code(hint):
+        return None  # The normal authorized offer reader owns lookup and validation.
+    return effective_country(saved, hint)['country']
 
 
 def public_link(value):
@@ -93,20 +114,21 @@ def public_link(value):
 
 def selected_quote(work_id, app, region):
     # Reuse the unique work/app/country key and omit the raw provider payload.
-    return select(SteamPriceSnapshot.steam_app_id, SteamPriceSnapshot.country, SteamPriceSnapshot.current,
-                  SteamPriceSnapshot.historical_low, SteamPriceSnapshot.historical_low_at, SteamPriceSnapshot.url,
-                  SteamPriceSnapshot.fetched_at, SteamPriceSnapshot.refresh_after).where(
+    return select(*QUOTE_COLUMNS).where(
         SteamPriceSnapshot.work_id == work_id, SteamPriceSnapshot.steam_app_id == app, SteamPriceSnapshot.country == region)
 
 
-async def view(db,work,user_id,*,hint=None,identities=None,enqueue=False,store=None,viewer=None):
+async def view(db,work,user_id,*,hint=None,identities=None,enqueue=False,store=None,viewer=None,quote=None):
     effective=await country(db,user_id,hint,saved=loaded_country(viewer) if viewer is not None else UNLOADED_COUNTRY)
     base={'country':effective['country'],'country_source':effective['source'],'steam_app_id':None,'offers':[],
         'status':{'state':'unavailable','pending':False,'retry_after':0}}
     owner,app=store if store is not None else await steam_store(db,work,identities)
     if not app:return base
     base['steam_app_id']=app
-    row = (await db.execute(selected_quote(owner.id, app, effective['country']))).mappings().one_or_none()
+    if quote is not None and owner.id == work.id and quote.app == app and quote.region == effective['country']:
+        row = quote.row
+    else:
+        row = (await db.execute(selected_quote(owner.id, app, effective['country']))).mappings().one_or_none()
     stamp = now()
     deadline = None
     if row:

@@ -312,11 +312,16 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
 async def read_media_detail(db, entity_id, current_user, background, *, country=None, compact_redirect=False) -> dict:
     from core.media_details import catalogue_title
     from core.tracking_access import catalog_access
-    from core import game_read_model
+    from core import game_offers, game_read_model
     await catalog_access(db, current_user)
     prepared = games_allowed(current_user) and game_read_model.enabled()
+    viewer_id = current_user.id if current_user else None
+    viewer_state = None
+    quote = None
     if prepared:
-        work, identities, game_document = await game_read_model.read_inputs(db, entity_id)
+        quote_region = game_offers.overview_region(current_user, country)
+        work, identities, game_document, viewer_state, quote = await game_read_model.read_inputs(
+            db, entity_id, viewer_id, quote_region)
     else:
         work, identities, game_document = await db.get(CatalogueEntity, entity_id), None, None
     bundle_redirect = False
@@ -359,7 +364,8 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
                     raise HTTPException(404, 'Game not found')
                 await authorize_entity(db, work, current_user)
             if prepared and work.id != loaded_id:
-                work, identities, game_document = await game_read_model.read_inputs(db, work.id)
+                work, identities, game_document, viewer_state, quote = await game_read_model.read_inputs(
+                    db, work.id, viewer_id, quote_region)
                 if work is None:
                     raise HTTPException(404, 'Game not found')
                 await authorize_entity(db, work, current_user)
@@ -396,8 +402,17 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
             related_read_model.schedule(background, db.bind, work.id, game=True)
         if identities is None:
             identities=list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work.id)))
-    try:data=await catalogue_title(db, work, current_user.id if current_user else None,store_country=country,enqueue_offers=True,enqueue_ratings=True,enqueue_info=True,enqueue_achievements=True,identities=identities,game_document=game_document,related_edges=related_edges,related_cards=related_cards,viewer=current_user)
-    except ProviderError as error:raise safe_error(error) from None
+    if game_document is None:
+        viewer_state, quote = None, None
+    try:
+        data = await catalogue_title(
+            db, work, viewer_id, store_country=country, enqueue_offers=True, enqueue_ratings=True,
+            enqueue_info=True, enqueue_achievements=True, identities=identities, game_document=game_document,
+            related_edges=related_edges, related_cards=related_cards, viewer=current_user,
+            viewer_state=viewer_state, quote=quote,
+        )
+    except ProviderError as error:
+        raise safe_error(error) from None
     if work.kind=='game':
         if bundle_redirect:data['game_bundle_redirect']=True
         data['game_metadata_status']=metadata_status

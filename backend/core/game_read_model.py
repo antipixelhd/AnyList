@@ -30,6 +30,23 @@ class ProviderIdentity(NamedTuple):
     evidence: dict | None = None
 
 
+def with_overview_quote(query, document, region):
+    from core.game_offers import selected_quote
+
+    steam = aliased(CatalogueIdentity)
+    # Match the direct Steam selection. Editions borrowing a store owner
+    # validate against the resolved owner and use the standard read instead.
+    preferred = CatalogueEntity.attributes['steam_primary_app_id'].astext
+    app = func.coalesce(func.max(steam.external_id).filter(steam.external_id == preferred),
+                        case((func.count() == 1, func.min(steam.external_id))))
+    direct = select(app.label('app')).where(steam.entity_id == CatalogueEntity.id, steam.namespace == 'steam.app',
+        steam.external_id.op('~')(r'^[1-9][0-9]{0,18}$'), document.c.revision.is_not(None)
+    ).correlate(CatalogueEntity, document).lateral('overview_app')
+    quote = selected_quote(CatalogueEntity.id, direct.c.app, region).correlate(
+        CatalogueEntity, direct).lateral('overview_quote')
+    return query.add_columns(direct.c.app, *quote.c).outerjoin(direct, true()).outerjoin(quote, true())
+
+
 def enabled():
     override = settings.game_detail_read_model
     return override if override is not None else os.getenv('PREVIEW_SLOT') == 'beta'
@@ -39,7 +56,8 @@ def key(work_id):
     return DocumentKey('game_detail', str(work_id), 'original', 2)
 
 
-async def read_inputs(db, work_id):
+async def read_inputs(db, work_id, viewer_id=None, quote_region=None):
+    from core import game_offers, game_tracking
     from core.game_imdb_bindings import DISPLAY_BINDING_FIELDS
 
     title = CatalogueIdentity.namespace == 'imdb.title'
@@ -50,14 +68,27 @@ async def read_inputs(db, work_id):
         case((title, CatalogueIdentity.source)), case((title, proof))))).where(
         CatalogueIdentity.entity_id == CatalogueEntity.id).correlate(CatalogueEntity).scalar_subquery()
     document = current_document(key(work_id)).subquery()
-    row = (await db.execute(select(CatalogueEntity, bindings, document.c.payload, document.c.revision)
+    query = (select(CatalogueEntity, bindings, document.c.payload, document.c.revision)
         .select_from(CatalogueEntity).outerjoin(document, CatalogueEntity.kind == 'game')
-        .where(CatalogueEntity.id == work_id))).one_or_none()
+        .where(CatalogueEntity.id == work_id))
+    if viewer_id is not None:
+        query = game_tracking.with_overview_state(query, viewer_id, document.c.revision.is_not(None))
+    if quote_region is not None:
+        query = with_overview_quote(query, document, quote_region)
+    row = (await db.execute(query)).one_or_none()
     if row is None:
-        return None, None, None
-    work, identities, payload, revision = row
+        return None, None, None, None, None
+    work, identities, payload, revision = row[:4]
+    viewer_state = None
+    if payload is not None and viewer_id is not None:
+        entry, child, pin, favorite, exact_count = row[4:9]
+        viewer_state = game_tracking.present(work, entry or child, pinned_banner=pin, favorite=favorite, exact_count=exact_count)
+    quote = None
+    if quote_region is not None and row.app is not None:
+        offer = {column.key: row._mapping[column.key] for column in game_offers.QUOTE_COLUMNS}
+        quote = game_offers.OverviewQuote(row.app, quote_region, offer if offer['steam_app_id'] is not None else None)
     return work, [ProviderIdentity(*identity) for identity in identities or ()], (
-        Document(payload, revision, False) if payload is not None else None)
+        Document(payload, revision, False) if payload is not None else None), viewer_state, quote
 
 
 async def check_with_related_edges(db, work_id, document):

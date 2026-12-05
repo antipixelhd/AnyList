@@ -161,21 +161,36 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         source.credits.assert_awaited_once()
 
     async def test_prepared_detail_preserves_viewer_state_and_invalidates_changed_artwork(self):
+        from sqlalchemy.orm.attributes import set_committed_value
+
         from core import game_read_model
         from core.config import settings
         from core.game_metadata import GameMetadata
         from core.read_models import read_document
+        from models import UserProfileData
+        from models.games import GameFavorite
 
         await self.install_read_model()
         work_id = self.base
-        path = f'/catalogue/entities/{work_id}/details'
+        path = f'/catalogue/entities/{work_id}/details?country=US'
+        pin = 'https://example.test/selected.jpg'
         async with self.Session.begin() as db:
             work = await db.get(CatalogueEntity, work_id)
             catalogue.merge_fields(work, {'attributes': {'achievement_catalogue': {
                 'steam_app_id': '1245620', 'status': 'complete', 'total': 3, 'definitions_complete': True,
                 'schema_enabled': True, 'schema_fetched_at': now().isoformat(), 'global_fetched_at': now().isoformat(),
             }}}, 'steam')
-            db.add(GameEntry(user_id=self.user.id, work_id=work_id, status='played'))
+            db.add(GameEntry(user_id=self.user.id, work_id=work_id, status='played', notes='owner only'))
+            db.add(GameFavorite(user_id=self.user.id, work_id=work_id, position=0))
+            await db.flush()
+            db.add(GameAchievementUnlock(user_id=self.user.id, work_id=work_id, achievement_id=self.achievement_ids[0], source='manual'))
+            profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.user.id))
+            profile.country = 'DE'
+            profile.game_banners = {str(work_id): pin}
+            set_committed_value(self.user, 'profile', profile)
+            for country, currency, amount in (('DE', 'EUR', 100), ('US', 'USD', 200)):
+                db.add(SteamPriceSnapshot(work_id=work_id, steam_app_id='1245620', country=country,
+                    current={'currency': currency, 'amountInt': amount}, payload={}, refresh_after=now()+timedelta(hours=1)))
             db.add(MetadataSnapshot(provider='igdb', kind='game', external_id='101', entity_id=work_id,
                                     payload={'homepage': 'https://example.test/first'}))
             db.add(MetadataSnapshot(provider='steam', kind='game_achievement_job', external_id=str(work_id),
@@ -185,6 +200,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(GameMetadata, 'ensure', AsyncMock(return_value=({'primary_ready': True}, False))),
             patch('core.game_background.observe_work', AsyncMock()),
             patch.object(settings, 'game_detail_read_model', True),
+            patch.object(settings, 'itad_api_key', 'fixture-itad-key'),
         ):
             await self.client.get(path)
             before = (await self.client.get(path)).raise_for_status().json()
@@ -198,6 +214,10 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                 event.remove(self.engine.sync_engine, 'before_cursor_execute', capture_children)
             self.assertTrue(before['has_game_children'])
             self.assertNotIn('game_dlc',before)
+            self.assertEqual((before['entry']['notes'], before['game_state']['pinned_banner']), ('owner only', pin))
+            self.assertTrue(before['favorite'])
+            self.assertEqual(before['game_state']['achievements']['exact_count'], 1)
+            self.assertEqual([(price['country'], price['current']['currency']) for price in before['prices']], [('DE', 'EUR')])
             self.assertEqual([row['id'] for row in fallback['results']], [self.child, self.dlc])
             achievements = before['game_achievement_catalogue']
             self.assertEqual(achievements['catalogue'], {'work_id': work_id, 'steam_app_id': '1245620',
@@ -216,8 +236,12 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
             self.assertLess(len(counts[True]), len(counts[False]))
-            self.assertEqual(len([s for s in counts[True] if 'read_model_documents' in s and
-                                  'catalogue_identities' in s and 'catalogue_entities' in s]), 1)
+            inputs = [s for s in counts[True] if 'read_model_documents' in s and
+                      'catalogue_identities' in s and 'catalogue_entities' in s]
+            self.assertEqual(len(inputs), 1)
+            for field in ('game_entries.notes', 'game_child_states.start_date', 'game_favorites',
+                          'game_achievement_unlocks', 'catalogue_steam_prices'):
+                self.assertEqual([s for s in counts[True] if field in s], inputs, field)
             self.assertFalse(any('characters_complete' in s or '!~*' in s for s in counts[True]))
             self.assertFalse(any('SELECT catalogue_identities.external_id' in s for s in counts[True]))
             print(f'Warm game detail statements: live={len(counts[False])}, prepared={len(counts[True])}')
@@ -239,6 +263,10 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                 self.viewer = self.other
                 other = (await self.client.get(path)).raise_for_status().json()
                 self.assertIsNone(other['entry'])
+                self.assertIsNone(other['game_state']['pinned_banner'])
+                self.assertFalse(other['favorite'])
+                self.assertEqual(other['game_state']['achievements']['exact_count'], 0)
+                self.assertEqual([(price['country'], price['current']['currency']) for price in other['prices']], [('US', 'USD')])
                 self.assertEqual(other['game_achievement_catalogue'], achievements)
                 self.viewer = None
                 self.assertEqual((await self.client.get(path)).status_code, 403)
