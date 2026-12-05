@@ -684,7 +684,7 @@
 
 ## 2.7.8 One-statement Games Overview
 
-**Status** 2.7.8.3 complete. 2.7.8.4 awaiting manual approval.
+**Status** 2.7.8.3 and 2.7.8.4 complete. 2.7.8.5 in progress.
 
 - Resumes from deployed `c669786f` and the [approved 2.7.7 handoff](https://github.com/antipixelhd/AnyList/commit/04345062). Use the [2.7.8 plan](2.7-home.md#278-one-statement-games-overview), the [Games contract](2.4-games.md), the [viewer-country reuse](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state) and the approved [refresh-gating design](#278-and-279-refresh-gating-design). First trace the settled authorized Game detail, its composed shell and post-response interest work, then implement 2.7.8.1 starting with observations that already live beside the fields they describe.
 - 2.7.8.1 completion estimates. Successful IGDB ingestion publishes a source-bound deadline alongside the display values, including checked-empty results. The Overview skips one estimate job query on fresh verified data. A four-request expiry test kept the last usable estimates and admitted one durable refresh. An unchanged result advanced the public check timestamp and retained the entity content revision. Existing rows acquire observations on their next successful refresh, without a backfill or new provider demand.
@@ -735,7 +735,7 @@
 
 ### 2.7.8.4 follow-up · Achievements tab
 
-**Status** Awaiting manual approval of the Achievements follow-up. The original 2.7.8.4 approval is recorded above.
+**Status** Complete. The owner explicitly approved the deployed Achievements follow-up on 2026-12-05. The original 2.7.8.4 approval is recorded above.
 
 - Achievements now use descending global unlock rate before pagination for every detail viewer, including secret rows. The list editor retains its current order and the detail request skips the membership query previously used to choose that order. Secret names and artwork are hidden until reveal. The browser remembers reveals in session storage without a backend write.
 - AnyList already calls Steam's [GetPlayerAchievements](https://partner.steamgames.com/doc/webapi/ISteamUserStats?language=english#GetPlayerAchievements). Steam can return exact unlocks for accessible player data. At this checkpoint the private cache retained only unlocked count and total. See Exact Steam unlocks below for the subsequent integration change.
@@ -745,7 +745,7 @@
 
 #### Exact Steam unlocks
 
-**Status** Awaiting manual approval. Owner requested exact Steam unlocks and Steam-style row emphasis before approving the Achievements follow-up.
+**Status** Complete with the Achievements follow-up approval on 2026-12-05.
 
 - Save only Steam achievement API names and binary unlock observations in the existing per-viewer, per-profile, per-app cache. The nullable column is deferred from bulk library reads. Migration `mt130_steam_achievement_flags` adds it without a backfill. Previously synced titles populate it on the next eligible achievement refresh under the existing sync lease, request budget and cadence.
 - The Achievements tab reads flags for selected apps on imported connections with achievement sync enabled. The flags share the existing count query and remain private. Provider failure preserves the last known flags. A successful response with aggregate counts and no usable exact identities clears them. Unknown status remains neutral, verified locked rows use muted text and greyscale artwork, and Steam-unlocked secret rows show their details. Manual editor inputs retain their existing contract.
@@ -756,7 +756,7 @@
 
 #### Rare achievement border
 
-**Status** Awaiting manual approval of the Achievements follow-up.
+**Status** Complete with the Achievements follow-up approval on 2026-12-05.
 
 - [Candidate `f573adaf`](https://github.com/antipixelhd/AnyList/commit/f573adaf) [deployed](https://github.com/antipixelhd/AnyList/actions/runs/47540013279). The soft gold border applies below 5% using existing page data. Production build and Sol review passed. Desktop and mobile smoke checks covered 0%, 4.9%, 5%, 5.1%, unknown rates and a rare secret reveal. [Baldur’s Gate III](https://beta.anylist.win/games/36823?tab=achievements) rendered all six rare rows after **Show more**. The browser replay and mobile capture are in the VPS archive at `~/.local/share/anylist-stress-evidence/read-models/achievement-rare-f573adaf/`, manifest `01f0c785cc7c3e93647f73301c89ac259a6e7a1a53b53c312acda4f000a74ccc`.
 - Owner inspection. Open Baldur’s Gate III Achievements, select **Show more**, and look for the gold borders on the rows from 3.8% to 2.7%. After explicit approval of the Achievements follow-up, begin the 2.7.8.5 banner baseline comparison.
@@ -765,7 +765,7 @@
 
 #### Steam import handoff and secret rows
 
-**Status** Awaiting manual approval of the Achievements follow-up.
+**Status** Complete with the Achievements follow-up approval on 2026-12-05.
 
 - Import returns before achievement work. It joins any current review job or schedules the existing job after the response, only when accepted titles still have work due. Active review scans narrow to accepted games at the next batch. The worker reuses the established lease, freshness and provider budget, skips a per-batch cache reread, and uses current checkpoints to avoid overwriting a newer recurring sync. No schema change.
 - Counts and exact IDs remain in the same private cache row from the same Steam response. Sol approved this design and the implementation in round 2 after restoring artwork's existing place in the background task queue. Confirmed locked secrets use muted artwork and retain their state after reveal. Earned secrets start revealed. Each page of rows includes secret details so reveal performs no AnyList or Steam read.
@@ -779,14 +779,15 @@
 **Status** Complete. A completed import could leave the existing resume notice in the browser's notification snapshot. Streaming and Steam completion now emit the same invalidation used by cancellation. The shared store refreshes the inbox and prompt together and discards an in-flight older response. The feed continues filtering terminal drafts. Twenty-three focused frontend tests, the disposable PostgreSQL terminal-state test and the production build passed. [Candidate `77a58b0f`](https://github.com/antipixelhd/AnyList/commit/77a58b0f) is active on both beta services. A controlled response through the deployed browser importer produced one completion invalidation, refreshed the shared feed and left the popup hidden. No real account import ran. Replay and checks are in `~/.local/share/anylist-stress-evidence/read-models/import-notice-77a58b0f/`, manifest `fd1559bd1dbf5cc906cc208ffe795f784fee6e399c7dc576ad08347f7ea5aac8`. The Achievements follow-up remains at its existing owner gate.
 
 - The owner approved the import notification fix and asked to pause on 2026-12-05. Resume only when requested. The next checkpoint is the existing Achievements follow-up gate.
+- The owner resumed the migration and explicitly approved the Achievements follow-up on 2026-12-05. The [Steam import and exact unlock deployment at `4cf9208c`](https://github.com/antipixelhd/AnyList/actions/runs/47541569609) and the [later notice fix at `77a58b0f`](https://github.com/antipixelhd/AnyList/actions/runs/47543334267) both succeeded. The focused checks, Sol verdicts and browser evidence above close the gate. Next action is the 2.7.8.5 banner baseline comparison.
 
 ## 2.7.8.5 Game banner delivery
 
-**Status** Planned. GPT-6.2-Sol approved the design direction in one round. Implementation remains in milestone order.
+**Status** In progress. GPT-6.2-Sol approved the design direction in one round. The owner gate follows implementation and redeployment.
 
 - At `111fe2ae`, animation and cycling already used browser storage keyed by viewer and game. The initial Games Overview extracted the owner's selected pin inside the existing game-state query. Rendering that pin uses the one saved URL. The optional `/background` route performs its own pin read, and the client requests it after a pin write even though the write response returns the saved URL.
 - A signed-in, unpinned Elden Ring desktop reload on beta made zero `/background` requests with default settings and one in each opt-in mode. Animated mode issued image requests for both the initial static banner and the different final animation. Counts are browser request events from a single probe per mode. Evidence and replay are checksummed in `~/.local/share/anylist-stress-evidence/read-models/banner-design-111fe2ae/` with archive SHA-256 `c7e6ec777bf82f74b583133c27d857c66bae2548088663c1a81e385fb05627d7`.
-- [2.7.8.5](2.7-home.md#278-one-statement-games-overview) starts with one resolved authoritative pin in the existing Overview work. It compares moving the two switches to account-scoped browser defaults and reusing a bounded set of current game image references for opt-in modes. A separate browser pin cache is conditional on the [2.6.5](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state) evidence. Next action when 2.7.8 is reached is to repeat the baseline and compare cold, warm and predicted first paint and pin-write reconciliation before choosing a delivery change.
+- [2.7.8.5](2.7-home.md#278-one-statement-games-overview) starts with one resolved authoritative pin in the existing Overview work. It compares moving the two switches to account-scoped browser defaults and reusing a bounded set of current game image references for opt-in modes. The [2.6.5 evidence](2.6.5-viewer-evidence.md) does not establish a gain from caching per-game pins in the browser. Keep the existing server-authoritative pin. Next action is to repeat the deployed baseline at `77a58b0f` and compare cold, warm and predicted first paint and pin-write reconciliation before choosing a delivery change.
 
 ## 2.9 Integrated verification and capacity
 
