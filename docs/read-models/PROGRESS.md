@@ -645,7 +645,7 @@
 
 ## 2.7.6 Detail and Seasons session delivery
 
-**Status** Awaiting manual approval.
+**Status** Complete. The owner explicitly approved the deployed 2.7.6 milestone on 2026-12-05 and asked to continue.
 
 - Resumed from the approved 2.7.5 checkpoint at `bd7f6edc`. The [delivery plan](2.7-home.md) compares one live session validation and a narrower Seasons response with the present page-context and title requests. The [approved viewer-state evidence](2.6.5-viewer-evidence.md) retained selective current overlays and viewer-scoped editor reuse. It did not persist the complete authorized page context or establish coverage for anonymous HTML with private overlays. Reuse its large and small account controls and the previous warm detail SQL evidence.
 - The signed-in beta baseline at deployed `062d8ddc` traced Inception, Chernobyl and Elden Ring. The first Seasons exposure fetched one fragment; returning to the mounted tab reused it. The shell and title each loaded the account. The separate fragment also authenticated through the full shell context before checking the title session. Its only shell preference was whether to show Specials.
@@ -658,6 +658,13 @@
 - Explicit editor and per-title library reads still deliver current authoritative fields. Series can start the existing series-editor read when the title has a relevant viewer entry. Game edition and portrait lookups and settled or due offer reads follow their existing rules. Remaining release SQL belongs to [2.7.7](2.7-home.md), Games due work belongs to [2.7.8](2.7-home.md#278-one-statement-games-overview), and movie and series due-field work belongs to [2.7.9](2.7-home.md#279-movie-and-series-refresh-gating). The approved 2.6.5 evidence did not support the browser-private state coverage needed for zero validation. The measured candidate removes one validation and offers no evidence that maintaining a separate server session-version cache would now pay for its coordination costs. Keep one current validation per authorized app request.
 - Browser replays, API controls, disposable SQL and response comparisons, check logs and Sol verdicts are archived at `~/.local/share/anylist-stress-evidence/read-models/detail-context-5d598d1a/`. Verified manifest SHA-256 `28db4bc321d742b86b494bf72d5dd0794bc78f54626669e68ce95c07d3f7a73f`.
 - For owner approval, sign in and open [Chernobyl Seasons](https://beta.anylist.win/title/34116?tab=seasons). Expect five episodes with the usual watch controls and saved state. Switch to Overview and back. Expect the episodes to remain ready. Open [Inception](https://beta.anylist.win/title/457) and [Elden Ring](https://beta.anylist.win/games/194) for the movie and Games Overview controls. After explicit approval, record 2.7.6 complete and start 2.7.7 by tracing canonical release facts and existing prepared season manifests on the same fixtures.
+
+## 2.7.7 Series release index and Seasons delivery
+
+**Status** In progress.
+
+- Resumes from deployed `5d598d1a` and the [2.7.6 handoff](https://github.com/antipixelhd/AnyList/commit/69ddeb0c). Use the [2.7.7 plan](2.7-home.md), the [2.3 series contract](2.3-series.md), and the [warm SQL evidence](#2333-warm-detail-sql-and-episode-artwork). The current Overview coalesces its release work only within the request. Seasons resolves the same native Show for its release positions and prepared season documents.
+- Next trace the native Show, eligible regular and imported rows, release clock and document revisions. Compare the prepared release index and manifest with sharing one live Show resolution. No manual gate has opened for 2.7.7.
 
 ## 2.7.8 and 2.7.9 Refresh-gating design
 
