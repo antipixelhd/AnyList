@@ -16,6 +16,9 @@ export function mountGameInfo(root:HTMLElement,id:number,signal:AbortSignal,init
   };
   let info=initial.info,platforms=initial.platforms;
   let hasRows=initial.info?.requirements!==undefined;
+  let state=initial.status;
+  const direct=new URLSearchParams(location.search).get('tab')==='requirements';
+  let requestedRows=direct;
   const reveal=createLoadingReveal();
   const loading=section.querySelector<HTMLElement>('[data-requirements-loading]')!;
   const failure=section.querySelector<HTMLElement>('[data-requirements-error]')!;
@@ -25,7 +28,7 @@ export function mountGameInfo(root:HTMLElement,id:number,signal:AbortSignal,init
   age(info,initial.country_source==='account'?initial.country:deviceStoreCountry());
   const publishRequirements=()=>{
     const available=hasSteamRequirements(info,platforms);
-    if(!available)setRequirementsAvailable(false);
+    if(!available&&!(requestedRows&&state&&gameSectionPending(state)))setRequirementsAvailable(false);
     for(const part of ['minimum','recommended'] as const){
       const container=section.querySelector<HTMLElement>(`[data-requirements-part="${part}"]`)!,rows=available?requirementRows(info,part):[];
       container.hidden=!rows.length;const list=container.querySelector('dl')!;
@@ -49,13 +52,12 @@ export function mountGameInfo(root:HTMLElement,id:number,signal:AbortSignal,init
     publishGameRelease(root,data.release,signal);
     age(data.info,data.country);
     info=data.info;
+    state=data.status;
     hasRows=info?.requirements!==undefined;
     publishRequirements();
     return data.status;
   };
   const path=`/api/proxy/tracking/games/works/${id}/info?country=${deviceStoreCountry()}`;
-  const direct=new URLSearchParams(location.search).get('tab')==='requirements';
-  let requestedRows=direct;
   const summary=new AbortController();
   signal.addEventListener('abort',()=>summary.abort(),{once:true});
   const resource=detailBackground<InfoResponse>(path,signal,apply,(state,error)=>{
@@ -77,7 +79,7 @@ export function mountGameInfo(root:HTMLElement,id:number,signal:AbortSignal,init
     if(gameSectionPending(initial.status,root.dataset.gamePrimaryPending==='true')||initial.status?.error){
       bindGameSection(root,section,signal,resource,initial.status);
     }
-  }else if(initial.info?.requirements_available===undefined&&!hasRows){
+  }else if(!initial.info?.requirements_available&&!hasRows){
     const discovery=detailBackground<InfoResponse>(`${path}&include_requirements=false`,summary.signal,apply,()=>{});
     bindGameSection(root,section,summary.signal,discovery,initial.status);
   }

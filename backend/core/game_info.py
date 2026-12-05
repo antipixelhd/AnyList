@@ -59,7 +59,10 @@ async def view(db,work,*,enqueue=False,identities=None,store=None,include_requir
                 and any(isinstance(row, dict) and isinstance(row.get('value'), str) and row['value'].strip()
                         and (not row.get('label') or isinstance(row['label'], str))
                         for part in ('minimum', 'recommended') for row in requirements.get(part) or ()))
-            return {'info': data, 'release': release, 'status': READY.copy()}
+            if data['requirements_available'] or fresh:
+                return {'info': data, 'release': release, 'status': READY.copy()}
+            # A checked-empty title has no tab to open when a later Steam
+            # update adds requirements. Keep its existing due discovery path.
     if fresh:
         return {'info': data, 'release': release, 'status': READY.copy()}
     if enqueue and isinstance(previous,dict) and previous.get('steam_app_id') and previous['steam_app_id']!=app:

@@ -128,6 +128,27 @@ class GameInfoTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(empty['info']['requirements'])
         self.assertTrue(empty['status']['complete'])
 
+    async def test_due_empty_summary_can_discover_new_requirements_for_a_hidden_tab(self):
+        self.source.fetch.return_value = {'age_ratings': [], 'requirements': None}
+        self.assertEqual(await self.service.run(self.base), 'ready')
+        first = (await self.request(include_requirements='false')).raise_for_status().json()
+        self.assertFalse(first['info']['requirements_available'])
+        self.assertFalse(first['status']['pending'])
+        await self.due()
+        async with self.Session.begin() as db:
+            job = await db.scalar(snapshot(JOB, self.base, provider='steam'))
+            job.next_attempt_at = None
+            job.expires_at = now() - timedelta(seconds=1)
+        due = (await self.request(include_requirements='false')).raise_for_status().json()
+        self.assertFalse(due['info']['requirements_available'])
+        self.assertTrue(due['status']['pending'])
+        self.source.fetch.return_value = info()
+        self.assertEqual(await self.service.run(self.base), 'ready')
+        discovered = (await self.request(include_requirements='false')).raise_for_status().json()
+        self.assertTrue(discovered['info']['requirements_available'])
+        self.assertNotIn('requirements', discovered['info'])
+        self.assertEqual(self.source.fetch.await_count, 2)
+
     async def test_separate_job_flights_and_cancellation_do_not_alias_rating_work(self):
         entered,release=asyncio.Event(),asyncio.Event()
         async def slow(app,part,stamp):entered.set();await release.wait();return info()
