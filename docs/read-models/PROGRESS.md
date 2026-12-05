@@ -735,11 +735,13 @@
 
 ### 2.7.8.4 follow-up · Achievements tab
 
-**Status** In progress. Owner requested this scoped follow-up with their approval of 2.7.8.4.
+**Status** Awaiting manual approval of the Achievements follow-up. The original 2.7.8.4 approval is recorded above.
 
 - Achievements now use descending global unlock rate before pagination for every detail viewer, including secret rows. The list editor retains its current order and the detail request skips the membership query previously used to choose that order. Secret names and artwork are hidden until reveal. The browser remembers reveals in session storage without a backend write.
 - AnyList already calls Steam's [GetPlayerAchievements](https://partner.steamgames.com/doc/webapi/ISteamUserStats?language=english#GetPlayerAchievements). Steam can return exact unlocks for accessible player data. The current parser and private cache retain only unlocked count and total. Exact row sync was investigated, with no change to the integration.
-- The disposable PostgreSQL sort and visibility regression and Steam unit checks passed (12 tests). Production build, Astro check and scoped Ruff passed. Next action is to deploy the follow-up, verify the live interaction and record the inspection checkpoint.
+- The disposable PostgreSQL sort and visibility regression and Steam unit checks passed (12 tests). Production build, Astro check and scoped Ruff passed. Sol approved the implementation in one round. The motion reviewer verified stationary row geometry and the 160 ms opacity fade in the normal capture, and immediate disclosure with reduced motion.
+- [Candidate `3915aaae`](https://github.com/antipixelhd/AnyList/commit/3915aaae) [deployed to beta](https://github.com/antipixelhd/AnyList/actions/runs/47538871529). Guest browser checks at 1440 × 900 and 390 × 844 saw all 42 Elden Ring rows in descending global order, retained the reveal on refresh and after returning, and made zero entry writes. The normal probe saw one reveal animation and the reduced-motion probe saw zero. Evidence and replays are in the VPS archive at `~/.local/share/anylist-stress-evidence/read-models/achievements-3915aaae/`, manifest `3c0c5bbe847f84e4e5303ea48c9a1a7c5eb87bac5c192c17120b90f6d0e7988a`.
+- Owner inspection. Open [Elden Ring Achievements](https://beta.anylist.win/games/194?tab=achievements). Secret rows keep their position and percentage. Hover or focus a Secret row to see Reveal, activate it, then reload the same browser tab. Expect the name and artwork to remain revealed. Next action after explicit approval of the follow-up is to start the 2.7.8.5 banner baseline comparison.
 
 ## 2.7.8.5 Game banner delivery
 
