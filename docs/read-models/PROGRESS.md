@@ -756,7 +756,10 @@
 
 #### Rare achievement border
 
-**Status** In progress. Added the owner-requested soft gold border for a known global unlock rate strictly below 5%, including secrets. The styling uses the existing page data. The production build and Sol review passed. Next action is deploying the refinement and checking the threshold, secret interaction and real paginated rows on beta.
+**Status** Awaiting manual approval of the Achievements follow-up.
+
+- [Candidate `f573adaf`](https://github.com/antipixelhd/AnyList/commit/f573adaf) [deployed](https://github.com/antipixelhd/AnyList/actions/runs/47540013279). The soft gold border applies below 5% using existing page data. Production build and Sol review passed. Desktop and mobile smoke checks covered 0%, 4.9%, 5%, 5.1%, unknown rates and a rare secret reveal. [Baldur’s Gate III](https://beta.anylist.win/games/36823?tab=achievements) rendered all six rare rows after **Show more**. The browser replay and mobile capture are in the VPS archive at `~/.local/share/anylist-stress-evidence/read-models/achievement-rare-f573adaf/`, manifest `01f0c785cc7c3e93647f73301c89ac259a6e7a1a53b53c312acda4f000a74ccc`.
+- Owner inspection. Open Baldur’s Gate III Achievements, select **Show more**, and look for the gold borders on the rows from 3.8% to 2.7%. After explicit approval of the Achievements follow-up, begin the 2.7.8.5 banner baseline comparison.
 
 ## 2.7.8.5 Game banner delivery
 
