@@ -684,7 +684,7 @@
 
 ## 2.7.8 One-statement Games Overview
 
-**Status** Awaiting manual approval for 2.7.8.3. Steps 2.7.8.4 and 2.7.8.5 remain pending.
+**Status** 2.7.8.3 complete. 2.7.8.4 in progress.
 
 - Resumes from deployed `c669786f` and the [approved 2.7.7 handoff](https://github.com/antipixelhd/AnyList/commit/04345062). Use the [2.7.8 plan](2.7-home.md#278-one-statement-games-overview), the [Games contract](2.4-games.md), the [viewer-country reuse](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state) and the approved [refresh-gating design](#278-and-279-refresh-gating-design). First trace the settled authorized Game detail, its composed shell and post-response interest work, then implement 2.7.8.1 starting with observations that already live beside the fields they describe.
 - 2.7.8.1 completion estimates. Successful IGDB ingestion publishes a source-bound deadline alongside the display values, including checked-empty results. The Overview skips one estimate job query on fresh verified data. A four-request expiry test kept the last usable estimates and admitted one durable refresh. An unchanged result advanced the public check timestamp and retained the entity content revision. Existing rows acquire observations on their next successful refresh, without a backfill or new provider demand.
@@ -711,6 +711,14 @@
 - The final disposable replay held the one-statement response at 4,531 bytes. Adding seven representative freshness-header lookups to that statement cost seven extra index probes and increased shared buffer hits from 42 to 55. Isolated SQL execution was 0.82 versus 0.87 ms and serial API CPU was 4.56 versus 4.78 ms. This is a lower-bound cost comparison for the extra reads. Same-host concurrent rates varied across runs, so the read ledger and API CPU measurements provide the basis for keeping display-side freshness. Integrated 2.9 still owns the system-wide capacity comparison.
 - [Elden Ring](https://beta.anylist.win/games/194) rendered on signed-in desktop and mobile direct loads and reloads. Cast & crew displayed cards without a loading shell on the first sampled visible frame on first open, return and direct entry. Returning to Cast & crew made no data request. First desktop load made one regional Offer request to resolve the device hint, and the desktop first Cast & crew exposure admitted optional portrait lookups through the existing portrait resolver. The settled browser reload and direct Cast & crew page in the final sample made only the document request. Its server-side detail context retains one current shell/session validation under [2.7.6](#276-detail-and-seasons-session-delivery), separate from the Overview statement. The backend fixtures cover the missing/due and provider work. The deployed sample exercised legacy quote delivery and the normal Cast & crew route without forcing a provider refresh. Pending page work moves to 2.7.8.4 for PC requirements exposure, 2.7.8.5 for banners, and 2.8.3 for portrait coverage. Evidence is checksummed in `~/.local/share/anylist-stress-evidence/read-models/game-overview-gate-2b4f4053/`, manifest `51634761e9fc070f0ae6248928389f4ddda20f686b8ddf252ff96db5dea089ff`.
 - Owner inspection for 2.7.8.3. Sign in, open [Elden Ring Overview](https://beta.anylist.win/games/194), and reload once. Expect the same banner, overview, ratings, completion estimates and regional offer when available. Open Cast & crew, then switch to Overview and back. Expect the existing cast cards to be ready on return. After explicit owner approval, record 2.7.8.3 complete and begin 2.7.8.4 by tracing the current PC Requirements payload and first exposure.
+
+- The owner explicitly approved deployed 2.7.8.3 at `2b4f4053` on 2026-12-05. The verified deployment and evidence above close its manual gate.
+
+## 2.7.8.4 PC Requirements on exposure
+
+**Status** In progress.
+
+- Start from the approved [Overview gate](https://github.com/antipixelhd/AnyList/commit/710be80f) and the [PC Requirements delivery plan](2.7-home.md#278-one-statement-games-overview). Retain saved availability, current age and release facts and the shared seven-day Steam Store worker described in [Games](2.4-games.md). Use one read on first exposure and retain requirements on return. Compare unopened, opened and direct visits with the prior delivery. Preserve the existing unknown and failure paths without expanding proactive work in advance of [provider convergence](3.2-changes.md). Next action is to trace the current full payload and its browser requests.
 
 ## 2.7.8.5 Game banner delivery
 
