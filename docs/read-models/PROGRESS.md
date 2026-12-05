@@ -776,7 +776,7 @@
 
 #### Import notification cleanup
 
-**Status** In progress. A completed import could leave the existing resume notice in the browser's notification snapshot. Streaming and Steam completion now emit the same invalidation used by cancellation. The shared store refreshes the inbox and prompt together and discards an in-flight older response. The feed continues filtering terminal drafts. Twenty-three focused frontend tests, the disposable PostgreSQL terminal-state test and the production build passed. Next action is deploying to beta and checking the completion event through the rendered import flow.
+**Status** Complete. A completed import could leave the existing resume notice in the browser's notification snapshot. Streaming and Steam completion now emit the same invalidation used by cancellation. The shared store refreshes the inbox and prompt together and discards an in-flight older response. The feed continues filtering terminal drafts. Twenty-three focused frontend tests, the disposable PostgreSQL terminal-state test and the production build passed. [Candidate `77a58b0f`](https://github.com/antipixelhd/AnyList/commit/77a58b0f) is active on both beta services. A controlled response through the deployed browser importer produced one completion invalidation, refreshed the shared feed and left the popup hidden. No real account import ran. Replay and checks are in `~/.local/share/anylist-stress-evidence/read-models/import-notice-77a58b0f/`, manifest `fd1559bd1dbf5cc906cc208ffe795f784fee6e399c7dc576ad08347f7ea5aac8`. The Achievements follow-up remains at its existing owner gate.
 
 ## 2.7.8.5 Game banner delivery
 
