@@ -27,6 +27,12 @@ export class DetailHints {
 }
 export const detailHints=new DetailHints();
 
+export function detailEntryHint(url:URL,viewer:string,hint:DetailHint):DetailHint {
+  if(!hint.backdrop||viewer==='anonymous'||detailDestination(url)?.kind!=='game')return hint;
+  // The navigation hint has no current pin or mode selection from the destination.
+  return {...hint,backdrop:undefined};
+}
+
 export function detailLinkTitle(link:HTMLAnchorElement,row?:HTMLElement){
   const rowTitle=row?.querySelector('.event-action a,.progress-card-title,.entry-title-link');
   const heading=(row??link).querySelector('h2,h3,strong');
@@ -41,7 +47,7 @@ export function prepareDetailResolution(doc:Document,url:URL,viewer:string){
   const frame=doc.querySelector<HTMLElement>('#resolve-title [data-detail-loading], [data-resolve-game] [data-detail-loading]');
   const hint=frame&&detailHints.get(url);
   if(!frame||!hint?.title)return;
-  fillDetailLoading(frame,hint);
+  fillDetailLoading(frame,detailEntryHint(url,viewer,hint));
   doc.title=`${hint.title} · AnyList`;
 }
 

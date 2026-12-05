@@ -11,12 +11,13 @@ from sqlalchemy import select
 
 from core import catalogue, game_tracking
 from core.catalogue_normalize import image
+from core.game_artwork import banner_artwork_id, set_banner
 from core.game_release_bundles import original_id as release_original_id
 from core.game_types import capabilities, playable_child
 from models import User, UserProfileData
 from models.catalogue import CatalogueEntity, CatalogueIdentity
 from models.games import GameEntry, GameChildState, GameFavorite, GameAchievement, GameAchievementUnlock, GameActivity
-from schemas_games import GamePatch, ChildPatch, GameStatus
+from schemas_games import GameBannerArtworkId, GamePatch, ChildPatch, GameStatus
 
 ENTRY_FIELDS = ('status', 'score', 'notes', 'start_date', 'finish_date', 'total_seconds',
     'completion_seconds', 'completion_observed_at', 'completion_source', 'replay_count',
@@ -69,6 +70,7 @@ class Game(Record):
     favorite: bool = False
     position: int | None = Field(None, ge=0)
     banner: str | None = None
+    banner_artwork_id: GameBannerArtworkId | None = Field(default=None, exclude_if=lambda value: value is None)
     unlocks: list[Unlock] = Field(default_factory=list)
     activities: list[Activity] = Field(default_factory=list)
 
@@ -109,7 +111,8 @@ async def export_games(db, user_id):
             'child': {**{k: getattr(child, k) for k in CHILD_FIELDS}, 'base': works[child.base_work_id],
                 'listed': child.base_entry_id is not None} if child else None,
             'favorite': favorite is not None, 'position': favorite.position if favorite else None,
-            'banner': banners.get(str(work_id)), 'unlocks': unlocks.get(work_id, []), 'activities': activities})
+            'banner': banners.get(str(work_id)), 'banner_artwork_id': banner_artwork_id(banners, work_id),
+            'unlocks': unlocks.get(work_id, []), 'activities': activities})
     return Backup.model_validate({'games': games}).model_dump(mode='json')
 
 
@@ -218,7 +221,8 @@ async def restore_games(db, user_id, backup, *, cancelled):
                     profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == user_id))
                     if profile is None:
                         profile = UserProfileData(user_id=user_id); db.add(profile)
-                    profile.game_banners = {str(work.id): game.banner, **(profile.game_banners or {})}
+                    if str(work.id) not in (profile.game_banners or {}):
+                        profile.game_banners = set_banner(profile.game_banners, work.id, game.banner, game.banner_artwork_id)
                 await db.flush()
             from core.list_categories import restore_populated
             await restore_populated(db, user_id)

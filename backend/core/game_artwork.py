@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 
 from core.artwork_freshness import artwork_expiry, saved_expiry
 from core.catalogue_providers import ProviderHTTP, ProviderError
@@ -12,6 +12,7 @@ from core.config import settings
 from models.catalogue import CatalogueIdentity
 
 VERSION=2
+BANNER_ARTWORK_IDS = '_artwork_ids'
 
 
 def now():
@@ -22,6 +23,43 @@ def asset_url(value):
     if not isinstance(value,str):return None
     parsed=urlsplit(value)
     return value if parsed.scheme=='https' and parsed.hostname=='cdn2.steamgriddb.com' and not parsed.username else None
+
+
+def igdb_artwork_id(url):
+    match = re.fullmatch(r'https://images\.igdb\.com/igdb/image/upload/t_[^/]+/([A-Za-z0-9]{1,40})\.[a-z]+', url or '')
+    return f'igdb.image:{match[1]}' if match else None
+
+
+def banner_artwork_id(banners, work_id):
+    key = str(work_id)
+    reference = banners.get(BANNER_ARTWORK_IDS, {}).get(key)
+    return reference['id'] if reference and reference['url'] == banners.get(key) else None
+
+
+def banner_artwork_column(banners, key):
+    reference = banners[BANNER_ARTWORK_IDS][key]
+    return case((reference['url'].astext == banners[key].astext, reference['id'].astext))
+
+
+def set_banner(banners, work_id, url, artwork_id=None):
+    """Keep the deployed URL map readable by older application revisions."""
+    banners = dict(banners or {})
+    previous_artwork_id = banner_artwork_id(banners, work_id)
+    artwork_ids = dict(banners.pop(BANNER_ARTWORK_IDS, {}))
+    key = str(work_id)
+    if not url:
+        banners.pop(key, None)
+        artwork_ids.pop(key, None)
+    else:
+        artwork_id = artwork_id or (previous_artwork_id if banners.get(key) == url else None)
+        banners[key] = url
+        if artwork_id:
+            artwork_ids[key] = {'url': url, 'id': artwork_id}
+        else:
+            artwork_ids.pop(key, None)
+    if artwork_ids:
+        banners[BANNER_ARTWORK_IDS] = artwork_ids
+    return banners
 
 
 def candidates(rows,kind):

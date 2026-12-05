@@ -275,7 +275,9 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         await self.install_read_model()
         work_id = self.base
         path = f'/catalogue/entities/{work_id}/details?country=US'
-        pin = 'https://example.test/selected.jpg'
+        from core.game_artwork import set_banner
+        pin = 'https://images.igdb.com/igdb/image/upload/t_1080p/selected.jpg'
+        artwork_id = 'igdb.image:selected'
         async with self.Session.begin() as db:
             work = await db.get(CatalogueEntity, work_id)
             catalogue.merge_fields(work, {'attributes': {'achievement_catalogue': {
@@ -288,7 +290,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             db.add(GameAchievementUnlock(user_id=self.user.id, work_id=work_id, achievement_id=self.achievement_ids[0], source='manual'))
             profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.user.id))
             profile.country = 'DE'
-            profile.game_banners = {str(work_id): pin}
+            profile.game_banners = set_banner(profile.game_banners, work_id, pin, artwork_id)
             set_committed_value(self.user, 'profile', profile)
             friend = User(username='fixture-friend', email='fixture-friend@example.test', api_key='fixture-friend')
             db.add(friend)
@@ -325,6 +327,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(before['has_game_children'])
             self.assertNotIn('game_dlc',before)
             self.assertEqual((before['entry']['notes'], before['game_state']['pinned_banner']), ('owner only', pin))
+            self.assertEqual(before['game_state']['pinned_banner_artwork_id'], artwork_id)
             self.assertTrue(before['favorite'])
             self.assertEqual(before['game_state']['achievements']['exact_count'], 1)
             self.assertEqual([(price['country'], price['current']['currency']) for price in before['prices']], [('DE', 'EUR')])
@@ -377,6 +380,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                 other = (await self.client.get(path)).raise_for_status().json()
                 self.assertIsNone(other['entry'])
                 self.assertIsNone(other['game_state']['pinned_banner'])
+                self.assertNotIn('pinned_banner_artwork_id', other['game_state'])
                 self.assertFalse(other['favorite'])
                 self.assertEqual(other['game_state']['achievements']['exact_count'], 0)
                 self.assertEqual([(price['country'], price['current']['currency']) for price in other['prices']], [('US', 'USD')])

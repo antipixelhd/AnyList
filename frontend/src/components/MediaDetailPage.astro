@@ -68,6 +68,11 @@ const primaryBackdrop=title?.game_state?.pinned_banner||title?.backdrop;
 const backdrop=detailHeroArtwork(primaryBackdrop,'direct');
 const mobileBackdrop=gameTitle?detailHeroArtwork(title?.game_state?.pinned_banner||title?.backdrop_mobile||primaryBackdrop,'direct'):null;
 const separateMobileBackdrop=!!mobileBackdrop&&mobileBackdrop.src!==backdrop?.src;
+const viewerBanner=signedIn&&gameTitle&&!publicGame;
+const chooseBannerInBrowser=viewerBanner&&!title.game_state?.pinned_banner;
+const bannerBinding=viewerBanner?String(title.game_achievement_catalogue?.catalogue.steam_app_id||title.game_info?.steam_app_id||''):undefined;
+const bannerScenes=viewerBanner&&title.backdrop_mobile?JSON.stringify((title.backdrop_fallbacks||[]).slice(0,6)
+  .map(url=>detailHeroArtwork(url,'direct')?.src)):undefined;
 const reserveBackdrop=!!backdrop||!!(screenTitle&&title?.background_status?.state!=='ready')||!!gamePrimaryPending;
 const facts=title?detailFacts(title):[];
 const synopsis=detailSynopsis(title?.overview,gameTitle);
@@ -119,8 +124,8 @@ const friendStatuses=gameTitle?gameStatuses:statuses;
 // Discover only the primary preview in the head, ahead of the large credit JSON.
 const initialArtwork=[
   ...(poster?[{...poster,priority:'high'}]:[]),
-  ...(backdrop?[{...backdrop,priority:'high',media:separateMobileBackdrop?'(min-width:651px)':undefined}]:[]),
-  ...(separateMobileBackdrop?[{...mobileBackdrop!,priority:'high',media:'(max-width:650px)'}]:[]),
+  ...(backdrop&&!chooseBannerInBrowser?[{...backdrop,priority:'high',media:separateMobileBackdrop?'(min-width:651px)':undefined}]:[]),
+  ...(separateMobileBackdrop&&!chooseBannerInBrowser?[{...mobileBackdrop!,priority:'high',media:'(max-width:650px)'}]:[]),
 ];
 const sources=detailSources([...(title?.sources||[]),...(title?.tmdb_id?[{name:'TMDB',url:`https://www.themoviedb.org/${title.type==='series'?'tv':'movie'}/${title.tmdb_id}`}]:[]),...(title?.imdb_id?[{name:'IMDb',url:`https://www.imdb.com/title/${title.imdb_id}/`}]:[])],title?.type==='game');
 const ratings=[{name:'TMDB',field:'tmdb_score',value:title?.tmdb_score},{name:'IMDb',field:'imdb_score',value:title?.imdb_score},
@@ -134,11 +139,22 @@ const login=`/login?next=${encodeURIComponent(Astro.url.pathname+Astro.url.searc
 const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
 ---
 <Tracker requiresGamesAccess={gameTitle&&!publicGame} title={title?.title||'Media'} shareDescription={title ? mediaShareDescription(title) : undefined} predictionArtwork={initialArtwork} preloadArtwork={initialArtwork}>
-{title?<article class="detail-lab concept-marquee concept-marquee-25 concept-marquee-27 media-detail" data-media-detail data-media-kind={title.type} data-public-game={publicGame||undefined} data-game-banner-key={signedIn&&gameTitle&&!publicGame?`game-banner:${Astro.locals.user!.id}:${title.id}`:undefined} data-game-banner-pinned={signedIn&&gameTitle&&!publicGame?String(!!title.game_state?.pinned_banner):undefined} data-game-primary-pending={String(!!gamePrimaryPending)} data-has-backdrop={String(reserveBackdrop)} data-spoilers="false">
-  {signedIn&&gameTitle&&!publicGame&&<GameBannerStartup/>}
-  {signedIn&&trackable&&<script id="title-editor-data" type="application/json" set:html={encode({...title,detail_creators:creators.map(person=>person.name),detail_has_backdrop:reserveBackdrop,people:undefined,organizations:undefined,posters:undefined,artwork:undefined,relations:undefined,similar:undefined,editor_library:{available:!!library?.connections?.length,desired:library?.desired===true}})}/>}
+{title?<article class="detail-lab concept-marquee concept-marquee-25 concept-marquee-27 media-detail" data-media-detail data-media-kind={title.type} data-public-game={publicGame||undefined} data-game-banner-key={viewerBanner?`game-banner:${Astro.locals.user!.id}:${title.id}`:undefined} data-game-banner-pinned={viewerBanner?String(!!title.game_state?.pinned_banner):undefined} data-game-banner-binding={bannerBinding} data-game-banner-scenes={bannerScenes} data-game-primary-pending={String(!!gamePrimaryPending)} data-has-backdrop={String(reserveBackdrop)} data-spoilers="false">
   <header class="lab-hero">
-    {(backdrop||trackable)&&<picture class="lab-hero-picture">{separateMobileBackdrop&&<source media="(max-width:650px)" srcset={mobileBackdrop!.src} />}<img class="lab-hero-image" src={backdrop?.src} srcset={backdrop?.srcset} sizes={backdrop?.sizes} data-hero-fallback={title.backdrop_fallback} hidden={!backdrop&&!mobileBackdrop} alt="" fetchpriority="high"/></picture>}<div class="lab-hero-shade"></div>
+    {chooseBannerInBrowser&&<>
+      <img class="lab-hero-image" data-game-banner-image data-desktop={backdrop?.src} data-mobile={mobileBackdrop?.src}
+        data-srcset={backdrop?.srcset} data-sizes={backdrop?.sizes} hidden alt="" fetchpriority="high"/>
+      <GameBannerStartup />
+    </>}
+    {!chooseBannerInBrowser&&(backdrop||trackable)&&<picture class="lab-hero-picture">
+      {separateMobileBackdrop&&<source media="(max-width:650px)" srcset={mobileBackdrop!.src} />}
+      <img class="lab-hero-image" src={backdrop?.src} srcset={backdrop?.srcset} sizes={backdrop?.sizes} data-hero-fallback={title.backdrop_fallback} hidden={!backdrop&&!mobileBackdrop} alt="" fetchpriority="high"/>
+    </picture>}
+    {chooseBannerInBrowser&&backdrop&&<noscript><picture class="lab-hero-picture">
+      {separateMobileBackdrop&&<source media="(max-width:650px)" srcset={mobileBackdrop!.src} />}
+      <img class="lab-hero-image" src={backdrop.src} srcset={backdrop.srcset} sizes={backdrop.sizes} alt="" fetchpriority="high"/>
+    </picture></noscript>}
+    <div class="lab-hero-shade"></div>
     <div class="lab-hero-content">
       {poster?<button class="lab-hero-poster lab-poster-button media-cover" type="button" data-detail-gallery="posters" data-detail-image={poster.src} data-detail-caption={`${title.title} · Cover`} aria-label={`Expand ${title.title} cover`}><img class="lab-poster" src={poster.src} srcset={poster.srcset} sizes={poster.sizes} alt={`${title.title} cover`} fetchpriority="high"/></button>:<div class:list={['lab-hero-poster lab-poster-button media-cover media-cover-empty',{'detail-image-skeleton':gamePrimaryPending}]} aria-hidden="true">{title.title.slice(0,1)}</div>}
       <MediaDetailHeading {title} {creators} {typeHref} {yearHref} primaryPending={gamePrimaryPending||screenPrimaryPending}/>
@@ -146,6 +162,7 @@ const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
       {gameTitle&&<div class="game-banner-controls"><button class="lab-hero-art-button" type="button" data-detail-image={backdrop?.src} hidden={!backdrop} aria-label="Expand artwork"><Icon name="zoom-in"/></button>{signedIn&&!publicGame&&<><button type="button" class="game-banner-settings-button" popovertarget="game-banner-settings" aria-label="Banner settings"><Icon name="sliders"/></button><div id="game-banner-settings" class="game-banner-settings" popover><label><span>Use animated banner</span><input type="checkbox" role="switch" data-banner-setting="animated"/></label><label><span>Cycle banners</span><input type="checkbox" role="switch" data-banner-setting="cycle"/></label><p data-banner-status hidden></p></div></>}</div>}
     </div>
   </header>
+  {signedIn&&trackable&&<script id="title-editor-data" type="application/json" set:html={encode({...title,detail_creators:creators.map(person=>person.name),detail_has_backdrop:reserveBackdrop,people:undefined,organizations:undefined,posters:undefined,artwork:undefined,relations:undefined,similar:undefined,editor_library:{available:!!library?.connections?.length,desired:library?.desired===true}})}/>}
   <div class="lab-layout">
     <aside class="lab-sidebar">
       {trackable&&<section class="lab-tracking media-tracking" aria-label="Your tracking">
@@ -261,7 +278,7 @@ const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
     </div>
   </div>
   <ImageLightbox id="detail-lightbox" gallery/>
-  <script id="media-detail-data" type="application/json" set:html={encode({id:title.id,type:title.type,bannerViewer:publicGame?undefined:Astro.locals.user?.id,pinnedBanner:title.game_state?.pinned_banner,backdropDesktop:primaryBackdrop,backdropMobile:title.game_state?.pinned_banner||title.backdrop_mobile||primaryBackdrop,gamePrimaryPending,screenPrimaryPending,screenPrimary:screenTitle?title.primary:undefined,creditsPending:screenCreditsPending,creditsExtensionPending:title.credits_extension_pending,scoresPending:title.scores_pending,gameOffers:gameTitle?offers:undefined,gameNewerEditions:title.game_newer_editions,gameAchievementCatalogue,gameEstimateStatus:title.game_estimate_status,gameRatingStatus:title.game_rating_status,gameInfo:gameTitle&&(!publicGame||requirementsAvailable||title.game_info)?{platforms:gamePlatforms,info:title.game_info,status:title.game_info_status,country:title.game_offer_context?.country||'US',country_source:title.game_offer_context?.country_source||'fallback'}:undefined,relatedPending:signedIn&&screenTitle&&title.related_pending,imagesAvailable:signedIn&&(screenTitle||gameTitle&&!publicGame),heroAvailable:screenTitle||(signedIn&&gameTitle&&!publicGame),backgroundAvailable:signedIn&&(screenTitle||gameTitle&&!publicGame),gameCredits:signedIn&&gameTitle&&!publicGame&&!!title.game_credit_status,characterStatus:gameTitle?title.game_credit_status:title.character_status,imageStatus:title.image_status,posters:title.posters,artwork,artworkPreview:title.artwork_preview,previewStatus:title.preview_status,backgroundStatus:title.background_status,artworkThumbnails:title.artwork_thumbnails,backdropFallback:title.backdrop_fallback,backdropFallbacks:title.backdrop_fallbacks})}/>
+  <script id="media-detail-data" type="application/json" set:html={encode({id:title.id,type:title.type,bannerViewer:publicGame?undefined:Astro.locals.user?.id,pinnedBanner:title.game_state?.pinned_banner,pinnedBannerArtworkId:title.game_state?.pinned_banner_artwork_id,backdropDesktop:title.backdrop,backdropMobile:title.backdrop_mobile||title.backdrop,gamePrimaryPending,screenPrimaryPending,screenPrimary:screenTitle?title.primary:undefined,creditsPending:screenCreditsPending,creditsExtensionPending:title.credits_extension_pending,scoresPending:title.scores_pending,gameOffers:gameTitle?offers:undefined,gameNewerEditions:title.game_newer_editions,gameAchievementCatalogue,gameEstimateStatus:title.game_estimate_status,gameRatingStatus:title.game_rating_status,gameInfo:gameTitle&&(!publicGame||requirementsAvailable||title.game_info)?{platforms:gamePlatforms,info:title.game_info,status:title.game_info_status,country:title.game_offer_context?.country||'US',country_source:title.game_offer_context?.country_source||'fallback'}:undefined,relatedPending:signedIn&&screenTitle&&title.related_pending,imagesAvailable:signedIn&&(screenTitle||gameTitle&&!publicGame),heroAvailable:screenTitle||(signedIn&&gameTitle&&!publicGame),backgroundAvailable:signedIn&&(screenTitle||gameTitle&&!publicGame),gameCredits:signedIn&&gameTitle&&!publicGame&&!!title.game_credit_status,characterStatus:gameTitle?title.game_credit_status:title.character_status,imageStatus:title.image_status,posters:title.posters,artwork,artworkPreview:title.artwork_preview,previewStatus:title.preview_status,backgroundStatus:title.background_status,artworkThumbnails:title.artwork_thumbnails,backdropFallback:title.backdrop_fallback,backdropFallbacks:title.backdrop_fallbacks})}/>
   <template data-detail-source-icon><Icon name="external"/></template>
   <template data-detail-person-skeleton><div class="detail-person-skeleton" aria-hidden="true"><span></span><div></div></div></template>
   <template data-detail-person-template><MediaDetailPerson person={{id:0,kind:'actor',name:'',image:null,url:'#',roles:[],characters:[]}}/></template>

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import select, func
 import test_games_pg as fixture
 from core.game_backup import export_games, restore_games, Backup
+from core.game_artwork import BANNER_ARTWORK_IDS, set_banner
 from core.data_export import build_export_zip
 from core.scrob_import import parse_scrob_export
 from models import UserProfileData
@@ -35,6 +36,8 @@ class GameBackupTests(unittest.IsolatedAsyncioTestCase):
             await game_tracking.set_favorite(db, self.user.id, self.base, True)
             profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.user.id))
             profile.game_banners = {str(self.base): 'https://example.test/banner.jpg'}
+            profile.game_banners = set_banner(profile.game_banners, self.dlc,
+                'https://cdn2.steamgriddb.com/hero/new.png', 'steamgriddb.hero:42')
             await db.commit()
 
     async def test_zip_roundtrip_restores_private_facts_without_source_primary_keys(self):
@@ -60,7 +63,9 @@ class GameBackupTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(next(r for r in children if r.work_id == self.dlc).base_entry_id)
             self.assertEqual(await db.scalar(select(func.count()).select_from(GameAchievementUnlock).where(GameAchievementUnlock.user_id == self.other.id)), 1)
             profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.other.id))
-            self.assertEqual(profile.game_banners, {str(self.base): 'https://example.test/banner.jpg'})
+            self.assertEqual(profile.game_banners, {str(self.base): 'https://example.test/banner.jpg',
+                str(self.dlc): 'https://cdn2.steamgriddb.com/hero/new.png',
+                BANNER_ARTWORK_IDS: {str(self.dlc): {'url': 'https://cdn2.steamgriddb.com/hero/new.png', 'id': 'steamgriddb.hero:42'}}})
             # Re-import neither duplicates activities/favorites nor overwrites current notes.
             row.notes = 'newer local decision'; await db.commit()
             before = await db.scalar(select(func.count()).select_from(GameActivity).where(GameActivity.user_id == self.other.id))

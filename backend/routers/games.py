@@ -22,7 +22,7 @@ from dependencies import get_current_user, get_current_user_or_api_key, get_opti
 from models import User
 from models.catalogue import CatalogueEntity
 from models.games import GameAchievement, GameAchievementUnlock, GameChildState, GameEntry, GameFavorite
-from schemas_games import (AchievementOut, AchievementPage, ChildPatch, FavoritePatch,
+from schemas_games import (AchievementOut, AchievementPage, ChildPatch, FavoritePatch, GameBannerArtworkId,
                            GameEntryOut, GameListOut, GameListProfile, GameListIndexOut, GamePlayingOut, GamePatch, GameStateBatch, GameStatus, GameFavoriteOrder)
 from schemas_game_statistics import GameStatsResponse,GameStatsSection,GameStatsSort
 from core.limiter import limiter
@@ -86,24 +86,33 @@ async def import_backloggd(body: backloggd_import.ImportSelection, db: DB, viewe
 class BannerChoice(BaseModel):
     model_config={'extra':'forbid'}
     image:str|None=Field(default=None,max_length=2048)
+    artwork_id: GameBannerArtworkId | None = None
+
+
+class SavedBanner(BaseModel):
+    pinned_banner: str | None
+    pinned_banner_artwork_id: GameBannerArtworkId | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 @approved_router.put('/works/{work_id}/banner')
-async def save_game_banner(work_id:WorkId,body:BannerChoice,db:DB,viewer:Writer) -> dict:
+async def save_game_banner(work_id:WorkId,body:BannerChoice,db:DB,viewer:Writer) -> SavedBanner:
     from models import UserProfileData
     from core.catalogue_normalize import image
+    from core.game_artwork import asset_url, banner_artwork_id, igdb_artwork_id, set_banner
     await tracking.work(db,work_id)
     if body.image and not image(body.image):raise HTTPException(422,'Choose an HTTPS artwork image')
+    igdb = igdb_artwork_id(body.image)
+    if body.artwork_id and body.artwork_id != igdb and not (
+            body.artwork_id.startswith('steamgriddb.hero:') and asset_url(body.image)):
+        raise HTTPException(422, 'Artwork identity does not match the image provider')
     # Account lock also serializes creating a profile and independent game pins.
     await db.execute(select(User.id).where(User.id==viewer.id).with_for_update())
     profile=await db.scalar(select(UserProfileData).where(UserProfileData.user_id==viewer.id).with_for_update())
     if not profile:profile=UserProfileData(user_id=viewer.id);db.add(profile)
-    choices=dict(profile.game_banners or {})
-    if body.image:choices[str(work_id)]=body.image
-    else:choices.pop(str(work_id),None)
-    profile.game_banners=choices
+    profile.game_banners = set_banner(profile.game_banners, work_id, body.image, body.artwork_id or igdb)
+    saved_artwork = banner_artwork_id(profile.game_banners, work_id)
     await db.commit()
-    return {'pinned_banner':body.image}
+    return SavedBanner(pinned_banner=body.image, pinned_banner_artwork_id=saved_artwork)
 
 
 @approved_router.get('/works/{work_id}/editions')
@@ -122,9 +131,9 @@ async def game_editions(work_id:WorkId,db:DB,viewer:Reader,response:Response) ->
 
 @approved_router.get('/works/{work_id}/background')
 @reader
-async def game_background(work_id:WorkId,db:DB,viewer:Reader,animated:bool=False,
+async def game_background(work_id:WorkId,db:DB,viewer:Reader,response:Response,animated:bool=False,
         provider:Literal['steamgriddb','igdb']='steamgriddb') -> dict:
-    from core.game_artwork import images,cycling,list_editor_hero
+    from core.game_artwork import banner_artwork_column, images,cycling,list_editor_hero
     from core.media_details import primary_details
     work=await tracking.work(db,work_id)
     # IGDB primary scenes are already cached: mobile needs no banner fan-out.
@@ -136,15 +145,24 @@ async def game_background(work_id:WorkId,db:DB,viewer:Reader,animated:bool=False
         rows=rows[:15]
         primary=primary_details(work)
     from models import UserProfileData
-    pinned=await db.scalar(select(UserProfileData.game_banners[str(work_id)].astext).where(UserProfileData.user_id==viewer.id))
+    banners = UserProfileData.game_banners
+    saved = (await db.execute(select(banners[str(work_id)].astext, banner_artwork_column(banners, str(work_id)))
+        .where(UserProfileData.user_id == viewer.id))).one_or_none()
+    pinned, artwork_id = saved if saved else (None, None)
+    response.headers['Cache-Control'] = 'private, no-store'
+    selected = SavedBanner(pinned_banner=pinned, pinned_banner_artwork_id=artwork_id if pinned else None).model_dump()
+    banner_ids = {row['url']: f"steamgriddb.hero:{row['id']}" for row in rows
+        if type(row.get('id')) is int and 0 < row['id'] < 10**16}
     editor_hero=list_editor_hero(work,pinned or primary['backdrop'])
     if provider=='igdb':
         scenes=primary['backdrop_fallbacks'] or [row['url'] for row in rows]
-        return {**primary,'pinned_banner':pinned,'backdrop':pinned or primary['backdrop_mobile'],'editor_hero':editor_hero,
-            'banners':scenes,'cycle_banners':scenes[:6],'background_status':state}
-    return {**primary,'pinned_banner':pinned,'backdrop':pinned or (rows[0]['url'] if animated and rows else primary['backdrop']),'editor_hero':editor_hero,
+        return {**primary,**selected,'backdrop':pinned or primary['backdrop_mobile'],'editor_hero':editor_hero,
+            'banners':scenes,'cycle_banners':scenes[:6],'background_status':state,
+            **({'banner_artwork_ids': banner_ids} if banner_ids else {})}
+    return {**primary,**selected,'backdrop':pinned or (rows[0]['url'] if animated and rows else primary['backdrop']),'editor_hero':editor_hero,
         'banners':[row['url'] for row in rows],
         'cycle_banners':cycling(rows),
+        **({'banner_artwork_ids': banner_ids} if banner_ids else {}),
         'background_status':state}
 
 

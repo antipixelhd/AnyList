@@ -188,11 +188,14 @@ async def merge_legacy_root(db, root_id, duplicate_id, proof, incoming):
 
     profiles = list(await db.scalars(select(UserProfileData).where(
         UserProfileData.game_banners.has_key(str(duplicate_id))).with_for_update()))
+    from core.game_artwork import banner_artwork_id, set_banner
     for profile in profiles:
-        banners = dict(profile.game_banners)
+        banners = profile.game_banners
         if str(root_id) in banners and banners[str(root_id)] != banners[str(duplicate_id)]:
             raise catalogue.IdentityConflict('Game bridge has conflicting personal artwork')
-        banners[str(root_id)] = banners.pop(str(duplicate_id)); profile.game_banners = banners
+        artwork_id = banner_artwork_id(banners, root_id) or banner_artwork_id(banners, duplicate_id)
+        retained = set_banner(banners, root_id, banners[str(duplicate_id)], artwork_id)
+        profile.game_banners = set_banner(retained, duplicate_id, None)
 
     # Preserve provenance per field, and carry explicit edits across the bridge.
     for field in duplicate.protected_fields or []:

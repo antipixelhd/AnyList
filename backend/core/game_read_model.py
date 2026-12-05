@@ -167,8 +167,9 @@ async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include
     viewer_state = None
     friends = None
     if payload is not None and viewer_id is not None:
-        entry, child, pin, favorite, exact_count = row[4:9]
-        viewer_state = game_tracking.present(work, entry or child, pinned_banner=pin, favorite=favorite, exact_count=exact_count)
+        entry, child, pin, artwork_id, favorite, exact_count = row[4:10]
+        viewer_state = game_tracking.present(work, entry or child, pinned_banner=pin, pinned_artwork_id=artwork_id,
+            favorite=favorite, exact_count=exact_count)
         friends = game_activity.present_social_people(row.overview_friends or (), viewer_id)
     quote = None
     if quote_region is not None and row.app is not None:

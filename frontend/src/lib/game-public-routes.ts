@@ -18,6 +18,5 @@ export const personPagePath=(path:string)=>/^\/(?:actors|person)\/(?:catalogue|t
 
 export function reusableGamesPage(url:URL){
   return /^\/(?:browse\/games|user\/[^/]+\/(?:games|stats\/games))\/?$/.test(url.pathname)
-    || !url.search&&/^\/games\/[1-9]\d*\/?$/.test(url.pathname)
     || personPagePath(url.pathname)&&approvedGamesPage(url);
 }

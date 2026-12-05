@@ -113,7 +113,7 @@ def achievement_summary(entity, row=None, exact_count=0):
         percentage=percentage, exact_count=exact_count)
 
 
-def present(entity, row=None, *, owner=True, favorite=False, exact_count=0, pinned_banner=None):
+def present(entity, row=None, *, owner=True, favorite=False, exact_count=0, pinned_banner=None, pinned_artwork_id=None):
     attrs = entity.attributes or {}
     year = str(attrs.get('release_date') or '')[:4]
     independent = isinstance(row, GameEntry)
@@ -129,7 +129,7 @@ def present(entity, row=None, *, owner=True, favorite=False, exact_count=0, pinn
     if pinned_banner:
         background.update(backdrop=pinned_banner,backdrop_mobile=pinned_banner,background_status={'state':'ready'})
     return GameEntryOut(subject=GameSubject(catalogue_id=entity.id), title=entity.name,
-        **background,pinned_banner=pinned_banner,
+        **background,pinned_banner=pinned_banner,pinned_banner_artwork_id=pinned_artwork_id if pinned_banner else None,
         editor_hero=list_editor_hero(entity, background['backdrop']) if owner else None,
         year=year if len(year) == 4 and year.isdigit() else None,
         genres=[genre for genre in attrs.get('genres') or [] if isinstance(genre, str)],
@@ -150,6 +150,7 @@ def present(entity, row=None, *, owner=True, favorite=False, exact_count=0, pinn
 
 
 def with_overview_state(query, viewer_id, ready):
+    from core.game_artwork import banner_artwork_column
     work_id = CatalogueEntity.id
     favorite = select(GameFavorite.work_id).where(
         GameFavorite.user_id == viewer_id, GameFavorite.work_id == work_id).correlate(CatalogueEntity).exists()
@@ -158,6 +159,7 @@ def with_overview_state(query, viewer_id, ready):
         GameAchievement.active.is_(True), GameAchievementUnlock.user_id == viewer_id,
         GameAchievementUnlock.work_id == work_id).correlate(CatalogueEntity).scalar_subquery()
     return query.add_columns(GameEntry, GameChildState, UserProfileData.game_banners[cast(work_id, String)].astext,
+                             banner_artwork_column(UserProfileData.game_banners, cast(work_id, String)),
                              case((ready, favorite), else_=False), case((ready, exact_count), else_=0)).outerjoin(
         GameEntry, and_(ready, GameEntry.user_id == viewer_id, GameEntry.work_id == work_id)).outerjoin(
         GameChildState, and_(ready, GameChildState.user_id == viewer_id, GameChildState.work_id == work_id)).outerjoin(
@@ -165,11 +167,13 @@ def with_overview_state(query, viewer_id, ready):
 
 
 async def states(db, user_id, work_ids, *, owner=True):
+    from core.game_artwork import banner_artwork_column
     ids = set(work_ids)
     if not ids:
         return []
     pin=UserProfileData.game_banners[cast(CatalogueEntity.id,String)].astext if owner else literal(None)
-    query=select(CatalogueEntity,pin).where(CatalogueEntity.id.in_(ids),CatalogueEntity.kind=='game')
+    artwork_id=banner_artwork_column(UserProfileData.game_banners, cast(CatalogueEntity.id,String)) if owner else literal(None)
+    query=select(CatalogueEntity,pin,artwork_id).where(CatalogueEntity.id.in_(ids),CatalogueEntity.kind=='game')
     if owner:
         query=query.outerjoin(UserProfileData,UserProfileData.user_id==user_id)
     entities=(await db.execute(query)).all()
@@ -185,8 +189,8 @@ async def states(db, user_id, work_ids, *, owner=True):
         GameAchievement,GameAchievement.id==GameAchievementUnlock.achievement_id).where(GameAchievement.active.is_(True),
         GameAchievementUnlock.user_id == user_id, GameAchievementUnlock.work_id.in_(ids)
     ).group_by(GameAchievementUnlock.work_id))).all())
-    return [present(e, entries.get(e.id) or children.get(e.id), owner=owner,pinned_banner=pin,
-        favorite=e.id in favorites, exact_count=exact.get(e.id, 0)) for e,pin in entities]
+    return [present(e, entries.get(e.id) or children.get(e.id), owner=owner,pinned_banner=pin,pinned_artwork_id=artwork_id,
+        favorite=e.id in favorites, exact_count=exact.get(e.id, 0)) for e,pin,artwork_id in entities]
 
 
 def require_revision(row, revision):

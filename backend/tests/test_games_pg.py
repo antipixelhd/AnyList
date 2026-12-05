@@ -155,19 +155,45 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(profile.background_crop)
 
     async def test_personal_banner_is_private_sticky_and_can_be_cleared(self):
+        from core.game_artwork import BANNER_ARTWORK_IDS
         path=f'/tracking/games/works/{self.base}/banner'
+        background=f'/tracking/games/works/{self.base}/background'
         url='https://cdn2.steamgriddb.com/hero/pinned.png'
         result=await self.client.put(path,json={'image':url})
         self.assertEqual(result.status_code,200,result.text)
-        with patch('core.game_artwork.images',AsyncMock(return_value=([],{'state':'ready'}))):
-            data=(await self.client.get(f'/tracking/games/works/{self.base}/background')).json()
-        self.assertEqual(data['pinned_banner'],url);self.assertEqual(data['backdrop'],url)
+        self.assertEqual(result.json(), {'pinned_banner': url})
+        artwork_id = 'steamgriddb.hero:99'
+        with patch('core.game_artwork.images', AsyncMock(return_value=([{'url': url, 'id': 99}], {'state': 'ready'}))):
+            data = (await self.client.get(background)).json()
+            self.assertEqual(data['pinned_banner'], url)
+            self.assertEqual(data['backdrop'], url)
+            self.assertEqual(data['banner_artwork_ids'], {url: artwork_id})
+            result = await self.client.put(path, json={'image': url, 'artwork_id': artwork_id})
+            self.assertEqual(result.json(), {'pinned_banner': url, 'pinned_banner_artwork_id': artwork_id})
+            await self.client.put(path, json={'image': url})
+            pinned = await self.client.get(background)
+            self.assertEqual(pinned.headers['Cache-Control'], 'private, no-store')
+            self.assertEqual(pinned.json()['pinned_banner_artwork_id'], artwork_id)
         async with self.Session() as db:
-            from models import UserProfileData
             profiles=list(await db.scalars(select(UserProfileData)))
             self.assertFalse(any((p.game_banners or {}).get(str(self.base)) for p in profiles if p.user_id!=self.viewer.id))
+            owner = next(p for p in profiles if p.user_id == self.viewer.id)
+            self.assertEqual(owner.game_banners, {str(self.base): url,
+                BANNER_ARTWORK_IDS: {str(self.base): {'url': url, 'id': artwork_id}}})
+            # An older application revision can still change the scalar URL.
+            legacy_url = 'https://example.test/other-banner.jpg'
+            owner.game_banners = {**owner.game_banners, str(self.base): legacy_url}
+            await db.commit()
+        with patch('core.game_artwork.images', AsyncMock(return_value=([], {'state': 'ready'}))):
+            legacy = (await self.client.get(background)).json()
+        self.assertEqual(legacy['pinned_banner'], legacy_url)
+        self.assertNotIn('pinned_banner_artwork_id', legacy)
         self.assertEqual((await self.client.put(path,json={'image':'javascript:bad'})).status_code,422)
+        self.assertEqual((await self.client.put(path,json={'image':url,'artwork_id':'igdb.image:other'})).status_code,422)
         self.assertEqual((await self.client.put(path,json={'image':None})).status_code,200)
+        async with self.Session() as db:
+            profile=await db.scalar(select(UserProfileData).where(UserProfileData.user_id==self.viewer.id))
+            self.assertEqual(profile.game_banners, {})
         self.viewer=None
         self.assertEqual((await self.client.put(path,json={'image':url})).status_code,401)
 

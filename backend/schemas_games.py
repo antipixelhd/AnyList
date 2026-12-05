@@ -9,6 +9,7 @@ from core.game_time import round_game_seconds
 GameStatus = Literal['planning', 'playing', 'played', 'paused', 'completed', 'dropped']
 AchievementMode = Literal['percentage', 'count', 'targeted']
 Seconds = Annotated[int, Field(strict=True, ge=0, le=2**53 - 1), AfterValidator(round_game_seconds)]
+GameBannerArtworkId = Annotated[str, Field(pattern=r'^(steamgriddb\.hero:[1-9][0-9]{0,15}|igdb\.image:[A-Za-z0-9]{1,40})$')]
 
 
 class GameSubject(BaseModel):
@@ -66,6 +67,7 @@ class GameEntryOut(BaseModel):
     backdrop_mobile: str | None = None
     editor_hero: str | None = None
     pinned_banner: str | None = None
+    pinned_banner_artwork_id: GameBannerArtworkId | None = Field(default=None, exclude_if=lambda value: value is None)
     background_status: dict = Field(default_factory=dict)
     game_class: str
     base_work_id: int | None = None

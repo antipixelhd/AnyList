@@ -14,9 +14,10 @@
   import {responsiveArtwork} from '../lib/responsive-artwork';
   import {clearStoredBrowseCache} from '../lib/browse-cache';
   import {createGameIntent,gameIntentTarget} from '../lib/game-intent';
+  import {gameBannerVisit,prepareGameBanner} from '../lib/game-banner-visit.js';
   import {instantPageTransitions} from '../lib/instant-page-transitions';
   import {bindDialogBack} from '../lib/dialog-back';
-  import {detailDestination,detailHints,detailLinkTitle,mountRoutePreview,prepareDetailResolution,type DetailHint} from '../lib/detail-loading';
+  import {detailDestination,detailEntryHint,detailHints,detailLinkTitle,mountRoutePreview,prepareDetailResolution,type DetailHint} from '../lib/detail-loading';
   import {settleNavigationContent,cancelLoadingReveals} from '../lib/loading-reveal';
   import {browseReturnTarget,isReturnViewTrackingWrite,returnViews,returnViewKey,returnViewIdentity,type CaptureReturnView} from '../lib/return-view-cache';
   import {clearProfileSessionCache} from '../lib/profile-session-cache';
@@ -177,7 +178,6 @@
     resetForIdentity();
     if (!cacheable(url) || doc.body.dataset.cacheUser !== state.user || doc.querySelector('[data-browse-shell],[data-profile-shell]')) return;
     if(!reusableGamesPage(url)&&(doc.body.hasAttribute('data-games-access')||doc.querySelector('[data-contributor-page][data-media-type="game"]')))return;
-    if(/^\/games\/[1-9]\d*\/?$/.test(url.pathname)&&!doc.querySelector('[data-media-detail][data-game-primary-pending="false"]'))return;
     const html = sanitizedHtml(doc, url);
     if (!html) return;
     const bytes = new Blob([html]).size;
@@ -457,7 +457,8 @@
       const resolving=host?.querySelector<HTMLElement>('[data-loading-destination]')?.dataset.loadingDestination===event.to.href;
       if(destination&&host&&!resolving&&!event.formData&&event.navigationType!=='traverse'&&!predicted&&!state.prediction?.peek(event.to.href)
         &&document.querySelector('[data-detail-loading-template]')){
-        clearPreview=mountRoutePreview(host,detailHints.get(event.to)||{kind:destination.kind},event.to,event.signal);
+        const hint=detailHints.get(event.to)||{kind:destination.kind};
+        clearPreview=mountRoutePreview(host,detailEntryHint(event.to,state.user,hint),event.to,event.signal);
       }
       if(!event.formData&&(!approvedGamesPage(event.to)||reusableGamesPage(event.to))&&(predicted?.predicted||state.prediction?.has(event.to.href))){
         state.predictionNavigation={key,signal:event.signal,generation:state.generation||0};startProgress(clearPreview?220:90);return;
@@ -498,6 +499,8 @@
       }
       prepareDetailResolution(event.newDocument,event.to,currentUser());
       if(event.signal.aborted||returnViewIdentity(event.newDocument.body)!==returnViewIdentity(document.body))return;
+      const gameBanner=event.newDocument.querySelector?.('[data-game-banner-key]');
+      if(gameBanner)prepareGameBanner(gameBanner,gameBannerVisit);
       // Capture server-rendered People pages before their scripts run so a
       // quick Back action still leaves a reusable, unmodified portfolio.
       if(event.newDocument.querySelector?.('[data-contributor-page].is-person')){

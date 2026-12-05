@@ -123,6 +123,9 @@ class GameBridgeTests(unittest.IsolatedAsyncioTestCase):
             await self.assert_private_preserved(db)
 
     async def test_existing_split_preserves_graph_edits_progress_and_old_url(self):
+        from core.game_artwork import BANNER_ARTWORK_IDS, set_banner
+        banner = 'https://cdn2.steamgriddb.com/hero/banner.jpg'
+        artwork_id = 'steamgriddb.hero:99'
         async with self.Session() as db:
             duplicate = await self.duplicate(db); old_id = duplicate.id
             duplicate.image_url = 'https://example.test/selected.jpg'
@@ -140,7 +143,7 @@ class GameBridgeTests(unittest.IsolatedAsyncioTestCase):
                 payload={'rows': [{'work_id': old_id, 'source': 'tt123', 'role': 'actor'}]}))
             db.add(MetadataSnapshot(provider='wikidata', kind='game_person_title_map', external_id='tt123', entity_id=old_id,
                 payload={'work_id': old_id, 'document': {'id': old_id}}))
-            db.add(UserProfileData(user_id=self.user.id, game_banners={str(old_id): 'https://example.test/banner.jpg'}))
+            db.add(UserProfileData(user_id=self.user.id, game_banners=set_banner({}, old_id, banner, artwork_id)))
             await db.commit()
         async with self.Session() as db:
             row = await self.manual_reconcile(db); await db.commit()
@@ -157,7 +160,8 @@ class GameBridgeTests(unittest.IsolatedAsyncioTestCase):
             mapping = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.kind == 'game_person_title_map'))
             self.assertEqual(mapping.payload, {'work_id': self.root, 'document': {'id': old_id}})
             profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.user.id))
-            self.assertEqual(profile.game_banners, {str(self.root): 'https://example.test/banner.jpg'})
+            self.assertEqual(profile.game_banners, {str(self.root): banner,
+                BANNER_ARTWORK_IDS: {str(self.root): {'url': banner, 'id': artwork_id}}})
             await self.assert_private_preserved(db)
 
     async def test_private_duplicate_conflict_rolls_back_everything(self):

@@ -1,64 +1,163 @@
-export function mountGameBannerSettings(root:HTMLElement,id:number,viewer:string,signal:AbortSignal,
-  apply:(data:any)=>void,mobile=false,initial?:{backdrop?:string;pinned_banner?:string|null;background_status?:{state?:string}}) {
-  const key=`game-banner:${viewer}:${id}`;
-  let settings={animated:false,cycle:false},revision=0,cyclePosition:number|undefined;
-  let cycleChoice:string|undefined;
-  let request:Promise<void>|undefined,loaded=false;
-  let timer:ReturnType<typeof setTimeout>|undefined;
-  signal.addEventListener('abort',()=>clearTimeout(timer),{once:true});
-  try{settings={...settings,...JSON.parse(localStorage.getItem(key)||'{}')};}catch{}
-  const cycleOnEntry=settings.cycle;
-  const controls=[...root.querySelectorAll<HTMLInputElement>('[data-banner-setting]')];
-  controls.forEach(input=>{
-    input.checked=!!settings[input.dataset.bannerSetting as keyof typeof settings];
-    if(mobile&&input.dataset.bannerSetting==='animated')input.closest('label')?.setAttribute('hidden','');
-  });
-  const read=(refresh=false)=>{
-    if(request&&!refresh)return request;
-    clearTimeout(timer);
-    const current=++revision;
-    const pending=(async()=>{
-    try{
-      const response=await fetch(`/api/proxy/tracking/games/works/${id}/background?animated=${!mobile&&settings.animated}${mobile?'&provider=igdb':''}`,{signal});
-      if(!response.ok)throw new Error();
-      const data=await response.json();
-      if(signal.aborted||current!==revision)return;
-      loaded=true;
-      const list:string[]=settings.cycle&&data.cycle_banners?.length?data.cycle_banners.slice(0,6):[];
-      if(list.length&&!data.pinned_banner){
-        if(cyclePosition===undefined){
-          const positionKey=`${key}:position:${mobile?'mobile':settings.animated}`;
-          cyclePosition=0;
-          try{
-            const saved=Number(localStorage.getItem(positionKey)||0);
-            if(Number.isSafeInteger(saved)&&saved>=0)cyclePosition=saved%list.length;
-            if(cycleOnEntry)localStorage.setItem(positionKey,String((cyclePosition+1)%list.length));
-          }catch{}
-        }
-        if(!cycleChoice||!list.includes(cycleChoice))cycleChoice=list[cyclePosition%list.length];
-        data.backdrop=cycleChoice;
-      }
-      // A still-acquiring cycle list must not briefly reveal the primary.
-      if(!(root.dataset?.gameBannerPending&&settings.cycle&&!data.pinned_banner&&!list.length
-        &&['pending','deferred'].includes(data.background_status?.state)))apply(data);
-      if(['pending','deferred'].includes(data.background_status?.state))timer=setTimeout(()=>void read(),Math.max(2,data.background_status.retry_after||10)*1000);
-      const status=root.querySelector<HTMLElement>('[data-banner-status]');
-      if(status){status.textContent=!mobile&&settings.animated&&!data.banners?.length?'No animated banners available.':settings.cycle&&list.length<2?mobile?'Only one banner available.':'Only one banner meets the rating threshold.':'';status.hidden=!status.textContent;}
-    }catch{if(!signal.aborted&&current===revision){if(root.dataset?.gameBannerPending)apply({backdrop:initial?.backdrop,pinned_banner:initial?.pinned_banner});const status=root.querySelector<HTMLElement>('[data-banner-status]');if(status){status.textContent='Couldn’t load banners. Try again.';status.hidden=false;}}}
-    })();
-    request=pending;
-    void pending.finally(()=>{if(request===pending)request=undefined;});
-    return pending;
+import type {DetailLoadState} from './detail-background';
+import {gameBannerVisit} from './game-banner-visit.js';
+import {detailHeroArtwork} from './detail-artwork.ts';
+
+type Background = {
+  backdrop?: string;
+  pinned_banner?: string | null;
+  pinned_banner_artwork_id?: string | null;
+  banner_artwork_ids?: Record<string, string>;
+  background_status?: DetailLoadState;
+  banners?: string[];
+  cycle_banners?: string[];
+};
+type InitialBanner = Background & {binding?: string; scenes?: string[]; galleryScenes?: string[]; selected?: string};
+
+export function mountGameBannerSettings(root: HTMLElement, id: number, viewer: string, signal: AbortSignal,
+  apply: (data: Background) => void, mobile = false, initial: InitialBanner = {}) {
+  const key = `game-banner:${viewer}:${id}`;
+  const motion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : undefined;
+  const memory = new Map<string, string>();
+  const storage = {
+    getItem: (name: string) => memory.get(name) ?? localStorage.getItem(name),
+    setItem(name: string, value: string) {
+      try {
+        localStorage.setItem(name, value);
+        memory.delete(name);
+      } catch { memory.set(name, value); }
+    },
   };
-  controls.forEach(input=>input.addEventListener('change',()=>{
-    settings={...settings,[input.dataset.bannerSetting!]:input.checked};
-    try{localStorage.setItem(key,JSON.stringify(settings));}catch{}
-    void read(true);
-  },{signal}));
-  root.addEventListener('anylist:banner-pinned',()=>void read(true),{signal});
-  // Ordinary visits render the known primary without a duplicate metadata read.
-  // Cycling visits hold only the hero until their entry choice is decoded.
-  if(!initial?.backdrop||!['ready','unavailable'].includes(initial.background_status?.state||'')
-    ||!initial.pinned_banner&&(settings.cycle||!mobile&&settings.animated))void read();
-  return {load:()=>loaded?Promise.resolve():read()};
+  const localScenes = mobile && initial.backdrop ? initial.scenes : undefined;
+  const resolveVisit = () => gameBannerVisit(() => storage, key, mobile, !!motion?.matches, initial.binding, localScenes);
+  let visit = resolveVisit();
+  const cycleOnEntry = visit.settings.cycle;
+  let advanced = false, cycleChoice = initial.selected, pin = initial.pinned_banner || null;
+  let pinnedArtworkId = initial.pinned_banner_artwork_id;
+  let primary = initial.backdrop;
+  let primaryReady = !!initial.pinned_banner || !!localScenes || ['ready', 'unavailable'].includes(initial.background_status?.state || '');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let request: {promise: Promise<void>; controller: AbortController} | undefined;
+  const galleries = new Map<string, Background>();
+  const controls = [...root.querySelectorAll<HTMLInputElement>('[data-banner-setting]')];
+  const stop = () => {
+    clearTimeout(timer);
+    request?.controller.abort();
+    request = undefined;
+  };
+  signal.addEventListener('abort', stop, {once: true});
+
+  function status(text = '') {
+    const node = root.querySelector<HTMLElement>('[data-banner-status]');
+    if (node) {
+      node.textContent = text;
+      node.hidden = !text;
+    }
+  }
+
+  function show(references = visit.available, gallery?: Background) {
+    const selected = pin || visit.choose(references, primary, cycleChoice);
+    if (!pin && visit.settings.cycle && references?.cycle.includes(selected)) {
+      cycleChoice = selected;
+      if (cycleOnEntry && !advanced) {
+        visit.advance(references, selected);
+        advanced = true;
+      }
+    }
+    apply({backdrop: selected, pinned_banner: pin, pinned_banner_artwork_id: pinnedArtworkId,
+      banners: gallery?.banners, banner_artwork_ids: gallery?.banner_artwork_ids});
+    if (visit.automatic && references && !pin) {
+      status(visit.animated && !references.animation ? 'No animated banners available.'
+        : visit.settings.cycle && references.cycle.length < 2
+          ? mobile ? 'Only one banner available.' : 'Only one banner meets the rating threshold.' : '');
+    } else status();
+  }
+
+  function read() {
+    if (signal.aborted) return Promise.resolve();
+    if (request) return request.promise;
+    clearTimeout(timer);
+    const {animated, mode} = visit;
+    const controller = new AbortController();
+    const promise = (async () => {
+      try {
+        const response = await fetch(`/api/proxy/tracking/games/works/${id}/background?animated=${animated}${mobile ? '&provider=igdb' : ''}`,
+          {signal: controller.signal});
+        if (!response.ok) throw new Error('Unable to load banners');
+        const data: Background = await response.json();
+        if (controller.signal.aborted) return;
+        pin = data.pinned_banner || null;
+        pinnedArtworkId = data.pinned_banner_artwork_id;
+        const settled = ['ready', 'unavailable'].includes(data.background_status?.state || '');
+        const retry = ['pending', 'deferred'].includes(data.background_status?.state || '');
+        const animation = animated ? detailHeroArtwork(data.banners?.[0], 'direct')?.src : undefined;
+        const cycle = bannerReferences(data.cycle_banners);
+        const references = settled ? visit.remember(animation, cycle) : {animation, cycle};
+        if (!pin && (!animated || !animation) && data.backdrop) {
+          primary = data.backdrop;
+          primaryReady = settled;
+        }
+        if (settled) galleries.set(mode, data);
+        if (!retry || data.background_status?.error || pin || !visit.automatic || animation || visit.settings.cycle && cycle.length) {
+          show(references, data);
+        }
+        if (retry) {
+          timer = setTimeout(() => void read(), Math.max(2, data.background_status?.retry_after || 10) * 1000);
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        show();
+        status('Couldn’t load banners. Try again.');
+      }
+    })();
+    request = {promise, controller};
+    void promise.finally(() => { if (request?.controller === controller) request = undefined; });
+    return promise;
+  }
+
+  function resolve() {
+    const gallery = galleries.get(visit.mode);
+    if (gallery) {
+      show({animation: visit.animated ? detailHeroArtwork(gallery.banners?.[0], 'direct')?.src : undefined,
+        cycle: bannerReferences(gallery.cycle_banners)}, gallery);
+    } else if (pin || visit.automatic && visit.available || !visit.automatic && primary && primaryReady) {
+      show();
+    } else void read();
+  }
+
+  for (const input of controls) {
+    const name = input.dataset.bannerSetting as 'animated' | 'cycle';
+    input.checked = visit.settings[name];
+    if (mobile && name === 'animated') input.closest('label')?.setAttribute('hidden', '');
+    input.addEventListener('change', () => {
+      visit.change(name, input.checked);
+      stop();
+      visit = resolveVisit();
+      resolve();
+    }, {signal});
+  }
+  motion?.addEventListener('change', () => {
+    stop();
+    visit = resolveVisit();
+    resolve();
+  }, {signal});
+  root.addEventListener('anylist:banner-pinned', event => {
+    stop();
+    const change = (event as CustomEvent<{url: string | null; artworkId?: string}>).detail;
+    pin = change.url;
+    pinnedArtworkId = change.artworkId;
+    visit = resolveVisit();
+    resolve();
+  }, {signal});
+  resolve();
+  return {
+    load() {
+      if (localScenes) show(visit.available, {banners: initial.galleryScenes ?? localScenes});
+      return localScenes || galleries.has(visit.mode) ? Promise.resolve() : read();
+    },
+    forget: (url: string) => resolveVisit().forget(url),
+  };
+}
+
+function bannerReferences(urls: string[] | undefined) {
+  return (urls ?? []).slice(0, 6).map(url => detailHeroArtwork(url, 'direct')?.src ?? url);
 }

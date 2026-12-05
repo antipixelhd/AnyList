@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {runInNewContext} from 'node:vm';
-import {mountRoutePreview,detailHints,detailLinkTitle,prepareDetailResolution} from '../src/lib/detail-loading.ts';
+import {mountRoutePreview,detailEntryHint,detailHints,detailLinkTitle,prepareDetailResolution} from '../src/lib/detail-loading.ts';
 import {mountDetailResolution} from '../src/lib/detail-resolution.ts';
 
 const tick=()=>new Promise(setImmediate);
@@ -24,8 +24,10 @@ function fixture(t){
 }
 
 test('pending route frame preserves outgoing geometry and restores navigation, overflow and interaction on cancellation',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   const f=fixture(t),controller=new AbortController();
   const clear=mountRoutePreview(f.host,{kind:'movie',title:'Destination'},new URL('https://local.test/title/2'),controller.signal);
+  t.mock.timers.tick(150);
   assert.equal(f.nodes.get('title').textContent,'Destination');assert.equal(f.host.inert,true);assert.equal(f.host.style.visibility,'hidden');
   assert.equal(f.headerHidden(),true);assert.equal(f.doc.documentElement.style.overflow,'hidden');
   controller.abort();assert.equal(f.frame.removed,true);assert.equal(f.host.inert,false);assert.equal(f.host.style.visibility,'visible');
@@ -39,6 +41,7 @@ test('an already cancelled route cannot hide the current page',t=>{
 });
 
 test('Browse and profile snapshots are captured after the detail preview is cleared',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   const f=fixture(t),controller=new AbortController();
   const runtime=readFileSync(new URL('../src/components/NavigationRuntime.astro',import.meta.url),'utf8');
   const start=runtime.indexOf("    document.addEventListener('astro:before-swap', event=>");
@@ -48,6 +51,7 @@ test('Browse and profile snapshots are captured after the detail preview is clea
   let captured=0;
   for(const path of ['/browse','/user/test/games']){
     const clearPreview=mountRoutePreview(f.host,{kind:'game'},new URL('https://local.test/games/8'),controller.signal);
+    t.mock.timers.tick(150);
     runInNewContext(stripTypeScriptTypes(runtime.slice(start,end)),{
       document:{
         body:f.doc.body,
@@ -74,6 +78,12 @@ test('Browse and profile snapshots are captured after the detail preview is clea
     captureListener({newDocument:incoming,signal:controller.signal,navigationType:'push'});
   }
   assert.equal(captured,2);
+});
+
+test('a predicted game entrance leaves signed-in banner selection to the authorized destination',()=>{
+  const url=new URL('https://local.test/games/7'),hint={kind:'game',title:'Game',backdrop:'https://cdn.example/default'};
+  assert.equal(detailEntryHint(url,'viewer',hint).backdrop,undefined);
+  assert.equal(detailEntryHint(url,'anonymous',hint).backdrop,hint.backdrop);
 });
 
 test('a related card preview uses its heading without its genre and year',()=>{
