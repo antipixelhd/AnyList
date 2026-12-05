@@ -91,6 +91,14 @@ def public_link(value):
     except ValueError:return None
 
 
+def selected_quote(work_id, app, region):
+    # Reuse the unique work/app/country key and omit the raw provider payload.
+    return select(SteamPriceSnapshot.steam_app_id, SteamPriceSnapshot.country, SteamPriceSnapshot.current,
+                  SteamPriceSnapshot.historical_low, SteamPriceSnapshot.historical_low_at, SteamPriceSnapshot.url,
+                  SteamPriceSnapshot.fetched_at, SteamPriceSnapshot.refresh_after).where(
+        SteamPriceSnapshot.work_id == work_id, SteamPriceSnapshot.steam_app_id == app, SteamPriceSnapshot.country == region)
+
+
 async def view(db,work,user_id,*,hint=None,identities=None,enqueue=False,store=None,viewer=None):
     effective=await country(db,user_id,hint,saved=loaded_country(viewer) if viewer is not None else UNLOADED_COUNTRY)
     base={'country':effective['country'],'country_source':effective['source'],'steam_app_id':None,'offers':[],
@@ -98,25 +106,26 @@ async def view(db,work,user_id,*,hint=None,identities=None,enqueue=False,store=N
     owner,app=store if store is not None else await steam_store(db,work,identities)
     if not app:return base
     base['steam_app_id']=app
-    # Never hydrate raw provider responses just to render one regional offer.
-    rows=(await db.execute(select(SteamPriceSnapshot.steam_app_id,SteamPriceSnapshot.country,SteamPriceSnapshot.current,
-        SteamPriceSnapshot.historical_low,SteamPriceSnapshot.historical_low_at,SteamPriceSnapshot.url,
-        SteamPriceSnapshot.fetched_at).where(SteamPriceSnapshot.work_id==owner.id,
-            SteamPriceSnapshot.steam_app_id==app,SteamPriceSnapshot.country==effective['country']))).mappings()
+    row = (await db.execute(selected_quote(owner.id, app, effective['country']))).mappings().one_or_none()
     stamp = now()
-    for row in rows:
-        price = row['current']
+    deadline = None
+    if row:
+        display = dict(row)
+        deadline = display.pop('refresh_after')
+        price = display['current']
         expiry = offer_expiry(price.get('expires_at')) if isinstance(price, dict) else None
         if expiry and expiry.replace(tzinfo=None) <= stamp:
             price = None
-        base['offers'].append({**dict(row), 'current': price, 'url':public_link(row['url'])})
+        base['offers'].append({**display, 'current': price, 'url': public_link(display['url'])})
     key=f'{app}:{effective["country"]}'
-    if enqueue and settings.itad_api_key and effective['source']!='fallback':
-        state=await admit(db,key,owner.id)
-    elif settings.itad_api_key:
-        state=status_view(await price_header(db,key))
-    else:
+    if not settings.itad_api_key:
         state={'state':'ready' if base['offers'] else 'unavailable','pending':False,'retry_after':0}
+    elif deadline and deadline > stamp:
+        state = {'state': 'ready', 'pending': False, 'retry_after': 1, 'error': None, 'complete': True}
+    elif enqueue and effective['source']!='fallback':
+        state=await admit(db,key,owner.id)
+    else:
+        state=status_view(await price_header(db,key))
     base['status']=state
     return base
 

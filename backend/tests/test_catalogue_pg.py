@@ -102,6 +102,7 @@ class CatalogueDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 importlib.import_module("migrations.versions.mt080_game_background_runner").upgrade()
                 importlib.import_module("migrations.versions.mt093_playable_bundles").upgrade()
                 importlib.import_module("migrations.versions.mt128_game_refresh_observations").upgrade()
+                importlib.import_module("migrations.versions.mt129_regional_offer_deadline").upgrade()
 
         async with self.engine.begin() as conn:
             await conn.run_sync(setup)

@@ -442,4 +442,5 @@ class SteamPriceSnapshot(Base):
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
+    refresh_after: Mapped[datetime | None] = mapped_column(DateTime)
     payload: Mapped[dict] = mapped_column(JSONB, nullable=False)

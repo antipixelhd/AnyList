@@ -980,6 +980,13 @@ async def refresh_prices(db, providers, work_id, appid, country):
             if not values["historical_low"] or not values["historical_low_at"]:
                 values.pop("historical_low")
                 values.pop("historical_low_at")
+            stamp = datetime.now(timezone.utc).replace(tzinfo=None)
+            refresh_after = stamp + timedelta(hours=6)
+            from core.itad_prices import offer_expiry
+            expiry = offer_expiry((prices['current'] or {}).get('expires_at'))
+            if expiry:
+                # Give the provider a short propagation window before retrying an ended price.
+                refresh_after = min(refresh_after, max(stamp, expiry.replace(tzinfo=None)) + timedelta(minutes=5))
             await upsert(
                 db,
                 SteamPriceSnapshot,
@@ -987,7 +994,8 @@ async def refresh_prices(db, providers, work_id, appid, country):
                     "work_id": work_id,
                     "steam_app_id": appid,
                     "country": country,
-                    "fetched_at": datetime.now(timezone.utc).replace(tzinfo=None),
+                    "fetched_at": stamp,
+                    "refresh_after": refresh_after,
                     **values,
                 },
                 ["work_id", "steam_app_id", "country"],
@@ -995,14 +1003,8 @@ async def refresh_prices(db, providers, work_id, appid, country):
             state.entity_id = work_id
             state.payload = prices["payload"]
             state.coverage=retain_demand(state,{'state':'complete','complete':True,'steam_app_id':appid,'country':country})
-            state.fetched_at = datetime.now(timezone.utc).replace(tzinfo=None)
-            state.expires_at = state.fetched_at + timedelta(hours=6)
-            from core.itad_prices import offer_expiry
-            expiry = offer_expiry((prices['current'] or {}).get('expires_at'))
-            if expiry:
-                # Give the provider a short propagation window before retrying an ended price.
-                refresh_at = max(state.fetched_at, expiry.replace(tzinfo=None)) + timedelta(minutes=5)
-                state.expires_at = min(state.expires_at, refresh_at)
+            state.fetched_at = stamp
+            state.expires_at = refresh_after
             state.error_code = None
             state.next_attempt_at = None
             state.attempts = 0

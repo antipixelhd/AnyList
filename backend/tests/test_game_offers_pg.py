@@ -2,7 +2,7 @@
 import asyncio
 import importlib
 import unittest
-from datetime import timedelta
+from datetime import timedelta, timezone
 from unittest.mock import AsyncMock,patch
 
 from alembic.migration import MigrationContext
@@ -197,6 +197,49 @@ class GameOffersDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(sql.lstrip().upper().startswith(('INSERT','UPDATE','DELETE')) for sql in statements))
         self.assertFalse(any('catalogue_steam_prices.payload' in sql or 'catalogue_metadata_snapshots.payload' in sql for sql in statements))
 
+    async def test_overview_masks_expired_sale_before_it_probes_the_price_job(self):
+        await self.set_country('DE')
+        await self.expire()
+        await self.request()
+        expiry = offers.now() + timedelta(minutes=10)
+        price = source_price()
+        price['current']['expires_at'] = expiry.replace(tzinfo=timezone.utc).isoformat()
+        client = AsyncMock()
+        client.steam_prices.return_value = price
+        self.assertEqual(await offers.run_due(self.Session, client=client), 1)
+
+        statements = []
+
+        def capture(conn, cursor, statement, params, context, many):
+            if '1245620:DE' in params:
+                statements.append(statement)
+
+        async def overview(stamp):
+            statements.clear()
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+            try:
+                with patch.object(offers, 'now', return_value=stamp):
+                    response = await self.client.get(f'/catalogue/entities/{self.base}/details?country=US')
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        before = await overview(expiry - timedelta(seconds=1))
+        self.assertEqual([(quote['country'], quote['current']['amountInt']) for quote in before['prices']], [('DE', 549)])
+        self.assertFalse(statements)
+        during = await overview(expiry)
+        self.assertIsNone(during['prices'][0]['current'])
+        self.assertEqual(during['prices'][0]['historical_low']['amountInt'], 199)
+        self.assertTrue(during['game_offer_context']['status']['complete'])
+        self.assertFalse(statements)
+        self.assertNotIn('refresh_after', during['prices'][0])
+        due = await overview(expiry + timedelta(minutes=5))
+        self.assertIsNone(due['prices'][0]['current'])
+        self.assertTrue(due['game_offer_context']['status']['pending'])
+        self.assertEqual(len(statements), 2)
+        client.steam_prices.assert_awaited_once_with('1245620', 'DE')
+
     async def test_demand_admission_and_concurrent_workers_share_existing_price_lease(self):
         await self.set_country('DE');await self.expire()
         replies=await asyncio.gather(*(self.request('US') for _ in range(5)))
@@ -259,7 +302,11 @@ class GameOffersDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(state.lease_token);state.next_attempt_at=offers.now();await db.commit()
         client.steam_prices.side_effect=None;client.steam_prices.return_value=source_price(False)
         self.assertEqual(await offers.run_due(self.Session,client=client),1)
-        data=(await self.request()).json();self.assertIsNone(data['offers'][0]['current'])
+        with patch.object(offers, 'price_header', AsyncMock()) as probe:
+            data=(await self.request()).json()
+        probe.assert_not_awaited()
+        self.assertTrue(data['status']['complete'])
+        self.assertIsNone(data['offers'][0]['current'])
         self.assertEqual(data['offers'][0]['historical_low']['amountInt'],199)
 
     async def test_no_key_no_app_ambiguous_app_and_denied_users_never_trigger_provider_work(self):
