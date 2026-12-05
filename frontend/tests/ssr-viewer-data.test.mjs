@@ -103,13 +103,17 @@ test('signed-in details reuse their current context and keep title data scoped t
     },
     pageContext:async()=>assert.fail('separate page context'),me:async()=>assert.fail('separate session check'),
   };
-  const visit=pathname=>resolveViewerContext(auth,'detail-fixture',{pathname,isStaticAsset:false,deviceCountry:'DE'});
-  for(const [path,kind,id,revision,country,status_code] of [
-    ['/title/12','title',12,undefined,undefined,200],['/games/34/','game',34,'known','DE',200],
-    ['/title/99','title',99,'known',undefined,404],['/games/98','game',98,'known','DE',503],
+  const visit=path=>{
+    const url=new URL(path,'https://example.test');
+    return resolveViewerContext(auth,'detail-fixture',{url,pathname:url.pathname,isStaticAsset:false,deviceCountry:'DE'});
+  };
+  for(const [path,kind,id,revision,country,requirements,status_code] of [
+    ['/title/12','title',12,undefined,undefined,undefined,200],['/games/34/','game',34,'known','DE',false,200],
+    ['/games/34/?tab=requirements','game',34,'known','DE',true,200],
+    ['/title/99','title',99,'known',undefined,undefined,404],['/games/98','game',98,'known','DE',false,503],
   ]){
     const result=await visit(path);
-    assert.deepEqual(calls.shift(),['detail-fixture',kind,id,revision,country]);
+    assert.deepEqual(calls.shift(),['detail-fixture',kind,id,revision,country,requirements]);
     assert.equal(result.pageContext.settings.has_rpdb_key,true);
     assert.deepEqual(result.pageContext.detail,{status_code,data:status_code===200?{id,kind}:null});
   }

@@ -304,12 +304,15 @@ async def screen_character(character_id: Annotated[int, Path(gt=0)], db: DB, cur
 @router.get("/entities/{entity_id}/details")
 @reader
 async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_user: OptionalCaller, response:Response, background:BackgroundTasks,
-    country:Annotated[str|None,Query(pattern=r'^[A-Za-z]{2}$')]=None, compact_redirect: bool = False) -> dict:
+    country:Annotated[str|None,Query(pattern=r'^[A-Za-z]{2}$')]=None, compact_redirect: bool = False,
+    include_requirements: bool = True) -> dict:
     response.headers['Cache-Control']='private, no-store'
-    return await read_media_detail(db, entity_id, current_user, background, country=country, compact_redirect=compact_redirect)
+    return await read_media_detail(db, entity_id, current_user, background, country=country, compact_redirect=compact_redirect,
+                                   include_requirements=include_requirements)
 
 
-async def read_media_detail(db, entity_id, current_user, background, *, country=None, compact_redirect=False) -> dict:
+async def read_media_detail(db, entity_id, current_user, background, *, country=None, compact_redirect=False,
+                            include_requirements=True) -> dict:
     from core.media_details import catalogue_title
     from core.tracking_access import catalog_access
     from core import game_offers, game_read_model, related_read_model
@@ -421,7 +424,7 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
             enqueue_info=True, enqueue_achievements=True, identities=identities, game_document=game_document,
             related_edges=related_edges, related_cards=related_cards, viewer=current_user,
             viewer_state=inputs.viewer_state, quote=inputs.quote, overview_friends=inputs.friends,
-            show_related_anime=show_related_anime, overview_editions=inputs.editions,
+            show_related_anime=show_related_anime, overview_editions=inputs.editions, include_requirements=include_requirements,
         )
     except ProviderError as error:
         raise safe_error(error) from None

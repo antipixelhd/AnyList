@@ -6,6 +6,8 @@ const groups=[['minimum','Minimum'],['recommended','Recommended']] as const;
 ---
 <section class="lab-module game-requirements" data-game-requirements aria-labelledby="game-requirements-heading">
     <div class="lab-section-title"><h2 id="game-requirements-heading">PC requirements</h2><a class="lab-text-button" href={info?.steam_app_id?`https://store.steampowered.com/app/${info.steam_app_id}/#app_system_requirements`:undefined} hidden={!info?.steam_app_id} target="_blank" rel="noreferrer" data-game-requirements-source>Steam</a></div>
+    <p class="section-empty" role="status" data-requirements-loading hidden>Loading PC requirements…</p>
+    <p class="section-empty" data-requirements-error hidden><span></span> <button type="button" class="lab-text-button">Try again</button></p>
     <div class="game-requirements-grid">{groups.map(([part,name])=><div data-requirements-part={part} hidden={!requirementRows(info,part).length}><h3>{name}</h3><dl>{requirementRows(info,part).map(row=><div>{row.label&&<dt>{row.label}</dt>}<dd>{row.value}</dd></div>)}</dl></div>)}</div>
 </section>
 <style is:global>

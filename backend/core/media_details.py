@@ -358,7 +358,8 @@ async def game_primary_details(db, work):
 async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enqueue_offers=False,enqueue_ratings=False,
                           enqueue_info=False,enqueue_achievements=False,identities=None, game_document=None,
                           related_edges=None, related_cards=None, viewer=None, viewer_state=None, quote=None,
-                          overview_friends=None, show_related_anime=None, overview_editions=None):
+                          overview_friends=None, show_related_anime=None, overview_editions=None,
+                          include_requirements=True):
     from core.media_related import catalogue_related, deliver_game_related
     if game_document is None:
         details = await work_details(db, work, include_game_characters=False, include_related=work.kind != 'game')
@@ -437,7 +438,7 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
         offers=await offers_view(db,work,viewer_id,hint=store_country,enqueue=enqueue_offers,store=store,viewer=viewer,quote=quote)
         prices=offers['offers'];personal['game_offer_context']={key:value for key,value in offers.items() if key!='offers'}
         from core.game_info import view as info_view
-        info=await info_view(db,work,identities=identities,enqueue=enqueue_info,store=store)
+        info=await info_view(db,work,identities=identities,enqueue=enqueue_info,store=store,include_requirements=include_requirements)
         personal['game_info']=info['info'];personal['game_info_status']=info['status']
     for identity in identities:
         native = identity.external_id

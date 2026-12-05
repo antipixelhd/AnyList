@@ -16,6 +16,9 @@ test('requirements tab needs verified Steam PC specs and excludes console-only r
   assert.equal(hasSteamRequirements({...info,steam_app_id:null},['PC']),false);
   assert.equal(hasSteamRequirements({...info,requirements:{...requirements,minimum:[]}},['PC']),false);
   assert.equal(hasSteamRequirements({...info,requirements:{...requirements,source:'other'}},['PC']),false);
+  assert.equal(hasSteamRequirements({steam_app_id:'42',requirements_available:true},['PC']),true);
+  assert.equal(hasSteamRequirements({steam_app_id:'42',requirements_available:true},['PlayStation 5']),false);
+  assert.equal(hasSteamRequirements({steam_app_id:'42',requirements_available:false},['PC']),false);
 });
 test('requirements omit absent tiers without requiring both or turning other platforms into PC',()=>{
   assert.deepEqual(requirementRows(null,'minimum'),[]);

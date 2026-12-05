@@ -466,6 +466,7 @@ async def detail_page_context(
     background: BackgroundTasks,
     viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
     country: Annotated[str | None, Query(pattern=r'^[A-Za-z]{2}$')] = None,
+    include_requirements: bool = True,
 ) -> DetailPageContext:
     from core import game_access, game_public_detail
     from routers import catalogue, tracking
@@ -477,7 +478,8 @@ async def detail_page_context(
         if kind == 'title':
             data = await tracking.read_title(db, media_id, viewer, background, episodes=False, profile_loaded=True)
         elif game_access.allowed(viewer):
-            data = await catalogue.read_media_detail(db, media_id, viewer, background, country=country, compact_redirect=True)
+            data = await catalogue.read_media_detail(db, media_id, viewer, background, country=country, compact_redirect=True,
+                                                    include_requirements=include_requirements)
         else:
             # A public document miss needs its own repeatable-read transaction for publication.
             await db.commit()

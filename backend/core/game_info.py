@@ -13,6 +13,8 @@ from models.catalogue import MetadataSnapshot
 
 JOB='game_info_job'
 ATTRIBUTE = 'game_info'
+READY = {'state': 'ready', 'pending': False, 'complete': True, 'coverage': 'complete',
+         'received': 0, 'total': None, 'error': None, 'retry_after': 2}
 
 
 def projection(work,app,identities,*,owner=None):
@@ -27,7 +29,7 @@ def projection(work,app,identities,*,owner=None):
     return {**data,'steam_app_id':app} if data else None
 
 
-async def view(db,work,*,enqueue=False,identities=None,store=None):
+async def view(db,work,*,enqueue=False,identities=None,store=None,include_requirements=True):
     if not capabilities(work.attributes).searchable:return {'info':None,'status':{'state':'unavailable','pending':False,'complete':False}}
     if identities is None:
         from sqlalchemy import select
@@ -42,14 +44,24 @@ async def view(db,work,*,enqueue=False,identities=None,store=None):
     release = steam_release_projection(work)
     previous=(owner.attributes or {}).get(ATTRIBUTE) or {}
     observed = (owner.game_refresh_observations or {}).get(ATTRIBUTE)
-    if (observed and isinstance(previous, dict) and previous.get('steam_app_id') == app
+    stored = isinstance(previous, dict) and previous.get('steam_app_id') == app
+    fresh = False
+    if (observed and stored
             and observed['steam_app_id'] == app and observed['content_fetched_at'] == previous.get('fetched_at')
             and (owner.field_sources or {}).get(f'attributes.{ATTRIBUTE}') == 'steam'):
         data['fetched_at'] = observed['fetched_at']
-        if observed['expires_at'] > now().replace(tzinfo=timezone.utc).timestamp():
-            return {'info': data, 'release': release, 'status': {
-                'state': 'ready', 'pending': False, 'complete': True, 'coverage': 'complete',
-                'received': 0, 'total': None, 'error': None, 'retry_after': 2}}
+        fresh = observed['expires_at'] > now().replace(tzinfo=timezone.utc).timestamp()
+    if not include_requirements and data is not None:
+        requirements = data.pop('requirements', None)
+        if stored and 'requirements' in previous:
+            data['requirements_available'] = bool(isinstance(requirements, dict)
+                and requirements.get('platform') == 'PC' and requirements.get('source') == 'steam'
+                and any(isinstance(row, dict) and isinstance(row.get('value'), str) and row['value'].strip()
+                        and (not row.get('label') or isinstance(row['label'], str))
+                        for part in ('minimum', 'recommended') for row in requirements.get(part) or ()))
+            return {'info': data, 'release': release, 'status': READY.copy()}
+    if fresh:
+        return {'info': data, 'release': release, 'status': READY.copy()}
     if enqueue and isinstance(previous,dict) and previous.get('steam_app_id') and previous['steam_app_id']!=app:
         await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.provider=='steam',MetadataSnapshot.kind==JOB,
             MetadataSnapshot.external_id==str(owner.id),MetadataSnapshot.coverage['steam_app_id'].astext.is_distinct_from(app),

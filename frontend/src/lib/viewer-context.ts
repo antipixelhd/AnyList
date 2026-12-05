@@ -97,7 +97,8 @@ async function readViewerContext(
   if (detail && detailId && auth.detailPageContext) {
     const kind = detail[1] === 'title' ? 'title' : 'game';
     const response = await auth.detailPageContext(token, kind, detailId, cached?.revision,
-      kind === 'game' ? request.deviceCountry : undefined).catch(recover);
+      kind === 'game' ? request.deviceCountry : undefined,
+      kind === 'game' && request.url ? request.url.searchParams.get('tab') === 'requirements' : undefined).catch(recover);
     const context = response?.detail && restore(response);
     if (context) return {user:context.user, pageContext:context};
   }

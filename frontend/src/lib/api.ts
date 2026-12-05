@@ -719,8 +719,8 @@ export const api = {
     statisticsPageContext: (token: string, username: string, params: Record<string, ParamValue>) =>
       get<ViewerContextResponse>(`/auth/page-context/statistics/${encodeURIComponent(username)}`,
         {...params, reuse_viewer: true}, token),
-    detailPageContext: (token: string, kind: 'title' | 'game', id: number, revision?: string, country?: string) =>
-      get<ViewerContextResponse>(`/auth/page-context/detail/${kind}/${id}`, {viewer_revision: revision, country}, token),
+    detailPageContext: (token: string, kind: 'title' | 'game', id: number, revision?: string, country?: string, includeRequirements?: boolean) =>
+      get<ViewerContextResponse>(`/auth/page-context/detail/${kind}/${id}`, {viewer_revision: revision, country, include_requirements: includeRequirements}, token),
     devicePending: (userCode: string, token: string) =>
       get<DevicePending>("/auth/device/pending", { user_code: userCode }, token),
     deviceGrants: (token: string) =>

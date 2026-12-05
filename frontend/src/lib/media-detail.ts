@@ -287,6 +287,7 @@ export function mountMediaDetail() {
   const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-detail-tab]')];
   const panels = [...root.querySelectorAll<HTMLElement>('[data-detail-panel]')];
   const panelGroup = root.querySelector<HTMLElement>('[data-detail-panels]')!;
+  let loadRequirements:(()=>void)|undefined;
   const selectTab = (id: string, animate = true) => {
     const tab = tabs.find(tab => tab.dataset.detailTab === id && !tab.disabled && !tab.hidden);
     if (!tab) return;
@@ -308,10 +309,11 @@ export function mountMediaDetail() {
     if(id==='seasons')void loadSeasonDetails();
     if(id==='social')loadSocial();
     if(id==='dlc')loadDlc();
+    if(id==='requirements')loadRequirements?.();
   };
   selectTab(new URLSearchParams(location.search).get('tab') || 'overview',false);
   const requirementsTab=tabs.find(tab=>tab.dataset.detailTab==='requirements');
-  if(requirementsTab&&info.gameInfo)mountGameInfo(root,info.id,signal,info.gameInfo,available=>{
+  if(requirementsTab&&info.gameInfo)loadRequirements=mountGameInfo(root,info.id,signal,info.gameInfo,available=>{
     if(requirementsTab.hidden===!available)return;
     const panel=panels.find(panel=>panel.dataset.detailPanel==='requirements');
     const focused=document.activeElement===requirementsTab||panel?.contains(document.activeElement);
@@ -320,13 +322,14 @@ export function mountMediaDetail() {
     if(!available&&focused)tabs[0]?.focus({preventScroll:true});
     if(available&&new URLSearchParams(location.search).get('tab')==='requirements')selectTab('requirements',false);
   });
-  tabs.forEach((tab,index) => {
+  tabs.forEach(tab => {
     tab.addEventListener('click', () => selectTab(tab.dataset.detailTab!), {signal});
     tab.addEventListener('keydown', event => {
       const enabled=tabs.filter(item=>!item.disabled&&!item.hidden),position=enabled.indexOf(tab);
       const next = event.key === 'ArrowRight' ? (position+1)%enabled.length : event.key === 'ArrowLeft' ? (position-1+enabled.length)%enabled.length : event.key === 'Home' ? 0 : event.key === 'End' ? enabled.length-1 : null;
       if (next == null) return;
-      event.preventDefault(); enabled[next].focus(); selectTab(enabled[next].dataset.detailTab!);
+      event.preventDefault(); enabled[next].focus();
+      if(enabled[next].dataset.detailTab!=='requirements')selectTab(enabled[next].dataset.detailTab!);
     }, {signal});
   });
   root.querySelectorAll<HTMLElement>('[data-detail-open-tab]').forEach(control => control.addEventListener('click', event => {

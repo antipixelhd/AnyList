@@ -80,6 +80,44 @@ class GameInfoTests(unittest.IsolatedAsyncioTestCase):
         self.viewer=self.other;self.other.games_access=False;self.assertEqual((await self.request()).status_code,403)
         self.viewer=None;self.assertIn((await self.request()).status_code,(401,403))
 
+    async def test_overview_defers_due_requirements_until_an_authorized_exposure(self):
+        self.assertEqual(await self.service.run(self.base),'ready')
+        await self.due()
+        async with self.Session.begin() as db:
+            job = await db.scalar(snapshot(JOB,self.base,provider='steam'))
+            job.expires_at = now() - timedelta(seconds=1)
+            job.next_attempt_at = None
+        queries = []
+
+        def capture(conn, cursor, statement, params, context, many):
+            if JOB in params:
+                queries.append(statement)
+
+        event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+        try:
+            path = f'/catalogue/entities/{self.base}/details'
+            summary = (await self.client.get(path, params={'include_requirements': 'false'})).raise_for_status()
+            summary_info = summary.json()['game_info']
+            self.assertTrue(summary_info['requirements_available'])
+            self.assertNotIn('requirements', summary_info)
+            self.assertEqual(summary_info['age_ratings'][0]['board'], 'USK')
+            self.assertFalse(queries)
+            direct = (await self.client.get(path, params={'include_requirements': 'true'})).raise_for_status()
+            self.assertEqual(direct.json()['game_info']['requirements'], info()['requirements'])
+            self.assertTrue(direct.json()['game_info_status']['pending'])
+            self.assertGreater(len(direct.content), len(summary.content))
+            self.assertEqual(direct.json()['release_date'], summary.json()['release_date'])
+            first = (await self.request()).raise_for_status().json()
+            self.assertEqual(first['info']['requirements'], info()['requirements'])
+            self.assertTrue(first['status']['pending'])
+            self.source.fetch.assert_awaited_once()
+        finally:
+            event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+
+        self.source.fetch.side_effect = ProviderError('unavailable')
+        self.assertEqual(await self.service.run(self.base), 'partial')
+        self.assertEqual((await self.request()).json()['info']['requirements'], info()['requirements'])
+
     async def test_failed_refresh_keeps_cached_content_and_successful_empty_retires_it(self):
         await self.service.run(self.base);await self.due();self.source.fetch.side_effect=ProviderError('rate_limited',100)
         self.assertEqual(await self.service.run(self.base),'partial');data=(await self.request()).json()
