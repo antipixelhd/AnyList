@@ -118,6 +118,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         from core.game_time_to_beat import view as estimate_view
         from core.read_models import Source, observe_sources, publish
         from models import GlobalSettings, UserProfileData
+        from models.game_mapping import GameMappingGeneration
         from test_game_imdb_enrichment_pg import page
         from test_game_info_pg import info
         from test_game_metadata_pg import Provider
@@ -225,6 +226,28 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                 job.expires_at = None
             self.assertTrue((await overview())['game_credit_status']['pending'])
             self.assertEqual(len(statements), 1)
+
+            async with self.Session.begin() as db:
+                binding = await db.scalar(select(CatalogueIdentity).where(CatalogueIdentity.namespace == 'imdb.title'))
+                await db.delete(binding)
+                work = await db.get(CatalogueEntity, self.base)
+                db.add(GameMappingGeneration(id='fixture-imdb-generation', source='imdb', active=True, observed_at=now()))
+                local_miss = {'dataset_generation': 'fixture-imdb-generation',
+                              'local_revision': work.updated_at.isoformat(), 'names': ['hydrated game']}
+            bindings.resolve.return_value = {'status': 'unmapped', 'checked_no_connection': True, 'local_miss': local_miss}
+            self.assertEqual(await GameIMDbEnrichment(self.Session, bindings=bindings).run(self.base), 'unmapped')
+            mapper.reset_mock()
+            empty = (await overview())['game_credit_status']
+            self.assertEqual((empty['state'], empty['complete'], empty['coverage']), ('ready', False, 'unmapped'))
+            self.assertEqual(len(all_sql), 1)
+            mapper.assert_not_awaited()
+
+            async with self.Session.begin() as db:
+                generation = await db.get(GameMappingGeneration, 'fixture-imdb-generation')
+                generation.active = False
+            self.assertEqual((await overview())['game_credit_status'], empty)
+            self.assertGreater(len(all_sql), 1)
+            mapper.assert_awaited_once()
         source.credits.assert_awaited_once()
 
     async def test_prepared_detail_preserves_viewer_state_and_invalidates_changed_artwork(self):

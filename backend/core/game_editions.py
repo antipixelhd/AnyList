@@ -6,7 +6,7 @@ from sqlalchemy import select
 from core import catalogue
 from core.catalogue_normalize import entity, image
 from core.catalogue_providers import CatalogueProviders, ProviderHTTP, ProviderError
-from core.game_source_cache import GameSourceCache, SCHEMA_VERSION, utcnow
+from core.game_source_cache import GameSourceCache, SCHEMA_VERSION
 from core.game_types import igdb_game_class, mobile_only
 from core.game_release_dates import game_release
 from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueRelationship, MetadataSnapshot
@@ -48,11 +48,11 @@ async def project(db, work_id, values):
     return {'editions': editions, 'status': {'state': 'ready'}}
 
 
-def observed_edition_rows(native):
+def observed_edition_rows(native, stamp):
     return select(MetadataSnapshot.payload['rows'].label('rows')).where(
         MetadataSnapshot.provider == 'igdb', MetadataSnapshot.kind == 'game_newer_editions',
         MetadataSnapshot.external_id == f'{SCHEMA_VERSION}:' + native,
-        MetadataSnapshot.fetched_at.is_not(None), MetadataSnapshot.expires_at > utcnow(),
+        MetadataSnapshot.fetched_at.is_not(None), MetadataSnapshot.expires_at > stamp,
         MetadataSnapshot.error_code.is_(None))
 
 

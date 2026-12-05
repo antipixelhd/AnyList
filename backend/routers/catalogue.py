@@ -372,7 +372,7 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
                 loaded_id = work.id
             if identities is None:
                 identities=list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id==work.id)))
-            credit_ready = prepared_overview_status(work, identities)
+            credit_ready = prepared_overview_status(work, identities, inputs.imdb_dataset)
             if not compact_redirect or work.id == entity_id:
                 credit_state = credit_ready or await request_credits(db, work.id)
             if game_document is not None and credit_ready:

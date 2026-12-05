@@ -3,19 +3,22 @@
 import asyncio
 import logging
 import os
+from datetime import timedelta
+from functools import lru_cache
 from typing import NamedTuple
 
-from sqlalchemy import and_, case, column, func, literal, select, text, true
+from sqlalchemy import DateTime, Integer, String, and_, bindparam, case, column, func, literal, select, text, true
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
 
 from core.config import settings
 from core.game_children import has_children
-from core.game_source_cache import session_factory
+from core.game_source_cache import session_factory, utcnow
 from core.media_details import game_releases, primary_details, work_details
 from core.media_related import relationship_edges
-from core.read_models import Document, DocumentKey, Source, current_document, observe_sources, publish, read_document
+from core.read_models import (Document, DocumentKey, Source, current_document, current_variants_lateral,
+                              observe_sources, publish, read_document)
 from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueRelationship
 
 logger = logging.getLogger(__name__)
@@ -41,6 +44,7 @@ class OverviewInputs(NamedTuple):
     related: dict | None = None
     show_anime: bool | None = None
     editions: dict | None = None
+    imdb_dataset: str | None = None
 
 
 def with_overview_quote(query, document, region):
@@ -69,7 +73,8 @@ def with_overview_editions(query, document):
                            case((and_(preferred.is_(None), func.count() == 1), func.min(root.external_id))))
     binding = select(native.label('native')).where(root.entity_id == CatalogueEntity.id, root.namespace == 'igdb.game',
         document.c.revision.is_not(None)).correlate(CatalogueEntity, document).lateral('overview_native')
-    observed = observed_edition_rows(binding.c.native).correlate(binding).lateral('overview_edition_rows')
+    stamp = bindparam('overview_edition_clock', type_=DateTime())
+    observed = observed_edition_rows(binding.c.native, stamp).correlate(binding).lateral('overview_edition_rows')
     empty = literal([], type_=JSONB)
     observed_array = func.jsonb_typeof(observed.c.rows) == 'array'
     saved = func.jsonb_array_elements(case((observed_array, observed.c.rows), else_=empty)).table_valued(
@@ -96,11 +101,16 @@ def key(work_id):
     return DocumentKey('game_detail', str(work_id), 'original', 2)
 
 
-async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include_related=False):
-    from core import game_activity, game_offers, game_tracking
+@lru_cache(maxsize=8)
+def overview_query(include_viewer, include_quote, include_related):
+    from core import game_activity, game_tracking
+    from core.game_imdb_enrichment import CREDIT_OBSERVATION
     from core.game_imdb_bindings import DISPLAY_BINDING_FIELDS
-    from core.game_metadata import native_id
+    from models.game_mapping import GameMappingGeneration
 
+    work_id = bindparam('overview_work_id', type_=Integer())
+    viewer_id = bindparam('overview_viewer_id', type_=Integer())
+    quote_region = bindparam('overview_quote_region', type_=String())
     title = CatalogueIdentity.namespace == 'imdb.title'
     proof = func.jsonb_build_object(*(item for field in DISPLAY_BINDING_FIELDS
                                      for item in (field, CatalogueIdentity.evidence[field])))
@@ -108,27 +118,48 @@ async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include
         CatalogueIdentity.namespace, CatalogueIdentity.external_id,
         case((title, CatalogueIdentity.source)), case((title, proof))))).where(
         CatalogueIdentity.entity_id == CatalogueEntity.id).correlate(CatalogueEntity).scalar_subquery()
-    document = current_document(key(work_id)).subquery()
+    key_ = key(0)
+    document = current_variants_lateral(key_.namespace, 'CAST(catalogue_entities.id AS text)', key_.schema_version, (key_.variant,))
     query = (select(CatalogueEntity, bindings, document.c.payload, document.c.revision)
         .select_from(CatalogueEntity).outerjoin(document, CatalogueEntity.kind == 'game')
         .where(CatalogueEntity.id == work_id))
-    if viewer_id is not None:
+    if include_viewer:
         query = game_tracking.with_overview_state(query, viewer_id, document.c.revision.is_not(None))
         scores = game_activity.social_people_query(viewer_id, work_id, rated_following=True).subquery()
         summary = select(func.jsonb_agg(func.to_jsonb(scores.table_valued()))).scalar_subquery()
         query = query.add_columns(case((document.c.revision.is_not(None), summary)).label('overview_friends'))
-    if quote_region is not None:
+    if include_quote:
         query = with_overview_quote(query, document, quote_region)
     query = with_overview_editions(query, document)
+    observed_dataset = CatalogueEntity.game_refresh_observations[CREDIT_OBSERVATION]['dataset_generation'].astext
+    dataset = select(GameMappingGeneration.id).where(GameMappingGeneration.id == observed_dataset,
+        GameMappingGeneration.source == 'imdb', GameMappingGeneration.active.is_(True),
+        GameMappingGeneration.observed_at >= bindparam('overview_dataset_fresh_since', type_=DateTime())
+    ).correlate(CatalogueEntity).scalar_subquery()
+    query = query.add_columns(case((and_(document.c.revision.is_not(None), observed_dataset.is_not(None)), dataset)).label('overview_imdb_dataset'))
     if include_related:
         from core import related_read_model
         from models import GlobalSettings
 
-        related = related_read_model.current(True, work_id).scalar_subquery()
+        related_key = related_read_model.document_key(True, 0)
+        related = current_variants_lateral(related_key.namespace, 'CAST(catalogue_entities.id AS text)',
+                                           related_key.schema_version, (related_key.variant,))
         show_anime = select(GlobalSettings.show_anime).where(GlobalSettings.id == 1).scalar_subquery()
-        query = query.add_columns(case((document.c.revision.is_not(None), related)).label('overview_related'),
-                                  case((document.c.revision.is_not(None), show_anime)).label('overview_show_anime'))
-    row = (await db.execute(query)).one_or_none()
+        query = query.add_columns(related.c.payload.label('overview_related'),
+            case((related.c.payload.is_not(None), show_anime)).label('overview_show_anime')).outerjoin(
+            related, document.c.revision.is_not(None))
+    return query
+
+
+async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include_related=False):
+    from core import game_activity, game_offers, game_tracking
+    from core.game_metadata import native_id
+
+    query = overview_query(viewer_id is not None, quote_region is not None, include_related)
+    clock = utcnow()
+    row = (await db.execute(query, {'overview_work_id': work_id, 'overview_viewer_id': viewer_id,
+        'overview_quote_region': quote_region, 'overview_edition_clock': clock,
+        'overview_dataset_fresh_since': clock - timedelta(days=2)})).one_or_none()
     if row is None:
         return OverviewInputs()
     work, bindings, payload, revision = row[:4]
@@ -148,7 +179,8 @@ async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include
         editions = {'editions': row.overview_editions, 'status': {'state': 'ready'}}
     return OverviewInputs(work, identities, (
         Document(payload, revision, False) if payload is not None else None), viewer_state, quote, friends,
-        row.overview_related if include_related else None, bool(row.overview_show_anime) if include_related else None, editions)
+        row.overview_related if include_related else None, bool(row.overview_show_anime) if include_related else None,
+        editions, row.overview_imdb_dataset)
 
 
 async def check_with_related_edges(db, work_id, document):

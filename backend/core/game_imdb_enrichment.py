@@ -46,7 +46,7 @@ def snapshot(kind,key,*,provider='imdb'):
         MetadataSnapshot.kind==kind,MetadataSnapshot.external_id==str(key))
 
 
-def prepared_overview_status(work, identities):
+def prepared_overview_status(work, identities, active_dataset=None):
     from core.game_title_match import SUPPORTED_VERSIONS
     from core.game_types import capabilities
 
@@ -56,18 +56,24 @@ def prepared_overview_status(work, identities):
             or not capabilities(work.attributes).searchable):
         return None
     titles = [row for row in identities if row.namespace == 'imdb.title']
+    roots = {row.external_id for row in identities if row.namespace == 'igdb.game'}
+    native = (work.attributes or {}).get('igdb_id')
+    if observed['igdb_id'] not in roots or (str(native) != observed['igdb_id'] if native is not None else len(roots) != 1):
+        return None
+    if observed.get('dataset_generation'):
+        if not titles and active_dataset == observed['dataset_generation'] and work.updated_at.isoformat() == observed['local_revision']:
+            return {'state': 'ready', 'pending': False, 'complete': False, 'coverage': 'unmapped',
+                    'received': 0, 'total': None, 'error': None, 'retry_after': 2}
+        return None
     if len(titles) != 1:
         return None
     binding = titles[0]
     proof = binding.evidence or {}
-    roots = {row.external_id for row in identities if row.namespace == 'igdb.game'}
-    native = (work.attributes or {}).get('igdb_id')
     if (binding.external_id != observed['imdb_id'] or binding.source not in ('reviewed', 'matched', 'wikidata')
             or proof.get('mapping_state') not in (None, 'active') or proof.get('title_type') != 'videoGame'
             or binding.source == 'matched' and proof.get('matcher_version') not in SUPPORTED_VERSIONS
             or proof.get('evidence_revision') != observed['binding_revision']
-            or proof.get('igdb_id') != observed['igdb_id'] or observed['igdb_id'] not in roots
-            or (str(native) != observed['igdb_id'] if native is not None else len(roots) != 1)):
+            or proof.get('igdb_id') != observed['igdb_id']):
         return None
     return {'state': 'ready', 'pending': False, 'complete': True, 'coverage': 'complete',
             'received': observed['received'], 'total': observed['total'], 'error': None, 'retry_after': 2}
@@ -511,6 +517,22 @@ class GameIMDbEnrichment:
                         GameMappingGeneration.source == 'imdb', GameMappingGeneration.active.is_(True)))
                     if generation != local_miss['dataset_generation']:
                         job.expires_at = stamp
+                    elif checked_no_connection and state == 'unmapped':
+                        from models.catalogue import CatalogueEntity
+                        try:
+                            work, native, binding, _ = await context(db, work_id)
+                        except catalogue.IdentityConflict:
+                            work = None
+                        if work and binding is None and work.updated_at.isoformat() == local_miss['local_revision']:
+                            observed = {'igdb_id': native, 'dataset_generation': generation,
+                                        'local_revision': local_miss['local_revision'],
+                                        'access_revision': settings.imdb_title_credit_access_revision,
+                                        'expires_at': job.expires_at.replace(tzinfo=timezone.utc).timestamp()}
+                            # Prevent a clock write from invalidating the local evidence it records.
+                            await db.execute(update(CatalogueEntity).where(CatalogueEntity.id == work_id).values(
+                                updated_at=CatalogueEntity.updated_at,
+                                game_refresh_observations={**(work.game_refresh_observations or {}), CREDIT_OBSERVATION: observed},
+                            ).execution_options(synchronize_session=False))
                 job.fetched_at = stamp
                 job.error_code=None;job.attempts=0
                 await db.commit()
