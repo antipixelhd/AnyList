@@ -1,11 +1,30 @@
 ---
 import DetailTabSkeleton from './DetailTabSkeleton.astro';
+import Icon from './Icon.astro';
 const {id,publicGame=false}=Astro.props;
 ---
 <section class="lab-module" data-detail-achievements>
   <div class="lab-section-title" data-achievement-heading hidden><h2 data-achievement-progress>{publicGame?'Achievements':'Your progress'}</h2>{!publicGame&&<button class="lab-text-button" type="button" data-edit-game={id}>Edit progress</button>}</div>
   <p class="detail-load-status" data-achievement-status role="status" hidden></p>
   <DetailTabSkeleton label="Loading achievements"/>
-  <div class="game-detail-achievements" data-achievement-rows></div>
+  <div class="game-achievements-columns" data-achievement-columns hidden><span>Achievement</span><span>Global unlocks</span></div>
+  <ul class="game-detail-achievements" data-achievement-rows></ul>
+  <template data-achievement-row>
+    <li class="game-detail-achievement">
+      <button class="game-achievement-secret" type="button" aria-label="Reveal secret achievement" hidden>
+        <span class="game-achievement-icon"><Icon name="lock"/></span>
+        <span class="game-achievement-caption"><span>Secret</span><span aria-hidden="true">Reveal</span></span>
+      </button>
+      <div class="game-detail-achievement-body" data-motion-fade>
+        <span class="game-achievement-icon" data-achievement-art><Icon name="star"/></span>
+        <div class="game-achievement-copy">
+          <h3></h3>
+          <p hidden></p>
+          <span data-achievement-earned hidden></span>
+        </div>
+      </div>
+      <span class="game-achievement-global"></span>
+    </li>
+  </template>
   <button class="lab-text-button" type="button" data-achievement-more hidden>Show more</button>
 </section>

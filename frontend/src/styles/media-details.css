@@ -147,16 +147,35 @@
 .media-detail .media-social-score { flex:none; white-space:nowrap; font-size:1.4rem; font-weight:600; color:var(--bright); font-variant-numeric:tabular-nums; }
 .media-detail .media-social-score small { font-size:1rem; font-weight:400; color:var(--lab-muted); }
 .media-detail .lab-tabs [hidden]{display:none!important}
-.game-detail-achievements{display:grid;gap:12px}
-.game-detail-achievement{padding:16px}
-.game-detail-achievement summary{cursor:pointer;padding:8px 0;color:var(--muted)}
-.game-detail-achievement-body{display:flex;align-items:center;gap:16px;min-width:0}
-.game-detail-achievement-body img{flex:none;border-radius:4px}
-.game-detail-achievement-body>div{min-width:0;flex:1}
-.game-detail-achievement h3{margin:0;font-size:var(--type-control-size);font-weight:500;overflow-wrap:anywhere}
-.game-detail-achievement p{margin:6px 0;color:var(--muted);overflow-wrap:anywhere}
+.game-detail-achievements{list-style:none;padding:0;margin:0 0 16px}
+.game-achievements-columns,.game-detail-achievement{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding-inline:12px}
+.game-achievements-columns{margin-top:16px;padding-block:8px;color:var(--muted);font-size:var(--type-label-size)}
+.game-detail-achievement{min-height:68px;border-top:1px solid color-mix(in srgb,var(--muted) 20%,transparent)}
+.game-detail-achievement-body,.game-achievement-secret{display:flex;align-items:center;gap:12px;min-width:0;padding:10px 0}
+.game-achievement-copy{min-width:0}
+.game-achievement-icon{position:relative;display:grid;place-items:center;flex:none;width:44px;height:44px;overflow:hidden;border-radius:8px;background:var(--panel);color:var(--muted)}
+.game-achievement-icon svg{width:15px;height:15px}
+.game-achievement-icon img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.game-detail-achievement h3{margin:0;font-size:var(--type-control-size);font-weight:600;overflow-wrap:anywhere}
+.game-detail-achievement p{margin:3px 0 0;color:var(--muted);overflow-wrap:anywhere}
 .game-detail-achievement [data-achievement-earned]{color:var(--blue);font-size:var(--type-label-size)}
-.game-achievement-global{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.game-achievement-global{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.game-achievement-secret{border:0;background:transparent;color:var(--muted);font:inherit;text-align:start;cursor:pointer}
+.game-achievement-caption{display:grid}
+.game-achievement-caption span{grid-area:1/1}
+.game-achievement-caption span+span{opacity:0}
+.game-achievement-secret:focus-visible{outline:none;color:var(--blue)}
+.game-achievement-secret:focus-visible .game-achievement-caption span:first-child{opacity:0}
+.game-achievement-secret:focus-visible .game-achievement-caption span+span{opacity:1}
+@media(hover:hover){
+  .game-achievement-secret:hover{color:var(--blue)}
+  .game-achievement-secret:hover .game-achievement-caption span:first-child{opacity:0}
+  .game-achievement-secret:hover .game-achievement-caption span+span{opacity:1}
+}
+@media(prefers-reduced-motion:no-preference){
+  .game-achievement-caption span{transition:opacity 120ms ease-out}
+}
+.game-achievements-columns[hidden],.game-detail-achievement [hidden]{display:none}
 @media(max-width:800px) { .media-detail .media-social-grid { grid-template-columns:1fr; gap:32px; } .media-detail .media-social-people { order:-1; } }
 .media-detail .lab-person h3,.media-detail .lab-related-card h3,.media-detail .lab-similar-grid h3 { overflow-wrap:anywhere; }
 .media-detail div.lab-person { cursor:default; }

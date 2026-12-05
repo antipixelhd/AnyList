@@ -703,7 +703,8 @@ async def set_favorite(work_id: WorkId, body: FavoritePatch, db: DB, viewer: Wri
 async def achievement_page(work_id: WorkId, db: DB, viewer: Viewer, response: Response,
                             offset: Annotated[int, Query(ge=0)] = 0,
                             limit: Annotated[int, Query(ge=1, le=200)] = 50,
-                            include_store: bool = False) -> AchievementPage:
+                            include_store: bool = False,
+                            sort: Literal['default', 'global'] = 'default') -> AchievementPage:
     work, approved = await visible_game(db, work_id, viewer, response)
     from core.game_edition_sources import steam_store
     from core.game_ratings import app_id
@@ -721,10 +722,10 @@ async def achievement_page(work_id: WorkId, db: DB, viewer: Viewer, response: Re
         query = select(GameAchievement, GameAchievementUnlock.achievement_id).outerjoin(
             GameAchievementUnlock, (GameAchievementUnlock.achievement_id == GameAchievement.id)
             & (GameAchievementUnlock.user_id == viewer.id) & (GameAchievementUnlock.work_id == work.id))
-        listed = await db.scalar(select(GameEntry.work_id).where(GameEntry.user_id==viewer.id,GameEntry.work_id==work_id))
     else:
         query = select(GameAchievement, literal(None))
-        listed = None
+    listed = await db.scalar(select(GameEntry.work_id).where(
+        GameEntry.user_id==viewer.id, GameEntry.work_id==work_id)) if approved and sort == 'default' else None
     total = await db.scalar(select(func.count()).select_from(GameAchievement).where(*filters))
     order = GameAchievement.sort_order.asc().nulls_last() if listed is not None else GameAchievement.global_percentage.desc().nulls_last()
     rows = (await db.execute(query.where(*filters).order_by(order,GameAchievement.id).offset(offset).limit(limit))).all()

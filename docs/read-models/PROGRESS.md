@@ -716,7 +716,7 @@
 
 ## 2.7.8.4 PC Requirements on exposure
 
-**Status** Awaiting manual approval.
+**Status** Complete. Owner approved the deployed public Games and PC requirements gate on 2026-12-05.
 
 - Start from the approved [Overview gate](https://github.com/antipixelhd/AnyList/commit/710be80f) and the [PC Requirements delivery plan](2.7-home.md#278-one-statement-games-overview). Retain saved availability, current age and release facts and the shared seven-day Steam Store worker described in [Games](2.4-games.md). Use one read on first exposure and retain requirements on return. Compare unopened, opened and direct visits with the prior delivery. Preserve the existing unknown and failure paths without expanding proactive work in advance of [provider convergence](3.2-changes.md). Next action is to trace the current full payload and its browser requests.
 - The deployed reference `2b4f4053` sent all 16 Elden Ring requirement rows in the composed Overview and rendered them into hidden HTML. The baseline trace had no `/info` request for this settled title on first open, reuse or direct entry. The composed API returned 32,688 decoded bytes and 6,718 standardized gzip bytes, or 237,642 and 38,418 for initial HTML. The explicit Info endpoint returned 2,317 decoded bytes and 808 gzip bytes. Establish payload and work savings for an unopened section and retain parity for direct entry.
@@ -732,6 +732,14 @@
 
 - [Candidate `82942290`](https://github.com/antipixelhd/AnyList/commit/82942290) [deployed to beta](https://github.com/antipixelhd/AnyList/actions/runs/47527306340). Logged-out desktop and mobile rendered Elden Ring PC requirements on first open, return and direct entry. Overview used zero Info requests, first open used one, and return and direct entry used zero. The first device-region lookup used one read-only Offers request and the warm browser reused its device country. DLC showed Shadow of the Erdtree. Browse with the Elden Ring query found the game. The signed-out search, requirements, DLC and ratings endpoints returned 200. The browser hid Cast & crew and the credits route denied guest access. Disposable tests also covered the disabled signed-out switch and signed-in accounts without Games permission. Astro check reported zero errors and scoped Ruff passed. Checksummed evidence and replay scripts are in the VPS evidence archive at `~/.local/share/anylist-stress-evidence/read-models/game-public-82942290/`, manifest `e33ef0a6fcf196fa5f45640c4f502a8ac08cd8d51a044f79390774fadf55f8ec`.
 - Owner inspection for the revised 2.7.8.4 gate. In a private window, open [Elden Ring](https://beta.anylist.win/games/194). Check Steam and critic scores, then open PC requirements and DLC. Expect Minimum and Recommended specs and Shadow of the Erdtree. Cast & crew requires Games permission. Open [Games Browse with Elden Ring](https://beta.anylist.win/browse/games?q=Elden%20Ring) and confirm the result opens its detail. Next action after explicit owner approval is to record 2.7.8.4 complete and begin the 2.7.8.5 banner baseline comparison.
+
+### 2.7.8.4 follow-up · Achievements tab
+
+**Status** In progress. Owner requested this scoped follow-up with their approval of 2.7.8.4.
+
+- Achievements now use descending global unlock rate before pagination for every detail viewer, including secret rows. The list editor retains its current order and the detail request skips the membership query previously used to choose that order. Secret names and artwork are hidden until reveal. The browser remembers reveals in session storage without a backend write.
+- AnyList already calls Steam's [GetPlayerAchievements](https://partner.steamgames.com/doc/webapi/ISteamUserStats?language=english#GetPlayerAchievements). Steam can return exact unlocks for accessible player data. The current parser and private cache retain only unlocked count and total. Exact row sync was investigated, with no change to the integration.
+- The disposable PostgreSQL sort and visibility regression and Steam unit checks passed (12 tests). Production build, Astro check and scoped Ruff passed. Next action is to deploy the follow-up, verify the live interaction and record the inspection checkpoint.
 
 ## 2.7.8.5 Game banner delivery
 

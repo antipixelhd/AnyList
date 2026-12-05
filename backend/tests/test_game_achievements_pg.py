@@ -110,14 +110,26 @@ class AchievementDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.source.fetch.side_effect=lambda app,part,stamp:globals_part() if part=='globals' else schema_part(('A2','A1','A0'))
         await self.service.run(self.base)
         path=f'/tracking/games/works/{self.base}/achievements'
-        async def names():
+        async def names(sort='default'):
             result=[]
             for offset in range(3):
-                page=await self.client.get(path,params={'offset':offset,'limit':1})
+                page=await self.client.get(path,params={'offset':offset,'limit':1,'sort':sort})
                 self.assertEqual(page.status_code,200,page.text)
                 result.extend(row['name'] for row in page.json()['results'])
             return result
         self.assertEqual(await names(),['Name A2','Name A1','Name A0'])
+        async with self.Session.begin() as db:
+            secret = await db.scalar(select(GameAchievement).where(GameAchievement.work_id==self.base,
+                GameAchievement.api_name=='A2'))
+            secret.hidden = True
+            db.add(GameAchievementUnlock(user_id=self.user.id,work_id=self.base,achievement_id=secret.id))
+        self.assertEqual(await names('global'),['Name A0','Name A2','Name A1'])
+        params = {'offset':1,'limit':1,'sort':'global','include_store':True}
+        row = (await self.client.get(path,params=params)).raise_for_status().json()['results'][0]
+        self.assertEqual((row['api_name'],row['hidden'],row['unlocked']),('A2',True,True))
+        self.viewer=None
+        row = (await self.client.get(path,params=params)).raise_for_status().json()['results'][0]
+        self.assertEqual((row['api_name'],row['hidden'],row['unlocked']),('A2',True,False))
         self.viewer=self.other
         self.assertEqual(await names(),['Name A0','Name A2','Name A1'])
         self.viewer=self.user
