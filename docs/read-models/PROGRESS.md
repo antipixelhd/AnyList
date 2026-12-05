@@ -795,10 +795,12 @@
 
 ### 2.7.8.5 follow-up · Cold animation
 
-**Status** In progress. The owner confirmed the deployed interactions and requested a follow-up for cold animated visits before moving to 2.7.9.
+**Status** Awaiting manual approval. The owner confirmed the previous interactions and requested a follow-up for cold animated visits before moving to 2.7.9.
 
 - The [cold animation evidence](2.7.8.5-banner-evidence.md#cold-animation-follow-up) traces browser, AnyList and provider work separately. The deployed Elden Ring reference requested the animation only. Its cold browser waited for one optional metadata response before downloading the 24.24 MB image. Sol chose demand-driven publication of the selected reference. Next action is implementation review and beta deployment of the follow-up.
 - Eighty focused frontend checks, twelve backend checks, a production build, Astro check and scoped Ruff passed. GPT-6.2-Sol approved implementation in round 2 after checking animated cycle fallback, late gallery recovery and isolated publication during lock contention. The new observation uses the existing catalogue column, so there is no migration. Next action is to deploy and verify a first animation demand followed by a fresh browser session on beta.
+- [Candidate `c2334375`](https://github.com/antipixelhd/AnyList/commit/c2334375247d06c1074c0749e5cee048ff52a7cc) [deployed to beta](https://github.com/antipixelhd/AnyList/actions/runs/47571506444). The first signed-in Elden Ring visit made one animated metadata request and requested no static hero. A separate fresh browser, direct reload and Browse entry made zero banner metadata requests and requested only the animation. All seven deployed scenarios passed, including explicit per-game off, reduced motion, mobile cycling and a controlled removed-CDN-asset response with reload. The [deployed evidence](2.7.8.5-banner-evidence.md#deployed-cold-animation-check) records the remaining image cost.
+- Owner inspection. On signed-in desktop, enable **Use animated banner** with **Cycle banners** off and open [Elden Ring](https://beta.anylist.win/games/194). Expect the animation as the first banner, with zero `/background` reads while the shared reference is fresh. After explicit owner approval, close 2.7.8.5 and begin [2.7.9](2.7-home.md#279-movie-and-series-refresh-gating) with the warm movie/series eligibility-read baseline.
 
 ## 2.9 Integrated verification and capacity
 
