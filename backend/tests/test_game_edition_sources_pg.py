@@ -107,14 +107,22 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             await conn.run_sync(migrate)
 
     async def test_prepared_overview_reuses_complete_credits_until_access_or_binding_changes(self):
+        from sqlalchemy.orm.attributes import set_committed_value
+
         from core import game_read_model, related_read_model
         from core.config import settings
+        from core.game_info import GameInfo, view as info_view
         from core.game_imdb_enrichment import GameIMDbEnrichment, JOB, request, snapshot
         from core.game_metadata import GameMetadata
+        from core.game_ratings import GameRatings, view as ratings_view
+        from core.game_time_to_beat import view as estimate_view
         from core.read_models import Source, observe_sources, publish
-        from models import GlobalSettings
+        from models import GlobalSettings, UserProfileData
         from test_game_imdb_enrichment_pg import page
+        from test_game_info_pg import info
         from test_game_metadata_pg import Provider
+        from test_game_offers_pg import source_price
+        from test_game_ratings_pg import component
 
         await self.install_read_model()
         async with self.Session.begin() as db:
@@ -134,6 +142,27 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         bindings = SimpleNamespace(source=source, resolve=AsyncMock(return_value={
             'status': 'bound', 'binding': {'id': 'tt123', 'evidence': {'evidence_revision': 'v1'}}}))
         self.assertEqual(await GameIMDbEnrichment(self.Session, bindings=bindings).run(self.base), 'ready')
+        async with self.Session.begin() as db:
+            work = await db.get(CatalogueEntity, self.base)
+            work.attributes = {**work.attributes, 'achievement_catalogue': {
+                'steam_app_id': '1245620', 'status': 'complete', 'total': 3, 'definitions_complete': True,
+                'schema_enabled': True, 'schema_fetched_at': now().isoformat(), 'global_fetched_at': now().isoformat(),
+            }}
+            profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.user.id))
+            profile.country = 'DE'
+            set_committed_value(self.user, 'profile', profile)
+            await ratings_view(db, work, enqueue=True)
+            await info_view(db, work, enqueue=True)
+            await estimate_view(db, work, enqueue=True)
+        ratings = SimpleNamespace(fetch=AsyncMock(side_effect=lambda app, part, stamp: component(part)))
+        requirements = SimpleNamespace(fetch=AsyncMock(return_value=info()))
+        estimates = SimpleNamespace(igdb=AsyncMock(return_value=[{'id': 1, 'game_id': 10, 'hastily': 3600}]))
+        self.assertEqual(await GameRatings(self.Session, ratings).run(self.base), 'ready')
+        self.assertEqual(await GameInfo(self.Session, requirements).run(self.base), 'ready')
+        self.assertEqual(await GameTimeToBeat(self.Session, source=estimates).run(self.base), 'ready')
+        async with self.Session() as db:
+            prices = SimpleNamespace(steam_prices=AsyncMock(return_value=source_price()))
+            self.assertEqual((await catalogue.refresh_prices(db, prices, self.base, '1245620', 'DE'))['status'], 'updated')
         self.assertTrue(await game_read_model.build(self.engine, self.base))
         async with self.Session.begin() as db:
             dependencies = await observe_sources(db, {Source('entity', self.base)})
@@ -141,8 +170,10 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                 {'relations': [], 'similar': [{'id': 42, 'type': 'series', 'url': '/title/42', '_anime': True}]}))
         statements = []
         documents = []
+        all_sql = []
 
         def capture(conn, cursor, statement, params, context, many):
+            all_sql.append(statement)
             if JOB in params:
                 statements.append(statement)
             if 'read_model_documents' in statement:
@@ -151,6 +182,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         async def overview():
             statements.clear()
             documents.clear()
+            all_sql.clear()
             event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
             try:
                 response = await self.client.get(f'/catalogue/entities/{self.base}/details')
@@ -161,21 +193,27 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
 
         with (patch.object(GameMetadata, 'ensure', AsyncMock(return_value=({'primary_ready': True}, False))) as ensure,
               patch('core.game_background.observe_work', AsyncMock()) as mapper,
-              patch.object(settings, 'game_detail_read_model', True), patch.object(settings, 'related_detail_read_model', True)):
+              patch.object(settings, 'game_detail_read_model', True), patch.object(settings, 'related_detail_read_model', True),
+              patch.object(settings, 'itad_api_key', 'fixture-itad-key')):
             first = await overview()
             settled = first['game_credit_status']
             self.assertEqual((settled['complete'], settled['received'], settled['total']), (True, 0, 0))
             self.assertFalse(statements)
             ensure.assert_not_awaited()
             mapper.assert_not_awaited()
-            self.assertEqual(len(documents), 1)
+            self.assertEqual(all_sql, documents)
+            self.assertEqual(len(all_sql), 1)
+            self.assertEqual(first['prices'][0]['current']['amountInt'], 549)
+            self.assertEqual(first['completion_estimates']['main_story_seconds'], 3600)
+            self.assertEqual(first['game_ratings']['critic']['score'], 94)
+            self.assertTrue(first['game_info_status']['complete'])
             self.assertEqual(first['similar'], [])
             async with self.Session.begin() as db:
                 settings_row = await db.get(GlobalSettings, 1)
                 settings_row.show_anime = True
             show = await overview()
             self.assertEqual(show['similar'], [{'id': 42, 'type': 'series', 'url': '/title/42'}])
-            self.assertEqual(len(documents), 1)
+            self.assertEqual(len(all_sql), 1)
             with patch.object(settings, 'imdb_title_credit_access_revision', settings.imdb_title_credit_access_revision + 1):
                 self.assertEqual((await overview())['game_credit_status'], settled)
                 self.assertEqual(len(statements), 1)
@@ -338,6 +376,17 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ready['game_newer_editions'], {'editions': [], 'status': {'state': 'ready'}})
             self.assertTrue(ready['has_game_children'])
             self.assertNotIn('game_character_status', ready)
+            async with self.Session.begin() as db:
+                edition = CatalogueEntity(kind='game', name='Recorded Remake', image_url='https://example.test/remake.jpg')
+                db.add(edition)
+                await db.flush()
+                edition_id = edition.id
+                db.add(CatalogueIdentity(entity_id=edition_id, namespace='igdb.game', external_id='102', source='igdb'))
+                observation = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.kind == 'game_newer_editions'))
+                observation.payload = {'rows': [{'native': '101', 'year': 2000}, {'native': '102', 'year': 2024}]}
+            editions = (await self.client.get(path)).raise_for_status().json()['game_newer_editions']
+            self.assertEqual(editions['editions'], [{'id': edition_id, 'title': 'Recorded Remake', 'year': 2024,
+                                                    'poster': 'https://example.test/remake.jpg'}])
 
             async def current():
                 async with self.Session() as db:

@@ -421,7 +421,7 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
             enqueue_info=True, enqueue_achievements=True, identities=identities, game_document=game_document,
             related_edges=related_edges, related_cards=related_cards, viewer=current_user,
             viewer_state=inputs.viewer_state, quote=inputs.quote, overview_friends=inputs.friends,
-            show_related_anime=show_related_anime,
+            show_related_anime=show_related_anime, overview_editions=inputs.editions,
         )
     except ProviderError as error:
         raise safe_error(error) from None

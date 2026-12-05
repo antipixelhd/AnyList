@@ -5,7 +5,8 @@ import logging
 import os
 from typing import NamedTuple
 
-from sqlalchemy import case, func, select, text, true
+from sqlalchemy import and_, case, column, func, literal, select, text, true
+from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
 
@@ -39,6 +40,7 @@ class OverviewInputs(NamedTuple):
     friends: list[dict] | None = None
     related: dict | None = None
     show_anime: bool | None = None
+    editions: dict | None = None
 
 
 def with_overview_quote(query, document, region):
@@ -58,6 +60,33 @@ def with_overview_quote(query, document, region):
     return query.add_columns(direct.c.app, *quote.c).outerjoin(direct, true()).outerjoin(quote, true())
 
 
+def with_overview_editions(query, document):
+    from core.game_editions import observed_edition_rows
+
+    root = aliased(CatalogueIdentity)
+    preferred = func.nullif(CatalogueEntity.attributes['igdb_id'].astext, '')
+    native = func.coalesce(func.max(root.external_id).filter(root.external_id == preferred),
+                           case((and_(preferred.is_(None), func.count() == 1), func.min(root.external_id))))
+    binding = select(native.label('native')).where(root.entity_id == CatalogueEntity.id, root.namespace == 'igdb.game',
+        document.c.revision.is_not(None)).correlate(CatalogueEntity, document).lateral('overview_native')
+    observed = observed_edition_rows(binding.c.native).correlate(binding).lateral('overview_edition_rows')
+    empty = literal([], type_=JSONB)
+    observed_array = func.jsonb_typeof(observed.c.rows) == 'array'
+    saved = func.jsonb_array_elements(case((observed_array, observed.c.rows), else_=empty)).table_valued(
+        column('value', JSONB), with_ordinality='position').render_derived()
+    target = aliased(CatalogueEntity)
+    identity = aliased(CatalogueIdentity)
+    card = func.jsonb_build_object('id', target.id, 'title', target.name, 'poster', target.image_url,
+                                  'year', saved.c.value['year'].as_integer())
+    cards = select(func.jsonb_agg(aggregate_order_by(card, saved.c.position))).select_from(saved).join(
+        identity, and_(identity.namespace == 'igdb.game', identity.external_id == saved.c.value['native'].astext)).join(
+        target, target.id == identity.entity_id).where(target.id != CatalogueEntity.id).correlate(
+        CatalogueEntity, observed).scalar_subquery()
+    return query.add_columns(binding.c.native.label('overview_native'),
+        case((observed_array, func.coalesce(cards, empty))).label('overview_editions')).outerjoin(
+        binding, true()).outerjoin(observed, true())
+
+
 def enabled():
     override = settings.game_detail_read_model
     return override if override is not None else os.getenv('PREVIEW_SLOT') == 'beta'
@@ -70,6 +99,7 @@ def key(work_id):
 async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include_related=False):
     from core import game_activity, game_offers, game_tracking
     from core.game_imdb_bindings import DISPLAY_BINDING_FIELDS
+    from core.game_metadata import native_id
 
     title = CatalogueIdentity.namespace == 'imdb.title'
     proof = func.jsonb_build_object(*(item for field in DISPLAY_BINDING_FIELDS
@@ -89,6 +119,7 @@ async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include
         query = query.add_columns(case((document.c.revision.is_not(None), summary)).label('overview_friends'))
     if quote_region is not None:
         query = with_overview_quote(query, document, quote_region)
+    query = with_overview_editions(query, document)
     if include_related:
         from core import related_read_model
         from models import GlobalSettings
@@ -100,7 +131,8 @@ async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include
     row = (await db.execute(query)).one_or_none()
     if row is None:
         return OverviewInputs()
-    work, identities, payload, revision = row[:4]
+    work, bindings, payload, revision = row[:4]
+    identities = [ProviderIdentity(*identity) for identity in bindings or ()]
     viewer_state = None
     friends = None
     if payload is not None and viewer_id is not None:
@@ -111,9 +143,12 @@ async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include
     if quote_region is not None and row.app is not None:
         offer = {column.key: row._mapping[column.key] for column in game_offers.QUOTE_COLUMNS}
         quote = game_offers.OverviewQuote(row.app, quote_region, offer if offer['steam_app_id'] is not None else None)
-    return OverviewInputs(work, [ProviderIdentity(*identity) for identity in identities or ()], (
+    editions = None
+    if row.overview_editions is not None and row.overview_native == await native_id(db, work, identities):
+        editions = {'editions': row.overview_editions, 'status': {'state': 'ready'}}
+    return OverviewInputs(work, identities, (
         Document(payload, revision, False) if payload is not None else None), viewer_state, quote, friends,
-        row.overview_related if include_related else None, bool(row.overview_show_anime) if include_related else None)
+        row.overview_related if include_related else None, bool(row.overview_show_anime) if include_related else None, editions)
 
 
 async def check_with_related_edges(db, work_id, document):

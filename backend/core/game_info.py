@@ -1,5 +1,5 @@
 """Shared on-demand PC requirements and explicitly identified age-rating boards."""
-from datetime import timedelta
+from datetime import timedelta, timezone
 
 from sqlalchemy import or_,update
 
@@ -12,10 +12,11 @@ from core.game_types import capabilities
 from models.catalogue import MetadataSnapshot
 
 JOB='game_info_job'
+ATTRIBUTE = 'game_info'
 
 
 def projection(work,app,identities,*,owner=None):
-    stored=((owner or work).attributes or {}).get('game_info')
+    stored=((owner or work).attributes or {}).get(ATTRIBUTE)
     data=dict(stored) if app and isinstance(stored,dict) and stored.get('steam_app_id')==app else {}
     # Explicit IGDB work identity and field provenance are required, never a
     # name match. IGDB remains primary; Steam fills missing named boards.
@@ -37,15 +38,25 @@ async def view(db,work,*,enqueue=False,identities=None,store=None):
     if not app:
         ready=bool(data) and not edition_sources_unknown(work)
         return {'info':data,'status':{'state':'ready' if ready else 'unavailable','pending':False,'complete':ready}}
-    previous=(owner.attributes or {}).get('game_info') or {}
+    from core.game_release_dates import steam_release_projection
+    release = steam_release_projection(work)
+    previous=(owner.attributes or {}).get(ATTRIBUTE) or {}
+    observed = (owner.game_refresh_observations or {}).get(ATTRIBUTE)
+    if (observed and isinstance(previous, dict) and previous.get('steam_app_id') == app
+            and observed['steam_app_id'] == app and observed['content_fetched_at'] == previous.get('fetched_at')
+            and (owner.field_sources or {}).get(f'attributes.{ATTRIBUTE}') == 'steam'):
+        data['fetched_at'] = observed['fetched_at']
+        if observed['expires_at'] > now().replace(tzinfo=timezone.utc).timestamp():
+            return {'info': data, 'release': release, 'status': {
+                'state': 'ready', 'pending': False, 'complete': True, 'coverage': 'complete',
+                'received': 0, 'total': None, 'error': None, 'retry_after': 2}}
     if enqueue and isinstance(previous,dict) and previous.get('steam_app_id') and previous['steam_app_id']!=app:
         await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.provider=='steam',MetadataSnapshot.kind==JOB,
             MetadataSnapshot.external_id==str(owner.id),MetadataSnapshot.coverage['steam_app_id'].astext.is_distinct_from(app),
             MetadataSnapshot.next_attempt_at.is_(None),or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
             .values(expires_at=None).execution_options(synchronize_session=False))
     state=await (admit(db,owner.id,kind=JOB,provider='steam') if enqueue else job_status(db,owner.id,kind=JOB,provider='steam'))
-    from core.game_release_dates import steam_release_projection
-    return {'info':data,'status':state,'release':steam_release_projection(work)}
+    return {'info':data,'status':state,'release':release}
 
 
 class GameInfo(GameRatings):
@@ -58,8 +69,23 @@ class GameInfo(GameRatings):
 
     async def publish_component(self, db, work, app, part, value, *, expires_at=None):
         from core.game_release_dates import KEYS
-        catalogue.merge_fields(work,{'attributes':{'game_info':{**value,'steam_app_id':app},
+        previous = (work.attributes or {}).get(ATTRIBUTE)
+        content = {**value, 'steam_app_id': app}
+        if (isinstance(previous, dict)
+                and {key: item for key, item in previous.items() if key != 'fetched_at'}
+                == {key: item for key, item in content.items() if key != 'fetched_at'}):
+            content = previous
+        catalogue.merge_fields(work,{'attributes':{ATTRIBUTE: content,
             **{key:value[key] for key in KEYS if key in value}}},'steam')
+        if (expires_at is not None and (work.attributes or {}).get(ATTRIBUTE) == content
+                and (work.field_sources or {}).get(f'attributes.{ATTRIBUTE}') == 'steam'
+                and f'attributes.{ATTRIBUTE}' not in (work.protected_fields or ())):
+            available = bool(content.get('requirements') or content.get('age_ratings') or content.get('release_date'))
+            work.game_refresh_observations = {**(work.game_refresh_observations or {}), ATTRIBUTE: {
+                'steam_app_id': app, 'state': 'available' if available else 'empty',
+                'content_fetched_at': content.get('fetched_at'), 'fetched_at': value['fetched_at'],
+                'expires_at': expires_at.replace(tzinfo=timezone.utc).timestamp(),
+            }}
 
 
 async def scheduler():

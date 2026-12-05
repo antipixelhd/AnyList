@@ -358,7 +358,7 @@ async def game_primary_details(db, work):
 async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enqueue_offers=False,enqueue_ratings=False,
                           enqueue_info=False,enqueue_achievements=False,identities=None, game_document=None,
                           related_edges=None, related_cards=None, viewer=None, viewer_state=None, quote=None,
-                          overview_friends=None, show_related_anime=None):
+                          overview_friends=None, show_related_anime=None, overview_editions=None):
     from core.media_related import catalogue_related, deliver_game_related
     if game_document is None:
         details = await work_details(db, work, include_game_characters=False, include_related=work.kind != 'game')
@@ -408,10 +408,8 @@ async def catalogue_title(db, work, viewer_id=None, *, store_country=None, enque
         if viewer_id and personal['tracking_available']:
             from core.game_activity import social_people
             friends = overview_friends if overview_friends is not None else await social_people(db, viewer_id, work.id, rated_following=True)
-        if game_document is not None:
-            from core.game_editions import cached_editions
-            if edition_data := await cached_editions(db, work, identities):
-                personal['game_newer_editions'] = edition_data
+        if overview_editions is not None:
+            personal['game_newer_editions'] = overview_editions
         if related_cards is None:
             related_cards = await catalogue_related(db, work.id, 'game', edges=related_edges, all_candidates=True)
         editions = personal.get('game_newer_editions', {}).get('editions', ())

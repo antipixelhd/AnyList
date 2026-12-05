@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 from sqlalchemy import select,event
 import test_games_pg as fixture
-from core.game_info import GameInfo,JOB,view
+from core.game_info import ATTRIBUTE, GameInfo,JOB,view
 from core.game_ratings import GameRatings,_flights
 from core.game_imdb_enrichment import now,snapshot
 from core.catalogue_providers import ProviderError
@@ -54,12 +54,18 @@ class GameInfoTests(unittest.IsolatedAsyncioTestCase):
             job=await db.scalar(snapshot(JOB,self.base,provider='steam'));job.next_attempt_at=now()-timedelta(seconds=1)
             record=await db.scalar(snapshot('game_store_info',self.base,provider='steam'));record.expires_at=now()-timedelta(seconds=1)
             if record.next_attempt_at:record.next_attempt_at=now()-timedelta(seconds=1)
+            work = await db.get(CatalogueEntity, self.base)
+            if observation := (work.game_refresh_observations or {}).get(ATTRIBUTE):
+                work.game_refresh_observations = {**work.game_refresh_observations, ATTRIBUTE: {
+                    **observation, 'expires_at': 0}}
             await db.commit()
 
     async def test_idempotent_shared_cache_and_private_safe_warm_reads(self):
         self.assertEqual(await self.service.run(self.base),'ready');self.assertEqual(await self.service.run(self.base),'cached');self.source.fetch.assert_awaited_once()
         statements=[]
-        def capture(conn,cursor,sql,params,context,many):statements.append(sql)
+        def capture(conn,cursor,sql,params,context,many):
+            self.assertNotIn(JOB, params)
+            statements.append(sql)
         event.listen(self.engine.sync_engine,'before_cursor_execute',capture)
         try:response=await self.request(country='DE')
         finally:event.remove(self.engine.sync_engine,'before_cursor_execute',capture)
@@ -79,7 +85,10 @@ class GameInfoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.service.run(self.base),'partial');data=(await self.request()).json()
         self.assertEqual(data['info']['requirements']['minimum'][0]['value'],'12 GB RAM');self.assertFalse(data['status']['complete'])
         await self.due();self.source.fetch.side_effect=None;self.source.fetch.return_value={'age_ratings':[],'requirements':None}
-        self.assertEqual(await self.service.run(self.base),'ready');self.assertIsNone((await self.request()).json()['info']['requirements'])
+        self.assertEqual(await self.service.run(self.base),'ready')
+        empty = (await self.request()).json()
+        self.assertIsNone(empty['info']['requirements'])
+        self.assertTrue(empty['status']['complete'])
 
     async def test_separate_job_flights_and_cancellation_do_not_alias_rating_work(self):
         entered,release=asyncio.Event(),asyncio.Event()
