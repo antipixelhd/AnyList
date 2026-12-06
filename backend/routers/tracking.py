@@ -19,7 +19,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, delete, or_, func, case
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import load_only, undefer
 
 from db import get_db
 from dependencies import get_current_user, get_current_user_or_api_key, get_tracking_write_user, get_optional_user, get_optional_user_or_api_key, invalid_session, oauth2_scheme, oauth2_scheme_optional, strict_session_claims, _work_user
@@ -1959,15 +1959,9 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
     await catalog_access(db, viewer)
     from core import related_read_model, series_release_index
     from core.read_models import current_document
-    from core.screen_character_art import KIND as character_kind, character_readiness
-    from models.catalogue import MetadataSnapshot
-    query = select(Media, MetadataSnapshot).select_from(Media).outerjoin(MetadataSnapshot,
-        (MetadataSnapshot.provider == 'tvdb') & (MetadataSnapshot.kind == character_kind) &
-        (MetadataSnapshot.external_id == str(media_id))).where(
-        Media.id == media_id, Media.media_type.in_((MediaType.movie, MediaType.series))).options(
-        load_only(MetadataSnapshot.coverage, MetadataSnapshot.fetched_at, MetadataSnapshot.expires_at,
-            MetadataSnapshot.error_code, MetadataSnapshot.next_attempt_at, MetadataSnapshot.lease_token,
-            MetadataSnapshot.lease_until))
+    from core.screen_character_art import character_readiness
+    query = select(Media).where(Media.id == media_id, Media.media_type.in_((MediaType.movie, MediaType.series))).options(
+        undefer(Media.screen_character_observation))
     if viewer:
         query = query.add_columns(TrackedEntry, MediaFavorite.media_id).outerjoin(TrackedEntry,
             (TrackedEntry.media_id == Media.id) & (TrackedEntry.user_id == viewer.id)).outerjoin(MediaFavorite,
@@ -1986,7 +1980,7 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
     row = (await db.execute(query)).one_or_none()
     if row is None:
         raise HTTPException(404, "Title not found")
-    media, character_snapshot = row[:2]
+    media = row.Media
     if tracking_projection.is_anime(media) and not await anime_is_visible(db):
         raise HTTPException(404,"Title not found")
     # First render reads local metadata only. Optional provider enrichment is
@@ -1996,9 +1990,9 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
     minimum_runtime, excluded_categories = None, None
     friends = []
     if viewer:
-        entry, favorite_id = row[2:4]
+        entry, favorite_id = row[1:3]
         if not profile_loaded:
-            minimum_runtime, excluded_categories = row[4:6]
+            minimum_runtime, excluded_categories = row[3:5]
         elif viewer.profile:
             minimum_runtime = viewer.profile.minimum_movie_runtime
             excluded_categories = viewer.profile.excluded_categories
@@ -2063,7 +2057,7 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
     from core.media_images import screen_images
     details.update(screen_images(media, details))
     details.update(artwork)
-    details['character_status'] = character_readiness(character_snapshot)
+    details['character_status'] = character_readiness(media, details.get('catalogue_id'))
     from core.external_scores import effective_mdblist_key, scores_are_fresh
     details['scores_pending'] = bool(viewer and media.tmdb_id and not scores_are_fresh(media)
                                      and await effective_mdblist_key(db, viewer.id))
@@ -2252,22 +2246,37 @@ async def title_people(media_id: Annotated[int, Path(gt=0)], db: Annotated[Async
                        viewer: Annotated[User, Depends(get_current_user)],
                        characters: Annotated[bool, Query()] = False,
                        background_tasks: BackgroundTasks = None) -> dict:
-    media = await db.get(Media, media_id)
+    media = await db.get(Media, media_id, options=[undefer(Media.screen_character_observation)])
     if not media or media.media_type not in (MediaType.movie, MediaType.series):
         raise HTTPException(404, 'Title not found')
     if tracking_projection.is_anime(media) and not await anime_is_visible(db):
         raise HTTPException(404, 'Title not found')
     from core.media_credits import fill_screen_credits
-    from core.screen_character_art import cached_character_status, fill_character_art
+    from core.screen_character_art import character_readiness, fill_character_art
     from core.media_details import screen_work, work_details
     from core import movie_read_model, series_read_model
-    credits = await fill_screen_credits(db, media, viewer.id)
-    # Actor credits must not wait for optional TVDB role-art enrichment.
-    status = await fill_character_art(db, media, viewer.id) if characters else await cached_character_status(db, media.id)
-    from core.screen_primary import screen_primary
+    from core.screen_primary import screen_primary, snapshot_status
     model = movie_read_model if media.media_type == MediaType.movie else series_read_model
     use_prepared = model.enabled()
-    document = await model.read(db, media_id, lambda: catalog_access(db, viewer)) if use_prepared else None
+    authorize = lambda: catalog_access(db, viewer)
+    document = await model.read(db, media_id, authorize) if use_prepared else None
+    observation = document.payload['credit_readiness'] if document else {}
+    cutoff = observation.get('ready_until')
+    extension_cutoff = observation.get('extension_ready_until')
+    credits_current = (cutoff and not snapshot_status(datetime.fromisoformat(cutoff))['pending'] and
+        (not observation.get('extension') or
+         extension_cutoff and not snapshot_status(datetime.fromisoformat(extension_cutoff))['pending']))
+    credits = 'cached' if credits_current else await fill_screen_credits(db, media, viewer.id)
+    if credits == 'updated' and use_prepared:
+        await db.refresh(media, attribute_names=['screen_character_observation'])
+        document = await model.read(db, media_id, authorize)
+    status = None
+    if characters:
+        work_id = document.payload['details'].get('catalogue_id') if document else None
+        status = character_readiness(media, work_id)
+        if status['pending']:
+            status = await fill_character_art(db, media, viewer.id)
+            document = await model.read(db, media_id, authorize) if use_prepared else None
     if document:
         if model is series_read_model:
             details, primary, readiness, _ = await series_read_model.unpack(db, media, document)
@@ -2282,8 +2291,9 @@ async def title_people(media_id: Annotated[int, Path(gt=0)], db: Annotated[Async
     primary_status = ({'state': 'deferred', 'pending': True, 'error': 'unavailable', 'retry_after': 60}
         if credits in ('failed', 'deferred') or (readiness['pending'] and credits != 'unavailable')
         else {'state': 'unavailable' if credits == 'unavailable' else 'ready', 'pending': False})
-    return {'people': details['people'], 'organizations': details['organizations'],
-            'credits_status': credits, 'character_status': status, 'primary': primary, 'primary_status': primary_status}
+    return {'people': details['people'], 'organizations': details['organizations'], 'credits_status': credits,
+            'character_status': status or character_readiness(media, details.get('catalogue_id')),
+            'primary': primary, 'primary_status': primary_status}
 
 
 @router.get('/title/{media_id}/scores')

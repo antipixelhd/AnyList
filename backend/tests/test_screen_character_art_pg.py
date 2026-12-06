@@ -1,17 +1,22 @@
 """Verified role-image matching, bounded resumable lookups and cache-only first render."""
+import asyncio
+import importlib
 import unittest
-from datetime import datetime,timedelta
+from datetime import datetime,timedelta,timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock,patch
 
-from sqlalchemy import select,func
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import select,func,update
+from sqlalchemy.orm import undefer
 import test_statistics_pg as fixture
 from core import catalogue
-from core.screen_character_art import fill_character_art,KIND
+from core.screen_character_art import character_readiness,fill_character_art,KIND
 from core.media_details import screen_work,work_details
 from core.catalogue_providers import ProviderError
 from models import Media,WatchEvent,User
-from models.catalogue import CatalogueCredit,CatalogueEntity,MetadataSnapshot
+from models.catalogue import CatalogueCredit,CatalogueEntity,CatalogueIdentity,CatalogueLegacyLink,MetadataSnapshot
 
 
 @unittest.skipUnless(fixture.URL,'Requires disposable statistics PostgreSQL')
@@ -102,6 +107,128 @@ class CharacterArtTests(unittest.IsolatedAsyncioTestCase):
             row.next_attempt_at=datetime.utcnow()-timedelta(seconds=1);await db.commit()
             with patch('core.screen_character_art.request_tvdb',AsyncMock(side_effect=self.replies())):
                 self.assertEqual((await fill_character_art(db,media,providers=adapter))['state'],'ready')
+
+    async def migrate_observations(self):
+        async with self.engine.begin() as conn:
+            def migrate(connection):
+                with Operations.context(MigrationContext.configure(connection)) as operations:
+                    operations.drop_column('media', 'screen_character_observation')
+                    importlib.import_module('migrations.versions.mt131_screen_character_observation').upgrade()
+            await conn.run_sync(migrate)
+
+    async def test_checked_empty_is_reused_and_catalogue_rebinding_invalidates_it(self):
+        await self.migrate_observations()
+        async with self.Session() as db:
+            media, work = await self.seed(db)
+            media.tvdb_id = 377
+            await db.commit()
+            adapter = SimpleNamespace(tvdb_key='fixture')
+            raw = {'id': 377, 'remoteIds': [{'sourceName': 'IMDB', 'id': 'tt12345'}], 'characters': []}
+            with patch('core.screen_character_art.request_tvdb',
+                       AsyncMock(return_value=raw)) as request:
+                status = await fill_character_art(db, media, providers=adapter)
+                self.assertEqual((status['state'], status['images']), ('ready', 0))
+                self.assertEqual(character_readiness(media, work.id), status)
+                self.assertEqual(await fill_character_art(db, media, providers=adapter), status)
+                request.assert_awaited_once_with(adapter, '/movies/377/extended')
+
+        async with self.Session.begin() as db:
+            await db.execute(update(CatalogueIdentity).where(CatalogueIdentity.entity_id == work.id,
+                CatalogueIdentity.namespace == 'tvdb.movie').values(external_id='378'))
+        async with self.Session() as db:
+            media = await db.get(Media, self.media_id, options=[undefer(Media.screen_character_observation)])
+            self.assertTrue(character_readiness(media, work.id)['pending'])
+            with patch('core.screen_character_art.request_tvdb', AsyncMock()) as request:
+                status = await fill_character_art(db, media, providers=adapter)
+                self.assertEqual(status['error'], 'identity_conflict')
+                self.assertGreater(status['retry_after'], 0)
+                request.assert_not_awaited()
+            media.tvdb_id = 378
+            await db.commit()
+            with patch('core.screen_character_art.request_tvdb',
+                       AsyncMock(return_value={**raw, 'id': 378})) as request:
+                self.assertEqual((await fill_character_art(db, media, providers=adapter))['state'], 'ready')
+                request.assert_awaited_once_with(adapter, '/movies/378/extended')
+
+    async def test_legacy_provider_cooldown_does_not_require_a_verified_payload(self):
+        async with self.Session() as db:
+            media, work = await self.seed(db)
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            db.add(MetadataSnapshot(provider='tvdb', kind=KIND, external_id=str(media.id), entity_id=work.id,
+                payload={}, coverage={'version': 3, 'pending': True}, error_code='rate_limited',
+                next_attempt_at=now + timedelta(minutes=10), attempts=2))
+            await db.commit()
+            with patch('core.screen_character_art.request_tvdb', AsyncMock()) as request:
+                status = await fill_character_art(db, media, providers=SimpleNamespace(tvdb_key='fixture'))
+            self.assertEqual(status['error'], 'rate_limited')
+            self.assertGreater(status['retry_after'], 590)
+            request.assert_not_awaited()
+            self.assertTrue(character_readiness(media, work.id)['pending'])
+
+    async def test_migration_adopts_only_ready_verified_legacy_snapshots(self):
+        async with self.Session() as db:
+            _, work = await self.seed(db)
+            await catalogue.bind_identity(db, work.id, 'tvdb.movie', '377', 'tvdb')
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            options = [('fresh', 377, 3), ('empty', 377, 0), ('rebound', 378, 3),
+                       ('expired', 377, 3), ('leased', 377, 3)]
+            for name, native, images in options:
+                media = Media(title=name, media_type='movie', tvdb_id=native, imdb_id='tt12345')
+                db.add(media)
+                await db.flush()
+                db.add_all([CatalogueLegacyLink(media_id=media.id, entity_id=work.id),
+                    MetadataSnapshot(provider='tvdb', kind=KIND, external_id=str(media.id), entity_id=work.id,
+                        payload={'native': 377, 'title': {'id': 377, 'remoteIds': [
+                            {'sourceName': 'IMDB', 'id': 'tt12345'}]}},
+                        coverage={'version': 3, 'pending': False, 'images': images},
+                        expires_at=now + timedelta(hours=-1 if name == 'expired' else 1),
+                        lease_until=now + timedelta(minutes=1) if name == 'leased' else None)])
+            await db.commit()
+        await self.migrate_observations()
+        async with self.Session() as db:
+            observations = dict((await db.execute(select(Media.title, Media.screen_character_observation)
+                .where(Media.screen_character_observation.is_not(None)))).all())
+        self.assertEqual({name: obs['images'] for name, obs in observations.items()}, {'fresh': 3, 'empty': 0})
+
+    async def test_due_artwork_failure_is_coalesced_and_keeps_saved_portraits(self):
+        adapter = SimpleNamespace(tvdb_key='fixture')
+        async with self.Session() as db:
+            media, work = await self.seed(db)
+            with patch('core.screen_character_art.request_tvdb', AsyncMock(side_effect=self.replies())):
+                await fill_character_art(db, media, providers=adapter)
+            media.screen_character_observation = {**media.screen_character_observation, 'until': '2000-01-01T00:00:00'}
+            row = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.kind == KIND))
+            row.expires_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=1)
+            await db.commit()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def fail(*args):
+            started.set()
+            await release.wait()
+            raise ProviderError('rate_limited', 600)
+
+        async def open_characters():
+            async with self.Session() as db:
+                media = await db.get(Media, self.media_id)
+                return await fill_character_art(db, media, providers=adapter)
+
+        with patch('core.screen_character_art.request_tvdb', AsyncMock(side_effect=fail)) as request:
+            first = asyncio.create_task(open_characters())
+            try:
+                await asyncio.wait_for(started.wait(), 3)
+                self.assertEqual((await asyncio.wait_for(open_characters(), 3))['state'], 'deferred')
+            finally:
+                release.set()
+                state = await asyncio.wait_for(first, 3)
+            self.assertEqual(state['error'], 'rate_limited')
+            self.assertGreater(state['retry_after'], 590)
+            self.assertEqual((await open_characters())['state'], 'deferred')
+            request.assert_awaited_once()
+        async with self.Session() as db:
+            current = await db.get(CatalogueEntity, work.id)
+            self.assertEqual({person['character_image'] for person in (await work_details(db, current))['people']},
+                             {'https://example.test/first.jpg', 'https://example.test/second.jpg'})
 
     async def check_existing_credit_identity(self, *, matching):
         async with self.Session() as db:

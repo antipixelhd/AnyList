@@ -803,6 +803,14 @@
 - Owner inspection. On signed-in desktop, enable **Use animated banner** with **Cycle banners** off and open [Elden Ring](https://beta.anylist.win/games/194). Expect the animation as the first banner, with zero `/background` reads while the shared reference is fresh. After explicit owner approval, close 2.7.8.5 and begin [2.7.9](2.7-home.md#279-movie-and-series-refresh-gating) with the warm movie/series eligibility-read baseline.
 - The owner explicitly approved 2.7.8.5 on 2026-12-06 and asked to pause. The [deployed cold-animation verification](2.7.8.5-banner-evidence.md#deployed-cold-animation-check) closes the gate at `c2334375`. When the owner asks to resume, start [2.7.9 Movie and series refresh gating](2.7-home.md#279-movie-and-series-refresh-gating) from the recorded warm movie and active-series Overview eligibility-read baseline.
 
+## 2.7.9 Movie and series refresh gating
+
+**Status** In progress. No owner approval is due.
+
+- Resumed from the [2.7.8.5 approval](https://github.com/antipixelhd/AnyList/commit/d102006a). The current application baseline is [deployed `d52b05e1`](https://github.com/antipixelhd/AnyList/actions/runs/47578415217). The earlier [refresh-gating design checkpoint](#278-and-279-refresh-gating-design) recorded a TVDB snapshot join in both warm Overview reads and none in Seasons. The signed-in baseline repeated this browser journey with Inception and Critical Role at desktop and mobile widths. All eight direct or in-page Cast & crew cases started ready and made zero People reads on first and repeated character selection. Direct Seasons retained 424 episode rows.
+- The candidate co-loads a compact, identity-bound successful observation with the title. Fresh portraits and verified-empty results use the existing browser switch in place. The [paired evidence](2.7.9-refresh-evidence.md) records the zero-probe Overview path, the reduced People SQL, and one extra request in each of eight browser trials with readiness deferred. Unknown and expired observations keep the existing demand path. Separate actor reads skip optional artwork checks and reuse current prepared credits.
+- The initial 54 focused checks and 24 post-review checks passed, including the populated migration, verified-empty and rebound observations, concurrent expiry and legacy backoff. GPT-6.2-Sol approved in round 2. S2 preserved existing cooldown without reusing unverified payload. S3 blocked conflicting title IDs before provider work. S4 added populated backfill coverage and a separate sizing check. Next action is to verify migration duration, deploy mt131 to beta, and repeat the signed-in owner inspection paths.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.

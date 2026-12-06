@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 
 from core import movie_read_model
 from core.config import settings
@@ -119,14 +119,25 @@ class MovieReadModelTests(unittest.IsolatedAsyncioTestCase):
             await db.execute(TrackedEntry.__table__.delete().where(TrackedEntry.user_id == self.user_id,
                 TrackedEntry.media_id == self.media_id))
             db.add(MediaFavorite(user_id=self.user_id, media_id=self.media_id))
-            db.add(MetadataSnapshot(provider='tvdb', kind='character_art', external_id=str(self.media_id),
-                entity_id=self.work_id, coverage={'version': 3, 'images': 2},
-                expires_at=(datetime.now(timezone.utc) + timedelta(hours=1)).replace(tzinfo=None)))
-        warm = await self.hit()
+            await db.execute(update(Media).where(Media.id == self.media_id).values(screen_character_observation={
+                'work': self.work_id, 'media': [75831, None, None], 'images': 2,
+                'until': (datetime.now(timezone.utc) + timedelta(hours=1)).replace(tzinfo=None).isoformat(),
+            }))
+        statements = []
+
+        def capture(conn, cursor, statement, params, context, many):
+            statements.append(statement)
+
+        event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+        try:
+            warm = await self.hit()
+        finally:
+            event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
         self.assertIsNone(warm['entry'])
         self.assertTrue(warm['favorite'])
         self.assertEqual(warm['character_status']['state'], 'ready')
         self.assertEqual(warm['character_status']['images'], 2)
+        self.assertFalse(any('catalogue_metadata_snapshots' in statement for statement in statements))
         self.viewer = None
         self.assertFalse((await self.hit())['favorite'])
 

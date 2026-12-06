@@ -3,8 +3,8 @@ import uuid
 import re
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, or_, String
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import inspect, select, or_, String, update
+from sqlalchemy.orm.attributes import set_committed_value
 
 from core import catalogue, settings_store, tvdb, tmdb
 from core.catalogue_providers import CatalogueProviders, ProviderHTTP, ProviderError, retry_after_seconds
@@ -27,19 +27,66 @@ def result(row, status, now=None):
     return catalogue.background_status(row, status, now)
 
 
-async def cached_character_status(db, media_id):
-    row = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.provider == 'tvdb',
-        MetadataSnapshot.kind == KIND, MetadataSnapshot.external_id == str(media_id)))
-    return character_readiness(row)
+def media_binding(media):
+    return [media.tmdb_id, media.tvdb_id, media.imdb_id]
 
 
-def character_readiness(row):
-    if row:
-        state = catalogue.cached_refresh_status(row, datetime.now(timezone.utc).replace(tzinfo=None))
-        if state=='cached' and (row.coverage or {}).get('version')!=VERSION:
-            state=None
-        return result(row, 'ready' if state == 'cached' else 'deferred' if state else 'pending')
+def character_readiness(media, work_id):
+    observation = inspect(media).dict.get('screen_character_observation')
+    if observation and observation['work'] == work_id and observation['media'] == media_binding(media):
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        if datetime.fromisoformat(observation['until']) > now:
+            return {'state': 'ready', 'pending': False, 'error': None, 'retry_after': 0,
+                    'images': observation['images']}
     return {'state': 'pending', 'pending': True, 'error': None, 'retry_after': 0}
+
+
+async def verified_binding(db, media, work):
+    native_namespace = 'tvdb.' + work.kind
+    values = (await db.execute(select(CatalogueIdentity.namespace, CatalogueIdentity.external_id).where(
+        CatalogueIdentity.entity_id == work.id,
+        CatalogueIdentity.namespace.in_((native_namespace, 'imdb.title')),
+    ).order_by(CatalogueIdentity.external_id))).all()
+    native = [value for namespace, value in values if namespace == native_namespace]
+    imdb = [value for namespace, value in values if namespace == 'imdb.title']
+    direct = str(media.tvdb_id) if media.tvdb_id else None
+    conflict = bool(direct and native and direct not in native)
+    return {'native': direct or (native[0] if len(native) == 1 else None), 'conflict': conflict,
+            'imdb': media.imdb_id or (imdb[0] if len(imdb) == 1 else None),
+            'native_ids': native, 'imdb_ids': imdb, 'media': media_binding(media)}
+
+
+def matches_binding(row, work, binding):
+    if row.entity_id != work.id:
+        return False
+    if 'binding' in (row.coverage or {}):
+        return row.coverage['binding'] == binding
+    if binding['conflict']:
+        return False
+    # Older snapshots can resume only if their verified native title is still
+    # current. They did not record the input behind a negative remote search.
+    payload = row.payload or {}
+    title = payload.get('title') or {}
+    native = payload.get('native')
+    if not native or str(title.get('id')) != str(native):
+        return False
+    if binding['native'] and binding['native'] != str(native):
+        return False
+    imdb = [str(remote.get('id')) for remote in title.get('remoteIds') or []
+            if remote.get('sourceName') == 'IMDB']
+    if not binding['native'] and (binding['native_ids'] or not binding['imdb'] or binding['imdb'] not in imdb):
+        return False
+    return not imdb or all(value in imdb for value in [binding['imdb'], *binding['imdb_ids']] if value)
+
+
+async def publish_observation(db, media, work, row):
+    if await db.scalar(select(CatalogueLegacyLink.entity_id).where(CatalogueLegacyLink.media_id == media.id)) != work.id:
+        return
+    observation = {'work': work.id, 'media': media_binding(media),
+        'until': row.expires_at.isoformat(), 'images': row.coverage.get('images', 0)}
+    await db.execute(update(Media.__table__).where(Media.id == media.id).values(
+        screen_character_observation=observation, updated_at=Media.updated_at))
+    set_committed_value(media, 'screen_character_observation', observation)
 
 
 async def request_tvdb(providers, path):
@@ -66,28 +113,52 @@ async def resolve_imdb_person(providers, imdb_id):
 
 
 async def fill_character_art(db, media, user_id=None, *, providers=None, person_limit=8):
+    await catalogue.write_lock(db)
+    await db.refresh(media, attribute_names=['tmdb_id', 'tvdb_id', 'imdb_id', 'media_type', 'screen_character_observation'])
     work = await screen_work(db, media)
     if work is None:
+        await db.commit()
         return {'state': 'unavailable', 'pending': False, 'retry_after': 0, 'error': None}
-    if providers is None:
-        providers = CatalogueProviders(ProviderHTTP(session_factory=AsyncSessionLocal),
-            tvdb_key=await settings_store.get_user_tvdb_key(db, user_id),
-            tmdb_key=await settings_store.get_user_tmdb_key(db, user_id))
-    if not providers.tvdb_key:
-        return {'state': 'unavailable', 'pending': False, 'retry_after': 0, 'error': 'missing_key'}
+    display = character_readiness(media, work.id)
+    if display['state'] == 'ready':
+        await db.commit()
+        return display
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    token = uuid.uuid4().hex
-    await catalogue.write_lock(db)
-    await db.execute(insert(MetadataSnapshot).values(provider='tvdb', kind=KIND,
-        external_id=str(media.id), entity_id=work.id).on_conflict_do_nothing())
+    binding = await verified_binding(db, media, work)
     row = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.provider == 'tvdb',
         MetadataSnapshot.kind == KIND, MetadataSnapshot.external_id == str(media.id)).with_for_update())
-    state = catalogue.cached_refresh_status(row, now)
-    if state=='cached' and (row.coverage or {}).get('version')!=VERSION:
-        state=None
-    if state:
+    same = row is not None and matches_binding(row, work, binding)
+    state = catalogue.cached_refresh_status(row, now) if row is not None else None
+    # Legacy failures before title verification have no binding or usable
+    # payload. Keep their provider cooldown through the rollout anyway.
+    legacy_backoff = row is not None and row.entity_id == work.id and 'binding' not in row.coverage
+    if state == 'refreshing' or (same or legacy_backoff) and state in ('last_good', 'retry_pending'):
         await db.commit()
-        return result(row, 'ready' if state == 'cached' else 'deferred', now)
+        return {**result(row, 'deferred', now), 'pending': True}
+    if same and state == 'cached' and row.coverage.get('version') == VERSION:
+        if row.error_code is None and not row.coverage.get('pending'):
+            await publish_observation(db, media, work, row)
+            await db.commit()
+            return result(row, 'ready', now)
+        await db.commit()
+        return result(row, 'unavailable', now)
+    if not binding['conflict']:
+        if providers is None:
+            providers = CatalogueProviders(ProviderHTTP(session_factory=AsyncSessionLocal),
+                tvdb_key=await settings_store.get_user_tvdb_key(db, user_id))
+            if providers.tvdb_key:
+                providers.tmdb_key = await settings_store.get_user_tmdb_key(db, user_id)
+        if not providers.tvdb_key:
+            await db.commit()
+            return {'state': 'unavailable', 'pending': False, 'retry_after': 0, 'error': 'missing_key'}
+    if row is None:
+        row = MetadataSnapshot(provider='tvdb', kind=KIND, external_id=str(media.id), entity_id=work.id)
+        db.add(row)
+    if not same:
+        row.entity_id = work.id
+        row.fetched_at = row.expires_at = row.next_attempt_at = row.error_code = None
+        row.payload, row.coverage, row.attempts = {}, {'binding': binding}, 0
+    token = uuid.uuid4().hex
     row.lease_token = token
     row.lease_until = now + timedelta(minutes=10)
     await db.commit()
@@ -95,10 +166,11 @@ async def fill_character_art(db, media, user_id=None, *, providers=None, person_
     expired=row.expires_at and row.expires_at<=now
     payload = {} if expired or row.error_code=='identity_conflict' else dict(row.payload or {})
     try:
-        ids = {i.namespace: i.external_id for i in await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id == work.id))}
-        native = payload.get('native') or media.tvdb_id or ids.get('tvdb.' + work.kind)
-        if not native and ids.get('imdb.title'):
-            matches = await request_tvdb(providers, '/search/remoteid/' + ids['imdb.title'])
+        if binding['conflict']:
+            raise ProviderError('identity_conflict')
+        native = payload.get('native') or binding['native']
+        if not native and binding['imdb']:
+            matches = await request_tvdb(providers, '/search/remoteid/' + binding['imdb'])
             candidates = {r[work.kind]['id'] for r in matches or [] if isinstance(r, dict)
                           and isinstance(r.get(work.kind), dict) and type(r[work.kind].get('id')) is int}
             if len(candidates) == 1:
@@ -110,10 +182,13 @@ async def fill_character_art(db, media, user_id=None, *, providers=None, person_
             if not isinstance(raw, dict) or str(raw.get('id')) != str(native):
                 raise ProviderError('identity_conflict')
             remotes = {r.get('sourceName'): str(r.get('id')) for r in raw.get('remoteIds') or []}
-            if ids.get('imdb.title') and remotes.get('IMDB') and remotes['IMDB'] != ids['imdb.title']:
+            imdb_ids = [value for value in [binding['imdb'], *binding['imdb_ids']] if value]
+            if remotes.get('IMDB') and any(identity != remotes['IMDB'] for identity in imdb_ids):
                 raise ProviderError('identity_conflict')
-            if not remotes.get('IMDB') and ids.get('imdb.title') and not (media.tvdb_id or ids.get('tvdb.'+work.kind)):
+            if not remotes.get('IMDB') and imdb_ids and not binding['native']:
                 raise ProviderError('identity_conflict')
+        elif binding['native_ids']:
+            raise ProviderError('identity_conflict')
         payload.update(native=native, title=raw, people=dict(payload.get('people') or {}))
         principal_ids = {str(c['contributor']['identities'][0]['external_id'])
                          for c in normalize_tvdb(raw, work.kind)['credits']
@@ -174,12 +249,18 @@ async def fill_character_art(db, media, user_id=None, *, providers=None, person_
         await db.refresh(row, with_for_update=True)
         if row.lease_token != token:
             await db.commit()
-            return result(row, 'deferred')
+            return {**result(row, 'deferred'), 'pending': True}
+        await db.refresh(media, attribute_names=['tmdb_id', 'tvdb_id', 'imdb_id', 'media_type'], with_for_update=True)
+        current = await screen_work(db, media)
+        if current is None or current.id != work.id or await verified_binding(db, media, current) != binding:
+            row.lease_token = row.lease_until = None
+            await db.commit()
+            return {**result(row, 'deferred'), 'pending': True}
         count, unmatched = 0, 0
         async with db.begin_nested():
             if native:
                 await catalogue.bind_identity(db, work.id, 'tvdb.' + work.kind, str(native), 'tvdb',
-                    {'basis': 'verified_title_remote_ids', 'imdb': ids.get('imdb.title')})
+                    {'basis': 'verified_title_remote_ids', 'imdb': binding['imdb']})
             for credit in normalize_tvdb({**(raw or {}), '_people': payload['people']}, work.kind)['credits'] if raw else []:
                 if credit['role'] != 'actor' or not credit['attributes']['principal'] or not credit.get('character_image_url'):
                     continue
@@ -210,7 +291,8 @@ async def fill_character_art(db, media, user_id=None, *, providers=None, person_
             await project_characters(db, work.id)
             row.payload = payload
             row.coverage = {'version': VERSION, 'pending': pending, 'images': count,
-                'available_images':len(cast),'unmatched_images':unmatched,'matched_by': 'verified_actor_ids'}
+                'available_images':len(cast),'unmatched_images':unmatched,'matched_by': 'verified_actor_ids',
+                'binding': await verified_binding(db, media, work)}
             row.fetched_at = now
             row.expires_at = None if pending else now + timedelta(days=7)
             row.next_attempt_at = now + timedelta(seconds=3) if pending else None
@@ -218,6 +300,8 @@ async def fill_character_art(db, media, user_id=None, *, providers=None, person_
             row.attempts = row.attempts + 1 if transient_error else 0
             if transient_error:
                 row.next_attempt_at = now + timedelta(seconds=max(60 * 2 ** min(row.attempts,8), transient_error.retry_after or 0))
+            if not pending:
+                await publish_observation(db, media, work, row)
         state = 'deferred' if transient_error else 'partial' if pending else 'ready'
     except Exception as error:
         await db.rollback()
@@ -227,10 +311,10 @@ async def fill_character_art(db, media, user_id=None, *, providers=None, person_
         await db.refresh(row, with_for_update=True)
         if row.lease_token != token:
             await db.commit()
-            return result(row, 'deferred')
+            return {**result(row, 'deferred'), 'pending': True}
         # Keep progress/last-good credits and publish a durable, redacted retry.
         row.payload = payload
-        row.coverage = {**(row.coverage or {}), 'pending': True, 'version': VERSION}
+        row.coverage = {**(row.coverage or {}), 'pending': True, 'version': VERSION, 'binding': binding}
         schedule_failure(row,error.code if isinstance(error,ProviderError) else 'unavailable',now,
                          work=work,retry_after=getattr(error,'retry_after',None),base_delay=120,max_delay=21600)
         state = 'deferred'
