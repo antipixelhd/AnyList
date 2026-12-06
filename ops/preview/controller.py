@@ -27,7 +27,7 @@ OPERATIONS = {"status", "restart", "redeploy", "reset-db-from-beta", "recreate-p
               "public-beta-on", "public-beta-off", "public-beta-status"}
 DEPENDENCIES = {"backend": ["backend/pyproject.toml", "backend/uv.lock"],
                 "frontend": ["frontend/package.json", "frontend/package-lock.json"]}
-BACKUP_KEEP = 20
+BACKUP_KEEP = 2
 
 
 class Refused(RuntimeError):

@@ -234,7 +234,7 @@ class ControllerTests(unittest.TestCase):
             os.utime(previous, (index + 1, index + 1))
         def dump(args, **kwargs):
             kwargs["stdout"].write(b"consistent snapshot")
-        with patch.object(c, "STATE", self.state), patch.object(c, "BACKUP_KEEP", 2), \
+        with patch.object(c, "STATE", self.state), \
              patch.object(c.subprocess, "run", dump):
             path = c.Preview.snapshot(p, permanent=True)
         self.assertEqual(path.read_bytes(), b"consistent snapshot")

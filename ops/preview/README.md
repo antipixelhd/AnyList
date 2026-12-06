@@ -94,7 +94,7 @@ Beta stops its own runtime, inspects DB revisions, and takes a timestamped custo
 share `beta-database.lock`. Only forward `alembic upgrade heads` runs. Beta is never
 reset, dropped, cloned over, downgraded, or automatically restored. Incompatibility
 or migration failure leaves its DB intact and services stopped; fix the migration
-in code, then redeploy. The most recent 20 completed migration backups remain in
+in code, then redeploy. The two most recent completed beta migration backups remain in
 `/var/lib/anylist-preview/backups`; older matching dump files are removed only
 after a new dump completes. Off-host backups remain optional infrastructure
 maintenance. Deployment never restores a backup automatically.
