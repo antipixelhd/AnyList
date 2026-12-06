@@ -886,6 +886,14 @@
 - [Beta deployed `9e30b3de`](https://github.com/antipixelhd/AnyList/actions/runs/47698582905) with `mt133_awards_show_exclusion` applied. Signed-in Settings showed **Awards shows** enabled with all eight defaults. Both previously unlinked awards records now have cached verified TVDB mappings. Signed-in and anonymous Leonardo DiCaprio Series credits excluded all three awards shows and *Faut Voir – L’Hebdo cinéma*. Evidence is archived in `~/.local/share/anylist-stress-evidence/read-models/awards-9e30b3de/`, manifest `c13e6637e77798fc3931c6bdf2ccc23df290959fd99a9fe8a06efe1957ad1e41`.
 - Owner reinspection. Open [Media Settings](https://beta.anylist.win/settings/media) and check **Awards shows** under **Excluded categories**. With the default exclusions, the three ceremonies and the talk show stay out of [DiCaprio’s Series credits](https://beta.anylist.win/person/tmdb:6193?role=actor&media_type=series). After explicit person approval, record 2.8.2.1 complete and start 2.8.1.3. Schedule the mirror scope inspection when Phase 3 reaches 3.1.1.
 
+#### Minimum warm contributor reads and browser viewer-state reuse
+
+**Status** Planned in 2.8.5. The 2.8.2.1 person approval remains pending.
+
+- The owner asked to keep reducing warm requests and to reuse viewer state already in the browser. The [overall goal](README.md#goal) now covers cached values and verified absences, authorized cache misses, and validation alongside an existing request. [2.8.5](2.8-contributors.md) owns the prepared first-window comparison, private viewer-overlay reuse, and coverage for counts, filters, cross-device edits and invalidation. The studio gate and 2.8.4 retain their order before this checkpoint.
+- The current viewer-scoped editor store already receives visible screen credit card state and preserves pending edits. That reuse covers editor opens where the needed state is available. The warm first-window endpoint still reads private membership and editor context. The three-run disposable baseline on `505fd985` measured 27 actor and 26 studio statements, with zero writes. Each had one page context and 20 first-window reads. The six actor and five studio availability reads carry into 2.8.4. The baseline trace is in `~/.local/share/anylist-stress-evidence/read-models/contributor-warm-sql-505fd985/`.
+- All 73 existing editor store, contributor page-cache and pagination tests passed. This is a plan and evidence checkpoint. After explicit person approval continue with studio delivery in 2.8.1.3, then use the measured baseline when 2.8.4 and 2.8.5 run.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.

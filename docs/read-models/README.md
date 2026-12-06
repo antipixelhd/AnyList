@@ -10,6 +10,8 @@ Maximize the number of concurrent active users the current VPS can support at th
 
 Minimize the total work for a settled warm journey across the initial page, normal tab changes, repeat visits and direct links. Prepare or reuse local data by default. Keep a live operation only when the journey needs current authority, an explicit action, missing or due data, or a separately measured payload trade-off. Account for every remaining request and SQL statement before opening a gate, including refresh admission, and assign each accepted follow-up to a milestone.
 
+For each viewer-owned field, first check whether the active browser session already holds a value or a verified absence with the right viewer, identity, freshness and coverage. Reuse it across surfaces and seed the existing browser store when an authorized response supplies a missing value. Carry validation in a request the journey already needs where possible. After authorization and cache validation, aim for zero additional reads for covered state. Compare the cost of retaining, validating and updating browser data with selective delivery of misses. Keep shared documents public and keep private browser state scoped to the viewer.
+
 Keep the initial payload focused on the first view and availability of other sections. Aim for one data request on first open of an optional section and reuse its results on return. Measure before bundling its rows with the initial page.
 
 Target one SQL statement for the complete settled, authorized Games Overview read, including the regional quote and any required viewer overlay. [2.7.8](2.7-home.md#278-one-statement-games-overview) owns that delivery target. Measure the full browser journey separately, including session validation and due work.
