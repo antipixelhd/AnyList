@@ -805,7 +805,7 @@
 
 ## 2.7.9 Movie and series refresh gating
 
-**Status** Awaiting manual approval.
+**Status** Complete. The owner explicitly approved 2.7.9 on 2026-12-06 and asked to pause before 2.7.10.
 
 - Resumed from the [2.7.8.5 approval](https://github.com/antipixelhd/AnyList/commit/d102006a). The current application baseline is [deployed `d52b05e1`](https://github.com/antipixelhd/AnyList/actions/runs/47578415217). The earlier [refresh-gating design checkpoint](#278-and-279-refresh-gating-design) recorded a TVDB snapshot join in both warm Overview reads and none in Seasons. The signed-in baseline repeated this browser journey with Inception and Critical Role at desktop and mobile widths. All eight direct or in-page Cast & crew cases started ready and made zero People reads on first and repeated character selection. Direct Seasons retained 424 episode rows.
 - The candidate co-loads a compact, identity-bound successful observation with the title. Fresh portraits and verified-empty results use the existing browser switch in place. The [paired evidence](2.7.9-refresh-evidence.md) records the zero-probe Overview path, the reduced People SQL, and one extra request in each of eight browser trials with readiness deferred. Unknown and expired observations keep the existing demand path. Separate actor reads skip optional artwork checks and reuse current prepared credits.
@@ -815,13 +815,13 @@
 
 ### Detail entry and Back follow-up
 
-**Status** Awaiting manual approval for 2.7.9.
+**Status** Complete. Covered by the owner's 2.7.9 approval.
 
 - Owner inspection reported a cold mobile layout jump and a detail skeleton briefly visible during Android Back. Signed-in mobile and desktop Chrome with delayed detail HTML reproduced the outgoing full-page preview, a resolver skeleton present when Astro pushed the discovery history entry, and 6 px of panel motion after the canonical swap. Regular Back returned to the retained Browse view at 200 px. Android's system preview needs device confirmation.
 - The candidate keeps the outgoing page visible during preparation and resolves provider-only links before loading the canonical page. Direct resolver links and resolver errors keep their retry screen. Detail pages enter without a panel translation. An explicit tab line height stabilizes panel placement during the initial font swap. All 42 focused tests, Astro check, production build and design detector passed. Next deploy and verify cold direct and in-page entry, Back and Forward restoration, and Back from an open artwork viewer.
 - [Beta deployed `8319856b`](https://github.com/antipixelhd/AnyList/actions/runs/47605537529). Signed-in Chrome passed cold in-page navigation, Back and Forward at 390 × 844 and 1440 × 900. On movie and game details, Back closed the artwork viewer before a second Back restored Browse at 200 px. Cold and warm reloads of an authenticated detail and profile preserved 200 px. The direct mobile probe still showed a two-pixel movement. Computed styles traced it to the shared tab font shorthand overriding the line height, so the detail selector now fixes the tab line box at its settled size. Next deploy and repeat the cold direct probe.
 - [Beta deployed `d33a5c91`](https://github.com/antipixelhd/AnyList/actions/runs/47605777921) with both services active. The production build and design detector passed after the CSS correction. The final replay kept the mobile panel at 499 px and the desktop panel at 597 px through the font swap. All six cold in-page opens committed one history entry without a visible route skeleton. Back restored Browse at 200 px, Forward reopened the detail, and all four viewer checks closed artwork on the first Back. All eight detail and profile reload checks preserved 200 px. The frame traces and replay are in `~/.local/share/anylist-stress-evidence/read-models/detail-navigation-d33a5c91/`, manifest `382a58474363bf5dafbfbba4f429c0ae656be449ac26a84347198a91f3ab8a3c`.
-- Next action is the owner's Android gesture check. Reload [Browse on beta](https://beta.anylist.win/browse), open a detail, and swipe back. Expect the previous results without a detail skeleton. With an artwork viewer open, the first Back should close it. The operating system's gesture preview was outside the Chrome emulation checks. After explicit 2.7.9 approval, record the approval and begin 2.7.10.
+- The owner's approval closes the milestone. The Android system gesture preview was outside the Chrome emulation checks. When the owner asks to resume, start [2.7.10 Browse and search window delivery](2.7-home.md#2710-browse-and-search-window-delivery) from the recorded 2.5 six-page sparse-query trace.
 
 ## 2.9 Integrated verification and capacity
 
