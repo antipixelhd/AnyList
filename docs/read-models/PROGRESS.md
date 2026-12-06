@@ -835,6 +835,15 @@
 - Owner inspection. Sign in, open [beta Browse](https://beta.anylist.win/browse?type=movie), and type **Star Wars** on desktop or mobile. Expect one settled grid with **Star Wars** first. Open that title, use Back, and expect the same grid in the same order with no reload of search results. Switching to Series and searching **Chernobyl** returns the Series results. Replacing a search while it loads shows the latest query's results.
 - Next action when the owner asks to resume is to identify the first incomplete milestone in the [plan index](README.md) and review its linked documents and recorded evidence before editing.
 
+## 2.8 People and studios
+
+**Status** In progress. No owner approval is due at this checkpoint.
+
+- Resumed from the [2.7.10 approval](https://github.com/antipixelhd/AnyList/commit/6646af31) with [2.8.1.1](2.8-contributors.md). The reference app is [deployed `c03cd666`](https://github.com/antipixelhd/AnyList/actions/runs/47670064615). Signed-in desktop and mobile direct visits rendered Leonardo DiCaprio's Acting and Staff, Warner Bros. Pictures and Nintendo EPD Games with one separate contributor availability request per visit.
+- The first implementation bounds full Screen editor enrichment to the delivered credit window. A compact membership read keeps counts and filters on the entire eligible career. The route checks include a provider-only tracked credit beyond page one, private notes on the filtered result and the complementary list filter. All 34 contributor detail and principal-credit PostgreSQL checks passed. Disposable migration, scoped Ruff and whitespace passed.
+- The existing benchmark used 250 series credits, 50 ms simulated provider latency and five warm rounds in each policy mode. All 72 pairs kept result fingerprints, counts, response bytes and SQL statement counts. Screen actor warm medians changed from 94.63–104.06 ms to 93.02–101.18 ms. Staff changed from 93.47–100.94 ms to 88.30–94.95 ms. Games controls retained 8–9 reads and zero provider calls. The Screen fixture has few tracked matches, so it establishes parity and bounded editor selection without quantifying transfer savings on large tracked careers.
+- Paired results, browser baseline and PostgreSQL log are archived in `~/.local/share/anylist-stress-evidence/read-models/contributors-6646af31/`, manifest `82b1d34a2dfe13d05f0583b7b887265dfcd7c3fa09962a3e313afee3353170d6`. Next verify the technical checkpoint after deployment, then continue with 2.8.1.2 by reusing the durable combined person evidence and preparing shared local credits.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.

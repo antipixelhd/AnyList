@@ -97,7 +97,6 @@ async def known_works(db, entity, native, kind, viewer):
     rows = []
     media_candidates = defaultdict(list)
     work_identities = defaultdict(dict)
-    own = set(await db.scalars(select(TrackedEntry.media_id).where(TrackedEntry.user_id == viewer.id))) if viewer else set()
     if entity or (kind == 'studio' and native):
         person_ids = studio_entity_ids(native, entity.id if entity else None) if kind == 'studio' else select(CatalogueEntity.id).where(or_(CatalogueEntity.id == entity.id,
             CatalogueEntity.canonical_person_id == entity.id, CatalogueEntity.canonical_company_id == entity.id)).correlate(None)
@@ -126,6 +125,36 @@ async def known_works(db, entity, native, kind, viewer):
         ))).all() if ids else []
         for work_id, media in links:
             media_candidates[work_id].append(media)
+    local = []
+    if native:
+        natives = studio_members(native) if kind == 'studio' else (native,)
+        fields = {"studio": ("studios",), "actor": ("cast",), "staff": ("directors", "writers"),
+                  "person": ("cast", "directors", "writers")}[kind]
+        cached = list(await db.scalars(select(TitleCredits).where(or_(*[
+            getattr(TitleCredits, field).contains([{"id": member}]) for field in fields for member in natives
+        ]))))
+        terms = [(Media.media_type == MediaType(row.media_type)) & (Media.tmdb_id == row.tmdb_id) for row in cached if row.media_type in ("movie", "series")]
+        metadata_field = "production_companies" if kind == "studio" else "created_by"
+        if kind != "actor":
+            terms.extend(Media.tmdb_data[metadata_field].contains([{"id": member}]) for member in natives)
+        local = list(await db.scalars(select(Media).where(Media.media_type.in_((MediaType.movie, MediaType.series)), or_(*terms)))) if terms else []
+    # Only a choice between legacy aliases depends on which local ID the viewer tracks.
+    aliases = set()
+    if viewer:
+        for candidates in media_candidates.values():
+            ids = {media.id for media in candidates}
+            if len(ids) > 1:
+                aliases.update(ids)
+        legacy_ids = defaultdict(set)
+        for media in local:
+            if media.tmdb_id:
+                legacy_ids[media.media_type, media.tmdb_id].add(media.id)
+        for ids in legacy_ids.values():
+            if len(ids) > 1:
+                aliases.update(ids)
+    own = set(await db.scalars(select(TrackedEntry.media_id).where(
+        TrackedEntry.user_id == viewer.id, TrackedEntry.media_id.in_(aliases)))) if aliases else set()
+    if entity or (kind == 'studio' and native):
         for credit, work in credits:
             # Prefer the viewer's actual tracking row over an older metadata alias.
             candidates = sorted(media_candidates[work.id], key=lambda m: (m.id not in own, m.id))
@@ -147,18 +176,7 @@ async def known_works(db, entity, native, kind, viewer):
                 "_credit_role": credit_role,
                 "href": f"https://www.thetvdb.com/dereferrer/{'movie' if work.kind == 'movie' else 'series'}/{ids['tvdb']}" if not media and not ids.get("tmdb") and ids.get("tvdb") else None,
                 "_metadata": data})
-    if native:
-        natives = studio_members(native) if kind == 'studio' else (native,)
-        fields = {"studio": ("studios",), "actor": ("cast",), "staff": ("directors", "writers"),
-                  "person": ("cast", "directors", "writers")}[kind]
-        cached = list(await db.scalars(select(TitleCredits).where(or_(*[
-            getattr(TitleCredits, field).contains([{"id": member}]) for field in fields for member in natives
-        ]))))
-        terms = [(Media.media_type == MediaType(row.media_type)) & (Media.tmdb_id == row.tmdb_id) for row in cached if row.media_type in ("movie", "series")]
-        metadata_field = "production_companies" if kind == "studio" else "created_by"
-        if kind != "actor":
-            terms.extend(Media.tmdb_data[metadata_field].contains([{"id": member}]) for member in natives)
-        local = list(await db.scalars(select(Media).where(Media.media_type.in_((MediaType.movie, MediaType.series)), or_(*terms)))) if terms else []
+    if local:
         by_title = {(row.media_type, row.tmdb_id): row for row in cached}
         for media in sorted(local, key=lambda m: (m.id not in own, m.id)):
             matches = []
@@ -181,6 +199,29 @@ async def known_works(db, entity, native, kind, viewer):
                         "_metadata": {**(media.tmdb_data or {}), "runtime": media.runtime or (media.tmdb_data or {}).get("runtime"),
                                       "adult": media.adult or (media.tmdb_data or {}).get("adult", False)}})
     return rows if kind == "person" else merge_works(rows)
+
+
+async def attach_list_membership(db, viewer, works):
+    """Resolve list status without loading scores, notes or editor state for hidden rows."""
+    if not viewer or not works:
+        return
+    ids = {row['id'] for row in works if row.get('id')}
+    external = {(row['type'], row['tmdb_id']) for row in works if row.get('tmdb_id')}
+    if not ids and not external:
+        return
+    entry = TrackedEntry
+    rows = await db.execute(select(Media.id, Media.media_type, Media.tmdb_id, entry.status)
+        .outerjoin(entry, (entry.user_id == viewer.id) & (entry.media_id == Media.id))
+        .where(or_(Media.id.in_(ids), tuple_(Media.media_type, Media.tmdb_id).in_(external)))
+        .order_by(Media.id))
+    by_id, by_external = {}, {}
+    for identifier, media_type, native, status in rows:
+        by_id[identifier] = (identifier, status)
+        by_external[(media_type.value, native)] = (identifier, status)
+    for work in works:
+        match = by_id.get(work.get('id')) or by_external.get((work['type'], work.get('tmdb_id')))
+        if match:
+            work['id'], work['list_status'] = match
 
 
 def remote_person_works(profile, kind):
@@ -288,7 +329,8 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
                         sort_by="primary_release_date.desc" if media == "movie" else "first_air_date.desc", api_key=provider_key)
                     raw_rows = response.get("results") or []
                     candidates = [remote_work(r, media) for r in raw_rows]
-                    await attach_editor_context(db, viewer, [r for r in candidates if r])
+                    if list_scope == 'out':
+                        await attach_list_membership(db, viewer, [r for r in candidates if r])
                     candidates = [r if r and (r["type"], r["tmdb_id"]) not in known_external
                                   and matches_result_filters(r["_metadata"], r["type"], min_runtime=min_runtime, excluded_genres=excluded_genres)
                                   and anime_visible(r["_metadata"], show_anime)
@@ -529,9 +571,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                      if matches_result_filters(r.get("_metadata") or {}, r["type"], **filters)]
         if kind != 'studio' and filters['excluded_genres']:
             all_known = await exclude_provider_categories(db, all_known, filters['excluded_genres'])
-        for row in all_known + remote:
-            row.update(entry=None, list_status=None, score=None, rating_mode="manual")
-        await attach_editor_context(db, viewer, all_known)
+        await attach_list_membership(db, viewer, all_known)
         list_count = sum(bool(r.get("list_status")) for r in all_known) if viewer else None
         roles = sorted({role for row in all_known for role in row["roles"]}, key=lambda role: (role_order(role), role))
         share_summary = None
@@ -582,6 +622,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 if cursor:
                     raise RuntimeError("Unable to load more studio works") from None
                 notice = "Online metadata is temporarily unavailable. Showing saved information."
+        await attach_editor_context(db, viewer, works)
     links = []
     if native:
         links.append({"label": "TMDB", "href": f"https://www.themoviedb.org/{'company' if kind == 'studio' else 'person'}/{native}"})

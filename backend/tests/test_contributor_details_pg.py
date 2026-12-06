@@ -7,7 +7,9 @@ from sqlalchemy import func, select
 
 import test_statistics_pg as fixture
 from models import GlobalSettings, Media, User
+from models.base import MediaType
 from models.catalogue import CatalogueCredit, CatalogueEntity, CatalogueIdentity
+from models.tracking import TrackedEntry
 
 
 @unittest.skipUnless(fixture.URL, "Requires explicit disposable statistics PostgreSQL")
@@ -450,6 +452,27 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(movies['works']), 1)
         async with self.Session() as db:
             self.assertEqual(await db.scalar(select(func.count()).select_from(Media)), before)
+
+    async def test_provider_only_list_membership_counts_beyond_the_editor_window(self):
+        await self.login()
+        self.key_mock.return_value = 'fixture-key'
+        async with self.Session() as db:
+            db.add_all([Media(media_type=MediaType.movie, tmdb_id=1100 + i, title=f'Work {i}') for i in range(25)])
+            await db.flush()
+            old = await db.scalar(select(Media.id).where(Media.tmdb_id == 1100, Media.media_type == MediaType.movie))
+            db.add(TrackedEntry(user_id=self.user_id, media_id=old, status='planning', notes='Private note'))
+            await db.commit()
+        profile = {'id': 713, 'name': 'Provider-only person', 'combined_credits': {'cast': [
+            {'id': 1100 + i, 'media_type': 'movie', 'title': f'Work {i}', 'release_date': f'{1980 + i}-01-01'}
+            for i in range(25)], 'crew': []}}
+        with patch('core.contributor_details.tmdb.get_person', AsyncMock(return_value=profile)):
+            first = (await self.request(key='tmdb:713')).json()
+            selected = (await self.request(key='tmdb:713', list_scope='in', status='planning')).json()
+            excluded = (await self.request(key='tmdb:713', list_scope='out')).json()
+        self.assertEqual((first['list_count'], first['total'], len(first['works'])), (1, 25, 24))
+        self.assertNotIn(old, {row['id'] for row in first['works']})
+        self.assertEqual([(row['id'], row['entry']['notes']) for row in selected['works']], [(old, 'Private note')])
+        self.assertEqual((excluded['list_count'], excluded['total'], excluded['has_more']), (1, 24, False))
 
     async def test_actor_season_order_is_frozen_across_pages(self):
         from models.screen_appearances import ScreenActorAppearance
