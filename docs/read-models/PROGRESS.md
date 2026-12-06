@@ -868,6 +868,14 @@
 - [Beta deployed `62f39647`](https://github.com/antipixelhd/AnyList/actions/runs/47695488050). Sixty signed-in Chrome checks across the person, actor, studio, birthday directory and Inception pages sampled only the expected visible date formats. The checks covered desktop and mobile, automatic and explicit regions, first navigation with deferred scripts held back, and two reloads at nonzero scroll. Reload positions were retained. Evidence is in `~/.local/share/anylist-stress-evidence/read-models/contributor-dates-62f39647/`, manifest `a18a6d268a867488777818a74fab55e472ca3a38b1750fd0802776250370e953`.
 - Next action is owner reinspection of the Born date on [Leonardo DiCaprio](https://beta.anylist.win/person/tmdb:6193?role=actor) and the credit dates on [Warner Bros. Pictures](https://beta.anylist.win/studio/tmdb:174). Open and refresh each page. The first visible dates should use the viewer's selected or automatic format and stay stable. After explicit person approval, record 2.8.2.1 complete and start 2.8.1.3.
 
+#### Leonardo DiCaprio category investigation
+
+**Status** Investigation complete. The 2.8.2.1 person approval remains pending.
+
+- Signed-in and anonymous beta reads reproduced the three awards credits. The saved TMDB credit has no genres for Critics Choice Awards and supplies Comedy, Family and Kids for Teen Choice Awards. The Oscars has TVDB's Awards Show category. The default screen exclusions do not include any of those positive classifications, and an unclassified credit can appear until more evidence is saved. The Acting view includes credited appearances as Self.
+- The disappearing show is most likely [Faut Voir – L’Hebdo cinéma](https://beta.anylist.win/title/46450). The cached TMDB credit lists DiCaprio as Self – Guest with no genres. Beta first linked the work and saved its TVDB Talk Show category on 2026-12-06 at 21:19 Berlin time. Both current credit reads omit it. The resolver can materialize previously unlinked titles on access, and subsequent credits reads apply the linked category. Golden Globe Awards, which already carries Talk and Reality on the TMDB credit, is also absent.
+- The read-only metadata and API evidence is in `~/.local/share/anylist-stress-evidence/read-models/person-6193-category-investigation/`, manifest `81d1c0fd1da5132aef1acb89000b324f1897d212c642c9439c624055c86643c0`. The owner asked for diagnosis. The next migration action remains the person gate above, with any exclusion-policy change subject to a separate decision.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.
