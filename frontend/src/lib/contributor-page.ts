@@ -1,6 +1,6 @@
 import {mountWorkProgress,workProgress} from './contributor-work-progress';
 import { bindBrowseCardActions, bindBrowseCardTouch, paintBrowseCardState, sameBrowseTitle } from './browse-card-actions';
-import { contributorParams, contributorYear, contributorMediaLabel,contributorCreditScope, workHref, type ContributorPage, type ContributorWork } from './contributor-page-data';
+import { contributorParams, contributorRequestPath, contributorYear, contributorMediaLabel,contributorCreditScope, workHref, type ContributorPage, type ContributorWork } from './contributor-page-data';
 import { editorStore } from './editor-store';
 import { applyResponsiveArtwork } from './responsive-artwork';
 import { prepareBrowsePoster } from './browse-loading';
@@ -337,9 +337,8 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
     }
   };
   const pages=contributorPages<ContributorPage>(requestPage,signal);
-  const initialQuery=new URLSearchParams(params);
-  if(!initialQuery.has('media_type'))initialQuery.set('media_type','all');
-  pages.seed(`/api/proxy/tracking/${root.dataset.endpoint}?${initialQuery}`,structuredClone(data));
+  const pathFor=(query:URLSearchParams)=>contributorRequestPath(root.dataset.endpoint!,query);
+  pages.seed(pathFor(params),structuredClone(data));
   const prediction=createPrediction<ContributorPage>(requestPage,signal);
   let filterRequest:AbortController|undefined,revision=0;
   signal.addEventListener('abort',()=>filterRequest?.abort(),{once:true});
@@ -349,7 +348,7 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
     const query=new URLSearchParams(params);
     query.set('page',String(data.page+1));query.set('source',data.source);
     if(data.next_cursor)query.set('cursor',data.next_cursor);else query.delete('cursor');
-    return `/api/proxy/tracking/${root.dataset.endpoint}?${query}`;
+    return pathFor(query);
   };
   const loadMore=async()=>{
     if(more.disabled||filterRequest||syncing||!data.has_more||signal.aborted)return;
@@ -410,7 +409,7 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
     region.hidden=false;region.inert=true;
     const readSelection=async()=>{
       for(;;){
-        try{return await pages.get(`/api/proxy/tracking/${root.dataset.endpoint}?${query}`,request.signal);}
+        try{return await pages.get(pathFor(query),request.signal);}
         catch(cause){
           if((cause as Error).name!=='AbortError'||signal.aborted||request.signal.aborted)throw cause;
           // Invalidation discarded this snapshot, not the viewer's selection.
@@ -472,7 +471,6 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
   let syncRetry:ReturnType<typeof setTimeout>|undefined,syncFailures=0;
   signal.addEventListener('abort',()=>clearTimeout(syncRetry),{once:true});
   const loading=root.querySelector<HTMLElement>('[data-contributor-loading]')!;
-  const pathFor=(query:URLSearchParams)=>`/api/proxy/tracking/${root.dataset.endpoint}?${query}`;
   const warmSibling=(domain:string)=>{
     if(signal.aborted)return;
     const query=new URLSearchParams(params);

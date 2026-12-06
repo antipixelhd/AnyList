@@ -8,9 +8,10 @@ from datetime import date
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
+from httpx import HTTPStatusError
 from sqlalchemy import String, exists, func, literal, or_, select, tuple_, union_all
 
-from core import settings_store, tmdb, tracking_projection
+from core import contributor_read_model, settings_store, tmdb, tracking_projection
 from core.browse import GENRES, anime_visible
 from core.countries import country_codes
 from core.catalog_search import category_exclusion, result_filters, matches_result_filters
@@ -22,11 +23,12 @@ from core.tracking_editor import attach_editor_context
 from core.studio_groups import studio_root, studio_members, studio_companies, studio_display_name, studio_entity_ids
 from models import Media
 from models.base import MediaType
-from models.catalogue import CatalogueCredit, CatalogueEntity, CatalogueIdentity, CatalogueLegacyLink, ContributorSearch, MetadataSnapshot
+from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueLegacyLink, ContributorSearch, MetadataSnapshot
 from models.title_credits import TitleCredits
 from models.tracking import TrackedEntry
 
 PAGE_SIZE = 24
+SAVED_INFORMATION = 'Online metadata is temporarily unavailable. Showing saved information.'
 
 
 def positive_id(value):
@@ -44,7 +46,7 @@ def public_url(value):
 
 
 def is_actor(credit):
-    return credit.role == "actor" or role_label(credit).casefold() in ACTING
+    return credit.role == 'actor' or role_label(credit).casefold() in ACTING
 
 
 def accepted_role(kind, acting):
@@ -95,18 +97,16 @@ def remote_work(raw, kind, *, acting=None):
 
 async def known_works(db, entity, native, kind, viewer):
     rows = []
+    credits = []
     media_candidates = defaultdict(list)
     work_identities = defaultdict(dict)
     if entity or (kind == 'studio' and native):
         person_ids = studio_entity_ids(native, entity.id if entity else None) if kind == 'studio' else select(CatalogueEntity.id).where(or_(CatalogueEntity.id == entity.id,
             CatalogueEntity.canonical_person_id == entity.id, CatalogueEntity.canonical_company_id == entity.id)).correlate(None)
-        credits = list((await db.execute(select(CatalogueCredit, CatalogueEntity).join(
-            CatalogueEntity, CatalogueEntity.id == CatalogueCredit.work_id).where(
-            CatalogueCredit.contributor_id.in_(person_ids), CatalogueEntity.kind.in_(("movie", "series")),
-        ).order_by(CatalogueEntity.id, CatalogueCredit.id))).all())
-        credits = [(c, w) for c, w in credits if (c.role == "producer" if kind == "studio" else
-                   accepted_role(kind, is_actor(c)) and work_credit(role_label(c), c.character_label if is_actor(c) else None))]
-        ids = {w.id for _, w in credits}
+        credits = await contributor_read_model.local_credit_facts(db, person_ids, studio=kind == 'studio',
+            person_id=entity.id if kind != 'studio' else None)
+        credits = [fact for fact in credits if accepted_role(kind, fact['role'] == 'actor')]
+        ids = {fact['id'] for fact in credits}
         identities = list(await db.scalars(select(CatalogueIdentity).where(
             CatalogueIdentity.entity_id.in_(ids), CatalogueIdentity.namespace.in_(("tmdb.movie", "tmdb.series", "tvdb.movie", "tvdb.series")),
         ))) if ids else []
@@ -117,9 +117,14 @@ async def known_works(db, entity, native, kind, viewer):
                 work_identities[identity.entity_id][provider] = native_id
                 terms.append((Media.media_type == MediaType(media_type)) & (getattr(Media, provider + "_id") == native_id))
         mapped = list(await db.scalars(select(Media).where(or_(*terms)).order_by(Media.id))) if terms else []
+        mapped_by_identity = defaultdict(list)
+        for media in mapped:
+            for provider in ('tmdb', 'tvdb'):
+                if (identifier := getattr(media, provider + '_id')) is not None:
+                    mapped_by_identity[media.media_type.value, provider, str(identifier)].append(media)
         for identity in identities:
             provider, media_type = identity.namespace.split(".")
-            media_candidates[identity.entity_id].extend(m for m in mapped if m.media_type.value == media_type and str(getattr(m, provider + "_id")) == identity.external_id)
+            media_candidates[identity.entity_id].extend(mapped_by_identity[media_type, provider, identity.external_id])
         links = (await db.execute(select(CatalogueLegacyLink.entity_id, Media).join(Media, Media.id == CatalogueLegacyLink.media_id).where(
             CatalogueLegacyLink.entity_id.in_(ids), Media.media_type.in_((MediaType.movie, MediaType.series)),
         ))).all() if ids else []
@@ -154,28 +159,26 @@ async def known_works(db, entity, native, kind, viewer):
                 aliases.update(ids)
     own = set(await db.scalars(select(TrackedEntry.media_id).where(
         TrackedEntry.user_id == viewer.id, TrackedEntry.media_id.in_(aliases)))) if aliases else set()
-    if entity or (kind == 'studio' and native):
-        for credit, work in credits:
-            # Prefer the viewer's actual tracking row over an older metadata alias.
-            candidates = sorted(media_candidates[work.id], key=lambda m: (m.id not in own, m.id))
-            media = candidates[0] if candidates else None
-            data = merge_work_metadata(work.attributes or {}, media.tmdb_data or {} if media else {})
-            if media and media.runtime:
-                data["runtime"] = media.runtime
-            if media and media.adult:
-                data["adult"] = True
-            ids = work_identities[work.id]
-            credit_role = "actor" if is_actor(credit) else "staff"
-            rows.append({"key": f"catalogue:{work.id}", "id": media.id if media else None,
-                "tmdb_id": ids.get("tmdb") or (media.tmdb_id if media else None), "type": work.kind,
-                "title": work.name, "poster": poster(work.image_url or (media.poster_path if media else None)),
-                "backdrop": poster(media.backdrop_path if media else data.get("backdrop_path")),
-                "release_date": data.get("release_date") or data.get("first_air_date") or (media.release_date if media else None),
-                "year": (data.get("release_date") or data.get("first_air_date") or (media.release_date if media else "") or "")[:4],
-                "roles": [role_label(credit)], "characters": [credit.character_label] if credit_role == "actor" and credit.character_label else [],
-                "_credit_role": credit_role,
-                "href": f"https://www.thetvdb.com/dereferrer/{'movie' if work.kind == 'movie' else 'series'}/{ids['tvdb']}" if not media and not ids.get("tmdb") and ids.get("tvdb") else None,
-                "_metadata": data})
+    for credit in credits:
+        work_id = credit['id']
+        kind_of_work = credit['kind']
+        # Prefer the viewer's actual tracking row over an older metadata alias.
+        media = min(media_candidates[work_id], key=lambda m: (m.id not in own, m.id), default=None)
+        data = merge_work_metadata(credit['attributes'], (media.tmdb_data or {}) if media else {})
+        if media and media.runtime:
+            data['runtime'] = media.runtime
+        if media and media.adult:
+            data['adult'] = True
+        ids = work_identities[work_id]
+        release = data.get('release_date') or data.get('first_air_date') or (media.release_date if media else None)
+        rows.append({'key': f'catalogue:{work_id}', 'id': media.id if media else None,
+            'tmdb_id': ids.get('tmdb') or (media.tmdb_id if media else None), 'type': kind_of_work,
+            'title': credit['name'], 'poster': poster(credit['image'] or (media.poster_path if media else None)),
+            'backdrop': poster(media.backdrop_path if media else data.get('backdrop_path')),
+            'release_date': release, 'year': (release or '')[:4],
+            'roles': credit['roles'], 'characters': credit['characters'], '_credit_role': credit['role'],
+            'href': f"https://www.thetvdb.com/dereferrer/{kind_of_work}/{ids['tvdb']}" if not media and not ids.get('tmdb') and ids.get('tvdb') else None,
+            '_metadata': data})
     if local:
         by_title = {(row.media_type, row.tmdb_id): row for row in cached}
         for media in sorted(local, key=lambda m: (m.id not in own, m.id)):
@@ -226,6 +229,8 @@ async def attach_list_membership(db, viewer, works):
 
 def remote_person_works(profile, kind):
     credits = profile.get("combined_credits") or {}
+    if not isinstance(credits, dict):
+        return []
     rows = []
     for role in PERSON_ROLES if kind == "person" else (kind,):
         acting = role == 'actor'
@@ -437,27 +442,33 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             legacy = await db.scalar(select(Media).where(Media.media_type == MediaType.person, Media.tmdb_id == native).order_by(Media.id).limit(1))
     if legacy:
         attrs = {**(legacy.tmdb_data or {}), **attrs}
-    profile = {}
-    remote = []
-    notice = None
-    provider_key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1) if native or not games else None
+    prepare_person = contributor_read_model.enabled() and native and kind != 'studio' and not games
+    prepared_profile, profile_pending = (await contributor_read_model.person_profile(
+        db, native, kind, viewer, refresh=not sharing) if prepare_person else (None, False))
+    # A provider-only URL still needs a synchronous way to resolve its identity.
+    profile_pending = profile_pending and bool(entity or legacy or local)
+    profile = prepared_profile or {}
+    notice = SAVED_INFORMATION if profile_pending else None
     # A Games portfolio already has its own source identity and profile. Do not
     # hold its first usable cards behind an unrelated TMDB profile request.
     saved_game_identity = games and entity and (kind=='studio' or any(row.namespace=='imdb.person' for row in identities))
-    if native and provider_key and not saved_game_identity:
+    provider_key = (await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
+                    if native and not prepared_profile and not saved_game_identity and not profile_pending else None)
+    if provider_key:
         try:
             async with asyncio.timeout(12):
                 profile = await (tmdb.get_company(native, api_key=provider_key) if kind == "studio" else (tmdb.get_person_profile if games else tmdb.get_person)(native, api_key=provider_key))
                 # Reject an unexpected provider response rather than borrowing another person's data.
                 if positive_id(profile.get("id")) != native:
                     raise ValueError("Provider identity mismatch")
-                if kind != "studio" and not games:
-                    remote = remote_person_works(profile, kind)
-        except Exception:
+        except Exception as error:
             if profile and positive_id(profile.get("id")) != native:
                 profile = {}
-            notice = "Online metadata is temporarily unavailable. Showing saved information."
-    if kind!='studio' and native and profile and not sharing:
+            notice = SAVED_INFORMATION
+            rejected_key = isinstance(error, HTTPStatusError) and error.response.status_code in (401, 403)
+            if prepare_person and not sharing and not rejected_key:
+                await contributor_read_model.queue_person_profile(db, native, viewer)
+    if kind!='studio' and native and profile and not prepared_profile and not sharing:
         from core.person_identities import verified_tmdb_person
         from core.catalogue import IdentityConflict
         # Reuse the already requested profile's explicit external identifier.
@@ -475,6 +486,9 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                     if not games:local=await known_works(db,entity,native,kind,viewer)
                     await db.commit()
             except IdentityConflict:pass  # Useful profile/works survive conflicting identifiers.
+    if prepare_person and profile and not prepared_profile and not sharing:
+        await contributor_read_model.remember_person_profile(db, native, profile)
+    remote = remote_person_works(profile, kind) if kind != 'studio' and not games else []
     if games and kind!='studio' and entity:
         ids=[row.external_id for row in identities if row.namespace=='imdb.person']
         if len(ids)==1:
@@ -621,7 +635,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             except Exception:
                 if cursor:
                     raise RuntimeError("Unable to load more studio works") from None
-                notice = "Online metadata is temporarily unavailable. Showing saved information."
+                notice = SAVED_INFORMATION
         await attach_editor_context(db, viewer, works)
     links = []
     if native:

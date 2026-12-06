@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import vm from 'node:vm';
 import {contributorPages} from '../src/lib/contributor-pages.ts';
+import {contributorRequestPath} from '../src/lib/contributor-page-data.ts';
 
 const domain=query=>query.get('media_type')==='game'?'game':'movies-series';
 const retainedKey=query=>`${query.get('role')||''}:${domain(query)}`;
@@ -16,11 +17,11 @@ test('a failed replacement filter restores pagination and ignores the older page
   const region={setAttribute(){},removeAttribute(){}};
   const data={has_more:true,page:1,source:'provider',list_count:null};
   const context=vm.createContext({
-    Error,URL,URLSearchParams,AbortController,DOMException,structuredClone,FormData:class {forEach(){}},
+    Error,URL,URLSearchParams,AbortController,DOMException,structuredClone,FormData:class {forEach(fn){fn('movie','media_type');}},
     switchView:Object.assign(apply=>apply(),{cancel(){}}),worksMotion:{cancel(){}},replaceContributorSelection:(_region,apply)=>apply(),syncDomainFields(){},paintListButton(){},signal:new AbortController().signal,writeVersion:0,gameEdits:new Map(),syncing:false,syncAgain:false,loading:{hidden:true},
     root:{dataset:{endpoint:'people/1'},querySelector:()=>({addEventListener(){}})},
     contributorSourceRefresh:()=>({update(){},stop(){}}),
-    contributorPages,updateEmpty(){},
+    contributorPages,contributorRequestPath,updateEmpty(){},
     form:{action:'https://example.test/person/1',querySelectorAll:()=>[],addEventListener:(name,handler)=>{handlers[name]=handler;}},
     document:{addEventListener(){}},region,more,data,items:new Map(),cancelEpisodeCredits:undefined,
     error:{hidden:true},params:new URLSearchParams(),
@@ -58,7 +59,7 @@ test('a game filter read waits for pending writes and retries stale membership/c
   const context=vm.createContext({document,DOMException,Error,URLSearchParams,Set,Map,Promise,structuredClone,
     root:{dataset:{endpoint:'contributors/actor/1'},querySelector:()=>null},switchView:Object.assign(apply=>apply(),{cancel(){}}),worksMotion:{cancel(){}},replaceContributorSelection:(_region,apply)=>apply(),syncDomainFields(){},paintListButton(){},signal:new AbortController().signal,data:{},params:new URLSearchParams(),
     contributorSourceRefresh:()=>({update(){},stop(){}}),
-    contributorPages,
+    contributorPages,contributorRequestPath,
     writeVersion:0,gameEdits:new Map([[8,{}]]),items:new Map(),
     editorStore:{hasPendingSubject:subject=>pendingWrites.has(subject.catalogue_id),invalidateSubject:subject=>invalidated.push(subject.catalogue_id)},
     fetch:()=>new Promise(resolve=>network.push(resolve)),
@@ -110,6 +111,7 @@ test('cache invalidation during a tab switch retries the selected domain instead
     switchView:Object.assign(apply=>apply(),{cancel(){}}),worksMotion:{cancel(){}},replaceContributorSelection:(_region,apply)=>apply(),syncDomainFields(){},paintListButton(){},domain,retainedKey,retained:new Map(),retainCurrent:false,syncing:false,signal:lifetime.signal,pages,root,revision:0,filterRequest:undefined,prediction:{cancel(){}},cancelEpisodeCredits:undefined,isPerson:true,
     form:{action:'https://example.test/person/1',querySelector:()=>node,querySelectorAll:()=>[],addEventListener:(name,handler)=>handlers[name]=handler},
     FormData:class{forEach(fn){fn('game','media_type');}},contributorParams:query=>query,
+    pathFor:query=>contributorRequestPath(root.dataset.endpoint,query),
     params:new URLSearchParams('media_type=all'),data:{kind:'actor',list_count:0},
     scrollY:0,region:{childNodes:[],hidden:false,setAttribute(){},removeAttribute(){},replaceChildren(){}},items:new Map(),
     error:{hidden:true},sourceRefresh:{update(){}},more:{},requestedView:'timeline',

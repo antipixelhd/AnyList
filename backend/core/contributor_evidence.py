@@ -30,6 +30,9 @@ VERSION = 3
 log = logging.getLogger(__name__)
 _wake = asyncio.Event()
 _summary_cache = tmdb._TTLCache(maxsize=512)
+PERSON_PROFILE_FIELDS = ('id', 'name', 'imdb_id', 'profile_path', 'biography', 'birthday',
+                         'deathday', 'place_of_birth', 'known_for_department',
+                         'also_known_as', 'origin_country', 'country', 'homepage')
 
 
 def now():
@@ -126,7 +129,7 @@ async def verification_policy(db, viewer):
 
 
 async def cached_evidence(db, jobs, viewer_id, *, enqueue=True, summaries=None, established=None,
-                          skip_settled_initial=False):
+                          skip_settled_initial=False, recent_failure=False):
     """Read headers once, uncached payloads only, and admit bounded refresh work."""
     if not jobs:
         if established:await established({})
@@ -174,7 +177,7 @@ async def cached_evidence(db, jobs, viewer_id, *, enqueue=True, summaries=None, 
                 shapes.setdefault(requested, []).append(key)
         projections = [(tuple_(table.kind, table.native_id, table.variant).in_(keys),
             table.payload.op('-')(array(sorted({'cast', 'crew', 'works', 'person_identity',
-                'domain_availability'} - requested)))) for requested, keys in shapes.items()]
+                'domain_availability', 'person_profile'} - requested)))) for requested, keys in shapes.items()]
         payload = case(*projections, else_=table.payload) if projections else table.payload
         payloads.update({(kind, native, variant): payload for kind, native, variant, payload in await db.execute(
             select(table.kind, table.native_id, table.variant, payload).where(
@@ -190,9 +193,10 @@ async def cached_evidence(db, jobs, viewer_id, *, enqueue=True, summaries=None, 
            (key not in existing and (not skip_settled_initial or key not in settled)) or
            (key in existing and
             (existing[key].expires_at is None or existing[key].expires_at <= current or
+             (recent_failure and not existing[key].attempts and not (payloads.get(key) or {}).get('person_profile')) or
              (key not in settled and (payloads.get(key) or {}).get('complete') is False and existing[key].attempts == 0
               and existing[key].next_attempt_at is None))
-            and (existing[key].next_attempt_at is None or existing[key].next_attempt_at <= current)
+            and (existing[key].next_attempt_at is None or not recent_failure and existing[key].next_attempt_at <= current)
             and (existing[key].lease_until is None or existing[key].lease_until <= current))]
     active = [key for key, row in existing.items()
               if row.next_attempt_at is not None and row.next_attempt_at <= current + timedelta(seconds=8)]
@@ -209,16 +213,22 @@ async def cached_evidence(db, jobs, viewer_id, *, enqueue=True, summaries=None, 
             count = await db.scalar(select(func.count()).select_from(table).where(table.next_attempt_at.is_not(None)))
             due = sorted(due,key=lambda key:key in settled)[:max(0, MAX_PENDING - count)]
             if due:
+                scheduled = current + timedelta(seconds=60) if recent_failure else current
+                failed = {'attempts': 1} if recent_failure else {}
+                unscheduled = table.next_attempt_at.is_(None)
+                missing_profile = ((table.attempts == 0) & table.payload['person_profile'].astext.is_(None)
+                                   if recent_failure else False)
                 statement = insert(table).values([dict(kind=k[0], native_id=k[1], variant=k[2], config=jobs[k],
-                    requested_by=viewer_id, next_attempt_at=current) for k in due])
+                    requested_by=viewer_id, next_attempt_at=scheduled, **failed) for k in due])
                 await db.execute(statement.on_conflict_do_update(
                     index_elements=['kind', 'native_id', 'variant'],
-                    set_={'next_attempt_at':current, 'requested_by':viewer_id},
-                    where=(table.expires_at.is_(None) | (table.expires_at <= current) |
+                    set_={'next_attempt_at':scheduled, 'requested_by':viewer_id,
+                          **({'attempts': func.greatest(table.attempts, 1)} if recent_failure else {})},
+                    where=(table.expires_at.is_(None) | (table.expires_at <= current) | missing_profile |
                            (table.payload['complete'].as_boolean().is_(False) & (table.attempts == 0) &
                             table.next_attempt_at.is_(None))) &
                           (table.lease_until.is_(None) | (table.lease_until <= current)) &
-                          (table.next_attempt_at.is_(None) | (table.next_attempt_at <= current))))
+                          (unscheduled if recent_failure else unscheduled | (table.next_attempt_at <= current))))
             await db.commit()
             _wake.set()
     if established:
@@ -285,20 +295,30 @@ async def local_evidence(db, rows, section, filters, show_anime, *, limit=8):
     return {f'catalogue:{identity}': {'works': 1, 'latest': ''} for identity in matches}
 
 
+async def person_evidence(profile, native):
+    credits = profile.get('combined_credits')
+    if profile.get('id') != native or not isinstance(credits, dict) or not all(
+        isinstance(credits.get(field), list) for field in ('cast', 'crew')
+    ):
+        raise ValueError('Incomplete person credits')
+    from core.contributor_availability import person_domains
+    from core.screen_appearance_backfill import appearance_candidates
+    payload = {'cast': credits['cast'], 'crew': credits['crew'], 'complete': True,
+               'person_identity': {key: profile.get(key) for key in ('id', 'name', 'imdb_id', 'profile_path')},
+               'appearance_candidates': appearance_candidates(credits['cast']),
+               'domain_availability': await asyncio.to_thread(person_domains, credits)}
+    if isinstance(profile.get('name'), str) and profile['name'].strip():
+        payload['person_profile'] = {field: profile[field] for field in PERSON_PROFILE_FIELDS if field in profile}
+    return payload
+
+
+def evidence_expiry(payload):
+    return now() + timedelta(days=7 if any(payload.get(k) for k in ('works', 'cast', 'crew')) else 1)
+
+
 async def load_evidence(job, api_key):
     if job['kind'] == 'person':
-        profile = await tmdb.get_person(job['native_id'], api_key=api_key)
-        if profile.get('id') != job['native_id'] or not isinstance(profile.get('combined_credits'), dict):
-            raise ValueError('Incomplete person credits')
-        credits = profile['combined_credits']
-        if not isinstance(credits.get('cast'), list) or not isinstance(credits.get('crew'), list):
-            raise ValueError('Incomplete person credits')
-        from core.contributor_availability import person_domains
-        from core.screen_appearance_backfill import appearance_candidates
-        return {'cast':credits['cast'], 'crew':credits['crew'], 'complete':True,
-                'person_identity':{key:profile.get(key) for key in ('id','name','imdb_id','profile_path')},
-                'appearance_candidates': appearance_candidates(credits['cast']),
-                'domain_availability':await asyncio.to_thread(person_domains,credits)}
+        return await person_evidence(await tmdb.get_person(job['native_id'], api_key=api_key), job['native_id'])
     config = job['config']
     if config.get('scope')=='domain_availability':
         async def domain(kind):
@@ -396,7 +416,7 @@ async def run_batch(factory=AsyncSessionLocal):
                     value = work_summary(payload, 'studio', policy['studio_filters'], policy['show_anime'])
                     continuation = not (value and value['works'])
             values = dict(payload=payload, attempts=0,
-                expires_at=now() + timedelta(days=7 if any(payload.get(k) for k in ('works', 'cast', 'crew')) else 1),
+                expires_at=evidence_expiry(payload),
                 # Finish unresolved checks without waiting for a client poll.
                 # Useful samples park; a stricter later viewer can resume them.
                 next_attempt_at=now() if continuation else None)

@@ -1,14 +1,21 @@
 """Real PostgreSQL contributor identity, private state and timeline pagination tests."""
 
+import asyncio
 import unittest
+from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy import func, select
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import func, select, update
 
 import test_statistics_pg as fixture
+from core.contributor_evidence import evidence_key, now as evidence_now
+from core.read_models import DocumentKey, read_document
+from migrations.versions import mt108_read_model_foundation, mt132_screen_contributor_credits
 from models import GlobalSettings, Media, User
 from models.base import MediaType
-from models.catalogue import CatalogueCredit, CatalogueEntity, CatalogueIdentity
+from models.catalogue import CatalogueCredit, CatalogueEntity, CatalogueIdentity, ContributorEvidence
 from models.tracking import TrackedEntry
 
 
@@ -368,6 +375,12 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         await fixture.StatisticsDatabaseTests.asyncSetUp(self)
+        def migrate(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                mt108_read_model_foundation.upgrade()
+                mt132_screen_contributor_credits.upgrade()
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
         self.result_policy = patch('core.contributor_details.result_filters', AsyncMock(return_value={'min_runtime':0,'excluded_genres':[]}))
         self.result_policy.start()
         self.addCleanup(self.result_policy.stop)
@@ -386,6 +399,161 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
 
     async def request(self, kind='actor', key=None, **params):
         return await self.client.get(f'/tracking/contributors/{kind}/{key or "catalogue:" + str(self.person_id)}', params=params)
+
+    async def test_prepared_person_credits_follow_moves_and_work_edits_offline(self):
+        async with self.Session() as db:
+            old = CatalogueEntity(kind='person', name='Old contributor')
+            new = CatalogueEntity(kind='person', name='New contributor')
+            work = CatalogueEntity(kind='movie', name='Original work')
+            db.add_all([old, new, work])
+            await db.flush()
+            db.add_all([CatalogueIdentity(entity_id=old.id, namespace='tmdb.person', external_id='1811', source='tmdb'),
+                        CatalogueIdentity(entity_id=new.id, namespace='tmdb.person', external_id='1812', source='tmdb')])
+            credit = CatalogueCredit(work_id=work.id, contributor_id=old.id,
+                provider='tmdb', source_key='credit', role='actor', character_label='Lead')
+            db.add(credit)
+            await db.commit()
+            old_id, new_id, work_id, credit_id = old.id, new.id, work.id, credit.id
+
+        async def titles(entity_id):
+            result = await self.request(key=f'catalogue:{entity_id}')
+            return result.status_code, [work['title'] for work in result.json().get('works', [])]
+
+        self.key_mock.return_value = 'fixture-provider'
+        offline = AsyncMock(side_effect=RuntimeError('offline'))
+        patcher = patch('core.contributor_details.tmdb.get_person', offline)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        key = DocumentKey('screen_contributor', str(old_id), 'credits', 1)
+        self.assertEqual(await titles(old_id), (200, ['Original work']))
+        self.assertEqual(await titles(old_id), (200, ['Original work']))
+        self.assertEqual(await titles(new_id), (200, []))
+        self.assertEqual(offline.await_count, 2)
+        async with self.Session() as db:
+            document = await read_document(db, key, allow_stale=False)
+            self.assertEqual(document.payload['works'][0]['characters'], ['Lead'])
+            (await db.get(CatalogueCredit, credit_id)).contributor_id = new_id
+            await db.commit()
+            self.assertIsNone(await read_document(db, key, allow_stale=False))
+        self.assertEqual(await titles(old_id), (200, []))
+        self.assertEqual(await titles(new_id), (200, ['Original work']))
+        async with self.Session() as db:
+            (await db.get(CatalogueEntity, work_id)).name = 'Corrected work'
+            await db.commit()
+        self.assertEqual(await titles(new_id), (200, ['Corrected work']))
+        async with self.Session() as db:
+            (await db.get(CatalogueEntity, new_id)).canonical_person_id = old_id
+            await db.commit()
+        self.assertEqual(await titles(old_id), (200, ['Corrected work']))
+        self.assertEqual(await titles(new_id), (200, ['Corrected work']))
+        async with self.Session() as db:
+            await db.delete(await db.get(CatalogueCredit, credit_id))
+            await db.commit()
+        self.assertEqual(await titles(old_id), (200, []))
+
+    async def test_complete_provider_profile_survives_provider_outage(self):
+        profile = {'id': 711, 'name': 'Prepared person', 'imdb_id': 'nm711',
+                   'biography': 'Saved biography', 'profile_path': None, 'combined_credits': {
+                       'cast': [{'id': 1711, 'title': 'First film', 'media_type': 'movie'}], 'crew': []}}
+        self.key_mock.return_value = 'fixture-provider'
+        with patch('core.contributor_details.tmdb.get_person', AsyncMock(return_value=profile)) as fetch:
+            initial = await self.request('person', 'tmdb:711')
+            fetch.assert_awaited_once()
+        self.assertEqual(initial.status_code, 200, initial.text)
+        self.assertEqual(initial.json()['description'], 'Saved biography')
+        self.assertIsNone(initial.json()['image'])
+        self.assertTrue(initial.json()['key'].startswith('catalogue:'))
+        self.key_mock.reset_mock()
+        with patch('core.contributor_details.tmdb.get_person', AsyncMock(side_effect=RuntimeError)) as fetch:
+            repeated = await self.request('person', initial.json()['key'])
+            fetch.assert_not_awaited()
+        self.key_mock.assert_not_awaited()
+        self.assertEqual(repeated.json(), initial.json())
+        async with self.Session() as db:
+            await db.execute(update(ContributorEvidence).where(ContributorEvidence.native_id == 711)
+                             .values(expires_at=evidence_now() - timedelta(seconds=1)))
+            await db.commit()
+        with patch('core.contributor_details.tmdb.get_person', AsyncMock(side_effect=RuntimeError)) as fetch:
+            due = await asyncio.gather(*(self.request('person', 'tmdb:711') for _ in range(3)))
+            self.assertTrue(all(result.json() == initial.json() for result in due))
+            fetch.assert_not_awaited()
+        async with self.Session() as db:
+            scheduled = await db.scalar(select(ContributorEvidence.next_attempt_at).where(ContributorEvidence.native_id == 711))
+        self.assertIsNotNone(scheduled)
+
+    async def test_credit_insert_during_alias_move_versions_the_new_career(self):
+        async with self.Session() as db:
+            old = CatalogueEntity(kind='person', name='Old contributor')
+            new = CatalogueEntity(kind='person', name='New contributor')
+            alias = CatalogueEntity(kind='person', name='Alias')
+            work = CatalogueEntity(kind='movie', name='Concurrent credit')
+            db.add_all([old, new, alias, work])
+            await db.flush()
+            alias.canonical_person_id = old.id
+            db.add(CatalogueIdentity(entity_id=new.id, namespace='tmdb.person', external_id='1814', source='tmdb'))
+            new_id, alias_id, work_id = new.id, alias.id, work.id
+            await db.commit()
+        url = f'catalogue:{new_id}'
+        self.assertEqual((await self.request(key=url)).json()['works'], [])
+        async with self.Session() as reparent, self.Session() as insert:
+            (await reparent.get(CatalogueEntity, alias_id)).canonical_person_id = new_id
+            await reparent.flush()
+            insert.add(CatalogueCredit(work_id=work_id, contributor_id=alias_id, provider='tmdb',
+                source_key='concurrent', role='actor'))
+            added = asyncio.create_task(insert.flush())
+            await asyncio.wait({added}, timeout=.2)
+            await reparent.commit()
+            await added
+            rebuilding = asyncio.create_task(self.request(key=url))
+            await asyncio.wait({rebuilding}, timeout=.2)
+            await insert.commit()
+            self.assertEqual((await rebuilding).status_code, 200)
+        current = (await self.request(key=url)).json()
+        self.assertEqual([row['title'] for row in current['works']], ['Concurrent credit'])
+        for kind, expected in (('book', []), ('movie', ['Concurrent credit'])):
+            async with self.Session() as db:
+                (await db.get(CatalogueEntity, work_id)).kind = kind
+                await db.commit()
+            self.assertEqual([row['title'] for row in (await self.request(key=url)).json()['works']], expected)
+
+    async def test_old_evidence_backs_off_one_viewer_without_blocking_another(self):
+        await self.login()
+        key, config = evidence_key('person', 1813, {}, True)
+        async with self.Session() as db:
+            other = User(email='contributor-two@example.test', username='contributor-two', api_key='other-fixture')
+            db.add(other)
+            db.add(CatalogueIdentity(entity_id=self.person_id, namespace='tmdb.person', external_id='1813', source='tmdb'))
+            db.add(ContributorEvidence(kind=key[0], native_id=key[1], variant=key[2], config=config,
+                expires_at=evidence_now() + timedelta(days=1), payload={'complete': True, 'cast': [], 'crew': []}))
+            await db.commit()
+        profile = {'id': 1813, 'name': 'Prepared person', 'biography': 'Online biography',
+                   'combined_credits': {'cast': [], 'crew': []}}
+        self.key_mock.side_effect = lambda _db, user_id: 'first-key' if user_id == self.user_id else 'second-key'
+        recovered = False
+
+        async def provider(native, api_key):
+            if api_key == 'first-key' or not recovered:
+                raise TimeoutError('Credential unavailable')
+            return profile
+
+        with patch('core.contributor_details.tmdb.get_person', AsyncMock(side_effect=provider)) as fetch:
+            first = (await self.request()).json()
+            self.assertEqual(first, (await self.request()).json())
+            fetch.assert_awaited_once_with(1813, api_key='first-key')
+            async with self.Session() as db:
+                await db.execute(update(ContributorEvidence).where(ContributorEvidence.native_id == 1813)
+                                 .values(attempts=5, expires_at=evidence_now() + timedelta(hours=6), next_attempt_at=None))
+                await db.commit()
+            self.viewer = other
+            self.assertEqual((await self.request()).status_code, 200)
+            async with self.Session() as db:
+                scheduled = await db.scalar(select(ContributorEvidence.next_attempt_at).where(ContributorEvidence.native_id == 1813))
+                self.assertIsNone(scheduled)
+            recovered = True
+            second = (await self.request()).json()
+            self.assertEqual(second['description'], 'Online biography')
+            self.assertIsNone(second['notice'])
+            self.assertEqual(fetch.await_count, 3)
 
     async def test_viewer_state_is_private_and_anonymous_filters_require_login(self):
         self.viewer = None
@@ -752,13 +920,12 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(data['works'][0]['characters']), {'One','Two'})
             self.assertNotIn('Official website', [link['label'] for link in data['links']])
             self.assertEqual((await self.request('staff', 'tmdb:77')).json()['works'][0]['roles'], ['Director'])
-        with patch('core.contributor_details.tmdb.get_person', AsyncMock(return_value={**profile, 'id': 88})):
-            # Verified person identity now survives a later provider mismatch;
-            # do not borrow that mismatched response's profile or works.
+        with patch('core.contributor_details.tmdb.get_person', AsyncMock(return_value={**profile, 'id': 88})) as fetch:
             cached=await self.request(key='tmdb:77')
             self.assertEqual(cached.status_code,200)
             self.assertEqual(cached.json()['name'],'Real Person')
-            self.assertEqual(cached.json()['works'],[])
+            self.assertEqual(cached.json()['works'], data['works'])
+            fetch.assert_not_awaited()
         with patch('core.contributor_details.tmdb.get_person', AsyncMock(return_value=profile)):
             self.assertEqual((await self.request(key='tmdb:88')).status_code,404)
         async with self.Session() as db:

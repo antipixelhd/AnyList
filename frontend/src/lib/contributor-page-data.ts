@@ -57,6 +57,12 @@ export function contributorParams(search: URLSearchParams, signedIn: boolean) {
   if (search.get('source') === 'local' || search.get('source') === 'provider') params.set('source', search.get('source')!);
   return params;
 }
+export function contributorRequestPath(endpoint: string, query: URLSearchParams) {
+  const params = new URLSearchParams(query);
+  params.set('media_type', params.get('media_type') || 'all');
+  params.sort();
+  return `/api/proxy/tracking/${endpoint}?${params}`;
+}
 export function contributorYear(work: Pick<ContributorWork, 'release_date' | 'year'>) {
   const year = (work.release_date || work.year || '').slice(0,4);
   return /^[0-9]{4}$/.test(year) ? year : 'Undated';

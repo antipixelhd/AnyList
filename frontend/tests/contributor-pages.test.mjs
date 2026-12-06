@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { contributorParams, contributorYear,contributorCreditScope, workHref } from '../src/lib/contributor-page-data.ts';
+import { contributorParams, contributorRequestPath, contributorYear,contributorCreditScope, workHref } from '../src/lib/contributor-page-data.ts';
 
 test('confirmed child credits label the source and retain the parent game destination',()=>{
   const game={id:12,type:'game',title:'Warframe',credit_sources:[{kind:'update',title:'Warframe: Tau'}]};
@@ -42,6 +42,17 @@ test('game works remain a separate domain and explicit movie/series choices surv
 });
 
 import {contributorPages} from '../src/lib/contributor-pages.ts';
+
+test('returning to the server-rendered tab reuses its private snapshot', async () => {
+  const pages = contributorPages(async () => { throw new Error('Already loaded'); }, new AbortController().signal);
+  const endpoint = 'contributors/person/tmdb%3A6193';
+  const initial = new URLSearchParams('role=actor');
+  pages.seed(contributorRequestPath(endpoint, initial), 'initial works');
+  assert.equal(await pages.get(contributorRequestPath(endpoint, new URLSearchParams('media_type=all&role=actor'))), 'initial works');
+  assert.equal(initial.toString(), 'role=actor');
+  assert.notEqual(contributorRequestPath(endpoint, initial),
+    contributorRequestPath(endpoint, new URLSearchParams('role=actor&list_scope=in')));
+});
 
 test('warming the sibling tab shares its in-flight read with a click and keeps domains independent',async()=>{
   const controller=new AbortController(),calls=[];
