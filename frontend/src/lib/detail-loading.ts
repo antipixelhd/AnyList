@@ -92,31 +92,3 @@ export function fillDetailLoading(root:HTMLElement,hint:DetailHint){
   if(posterURL){const artwork=responsiveArtwork(posterURL,{size:'w500',sizes:'(max-width:650px) 108px, (max-width:900px) 170px, (max-width:1100px) 190px, 210px'});if(artwork?.srcset)poster.srcset=artwork.srcset;if(artwork?.sizes)poster.sizes=artwork.sizes;poster.src=artwork?.src||posterURL;poster.hidden=!poster.complete||!poster.naturalWidth;}
   if(backdropURL){backdrop.src=detailHeroArtwork(backdropURL)?.src||backdropURL;backdrop.hidden=!backdrop.complete||!backdrop.naturalWidth;}
 }
-export function detailLoadingFrame(hint:DetailHint,doc:Document=document){
-  const root=doc.querySelector<HTMLTemplateElement>('[data-detail-loading-template]')!.content.firstElementChild!.cloneNode(true) as HTMLElement;
-  fillDetailLoading(root,hint);return root;
-}
-/** A content-only preview preserves the outgoing document's geometry/history. */
-export function mountRoutePreview(host:HTMLElement,hint:DetailHint,url:URL,signal:AbortSignal){
-  if(signal.aborted)return ()=>{};
-  let clear:()=>void=()=>{};
-  const timer=setTimeout(()=>{clear=showRoutePreview(host,hint,url,signal);},150);
-  const cancel=()=>{clearTimeout(timer);clear();};
-  signal.addEventListener('abort',cancel,{once:true});
-  return ()=>{signal.removeEventListener('abort',cancel);cancel();};
-}
-
-function showRoutePreview(host:HTMLElement,hint:DetailHint,url:URL,signal:AbortSignal){
-  if(signal.aborted)return ()=>{};
-  const root=detailLoadingFrame(hint);root.classList.add('route-detail-preview');
-  const visibility=host.style.visibility,inert=host.inert;
-  const overflow=document.documentElement.style.overflow;
-  document.documentElement.style.overflow='hidden';
-  host.style.visibility='hidden';host.inert=true;host.before(root);
-  const retry=root.querySelector<HTMLButtonElement>('[data-loading-retry]')!;
-  const timer=setTimeout(()=>{root.dataset.loadingError='';root.querySelector('[data-loading-status]')!.textContent='This page is taking longer than expected.';retry.hidden=false;},15000);
-  retry.addEventListener('click',()=>location.assign(url.href),{signal});
-  const clear=()=>{clearTimeout(timer);root.remove();host.style.visibility=visibility;host.inert=inert;document.documentElement.style.overflow=overflow;};
-  signal.addEventListener('abort',clear,{once:true});
-  return ()=>{signal.removeEventListener('abort',clear);clear();};
-}

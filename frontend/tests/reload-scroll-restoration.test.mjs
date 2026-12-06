@@ -144,19 +144,18 @@ test('routed non-list profile tabs land at the top and preserve horizontal tab p
   const source = { dataset: { profileBase: '/user/alex' }, getBoundingClientRect: () => ({ top: 105 }), scrollLeft: 46 };
   const incoming = { dataset: { profileBase: '/user/alex' }, getBoundingClientRect: () => ({ top: 330 }), scrollLeft: 0 };
   const content = {};
-  const main = { querySelector: () => null };
+  const main = { querySelector: () => detail };
   const scrolls = [], reveals = [];
   let detail = null;
   const context = {
     pageEntrance: new AbortController().signal, profileTabPosition: undefined, detailLayoutTop: undefined,
-    clearPreview: undefined, clearNavigationFeedback: undefined, prepareDetailResolution() {}, currentUser: () => 'alex',
+    clearNavigationFeedback: undefined, prepareDetailResolution() {}, currentUser: () => 'alex',
     state: { alignListLanding: true },
     document: {
       body: { hasAttribute: () => false },
       addEventListener: (name, callback) => handlers.set(name, callback),
       querySelector: selector => new Map([
         ['.profile-tabs', incoming], ['#content > [data-profile-tab-content]', content], ['#content, #settings-content', main],
-        ['.media-detail [data-detail-panels]', detail],
       ]).get(selector) ?? null,
     },
     window: { scrollY: 0, scrollTo: (...coordinates) => scrolls.push(coordinates) },
@@ -184,7 +183,7 @@ test('routed non-list profile tabs land at the top and preserve horizontal tab p
   context.pageEntrance = new AbortController().signal;
   beforeSwap({newDocument: {}, to: new URL('https://anylist.test/title/1')});
   handlers.get('astro:after-swap')();
-  assert.deepEqual(reveals[2], [detail, 'page', undefined], 'detail entrances settle the panels while the sidebar and tabs stay fixed');
+  assert.equal(reveals.length, 2, 'a detail arrives at its final position without a second panel entrance');
 });
 
 test('router scrollend saves finish before idle restoration without overriding a pending traversal', () => {

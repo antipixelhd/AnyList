@@ -17,7 +17,8 @@
   import {gameBannerVisit,prepareGameBanner} from '../lib/game-banner-visit.js';
   import {instantPageTransitions} from '../lib/instant-page-transitions';
   import {bindDialogBack} from '../lib/dialog-back';
-  import {detailDestination,detailEntryHint,detailHints,detailLinkTitle,mountRoutePreview,prepareDetailResolution,type DetailHint} from '../lib/detail-loading';
+  import {detailDestination,detailHints,detailLinkTitle,prepareDetailResolution,type DetailHint} from '../lib/detail-loading';
+  import {prepareDiscoveryNavigation} from '../lib/detail-resolution';
   import {settleNavigationContent,cancelLoadingReveals} from '../lib/loading-reveal';
   import {browseReturnTarget,isReturnViewTrackingWrite,returnViews,returnViewKey,returnViewIdentity,type CaptureReturnView} from '../lib/return-view-cache';
   import {clearProfileSessionCache} from '../lib/profile-session-cache';
@@ -258,7 +259,6 @@
     state.initialized = true;
     instantPageTransitions(document);
     bindDialogBack(document);
-    let clearPreview:(()=>void)|undefined;
     let clearNavigationFeedback:(()=>void)|undefined;
     let pageEntrance:AbortSignal|undefined;
     let profileTabPosition:{left:number}|undefined;
@@ -399,7 +399,6 @@
       cancelLoadingReveals();
       pageEntrance=undefined;
       profileTabPosition=undefined;
-      clearPreview?.();clearPreview=undefined;
       if(!document.querySelector('[data-browse-shell]')&&document.querySelector('[data-game-browse]')){
         document.dispatchEvent(new Event('anylist:before-snapshot'));
         if(document.querySelector<HTMLElement>('[data-game-browse]')?.dataset.navigationSnapshotReady==='true')remember(new URL(location.href),document);
@@ -420,6 +419,11 @@
       state.alignListLanding = event.navigationType !== 'traverse';
       const key = keyFor(event.to);
       state.predictionNavigation=undefined;
+      if(!event.formData&&event.navigationType!=='traverse'&&event.to.origin===location.origin&&prepareDiscoveryNavigation(event)){
+        state.prediction?.cancel();
+        startProgress();
+        return;
+      }
       const lastBrowse=event.navigationType!=='traverse'&&event.to.origin===location.origin
         ? browseReturnTarget(event.to,lastBrowseView,source)
         : undefined;
@@ -449,25 +453,17 @@
       }
       let predicted=state.pages.get(key);
       if(predicted?.predicted&&Date.now()-predicted.storedAt>=30_000){state.pages.delete(key);state.bytes-=predicted.bytes;predicted=undefined;}
-      const destination=detailDestination(event.to),host=document.querySelector<HTMLElement>('#content');
-      if(!event.formData&&event.navigationType!=='traverse'&&
-        (event.from.pathname!==event.to.pathname||destination?.key!==detailDestination(event.from)?.key)){
+      if(!event.formData&&event.navigationType!=='traverse'&&event.from.pathname!==event.to.pathname){
         pageEntrance=event.signal;
       }
-      const resolving=host?.querySelector<HTMLElement>('[data-loading-destination]')?.dataset.loadingDestination===event.to.href;
-      if(destination&&host&&!resolving&&!event.formData&&event.navigationType!=='traverse'&&!predicted&&!state.prediction?.peek(event.to.href)
-        &&document.querySelector('[data-detail-loading-template]')){
-        const hint=detailHints.get(event.to)||{kind:destination.kind};
-        clearPreview=mountRoutePreview(host,detailEntryHint(event.to,state.user,hint),event.to,event.signal);
-      }
       if(!event.formData&&(!approvedGamesPage(event.to)||reusableGamesPage(event.to))&&(predicted?.predicted||state.prediction?.has(event.to.href))){
-        state.predictionNavigation={key,signal:event.signal,generation:state.generation||0};startProgress(clearPreview?220:90);return;
+        state.predictionNavigation={key,signal:event.signal,generation:state.generation||0};startProgress();return;
       }
       state.prediction?.cancel();
       const cached = cacheable(event.to) && (event.to.pathname !== '/connections' || !navigator.onLine)
         ? state.pages.get(key) : undefined;
       if (!cached) {
-        startProgress(clearPreview?220:90);
+        startProgress();
         return;
       }
       if(cached.requiresGamesAccess)startProgress();
@@ -488,9 +484,7 @@
     });
     document.addEventListener('astro:after-preparation', finishProgress);
     document.addEventListener('astro:before-swap', event=>{
-      // Restore the outgoing page before cloning it, and capture before panel
-      // controllers tear down the live results in their before-swap listeners.
-      clearPreview?.();clearPreview=undefined;
+      // Capture before panel controllers tear down the live results.
       clearNavigationFeedback?.();
       const sourceTabs=event.sourceElement?.closest<HTMLElement>('.profile-tabs[data-profile-base]');
       const incomingTabs=sourceTabs&&event.newDocument.querySelector<HTMLElement>('.profile-tabs[data-profile-base]');
@@ -529,10 +523,9 @@
           const content=document.querySelector<HTMLElement>('#content > [data-profile-tab-content]');
           if(content)settleNavigationContent(content,'tab',pageEntrance);
         }else{
-          const detail=document.querySelector<HTMLElement>('.media-detail [data-detail-panels]');
-          const content=detail??document.querySelector<HTMLElement>('#content, #settings-content');
-          if(content&&!content.querySelector('#resolve-title, [data-resolve-game]')){
-            settleNavigationContent(content,'page',pageEntrance,detail||listLanding?undefined:0);
+          const content=document.querySelector<HTMLElement>('#content, #settings-content');
+          if(content&&!content.querySelector('[data-media-detail], #resolve-title, [data-resolve-game]')){
+            settleNavigationContent(content,'page',pageEntrance,listLanding?undefined:0);
           }
         }
       }

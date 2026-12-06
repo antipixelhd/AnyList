@@ -102,7 +102,7 @@ test('cached mixed navigation waits for approval and falls back on revocation, i
     const context={URL,Date,state,document:{querySelector:()=>null,addEventListener:(_name,callback)=>handler=callback},navigator:{onLine:true},
       location:new URL('https://example.test/browse'),returnViewKey:url=>url.pathname,returnViews:new Map(),browseReturnTarget:()=>undefined,lastBrowseView:undefined,
       closeNavigationDialogs(){},resetForIdentity(){},keyFor:()=>'/home',cacheable:()=>true,approvedGamesPage:()=>false,reusableGamesPage:()=>false,
-      currentUser:()=>outcome==='other-viewer'?'8':'7',startProgress(){},finishProgress(){},clearPreview:undefined,clearNavigationFeedback:undefined,detailDestination:()=>undefined,
+      currentUser:()=>outcome==='other-viewer'?'8':'7',startProgress(){},finishProgress(){},clearNavigationFeedback:undefined,prepareDiscoveryNavigation:()=>false,
       cancelLoadingReveals(){},pageEntrance:undefined,detailLayoutTop:undefined,profileTabPosition:undefined,
       authorizeGameSnapshot:()=>new Promise(resolve=>authorize=resolve),
       loadCachedPage:async(_event,_load,html)=>{assert.equal(html,page.html);parsed++;await new Promise(resolve=>loadStyles=resolve);},

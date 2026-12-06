@@ -813,6 +813,13 @@
 - [Candidate `3ac83107`](https://github.com/antipixelhd/AnyList/commit/3ac83107) [deployed to beta](https://github.com/antipixelhd/AnyList/actions/runs/47602062474). Both services are active on that revision with `mt131_character_observation` applied. All eight desktop and mobile Cast & crew journeys made zero People requests on first and repeated character selection. Critical Role Seasons showed 424 episodes at both widths. See the [deployed checks and checksummed archive](2.7.9-refresh-evidence.md#migration-and-deployment).
 - Owner inspection. Sign in and open Cast & crew for [Inception](https://beta.anylist.win/title/457?tab=people) and [Critical Role](https://beta.anylist.win/title/10732?tab=people). Switch to **Characters**, back to **Actors**, then to **Characters** again. Expect the role names and corresponding portraits each time without an extra People request on these warm titles. Open **Seasons** on Critical Role and expect the episode list to load normally. After explicit owner approval, record the approval, mark 2.7.9 complete, and start [2.7.10 Browse and search window delivery](2.7-home.md#2710-browse-and-search-window-delivery) with the recorded 2.5 six-page sparse-query trace.
 
+### Detail entry and Back follow-up
+
+**Status** In progress. The 2.7.9 owner gate remains open.
+
+- Owner inspection reported a cold mobile layout jump and a detail skeleton briefly visible during Android Back. Signed-in mobile and desktop Chrome with delayed detail HTML reproduced the outgoing full-page preview, a resolver skeleton present when Astro pushed the discovery history entry, and 6 px of panel motion after the canonical swap. Regular Back returned to the retained Browse view at 200 px. Android's system preview needs device confirmation.
+- The candidate keeps the outgoing page visible during preparation and resolves provider-only links before loading the canonical page. Direct resolver links and resolver errors keep their retry screen. Detail pages enter without a panel translation. An explicit tab line height stabilizes panel placement during the initial font swap. All 42 focused tests, Astro check, production build and design detector passed. Next deploy and verify cold direct and in-page entry, Back and Forward restoration, and Back from an open artwork viewer.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.
