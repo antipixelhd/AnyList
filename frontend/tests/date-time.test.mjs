@@ -28,6 +28,8 @@ test('timeline month/day labels respect locale and omit the year without inventi
   assert.equal(formatDateTime('2026-03-04','month-day',{locale:'de-DE'}),'4. März');
   assert.equal(formatDateTime('2026-03-04','month-day',{locale:'en-US'}),'March 4');
   assert.equal(formatDateTime('2026-03','month-day',{locale:'de-DE'}),'März');
+  assert.equal(formatDateTime('02-29','month-day',{locale:'en-US'}),'February 29');
+  assert.equal(formatDateTime('02-30','month-day',{locale:'en-US'}),'');
   assert.equal(formatDateTime('2026','month-day',{locale:'de-DE'}),'');
   assert.equal(formatDateTime('2026-02-30','month-day',{locale:'de-DE'}),'');
 });

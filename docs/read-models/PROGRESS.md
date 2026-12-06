@@ -859,6 +859,13 @@
 - Paired browser traces, one- and four-reader results, disposable PostgreSQL logs and the deployed before/after state are archived in `~/.local/share/anylist-stress-evidence/read-models/person-a98f7935/`, manifest `676a087b1a92fe62bc278393fed7ab901d2cc6752dbee36cbd174b0df6c9e130`.
 - Owner inspection. Sign in to [Leonardo DiCaprio on beta](https://beta.anylist.win/person/tmdb:6193?role=actor). Switch **Acting → Staff → Acting**. Expect the biography to stay in place, the credits to switch to Staff, and the original Acting cards to return in order. After explicit approval, record the approval for 2.8.2.1 and start the studio path in [2.8.1.3](2.8-contributors.md).
 
+#### Contributor date format on first paint
+
+**Status** In progress. The person owner gate remains open.
+
+- The owner reported a date-format flash on initial navigation and reload. Beta reproduced it in 18 desktop and mobile person, actor and studio traces with different request language and device-region behavior. Six Inception control traces kept the correct first format.
+- Biography dates, credit dates and the People birthday label now reuse the parser-time calendar formatter. Recurring dates retain a yearless value. All 27 focused checks, Astro check, production build and whitespace passed. GPT-6.2-Sol approved in round 2 after S1 preserved the yearless birthday value. Next deploy and replay the first-paint and repeated-reload checks on beta.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.

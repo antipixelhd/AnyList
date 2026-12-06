@@ -19,6 +19,15 @@ const styles: Record<DateTimeStyle, Intl.DateTimeFormatOptions> = {
 };
 export const isDateTimeStyle = (value: string): value is DateTimeStyle => Object.hasOwn(styles, value);
 
+export function calendarDateDisplay(source: string, style: DateTimeStyle) {
+  const raw = style === 'month-day' && /^\d{2}-\d{2}$/.test(source) ? `2000-${source}`
+    : source.length > 10 && timestamp(source) ? source.slice(0, 10) : source;
+  const partial = /^\d{4}-\d{2}$/.test(raw);
+  const displayStyle = partial && style === 'date' ? 'month' : partial && style === 'month-day' ? 'month-name' : style;
+  const date = calendarDate(displayStyle.startsWith('month') && partial ? `${raw}-01` : raw);
+  return date && { date, style: displayStyle, options: styles[displayStyle] };
+}
+
 /** Calendar dates have no zone. Validate rather than rolling February 30 into March. */
 export function calendarDate(value: string | null | undefined): Date | null {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -56,14 +65,12 @@ function dateFormatter(style: DateTimeStyle, context: DateTimeContext = {}) {
 export function formatDateTime(value: string | number | Date | null | undefined, style: DateTimeStyle = 'date', context: DateTimeContext = {}): string {
   const calendar = style === 'date' || style.startsWith('month');
   if (style === 'date' && typeof value === 'string' && /^\d{4}$/.test(value)) return value;
-  if (style === 'date' && typeof value === 'string' && /^\d{4}-\d{2}$/.test(value)) return formatDateTime(value, 'month', context);
   const source = typeof value === 'string' ? value : '';
-  const raw = calendar && source.length > 10 && timestamp(source) ? source.slice(0,10) : source;
-  if (style === 'month-day' && /^\d{4}-\d{2}$/.test(raw)) return formatDateTime(raw, 'month-name', context);
-  const date = calendar ? calendarDate(style.startsWith('month') && /^\d{4}-\d{2}$/.test(raw) ? `${raw}-01` : raw) : timestamp(value);
+  const display = calendar ? calendarDateDisplay(source, style) : null;
+  const date = calendar ? display?.date : timestamp(value);
   if (!date) return '';
   // UTC here preserves a calendar day; real instants use the viewer's zone.
-  return dateFormatter(style, context).format(date);
+  return dateFormatter(display?.style ?? style, context).format(date);
 }
 
 const cleanDateText = (value: string) => value.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');

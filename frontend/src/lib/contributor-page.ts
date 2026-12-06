@@ -265,7 +265,7 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
       card.querySelector('[data-year]')!.textContent = item.year || '';
       const credit = card.querySelector<HTMLElement>('[data-work-credit]')!;
       paintCaption(credit,item);
-      const date = card.querySelector<HTMLTimeElement>('[data-work-date]')!;
+      const date = card.querySelector<HTMLTimeElement>('.browse-work-date')!;
       date.hidden = !item.release_date; setLocalDateTime(date, item.release_date, 'month-day');
       card.querySelector<HTMLElement>('[data-work-type]')!.textContent = contributorMediaLabel(item.type);
       const image = card.querySelector<HTMLImageElement>('[data-poster]')!;

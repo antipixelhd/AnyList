@@ -3,7 +3,7 @@ import Icon from "./Icon.astro";
 import {viewerMediaPreferences} from '../lib/viewer-media-preferences';
 import {categoryName,defaultGameCategories} from '../lib/list-categories.ts';
 import { responsiveArtwork } from "../lib/responsive-artwork";
-import { formatDateTime, requestDateLocale } from '../lib/date-time';
+import LocalDateTime from './LocalDateTime.astro';
 import { appearanceSeasonText, contributorMediaLabel, contributorCreditScope, contributorWorkTitle, type ContributorWork } from '../lib/contributor-page-data';
 import {browseCardHref,browseCardKey,browseStatusLabel,browseActionLabel,browseCardCanEdit,browseCardQuickActions,browseSeasonCaption} from '../lib/browse-card-data';
 const {
@@ -24,9 +24,6 @@ const state = item.list_status;
 const game=item.type==='game';
 const href=browseCardHref(item);
 const title = item.series_title || item.title;
-const dateContext = credits
-  ? {locale:requestDateLocale(Astro.request.headers.get('accept-language'), Astro.cookies.get('anylist_date_region')?.value)}
-  : undefined;
 const season = browseSeasonCaption(item.series_season);
 const seasonTitle = season ? `${title}, ${season.label}` : undefined;
 ---
@@ -155,7 +152,7 @@ const seasonTitle = season ? `${title}, ${season.label}` : undefined;
       <p data-contributor-episode-status role="status"></p>
       <button type="button" data-contributor-episodes-more hidden>More seasons</button>
     </details>}
-  {credits && <time class="browse-work-date" datetime={item.release_date} data-local-date-time="month-day" data-work-date hidden={!item.release_date}>{formatDateTime(item.release_date,'month-day',dateContext)}</time>}
+  {credits && <LocalDateTime class="browse-work-date" value={item.release_date} style="month-day" hidden={!item.release_date} resolveDeviceOnRender />}
   {credits && <span class="browse-work-type" data-work-type>{contributorMediaLabel(item.type)}</span>}
   </div>
   </div>

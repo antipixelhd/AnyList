@@ -2,7 +2,7 @@
 import Tracker from '../layouts/Tracker.astro';
 import ContributorBrowseGrid from './ContributorBrowseGrid.astro';
 import {staffJobs, staffRankings, studioRankings, type ContributorBrowseResults} from '../lib/contributor-browse';
-import {requestDateLocale} from '../lib/date-time';
+import LocalDateTime from './LocalDateTime.astro';
 import {tracker, trackerFailure} from '../lib/tracker';
 import {viewerMediaPreferences} from '../lib/viewer-media-preferences';
 import '../styles/browse.css';
@@ -45,8 +45,6 @@ const requestedDay = searchParams.get('day');
 const calendarDay = requestedDay && /^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.test(requestedDay)
   && new Date(`2000-${requestedDay}T00:00:00Z`).toISOString().slice(5, 10) === requestedDay ? requestedDay : utcToday;
 const birthday = sort === 'birthdays';
-const birthdayLabel = new Date(`2000-${calendarDay}T00:00:00Z`).toLocaleDateString(
-  requestDateLocale(Astro.request.headers.get('accept-language')), {month:'long', day:'numeric', timeZone:'UTC'});
 
 const landingHref = scope === 'all' ? pathname : `${pathname}?${new URLSearchParams({scope})}`;
 
@@ -137,7 +135,7 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
             {people && <input type="hidden" name="day" value={calendarDay}/>}
             <noscript><button class="button-secondary" type="submit">Apply</button></noscript>
           </form>
-          {birthday && <span>{birthdayLabel}</span>}
+          {birthday && <LocalDateTime value={calendarDay} style="month-day" resolveDeviceOnRender />}
         </div>
         {data.results.length > 0 && <ContributorBrowseGrid cards={data.results} {people} scope={requestScope} {job}/>}
         {failed ? <div class="empty-state"><h2>Unable to load {title.toLowerCase()}</h2><a class="button-secondary" href={href({page})} data-astro-reload>Try again</a></div> :
