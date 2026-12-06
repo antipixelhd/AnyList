@@ -147,7 +147,7 @@
 .media-detail .media-social-score { flex:none; white-space:nowrap; font-size:1.4rem; font-weight:600; color:var(--bright); font-variant-numeric:tabular-nums; }
 .media-detail .media-social-score small { font-size:1rem; font-weight:400; color:var(--lab-muted); }
 .media-detail .lab-tabs [hidden]{display:none!important}
-.media-detail .lab-tabs button { line-height:1.2; }
+.media-detail.detail-lab .lab-tabs button { line-height:1.5rem; }
 .game-detail-achievements{list-style:none;padding:0;margin:0 0 16px}
 .game-achievements-columns,.game-detail-achievement{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding-inline:12px}
 .game-achievements-columns{margin-top:16px;padding-block:8px;color:var(--muted);font-size:var(--type-label-size)}
