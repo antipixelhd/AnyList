@@ -837,7 +837,7 @@
 
 ## 2.8 People and studios
 
-**Status** Awaiting manual approval for the person gate in 2.8.2.1. Studio delivery follows the person approval.
+**Status** People complete. The owner approved 2.8.2.1 on 2026-12-06 and asked to pause before studio delivery.
 
 - Resumed from the [2.7.10 approval](https://github.com/antipixelhd/AnyList/commit/6646af31) with [2.8.1.1](2.8-contributors.md). The reference app is [deployed `c03cd666`](https://github.com/antipixelhd/AnyList/actions/runs/47670064615). Signed-in desktop and mobile direct visits rendered Leonardo DiCaprio's Acting and Staff, Warner Bros. Pictures and Nintendo EPD Games with one separate contributor availability request per visit.
 - The first implementation bounds full Screen editor enrichment to the delivered credit window. A compact membership read keeps counts and filters on the entire eligible career. The route checks include a provider-only tracked credit beyond page one, private notes on the filtered result and the complementary list filter. All 34 contributor detail and principal-credit PostgreSQL checks passed. Disposable migration, scoped Ruff and whitespace passed.
@@ -846,7 +846,7 @@
 
 ### 2.8.1.2 and 2.8.2.1 Person delivery
 
-**Status** Awaiting manual approval. Automated checks, Sol review and the beta deployment passed.
+**Status** Complete. Automated checks, Sol review and the beta deployment passed. The owner explicitly approved on 2026-12-06 after the date format and Awards Show follow-ups.
 
 - Canonical screen credits publish on demand from the local graph. A stable direct-credit revision and the current alias set fence republishing. Current title links, visibility, list membership and selected editor state resolve at delivery. The profile reuses durable TMDB evidence with the existing seven-day observed-career and one-day verified-empty windows. Due checks use the existing bounded worker and retain the saved profile and career while pending.
 - The browser uses one normalized request URL for the server-rendered credit window and later tab selections. The signed-in baseline made a redundant Acting request on the first return from Staff because the parameter order differed. A distinct list filter or pagination window keeps its own request.
@@ -857,20 +857,20 @@
 - At 1440 × 900 and 390 × 844, Acting → Staff → Acting → Staff kept the ordered cards and showed no loading flash in the frame trace. The first Staff selection made one Works request, and the returns made none. This removed one Acting response of 4,113 encoded bytes per journey. Direct Staff opened the same 24 credit cards with pagination available. The first page carries the selected window through the existing authenticated page context. The 115-byte availability request remains for independent domain checks and is tracked in [2.8.4](2.8-contributors.md).
 - The settled SQL reads cover current identity and alias resolution, the two public prepared inputs, live legacy credits and title-link compatibility, current catalogue and viewer policy, membership and the appearance cursor, plus editor context for visible cards. The first miss adds source revision validation and writes for the credit document and verified profile. An expired profile serves its saved content and shares one worker admission in the disposable concurrent check. The still-live compatibility and viewer reads carry into the [2.9 request ledger](2.9-verification.md).
 - Paired browser traces, one- and four-reader results, disposable PostgreSQL logs and the deployed before/after state are archived in `~/.local/share/anylist-stress-evidence/read-models/person-a98f7935/`, manifest `676a087b1a92fe62bc278393fed7ab901d2cc6752dbee36cbd174b0df6c9e130`.
-- Owner inspection. Sign in to [Leonardo DiCaprio on beta](https://beta.anylist.win/person/tmdb:6193?role=actor). Switch **Acting → Staff → Acting**. Expect the biography to stay in place, the credits to switch to Staff, and the original Acting cards to return in order. After explicit approval, record the approval for 2.8.2.1 and start the studio path in [2.8.1.3](2.8-contributors.md).
+- Owner inspection used [Leonardo DiCaprio on beta](https://beta.anylist.win/person/tmdb:6193?role=actor) and the **Acting → Staff → Acting** switch. When the owner asks to resume, start [2.8.1.3 Studio delivery](2.8-contributors.md) by reviewing the existing local and provider works paths and the 26-statement warm baseline.
 
 #### Contributor date format on first paint
 
-**Status** Verified on beta. Awaiting manual approval for 2.8.2.1.
+**Status** Verified on beta and covered by the 2.8.2.1 approval.
 
 - The owner reported a date-format flash on initial navigation and reload. Beta reproduced it in 18 desktop and mobile person, actor and studio traces with different request language and device-region behavior. Six Inception control traces kept the correct first format.
 - Biography dates, credit dates and the People birthday label now reuse the parser-time calendar formatter. Recurring dates retain a yearless value. All 27 focused checks, Astro check, production build and whitespace passed. GPT-6.2-Sol approved in round 2 after S1 preserved the yearless birthday value.
 - [Beta deployed `62f39647`](https://github.com/antipixelhd/AnyList/actions/runs/47695488050). Sixty signed-in Chrome checks across the person, actor, studio, birthday directory and Inception pages sampled only the expected visible date formats. The checks covered desktop and mobile, automatic and explicit regions, first navigation with deferred scripts held back, and two reloads at nonzero scroll. Reload positions were retained. Evidence is in `~/.local/share/anylist-stress-evidence/read-models/contributor-dates-62f39647/`, manifest `a18a6d268a867488777818a74fab55e472ca3a38b1750fd0802776250370e953`.
-- Next action is owner reinspection of the Born date on [Leonardo DiCaprio](https://beta.anylist.win/person/tmdb:6193?role=actor) and the credit dates on [Warner Bros. Pictures](https://beta.anylist.win/studio/tmdb:174). Open and refresh each page. The first visible dates should use the viewer's selected or automatic format and stay stable. After explicit person approval, record 2.8.2.1 complete and start 2.8.1.3.
+- Owner reinspection covered the Born date on [Leonardo DiCaprio](https://beta.anylist.win/person/tmdb:6193?role=actor) and credit dates on [Warner Bros. Pictures](https://beta.anylist.win/studio/tmdb:174). The expected first visible date uses the viewer's selected or automatic format and stays stable on reload.
 
 #### Leonardo DiCaprio category investigation
 
-**Status** Investigation complete. The 2.8.2.1 person approval remains pending.
+**Status** Investigation complete. The owner confirmed the talk show identification.
 
 - Signed-in and anonymous beta reads reproduced the three awards credits. The saved TMDB credit has no genres for Critics Choice Awards and supplies Comedy, Family and Kids for Teen Choice Awards. The Oscars has TVDB's Awards Show category. The default screen exclusions do not include any of those positive classifications, and an unclassified credit can appear until more evidence is saved. The Acting view includes credited appearances as Self.
 - The disappearing show is most likely [Faut Voir – L’Hebdo cinéma](https://beta.anylist.win/title/46450). The cached TMDB credit lists DiCaprio as Self – Guest with no genres. Beta first linked the work and saved its TVDB Talk Show category on 2026-12-06 at 21:19 Berlin time. Both current credit reads omit it. The resolver can materialize previously unlinked titles on access, and subsequent credits reads apply the linked category. Golden Globe Awards, which already carries Talk and Reality on the TMDB credit, is also absent.
@@ -878,21 +878,21 @@
 
 #### Awards Show default and TVDB mirror scope
 
-**Status** Verified on beta. Awaiting manual approval for 2.8.2.1.
+**Status** Verified on beta and covered by the 2.8.2.1 approval.
 
 - The owner requested Awards Show as a default exclusion and verified from both mirrors at ingestion. TheTVDB classifies the three reported ceremonies as [Awards Show](https://thetvdb.com/genres/awards-show) and supplies their TMDB cross-references. The new preference uses a separate internal ID so TMDB History stays eligible. The migration enables it for new accounts and accounts still on the previous full default set. Customized selections can enable it in Settings.
 - The [mirror inventory and cutover](3.1-ingestion.md) and [change processing](3.2-changes.md) require the import to capture available verified TMDB–TVDB mappings and category evidence. Unmapped titles remain eligible under their native provider's evidence and the normal filters. Acceptance covers eligible single-provider titles and the three awards shows and *Faut Voir – L’Hebdo cinéma* with providers offline and before any detail visit.
 - All 24 policy tests, three focused PostgreSQL route tests, disposable migration, Astro check/build, scoped Ruff and whitespace passed. The 72 controlled benchmark pairs retained result fingerprints, SQL reads and provider requests. One negative studio write moved from the worker into cold admission. GPT-6.2-Sol approved in round 2 after restoring full eight-category Settings saves.
 - [Beta deployed `9e30b3de`](https://github.com/antipixelhd/AnyList/actions/runs/47698582905) with `mt133_awards_show_exclusion` applied. Signed-in Settings showed **Awards shows** enabled with all eight defaults. Both previously unlinked awards records now have cached verified TVDB mappings. Signed-in and anonymous Leonardo DiCaprio Series credits excluded all three awards shows and *Faut Voir – L’Hebdo cinéma*. Evidence is archived in `~/.local/share/anylist-stress-evidence/read-models/awards-9e30b3de/`, manifest `c13e6637e77798fc3931c6bdf2ccc23df290959fd99a9fe8a06efe1957ad1e41`.
-- Owner reinspection. Open [Media Settings](https://beta.anylist.win/settings/media) and check **Awards shows** under **Excluded categories**. With the default exclusions, the three ceremonies and the talk show stay out of [DiCaprio’s Series credits](https://beta.anylist.win/person/tmdb:6193?role=actor&media_type=series). After explicit person approval, record 2.8.2.1 complete and start 2.8.1.3. Schedule the mirror scope inspection when Phase 3 reaches 3.1.1.
+- With the default exclusions in [Media Settings](https://beta.anylist.win/settings/media), the three ceremonies and the talk show stay out of [DiCaprio’s Series credits](https://beta.anylist.win/person/tmdb:6193?role=actor&media_type=series). The mirror scope inspection belongs to 3.1.1.
 
 #### Minimum warm contributor reads and browser viewer-state reuse
 
-**Status** Planned in 2.8.5. The 2.8.2.1 person approval remains pending.
+**Status** Planned in 2.8.5 after studio delivery and 2.8.4.
 
 - The owner asked to keep reducing warm requests and to reuse viewer state already in the browser. The [overall goal](README.md#goal) now covers cached values and verified absences, authorized cache misses, and validation alongside an existing request. [2.8.5](2.8-contributors.md) owns the prepared first-window comparison, private viewer-overlay reuse, and coverage for counts, filters, cross-device edits and invalidation. The studio gate and 2.8.4 retain their order before this checkpoint.
 - The current viewer-scoped editor store already receives visible screen credit card state and preserves pending edits. That reuse covers editor opens where the needed state is available. The warm first-window endpoint still reads private membership and editor context. The three-run disposable baseline on `505fd985` measured 27 actor and 26 studio statements, with zero writes. Each had one page context and 20 first-window reads. The six actor and five studio availability reads carry into 2.8.4. The baseline trace is in `~/.local/share/anylist-stress-evidence/read-models/contributor-warm-sql-505fd985/`.
-- All 73 existing editor store, contributor page-cache and pagination tests passed. This is a plan and evidence checkpoint. After explicit person approval continue with studio delivery in 2.8.1.3, then use the measured baseline when 2.8.4 and 2.8.5 run.
+- All 73 existing editor store, contributor page-cache and pagination tests passed. Use the measured baseline when 2.8.4 and 2.8.5 run.
 
 ## 2.9 Integrated verification and capacity
 
