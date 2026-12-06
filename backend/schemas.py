@@ -3,7 +3,7 @@ from typing import Optional
 from datetime import datetime
 import re
 from models.base import UserRole, MediaType, PrivacyLevel
-from core.result_categories import default_excluded_categories
+from core.result_categories import EXCLUDABLE_CATEGORIES, default_excluded_categories
 
 class UserBase(BaseModel):
     email: EmailStr
@@ -458,12 +458,11 @@ class UserProfileUpdate(BaseModel):
 
     bio: Optional[str] = Field(default=None, max_length=5000)
     minimum_movie_runtime: int = Field(default=30, ge=0, le=1440)
-    excluded_categories: list[int] = Field(default_factory=default_excluded_categories, max_length=7)
+    excluded_categories: list[int] = Field(default_factory=default_excluded_categories, max_length=len(EXCLUDABLE_CATEGORIES))
 
     @field_validator('excluded_categories')
     @classmethod
     def validate_excluded_categories(cls, value):
-        from core.result_categories import EXCLUDABLE_CATEGORIES
         if not set(value).issubset(EXCLUDABLE_CATEGORIES):
             raise ValueError('Choose valid result categories')
         return sorted(set(value))

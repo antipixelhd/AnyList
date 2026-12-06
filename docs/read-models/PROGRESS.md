@@ -876,6 +876,14 @@
 - The disappearing show is most likely [Faut Voir – L’Hebdo cinéma](https://beta.anylist.win/title/46450). The cached TMDB credit lists DiCaprio as Self – Guest with no genres. Beta first linked the work and saved its TVDB Talk Show category on 2026-12-06 at 21:19 Berlin time. Both current credit reads omit it. The resolver can materialize previously unlinked titles on access, and subsequent credits reads apply the linked category. Golden Globe Awards, which already carries Talk and Reality on the TMDB credit, is also absent.
 - The read-only metadata and API evidence is in `~/.local/share/anylist-stress-evidence/read-models/person-6193-category-investigation/`, manifest `81d1c0fd1da5132aef1acb89000b324f1897d212c642c9439c624055c86643c0`. The owner asked for diagnosis. The next migration action remains the person gate above, with any exclusion-policy change subject to a separate decision.
 
+#### Awards Show default and TVDB mirror scope
+
+**Status** In progress. The person approval remains pending.
+
+- The owner requested Awards Show as a default exclusion and verified from both mirrors at ingestion. TheTVDB classifies the three reported ceremonies as [Awards Show](https://thetvdb.com/genres/awards-show) and supplies their TMDB cross-references. The new preference uses a separate internal ID so TMDB History stays eligible. The migration enables it for new accounts and accounts still on the previous full default set. Customized selections can enable it in Settings.
+- The [mirror inventory and cutover](3.1-ingestion.md) and [change processing](3.2-changes.md) now require TVDB title categories and verified TMDB–TVDB mappings before publishing linked results. Acceptance includes the three awards shows and *Faut Voir – L’Hebdo cinéma* with providers offline and before any detail visit.
+- All 24 policy tests, three focused PostgreSQL route tests, disposable migration, Astro check/build, scoped Ruff and whitespace passed. The 72 controlled benchmark pairs retained result fingerprints, SQL reads and provider requests. One negative studio write moved from the worker into cold admission. GPT-6.2-Sol approved in round 2 after restoring full eight-category Settings saves. Next deploy, confirm the migration and Settings, and verify exclusion on beta against the linked TVDB records.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.

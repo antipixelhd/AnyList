@@ -16,20 +16,29 @@ from core.browse import remote_params, remote_page
 from core import tmdb
 from schemas import UserProfileUpdate, UserProfileResponse
 from core.catalog_search import result_filters
-from core.result_categories import default_excluded_categories
+from core.result_categories import AWARDS_SHOW, default_excluded_categories
 from pydantic import ValidationError
 
 
 class ResultPolicyTests(unittest.TestCase):
     def test_category_defaults_enable_all_without_overriding_explicit_empty_selection(self):
-        expected = [99, 10402, 10763, 10764, 10766, 10767, 10770]
+        expected = [AWARDS_SHOW, 99, 10402, 10763, 10764, 10766, 10767, 10770]
         self.assertEqual(UserProfileResponse().excluded_categories, expected)
         self.assertEqual(UserProfileUpdate().excluded_categories, expected)
+        self.assertEqual(UserProfileUpdate(excluded_categories=expected).model_dump(exclude_unset=True),
+                         {'excluded_categories': expected})
         self.assertEqual(UserProfileUpdate().model_dump(exclude_unset=True), {})
         self.assertEqual(UserProfileUpdate(excluded_categories=[]).model_dump(exclude_unset=True), {'excluded_categories': []})
         first = default_excluded_categories()
         first.clear()
         self.assertEqual(default_excluded_categories(), expected)
+
+    def test_awards_show_uses_named_category_without_excluding_history(self):
+        for genre in ('Awards Show', {'id': 36, 'name': 'Awards Show'}, {'id': 36, 'slug': 'awards-show'}):
+            item = {'genres': [genre]}
+            self.assertFalse(matches_result_filters(item, 'series', excluded_genres=[AWARDS_SHOW]))
+            self.assertTrue(matches_result_filters(item, 'series', excluded_genres=[]))
+        self.assertTrue(matches_result_filters({'genre_ids': [36]}, 'movie', excluded_genres=[AWARDS_SHOW]))
 
     def test_combined_search_does_not_give_movies_two_availability_bonuses(self):
         # Representative metadata, deliberately giving the movie both signals.

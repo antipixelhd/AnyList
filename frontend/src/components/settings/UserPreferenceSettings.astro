@@ -12,7 +12,7 @@ import '../../styles/profile-color-settings.css';
 interface Props { category: 'profile' | 'media' | 'lists' | 'notifications' }
 const { category } = Astro.props;
 const RESULT_CATEGORIES = [
-  [99, 'Documentary'], [10764, 'Reality'], [10767, 'Talk shows'],
+  [99, 'Documentary'], [10764, 'Reality'], [10767, 'Talk shows'], [-36, 'Awards shows'],
   [10763, 'News'], [10766, 'Soap operas'], [10770, 'TV movies'], [10402, 'Music'],
 ] as const;
 const GAME_THRESHOLDS = [

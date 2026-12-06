@@ -19,6 +19,7 @@ from core.statistics_genres import poster
 from core.statistics_staff import ACTING, role_label, role_order
 from core.credit_roles import work_credit
 from core.contributor_roles import PERSON_ROLES, game_primary_profession, preferred_role, primary_profession
+from core.result_categories import AWARDS_SHOW
 from core.tracking_editor import attach_editor_context
 from core.studio_groups import studio_root, studio_members, studio_companies, studio_display_name, studio_entity_ids
 from models import Media
@@ -340,6 +341,10 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
                                   and matches_result_filters(r["_metadata"], r["type"], min_runtime=min_runtime, excluded_genres=excluded_genres)
                                   and anime_visible(r["_metadata"], show_anime)
                                   and (list_scope != "out" or not r.get("list_status")) else None for r in candidates]
+                    if AWARDS_SHOW in excluded_genres:
+                        allowed_keys = {row['key'] for row in await exclude_provider_categories(
+                            db, [row for row in candidates if row], (AWARDS_SHOW,))}
+                        candidates = [row if row and row['key'] in allowed_keys else None for row in candidates]
                     buffers[buffer_key] = (candidates, provider_page < min(response.get("total_pages") or 1, 500))
                 candidates, more = buffers[buffer_key]
                 while positions[index_slot] < len(candidates) and candidates[positions[index_slot]] is None:
@@ -583,8 +588,10 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         filters = await result_filters(db, viewer)
         all_known = [r for r in merge_works(local + (remote if kind != "studio" else []))
                      if matches_result_filters(r.get("_metadata") or {}, r["type"], **filters)]
-        if kind != 'studio' and filters['excluded_genres']:
-            all_known = await exclude_provider_categories(db, all_known, filters['excluded_genres'])
+        exclusions = filters['excluded_genres']
+        snapshot_exclusions = exclusions if kind != 'studio' else [value for value in exclusions if value == AWARDS_SHOW]
+        if snapshot_exclusions:
+            all_known = await exclude_provider_categories(db, all_known, snapshot_exclusions)
         await attach_list_membership(db, viewer, all_known)
         list_count = sum(bool(r.get("list_status")) for r in all_known) if viewer else None
         roles = sorted({role for row in all_known for role in row["roles"]}, key=lambda role: (role_order(role), role))

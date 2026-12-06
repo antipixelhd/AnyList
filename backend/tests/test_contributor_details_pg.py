@@ -685,7 +685,8 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.Session() as db:
             db.add(CatalogueIdentity(entity_id=self.person_id, namespace='tmdb.person', external_id='7750', source='tmdb'))
-            for native, genres in [(7751, [{'id':23,'name':'Talk Show'}]), (7752, []), (7753, []), (7754, [{'id':18,'name':'Drama'}])]:
+            for native, genres in [(7751, [{'id':23,'name':'Talk Show'}]), (7752, []), (7753, [{'id':36,'name':'History'}]),
+                                   (7754, [{'id':18,'name':'Drama'}]), (7755, [])]:
                 work = CatalogueEntity(kind='series', name=f'Show {native}', attributes={'genre_ids':[], 'genres':genres})
                 db.add(work)
                 await db.flush()
@@ -695,11 +696,14 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 if native == 7754:
                     db.add(MetadataSnapshot(provider='tvdb', kind='series', external_id='47754', entity_id=work.id,
                                             payload={'genres':[{'id':23,'name':'Talk Show'}]}))
+                if native == 7755:
+                    db.add(MetadataSnapshot(provider='tvdb', kind='series', external_id='47755', entity_id=work.id,
+                                            payload={'genres':[{'id':36,'name':'Awards Show','slug':'awards-show'}]}))
             await db.commit()
         self.result_policy.stop()
         self.key_mock.return_value = 'fixture'
         raw = [{'id':native,'name':f'Show {native}','media_type':'tv','genre_ids':genres}
-               for native, genres in [(7751, []),(7752,[10767]),(7753,[]),(7754,[18])]]
+               for native, genres in [(7751, []),(7752,[10767]),(7753,[36]),(7754,[18]),(7755,[35])]]
         profile = {'id':7750,'name':'Contributor','combined_credits':{
             'cast':raw,'crew':[dict(row,job='Director') for row in raw],
         }}
@@ -934,6 +938,17 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_studio_cursor_keeps_interleaved_sources_in_date_order(self):
         self.key_mock.return_value = 'fixture'
+        self.result_policy.stop()
+        async with self.Session() as db:
+            from models.catalogue import MetadataSnapshot
+
+            awards = CatalogueEntity(kind='series', name='Awards ceremony')
+            db.add(awards)
+            await db.flush()
+            db.add_all([CatalogueIdentity(entity_id=awards.id, namespace='tmdb.series', external_id='2000', source='tmdb'),
+                        MetadataSnapshot(entity_id=awards.id, provider='tvdb', kind='series', external_id='12000',
+                                         payload={'genres': [{'id': 36, 'name': 'Awards Show'}]})])
+            await db.commit()
         movie_rows = [{'id': i+2000, 'title': f'Movie {i}', 'release_date': f'{2050-i}-02-01'} for i in range(30)]
         series_rows = [{'id': i+2000, 'name': f'Series {i}', 'first_air_date': f'{2050-i}-01-01'} for i in range(30)]
 
@@ -959,8 +974,10 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 200)
                 data = response.json(); all_rows += data['works']
                 self.assertLess(page, 5)
-            self.assertEqual(len(all_rows), 61)
-            self.assertEqual(len({row['key'] for row in all_rows}), 61)
+            self.assertEqual(len(all_rows), 60)
+            self.assertEqual(len({row['key'] for row in all_rows}), 60)
+            self.assertNotIn('series:2000', {row['key'] for row in all_rows})
+            self.assertIn('movie:2000', {row['key'] for row in all_rows})
             dates = [row['release_date'] or '' for row in all_rows]
             self.assertEqual(dates, sorted(dates, reverse=True))
             await self.login()

@@ -7,7 +7,7 @@ import hashlib
 from difflib import SequenceMatcher
 
 from sqlalchemy import Float, func
-from core.result_categories import CATEGORY_ALIASES, default_excluded_categories
+from core.result_categories import AWARDS_SHOW, CATEGORY_ALIASES, default_excluded_categories
 from core import tmdb
 
 # A budget-exhausted batch must not impose the same wait on every keystroke.
@@ -163,6 +163,8 @@ def matches_result_filters(item, media_type, *, min_runtime=0, excluded_genres=(
     names = set()
     for genre in item.get('genres') or []:
         if isinstance(genre, dict):
+            if AWARDS_SHOW in excluded_genres and genre.get('slug') == 'awards-show':
+                return False
             ids.add(genre.get('id'))
             genre = genre.get('name')
         if isinstance(genre, str):
@@ -189,9 +191,13 @@ def category_exclusion(data, excluded_genres):
 
     excluded = []
     for native in excluded_genres:
-        excluded.extend((data['genre_ids'].contains([native]), data['genres'].contains([{'id': native}])))
-        for label in (GENRES[native], *CATEGORY_ALIASES.get(native, ())):
-            excluded.extend((data['genres'].contains([label]), data['genres'].contains([{'name': label}])))
+        if native == AWARDS_SHOW:
+            excluded.append(data['genres'].contains([{'slug': 'awards-show'}]))
+        else:
+            excluded.extend((data['genre_ids'].contains([native]), data['genres'].contains([{'id': native}])))
+        for label in (GENRES.get(native), *CATEGORY_ALIASES.get(native, ())):
+            if label:
+                excluded.extend((data['genres'].contains([label]), data['genres'].contains([{'name': label}])))
     return or_(*excluded)
 
 
