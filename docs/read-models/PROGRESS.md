@@ -861,10 +861,12 @@
 
 #### Contributor date format on first paint
 
-**Status** In progress. The person owner gate remains open.
+**Status** Verified on beta. Awaiting manual approval for 2.8.2.1.
 
 - The owner reported a date-format flash on initial navigation and reload. Beta reproduced it in 18 desktop and mobile person, actor and studio traces with different request language and device-region behavior. Six Inception control traces kept the correct first format.
-- Biography dates, credit dates and the People birthday label now reuse the parser-time calendar formatter. Recurring dates retain a yearless value. All 27 focused checks, Astro check, production build and whitespace passed. GPT-6.2-Sol approved in round 2 after S1 preserved the yearless birthday value. Next deploy and replay the first-paint and repeated-reload checks on beta.
+- Biography dates, credit dates and the People birthday label now reuse the parser-time calendar formatter. Recurring dates retain a yearless value. All 27 focused checks, Astro check, production build and whitespace passed. GPT-6.2-Sol approved in round 2 after S1 preserved the yearless birthday value.
+- [Beta deployed `62f39647`](https://github.com/antipixelhd/AnyList/actions/runs/47695488050). Sixty signed-in Chrome checks across the person, actor, studio, birthday directory and Inception pages sampled only the expected visible date formats. The checks covered desktop and mobile, automatic and explicit regions, first navigation with deferred scripts held back, and two reloads at nonzero scroll. Reload positions were retained. Evidence is in `~/.local/share/anylist-stress-evidence/read-models/contributor-dates-62f39647/`, manifest `a18a6d268a867488777818a74fab55e472ca3a38b1750fd0802776250370e953`.
+- Next action is owner reinspection of the Born date on [Leonardo DiCaprio](https://beta.anylist.win/person/tmdb:6193?role=actor) and the credit dates on [Warner Bros. Pictures](https://beta.anylist.win/studio/tmdb:174). Open and refresh each page. The first visible dates should use the viewer's selected or automatic format and stay stable. After explicit person approval, record 2.8.2.1 complete and start 2.8.1.3.
 
 ## 2.9 Integrated verification and capacity
 
