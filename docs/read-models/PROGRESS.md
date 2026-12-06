@@ -878,11 +878,13 @@
 
 #### Awards Show default and TVDB mirror scope
 
-**Status** In progress. The person approval remains pending.
+**Status** Verified on beta. Awaiting manual approval for 2.8.2.1.
 
 - The owner requested Awards Show as a default exclusion and verified from both mirrors at ingestion. TheTVDB classifies the three reported ceremonies as [Awards Show](https://thetvdb.com/genres/awards-show) and supplies their TMDB cross-references. The new preference uses a separate internal ID so TMDB History stays eligible. The migration enables it for new accounts and accounts still on the previous full default set. Customized selections can enable it in Settings.
 - The [mirror inventory and cutover](3.1-ingestion.md) and [change processing](3.2-changes.md) now require TVDB title categories and verified TMDB–TVDB mappings before publishing linked results. Acceptance includes the three awards shows and *Faut Voir – L’Hebdo cinéma* with providers offline and before any detail visit.
-- All 24 policy tests, three focused PostgreSQL route tests, disposable migration, Astro check/build, scoped Ruff and whitespace passed. The 72 controlled benchmark pairs retained result fingerprints, SQL reads and provider requests. One negative studio write moved from the worker into cold admission. GPT-6.2-Sol approved in round 2 after restoring full eight-category Settings saves. Next deploy, confirm the migration and Settings, and verify exclusion on beta against the linked TVDB records.
+- All 24 policy tests, three focused PostgreSQL route tests, disposable migration, Astro check/build, scoped Ruff and whitespace passed. The 72 controlled benchmark pairs retained result fingerprints, SQL reads and provider requests. One negative studio write moved from the worker into cold admission. GPT-6.2-Sol approved in round 2 after restoring full eight-category Settings saves.
+- [Beta deployed `9e30b3de`](https://github.com/antipixelhd/AnyList/actions/runs/47698582905) with `mt133_awards_show_exclusion` applied. Signed-in Settings showed **Awards shows** enabled with all eight defaults. Both previously unlinked awards records now have cached verified TVDB mappings. Signed-in and anonymous Leonardo DiCaprio Series credits excluded all three awards shows and *Faut Voir – L’Hebdo cinéma*. Evidence is archived in `~/.local/share/anylist-stress-evidence/read-models/awards-9e30b3de/`, manifest `c13e6637e77798fc3931c6bdf2ccc23df290959fd99a9fe8a06efe1957ad1e41`.
+- Owner reinspection. Open [Media Settings](https://beta.anylist.win/settings/media) and check **Awards shows** under **Excluded categories**. With the default exclusions, the three ceremonies and the talk show stay out of [DiCaprio’s Series credits](https://beta.anylist.win/person/tmdb:6193?role=actor&media_type=series). After explicit person approval, record 2.8.2.1 complete and start 2.8.1.3. Schedule the mirror scope inspection when Phase 3 reaches 3.1.1.
 
 ## 2.9 Integrated verification and capacity
 
