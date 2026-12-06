@@ -684,7 +684,7 @@
 
 ## 2.7.8 One-statement Games Overview
 
-**Status** 2.7.8.3 and 2.7.8.4 complete. 2.7.8.5 awaiting manual approval.
+**Status** 2.7.8.3, 2.7.8.4 and 2.7.8.5 complete.
 
 - Resumes from deployed `c669786f` and the [approved 2.7.7 handoff](https://github.com/antipixelhd/AnyList/commit/04345062). Use the [2.7.8 plan](2.7-home.md#278-one-statement-games-overview), the [Games contract](2.4-games.md), the [viewer-country reuse](2.6-profile.md#265-evaluate-cross-page-reuse-of-private-viewer-state) and the approved [refresh-gating design](#278-and-279-refresh-gating-design). First trace the settled authorized Game detail, its composed shell and post-response interest work, then implement 2.7.8.1 starting with observations that already live beside the fields they describe.
 - 2.7.8.1 completion estimates. Successful IGDB ingestion publishes a source-bound deadline alongside the display values, including checked-empty results. The Overview skips one estimate job query on fresh verified data. A four-request expiry test kept the last usable estimates and admitted one durable refresh. An unchanged result advanced the public check timestamp and retained the entity content revision. Existing rows acquire observations on their next successful refresh, without a backfill or new provider demand.
@@ -783,7 +783,7 @@
 
 ## 2.7.8.5 Game banner delivery
 
-**Status** Awaiting manual approval. Automated review and deployed verification passed.
+**Status** Complete. Owner approved on 2026-12-06.
 
 - At `111fe2ae`, animation and cycling already used browser storage keyed by viewer and game. The initial Games Overview extracted the owner's selected pin inside the existing game-state query. Rendering that pin uses the one saved URL. The optional `/background` route performs its own pin read, and the client requests it after a pin write even though the write response returns the saved URL.
 - A signed-in, unpinned Elden Ring desktop reload on beta made zero `/background` requests with default settings and one in each opt-in mode. Animated mode issued image requests for both the initial static banner and the different final animation. Counts are browser request events from a single probe per mode. Evidence and replay are checksummed in `~/.local/share/anylist-stress-evidence/read-models/banner-design-111fe2ae/` with archive SHA-256 `c7e6ec777bf82f74b583133c27d857c66bae2548088663c1a81e385fb05627d7`.
@@ -795,12 +795,13 @@
 
 ### 2.7.8.5 follow-up · Cold animation
 
-**Status** Awaiting manual approval. The owner confirmed the previous interactions and requested a follow-up for cold animated visits before moving to 2.7.9.
+**Status** Complete. Owner approved the milestone and its cold animation follow-up on 2026-12-06.
 
 - The [cold animation evidence](2.7.8.5-banner-evidence.md#cold-animation-follow-up) traces browser, AnyList and provider work separately. The deployed Elden Ring reference requested the animation only. Its cold browser waited for one optional metadata response before downloading the 24.24 MB image. Sol chose demand-driven publication of the selected reference. Next action is implementation review and beta deployment of the follow-up.
 - Eighty focused frontend checks, twelve backend checks, a production build, Astro check and scoped Ruff passed. GPT-6.2-Sol approved implementation in round 2 after checking animated cycle fallback, late gallery recovery and isolated publication during lock contention. The new observation uses the existing catalogue column, so there is no migration. Next action is to deploy and verify a first animation demand followed by a fresh browser session on beta.
 - [Candidate `c2334375`](https://github.com/antipixelhd/AnyList/commit/c2334375247d06c1074c0749e5cee048ff52a7cc) [deployed to beta](https://github.com/antipixelhd/AnyList/actions/runs/47571506444). The first signed-in Elden Ring visit made one animated metadata request and requested no static hero. A separate fresh browser, direct reload and Browse entry made zero banner metadata requests and requested only the animation. All seven deployed scenarios passed, including explicit per-game off, reduced motion, mobile cycling and a controlled removed-CDN-asset response with reload. The [deployed evidence](2.7.8.5-banner-evidence.md#deployed-cold-animation-check) records the remaining image cost.
 - Owner inspection. On signed-in desktop, enable **Use animated banner** with **Cycle banners** off and open [Elden Ring](https://beta.anylist.win/games/194). Expect the animation as the first banner, with zero `/background` reads while the shared reference is fresh. After explicit owner approval, close 2.7.8.5 and begin [2.7.9](2.7-home.md#279-movie-and-series-refresh-gating) with the warm movie/series eligibility-read baseline.
+- The owner explicitly approved 2.7.8.5 on 2026-12-06 and asked to pause. The [deployed cold-animation verification](2.7.8.5-banner-evidence.md#deployed-cold-animation-check) closes the gate at `c2334375`. When the owner asks to resume, start [2.7.9 Movie and series refresh gating](2.7-home.md#279-movie-and-series-refresh-gating) from the recorded warm movie and active-series Overview eligibility-read baseline.
 
 ## 2.9 Integrated verification and capacity
 
@@ -825,7 +826,7 @@
 
 - The [3.1.1 owner gate](3.1-ingestion.md#311-provider-mirror-inventory-and-owner-gate) requires review of what AnyList will mirror from every provider before bulk retrieval. The existing IGDB readers request cover image IDs or URLs. The plan now explicitly requires verifying capture and updates of these references in the mirror and proving first poster delivery with the metadata API offline.
 - The [first Phase 5 milestone](README.md#51-background-artwork-acquisition-and-caching) evaluates mapper work made redundant by provider mirrors, a bounded worker for missing heroes and posters, and a SteamGridDB mirror limited to one main hero per game. It compares metadata references and image bytes separately. This planning checkpoint has no app deployment or database migration. When Phase 3 starts, prepare the provider scope table for approval before bulk retrieval. At the start of Phase 5, use the approved inventory and measured coverage to check mapper responsibilities before comparing artwork options.
-- Local links and whitespace checks passed. The deployed 2.7.8.5 owner gate remains the active implementation checkpoint.
+- Local links and whitespace checks passed. The [2.7.8.5 approval checkpoint](#2785-follow-up--cold-animation) records where to resume implementation.
 
 ## Browse entrance follow-up
 
@@ -833,7 +834,7 @@
 
 - The owner reported that the first-load change in `9cb2cf82` removed the Browse zoom and left the placeholder restart. [`c95ccbdf`](https://github.com/antipixelhd/AnyList/commit/c95ccbdf) gives server-rendered placeholders the Timeline entrance timing and preserves the animation phase when streamed placeholders or poster cards replace them. The typecheck correction in `51347f3d` shipped in the [verified beta deployment](https://github.com/antipixelhd/AnyList/actions/runs/47574242316).
 - The production build, Astro check, and 65 focused tests passed, including [the shimmer handoff regression](../../frontend/tests/browse-loading.test.mjs). Signed-in Chrome checks covered fresh Movies, Series and Games visits, direct Timeline URLs, the in-app Timeline switch, and a Timeline refresh. At desktop and mobile widths the cold entrance progressed from 92% scale and zero opacity to full size and opacity without a second fade. Reduced motion kept the slots fully visible. Refresh can still show placeholders while the results initialize.
-- Next action for the migration is the [2.7.8.5 owner inspection](#2785-follow-up--cold-animation). Begin 2.7.9 only after explicit approval.
+- See the [2.7.8.5 approval checkpoint](#2785-follow-up--cold-animation) for the next migration action.
 
 ## Browse release-status follow-up
 
@@ -841,7 +842,7 @@
 
 - [`dd5a8bd9`](https://github.com/antipixelhd/AnyList/commit/dd5a8bd9) shipped one Released choice in Games Timeline and preserves release status across Games, Series and Movies. Games and Movies use Released, Series uses Finished, and Upcoming carries across all three. The released Games Timeline keeps its existing API request.
 - The production build, Astro check, and 34 focused tests passed. Signed-in beta Chrome reproduced the duplicate before deployment and confirmed the two expected Timeline choices afterward. Games → Series → Movies → Games, clearing in Grid, Series → Games, and reload all passed. The [tab mapping regression](../../frontend/tests/browse-tabs.test.mjs) and [request shape regression](../../frontend/tests/game-browse-data.test.mjs) cover the corresponding parameters. The benchmark requires a configured disposable PostgreSQL database, which was unavailable.
-- Next action for the migration is the [2.7.8.5 owner inspection](#2785-follow-up--cold-animation).
+- See the [2.7.8.5 approval checkpoint](#2785-follow-up--cold-animation) for the next migration action.
 
 ## Upcoming Browse category exclusions
 
@@ -851,4 +852,4 @@
 - The [backend deployment](https://github.com/antipixelhd/AnyList/actions/runs/47577304450) and [full follow-up deployment](https://github.com/antipixelhd/AnyList/actions/runs/47577572147) passed. The signed-in beta series request showed all five examples before the fix and none after in both normal and local-only results. A fresh browser verified rendered Series results, explicit Show all for an empty Upcoming search, and the Drama filter in Movies and Adventure with PC in Games. Both filtered Movies and Games requests returned 24 results.
 - Ninety focused backend tests, 43 frontend tests, the production build, Astro check, Ruff and whitespace checks passed. The [Games regression](../../backend/tests/test_game_browse.py) confirms that Upcoming and Show all keep genre, platform, erotic-content and enabled AI keyword exclusions. The existing benchmark requires a configured disposable PostgreSQL database, which was unavailable.
 - The owner clarified that an empty text search should retain the standard automatic unrestricted retry, including in Upcoming. [`d52b05e1`](https://github.com/antipixelhd/AnyList/commit/d52b05e1) restored it in the [successful beta deployment](https://github.com/antipixelhd/AnyList/actions/runs/47578415217). All 26 focused frontend checks and the production build passed. Signed-in Chrome confirmed the five reported shows stayed out of ordinary Upcoming results and searching for The Daily Show automatically retried once and rendered the result. The benchmark remained unavailable without a disposable PostgreSQL database.
-- Next action for the migration is the [2.7.8.5 owner inspection](#2785-follow-up--cold-animation).
+- See the [2.7.8.5 approval checkpoint](#2785-follow-up--cold-animation) for the next migration action.
