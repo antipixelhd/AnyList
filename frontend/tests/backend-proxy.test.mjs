@@ -55,6 +55,28 @@ test('credit revision waits forward cancellation without changing ordinary proxy
   await entered;controller.abort();assert.equal((await pending).status,499);
 });
 
+test('Browse viewport forwards cancellation before upstream headers arrive', async t => {
+  const path = 'tracking/browse';
+  const controller = new AbortController();
+  const url = `http://localhost/api/proxy/${path}?q=sparse`;
+  const request = new Request(`${url}&window_target=24`, {signal: controller.signal});
+  let started;
+  const entered = new Promise(resolve => { started = resolve; });
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    if (!options.signal) return new Response(null, {status: 204});
+    assert.equal(options.signal, request.signal);
+    started();
+    return new Promise((_, reject) => {
+      options.signal.addEventListener('abort', () => reject(options.signal.reason), {once: true});
+    });
+  });
+  assert.equal((await GET({params: {path}, request: new Request(url), locals: {}})).status, 204);
+  const pending = GET({params: {path}, request, locals: {}});
+  await entered;
+  controller.abort();
+  assert.equal((await pending).status, 499);
+});
+
 test('profile uploads reject oversized bodies before forwarding, including absent length headers',async t=>{
   const upstream=t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:204}));
   for(const headers of [{},{'Content-Length':String(4*1024*1024)}]){

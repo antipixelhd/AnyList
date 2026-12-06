@@ -13,7 +13,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
@@ -1665,7 +1665,7 @@ async def browse_sections(response: Response, media_type: Literal['movie', 'seri
 
 @router.get('/browse')
 @reader
-async def browse(response: Response, q: str = Query('', max_length=200), media_type: Literal['movie', 'series'] = 'movie',
+async def browse(response: Response, request: Request, q: str = Query('', max_length=200), media_type: Literal['movie', 'series'] = 'movie',
                  page: int = Query(1, ge=1, le=500), genres: str = Query('', max_length=200),
                  start: date | None = None, end: date | None = None, status: Literal['', 'airing', 'returning', 'finished', 'cancelled', 'upcoming', 'released'] = '',
                  provider: int | None = Query(None, ge=1), region: str | None = Query(None, pattern='^[A-Z]{2}$'),
@@ -1677,8 +1677,9 @@ async def browse(response: Response, q: str = Query('', max_length=200), media_t
                  include_rereleases: Annotated[bool | None, Query()] = None,
                  timeline: Annotated[bool, Query()] = False,
                  cursor: Annotated[str | None, Query(max_length=160)] = None,
+                 window_target: Annotated[int | None, Query(ge=24, le=96)] = None,
                  db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
-    from core.browse import browse_page, MOVIE_GENRES, TV_GENRES
+    from core.browse import browse_page, browse_window, MOVIE_GENRES, TV_GENRES
     from core.chronological_discovery import upcoming_request
     from core.browse_cursor import decode_search_cursor
     try:
@@ -1700,7 +1701,7 @@ async def browse(response: Response, q: str = Query('', max_length=200), media_t
         raise HTTPException(422, 'Choose a status for this media type')
     upcoming = upcoming_request({'status': status, 'sort': sort})
     try:
-        return await browse_page(db, viewer, term=q.strip(), media_type=media_type, page=page, source=source, cursor=positions, event_view=timeline,
+        options = dict(term=q.strip(), media_type=media_type, page=page, source=source, cursor=positions, event_view=timeline,
             season_context_size=None,
             show_anime=settings.show_anime, key=settings.tmdb_key, mdblist_key=settings.mdblist_key, genres=genre_ids,
             start=start.isoformat() if start else None, end=end.isoformat() if end else None,
@@ -1711,6 +1712,10 @@ async def browse(response: Response, q: str = Query('', max_length=200), media_t
             min_score=min_score, cinema=cinema and media_type=='movie', audience_curation=not unfiltered,
             include_returning=include_returning, include_rereleases=include_rereleases,
             cinema_country=country if cinema and media_type=='movie' else None)
+        if window_target is not None and options['term'] and page == 1 and not cursor:
+            result = await browse_window(db, viewer, target=window_target, disconnected=request.is_disconnected, **options)
+            return result if result is not None else Response(status_code=499)
+        return await browse_page(db, viewer, **options)
     except Exception:
         raise HTTPException(502, 'Unable to load more titles. Try again.')
 

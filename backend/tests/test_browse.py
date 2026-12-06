@@ -1332,6 +1332,59 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.json()["source"], "local")
         self.assertEqual(second.status_code, 502)
 
+    async def test_viewport_reuses_editor_context_and_retains_later_exact_matches(self):
+        from core import tracking_editor
+
+        pages = {
+            1: [{'id': 400000, 'title': 'A rare signal story'}],
+            2: [],
+            3: [{'id': 880003, 'title': 'Rare Signal', 'popularity': 100}],
+            4: [{'id': 400000, 'title': 'A rare signal sequel'}],
+            5: [],
+            6: [],
+            7: [{'id': 880007, 'title': 'Rare Signal: Return'}],
+        }
+
+        async def remote(term, kind, key, filters, page, **kwargs):
+            return {'page': page, 'has_more': page < 7, 'provider_more': page < 7}, pages[page]
+
+        params = dict(q='Rare Signal', unfiltered='true')
+        with (patch('core.settings_store.get_server_tmdb_key', return_value='key'),
+              patch('core.browse.remote_page', side_effect=remote) as fetch,
+              patch.object(tracking_editor, 'attach_editor_context', wraps=tracking_editor.attach_editor_context) as editor):
+            response = await self.client.get('/tracking/browse', params={**params, 'window_target': 24})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(fetch.await_count, 6)
+            editor.assert_awaited_once()
+            window = response.json()
+            self.assertEqual(response.headers['cache-control'], 'private, no-store')
+            self.assertEqual([row['tmdb_id'] for row in window['results']], [880003, 400000])
+            self.assertEqual(window['results'][1]['title'], 'A rare signal sequel')
+            self.assertEqual(window['results'][1]['list_status'], 'watching')
+            self.assertEqual(window['page'], 6)
+            more = (await self.client.get('/tracking/browse', params={
+                **params, 'page': 7, 'source': window['source'], 'cursor': window['cursor'],
+            })).raise_for_status().json()
+            self.assertEqual([row['tmdb_id'] for row in more['results']], [880007])
+            fetch.reset_mock()
+            fetch.side_effect = [({'page': 1, 'has_more': True, 'provider_more': True}, pages[1]),
+                                 OSError('later page failed')]
+            partial = (await self.client.get('/tracking/browse', params={**params, 'window_target': 24})).raise_for_status().json()
+            self.assertTrue(partial['window_incomplete'])
+            self.assertTrue(partial['has_more'])
+            self.assertEqual(partial['page'], 1)
+            self.assertEqual(partial['results'][0]['list_status'], 'watching')
+
+    async def test_viewport_stops_admitting_pages_after_disconnect(self):
+        from core.browse import browse_window
+
+        with patch('core.browse.browse_page', AsyncMock(return_value={
+            'results': [], 'page': 1, 'has_more': True, 'source': 'remote', 'cursor': 'unused',
+        })) as fetch:
+            self.assertIsNone(await browse_window(self.db, self.viewer, target=24,
+                                                disconnected=AsyncMock(side_effect=[False, True]), term='sparse'))
+            fetch.assert_awaited_once()
+
     async def test_chronological_stream_does_not_switch_to_local_when_key_is_removed(self):
         for sort in ('newest','upcoming'):
             response=await self.client.get('/tracking/browse',params={'sort':sort,'source':'remote','page':2})

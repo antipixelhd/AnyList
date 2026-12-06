@@ -196,9 +196,35 @@ class ReadWorkerMiddleware:
         with foreground_read() if screen_read else nullcontext():
             await self.proxy(pool, request, scope, receive, send)
 
+    async def window_upstream(self, client, request, receive):
+        async def watch_disconnect():
+            while (await receive())['type'] != 'http.disconnect':
+                pass
+
+        pending = asyncio.create_task(client.send(request, stream=True))
+        disconnect = asyncio.create_task(watch_disconnect())
+        upstream = None
+        try:
+            await asyncio.wait((pending, disconnect), return_when=asyncio.FIRST_COMPLETED)
+            if not disconnect.done():
+                upstream = pending.result()
+            return upstream
+        finally:
+            for task in (pending, disconnect):
+                if not task.done():
+                    task.cancel()
+            discarded, _ = await asyncio.gather(pending, disconnect, return_exceptions=True)
+            if upstream is None and isinstance(discarded, httpx.Response):
+                await discarded.aclose()
+
     async def proxy(self, pool, request, scope, receive, send):
         try:
-            upstream = await pool.client.send(request, stream=True)
+            if scope['path'] == '/tracking/browse' and 'window_target' in request.url.params:
+                upstream = await self.window_upstream(pool.client, request, receive)
+                if upstream is None:
+                    return
+            else:
+                upstream = await pool.client.send(request, stream=True)
         except (httpx.NetworkError, httpx.RemoteProtocolError):
             return await self.app(scope, receive, send)
         except httpx.TimeoutException:

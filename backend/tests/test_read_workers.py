@@ -1,3 +1,4 @@
+import asyncio
 import os
 import unittest
 from contextlib import asynccontextmanager
@@ -143,6 +144,40 @@ class ReadWorkerTests(unittest.IsolatedAsyncioTestCase):
                 for token in ("first", "second")
             ],
         )
+
+    async def test_browse_window_disconnect_closes_read_worker_request_before_headers(self):
+        app = FastAPI()
+
+        @app.get("/tracking/browse")
+        @reader
+        async def browse():
+            raise AssertionError("Should proxy")
+
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def upstream(request):
+            self.assertEqual(request.url.params["window_target"], "24")
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+
+        async def receive():
+            await started.wait()
+            return {"type": "http.disconnect"}
+
+        send = AsyncMock()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as worker:
+            proxy(app, worker)
+            await asyncio.wait_for(app({
+                "type": "http", "method": "GET", "scheme": "http", "path": "/tracking/browse",
+                "query_string": b"q=sparse&window_target=24", "headers": [],
+                "client": ("192.0.2.1", 123), "server": ("primary", 80),
+            }, receive, send), timeout=1)
+        self.assertTrue(stopped.is_set())
+        send.assert_not_awaited()
 
     async def test_failed_reader_falls_back_without_replaying_a_write_or_body(self):
         app = FastAPI()

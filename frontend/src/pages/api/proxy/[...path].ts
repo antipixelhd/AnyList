@@ -17,6 +17,7 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
   const backendUrl = `${BACKEND}/${path}${search}`;
   const creditWait=request.method==='GET'&&/^tracking\/games\/works\/[1-9]\d*\/credits$/.test(path)
     &&searchParams.has('revision');
+  const browseWindow = request.method === 'GET' && path === 'tracking/browse' && searchParams.has('window_target');
 
   const forwardHeaders = new Headers();
 
@@ -66,13 +67,14 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
     const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}body=bytes.buffer;
   }else body=hasBody?await request.arrayBuffer():undefined;
 
+  const forwardCancellation = creditWait || backloggdUpload || browseWindow;
   let res: Response;
   try {
     res = await fetch(backendUrl, {
       method: request.method,
       headers: forwardHeaders,
       body,
-      ...(creditWait||backloggdUpload?{signal:request.signal}:{}),
+      ...(forwardCancellation ? {signal: request.signal} : {}),
       // Some backend routes (e.g. image serving) 3xx-redirect straight to a
       // third-party host (TMDB) when nothing is locally cached. Following
       // that here would make this dev-server process itself open the
@@ -85,7 +87,7 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
       redirect: "manual",
     });
   } catch (e) {
-    if((creditWait||backloggdUpload)&&request.signal.aborted)return new Response(null,{status:499});
+    if (forwardCancellation && request.signal.aborted) return new Response(null, {status: 499});
     console.error(`Proxy request to /${path} failed (${e instanceof Error ? e.name : 'unknown error'})`);
     return new Response(null, { status: 502 });
   }

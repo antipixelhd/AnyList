@@ -3,7 +3,7 @@
 import asyncio
 from datetime import date, timedelta
 
-from sqlalchemy import Boolean, Float, and_, case, func, literal, or_, select, text, type_coerce
+from sqlalchemy import Boolean, Float, and_, case, func, inspect, literal, or_, select, text, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB
 
 from core import mdblist_discovery, tmdb, tracking_projection
@@ -800,6 +800,7 @@ async def browse_page(
     cursor=None,
     event_view=False,
     attach_context=True,
+    context_media=None,
     season_context_size=0,
     ranked_limit=PAGE_SIZE,
     **filters,
@@ -825,7 +826,8 @@ async def browse_page(
             source = 'local'
         return await release_page(db, viewer, media_type=media_type, filters=filters, key=key,
             show_anime=show_anime, page_number=page, cursor=cursor, source=source, prefetched=prefetched,
-            term=term, event_view=event_view, attach_context=attach_context, show_season=show_season)
+            term=term, event_view=event_view, attach_context=attach_context, show_season=show_season,
+            context_media=context_media)
     remote_position, local_position, feed_position = cursor or (page, (page-1)*PAGE_SIZE, 0 if page == 1 else -1)
     notice = None
     remote = None
@@ -964,6 +966,8 @@ async def browse_page(
         row.update(list_status=None, score=None, rating_mode="manual")
     from core.tracking_editor import attach_editor_context
     context_rows = known if remote is not None else [media for media in rows if any(row.get('id') == media.id for row in results)]
+    if context_media is not None:
+        context_media.update((media.id, media) for media in context_rows)
     if attach_context:
         await attach_editor_context(db, viewer, results, media_rows=context_rows)
     media_by_id = {media.id: media for media in context_rows} if term or show_season else {}
@@ -995,6 +999,54 @@ async def browse_page(
         "notice": notice,
         "partial": remote.get('partial', False) if remote else False,
     }
+
+
+async def browse_window(db, viewer, *, target, disconnected, **options):
+    """Deliver the same ordered viewport with one viewer-context read."""
+    from core.browse_cursor import decode_search_cursor
+    from core.tracking_editor import attach_editor_context
+
+    if await disconnected():
+        return None
+    media_by_id = {}
+    first = await browse_page(db, viewer, **options, attach_context=False, context_media=media_by_id)
+    last = first
+    merged = {}
+    notice = first.get('notice')
+    incomplete = False
+    for step in range(6):
+        merged.update((row.get('release_event') or (row['type'], row.get('tmdb_id') or row.get('id')), row)
+                      for row in last['results'])
+        if step == 5 or not last['has_more'] or len(merged) >= target or last['page'] >= 500:
+            break
+        if await disconnected():
+            return None
+        next_options = {**options, 'page': last['page'] + 1, 'source': last['source'],
+                        'cursor': decode_search_cursor(last.get('cursor'))}
+        try:
+            last = await browse_page(db, viewer, **next_options, attach_context=False, context_media=media_by_id)
+        except Exception:
+            if not merged:
+                raise
+            await db.rollback()
+            notice = 'More titles are temporarily unavailable.'
+            incomplete = True
+            break
+        notice = last.get('notice') or notice
+    if await disconnected():
+        return None
+    results = sorted(merged.values(), key=lambda row: row.get('search_rank', 0), reverse=True)
+    # A rollback expires ORM rows. Re-read only the returned titles on a
+    # failed continuation so the last good window still carries editor state.
+    if incomplete:
+        if viewer is not None and 'id' in inspect(viewer).expired_attributes:
+            await db.refresh(viewer, ['id'])
+        ids = {row['id'] for row in results if row.get('id')}
+        media_by_id = {media.id: media for media in await db.scalars(select(Media).where(Media.id.in_(ids)))} if ids else {}
+    await attach_editor_context(db, viewer, results,
+                                media_rows=[media_by_id[identity] for identity in
+                                            dict.fromkeys(row.get('id') for row in results) if identity in media_by_id])
+    return {**last, 'results': results, 'notice': notice, 'windowed': True, 'window_incomplete': incomplete}
 
 
 async def local_providers(db, region):

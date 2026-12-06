@@ -96,8 +96,9 @@ async def main(args):
     if args.pipeline_people!=2 and args.case not in (['game_people_pipeline'],['game_people_pipeline_shared']):
         raise SystemExit('--pipeline-people requires one game_people_pipeline case')
     if args.concurrent_readers > 1 and (not args.case or
-            not set(args.case) <= {'actor', 'crew', 'studio', 'negative_studio', 'people_combined', 'all_contributors'}):
-        raise SystemExit('--concurrent-readers requires explicit screen contributor cases')
+            not set(args.case) <= {'actor', 'crew', 'studio', 'negative_studio', 'people_combined',
+                                   'all_contributors', 'sparse_viewport'}):
+        raise SystemExit('--concurrent-readers requires explicit screen contributor or sparse_viewport cases')
     if args.verification_scheduler and (not args.case or not set(args.case) <= {
             'actor', 'crew', 'studio', 'negative_studio', 'people_combined', 'all_contributors'}):
         raise SystemExit('--verification-scheduler requires explicit screen contributor cases')
@@ -687,6 +688,8 @@ async def main(args):
             return result
 
         async def request(path, params):
+            if current_case == 'sparse_viewport':
+                counters['app_requests'] += 1
             if args.active_search_demand and path == 'quick-search/contributors':
                 params = {**params, 'search_id': 'benchmark-search-window', 'search_generation': search_generation}
             if path=='games/people/images':
@@ -699,6 +702,8 @@ async def main(args):
                 response = await fixture.client.get('/tracking/' + path, params=params)
             if response.status_code != 200:
                 raise RuntimeError(f'{current_case}: {response.status_code}: {response.text[:200]}')
+            if current_case == 'sparse_viewport':
+                counters['app_response_bytes'] += len(response.content)
             if params.get('stream'):
                 updates = [json.loads(line) for line in response.text.splitlines() if line]
                 if any('error' in update for update in updates) or {update['index'] for update in updates} != set(range(4)):
@@ -1485,16 +1490,22 @@ async def main(args):
                             for identifier in range(1000, 1020):
                                 await tmdb.get_movie(identifier, api_key='fixture-provider-key')
                             return await request('browse', {'sort': 'newest', 'region': 'DE', **({'unfiltered': 'true'} if mode == 'show_all' else {})})
-                        result = await request('browse', {'q': 'sparse', **({'unfiltered': 'true'} if mode == 'show_all' else {})})
-                        collected = list(result['results'])
-                        for _ in range(5):
-                            if not result['has_more'] or len(collected) >= 24:
+                        values = {'q': 'sparse', **({'unfiltered': 'true'} if mode == 'show_all' else {})}
+                        if args.browse_window:
+                            return await request('browse', {**values, 'window_target': 24})
+                        result = await request('browse', values)
+                        collected = {}
+                        for step in range(6):
+                            collected.update(
+                                (row.get('release_event') or (row['type'], row.get('tmdb_id') or row.get('id')), row)
+                                for row in result['results']
+                            )
+                            if step == 5 or not result['has_more'] or len(collected) >= 24:
                                 break
-                            result = await request('browse', {'q': 'sparse', 'page': result['page'] + 1,
-                                'source': result['source'], 'cursor': result['cursor'],
-                                **({'unfiltered': 'true'} if mode == 'show_all' else {})})
-                            collected.extend(result['results'])
-                        return {**result, 'results': collected}
+                            result = await request('browse', {**values, 'page': result['page'] + 1,
+                                'source': result['source'], 'cursor': result['cursor']})
+                        return {**result, 'results': sorted(collected.values(),
+                                key=lambda row: row.get('search_rank', 0), reverse=True)}
 
                     if args.concurrent_readers > 1:
                         single_operation = operation
@@ -1514,7 +1525,7 @@ async def main(args):
                                     # Require exact equality once workers settle.
                                     counters['progressive_reader_variations'] += 1
                                 else:
-                                    raise RuntimeError('Equivalent concurrent viewers received different contributors')
+                                    raise RuntimeError('Equivalent concurrent viewers received different results')
                             durations = sorted(duration for _, duration in responses)
                             counters['reader_p50_ms'] = statistics.median(durations)
                             counters['reader_max_ms'] = durations[-1]
@@ -1624,6 +1635,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True)
     parser.add_argument('--rounds', type=int, default=3)
+    parser.add_argument('--browse-window', action='store_true',
+        help='Use the single-request API for the sparse viewport case.')
     parser.add_argument('--pipeline-people',type=int,choices=(1,2,3),default=2)
     parser.add_argument('--provider-delay-ms', type=float, default=50)
     parser.add_argument('--provider-jitter-ms', type=float, default=0,
@@ -1649,6 +1662,6 @@ if __name__ == '__main__':
     parser.add_argument('--stage-timings', action='store_true',
         help='Record inclusive contributor stage durations; nested/parallel timings are not additive')
     parser.add_argument('--concurrent-readers', type=int, choices=range(1, 17), default=1,
-        help='Run each screen-contributor operation for distinct concurrent viewers with equivalent policies')
+        help='Run screen contributor or sparse viewport operations for distinct viewers with equivalent policies')
     parser.add_argument('--case', action='append', help='Restrict to named cases; repeat for several')
     asyncio.run(main(parser.parse_args()))

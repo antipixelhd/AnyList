@@ -37,6 +37,8 @@ type Payload = {
   cursor?: string | null;
   notice?: string;
   partial?: boolean;
+  windowed?: boolean;
+  window_incomplete?: boolean;
   curation_expanded?: boolean;
 };
 type Section = {
@@ -144,9 +146,18 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   };
   if (payload.curation_expanded) automaticExpansion.activate(params());
   const categoryMode = (values: URLSearchParams) => !values.has('unfiltered') && isCategoryView(values);
-  const requestPath = (values: URLSearchParams) => categoryMode(values)
-    ? `browse/sections?${new URLSearchParams({media_type: values.get('media_type')!, region: values.get('region')!, min_score: values.get('min_score')!})}`
-    : `browse?${browseRequestParams(values)}`;
+  const viewportTarget = () => Math.min(96, Math.max(24,
+    Math.max(3, Math.floor(region.clientWidth / 160)) * (Math.ceil(innerHeight / 260) + 1)));
+  const requestPath = (values: URLSearchParams) => {
+    if (categoryMode(values)) return `browse/sections?${new URLSearchParams({
+      media_type: values.get('media_type')!, region: values.get('region')!, min_score: values.get('min_score')!,
+    })}`;
+    const request = browseRequestParams(values);
+    if (request.get('q') && request.get('page') === '1' && !request.has('cursor')) {
+      request.set('window_target', String(viewportTarget()));
+    }
+    return `browse?${request}`;
+  };
   const initialValues = params();
   initialValues.set('page', '1');
   let completedPath = !initial.pending && error.hidden ? requestPath(initialValues) : undefined;
@@ -389,8 +400,9 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     curated.hidden = !manualOverride;
     curated.disabled = loading;
     find("[data-browse-sentinel]").hidden = displayedCategories;
-    more.hidden = !payload.has_more;
+    more.hidden = !payload.has_more || (!!payload.window_incomplete && !error.hidden);
     more.disabled = loading;
+    more.textContent = payload.window_incomplete ? 'Try again' : 'Load more';
     end.hidden = payload.has_more || !grid.childElementCount;
     end.textContent = payload.partial ? 'End of curated results' : "You're all caught up";
     empty.hidden =
@@ -412,6 +424,10 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       region.setAttribute("aria-busy", "false");
       return;
     }
+    // Retry an incomplete initial window as a replacement so a recovered
+    // exact match or newer duplicate is ranked with the cards already shown.
+    const retryingWindow = append && payload.window_incomplete;
+    if (retryingWindow) append = false;
     const values = params();
     const categoryView = categoryMode(values);
     values.set("page", String(append ? payload.page + 1 : 1));
@@ -440,7 +456,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     region.setAttribute("aria-busy", "true");
     updateFooter();
     updateUrl();
-    if (!append) {
+    if (!append && !retryingWindow) {
       cancelUiMotion(region);
       grid.hidden = true;
       sections.hidden = true;
@@ -492,10 +508,10 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         if (current.signal.aborted || signal.aborted || request !== current) return;
       }
       async function fillViewport(first: Payload, requestValues: URLSearchParams): Promise<Payload> {
+        if (first.windowed) return first;
         let response = first;
         const merged = new Map(response.results.map(item => [key(item), item]));
-        const columns = Math.max(3, Math.floor(region.clientWidth / 160));
-        const target = Math.max(24, columns * (Math.ceil(innerHeight / 260) + 1));
+        const target = viewportTarget();
         for (let pages = 0; response.has_more && merged.size < target && pages < 5; pages++) {
           const next = new URLSearchParams(requestValues);
           next.set('page', String(response.page + 1)); next.set('source', response.source);
@@ -513,7 +529,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       }
       if (!append && response && 'results' in response) {
         response = await fillViewport(response, values);
-        responseCache.set(path, response, !cached);
+        if (!response.window_incomplete) responseCache.set(path, response, !cached);
         if (shouldBroadenSearch(values, response) && automaticExpansion.allowed(values)) {
           const broad = broadSearchParams(values);
           const broadPath = requestPath(broad);
@@ -521,11 +537,13 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
           const first = cachedBroad ?? await json(broadPath, {signal: current.signal}) as Payload;
           if (current.signal.aborted || signal.aborted || request !== current) return;
           response = await fillViewport(first, broad);
-          responseCache.set(broadPath, response, !cachedBroad);
+          if (!response.window_incomplete) responseCache.set(broadPath, response, !cachedBroad);
           expanded = true;
         }
       }
-      if (!expanded) responseCache.set(path, response!, !cached);
+      if (!expanded && !('window_incomplete' in response! && response.window_incomplete)) {
+        responseCache.set(path, response!, !cached);
+      }
       const wait = loadingView.settle(current.signal);
       if (wait) await wait;
       if (request !== current || epoch !== generation || signal.aborted) return;
@@ -570,7 +588,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         message.textContent='Unable to load titles.';
         slot.querySelector('.browse-grid')?.replaceChildren(message);
       });
-      if (!append && !streamed) {
+      if (!append && !streamed && !retryingWindow) {
         cancelUiMotion(region);
         grid.replaceChildren();
         sections.replaceChildren();
@@ -765,7 +783,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   let paginationFrame = 0;
   let predictionScrollY=scrollY;
   const canAutoLoad = () => browsePanelActive(root) && !signal.aborted && !displayedCategories &&
-    !loading && !suspended && payload.has_more;
+    !loading && !suspended && payload.has_more && !payload.window_incomplete;
   const autoLoadMore = () => {
     if (sentinelNearEnd && canAutoLoad() && paginationDemand.consume())
       void load(true);
