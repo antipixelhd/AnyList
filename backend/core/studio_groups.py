@@ -4,7 +4,7 @@ Membership requires a documented common production brand and concurrent activity
 neither a shared prefix nor overlapping work dates establishes a relationship.
 Keep predecessor/rebranded studios out of their successor's group.
 """
-from sqlalchemy import String, and_, case, cast, or_, select
+from sqlalchemy import Integer, String, and_, case, cast, literal, or_, select
 from models.catalogue import CatalogueEntity, CatalogueIdentity
 
 # DC itself identifies DC Comics and Vertigo as concurrent DC Entertainment
@@ -56,11 +56,16 @@ def studio_entity_ids(native, entity_id=None):
         company = or_(CatalogueIdentity.external_id == cast(native, String), *(and_(
             native == root, CatalogueIdentity.external_id.in_(tuple(map(str, group['members'])))
         ) for root, group in GROUPS.items()))
-    roots = select(CatalogueIdentity.entity_id).where(
+    roots = select(CatalogueIdentity.entity_id.label('id')).where(
         CatalogueIdentity.namespace == 'tmdb.company', company,
     )
-    return select(CatalogueEntity.id).where(CatalogueEntity.kind == 'organization', or_(
-        CatalogueEntity.id == entity_id if entity_id is not None else False,
-        CatalogueEntity.id.in_(roots), CatalogueEntity.canonical_company_id.in_(roots),
-        CatalogueEntity.canonical_company_id == entity_id if entity_id is not None else False,
-    )).correlate(None)
+    if entity_id is not None:
+        roots = roots.union(select(literal(entity_id, Integer).label('id'))
+                            if isinstance(entity_id, int) else select(entity_id.label('id')))
+    root = roots.subquery()
+    entity = CatalogueEntity.__table__.alias()
+    direct = select(entity.c.id).select_from(root.join(entity, entity.c.id == root.c.id)
+        ).where(entity.c.kind == 'organization')
+    aliases = select(entity.c.id).select_from(root.join(entity, entity.c.canonical_company_id == root.c.id)
+        ).where(entity.c.kind == 'organization')
+    return select(direct.union(aliases).subquery().c.id)

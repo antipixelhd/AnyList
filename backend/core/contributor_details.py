@@ -629,7 +629,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     use_career = not games and not sharing and contributor_read_model.enabled()
     prepared = None
     if use_career:
-        resolved, prepared = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
+        resolved, prepared, observed = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
             include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision)
     else:
         resolved = await resolve_contributor(db, kind, key, include_identities=True)
@@ -640,8 +640,10 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     prepared_game_counts = {}
     if use_career and (entity or native):
         identity = entity.id if entity else None
-        if prepared is None and not cursor and await contributor_career.build(db, kind, identity, native):
-            resolved, prepared = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
+        # A native career without any provider observation cannot be built
+        # yet. Let the normal cold path acquire or queue that observation.
+        if prepared is None and not cursor and (not native or observed) and await contributor_career.build(db, kind, identity, native):
+            resolved, prepared, _ = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
                 include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision)
             if resolved is None:
                 return None

@@ -528,7 +528,10 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                    'biography': 'Saved biography', 'profile_path': None, 'combined_credits': {
                        'cast': [{'id': 1711, 'title': 'First film', 'media_type': 'movie'}], 'crew': []}}
         self.key_mock.return_value = 'fixture-provider'
-        with patch('core.contributor_details.tmdb.get_person', AsyncMock(return_value=profile)) as fetch:
+        with (
+            patch('core.contributor_details.tmdb.get_person', AsyncMock(return_value=profile)) as fetch,
+            patch('core.contributor_career.build', AsyncMock(side_effect=AssertionError('Cold profile has no source to build'))),
+        ):
             initial = await self.request('person', 'tmdb:711')
             fetch.assert_awaited_once()
         self.assertEqual(initial.status_code, 200, initial.text)

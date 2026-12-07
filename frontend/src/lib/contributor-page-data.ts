@@ -54,6 +54,23 @@ export function filterContributorCategories(page: ContributorPage): ContributorP
   return {...page, works: page.works.filter(work => !work.category_ids?.some(id => excluded.has(id)))};
 }
 
+export function matchesScreenSelection(work: ContributorWork, query: URLSearchParams) {
+  const media = query.get('media_type');
+  return (!media || media === 'all' || media === work.type) &&
+    (query.get('list_scope') !== 'in' || !!work.list_status);
+}
+
+export function projectCompleteScreenSelection(page: ContributorPage, query: URLSearchParams) {
+  if (page.source !== 'local' || page.notice || page.page !== 1 ||
+      page.works.some(work => work.type === 'game')) return undefined;
+  const complete = !page.has_more && page.total === page.works.length;
+  const listed = query.get('list_scope') === 'in' && page.list_count !== null &&
+    page.works.filter(work => work.list_status).length === page.list_count;
+  if (!complete && !listed) return undefined;
+  const works = page.works.filter(work => matchesScreenSelection(work, query));
+  return {...page, works, total: works.length, has_more: false, next_cursor: null};
+}
+
 export function contributorParams(search: URLSearchParams, signedIn: boolean) {
   const params = new URLSearchParams();
   const type = search.get('media_type');

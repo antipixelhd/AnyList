@@ -13,7 +13,7 @@ from sqlalchemy.orm import aliased
 from core import contributor_evidence as evidence
 from core import contributor_read_model as inputs
 from core import read_models, screen_membership
-from core.catalog_search import matches_result_filters
+from core.catalog_search import category_exclusion, matches_result_filters
 from core.result_categories import AWARDS_SHOW, EXCLUDABLE_CATEGORIES, default_excluded_categories
 from core.studio_groups import GROUPS, studio_companies, studio_companies_expression, studio_entity_ids, studio_members
 from models import GlobalSettings, Media
@@ -74,11 +74,13 @@ def observation(kind, native):
                 ContributorEvidence.variant == key[2])
 
 
-def row_versions(model, condition, *, key=None):
+def row_versions(model, condition, *, key=None, source=None):
     key = model.id if key is None else key
     version = literal_column(f'{model.__tablename__}.xmin').cast(String)
-    return select(func.jsonb_agg(aggregate_order_by(
-        func.jsonb_build_array(key, version), key))).where(condition).scalar_subquery()
+    query = select(func.jsonb_agg(aggregate_order_by(func.jsonb_build_array(key, version), key))).where(condition)
+    if source is not None:
+        query = query.select_from(source)
+    return query.scalar_subquery()
 
 
 def public_work(row, provider_categories):
@@ -111,49 +113,50 @@ def source_signature(kind, entity_id, native, references):
     membership = members(kind, entity_id, native).subquery()
     current_members = select(func.jsonb_agg(aggregate_order_by(membership.c.id, membership.c.id))).scalar_subquery()
     works = func.jsonb_array_elements_text(func.jsonb_extract_path(references, 'canonical')).column_valued('canonical_work_id')
-    work_ids = select(cast(works, BigInteger))
+    work_ids = select(cast(works, BigInteger).label('id')).subquery()
     titles = func.jsonb_to_recordset(func.jsonb_extract_path(references, 'titles')).table_valued(
         literal_column('namespace', String), literal_column('external_id', String)
     ).render_derived(name='career_title_keys', with_types=True)
-    title_match = select(titles.c.external_id).where(
-        titles.c.namespace == CatalogueIdentity.namespace,
-        titles.c.external_id == CatalogueIdentity.external_id).exists()
     identities = CatalogueIdentity
-    work_identities = or_(identities.entity_id.in_(work_ids) & identities.namespace.in_(
-        ('tmdb.movie', 'tmdb.series', 'tvdb.movie', 'tvdb.series')), title_match)
+    identity_ids = select(identities.id).select_from(work_ids.join(identities, identities.entity_id == work_ids.c.id)
+        ).where(identities.namespace.in_(('tmdb.movie', 'tmdb.series', 'tvdb.movie', 'tvdb.series'))).union(
+        select(identities.id).select_from(titles.join(identities,
+            and_(titles.c.namespace == identities.namespace, titles.c.external_id == identities.external_id))))
     links = CatalogueLegacyLink
+    work_links = select(links.media_id).select_from(work_ids.join(links, links.entity_id == work_ids.c.id))
+    media = Media.__table__.alias('career_media')
     known_media = func.jsonb_array_elements_text(func.jsonb_extract_path(references, 'media')).column_valued('legacy_media_id')
-    media_ids = select(cast(known_media, BigInteger)).union(
-        select(links.media_id).where(links.entity_id.in_(work_ids)))
-    media_source = Media.id.in_(media_ids)
+    media_sources = [select(cast(known_media, BigInteger).label('id')), work_links]
     if dynamic_native or native_ids:
         legacy_field = 'production_companies' if studio else 'created_by'
-        media_source = or_(media_source, Media.media_type.in_(SCREEN_TYPES) & contains_credit(Media.tmdb_data[legacy_field]))
+        media_sources.append(select(media.c.id).where(
+            media.c.media_type.in_(SCREEN_TYPES), contains_credit(media.c.tmdb_data[legacy_field])))
     if native is not None and not studio:
-        media_source = or_(media_source, (Media.media_type == MediaType.person) & (Media.tmdb_id == native))
+        media_sources.append(select(media.c.id).where(media.c.media_type == MediaType.person, media.c.tmdb_id == native))
     # Match new/removed local aliases for already credited provider works.
     for provider in ('tmdb', 'tvdb'):
         for media_type in SCREEN_TYPES:
-            title_ids = select(cast(titles.c.external_id, BigInteger)).where(
-                titles.c.namespace == f'{provider}.{media_type.value}')
-            media_source = or_(media_source, (Media.media_type == media_type)
-                               & getattr(Media, f'{provider}_id').in_(title_ids))
+            media_sources.append(select(media.c.id).select_from(titles.join(media,
+                media.c[f'{provider}_id'] == cast(titles.c.external_id, BigInteger))).where(
+                    titles.c.namespace == f'{provider}.{media_type.value}', media.c.media_type == media_type))
+    media_ids = media_sources[0].union(*media_sources[1:]).subquery()
     credit_versions = literal(None, String)
     if dynamic_native or native_ids:
         fields = ('studios',) if studio else ('cast', 'directors', 'writers')
         credit_versions = row_versions(TitleCredits, or_(*(contains_credit(getattr(TitleCredits, field)) for field in fields)))
     snapshot = MetadataSnapshot
-    snapshot_ids = select(identities.entity_id).where(work_identities)
+    snapshot_ids = select(work_ids.c.id).union(select(identities.entity_id).where(identities.id.in_(identity_ids)))
     snapshots = row_versions(snapshot, snapshot.provider.in_(('tmdb', 'tvdb')) & snapshot.kind.in_(('movie', 'series'))
-                             & or_(snapshot.entity_id.in_(work_ids), snapshot.entity_id.in_(snapshot_ids)))
+                             & snapshot.entity_id.in_(snapshot_ids))
     profile_version = select(func.coalesce(ContributorEvidence.payload['career_revision'].astext,
         literal_column('catalogue_contributor_evidence.xmin').cast(String))).where(
         observation(kind, native)).correlate_except(ContributorEvidence).scalar_subquery() if native is not None else literal(None, String)
     appearances = select(func.max(ScreenActorAppearance.id)).where(
         ScreenActorAppearance.person_id == native).scalar_subquery() if native is not None and not studio else literal(None, BigInteger)
-    return func.md5(cast(func.jsonb_build_array(current_members, row_versions(identities, work_identities),
-        row_versions(links, links.entity_id.in_(work_ids), key=links.media_id),
-        row_versions(Media, media_source), credit_versions, snapshots, profile_version, appearances), String))
+    return func.md5(cast(func.jsonb_build_array(current_members, row_versions(identities, identities.id.in_(identity_ids)),
+        row_versions(links, links.media_id.in_(work_links), key=links.media_id),
+        row_versions(Media, true(), source=media_ids.join(Media, Media.id == media_ids.c.id)),
+        credit_versions, snapshots, profile_version, appearances), String))
 
 
 def game_tab_evidence(kind, entity_id, now):
@@ -276,30 +279,34 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
         timeline = current.c.payload['timeline'][slots]
         pages = select(func.jsonb_object_agg(slots, timeline)).where(timeline.is_not(None)).correlate(current)
         pages = pages.scalar_subquery()
-        from core.contributor_details import category_evidence
-
         page = func.jsonb_each(pages).table_valued('key', 'value')
         row = func.jsonb_array_elements(func.jsonb_extract_path(page.c.value, 'rows')).table_valued(
             'value').render_derived()
         media = func.split_part(page.c.key, ':', 1)
         identity = CatalogueIdentity
-        candidates = select(identity.entity_id, (media + literal(':') + identity.external_id).label('work_key')
-            ).select_from(page.join(row, true()).join(identity,
-                and_(identity.namespace == literal('tmdb.') + media,
-                     identity.external_id == func.jsonb_extract_path_text(row.c.value, 'id')))
-            ).distinct().subquery()
-        awards = select(func.jsonb_agg(candidates.c.work_key)).where(category_evidence(candidates, (AWARDS_SHOW,)))
+        binding_for_title = select(identity.entity_id, identity.external_id).where(
+            identity.namespace == literal('tmdb.') + media,
+            identity.external_id == func.jsonb_extract_path_text(row.c.value, 'id')).limit(1).lateral()
+        candidates = select(binding_for_title.c.entity_id,
+            (media + literal(':') + binding_for_title.c.external_id).label('work_key')
+            ).select_from(page.join(row, true()).join(binding_for_title, true())).distinct().subquery()
+        snapshot = MetadataSnapshot
+        award_match = select(literal(1)).where(
+            snapshot.entity_id == candidates.c.entity_id, snapshot.provider.in_(('tmdb', 'tvdb')),
+            snapshot.kind.in_(('movie', 'series')), category_exclusion(snapshot.payload, (AWARDS_SHOW,))
+        ).limit(1).lateral()
+        awards = select(func.jsonb_agg(candidates.c.work_key)).select_from(candidates.join(award_match, true()))
         excludes_awards = func.coalesce(prefs.excluded_categories, literal(default_excluded_categories(), JSONB)
                                         ).op('@>', return_type=Boolean)(literal([AWARDS_SHOW], JSONB))
         result = result.op('||', return_type=JSONB)(func.jsonb_build_object(
             'timeline', pages, 'timeline_awards', case((excludes_awards, awards.scalar_subquery()))))
     counts = ContributorSearch
-    result = case((and_(content['stamp'].astext == stamp,
-                        content['show_anime'].as_boolean() == func.coalesce(settings.show_anime, True)), result))
+    result = case((content['show_anime'].as_boolean() == func.coalesce(settings.show_anime, True),
+                   case((content['stamp'].astext == stamp, result))))
     return select(*contributor_binding_columns(binding), result, ContributorEvidence.expires_at, ContributorEvidence.next_attempt_at,
         ContributorEvidence.attempts, ContributorEvidence.requested_by,
         settings.show_anime, prefs.minimum_movie_runtime, prefs.excluded_categories,
-        counts.game_actor_count, counts.game_staff_count).select_from(binding
+        counts.game_actor_count, counts.game_staff_count, ContributorEvidence.native_id.is_not(None)).select_from(binding
         ).outerjoin(CatalogueEntity, CatalogueEntity.id == entity_id
         ).outerjoin(current, true()
         ).outerjoin(ContributorEvidence, observation(kind, native)
@@ -320,9 +327,10 @@ async def read(db, kind, route_key, viewer, *, role, studio_pages=(), include_ta
         'timeline_slots': studio_pages, 'viewer_id': viewer.id if viewer else None,
         'membership_revision': membership_revision})).one_or_none()
     if row is None:
-        return None, None
-    entity, native, identities, *prepared = row
-    return (entity, native, [SimpleNamespace(**identity) for identity in identities or ()]), prepared if prepared[0] is not None else None
+        return None, None, False
+    entity, native, identities, *prepared, observed = row
+    return ((entity, native, [SimpleNamespace(**identity) for identity in identities or ()]),
+            prepared if prepared[0] is not None else None, observed)
 
 
 async def build(db, kind, entity_id, native):

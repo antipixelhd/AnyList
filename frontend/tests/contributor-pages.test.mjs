@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { contributorParams, contributorRequestPath, contributorYear, contributorCreditScope, filterContributorCategories, workHref } from '../src/lib/contributor-page-data.ts';
+import { contributorParams, contributorRequestPath, contributorYear, contributorCreditScope, filterContributorCategories, matchesScreenSelection, projectCompleteScreenSelection, workHref } from '../src/lib/contributor-page-data.ts';
+
+test('only finalizes a Screen filter locally when the requested works are already complete', () => {
+  const film = {type:'movie', list_status:'completed'}, series = {type:'series', list_status:null};
+  const first = {source:'local', page:1, works:[film,series], total:41, list_count:1, has_more:true, next_cursor:'appearance:9'};
+  const list = new URLSearchParams('list_scope=in'), movies = new URLSearchParams('media_type=movie');
+  assert.deepEqual(first.works.filter(work=>matchesScreenSelection(work,movies)),[film]);
+  assert.equal(projectCompleteScreenSelection(first,movies),undefined);
+  assert.deepEqual(projectCompleteScreenSelection(first,list),{...first,works:[film],total:1,has_more:false,next_cursor:null});
+  assert.equal(projectCompleteScreenSelection({...first,list_count:2},list),undefined);
+  assert.equal(projectCompleteScreenSelection({...first,source:'provider'},list),undefined);
+  assert.deepEqual(projectCompleteScreenSelection({...first,total:2,has_more:false},movies).works,[film]);
+});
 
 test('category exclusions hide public candidates without changing the window or private cards', () => {
   const kept = {key: 'movie:1', entry: {status: 'watching'}};
@@ -58,6 +70,7 @@ test('returning to the server-rendered tab reuses its private snapshot', async (
   const endpoint = 'contributors/person/tmdb%3A6193';
   const initial = new URLSearchParams('role=actor');
   pages.seed(contributorRequestPath(endpoint, initial), 'initial works');
+  assert.equal(pages.peek(contributorRequestPath(endpoint, initial)), 'initial works');
   assert.equal(await pages.get(contributorRequestPath(endpoint, new URLSearchParams('media_type=all&role=actor'))), 'initial works');
   assert.equal(initial.toString(), 'role=actor');
   assert.notEqual(contributorRequestPath(endpoint, initial),

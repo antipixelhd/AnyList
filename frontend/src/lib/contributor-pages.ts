@@ -1,6 +1,6 @@
 /** Page-local private reads: share a warming tab with its click, never persist it. */
 export function contributorPages<T>(read:(path:string,signal:AbortSignal)=>Promise<T>,signal:AbortSignal) {
-  type Page={promise:Promise<T>;controller:AbortController;consumers:Set<symbol>;background:boolean;settled:boolean};
+  type Page={promise:Promise<T>;controller:AbortController;consumers:Set<symbol>;background:boolean;settled:boolean;value?:T};
   const pages=new Map<string,Page>();
   const forget=(test:(path:string)=>boolean)=>{
     for(const [path,page] of pages)if(test(path)){pages.delete(path);page.controller.abort();}
@@ -9,7 +9,8 @@ export function contributorPages<T>(read:(path:string,signal:AbortSignal)=>Promi
   signal.addEventListener('abort',clear,{once:true});
   return {
     clear,
-    seed(path:string,value:T){pages.set(path,{promise:Promise.resolve(value),controller:new AbortController(),consumers:new Set(),background:false,settled:true});},
+    peek(path:string){return pages.get(path)?.value;},
+    seed(path:string,value:T){pages.set(path,{value,promise:Promise.resolve(value),controller:new AbortController(),consumers:new Set(),background:false,settled:true});},
     forget,
     get(path:string,consumer=signal):Promise<T>{
       if(signal.aborted||consumer.aborted)return Promise.reject(new DOMException('Aborted','AbortError'));
@@ -19,7 +20,7 @@ export function contributorPages<T>(read:(path:string,signal:AbortSignal)=>Promi
         const entry:Page={promise:Promise.resolve(undefined as T),controller:new AbortController(),consumers:new Set(),background:false,settled:false};
         entry.promise=read(path,entry.controller.signal).then(value=>{
           if(entry.controller.signal.aborted)throw new DOMException('Aborted','AbortError');
-          entry.settled=true;return value;
+          entry.settled=true;entry.value=value;return value;
         }).catch(error=>{if(pages.get(path)===entry)pages.delete(path);throw error;});
         pages.set(path,entry);page=entry;
       }
