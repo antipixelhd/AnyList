@@ -973,13 +973,14 @@
 
 #### Skip settled tab availability requests
 
-**Status** In progress under 2.8.5.1. Sol approved the checked implementation. Beta verification pending.
+**Status** Complete on beta under 2.8.5.1 for settled tab availability. No manual gate applies to this checkpoint.
 
 - Use the prepared Screen career as proof of local tab positives. Select only the compact provider availability summary and verify its expiry, lease and retry state in the existing career statement. For unlinked entities, use the existing local capability result. Verify linked Games coverage against current source jobs and IMDb binding and credit policy revisions. A failed IMDb job that already has a scheduled retry retains the visible game state and defers the first availability check. Due sources still have a path to background worker admission.
 - Include a current-tab marker only when all relevant choices can be served from current evidence. The browser skips the availability timer and fetch entirely when this marker is present. For unresolved choices the existing page-owned check still aborts on navigation, and subsequent retries use low fetch priority.
 - The settled signed-in fixture removed all five People availability reads and all four Studio availability reads. First works stayed at four and six reads, respectively, and page context stayed at one read. The respective full totals are five and seven, with zero warm writes. Eight focused and eleven availability PostgreSQL checks passed. Fourteen frontend availability tests, Astro check, Ruff and whitespace passed. All 36 paired work benchmark identities and payload sizes matched.
 - GPT-6.2 Sol approved after three rounds. S1 restored a delayed check for a failed job already retrying. S2 required fresh native Screen source evidence. S3 added linked Games coverage and kept positive tabs visible while still allowing due verification. Model usage was unavailable.
-- Next action is to deploy and verify zero initial browser availability requests for signed-in People and Studio on beta, then archive the evidence.
+- [Implementation `c7846563`](https://github.com/antipixelhd/AnyList/commit/c7846563) [deployed](https://github.com/antipixelhd/AnyList/actions/runs/47818595686) with both beta services active and no schema change. All eight signed-in pre/post comparisons had one versus zero startup availability requests and identical ordered cards. [DiCaprio Acting and Staff](https://beta.anylist.win/person/tmdb:6193?role=actor) retained 24 cards each at both widths. An existing Games retry deferred the People check by roughly 35 minutes. [Warner Bros. Pictures](https://beta.anylist.win/studio/tmdb:174) served current availability and used no check for All or direct Series at either width.
+- Evidence is archived at `~/.local/share/anylist-stress-evidence/read-models/contributor-availability-c7846563/`, manifest `ad31ec3c576772530ff2cfec11c63d1297a793c86659f59f449605fa543adcf5`. Next action for the broader 2.8.5.1 budget is to compare Studio's remaining list and editor reads with the existing Screen window query while preserving cursor order and exact membership.
 
 ## 2.9 Integrated verification and capacity
 
