@@ -1,6 +1,7 @@
 """Viewer-owned editor snapshots, loaded in batches without provider requests."""
 
 from sqlalchemy import and_, case, func, or_, select, true, tuple_
+from sqlalchemy.orm import load_only
 
 from core.media_images import screen_backdrop
 from core.tracking_rules import effective_score
@@ -24,7 +25,9 @@ def editor_window(viewer_id, media_on, *, source=None):
         CollectionFile.connection_id.is_not(None)).correlate(media).exists()
     context = account if source is None else source.join(account, true())
     return select(media, entry, favorite.media_id.is_not(None), account.c.library_available,
-        case((account.c.library_available, func.coalesce(intent.desired, observed)), else_=False)).select_from(
+        case((account.c.library_available, func.coalesce(intent.desired, observed)), else_=False)).options(
+        load_only(media.id, media.media_type, media.tmdb_id, media.imdb_id, media.release_date,
+                  media.poster_path, media.backdrop_path, media.tmdb_data)).select_from(
         context.outerjoin(media, media_on)
         .outerjoin(entry, and_(entry.user_id == viewer_id, entry.media_id == media.id))
         .outerjoin(favorite, and_(favorite.user_id == viewer_id, favorite.media_id == media.id))

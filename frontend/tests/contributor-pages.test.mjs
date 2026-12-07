@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { contributorParams, contributorRequestPath, contributorYear,contributorCreditScope, workHref } from '../src/lib/contributor-page-data.ts';
+import { contributorParams, contributorRequestPath, contributorYear, contributorCreditScope, filterContributorCategories, workHref } from '../src/lib/contributor-page-data.ts';
+
+test('category exclusions hide public candidates without changing the window or private cards', () => {
+  const kept = {key: 'movie:1', entry: {status: 'watching'}};
+  const hidden = {key: 'series:2', category_ids: [10767]};
+  const page = {works: [kept, hidden], category_exclusions: [10767], has_more: true, list_count: 7, next_cursor: 'appearance:20'};
+  const result = filterContributorCategories(page);
+  assert.deepEqual(result, {...page, works: [kept]});
+  assert.equal(result.works[0], kept);
+  assert.equal(page.works.length, 2);
+});
 
 test('confirmed child credits label the source and retain the parent game destination',()=>{
   const game={id:12,type:'game',title:'Warframe',credit_sources:[{kind:'update',title:'Warframe: Tau'}]};

@@ -181,7 +181,7 @@ async def cached_evidence(db, jobs, viewer_id, *, enqueue=True, summaries=None, 
                 shapes.setdefault(requested, []).append(key)
         projections = [(tuple_(table.kind, table.native_id, table.variant).in_(keys),
             table.payload.op('-')(array(sorted({'cast', 'crew', 'works', 'person_identity',
-                'domain_availability', 'person_profile', 'screen_works'} - requested)))) for requested, keys in shapes.items()]
+                'domain_availability', 'person_profile', 'screen_works', 'career_revision'} - requested)))) for requested, keys in shapes.items()]
         payload = case(*projections, else_=table.payload) if projections else table.payload
         payloads.update({(kind, native, variant): payload for kind, native, variant, payload in await db.execute(
             select(table.kind, table.native_id, table.variant, payload).where(
@@ -317,6 +317,8 @@ async def person_evidence(profile, native):
 
         payload['person_profile'] = {field: profile[field] for field in PERSON_PROFILE_FIELDS if field in profile}
         payload['screen_works'] = await asyncio.to_thread(prepare_person_works, profile)
+        payload['career_revision'] = await asyncio.to_thread(
+            career_revision, payload['person_profile'], payload['screen_works'])
     return payload
 
 
@@ -324,11 +326,18 @@ def evidence_expiry(payload):
     return now() + timedelta(days=7 if any(payload.get(k) for k in ('works', 'cast', 'crew', 'company_profile')) else 1)
 
 
+def career_revision(profile, works=None):
+    """Change the prepared career only when its saved public content changes."""
+    data = json.dumps([profile, works], sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
 def company_evidence(profile, native):
     if profile.get('id') != native or not isinstance(profile.get('name'), str) or not profile['name'].strip():
         raise ValueError('Incomplete company profile')
     fields = ('id', 'name', 'description', 'logo_path', 'origin_country', 'headquarters', 'homepage')
-    return {'complete': True, 'company_profile': {field: profile[field] for field in fields if field in profile}}
+    company = {field: profile[field] for field in fields if field in profile}
+    return {'complete': True, 'company_profile': company, 'career_revision': career_revision(company)}
 
 
 async def load_evidence(job, api_key):

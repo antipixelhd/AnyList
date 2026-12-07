@@ -89,6 +89,7 @@ class ContributorWork(BaseModel):
     rating_mode: str = "manual"
     entry: dict | None = None
     editor_library: dict | None = None
+    category_ids: list[int] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class ContributorPage(BaseModel):
@@ -122,3 +123,4 @@ class ContributorPage(BaseModel):
     notice: str | None = None
     game_person_status: dict | None = None
     game_company_status: dict | None = None
+    category_exclusions: list[int] = Field(default_factory=list, exclude_if=lambda value: not value)

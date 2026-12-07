@@ -1,6 +1,6 @@
 import {mountWorkProgress,workProgress} from './contributor-work-progress';
 import { bindBrowseCardActions, bindBrowseCardTouch, paintBrowseCardState, sameBrowseTitle } from './browse-card-actions';
-import { contributorParams, contributorRequestPath, contributorYear, contributorMediaLabel,contributorCreditScope, workHref, type ContributorPage, type ContributorWork } from './contributor-page-data';
+import { contributorParams, contributorRequestPath, contributorYear, contributorMediaLabel, contributorCreditScope, filterContributorCategories, workHref, type ContributorPage, type ContributorWork } from './contributor-page-data';
 import { editorStore } from './editor-store';
 import { applyResponsiveArtwork } from './responsive-artwork';
 import { prepareBrowsePoster } from './browse-loading';
@@ -329,15 +329,15 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
       const started=writeVersion;
       const response=await fetch(path,{signal:requestSignal,cache:'no-store'});
       if(!response.ok)throw Object.assign(new Error('Unable to load more works. Please try again.'),{status:response.status});
-      const next:ContributorPage=await response.json();
+      const next: ContributorPage = await response.json();
       if(requestSignal.aborted)throw new DOMException('Aborted','AbortError');
       if(games&&started!==writeVersion)continue;
       for(const item of next.works)if(item.type==='game'&&item.id)editorStore.invalidateSubject({kind:'game',catalogue_id:item.id});
-      return next;
+      return next.category_exclusions?.length ? filterContributorCategories(next) : next;
     }
   };
   const pages=contributorPages<ContributorPage>(requestPage,signal);
-  const pathFor=(query:URLSearchParams)=>contributorRequestPath(root.dataset.endpoint!,query);
+  const pathFor=(query:URLSearchParams)=>contributorRequestPath(root.dataset.endpoint!,query,true);
   pages.seed(pathFor(params),structuredClone(data));
   const prediction=createPrediction<ContributorPage>(requestPage,signal);
   let filterRequest:AbortController|undefined,revision=0;

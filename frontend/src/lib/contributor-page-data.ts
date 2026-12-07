@@ -5,6 +5,7 @@ export interface ContributorWork extends BrowseItem {
   entry: Record<string, any> | null;
   key: string; href: string | null; release_date: string | null; roles: string[]; characters: string[];
   characters_pending?:boolean;
+  category_ids?: number[];
   credit_sources?:{kind:string;title:string}[];
   appearance?:{label:string;poster?:string;seasons:AppearanceSeason[]};
 }
@@ -41,7 +42,15 @@ export interface ContributorPage {
   total: number | null; page: number; has_more: boolean; next_cursor: string | null; source: 'local' | 'provider'; notice: string | null;
   game_person_status?:import('./contributor-source-refresh').GamePersonStatus|null;
   game_company_status?:import('./contributor-source-refresh').GamePersonStatus|null;
+  category_exclusions?: number[];
 }
+
+export function filterContributorCategories(page: ContributorPage): ContributorPage {
+  if (!page.category_exclusions?.length) return page;
+  const excluded = new Set(page.category_exclusions);
+  return {...page, works: page.works.filter(work => !work.category_ids?.some(id => excluded.has(id)))};
+}
+
 export function contributorParams(search: URLSearchParams, signedIn: boolean) {
   const params = new URLSearchParams();
   const type = search.get('media_type');
@@ -57,9 +66,10 @@ export function contributorParams(search: URLSearchParams, signedIn: boolean) {
   if (search.get('source') === 'local' || search.get('source') === 'provider') params.set('source', search.get('source')!);
   return params;
 }
-export function contributorRequestPath(endpoint: string, query: URLSearchParams) {
+export function contributorRequestPath(endpoint: string, query: URLSearchParams, categoryCandidates = false) {
   const params = new URLSearchParams(query);
   params.set('media_type', params.get('media_type') || 'all');
+  if (categoryCandidates && params.get('media_type') !== 'game') params.set('category_candidates', 'true');
   params.sort();
   return `/api/proxy/tracking/${endpoint}?${params}`;
 }

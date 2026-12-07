@@ -10,17 +10,19 @@ from urllib.parse import urlsplit
 
 from httpx import HTTPStatusError
 from sqlalchemy import String, exists, func, literal, or_, select, tuple_, union_all
+from sqlalchemy.orm import load_only
 
-from core import contributor_read_model, settings_store, tmdb, tracking_projection
+from core import contributor_career, contributor_read_model, settings_store, tmdb
 from core.browse import GENRES, anime_visible
 from core.contributor_screen_window import read_window
+from core.media_images import IMAGE_POLICY_VERSION, screen_backdrop
 from core.countries import country_codes
-from core.catalog_search import category_exclusion, result_filters, matches_result_filters
+from core.catalog_search import category_exclusion, result_filter_values, result_filters, matches_result_filters
 from core.statistics_genres import poster
 from core.statistics_staff import ACTING, role_label, role_order
 from core.credit_roles import work_credit
 from core.contributor_roles import PERSON_ROLES, game_primary_profession, preferred_role, primary_profession
-from core.result_categories import AWARDS_SHOW
+from core.result_categories import AWARDS_SHOW, EXCLUDABLE_CATEGORIES
 from core.tracking_editor import attach_contributor_editor_context
 from core.studio_groups import studio_root, studio_members, studio_companies, studio_display_name, studio_entity_ids
 from models import Media
@@ -31,6 +33,8 @@ from models.tracking import TrackedEntry
 
 PAGE_SIZE = 24
 SAVED_INFORMATION = 'Online metadata is temporarily unavailable. Showing saved information.'
+WORK_MEDIA = (Media.id, Media.title, Media.media_type, Media.tmdb_id, Media.tvdb_id, Media.imdb_id, Media.adult,
+              Media.release_date, Media.poster_path, Media.backdrop_path, Media.runtime, Media.tmdb_data)
 
 
 def positive_id(value):
@@ -111,7 +115,7 @@ async def legacy_screen_works(db, natives, fields, metadata_field):
         ids = ids.union(select(Media.id).where(Media.media_type.in_(screen_types),
             or_(*(Media.tmdb_data[metadata_field].contains([{'id': native}]) for native in natives))))
     eligible = ids.subquery()
-    return (await db.execute(select(Media, *(evidence.c[field] for field in fields))
+    return (await db.execute(select(Media, *(evidence.c[field] for field in fields)).options(load_only(*WORK_MEDIA))
         .join(eligible, eligible.c.id == Media.id).outerjoin(evidence, matches_credit))).all()
 
 
@@ -127,7 +131,8 @@ async def screen_work_links(db, work_ids):
     links = select(link.entity_id, literal(None, String), literal(None, String), link.media_id
         ).where(link.entity_id.in_(work_ids))
     sources = union_all(identities, links).subquery()
-    rows = (await db.execute(select(sources.c.entity_id, sources.c.namespace, sources.c.external_id, Media)
+    rows = (await db.execute(select(sources.c.entity_id, sources.c.namespace, sources.c.external_id, Media).options(
+        load_only(*WORK_MEDIA))
         .outerjoin(Media, (Media.id == sources.c.media_id) & Media.media_type.in_(screen_types)))).all()
     by_provider = defaultdict(set)
     linked_works = defaultdict(list)
@@ -139,14 +144,14 @@ async def screen_work_links(db, work_ids):
     terms = [tuple_(Media.media_type, getattr(Media, f'{provider}_id')).in_(pairs)
              for provider, pairs in by_provider.items()]
     if terms:
-        for media in await db.scalars(select(Media).where(or_(*terms)).order_by(Media.id)):
+        for media in await db.scalars(select(Media).options(load_only(*WORK_MEDIA)).where(or_(*terms)).order_by(Media.id)):
             for provider in by_provider:
                 for work_id in linked_works.get((provider, media.media_type.value, getattr(media, f'{provider}_id')), ()):
                     rows.append((work_id, None, None, media))
     return rows
 
 
-async def known_works(db, entity, native, kind, viewer, *, canonical_facts=None):
+async def known_works(db, entity, native, kind, viewer, *, canonical_facts=None, captured_media=None):
     rows = []
     credits = []
     media_candidates = defaultdict(list)
@@ -175,7 +180,7 @@ async def known_works(db, entity, native, kind, viewer, *, canonical_facts=None)
         local = await legacy_screen_works(db, natives, fields, metadata_field)
     # Only a choice between legacy aliases depends on which local ID the viewer tracks.
     aliases = set()
-    if viewer:
+    if viewer or captured_media is not None:
         for candidates in media_candidates.values():
             ids = {media.id for media in candidates}
             if len(ids) > 1:
@@ -187,8 +192,13 @@ async def known_works(db, entity, native, kind, viewer, *, canonical_facts=None)
         for ids in legacy_ids.values():
             if len(ids) > 1:
                 aliases.update(ids)
+    if captured_media is not None:
+        captured_media.update(media.id for candidates in media_candidates.values() for media in candidates)
+        captured_media.update(media.id for media, *_ in local)
+        if aliases:
+            captured_media.add(None)
     own = set(await db.scalars(select(TrackedEntry.media_id).where(
-        TrackedEntry.user_id == viewer.id, TrackedEntry.media_id.in_(aliases)))) if aliases else set()
+        TrackedEntry.user_id == viewer.id, TrackedEntry.media_id.in_(aliases)))) if viewer and aliases else set()
     for credit in credits:
         work_id = credit['id']
         kind_of_work = credit['kind']
@@ -222,7 +232,11 @@ async def known_works(db, entity, native, kind, viewer, *, canonical_facts=None)
             matches = [(p, role) for p, role in matches if kind == 'studio' or work_credit(role, p.get('character'))]
             if not matches:
                 continue
-            item = tracking_projection.media_data(media)
+            gallery = (media.tmdb_data or {}).get('_anylist_images') or {}
+            primary = gallery.get('primary_poster') if gallery.get('version') == IMAGE_POLICY_VERSION else None
+            item = {'id': media.id, 'title': media.title, 'type': media.media_type.value, 'tmdb_id': media.tmdb_id,
+                    'poster': primary or media.poster_path, 'backdrop': screen_backdrop(media)['backdrop'] or media.backdrop_path,
+                    'release_date': media.release_date, 'year': (media.release_date or '')[:4]}
             for credit_role in PERSON_ROLES if kind == "person" else (kind,):
                 credits = [(p, role) for p, role in matches if accepted_role(credit_role, role == "Actor")]
                 if credits:
@@ -305,8 +319,7 @@ def screen_role_counts(rows):
     return {role: len(identities) for role, identities in works.items()}
 
 
-async def exclude_provider_categories(db, works, exclusions):
-    """Check linked title snapshots without transferring their metadata or credits."""
+def provider_category_candidates(works):
     local_ids = []
     provider_ids = []
     for row in works:
@@ -324,15 +337,34 @@ async def exclude_provider_categories(db, works, exclusions):
         queries.append(select(identity.entity_id,
             (func.replace(identity.namespace, 'tmdb.', '') + ':' + identity.external_id).label('work_key'))
             .where(tuple_(identity.namespace, identity.external_id).in_(provider_ids)))
-    if not queries:
-        return works
-    candidates = (union_all(*queries) if len(queries) > 1 else queries[0]).subquery()
+    return (union_all(*queries) if len(queries) > 1 else queries[0]).subquery() if queries else None
+
+
+def category_evidence(candidates, exclusions):
     snapshot = MetadataSnapshot
-    excluded = set(await db.scalars(select(candidates.c.work_key).where(exists(select(1).where(
+    return exists(select(1).where(
         snapshot.entity_id == candidates.c.entity_id, snapshot.provider.in_(('tmdb', 'tvdb')),
         snapshot.kind.in_(('movie', 'series')), category_exclusion(snapshot.payload, exclusions),
-    )))))
+    ))
+
+
+async def exclude_provider_categories(db, works, exclusions):
+    """Check linked title snapshots without transferring their metadata or credits."""
+    candidates = provider_category_candidates(works)
+    if candidates is None:
+        return works
+    excluded = set(await db.scalars(select(candidates.c.work_key).where(category_evidence(candidates, exclusions))))
     return [row for row in works if row['key'] not in excluded]
+
+
+async def provider_category_flags(db, works, *, studio):
+    candidates = provider_category_candidates(works)
+    if candidates is None:
+        return {}
+    categories = [AWARDS_SHOW] if studio else sorted(EXCLUDABLE_CATEGORIES)
+    checks = [category_evidence(candidates, (category,)) for category in categories]
+    return {key: [category for category, present in zip(categories, values, strict=True) if present]
+            for key, *values in await db.execute(select(candidates.c.work_key, *checks))}
 
 
 async def studio_timeline(db, viewer, known, native, provider_key, *, media_type, list_scope, show_anime, cursor, scope, min_runtime=0, excluded_genres=()):
@@ -438,7 +470,7 @@ async def resolve_contributor(db, kind, key, *, include_identities=False):
     return (entity,native,identities) if include_identities else (entity,native)
 
 
-async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scope="all", status="", page=1, cursor=None, source="", sharing=False, role=None, include_tab_snapshot=False):
+async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scope="all", status="", page=1, cursor=None, source="", sharing=False, role=None, include_tab_snapshot=False, category_candidates=False):
     from core.game_access import allowed, require
     if media_type == 'game':
         require(viewer)
@@ -458,13 +490,48 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             raise ValueError('Invalid timeline cursor')
     canonical_facts, prepared_profile, profile_pending = None, None, False
     prepare_person = contributor_read_model.enabled() and native and kind != 'studio' and not games
-    if not games and kind == 'studio' and (entity or native):
+    prepared = None
+    career, prepared_filters, prepared_anime = None, None, None
+    prepared_game_counts = {}
+    if not games and not sharing and contributor_read_model.enabled() and (entity or native):
+        identity = entity.id if entity else None
+        prepared = await contributor_career.read(db, kind, identity, native, viewer, role=role)
+        if prepared is None and not cursor and await contributor_career.build(db, kind, identity, native):
+            prepared = await contributor_career.read(db, kind, identity, native, viewer, role=role)
+        if prepared:
+            data, expires, scheduled, attempts, requested_by, show_anime, runtime, categories, game_actor, game_staff = prepared
+            actor_revision = data['views'].get('actor', {}).get('revision')
+            # An earlier continuation still reads the historical appearance projection.
+            if appearance_revision is None or appearance_revision == actor_revision:
+                career = data
+                prepared_profile = career['profile'] or None
+                owner = viewer.id if viewer else None
+                now = contributor_read_model.evidence.now()
+                profile_pending = bool(not prepared_profile and requested_by == owner and attempts
+                                       and (scheduled or expires and expires > now))
+                prepared_anime = show_anime if show_anime is not None else True
+                prepared_filters = result_filter_values(runtime, categories)
+                if allowed(viewer):
+                    prepared_game_counts = {'actor': game_actor or 0, 'staff': game_staff or 0}
+                if prepared_profile and native and not scheduled and (expires is None or expires <= now):
+                    if kind == 'studio':
+                        await contributor_read_model.company_profile(db, native, viewer,
+                            (prepared_profile, expires, scheduled, 0, None), refresh=True)
+                    else:
+                        from core.contributor_availability import movie_domains
+                        await movie_domains(db, viewer, 'person', native, ())
+                        await db.commit()
+    if career is None and not games and kind == 'studio' and (entity or native):
         canonical_facts, prepared_profile, profile_pending = await contributor_read_model.studio_inputs(
             db, entity.id if entity else None, native, viewer, refresh=not sharing)
-    if prepare_person:
+    if career is None and prepare_person:
         canonical_facts, prepared_profile, profile_pending = await contributor_read_model.person_inputs(
             db, entity.id if entity else None, native, kind, viewer, refresh=not sharing)
-    local = [] if games else await known_works(db, entity, native, kind, viewer, canonical_facts=canonical_facts)
+    if career is not None:
+        views = career['views']
+        local = [row for mode, view in views.items() for row in view['works'] if unified or mode == kind]
+    else:
+        local = [] if games else await known_works(db, entity, native, kind, viewer, canonical_facts=canonical_facts)
     game_backed_studio=False
     if not games and entity and not native and not local and not allowed(viewer):
         return None
@@ -482,7 +549,9 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         company_state=await company_status(db,entity.id,enqueue=True)
         await db.commit()
     legacy = None
-    if native and kind != 'studio':
+    if career is not None:
+        legacy = contributor_career.legacy_profile(career)
+    elif native and kind != 'studio':
         if games:
             fields = ('birthday','deathday','place_of_birth','known_for_department','also_known_as',
                 'origin_country','country','homepage','imdb_id','biography','profile_path','image_url')
@@ -547,7 +616,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     if prepare_studio and profile and not prepared_profile and not sharing:
         await contributor_read_model.remember_company_profile(db, native, profile)
     remote = []
-    if kind != 'studio' and not games:
+    if kind != 'studio' and not games and career is None:
         sections = profile.get('screen_works')
         remote = ([row for section in sections.values() for row in section] if sections is not None
                   else remote_person_works(profile, kind))
@@ -594,16 +663,21 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     role_options = []
     primary_label = None
     if not games:
-        from models import GlobalSettings
-        settings = await db.get(GlobalSettings, 1)
-        show_anime = True if settings is None else settings.show_anime
+        if career is not None:
+            show_anime = prepared_anime
+        else:
+            from models import GlobalSettings
+            settings = await db.get(GlobalSettings, 1)
+            show_anime = True if settings is None else settings.show_anime
         local = [r for r in local if not r.get("_metadata", {}).get("adult") and anime_visible(r.get("_metadata", {}), show_anime)]
         remote = [r for r in remote if not r.get("_metadata", {}).get("adult") and anime_visible(r.get("_metadata", {}), show_anime)]
     if unified:
         screen_counts, game_counts = {}, {}
-        if entity and (games or allowed(viewer)):
+        if career is not None:
+            screen_counts, game_counts = career['counts'], prepared_game_counts
+        elif entity and (games or allowed(viewer)):
             screen_counts, game_counts = await indexed_role_counts(db, entity.id)
-        if not games:
+        if not games and career is None:
             screen_counts = screen_role_counts(local + remote)
         counts = {mode: screen_counts.get(mode, 0) + game_counts.get(mode, 0) for mode in PERSON_ROLES}
         role_options = [mode for mode in PERSON_ROLES if counts[mode]]
@@ -622,6 +696,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             await game_bulk.request(db, entity.id, kind, ids[0])
             await db.commit()
     game_result = None
+    client_categories = {}
     if games:
         from core.game_contributor_works import works_page
         game_result = await works_page(db, viewer, entity.id if entity else None, kind,
@@ -642,13 +717,21 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             latest = next((row for row in released if row.get('backdrop') or row.get('poster')), {})
             share_summary = {'games': game_result['known_works'], 'background': latest.get('backdrop') or latest.get('poster')}
     else:
-        filters = await result_filters(db, viewer)
-        all_known = [r for r in merge_works(local + (remote if kind != "studio" else []))
-                     if matches_result_filters(r.get("_metadata") or {}, r["type"], **filters)]
+        filters = prepared_filters if career is not None else await result_filters(db, viewer)
+        candidates = local if career is not None else merge_works(local + (remote if kind != 'studio' else []))
         exclusions = filters['excluded_genres']
-        snapshot_exclusions = exclusions if kind != 'studio' else [value for value in exclusions if value == AWARDS_SHOW]
-        if snapshot_exclusions:
-            all_known = await exclude_provider_categories(db, all_known, snapshot_exclusions)
+        if career is not None and set(exclusions) <= EXCLUDABLE_CATEGORIES:
+            runtime_eligible = [r for r in candidates if matches_result_filters(
+                r.get('_metadata') or {}, r['type'], min_runtime=filters['min_runtime'])]
+            hidden = set(exclusions)
+            all_known = [r for r in runtime_eligible if hidden.isdisjoint(r['category_ids'])]
+        else:
+            runtime_eligible = []
+            all_known = [r for r in candidates
+                         if matches_result_filters(r.get('_metadata') or {}, r['type'], **filters)]
+            snapshot_exclusions = exclusions if kind != 'studio' else [value for value in exclusions if value == AWARDS_SHOW]
+            if snapshot_exclusions:
+                all_known = await exclude_provider_categories(db, all_known, snapshot_exclusions)
         streams_provider = bool(provider_timeline and native and provider_key and profile)
         combined_window = bool(viewer and not streams_provider)
         roles = sorted({role for row in all_known for role in row["roles"]}, key=lambda role: (role_order(role), role))
@@ -680,9 +763,14 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                          and (not status or r.get('list_status') == status))]
         requested_appearance_revision = appearance_revision
         if kind == 'actor' and native and media_type != 'movie':
-            from core.screen_appearances import apply_appearances
-            appearance_revision = await apply_appearances(db, native, filtered, appearance_revision)
-        filtered.sort(key=lambda r: (r.get("release_date") or "", r["title"], r["key"]), reverse=True)
+            if career is not None:
+                if any(row['type'] == 'series' and row.get('tmdb_id') for row in filtered):
+                    appearance_revision = career['views']['actor']['revision']
+            else:
+                from core.screen_appearances import apply_appearances
+                appearance_revision = await apply_appearances(db, native, filtered, appearance_revision)
+        if career is None:
+            filtered.sort(key=contributor_career.work_order, reverse=True)
         if combined_window:
             ordered = filtered if media_type == 'all' else filtered + [r for r in all_known if r['type'] != media_type]
             works, list_count, total, has_more, has_series = await read_window(
@@ -713,6 +801,19 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 notice = SAVED_INFORMATION
         if not combined_window:
             await attach_contributor_editor_context(db, viewer, works)
+        if category_candidates and runtime_eligible and exclusions and result_source == 'local' and list_scope == 'all' and not status:
+            # Keep the existing visible page boundary and counts. Allow the
+            # client to apply its display exclusions to a bounded public batch.
+            if works:
+                order = contributor_career.work_order
+                newest, oldest = order(works[0]), order(works[-1])
+                extra = [row for row in runtime_eligible if (media_type == 'all' or row['type'] == media_type)
+                         and oldest <= order(row) <= newest and not hidden.isdisjoint(row['category_ids'])]
+                works = works + extra[:PAGE_SIZE]
+                client_categories = {'category_exclusions': exclusions}
+        if not client_categories:
+            for work in works:
+                work.pop('category_ids', None)
     links = []
     if native:
         links.append({"label": "TMDB", "href": f"https://www.themoviedb.org/{'company' if kind == 'studio' else 'person'}/{native}"})
@@ -743,7 +844,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 game_roles.update(mode for mode,count in game_counts.items() if count)
         tabs=await contributor_tab_snapshot(db,'person' if unified else kind,resolved_key,entity,native,identities,
             include_games=include_games,game_roles=game_roles)
-    return {"kind": kind, "key": resolved_key, "name": name, **tabs,
+    return {"kind": kind, "key": resolved_key, "name": name, **tabs, **client_categories,
         **({'role_options': role_options, 'primary_label': primary_label} if unified else {}),
         "banner": banner,
         "image": profile_image,

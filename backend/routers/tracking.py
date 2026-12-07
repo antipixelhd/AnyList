@@ -1100,6 +1100,7 @@ async def contributor_details(
     source: Literal['', 'local', 'provider'] = '',
     role: PersonCreditRole | None = None,
     include_tab_snapshot: bool = False,
+    category_candidates: bool = False,
 ) -> ContributorPage:
     from core.contributor_details import contributor_page
     from core.game_contributor_works import GameWorksChanged
@@ -1114,7 +1115,7 @@ async def contributor_details(
         result = await contributor_page(db, viewer, kind=kind, key=contributor_key,
                                         media_type=media_type, list_scope=list_scope, status=status,
                                         page=page, cursor=cursor, source=source, role=role,
-                                        include_tab_snapshot=include_tab_snapshot)
+                                        include_tab_snapshot=include_tab_snapshot, category_candidates=category_candidates)
     except GameWorksChanged:
         raise HTTPException(409, 'Game works changed. Refresh the works to continue.') from None
     except ValueError:

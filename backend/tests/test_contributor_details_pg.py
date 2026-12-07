@@ -482,6 +482,67 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             scheduled = await db.scalar(select(ContributorEvidence.next_attempt_at).where(ContributorEvidence.native_id == 711))
         self.assertIsNotNone(scheduled)
 
+    async def test_one_prepared_career_serves_different_category_preferences(self):
+        from core.contributor_career import document_key
+        from models.profile import UserProfileData
+
+        await self.login()
+        self.keys.stop()
+        self.result_policy.stop()
+        from models.users import UserSettings
+
+        async with self.Session() as db:
+            db.add(UserSettings(user_id=self.user_id, tmdb_api_key='fixture'))
+            prefs = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.user_id))
+            prefs.minimum_movie_runtime = 0
+            prefs.excluded_categories = [99]
+            await db.commit()
+        movies = [
+            {'id': 100, 'title': 'Newest film', 'release_date': '2025-01-01'},
+            {'id': 101, 'title': 'Documentary', 'release_date': '2024-01-01', 'genre_ids': [99]},
+            {'id': 102, 'title': 'Older film', 'release_date': '2023-01-01'},
+            {'id': 103, 'title': 'Adult film', 'release_date': '2022-01-01', 'adult': True},
+        ]
+        profile = {'id': 771, 'name': 'Fixture person', 'combined_credits': {
+            'cast': [dict(work, media_type='movie', vote_average=8) for work in movies], 'crew': []}}
+        with patch('core.tmdb.get_person', AsyncMock(return_value=profile)) as fetch:
+            self.assertEqual((await self.request('person', 'tmdb:771', role='actor')).status_code, 200)
+            self.assertEqual((await self.request('person', 'tmdb:771', role='actor')).status_code, 200)
+            fetch.assert_awaited_once()
+
+        statements = []
+
+        def observe(_conn, _cursor, statement, _params, _context, _many):
+            statements.append(statement)
+
+        event.listen(self.engine.sync_engine, 'before_cursor_execute', observe)
+        try:
+            mounted = await self.request('person', 'tmdb:771', role='actor', category_candidates='true')
+        finally:
+            event.remove(self.engine.sync_engine, 'before_cursor_execute', observe)
+        self.assertEqual(mounted.status_code, 200, mounted.text)
+        result = mounted.json()
+        self.assertEqual(result['total'], 2)
+        self.assertEqual(result['category_exclusions'], [99])
+        self.assertEqual([row['tmdb_id'] for row in result['works'] if not row.get('category_ids')], [100, 102])
+        self.assertEqual([row['tmdb_id'] for row in result['works'] if row.get('category_ids') == [99]], [101])
+        self.assertEqual(sum('read_model_documents' in sql for sql in statements), 1)
+        self.assertFalse(any('catalogue_credits.role' in sql for sql in statements))
+
+        key = document_key('person', None, 771)
+        async with self.Session() as db:
+            saved = await read_document(db, key, allow_stale=False)
+            works = saved.payload['career']['views']['actor']['works']
+            self.assertEqual({row['tmdb_id'] for row in works}, {100, 101, 102})
+            self.assertTrue(all('vote_average' not in row['_metadata'] for row in works))
+            prefs = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.user_id))
+            prefs.excluded_categories = []
+            await db.commit()
+        uncensored = (await self.request('person', 'tmdb:771', role='actor')).json()
+        self.assertEqual([row['tmdb_id'] for row in uncensored['works']], [100, 101, 102])
+        async with self.Session() as db:
+            self.assertEqual((await read_document(db, key, allow_stale=False)).revision, saved.revision)
+
     async def test_prepared_studio_credits_follow_group_bindings_and_corrections_offline(self):
         async with self.Session() as db:
             root = CatalogueEntity(kind='organization', name='DC parent')
@@ -511,7 +572,9 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             provider.assert_awaited_once()
             async with self.Session() as db:
                 first = await read_document(db, key, allow_stale=False)
-                self.assertEqual(first.payload, {'works': [], 'contributor_ids': [root_id]})
+                self.assertEqual(first.payload['works'], [])
+                self.assertEqual(first.payload['contributor_ids'], [root_id])
+                self.assertEqual(first.payload['career']['views']['studio']['works'], [])
                 identity = CatalogueIdentity(entity_id=member_id, namespace='tmdb.company', external_id='9993', source='tmdb')
                 db.add(identity)
                 await db.commit()

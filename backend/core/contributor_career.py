@@ -1,0 +1,267 @@
+"""One shared Screen career per contributor, derived from saved public sources."""
+
+import logging
+from types import SimpleNamespace
+
+from sqlalchemy import BigInteger, String, and_, case, cast, false, func, literal, literal_column, or_, select, text
+from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from core import contributor_evidence as evidence
+from core import contributor_read_model as inputs
+from core import read_models
+from core.catalog_search import matches_result_filters
+from core.result_categories import EXCLUDABLE_CATEGORIES
+from core.studio_groups import studio_companies, studio_entity_ids, studio_members
+from models import GlobalSettings, Media
+from models.base import MediaType
+from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueLegacyLink, ContributorEvidence, ContributorSearch, MetadataSnapshot
+from models.profile import UserProfileData
+from models.screen_appearances import ScreenActorAppearance
+from models.title_credits import TitleCredits
+
+log = logging.getLogger(__name__)
+PROFILE_FIELDS = (*evidence.PERSON_PROFILE_FIELDS, 'logo_path', 'description', 'headquarters', 'image_url')
+CARD_FIELDS = ('key', 'id', 'tmdb_id', 'type', 'title', 'poster', 'backdrop', 'href', 'release_date', 'year',
+               'roles', 'characters', 'appearance', '_credit_role')
+SCREEN_TYPES = (MediaType.movie, MediaType.series)
+
+
+def document_key(kind, entity_id, native):
+    if kind == 'studio':
+        return read_models.DocumentKey('screen_studio', f'{entity_id or 0}:{studio_companies(native) or 0}', 'credits', 1)
+    if entity_id is not None:
+        return read_models.DocumentKey('screen_contributor', str(entity_id), 'credits', 1)
+    return read_models.DocumentKey('screen_contributor', f'tmdb:{native}', 'credits', 1)
+
+
+def members(kind, entity_id, native):
+    if kind == 'studio':
+        return studio_entity_ids(native, entity_id)
+    return inputs.person_member_ids(entity_id) if entity_id is not None else select(CatalogueEntity.id).where(False)
+
+
+def observation(kind, native):
+    key = evidence.company_profile_key(native)[0] if kind == 'studio' else evidence.evidence_key('person', native, {}, True)[0]
+    return and_(ContributorEvidence.kind == key[0], ContributorEvidence.native_id == key[1],
+                ContributorEvidence.variant == key[2])
+
+
+def row_versions(model, condition, *, key=None):
+    key = model.id if key is None else key
+    version = literal_column(f'{model.__tablename__}.xmin').cast(String)
+    return select(func.jsonb_agg(aggregate_order_by(
+        func.jsonb_build_array(key, version), key))).where(condition).scalar_subquery()
+
+
+def public_work(row, provider_categories):
+    metadata = row.get('_metadata', {})
+    category_ids = set(provider_categories)
+    category_ids.update(category for category in EXCLUDABLE_CATEGORIES
+                        if not matches_result_filters(metadata, row['type'], excluded_genres=(category,)))
+    return {**{field: row[field] for field in CARD_FIELDS if field in row},
+            '_metadata': {field: metadata[field] for field in inputs.SCREEN_POLICY_FIELDS if field in metadata},
+            'category_ids': sorted(category_ids)}
+
+
+def work_order(row):
+    return row.get('release_date') or '', row['title'], row['key']
+
+
+def source_signature(kind, entity_id, native, references):
+    """Validate compatibility inputs in the document read without hydrating their payloads."""
+    studio = kind == 'studio'
+    native_ids = tuple(value for value in (studio_members(native) if studio else (native,)) if value)
+    membership = members(kind, entity_id, native).subquery()
+    current_members = select(func.jsonb_agg(aggregate_order_by(membership.c.id, membership.c.id))).scalar_subquery()
+    works = func.jsonb_array_elements_text(func.jsonb_extract_path(references, 'canonical')).column_valued('canonical_work_id')
+    work_ids = select(cast(works, BigInteger))
+    titles = func.jsonb_to_recordset(func.jsonb_extract_path(references, 'titles')).table_valued(
+        literal_column('namespace', String), literal_column('external_id', String)
+    ).render_derived(name='career_title_keys', with_types=True)
+    title_match = select(titles.c.external_id).where(
+        titles.c.namespace == CatalogueIdentity.namespace,
+        titles.c.external_id == CatalogueIdentity.external_id).exists()
+    identities = CatalogueIdentity
+    work_identities = or_(identities.entity_id.in_(work_ids) & identities.namespace.in_(
+        ('tmdb.movie', 'tmdb.series', 'tvdb.movie', 'tvdb.series')), title_match)
+    links = CatalogueLegacyLink
+    known_media = func.jsonb_array_elements_text(func.jsonb_extract_path(references, 'media')).column_valued('legacy_media_id')
+    media_ids = select(cast(known_media, BigInteger)).union(
+        select(links.media_id).where(links.entity_id.in_(work_ids)))
+    media_source = Media.id.in_(media_ids)
+    if native_ids:
+        legacy_field = 'production_companies' if studio else 'created_by'
+        media_source = or_(media_source, Media.media_type.in_(SCREEN_TYPES) & or_(*(
+            Media.tmdb_data[legacy_field].contains([{'id': native_id}]) for native_id in native_ids)))
+    if native and not studio:
+        media_source = or_(media_source, (Media.media_type == MediaType.person) & (Media.tmdb_id == native))
+    # Match new/removed local aliases for already credited provider works.
+    for provider in ('tmdb', 'tvdb'):
+        for media_type in SCREEN_TYPES:
+            title_ids = select(cast(titles.c.external_id, BigInteger)).where(
+                titles.c.namespace == f'{provider}.{media_type.value}')
+            media_source = or_(media_source, (Media.media_type == media_type)
+                               & getattr(Media, f'{provider}_id').in_(title_ids))
+    credit_versions = literal(None, String)
+    if native_ids:
+        fields = ('studios',) if studio else ('cast', 'directors', 'writers')
+        credit_versions = row_versions(TitleCredits, or_(*(getattr(TitleCredits, field).contains([{'id': native_id}])
+            for native_id in native_ids for field in fields)))
+    snapshot = MetadataSnapshot
+    snapshot_ids = select(identities.entity_id).where(work_identities)
+    snapshots = row_versions(snapshot, snapshot.provider.in_(('tmdb', 'tvdb')) & snapshot.kind.in_(('movie', 'series'))
+                             & or_(snapshot.entity_id.in_(work_ids), snapshot.entity_id.in_(snapshot_ids)))
+    profile_version = select(func.coalesce(ContributorEvidence.payload['career_revision'].astext,
+        literal_column('catalogue_contributor_evidence.xmin').cast(String))).where(
+        observation(kind, native)).scalar_subquery() if native else literal(None, String)
+    appearances = select(func.max(ScreenActorAppearance.id)).where(
+        ScreenActorAppearance.person_id == native).scalar_subquery() if native and not studio else literal(None, BigInteger)
+    return func.md5(cast(func.jsonb_build_array(current_members, row_versions(identities, work_identities),
+        row_versions(links, links.entity_id.in_(work_ids), key=links.media_id),
+        row_versions(Media, media_source), credit_versions, snapshots, profile_version, appearances), String))
+
+
+async def read(db, kind, entity_id, native, viewer, *, role):
+    key = document_key(kind, entity_id, native)
+    current = read_models.current_document(key).subquery()
+    content = current.c.payload['career']
+    stamp = source_signature(kind, entity_id, native, content['references'])
+    prefs = UserProfileData
+    settings = GlobalSettings
+    # Read the profile's soft expiry without loading the upstream payload.
+    selected = role if kind == 'person' else kind
+    views = content['views']
+    if selected:
+        views = func.jsonb_build_object(selected, views[selected], type_=JSONB)
+    result = func.jsonb_build_object('views', views, 'counts', content['counts'],
+        'profile', content['profile'], 'legacy', content['legacy'], type_=JSONB)
+    counts = ContributorSearch
+    statement = select(result, ContributorEvidence.expires_at, ContributorEvidence.next_attempt_at,
+        ContributorEvidence.attempts, ContributorEvidence.requested_by,
+        settings.show_anime, prefs.minimum_movie_runtime, prefs.excluded_categories,
+        counts.game_actor_count, counts.game_staff_count).select_from(current
+        ).outerjoin(ContributorEvidence, observation(kind, native) if native else false()
+        ).outerjoin(settings, settings.id == 1
+        ).outerjoin(prefs, prefs.user_id == viewer.id if viewer else false()
+        ).outerjoin(counts, counts.entity_id == entity_id if kind == 'person' and entity_id else false()
+        ).where(content['stamp'].astext == stamp,
+                content['show_anime'].as_boolean() == func.coalesce(settings.show_anime, True))
+    return (await db.execute(statement)).one_or_none()
+
+
+async def build(db, kind, entity_id, native):
+    """Build and publish from one consistent local snapshot without provider I/O."""
+    from core.browse import anime_visible
+    from core.contributor_details import known_works, merge_works, prepare_person_works, provider_category_flags
+    from core.screen_appearances import apply_appearances
+
+    studio = kind == 'studio'
+    key = document_key(kind, entity_id, native)
+    # Release the route's read transaction before opening a consistent source
+    # snapshot. First visits must not each hold two pool connections.
+    await db.commit()
+    factory = async_sessionmaker(db.bind, expire_on_commit=False)
+    try:
+        async with factory() as conn, conn.begin():
+            await conn.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
+            if not await conn.scalar(select(func.pg_try_advisory_xact_lock(
+                    func.hashtextextended(f'{key.namespace}:{key.identity}', 724166)))):
+                return False
+            profile_field = 'company_profile' if studio else 'person_profile'
+            data = ContributorEvidence.payload
+            prepared = data['screen_works']
+            columns = [data[profile_field].label('profile')]
+            if not studio:
+                columns += [prepared.label('screen_works'), *(case((prepared.astext.is_(None), data[field]), else_=None)
+                             .label(field) for field in ('cast', 'crew'))]
+            saved = (await conn.execute(select(*columns).where(observation(kind, native)))).one_or_none() if native else None
+            profile = saved.profile if saved else None
+            if native and not profile and (not saved or entity_id is None):
+                # First verification uses the existing foreground fallback and worker.
+                return False
+            entity = await conn.get(CatalogueEntity, entity_id) if entity_id is not None else None
+            if entity_id is not None and not entity:
+                return False
+            member_ids = list(await conn.scalars(members(kind, entity_id, native)))
+            canonical = await inputs.credit_facts(conn, member_ids, studio=studio, key=None, revisions=None) if member_ids else []
+            captured = set()
+            local = await known_works(conn, entity, native, 'studio' if studio else 'person', None,
+                                      canonical_facts=canonical, captured_media=captured)
+            if None in captured:
+                # Let the existing viewer-aware path resolve ambiguous legacy rows.
+                return False
+            if not (entity or profile) or not local and studio and not native:
+                return False
+            sections = {'studio': []} if studio else {'actor': [], 'staff': []}
+            if not studio and saved:
+                sections = saved.screen_works or prepare_person_works({
+                    'combined_credits': {'cast': saved.cast, 'crew': saved.crew}})
+            refs = {(work['type'], work['tmdb_id']) for work in local if work.get('tmdb_id')}
+            for rows in sections.values():
+                refs.update((work['type'], work['tmdb_id']) for work in rows)
+            native_ids = tuple(value for value in (studio_members(native) if studio else (native,)) if value)
+            if native_ids:
+                credits = TitleCredits
+                fields = ('studios',) if studio else ('cast', 'directors', 'writers')
+                legacy_ids = select(credits.media_type, credits.tmdb_id).where(
+                    credits.media_type.in_(('movie', 'series')),
+                    or_(*(getattr(credits, field).contains([{'id': native_id}])
+                          for native_id in native_ids for field in fields)))
+                refs.update(await conn.execute(legacy_ids))
+            ids = {work['id'] for work in canonical}
+            for namespace, identifier in await conn.execute(select(CatalogueIdentity.namespace, CatalogueIdentity.external_id)
+                    .where(CatalogueIdentity.entity_id.in_(ids), CatalogueIdentity.namespace.in_(
+                        ('tmdb.movie', 'tmdb.series', 'tvdb.movie', 'tvdb.series')))):
+                if identifier.isascii() and identifier.isdecimal() and len(identifier) <= 10:
+                    refs.add((namespace, int(identifier)))
+            references = {'canonical': sorted(ids), 'media': sorted(captured), 'titles': [
+                {'namespace': namespace if '.' in namespace else f'tmdb.{namespace}', 'external_id': str(identifier)}
+                for namespace, identifier in sorted(refs)]}
+            plan = literal(references, JSONB)
+            stamp = await conn.scalar(select(source_signature(kind, entity_id, native, plan)))
+            dependencies = await read_models.observe_sources(conn, (
+                inputs._WORK_KINDS, *(read_models.Source('screen_contributor', identifier) for identifier in member_ids),
+                *(read_models.Source('entity', identifier) for identifier in ids | set(member_ids)),
+            ))
+            views = {}
+            show_anime = await conn.scalar(select(GlobalSettings.show_anime).where(GlobalSettings.id == 1))
+            show_anime = show_anime if show_anime is not None else True
+            blocked_titles = {(row['type'], row['tmdb_id']) for row in local if row.get('tmdb_id') and (
+                row.get('_metadata', {}).get('adult') or not anime_visible(row.get('_metadata', {}), show_anime))}
+            for role, provider in sections.items():
+                raw = [*(row for row in local if studio or row['_credit_role'] == role), *provider]
+                hard_visible = [row for row in raw if not row.get('_metadata', {}).get('adult')
+                                and anime_visible(row.get('_metadata', {}), show_anime)
+                                and (row['type'], row.get('tmdb_id')) not in blocked_titles]
+                rows = merge_works(hard_visible)
+                flags = await provider_category_flags(conn, rows, studio=studio)
+                revision = await apply_appearances(conn, native, rows) if role == 'actor' and native else None
+                rows.sort(key=work_order, reverse=True)
+                views[role] = {'revision': revision, 'works': [public_work(row, flags.get(row['key'], [])) for row in rows]}
+            legacy = None
+            if native and not studio:
+                person = (await conn.execute(select(Media.title, Media.overview, Media.poster_path,
+                    *(Media.tmdb_data[field].label(field) for field in PROFILE_FIELDS)
+                ).where(Media.media_type == MediaType.person, Media.tmdb_id == native).order_by(Media.id).limit(1)
+                )).mappings().one_or_none()
+                if person:
+                    legacy = {'title': person.title, 'overview': person.overview, 'poster_path': person.poster_path,
+                              'tmdb_data': {field: person[field] for field in PROFILE_FIELDS if person[field] is not None}}
+            career = {'views': views, 'counts': {role: len(view['works']) for role, view in views.items()},
+                      'references': references, 'stamp': stamp, 'legacy': legacy, 'show_anime': show_anime,
+                      'profile': {field: profile[field] for field in PROFILE_FIELDS if field in (profile or {})}}
+            payload = {'works': canonical, 'career': career}
+            if studio:
+                payload['contributor_ids'] = sorted(member_ids)
+            return await read_models.publish(conn, key, dependencies, payload)
+    except DBAPIError as error:
+        if getattr(error.orig, 'sqlstate', None) == '40001':
+            return False
+        log.warning('Screen career publication failed', exc_info=True)
+        return False
+
+
+def legacy_profile(career):
+    return SimpleNamespace(**career['legacy']) if career['legacy'] else None

@@ -8,7 +8,7 @@ import { tracker, artwork } from '../lib/tracker';
 import { metadataKey } from '../lib/catalogue-key';
 import { personAge, personDate } from '../lib/person-page-data';
 import { countryLabel } from '../lib/stats-overview-data';
-import { biographyPreview, contributorParams, contributorYear, type ContributorPage } from '../lib/contributor-page-data';
+import { biographyPreview, contributorParams, contributorYear, filterContributorCategories, type ContributorPage } from '../lib/contributor-page-data';
 import {viewerMediaPreferences} from '../lib/viewer-media-preferences';
 import {contributorBanner} from '../lib/contributor-banner';
 import {contributorMediaOptionDisabled,contributorMediaSwitchVisibility,defaultContributorGameRole,defaultsToContributorGames,disabledContributorRoleOption,personSwitchVisibility} from '../lib/contributor-availability';
@@ -32,7 +32,8 @@ const endpoint = `contributors/${isPerson ? 'person' : 'studio'}/${encodeURIComp
 const loadPage=(query:URLSearchParams):Promise<ContributorPage>=>{
   const initialParams=new URLSearchParams(query);
   initialParams.set('include_tab_snapshot','true');
-  return tracker(`${endpoint}?${initialParams}`,Astro.locals.token);
+  if (initialParams.get('media_type') !== 'game') initialParams.set('category_candidates', 'true');
+  return tracker(`${endpoint}?${initialParams}`,Astro.locals.token).then(filterContributorCategories);
 };
 Astro.response.headers.set('Cache-Control', 'private, no-store');
 let data: ContributorPage | null = null, error = '';
