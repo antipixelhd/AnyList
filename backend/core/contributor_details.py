@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import aliased, load_only
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from core import contributor_career, contributor_read_model, settings_store, tmdb
+from core import contributor_career, contributor_read_model, person_portrait, settings_store, tmdb
 from core.browse import GENRES, anime_visible
 from core.contributor_screen_window import read_timeline_editor, read_window
 from core.media_images import IMAGE_POLICY_VERSION, screen_backdrop
@@ -990,6 +990,12 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         links.append({"label": "Official website", "href": homepage})
     description = entity.description if entity and (entity.description or 'description' in protected) else legacy.overview if legacy and legacy.overview else attrs.get("biography") or attrs.get("description")
     profile_image = poster(entity.image_url if entity and (entity.image_url or 'image_url' in protected) else legacy.poster_path if legacy and legacy.poster_path else attrs.get("profile_path") or attrs.get("logo_path") or attrs.get("image_url"))
+    if entity and not games and kind != 'studio' and (path := person_portrait.tmdb_path(profile.get('profile_path'))):
+        from core.catalogue import preferred_person_portrait
+
+        current_image = poster(path)
+        if preferred_person_portrait(entity, current_image, 'tmdb'):
+            profile_image = current_image
     banner = public_url(attrs.get('studio_banner')) if kind == 'studio' else None
     if kind == 'studio' and not banner and 'attributes.studio_banner' not in protected:
         # Opaque JPEG logos become solid rectangles under the shared silhouette

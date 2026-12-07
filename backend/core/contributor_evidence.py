@@ -16,7 +16,7 @@ from sqlalchemy import String, case, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import array, insert
 from sqlalchemy.orm import aliased, defer
 
-from core import settings_store, tmdb
+from core import person_portrait, settings_store, tmdb
 from core.browse import anime_visible
 from core.catalog_search import apply_result_filters, matches_result_filters
 from core.credit_roles import work_credit
@@ -181,7 +181,8 @@ async def cached_evidence(db, jobs, viewer_id, *, enqueue=True, summaries=None, 
                 shapes.setdefault(requested, []).append(key)
         projections = [(tuple_(table.kind, table.native_id, table.variant).in_(keys),
             table.payload.op('-')(array(sorted({'cast', 'crew', 'works', 'person_identity',
-                'domain_availability', 'person_profile', 'screen_works', 'career_revision'} - requested)))) for requested, keys in shapes.items()]
+                'domain_availability', 'person_profile', 'person_portrait', 'person_portrait_error',
+                'screen_works', 'career_revision'} - requested)))) for requested, keys in shapes.items()]
         payload = case(*projections, else_=table.payload) if projections else table.payload
         payloads.update({(kind, native, variant): payload for kind, native, variant, payload in await db.execute(
             select(table.kind, table.native_id, table.variant, payload).where(
@@ -316,14 +317,24 @@ async def person_evidence(profile, native):
         from core.contributor_details import prepare_person_works
 
         payload['person_profile'] = {field: profile[field] for field in PERSON_PROFILE_FIELDS if field in profile}
+        if 'profile_path' in profile:
+            path = person_portrait.tmdb_path(profile['profile_path'])
+            if profile['profile_path'] is not None and path is None:
+                payload['person_profile'].pop('profile_path')
+                payload['person_identity'].pop('profile_path')
+        checked_at = now()
+        payload['person_portrait'] = person_portrait.tmdb_observation(profile, checked_at=checked_at,
+            recheck_after=evidence_expiry(payload, observed_at=checked_at))
         payload['screen_works'] = await asyncio.to_thread(prepare_person_works, profile)
         payload['career_revision'] = await asyncio.to_thread(
             career_revision, payload['person_profile'], payload['screen_works'])
     return payload
 
 
-def evidence_expiry(payload):
-    return now() + timedelta(days=7 if any(payload.get(k) for k in ('works', 'cast', 'crew', 'company_profile')) else 1)
+def evidence_expiry(payload, *, observed_at=None):
+    if observed_at is None and (portrait := payload.get('person_portrait')):
+        return datetime.fromisoformat(portrait['recheck_after'])
+    return (observed_at or now()) + timedelta(days=7 if any(payload.get(k) for k in ('works', 'cast', 'crew', 'company_profile')) else 1)
 
 
 def career_revision(profile, works=None):
@@ -447,9 +458,16 @@ async def run_batch(factory=AsyncSessionLocal):
                 next_attempt_at=now() if continuation else None)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
             values = dict(attempts=job['attempts'] + 1,
                 next_attempt_at=now() + timedelta(seconds=min(3600, 60 * 2 ** min(job['attempts'], 6))))
+            if job['kind'] == 'person':
+                # Preserve the last successful observation. A denied or failed
+                # refresh says nothing about whether the provider has a portrait.
+                values['payload'] = case((func.jsonb_typeof(table.payload) == 'object',
+                    table.payload.op('||')(func.jsonb_build_object('person_portrait_error',
+                        func.jsonb_build_object('provider', 'tmdb', 'state', person_portrait.check_error(error))))),
+                    else_=table.payload)
             if job['attempts'] >= 4:
                 # Broken credentials/providers must not occupy every admission
                 # slot forever. A later search can retry after the cooldown.
@@ -458,7 +476,7 @@ async def run_batch(factory=AsyncSessionLocal):
             accepted=await db.execute(update(table).where(table.kind == job['kind'], table.native_id == job['native_id'],
                 table.variant == job['variant'], table.lease_token == job['lease_token'])
                 .values(**values, lease_token=None, lease_until=None).returning(table.native_id))
-            if accepted.scalar_one_or_none() is not None and job['kind']=='person' and 'payload' in values:
+            if accepted.scalar_one_or_none() is not None and job['kind']=='person' and isinstance(values.get('payload'), dict):
                 from core.person_identities import verified_tmdb_person
                 from core.catalogue import IdentityConflict
                 raw=values['payload'].get('person_identity')

@@ -556,6 +556,56 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             scheduled = await db.scalar(select(ContributorEvidence.next_attempt_at).where(ContributorEvidence.native_id == 711))
         self.assertIsNotNone(scheduled)
 
+    async def test_portrait_refresh_reuses_verified_fallback_and_preserves_a_protected_choice(self):
+        from core import contributor_evidence as evidence
+
+        fallback = 'https://m.media-amazon.com/images/M/fixture._V1_.jpg'
+        current = 'https://image.tmdb.org/t/p/w185/new.jpg'
+        profile = {'id': 711, 'name': 'Fixture person', 'imdb_id': 'nm711', 'profile_path': None,
+                   'combined_credits': {'cast': [], 'crew': []}}
+        async with self.Session.begin() as db:
+            person = await db.get(CatalogueEntity, self.person_id)
+            person.image_url = fallback
+            person.field_sources = {'image_url': 'imdb'}
+            db.add_all([CatalogueIdentity(entity_id=self.person_id, namespace=namespace, external_id=native, source='tmdb')
+                        for namespace, native in [('tmdb.person', '711'), ('imdb.person', 'nm711')]])
+
+        key, _ = evidence_key('person', 711, {}, True)
+        request = Request('GET', 'https://api.themoviedb.org/3/person/711')
+        denial = HTTPStatusError('Forbidden', request=request, response=Response(403))
+        self.key_mock.return_value = 'fixture-provider'
+        with patch('core.tmdb.get_person', AsyncMock(side_effect=[
+                profile, denial, TimeoutError(), {**profile, 'profile_path': '/new.jpg'}])) as fetch:
+            first = await self.request('person')
+            self.assertEqual(first.json()['image'], fallback)
+            self.assertEqual((await self.request('person')).json()['image'], fallback)
+            fetch.assert_awaited_once()
+            async with self.Session.begin() as db:
+                row = await db.get(ContributorEvidence, key)
+                observation = row.payload['person_portrait']
+                self.assertEqual(observation['state'], 'missing')
+                row.expires_at = evidence_now() - timedelta(seconds=1)
+            self.assertEqual((await self.request('person')).json()['image'], fallback)
+            for state in ('permission_denied', 'unavailable'):
+                self.assertEqual(await evidence.run_batch(self.Session), 1)
+                async with self.Session.begin() as db:
+                    row = await db.get(ContributorEvidence, key)
+                    self.assertEqual(row.payload['person_portrait'], observation)
+                    self.assertEqual(row.payload['person_portrait_error']['state'], state)
+                    row.next_attempt_at = evidence_now() - timedelta(seconds=1)
+            self.assertEqual(await evidence.run_batch(self.Session), 1)
+            async with self.Session.begin() as db:
+                row = await db.get(ContributorEvidence, key)
+                self.assertEqual(row.payload['person_portrait']['state'], 'available')
+                self.assertNotIn('person_portrait_error', row.payload)
+            self.assertEqual((await self.request('person')).json()['image'], current)
+            async with self.Session.begin() as db:
+                person = await db.get(CatalogueEntity, self.person_id)
+                person.protected_fields = ['image_url']
+                person.image_url = None
+            self.assertIsNone((await self.request('person')).json()['image'])
+            self.assertEqual(fetch.await_count, 4)
+
     async def test_one_prepared_career_serves_different_category_preferences(self):
         from core.contributor_career import document_key
         from models.profile import UserProfileData

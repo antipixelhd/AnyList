@@ -167,11 +167,14 @@ def placeholder_name(values):
 
 
 def preferred_person_portrait(row, value, source):
-    """Prefer the responsive TMDB portrait only over a known TVDB default."""
+    """Prefer a responsive TMDB portrait over a known provider fallback."""
+    fallback = (row.field_sources or {}).get('image_url')
+    prefix = {'tvdb': 'https://artworks.thetvdb.com/',
+              'imdb': 'https://m.media-amazon.com/images/',
+              'imdb_dataset': 'https://m.media-amazon.com/images/'}.get(fallback)
     return (row.kind == 'person' and source == 'tmdb' and isinstance(value, str)
             and value.startswith('https://image.tmdb.org/t/p/')
-            and (row.field_sources or {}).get('image_url') == 'tvdb'
-            and (row.image_url or '').startswith('https://artworks.thetvdb.com/')
+            and prefix is not None and (row.image_url or '').startswith(prefix)
             and 'image_url' not in (row.protected_fields or []))
 
 

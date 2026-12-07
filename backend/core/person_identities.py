@@ -147,8 +147,9 @@ async def verified_tmdb_person(db,native,raw):
     if not isinstance(imdb,str) or not re.fullmatch(r'nm[0-9]+',imdb) or not isinstance(name,str) or not name.strip():return None
     identities=[{'namespace':'tmdb.person','external_id':str(native)},
         {'namespace':'imdb.person','external_id':imdb}]
-    path=raw.get('profile_path')
-    artwork='https://image.tmdb.org/t/p/w185'+path if isinstance(path,str) and re.fullmatch(r'/[A-Za-z0-9_.-]+',path) else None
+    from core.person_portrait import tmdb_path
+    path = tmdb_path(raw.get('profile_path'))
+    artwork = 'https://image.tmdb.org/t/p/w185' + path if path else None
     async with db.begin_nested():
         await catalogue.write_lock(db)
         row=await catalogue.upsert_entity(db,{'kind':'person','name':name,'identities':identities,

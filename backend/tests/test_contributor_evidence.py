@@ -16,6 +16,22 @@ def film(**values):
 
 
 class EvidenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_portrait_miss_is_explicit_and_uses_the_existing_profile_expiry(self):
+        profile = {'id': 42, 'name': 'Fixture', 'imdb_id': 'nm42',
+                   'combined_credits': {'cast': [film()], 'crew': []}}
+        for fields, expected in (({}, 'unknown'), ({'profile_path': None}, 'missing'),
+                                 ({'profile_path': '//wrong.test/x.jpg'}, 'unknown'),
+                                 ({'profile_path': '/new.jpg'}, 'available')):
+            payload = await evidence.person_evidence({**profile, **fields}, 42)
+            observation = payload['person_portrait']
+            self.assertEqual(observation['provider'], 'tmdb')
+            self.assertEqual(observation['state'], expected)
+            self.assertEqual(observation['recheck_after'], evidence.evidence_expiry(payload).isoformat())
+            self.assertLess(observation['checked_at'], observation['recheck_after'])
+            self.assertEqual(payload['person_identity']['imdb_id'], 'nm42')
+            if expected == 'unknown':
+                self.assertNotIn('profile_path', payload['person_profile'])
+
     def test_people_existence_retains_full_summary_eligibility_and_skips_remaining_credits(self):
         rows = [film(id=1, adult=True), film(id=2, runtime=2),
                 film(id=3, genre_ids=[99]), film(id=4, character='Self (archive footage)'),
