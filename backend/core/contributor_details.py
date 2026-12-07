@@ -11,7 +11,8 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from httpx import HTTPStatusError
-from sqlalchemy import String, exists, func, literal, or_, select, tuple_, union_all
+from sqlalchemy import BigInteger, String, case, cast, exists, func, literal, or_, select, tuple_, union_all
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import aliased, load_only
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -27,7 +28,8 @@ from core.credit_roles import work_credit
 from core.contributor_roles import PERSON_ROLES, game_primary_profession, preferred_role, primary_profession
 from core.result_categories import AWARDS_SHOW, EXCLUDABLE_CATEGORIES
 from core.tracking_editor import attach_contributor_editor_context
-from core.studio_groups import studio_root, studio_members, studio_companies, studio_display_name, studio_entity_ids
+from core.studio_groups import (studio_root, studio_root_expression, studio_members, studio_companies,
+                               studio_display_name, studio_entity_ids)
 from models import Media
 from models.base import MediaType
 from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueLegacyLink, ContributorSearch, MetadataSnapshot
@@ -547,46 +549,65 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
     return output, more, json.dumps({"scope": scope, "positions": positions}, separators=(",", ":")) if more else None
 
 
-async def resolve_contributor(db, kind, key, *, include_identities=False):
+def contributor_route_key(kind, key):
     namespace, raw_id = key.split(":")
     native = positive_id(raw_id) if namespace == "tmdb" else None
     if kind == 'studio' and native:
         native = studio_root(native)
+    return namespace, int(raw_id) if namespace == 'catalogue' else str(native) if native else raw_id, native
+
+
+def contributor_binding(kind, namespace, raw_id, native):
+    """Resolve the route key and canonical provider binding in one outer-query row."""
     expected_kind, provider_kind = ("organization", "company") if kind == "studio" else ("person", "person")
     source = aliased(CatalogueEntity)
     root = func.coalesce(source.canonical_person_id, source.canonical_company_id, source.id)
-    statement = select(source.kind, CatalogueEntity, CatalogueIdentity).select_from(source).outerjoin(
-        CatalogueEntity, CatalogueEntity.id == root).outerjoin(
-        CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+    requested = select(native.label('native')).subquery()
     if namespace == "catalogue":
-        statement = statement.where(source.id == int(raw_id))
+        origin = requested.outerjoin(source, source.id == raw_id)
     else:
         binding = aliased(CatalogueIdentity)
-        statement = statement.join(binding, binding.entity_id == source.id).where(
-            binding.namespace == f"tmdb.{provider_kind}", binding.external_id == (str(native) if native else raw_id))
-    rows = (await db.execute(statement.order_by(CatalogueIdentity.id))).all()
-    entity, identities = None, []
-    if rows:
-        source_kind, entity, _ = rows[0]
-        if source_kind != expected_kind or entity is None or entity.kind != expected_kind:
-            return None
-        identities = [identity for _, _, identity in rows if identity is not None]
-        native = next((positive_id(i.external_id) for i in identities if i.namespace == f"tmdb.{provider_kind}"), None)
-    elif namespace == "catalogue":
+        origin = requested.outerjoin(binding, (binding.namespace == f"tmdb.{provider_kind}") &
+            (binding.external_id == raw_id)).outerjoin(source, binding.entity_id == source.id)
+    target = aliased(CatalogueEntity)
+    identity = CatalogueIdentity
+    digits = case((identity.external_id.op('~')(r'^[0-9]{1,10}$'), cast(identity.external_id, BigInteger)))
+    provider_id = select(case((digits.between(1, 2147483647), digits))).where(
+        identity.entity_id == target.id, identity.namespace == f'tmdb.{provider_kind}'
+    ).order_by(identity.id).limit(1).correlate(target).scalar_subquery()
+    bound_native = case((source.id.is_(None), requested.c.native), else_=provider_id)
+    if kind == 'studio':
+        bound_native = studio_root_expression(bound_native)
+    statement = select(target.id.label('entity_id'), bound_native.label('native')).select_from(
+        origin.outerjoin(target, target.id == root)).where(or_(
+            source.id.is_(None) if namespace == 'tmdb' else False,
+            (source.kind == expected_kind) & (target.kind == expected_kind)))
+    return statement.cte('contributor_binding')
+
+
+def contributor_binding_columns(binding):
+    identity = CatalogueIdentity
+    identities = select(func.jsonb_agg(aggregate_order_by(func.jsonb_build_object(
+        'namespace', identity.namespace, 'external_id', identity.external_id), identity.id))).where(
+        identity.entity_id == binding.c.entity_id).correlate(binding).scalar_subquery()
+    return (CatalogueEntity, binding.c.native, identities)
+
+
+async def resolve_contributor(db, kind, key, *, include_identities=False):
+    namespace, raw_id, native = contributor_route_key(kind, key)
+    binding = contributor_binding(kind, namespace, raw_id, literal(native, BigInteger))
+    row = (await db.execute(select(*contributor_binding_columns(binding)).select_from(
+        binding.outerjoin(CatalogueEntity, CatalogueEntity.id == binding.c.entity_id)))).one_or_none()
+    if row is None:
         return None
-    if kind == 'studio' and native:
-        native = studio_root(native)
-    return (entity,native,identities) if include_identities else (entity,native)
+    entity, native, identities = row
+    return (entity, native, [SimpleNamespace(**identity) for identity in identities or ()]) if include_identities else (entity, native)
 
 
 async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scope="all", status="", page=1, cursor=None, source="", sharing=False, role=None, include_tab_snapshot=False, category_candidates=False):
     from core.game_access import allowed, require
     if media_type == 'game':
         require(viewer)
-    resolved = await resolve_contributor(db, kind, key, include_identities=True)
-    if resolved is None:
-        return None
-    entity, native, identities = resolved
     games = media_type == "game"
     unified = kind == "person"
     appearance_revision = None
@@ -599,18 +620,27 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             raise ValueError('Invalid timeline cursor')
     canonical_facts, prepared_profile, profile_pending = None, None, False
     provider_timeline = kind == 'studio' and not games and source != 'local' and list_scope != 'in' and not status
-    studio_pages = studio_page_slots(media_type, cursor) if native and provider_timeline else []
-    prepare_person = contributor_read_model.enabled() and native and kind != 'studio' and not games
+    studio_pages = studio_page_slots(media_type, cursor) if provider_timeline else []
+    use_career = not games and not sharing and contributor_read_model.enabled()
     prepared = None
+    if use_career:
+        resolved, prepared = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
+                                                           include_tab_snapshot=include_tab_snapshot)
+    else:
+        resolved = await resolve_contributor(db, kind, key, include_identities=True)
+    if resolved is None:
+        return None
+    entity, native, identities = resolved
     career, prepared_filters, prepared_anime = None, None, None
     prepared_game_counts = {}
-    if not games and not sharing and contributor_read_model.enabled() and (entity or native):
+    if use_career and (entity or native):
         identity = entity.id if entity else None
-        prepared = await contributor_career.read(db, kind, identity, native, viewer, role=role, studio_pages=studio_pages,
-                                                include_tab_snapshot=include_tab_snapshot)
         if prepared is None and not cursor and await contributor_career.build(db, kind, identity, native):
-            prepared = await contributor_career.read(db, kind, identity, native, viewer, role=role, studio_pages=studio_pages,
-                                                    include_tab_snapshot=include_tab_snapshot)
+            resolved, prepared = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
+                                                               include_tab_snapshot=include_tab_snapshot)
+            if resolved is None:
+                return None
+            entity, native, identities = resolved
         if prepared:
             data, expires, scheduled, attempts, requested_by, show_anime, runtime, categories, game_actor, game_staff = prepared
             actor_revision = data['views'].get('actor', {}).get('revision')
@@ -634,6 +664,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                         from core.contributor_availability import movie_domains
                         await movie_domains(db, viewer, 'person', native, ())
                         await db.commit()
+    prepare_person = contributor_read_model.enabled() and native and kind != 'studio' and not games
     if career is None and not games and kind == 'studio' and (entity or native):
         canonical_facts, prepared_profile, profile_pending = await contributor_read_model.studio_inputs(
             db, entity.id if entity else None, native, viewer, refresh=not sharing)

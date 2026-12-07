@@ -447,6 +447,9 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         self.assertEqual(await titles(old_id), (200, ['Corrected work']))
         self.assertEqual(await titles(new_id), (200, ['Corrected work']))
+        by_provider = await self.request(key='tmdb:1812')
+        self.assertEqual(by_provider.json()['key'], f'catalogue:{old_id}')
+        self.assertEqual([row['title'] for row in by_provider.json()['works']], ['Corrected work'])
         async with self.Session() as db:
             await db.delete(await db.get(CatalogueCredit, credit_id))
             await db.commit()
@@ -703,6 +706,7 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             prepared = [statement for statement in statements if 'read_model_documents' in statement]
             self.assertEqual(len(prepared), 1)
             self.assertIn('catalogue_contributor_evidence', prepared[0])
+            self.assertEqual([sql for sql in statements if 'catalogue_entities' in sql], prepared)
             self.assertFalse(any('catalogue_credits' in statement for statement in statements))
 
             async with self.Session() as db:

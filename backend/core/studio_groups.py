@@ -4,7 +4,7 @@ Membership requires a documented common production brand and concurrent activity
 neither a shared prefix nor overlapping work dates establishes a relationship.
 Keep predecessor/rebranded studios out of their successor's group.
 """
-from sqlalchemy import or_, select
+from sqlalchemy import String, and_, case, cast, or_, select
 from models.catalogue import CatalogueEntity, CatalogueIdentity
 
 # DC itself identifies DC Comics and Vertigo as concurrent DC Entertainment
@@ -37,17 +37,30 @@ def studio_companies(native):
     return '|'.join(map(str, members)) if len(members) > 1 else native
 
 
+def studio_root_expression(native):
+    return case(ROOTS, value=native, else_=native)
+
+
+def studio_companies_expression(native):
+    return case({root: str(studio_companies(root)) for root in GROUPS}, value=native, else_=cast(native, String))
+
+
 def studio_display_name(native, fallback):
     return GROUPS.get(studio_root(native), {}).get('name', fallback)
 
 
 def studio_entity_ids(native, entity_id=None):
+    if isinstance(native, int) or native is None:
+        company = CatalogueIdentity.external_id.in_([str(i) for i in studio_members(native) if i])
+    else:
+        company = or_(CatalogueIdentity.external_id == cast(native, String), *(and_(
+            native == root, CatalogueIdentity.external_id.in_(tuple(map(str, group['members'])))
+        ) for root, group in GROUPS.items()))
     roots = select(CatalogueIdentity.entity_id).where(
-        CatalogueIdentity.namespace == 'tmdb.company',
-        CatalogueIdentity.external_id.in_([str(i) for i in studio_members(native) if i]),
+        CatalogueIdentity.namespace == 'tmdb.company', company,
     )
     return select(CatalogueEntity.id).where(CatalogueEntity.kind == 'organization', or_(
-        CatalogueEntity.id == entity_id if entity_id else False,
+        CatalogueEntity.id == entity_id if entity_id is not None else False,
         CatalogueEntity.id.in_(roots), CatalogueEntity.canonical_company_id.in_(roots),
-        CatalogueEntity.canonical_company_id == entity_id if entity_id else False,
+        CatalogueEntity.canonical_company_id == entity_id if entity_id is not None else False,
     )).correlate(None)

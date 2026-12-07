@@ -1,9 +1,10 @@
 """One shared Screen career per contributor, derived from saved public sources."""
 
 import logging
+from functools import lru_cache
 from types import SimpleNamespace
 
-from sqlalchemy import BigInteger, Boolean, String, and_, bindparam, case, cast, false, func, literal, literal_column, or_, select, text, true
+from sqlalchemy import BigInteger, Boolean, DateTime, String, and_, bindparam, case, cast, false, func, literal, literal_column, or_, select, text, true
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, aggregate_order_by
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -14,7 +15,7 @@ from core import contributor_read_model as inputs
 from core import read_models
 from core.catalog_search import matches_result_filters
 from core.result_categories import AWARDS_SHOW, EXCLUDABLE_CATEGORIES, default_excluded_categories
-from core.studio_groups import studio_companies, studio_entity_ids, studio_members
+from core.studio_groups import GROUPS, studio_companies, studio_companies_expression, studio_entity_ids, studio_members
 from models import GlobalSettings, Media
 from models.base import MediaType
 from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueLegacyLink, ContributorEvidence, ContributorSearch, MetadataSnapshot
@@ -97,7 +98,16 @@ def work_order(row):
 def source_signature(kind, entity_id, native, references):
     """Validate compatibility inputs in the document read without hydrating their payloads."""
     studio = kind == 'studio'
-    native_ids = tuple(value for value in (studio_members(native) if studio else (native,)) if value)
+    dynamic_native = native is not None and not isinstance(native, int)
+    native_ids = () if dynamic_native else tuple(value for value in (studio_members(native) if studio else (native,)) if value)
+
+    def contains_credit(field):
+        if not dynamic_native:
+            return or_(*(field.contains([{'id': native_id}]) for native_id in native_ids))
+        primary = native.is_not(None) & field.contains(func.jsonb_build_array(func.jsonb_build_object('id', native)))
+        return or_(primary, *(and_(native == root, field.contains([{'id': member}]))
+                              for root, group in (GROUPS.items() if studio else ())
+                              for member in group['members'] if member != root))
     membership = members(kind, entity_id, native).subquery()
     current_members = select(func.jsonb_agg(aggregate_order_by(membership.c.id, membership.c.id))).scalar_subquery()
     works = func.jsonb_array_elements_text(func.jsonb_extract_path(references, 'canonical')).column_valued('canonical_work_id')
@@ -116,11 +126,10 @@ def source_signature(kind, entity_id, native, references):
     media_ids = select(cast(known_media, BigInteger)).union(
         select(links.media_id).where(links.entity_id.in_(work_ids)))
     media_source = Media.id.in_(media_ids)
-    if native_ids:
+    if dynamic_native or native_ids:
         legacy_field = 'production_companies' if studio else 'created_by'
-        media_source = or_(media_source, Media.media_type.in_(SCREEN_TYPES) & or_(*(
-            Media.tmdb_data[legacy_field].contains([{'id': native_id}]) for native_id in native_ids)))
-    if native and not studio:
+        media_source = or_(media_source, Media.media_type.in_(SCREEN_TYPES) & contains_credit(Media.tmdb_data[legacy_field]))
+    if native is not None and not studio:
         media_source = or_(media_source, (Media.media_type == MediaType.person) & (Media.tmdb_id == native))
     # Match new/removed local aliases for already credited provider works.
     for provider in ('tmdb', 'tvdb'):
@@ -130,19 +139,18 @@ def source_signature(kind, entity_id, native, references):
             media_source = or_(media_source, (Media.media_type == media_type)
                                & getattr(Media, f'{provider}_id').in_(title_ids))
     credit_versions = literal(None, String)
-    if native_ids:
+    if dynamic_native or native_ids:
         fields = ('studios',) if studio else ('cast', 'directors', 'writers')
-        credit_versions = row_versions(TitleCredits, or_(*(getattr(TitleCredits, field).contains([{'id': native_id}])
-            for native_id in native_ids for field in fields)))
+        credit_versions = row_versions(TitleCredits, or_(*(contains_credit(getattr(TitleCredits, field)) for field in fields)))
     snapshot = MetadataSnapshot
     snapshot_ids = select(identities.entity_id).where(work_identities)
     snapshots = row_versions(snapshot, snapshot.provider.in_(('tmdb', 'tvdb')) & snapshot.kind.in_(('movie', 'series'))
                              & or_(snapshot.entity_id.in_(work_ids), snapshot.entity_id.in_(snapshot_ids)))
     profile_version = select(func.coalesce(ContributorEvidence.payload['career_revision'].astext,
         literal_column('catalogue_contributor_evidence.xmin').cast(String))).where(
-        observation(kind, native)).scalar_subquery() if native else literal(None, String)
+        observation(kind, native)).correlate_except(ContributorEvidence).scalar_subquery() if native is not None else literal(None, String)
     appearances = select(func.max(ScreenActorAppearance.id)).where(
-        ScreenActorAppearance.person_id == native).scalar_subquery() if native and not studio else literal(None, BigInteger)
+        ScreenActorAppearance.person_id == native).scalar_subquery() if native is not None and not studio else literal(None, BigInteger)
     return func.md5(cast(func.jsonb_build_array(current_members, row_versions(identities, work_identities),
         row_versions(links, links.entity_id.in_(work_ids), key=links.media_id),
         row_versions(Media, media_source), credit_versions, snapshots, profile_version, appearances), String))
@@ -195,9 +203,24 @@ def game_tab_evidence(kind, entity_id, now):
     return func.jsonb_build_object('roles', roles, 'retry_after', case((retry.is_not(None), delay)))
 
 
-async def read(db, kind, entity_id, native, viewer, *, role, studio_pages=(), include_tab_snapshot=False):
-    key = document_key(kind, entity_id, native)
-    current = read_models.current_document(key).subquery()
+@lru_cache(maxsize=64)
+def read_statement(kind, key_namespace, *, role, include_studio_pages, include_tab_snapshot, signed_in, include_games):
+    from core.contributor_details import contributor_binding, contributor_binding_columns
+
+    resolved = contributor_binding(kind, key_namespace,
+        bindparam('route_key', type_=BigInteger if key_namespace == 'catalogue' else String),
+        bindparam('route_native', type_=BigInteger))
+    entity_id, native = resolved.c.entity_id, resolved.c.native
+    companies = studio_companies_expression(native) if kind == 'studio' else None
+    if kind == 'studio':
+        namespace = 'screen_studio'
+        identity = func.concat(func.coalesce(entity_id, 0), ':', func.coalesce(companies, '0'))
+    else:
+        namespace = 'screen_contributor'
+        identity = func.coalesce(cast(entity_id, String), func.concat('tmdb:', native))
+    binding = select(resolved, identity.label('document_identity')).cte('career_binding')
+    entity_id, native = binding.c.entity_id, binding.c.native
+    current = read_models.current_variants_lateral(namespace, 'career_binding.document_identity', 1, ('credits',))
     content = current.c.payload['career']
     stamp = source_signature(kind, entity_id, native, content['references'])
     prefs = UserProfileData
@@ -210,35 +233,41 @@ async def read(db, kind, entity_id, native, viewer, *, role, studio_pages=(), in
     result = func.jsonb_build_object('views', views, 'counts', content['counts'],
         'profile', content['profile'], 'legacy', content['legacy'], type_=JSONB)
     if include_tab_snapshot and kind in ('studio', 'person'):
-        from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT, movie_job
-        from core.game_access import allowed
-
+        from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT
         schema = STUDIO_TAB_SNAPSHOT if kind == 'studio' else TAB_SNAPSHOT
-        external_id = (f'catalogue:{entity_id}' if entity_id else f'tmdb:{native}') if kind == 'studio' else str(entity_id)
+        external_id = cast(entity_id, String)
+        if kind == 'studio':
+            external_id = case((entity_id.is_not(None), func.concat('catalogue:', entity_id)),
+                               else_=func.concat('tmdb:', native))
         tabs = select(MetadataSnapshot.payload).where(MetadataSnapshot.provider == 'anylist',
-            MetadataSnapshot.kind == schema, MetadataSnapshot.external_id == external_id).scalar_subquery()
+            MetadataSnapshot.kind == schema, MetadataSnapshot.external_id == external_id).correlate(binding).scalar_subquery()
         extras = ['tabs', tabs]
-        now = evidence.now()
+        now = bindparam('observed_at', type_=DateTime)
         scope = ('studio',) if kind == 'studio' else ('actor', 'staff')
-        if native:
-            provider_key, _ = movie_job(kind, native)
-            provider = ContributorEvidence
-            domains = select(provider.payload['domain_availability']).where(
-                provider.kind == provider_key[0], provider.native_id == provider_key[1], provider.variant == provider_key[2],
-                provider.expires_at > now, provider.attempts == 0,
-                provider.next_attempt_at.is_(None), or_(provider.lease_until.is_(None), provider.lease_until <= now)
-            ).correlate(None).scalar_subquery()
-            local = []
-            for mode in scope:
-                works = content['views'][mode]['works']
-                local.extend((mode, func.jsonb_build_object('movie', works.contains([{'type': 'movie'}]),
-                                                           'series', works.contains([{'type': 'series'}]))))
-            extras.extend(('local_tabs', func.jsonb_build_object(*local), 'provider_tabs', domains))
-        if entity_id and allowed(viewer):
+        provider = aliased(ContributorEvidence)
+        if kind == 'studio':
+            company_filter = case((native.in_(tuple(GROUPS)), func.to_jsonb(studio_companies_expression(native))),
+                                  else_=func.to_jsonb(native))
+            summary = and_(provider.kind == 'studio', provider.native_id == native, provider.config ==
+                           func.jsonb_build_object('version', 1, 'scope', 'domain_availability', 'companies', company_filter))
+        else:
+            provider_key, _ = evidence.evidence_key('person', None, {}, True)
+            summary = and_(provider.kind == provider_key[0], provider.native_id == native, provider.variant == provider_key[2])
+        domains = select(provider.payload['domain_availability']).where(summary,
+            provider.expires_at > now, provider.attempts == 0,
+            provider.next_attempt_at.is_(None), or_(provider.lease_until.is_(None), provider.lease_until <= now)
+        ).correlate(binding).scalar_subquery()
+        local = []
+        for mode in scope:
+            works = content['views'][mode]['works']
+            local.extend((mode, func.jsonb_build_object('movie', works.contains([{'type': 'movie'}]),
+                                                       'series', works.contains([{'type': 'series'}]))))
+        extras.extend(('local_tabs', func.jsonb_build_object(*local), 'provider_tabs', domains))
+        if include_games:
             extras.extend(('game_tabs', game_tab_evidence(kind, entity_id, now)))
         result = result.op('||', return_type=JSONB)(func.jsonb_build_object(*extras))
-    if studio_pages:
-        slots = func.unnest(literal(studio_pages, type_=ARRAY(String))).column_valued('timeline_slot')
+    if include_studio_pages:
+        slots = func.unnest(bindparam('timeline_slots', type_=ARRAY(String))).column_valued('timeline_slot')
         timeline = current.c.payload['timeline'][slots]
         pages = select(func.jsonb_object_agg(slots, timeline)).where(timeline.is_not(None)).correlate(current)
         pages = pages.scalar_subquery()
@@ -260,17 +289,33 @@ async def read(db, kind, entity_id, native, viewer, *, role, studio_pages=(), in
         result = result.op('||', return_type=JSONB)(func.jsonb_build_object(
             'timeline', pages, 'timeline_awards', case((excludes_awards, awards.scalar_subquery()))))
     counts = ContributorSearch
-    statement = select(result, ContributorEvidence.expires_at, ContributorEvidence.next_attempt_at,
+    result = case((and_(content['stamp'].astext == stamp,
+                        content['show_anime'].as_boolean() == func.coalesce(settings.show_anime, True)), result))
+    return select(*contributor_binding_columns(binding), result, ContributorEvidence.expires_at, ContributorEvidence.next_attempt_at,
         ContributorEvidence.attempts, ContributorEvidence.requested_by,
         settings.show_anime, prefs.minimum_movie_runtime, prefs.excluded_categories,
-        counts.game_actor_count, counts.game_staff_count).select_from(current
-        ).outerjoin(ContributorEvidence, observation(kind, native) if native else false()
+        counts.game_actor_count, counts.game_staff_count).select_from(binding
+        ).outerjoin(CatalogueEntity, CatalogueEntity.id == entity_id
+        ).outerjoin(current, true()
+        ).outerjoin(ContributorEvidence, observation(kind, native)
         ).outerjoin(settings, settings.id == 1
-        ).outerjoin(prefs, prefs.user_id == viewer.id if viewer else false()
-        ).outerjoin(counts, counts.entity_id == entity_id if kind == 'person' and entity_id else false()
-        ).where(content['stamp'].astext == stamp,
-                content['show_anime'].as_boolean() == func.coalesce(settings.show_anime, True))
-    return (await db.execute(statement)).one_or_none()
+        ).outerjoin(prefs, prefs.user_id == bindparam('viewer_id', type_=BigInteger) if signed_in else false()
+        ).outerjoin(counts, counts.entity_id == entity_id if kind == 'person' else false())
+
+
+async def read(db, kind, route_key, viewer, *, role, studio_pages=(), include_tab_snapshot=False):
+    from core.contributor_details import contributor_route_key
+    from core.game_access import allowed
+
+    namespace, raw_id, native = contributor_route_key(kind, route_key)
+    statement = read_statement(kind, namespace, role=role, include_studio_pages=bool(studio_pages),
+        include_tab_snapshot=include_tab_snapshot, signed_in=viewer is not None, include_games=allowed(viewer))
+    row = (await db.execute(statement, {'route_key': raw_id, 'route_native': native, 'observed_at': evidence.now(),
+        'timeline_slots': studio_pages, 'viewer_id': viewer.id if viewer else None})).one_or_none()
+    if row is None:
+        return None, None
+    entity, native, identities, *prepared = row
+    return (entity, native, [SimpleNamespace(**identity) for identity in identities or ()]), prepared if prepared[0] is not None else None
 
 
 async def build(db, kind, entity_id, native):

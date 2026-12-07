@@ -1004,6 +1004,15 @@
 - [Implementation `235b0c51`](https://github.com/antipixelhd/AnyList/commit/235b0c51) [deployed](https://github.com/antipixelhd/AnyList/actions/runs/47857341275) with both beta services active and no schema change. Signed-in Acting, Staff, Studio All and direct Series produced the same ordered cards across desktop and mobile, with zero startup availability requests. The backend recorded eight combined requests for those journeys.
 - Trace, benchmark, tests and deployed smoke evidence are archived at `~/.local/share/anylist-stress-evidence/read-models/contributor-context-235b0c51/`, manifest `e25218e6425bf5948171c2b12385bff103f51b99f959915b36df32dc91c9060b`. Next action is to measure a prepared query that resolves canonical identity in the content statement, then compare revision-checked list membership and editor cache reuse under 2.8.5.2.
 
+#### Resolve contributor identity with the prepared document
+
+**Status** In progress under 2.8.5.1. Disposable replay verified three settled reads. Beta deployment pending.
+
+- Resolve the incoming AnyList or TMDB ID and its current canonical record in the existing career statement. Select the existing revision-checked document by the resolved key and verify the existing source signature. Reuse the same binding rules for legacy routes, including reviewed Studio groups. On a document miss or source change, the response can still use the existing bounded build and provider fallback. No schema or document key change.
+- Cache the parameterized statement structure only. IDs, caller and current evidence timestamp are bound separately on every request. The first implementation without statement reuse lost time constructing the larger query. With reuse, all 36 controlled pairs retained ordered work identities, counts and response bytes. Sampled warm route times fell across the three cases and policies, with mixed cursor time and zero warm writes or provider calls.
+- In the signed-in route replay the entire warm visit fell from four reads to three for both People and Studio. The reads cover authorized page context, canonical identity and prepared content together, and private list/editor state. Both arms skipped availability. Tests include moved person aliases, a revised local credit, and changed Studio group bindings.
+- Next action is to deploy and verify equivalent rendered cards from AnyList and TMDB URLs on beta. Under 2.8.5.2, compare reusing a complete current owner list for membership and hydrating only missing editor fields. Keep session, share and viewer cache scopes independent.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.
