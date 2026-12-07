@@ -39,6 +39,8 @@ export interface ContributorPage {
   role_options?: ('actor' | 'staff')[]; primary_label?: string;
   tab_roles?:import('./contributor-availability').PersonTabRoles;
   tab_domains?:import('./contributor-availability').Domains;
+  tab_availability_current?:boolean;
+  tab_availability_retry_after?:number;
   total: number | null; page: number; has_more: boolean; next_cursor: string | null; source: 'local' | 'provider'; notice: string | null;
   game_person_status?:import('./contributor-source-refresh').GamePersonStatus|null;
   game_company_status?:import('./contributor-source-refresh').GamePersonStatus|null;

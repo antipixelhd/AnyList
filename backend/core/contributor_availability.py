@@ -85,7 +85,16 @@ async def stored_game_modes(db,entity_id,modes):
     return {mode for mode in modes if await db.scalar(select(select(game_credits(entity_id,mode).c.id).exists()))}
 
 
-async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,include_games,game_roles=(),prepared_tabs=None):
+def prepared_screen_tabs(career):
+    if not career or 'local_tabs' not in career:
+        return None
+    upstream = career['provider_tabs'] or {}
+    return {mode:{media:'available' if present else upstream.get(mode,{}).get(media,'unknown')
+                  for media,present in domains.items()} for mode,domains in career['local_tabs'].items()}
+
+
+async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,include_games,game_roles=(),prepared_tabs=None,
+                                   prepared_screen=None,screen_current=False,game_evidence=None):
     modes=('studio',) if kind=='studio' else PERSON_ROLES
     if prepared_tabs is not None:
         states=tab_states(prepared_tabs,modes,include_games=include_games) or {}
@@ -95,19 +104,41 @@ async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,includ
     else:
         states=(await saved_person_tabs(db,entity.id,include_games=include_games) or {}) if entity else {}
     if entity and not native:
-        local=await unlinked_screen_domains(db,entity.id,kind)
-        states={mode:{**domains,'game':states.get(mode,{}).get('game','unknown')} for mode,domains in local.items()}
+        prepared_screen=await unlinked_screen_domains(db,entity.id,kind)
+        screen_current=True
+    if prepared_screen is not None:
+        states={mode:{**{media:'available' if state=='unknown' and states.get(mode,{}).get(media)=='available' else state
+                         for media,state in domains.items()},'game':states.get(mode,{}).get('game','unknown')}
+                for mode,domains in prepared_screen.items()}
+    games_current=not include_games
     if include_games:
-        linked=await has_game_source(db,kind,entity,identities)
-        if not linked and entity:
+        game_evidence=game_evidence or {}
+        linked=game_evidence.get('linked')
+        if linked is None:
+            linked=await has_game_source(db,kind,entity,identities)
+        if not linked and entity and 'studio' not in game_evidence:
             game_roles=set(game_roles)|await stored_game_modes(db,entity.id,[mode for mode in modes if mode not in game_roles])
-        if game_roles or not linked:
+        confirmed={}
+        for mode in modes:
+            role=(game_evidence.get('roles') or {}).get(mode,{})
+            observed=game_evidence.get(mode)
+            if mode in game_roles or observed=='available':confirmed[mode]='available'
+            elif not linked:confirmed[mode]='unavailable'
+            elif observed=='empty' or role.get('source')==0 and role.get('unmapped')==0:confirmed[mode]='empty'
+        if confirmed:
             if not states:states={mode:dict.fromkeys(DOMAINS,'unknown') for mode in modes}
-            for mode in modes:
-                if mode in game_roles:states[mode]['game']='available'
-                elif not linked:states[mode]['game']='unavailable'
+            for mode,state in confirmed.items():states[mode]['game']=state
+        game_source_current=game_evidence.get('ready') if kind=='studio' else game_evidence.get('roles') is not None
+        games_current=len(confirmed)==len(modes) and (not linked or game_source_current)
     if not states:return {}
-    return {'tab_domains':states['studio']} if kind=='studio' else {'tab_roles':states}
+    result={'tab_domains':states['studio']} if kind=='studio' else {'tab_roles':states}
+    if screen_current and prepared_screen and all(
+            state!='unknown' for domains in prepared_screen.values() for state in domains.values()):
+        if games_current:
+            result['tab_availability_current']=True
+        elif game_evidence.get('retry_after') and all(mode in confirmed or states[mode]['game']=='unavailable' for mode in modes):
+            result['tab_availability_retry_after']=game_evidence['retry_after']
+    return result
 
 
 async def save_tabs(db,kind,key,entity_id,states,*,include_games):

@@ -94,18 +94,34 @@ async function fixture(run){
   globalThis.setTimeout=(callback,delay)=>{const timer={callback,delay};timers.push(timer);return timer;};
   globalThis.clearTimeout=timer=>{const i=timers.indexOf(timer);if(i>=0)timers.splice(i,1);};
   globalThis.fetch=async(path,options)=>{calls.push({path,options});return Response.json(reply);};
-  const start=(endpoint='contributors/actor/catalogue%3A1')=>contributorAvailability(endpoint,'catalogue:1',controller.signal,value=>paints.push(value.roles??value.domains));
+  const start=(endpoint='contributors/actor/catalogue%3A1',current=false,retryAfter=0)=>contributorAvailability(endpoint,'catalogue:1',controller.signal,value=>paints.push(value.roles??value.domains),current,retryAfter);
   const tick=async()=>{timers.shift()?.callback();await new Promise(resolve=>setImmediate(resolve));};
   try{await run({timers,calls,paints,controller,start,tick,reply:value=>reply=value});}
   finally{controller.abort();Object.assign(globalThis,{fetch:previous.fetch,setTimeout:previous.set,clearTimeout:previous.clear});}
 }
+
+test('complete prepared People and Studio tab states attach no timer and make no availability fetch',()=>fixture(async f=>{
+  f.start('contributors/person/catalogue%3A1',true);
+  f.start('contributors/studio/catalogue%3A1',true);
+  assert.equal(f.timers.length,0);
+  await f.tick();
+  assert.equal(f.calls.length,0);
+}));
+
+test('a background Games retry defers the first availability request to its scheduled time',()=>fixture(async f=>{
+  f.start('contributors/person/catalogue%3A1',false,120);
+  assert.equal(f.calls.length,0);
+  assert.equal(f.timers[0].delay,120000);
+  await f.tick();
+  assert.equal(f.calls[0].options.priority,'low');
+}));
 
 test('deferred compact checks paint choices without replacing works and stop on completion',()=>fixture(async f=>{
   f.start();assert.equal(f.calls.length,0);assert.equal(f.timers[0].delay,0);
   await f.tick();assert.equal(f.calls[0].path,'/api/proxy/tracking/contributors/actor/catalogue%3A1/availability');
   assert.equal(f.calls[0].options.cache,'no-store');assert.equal(f.timers[0].delay,3000);
   f.reply({key:'catalogue:1',domains:{movie:'available',series:'empty',game:'empty'},pending:false});
-  await f.tick();assert.equal(f.paints.at(-1).game,'empty');assert.equal(f.timers.length,0);
+  await f.tick();assert.equal(f.calls[1].options.priority,'low');assert.equal(f.paints.at(-1).game,'empty');assert.equal(f.timers.length,0);
 }));
 
 test('one People check keeps polling for unresolved Staff after Acting has settled',()=>fixture(async f=>{

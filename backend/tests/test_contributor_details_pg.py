@@ -543,6 +543,83 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             self.assertEqual((await read_document(db, key, allow_stale=False)).revision, saved.revision)
 
+    async def test_prepared_tabs_verify_both_contributor_kinds_and_expire_unknown_domains(self):
+        from core.contributor_availability import movie_job
+        from core.contributor_read_model import remember_company_profile, remember_person_profile
+
+        async with self.Session() as db:
+            await remember_person_profile(db, 771, {'id':771,'name':'Fixture person','combined_credits':{'cast':[],'crew':[]}})
+            await remember_company_profile(db, 99, {'id':99,'name':'Fixture Studio'})
+            studio, config = movie_job('studio', 99)
+            job = ContributorEvidence(kind=studio[0],native_id=studio[1],variant=studio[2],config=config,
+                expires_at=evidence_now()+timedelta(days=1),payload={'domain_availability':{
+                    'studio':{'movie':'empty','series':'empty'}}})
+            db.add(job)
+            await db.commit()
+        person = (await self.request('person', 'tmdb:771', role='actor', include_tab_snapshot='true')).json()
+        self.assertTrue(person['tab_availability_current'])
+        self.assertEqual(person['tab_roles']['staff']['series'], 'empty')
+        studio_url = f'catalogue:{self.studio_id}'
+        company = (await self.request('studio', studio_url, include_tab_snapshot='true')).json()
+        self.assertTrue(company['tab_availability_current'])
+        self.assertEqual(company['tab_domains']['movie'], 'available')
+        self.assertEqual(company['tab_domains']['series'], 'empty')
+        async with self.Session() as db:
+            await db.execute(update(ContributorEvidence).where(ContributorEvidence.kind==studio[0],
+                ContributorEvidence.native_id==studio[1],ContributorEvidence.variant==studio[2])
+                .values(expires_at=evidence_now()-timedelta(seconds=1)))
+            await db.commit()
+        expired = (await self.request('studio', studio_url, include_tab_snapshot='true')).json()
+        self.assertFalse(expired.get('tab_availability_current'))
+        self.assertEqual(expired['tab_domains']['movie'], 'available')
+        self.assertEqual(expired['tab_domains']['series'], 'unknown')
+
+    async def test_prepared_tabs_reuse_current_linked_game_absence(self):
+        from core.contributor_availability import movie_job
+        from core.contributor_read_model import remember_company_profile, remember_person_profile
+        from core.game_company_works import JOB as COMPANY_JOB
+        from core.game_imdb_person import COMPONENT, CREDIT_POLICY_VERSION, JOB, VERSION
+        from models.catalogue import MetadataSnapshot
+
+        await self.login()
+        self.viewer.games_access = True
+        lifetime = evidence_now() + timedelta(days=1)
+        async with self.Session() as db:
+            await remember_person_profile(db, 771, {'id':771,'name':'Fixture person','combined_credits':{'cast':[],'crew':[]}})
+            await remember_company_profile(db, 99, {'id':99,'name':'Fixture Studio'})
+            db.add_all([CatalogueIdentity(entity_id=self.person_id, namespace='tmdb.person', external_id='771', source='tmdb'),
+                CatalogueIdentity(entity_id=self.person_id, namespace='imdb.person', external_id='nm0000771', source='imdb'),
+                CatalogueIdentity(entity_id=self.studio_id, namespace='igdb.company', external_id='771', source='igdb')])
+            studio, config = movie_job('studio', 99)
+            db.add(ContributorEvidence(kind=studio[0],native_id=studio[1],variant=studio[2],config=config,
+                expires_at=lifetime,payload={'domain_availability':{'studio':{'movie':'empty','series':'empty'}}}))
+            db.add_all([MetadataSnapshot(entity_id=self.person_id, provider='imdb', kind=JOB, external_id='nm0000771',
+                coverage={'complete':True},expires_at=lifetime),
+                MetadataSnapshot(entity_id=self.person_id, provider='imdb', kind=COMPONENT, external_id='nm0000771',
+                    coverage={'person_version':VERSION,'source_complete':True,'credit_policy_version':CREDIT_POLICY_VERSION,
+                              'role_coverage':{mode:{'source':0,'unmapped':0} for mode in ('actor','staff')}}),
+                MetadataSnapshot(entity_id=self.studio_id, provider='igdb', kind=COMPANY_JOB, external_id='771',
+                    coverage={'state':'complete','complete':True},expires_at=lifetime)])
+            await db.commit()
+        person=(await self.request('person', 'tmdb:771', include_tab_snapshot='true')).json()
+        self.assertTrue(person['tab_availability_current'],person)
+        self.assertEqual(person['tab_roles']['staff']['game'],'empty')
+        company=(await self.request('studio', f'catalogue:{self.studio_id}', include_tab_snapshot='true')).json()
+        self.assertTrue(company['tab_availability_current'],company)
+        self.assertEqual(company['tab_domains']['game'],'empty')
+        async with self.Session() as db:
+            game=CatalogueEntity(kind='game',name='Stored game',attributes={'game_class':'game'})
+            db.add(game)
+            await db.flush()
+            db.add(CatalogueCredit(work_id=game.id,contributor_id=self.studio_id,provider='igdb',
+                source_key='game-studio',role='developer'))
+            await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.kind==COMPANY_JOB,
+                MetadataSnapshot.external_id=='771').values(expires_at=evidence_now()-timedelta(seconds=1)))
+            await db.commit()
+        due=(await self.request('studio', f'catalogue:{self.studio_id}', include_tab_snapshot='true')).json()
+        self.assertEqual(due['tab_domains']['game'],'available')
+        self.assertFalse(due.get('tab_availability_current'))
+
     async def test_prepared_studio_credits_follow_group_bindings_and_corrections_offline(self):
         async with self.Session() as db:
             root = CatalogueEntity(kind='organization', name='DC parent')

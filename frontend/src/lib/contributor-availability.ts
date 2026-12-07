@@ -95,8 +95,9 @@ export function personSwitchVisibility(roles:PersonTabRoles|undefined,role:Perso
 }
 
 /** Verify sibling options after paint without replacing works, focus or scroll. */
-export function contributorAvailability(endpoint:string,key:string,signal:AbortSignal,paint:(value:ContributorAvailability)=>void) {
-  if(!/^contributors\/(person|actor|staff|studio)\/(catalogue|tmdb)(:|%3A)[1-9][0-9]*$/i.test(endpoint))return;
+export function contributorAvailability(endpoint:string,key:string,signal:AbortSignal,paint:(value:ContributorAvailability)=>void,
+  current=false,retryAfter=0) {
+  if(current||!/^contributors\/(person|actor|staff|studio)\/(catalogue|tmdb)(:|%3A)[1-9][0-9]*$/i.test(endpoint))return;
   const person=endpoint.startsWith('contributors/person/');
   let timer:ReturnType<typeof setTimeout>|undefined,request:AbortController|undefined,attempts=0;
   const stop=()=>{if(timer!==undefined)clearTimeout(timer);timer=undefined;request?.abort();};
@@ -106,7 +107,9 @@ export function contributorAvailability(endpoint:string,key:string,signal:AbortS
     if(signal.aborted)return;
     request=new AbortController();
     try{
-      const response=await fetch(`/api/proxy/tracking/${endpoint}/availability`,{signal:request.signal,cache:'no-store'});
+      const response=await fetch(`/api/proxy/tracking/${endpoint}/availability`,{
+        signal:request.signal,cache:'no-store',priority:attempts||retryAfter?'low':'auto',
+      });
       if(!response.ok)return;
       const next:ContributorAvailability=await response.json();
       if(signal.aborted||next.key!==key)return;
@@ -117,5 +120,5 @@ export function contributorAvailability(endpoint:string,key:string,signal:AbortS
         timer=setTimeout(()=>void poll(),Math.max(3000,Math.min(60000,(next.retry_after||3)*1000)));
     }catch{/* Unknown/failed evidence must leave options usable. */}
   };
-  if(!signal.aborted)timer=setTimeout(()=>void poll(),0);
+  if(!signal.aborted)timer=setTimeout(()=>void poll(),Math.min(retryAfter,86400)*1000);
 }

@@ -111,6 +111,8 @@ class ContributorPage(BaseModel):
     role_options: list[PersonCreditRole] = Field(default_factory=list, exclude_if=lambda value: not value)
     tab_roles: PersonTabRoles | None = Field(default=None, exclude_if=lambda value: value is None)
     tab_domains: ContributorDomains | None = Field(default=None, exclude_if=lambda value: value is None)
+    tab_availability_current: bool = Field(default=False, exclude_if=lambda value: not value)
+    tab_availability_retry_after: int | None = Field(default=None, exclude_if=lambda value: value is None)
     primary_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
     works: list[ContributorWork]
     known_works: int

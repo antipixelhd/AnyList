@@ -566,7 +566,7 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
       // A verified negative can disable the selected radio without leaving or reloading it.
       if(previous&&current&&!available(previous)&&available(current)&&!items.size&&!filterRequest)form.requestSubmit();
     }
-  });
+  },data.tab_availability_current,data.tab_availability_retry_after);
   sourceRefresh.update(data.game_company_status||data.game_person_status);
   bindContributorTabIntent(form,signal,warmSibling);
   bindPredictivePagination(region,signal,()=>!filterRequest&&!syncing&&data.has_more&&!more.disabled&&error.hidden,

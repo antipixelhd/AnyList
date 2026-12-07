@@ -955,17 +955,21 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     resolved_key=f'catalogue:{entity.id}' if entity else key
     tabs={}
     if include_tab_snapshot and (unified or kind=='studio'):
-        from core.contributor_availability import contributor_tab_snapshot
+        from core.contributor_availability import contributor_tab_snapshot, prepared_screen_tabs
         game_roles=set()
         include_games=allowed(viewer)
         if include_games:
             if game_backed_studio or game_result and game_result['known_works']:
                 game_roles.add(kind)
-            if unified and not native:
+            if unified and (not native or career is not None):
                 game_roles.update(mode for mode,count in game_counts.items() if count)
+        prepared_screen=prepared_screen_tabs(career)
+        provider_tabs=career.get('provider_tabs') or {} if career is not None else {}
         tabs=await contributor_tab_snapshot(db,'person' if unified else kind,resolved_key,entity,native,identities,
             include_games=include_games,game_roles=game_roles,
-            prepared_tabs=(career['tabs'] or {}) if career is not None and 'tabs' in career else None)
+            prepared_tabs=(career['tabs'] or {}) if career is not None and 'tabs' in career else None,
+            prepared_screen=prepared_screen,screen_current=bool(prepared_screen and provider_tabs.keys()>=prepared_screen.keys()),
+            game_evidence=career.get('game_tabs') if career is not None else None)
     return {"kind": kind, "key": resolved_key, "name": name, **tabs, **client_categories,
         **({'role_options': role_options, 'primary_label': primary_label} if unified else {}),
         "banner": banner,

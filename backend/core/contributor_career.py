@@ -7,6 +7,7 @@ from sqlalchemy import BigInteger, String, and_, bindparam, case, cast, false, f
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, aggregate_order_by
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from core import contributor_evidence as evidence
 from core import contributor_read_model as inputs
@@ -147,6 +148,53 @@ def source_signature(kind, entity_id, native, references):
         row_versions(Media, media_source), credit_versions, snapshots, profile_version, appearances), String))
 
 
+def game_tab_evidence(kind, entity_id, now):
+    """Project only source readiness and verified role negatives."""
+    snapshot = MetadataSnapshot
+    ready = and_(snapshot.expires_at > now, snapshot.next_attempt_at.is_(None),
+                 or_(snapshot.lease_until.is_(None), snapshot.lease_until <= now),
+                 snapshot.coverage['complete'].as_boolean().is_(True))
+    if kind == 'studio':
+        from core.game_company_works import JOB
+        from core.game_contributor_works import game_credits
+
+        companies = select(CatalogueIdentity.external_id).join(CatalogueEntity).where(
+            CatalogueIdentity.namespace == 'igdb.company',
+            or_(CatalogueEntity.id == entity_id, CatalogueEntity.canonical_company_id == entity_id))
+        verified = select(snapshot.external_id).where(snapshot.provider == 'igdb', snapshot.kind == JOB,
+            snapshot.coverage['state'].astext == 'complete', ready)
+        linked = companies.exists()
+        complete = linked & ~companies.where(CatalogueIdentity.external_id.not_in(verified)).exists()
+        games = select(game_credits(entity_id, kind).c.id).exists()
+        return func.jsonb_build_object('linked', linked, 'ready', complete,
+                                       'studio', case((games, 'available'), (complete, 'empty')))
+
+    from core.game_imdb_bindings import BINDING_REVISION
+    from core.game_imdb_person import COMPONENT, CREDIT_POLICY_VERSION, JOB, VERSION
+
+    component = aliased(snapshot)
+    identity = CatalogueIdentity
+    revision = aliased(snapshot)
+    binding = select(revision.coverage['revision'].astext).where(
+        revision.provider == 'imdb', revision.kind == BINDING_REVISION, revision.external_id == 'current'
+    ).scalar_subquery()
+    coverage = component.coverage
+    roles = select(coverage['role_coverage']).select_from(snapshot).join(identity, and_(
+        identity.entity_id == entity_id, identity.namespace == 'imdb.person', identity.external_id == snapshot.external_id)
+    ).join(component, and_(component.provider == 'imdb', component.kind == COMPONENT,
+        component.external_id == snapshot.external_id)).where(
+            snapshot.provider == 'imdb', snapshot.kind == JOB, ready,
+            coverage['person_version'].as_integer() == VERSION, coverage['source_complete'].as_boolean().is_(True),
+            coverage['credit_policy_version'].as_integer() == CREDIT_POLICY_VERSION,
+            coverage['binding_revision'].astext.is_not_distinct_from(binding)
+        ).order_by(snapshot.id).limit(1).scalar_subquery()
+    retry = select(func.max(snapshot.next_attempt_at)).join(identity, and_(
+        identity.entity_id == entity_id, identity.namespace == 'imdb.person', identity.external_id == snapshot.external_id)
+    ).where(snapshot.provider == 'imdb', snapshot.kind == JOB, snapshot.error_code.is_not(None)).scalar_subquery()
+    delay = func.greatest(60, func.ceil(func.extract('epoch', retry - now)))
+    return func.jsonb_build_object('roles', roles, 'retry_after', case((retry.is_not(None), delay)))
+
+
 async def read(db, kind, entity_id, native, viewer, *, role, studio_pages=(), include_tab_snapshot=False):
     key = document_key(kind, entity_id, native)
     current = read_models.current_document(key).subquery()
@@ -161,14 +209,34 @@ async def read(db, kind, entity_id, native, viewer, *, role, studio_pages=(), in
         views = func.jsonb_build_object(selected, views[selected], type_=JSONB)
     result = func.jsonb_build_object('views', views, 'counts', content['counts'],
         'profile', content['profile'], 'legacy', content['legacy'], type_=JSONB)
-    if include_tab_snapshot and (kind == 'studio' or kind == 'person' and entity_id):
-        from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT
+    if include_tab_snapshot and kind in ('studio', 'person'):
+        from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT, movie_job
+        from core.game_access import allowed
 
         schema = STUDIO_TAB_SNAPSHOT if kind == 'studio' else TAB_SNAPSHOT
         external_id = (f'catalogue:{entity_id}' if entity_id else f'tmdb:{native}') if kind == 'studio' else str(entity_id)
         tabs = select(MetadataSnapshot.payload).where(MetadataSnapshot.provider == 'anylist',
             MetadataSnapshot.kind == schema, MetadataSnapshot.external_id == external_id).scalar_subquery()
-        result = result.op('||', return_type=JSONB)(func.jsonb_build_object('tabs', tabs))
+        extras = ['tabs', tabs]
+        now = evidence.now()
+        scope = ('studio',) if kind == 'studio' else ('actor', 'staff')
+        if native:
+            provider_key, _ = movie_job(kind, native)
+            provider = ContributorEvidence
+            domains = select(provider.payload['domain_availability']).where(
+                provider.kind == provider_key[0], provider.native_id == provider_key[1], provider.variant == provider_key[2],
+                provider.expires_at > now, provider.attempts == 0,
+                provider.next_attempt_at.is_(None), or_(provider.lease_until.is_(None), provider.lease_until <= now)
+            ).correlate(None).scalar_subquery()
+            local = []
+            for mode in scope:
+                works = content['views'][mode]['works']
+                local.extend((mode, func.jsonb_build_object('movie', works.contains([{'type': 'movie'}]),
+                                                           'series', works.contains([{'type': 'series'}]))))
+            extras.extend(('local_tabs', func.jsonb_build_object(*local), 'provider_tabs', domains))
+        if entity_id and allowed(viewer):
+            extras.extend(('game_tabs', game_tab_evidence(kind, entity_id, now)))
+        result = result.op('||', return_type=JSONB)(func.jsonb_build_object(*extras))
     if studio_pages:
         slots = func.unnest(literal(studio_pages, type_=ARRAY(String))).column_valued('timeline_slot')
         timeline = current.c.payload['timeline'][slots]
