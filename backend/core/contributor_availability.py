@@ -29,8 +29,12 @@ async def saved_tabs(db,kind,key,roles,*,include_games):
     values=(await db.execute(select(*fields).where(
         MetadataSnapshot.provider=='anylist',MetadataSnapshot.kind==kind,
         MetadataSnapshot.external_id==key))).mappings().one_or_none()
+    return tab_states(values, roles, include_games=include_games)
+
+
+def tab_states(values, roles, *, include_games):
     if not values:return None
-    states={role:{domain:values.get(f'{role}.{domain}') or 'unknown'
+    states={role:{domain:(values.get(f'{role}.{domain}') or 'unknown') if domain!='game' or include_games else 'unknown'
         for domain in DOMAINS} for role in roles}
     return states if any(value!='unknown' for domains in states.values() for value in domains.values()) else None
 
@@ -81,9 +85,11 @@ async def stored_game_modes(db,entity_id,modes):
     return {mode for mode in modes if await db.scalar(select(select(game_credits(entity_id,mode).c.id).exists()))}
 
 
-async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,include_games,game_roles=()):
+async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,include_games,game_roles=(),prepared_tabs=None):
     modes=('studio',) if kind=='studio' else PERSON_ROLES
-    if kind=='studio':
+    if prepared_tabs is not None:
+        states=tab_states(prepared_tabs,modes,include_games=include_games) or {}
+    elif kind=='studio':
         saved=await saved_studio_tabs(db,key,include_games=include_games)
         states={'studio':saved} if saved else {}
     else:

@@ -147,7 +147,7 @@ def source_signature(kind, entity_id, native, references):
         row_versions(Media, media_source), credit_versions, snapshots, profile_version, appearances), String))
 
 
-async def read(db, kind, entity_id, native, viewer, *, role, studio_pages=()):
+async def read(db, kind, entity_id, native, viewer, *, role, studio_pages=(), include_tab_snapshot=False):
     key = document_key(kind, entity_id, native)
     current = read_models.current_document(key).subquery()
     content = current.c.payload['career']
@@ -161,6 +161,14 @@ async def read(db, kind, entity_id, native, viewer, *, role, studio_pages=()):
         views = func.jsonb_build_object(selected, views[selected], type_=JSONB)
     result = func.jsonb_build_object('views', views, 'counts', content['counts'],
         'profile', content['profile'], 'legacy', content['legacy'], type_=JSONB)
+    if include_tab_snapshot and (kind == 'studio' or kind == 'person' and entity_id):
+        from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT
+
+        schema = STUDIO_TAB_SNAPSHOT if kind == 'studio' else TAB_SNAPSHOT
+        external_id = (f'catalogue:{entity_id}' if entity_id else f'tmdb:{native}') if kind == 'studio' else str(entity_id)
+        tabs = select(MetadataSnapshot.payload).where(MetadataSnapshot.provider == 'anylist',
+            MetadataSnapshot.kind == schema, MetadataSnapshot.external_id == external_id).scalar_subquery()
+        result = result.op('||', return_type=JSONB)(func.jsonb_build_object('tabs', tabs))
     if studio_pages:
         slots = func.unnest(literal(studio_pages, type_=ARRAY(String))).column_valued('timeline_slot')
         timeline = current.c.payload['timeline'][slots]

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from httpx import HTTPStatusError
 from sqlalchemy import String, exists, func, literal, or_, select, tuple_, union_all
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import aliased, load_only
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from core import contributor_career, contributor_read_model, settings_store, tmdb
@@ -457,6 +457,20 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
     # Three sorted streams: complete known works, movie discovery and series
     # discovery. Retain provider offsets so later pages cannot jump backwards.
     known_external = {(w["type"], w.get("tmdb_id")) for w in known if w.get("tmdb_id")}
+
+    def eligible_rows(raw_rows, media):
+        candidates = [remote_work(row, media) for row in raw_rows]
+        return [row if row and (row['type'], row['tmdb_id']) not in known_external
+                and matches_result_filters(row['_metadata'], row['type'], min_runtime=min_runtime, excluded_genres=excluded_genres)
+                and anime_visible(row['_metadata'], show_anime) else None for row in candidates]
+
+    saved_categories = {}
+    if durable and AWARDS_SHOW in excluded_genres:
+        for slot, saved in saved_pages.items():
+            media, _ = slot.split(':')
+            saved_categories[slot] = eligible_rows(saved['rows'], media)
+        observed = {row['key']: row for rows in saved_categories.values() for row in rows if row}
+        allowed_saved = {row['key'] for row in await exclude_provider_categories(db, observed.values(), (AWARDS_SHOW,))}
     local = [w for w in known if (media_type == "all" or w["type"] == media_type)
              and (list_scope != "out" or not w.get("list_status"))]
     local.sort(key=lambda w: (w.get("release_date") or "", w["key"]), reverse=True)
@@ -477,9 +491,11 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
                         unresolved = True
                         break
                     requests += 1
+                    was_saved = False
                     if durable:
                         slot = f'{media}:{provider_page}'
                         saved = saved_pages.get(slot)
+                        was_saved = saved is not None
                         if saved is None:
                             provider_key = provider_key or await settings_store.get_user_tmdb_key(db, owner)
                             if not provider_key:
@@ -493,15 +509,12 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
                             min_runtime=min_runtime, excluded_genres=excluded_genres)
                         raw_rows = response.get('results') or []
                         next_page = provider_page < min(response.get('total_pages') or 1, 500)
-                    candidates = [remote_work(r, media) for r in raw_rows]
+                    candidates = saved_categories[slot] if was_saved and slot in saved_categories else eligible_rows(raw_rows, media)
                     if list_scope == 'out':
                         await attach_list_membership(db, viewer, [r for r in candidates if r])
-                    candidates = [r if r and (r["type"], r["tmdb_id"]) not in known_external
-                                  and matches_result_filters(r["_metadata"], r["type"], min_runtime=min_runtime, excluded_genres=excluded_genres)
-                                  and anime_visible(r["_metadata"], show_anime)
-                                  and (list_scope != "out" or not r.get("list_status")) else None for r in candidates]
+                        candidates = [r if r and not r.get('list_status') else None for r in candidates]
                     if AWARDS_SHOW in excluded_genres:
-                        allowed_keys = {row['key'] for row in await exclude_provider_categories(
+                        allowed_keys = allowed_saved if was_saved else {row['key'] for row in await exclude_provider_categories(
                             db, [row for row in candidates if row], (AWARDS_SHOW,))}
                         candidates = [row if row and row['key'] in allowed_keys else None for row in candidates]
                     buffers[buffer_key] = (candidates, next_page)
@@ -543,20 +556,27 @@ async def resolve_contributor(db, kind, key, *, include_identities=False):
     if kind == 'studio' and native:
         native = studio_root(native)
     expected_kind, provider_kind = ("organization", "company") if kind == "studio" else ("person", "person")
-    entity = await db.get(CatalogueEntity, int(raw_id)) if namespace == "catalogue" else await db.scalar(select(CatalogueEntity).join(
-        CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id).where(
-        CatalogueIdentity.namespace == f"tmdb.{provider_kind}", CatalogueIdentity.external_id == (str(native) if native else raw_id)))
-    if namespace == "catalogue" and (entity is None or entity.kind != expected_kind):
-        return None
-    if entity and entity.kind != expected_kind:
-        return None
-    if entity and (entity.canonical_person_id or entity.canonical_company_id):
-        entity = await db.get(CatalogueEntity, entity.canonical_person_id or entity.canonical_company_id)
-        if not entity or entity.kind != expected_kind:
+    source = aliased(CatalogueEntity)
+    root = func.coalesce(source.canonical_person_id, source.canonical_company_id, source.id)
+    statement = select(source.kind, CatalogueEntity, CatalogueIdentity).select_from(source).outerjoin(
+        CatalogueEntity, CatalogueEntity.id == root).outerjoin(
+        CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+    if namespace == "catalogue":
+        statement = statement.where(source.id == int(raw_id))
+    else:
+        binding = aliased(CatalogueIdentity)
+        statement = statement.join(binding, binding.entity_id == source.id).where(
+            binding.namespace == f"tmdb.{provider_kind}", binding.external_id == (str(native) if native else raw_id))
+    rows = (await db.execute(statement.order_by(CatalogueIdentity.id))).all()
+    entity, identities = None, []
+    if rows:
+        source_kind, entity, _ = rows[0]
+        if source_kind != expected_kind or entity is None or entity.kind != expected_kind:
             return None
-    identities = list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id == entity.id))) if entity else []
-    if entity:
+        identities = [identity for _, _, identity in rows if identity is not None]
         native = next((positive_id(i.external_id) for i in identities if i.namespace == f"tmdb.{provider_kind}"), None)
+    elif namespace == "catalogue":
+        return None
     if kind == 'studio' and native:
         native = studio_root(native)
     return (entity,native,identities) if include_identities else (entity,native)
@@ -589,9 +609,11 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     prepared_game_counts = {}
     if not games and not sharing and contributor_read_model.enabled() and (entity or native):
         identity = entity.id if entity else None
-        prepared = await contributor_career.read(db, kind, identity, native, viewer, role=role, studio_pages=studio_pages)
+        prepared = await contributor_career.read(db, kind, identity, native, viewer, role=role, studio_pages=studio_pages,
+                                                include_tab_snapshot=include_tab_snapshot)
         if prepared is None and not cursor and await contributor_career.build(db, kind, identity, native):
-            prepared = await contributor_career.read(db, kind, identity, native, viewer, role=role, studio_pages=studio_pages)
+            prepared = await contributor_career.read(db, kind, identity, native, viewer, role=role, studio_pages=studio_pages,
+                                                    include_tab_snapshot=include_tab_snapshot)
         if prepared:
             data, expires, scheduled, attempts, requested_by, show_anime, runtime, categories, game_actor, game_staff = prepared
             actor_revision = data['views'].get('actor', {}).get('revision')
@@ -942,7 +964,8 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             if unified and not native:
                 game_roles.update(mode for mode,count in game_counts.items() if count)
         tabs=await contributor_tab_snapshot(db,'person' if unified else kind,resolved_key,entity,native,identities,
-            include_games=include_games,game_roles=game_roles)
+            include_games=include_games,game_roles=game_roles,
+            prepared_tabs=(career['tabs'] or {}) if career is not None and 'tabs' in career else None)
     return {"kind": kind, "key": resolved_key, "name": name, **tabs, **client_categories,
         **({'role_options': role_options, 'primary_label': primary_label} if unified else {}),
         "banner": banner,

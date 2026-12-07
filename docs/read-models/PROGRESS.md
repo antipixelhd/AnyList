@@ -951,6 +951,24 @@
 - [Implementation `40a9b254`](https://github.com/antipixelhd/AnyList/commit/40a9b254) [deployed to beta](https://github.com/antipixelhd/AnyList/actions/runs/47813334356). Signed-in All, Movies and Series opened on [Warner Bros. Pictures](https://beta.anylist.win/studio/tmdb:174) at 1440 and 390 pixels without a fallback notice or horizontal overflow. Nintendo EPD Games still rendered. The public route replay returned the same 48 unique cards across two ordered pages. The one Studio row retained revision 4 and identical observation timestamps across the repeated requests, with four source pages and 13,881 stored bytes. The PostgreSQL test independently confirmed zero discovery calls with no provider key on the warm route.
 - Evidence is archived at `~/.local/share/anylist-stress-evidence/read-models/studio-40a9b254/`, manifest `f260271c1e0c3854cc0d4248aff5eebe4ce8956c7c9b1a88ececf74cab075025`. The next action for the broader 2.8.5.1 budget is to measure the remaining authorized Studio reads separately from content. Provider freshness stays enabled until the mirror coverage checks establish completeness.
 
+#### Contributor query consolidation
+
+**Status** In progress under 2.8.5.1. Signed-in route trace and Sol review passed. Deployment verification pending.
+
+- Use one indexed query for the requested identity, canonical contributor and its aliases. Co-load the small tab snapshot with the prepared career when requested, using the same compact co-loading pattern as viewer context. Batch live Studio Awards Show snapshot checks across qualifying warm provider pages. Keep the existing single prepared document and the existing viewer-authorized list and editor state.
+- Settled signed-in PostgreSQL trace with initial tab snapshot enabled and curation active. Each SQL count excludes transaction control. Provider metadata was prepared before capture.
+
+| Request | People before → after | Studio before → after |
+|---|---:|---:|
+| Page context | 1 → 1 | 1 → 1 |
+| First works window | 6 → 4 | 9 → 6 |
+| Availability | 6 → 5 | 5 → 4 |
+| Total | 13 → 10 | 15 → 11 |
+
+- People first-window reads cover session, identity, prepared career with tab snapshot, and exact list/window/editor state. Studio reads cover session, identity, prepared career with tab snapshot, local list membership, saved-provider category evidence, and visible editor state. The remaining availability reads cover a separately authorized request, the resolved identity, provider evidence and the existing tab snapshot used to skip unchanged writes. People also checks local works when a provider reports an empty domain. The fixture generated zero writes.
+- The largest remaining opportunity is to reuse fresh availability evidence from first-window delivery and call the availability route for unknown or due evidence. Follow the [viewer-context revision precedent](2.6.5-viewer-evidence.md#combined-viewer-context-and-revision-reuse) with current source revisions and provider expiry. Preserve worker admission for missing or due data and test provider negatives, local credit changes and access revocation. For Studio list/editor work, compare the [existing Screen window query](../../backend/core/contributor_screen_window.py) with the current stream merge before joining them. Preserve exact membership totals and cursor order, and avoid hydrating editor fields for unseen cards. Keep current authorization and avoid rewriting a shared document for viewer changes.
+- Sol loop ran two rounds with GPT-6.2 Sol. S1 was fixed by applying the existing runtime, genre and anime rules before batching Studio snapshot evidence. Sol approved the final behavior diff. Next action is to finish the paired benchmark, deploy the checked revision, and smoke-test People and Studio on beta.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.
