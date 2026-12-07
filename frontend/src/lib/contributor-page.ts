@@ -1,6 +1,6 @@
 import {mountWorkProgress,workProgress} from './contributor-work-progress';
 import { bindBrowseCardActions, bindBrowseCardTouch, paintBrowseCardState, sameBrowseTitle } from './browse-card-actions';
-import { contributorParams, contributorRequestPath, contributorYear, contributorMediaLabel, contributorCreditScope, filterContributorCategories, matchesScreenSelection, projectCompleteScreenSelection, workHref, type ContributorPage, type ContributorWork } from './contributor-page-data';
+import { contributorParams, contributorRequestPath, contributorYear, contributorMediaLabel, contributorCreditScope, filterContributorCategories, projectCompleteScreenSelection, workHref, type ContributorPage, type ContributorWork } from './contributor-page-data';
 import { editorStore } from './editor-store';
 import { applyScreenMembership, viewerMembership } from './viewer-membership';
 import { applyResponsiveArtwork } from './responsive-artwork';
@@ -189,8 +189,7 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
     button.addEventListener('click',()=>changeLayout(button.dataset.contributorView!),{signal});
   });
   const showError = (message: string) => { error.textContent = message; error.hidden = false; error.setAttribute('data-motion-fade',''); reveal(error); };
-  let previewSelection:URLSearchParams|undefined;
-  const visible = (item: ContributorWork) => matchesScreenSelection(item,previewSelection??params);
+  const visible = (item: ContributorWork) => params.get('list_scope') !== 'in' || !!item.list_status;
   const updateEmpty = () => {
     region.querySelectorAll<HTMLElement>('[data-contributor-year]').forEach(group => {
       group.hidden = ![...group.querySelectorAll<HTMLElement>('[data-browse-card]')].some(card => !card.hidden);
@@ -434,9 +433,7 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
       const all=pages.peek(pathFor(base));
       if(all)ready=projectCompleteScreenSelection(all,query);
     }
-    previewSelection=sameScreenRole?query:undefined;
-    for(const [card,item] of items)card.hidden=!visible(item);
-    region.hidden=false;region.inert=!sameScreenRole;
+    region.hidden=false;region.inert=true;
     more.hidden=true;
     updateEmpty();
     const readSelection=async()=>{
@@ -452,9 +449,8 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
     const applySelection=async(next:ContributorPage)=>{
       if(signal.aborted||current!==revision)return;
       worksMotion.cancel();
-      const swap=()=>{
+      await switchView(()=>{
         if(signal.aborted||current!==revision)return;
-        previewSelection=undefined;
         replaceContributorSelection(region,()=>{
           // Replace only the works; keep biography, controls, focus and viewport intact.
           region.replaceChildren(...(cached?.nodes||[]));items.clear();
@@ -493,14 +489,10 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
           const works=root.querySelector<HTMLElement>('.contributor-works');
           if (works) scrollToWorks(works);
         }
-      };
-      // Paint the filtered selection immediately, then play the shared entrance.
-      await switchView(swap,{exit:!sameScreenRole});
+      });
     };
     const finish=()=>{if(!signal.aborted&&current===revision){
-      previewSelection=undefined;
       filterRequest=undefined;region.removeAttribute('aria-busy');region.hidden=false;region.inert=false;
-      for(const [card,item] of items)card.hidden=!visible(item);
       updateEmpty();more.hidden=!data.has_more;more.disabled=false;more.textContent='Load more';if(syncAgain)void synchronize();
     }};
     const settled=cached?.data??ready;

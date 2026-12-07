@@ -10,11 +10,11 @@ export function createContentTransition(element: HTMLElement, signal: AbortSigna
   const cancel = () => { version++; interrupt?.(); motion.cancel(element); element.inert = false; };
   signal.addEventListener('abort', cancel, {once:true});
   reduced.addEventListener('change', () => { motion.cancel(element); if (reduced.matches) interrupt?.(); }, {signal});
-  const transition=async (change: () => void, {exit = true} = {}) => {
+  const transition=async (change: () => void) => {
     const current = ++version;
     interrupt?.();
     if (signal.aborted) return;
-    if (exit && !reduced.matches && element.getClientRects().length) {
+    if (!reduced.matches && element.getClientRects().length) {
       element.inert = true;
       const interrupted = new Promise<void>(resolve => { interrupt = resolve; });
       await Promise.race([motion.dismiss(element), interrupted]);

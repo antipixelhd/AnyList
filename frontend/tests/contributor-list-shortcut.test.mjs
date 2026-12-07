@@ -25,12 +25,12 @@ test('list shortcut submits with the works fragment, restores the form and prese
 test('explicit filtered results scroll only after the requested works render',async()=>{
  const start=source.indexOf("  form.addEventListener('submit',event=>{");
  const snippet=source.slice(start,source.indexOf('  let syncing=',start));
- let submit,resolvePage;const order=[],works={},urls=[];
+ let submit,resolvePage,finishExit;const order=[],works={},urls=[];
  const form={action:'https://example.test/person/1#contributor-works',querySelector:()=>({}),querySelectorAll:()=>[],addEventListener:(_,callback)=>submit=callback};
  const context={form,worksMotion:{cancel(){}},replaceContributorSelection:(_region,apply)=>apply(),paintListButton(){},signal:new AbortController().signal,prediction:{cancel(){}},filterRequest:undefined,revision:0,AbortController,URL,URLSearchParams,
-  switchView:Object.assign((apply,options)=>{assert.equal(options.exit,false);apply();order.push('reveal');},{cancel(){}}),
+  switchView:Object.assign(async apply=>{order.push('exit');await new Promise(resolve=>finishExit=resolve);apply();order.push('reveal');},{cancel(){}}),
   domain:()=> 'movies-series',retained:new Map(),retainCurrent:false,syncing:false,sourceRefresh:{update(){}},syncAgain:false,updateEmpty(){},
-  previewSelection:undefined,pathFor:query=>query.toString(),pages:{peek(){},get:()=>new Promise(resolve=>resolvePage=resolve)},
+  pathFor:query=>query.toString(),pages:{peek(){},get:()=>new Promise(resolve=>resolvePage=resolve)},
   error:{hidden:true},region:{setAttribute(){},removeAttribute(){},replaceChildren(){order.push('replace')}},
   FormData:class{forEach(callback){callback('in','list_scope');callback('movie','media_type')}},
   contributorParams:p=>p,requestPage:()=>new Promise(resolve=>resolvePage=resolve),root:{dataset:{endpoint:'people/1'},querySelector:s=>s==='.contributor-works'?works:s==='.contributor-list-link'?null:{}},
@@ -41,7 +41,9 @@ test('explicit filtered results scroll only after the requested works render',as
  vm.runInNewContext(stripTypeScriptTypes(snippet),context);
  submit({preventDefault(){}});assert.deepEqual(order,[]);
  resolvePage({works:[],roles:[],kind:'actor',has_more:false});await new Promise(setImmediate);
- assert.deepEqual(order,['replace','render','scroll','reveal']);
+ assert.deepEqual(order,['exit']);
+ finishExit();await new Promise(setImmediate);
+ assert.deepEqual(order,['exit','replace','render','scroll','reveal']);
  assert.equal(urls[0].hash,'#contributor-works');assert.equal(urls[0].searchParams.get('list_scope'),'in');
  assert.equal(urls[0].searchParams.get('media_type'),'movie');
 });

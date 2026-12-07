@@ -15,15 +15,18 @@ function fixture() {
   return {reduced,controller,element,finishes,changes,reveals,transition};
 }
 
-test('filter switches replace content immediately and still play the shared entrance', async () => {
+test('filter switches leave outgoing works in place and reveal after replacing them', async () => {
   const f = fixture();
-  const first = f.transition(()=>f.changes.push('older'));
-  const next = f.transition(()=>f.changes.push('movies'), {exit:false});
+  const next = f.transition(()=>f.changes.push('movies'));
+  assert.deepEqual(f.changes,[]);
+  assert.deepEqual(f.reveals,[]);
+  assert.equal(f.element.inert,true);
+  f.finishes[0](true);
+  await next;
   assert.deepEqual(f.changes,['movies']);
   assert.deepEqual(f.reveals,[['movies']]);
   assert.equal(f.finishes.length,1);
   assert.equal(f.element.inert,false);
-  await Promise.all([first,next]);
   f.controller.abort();
 });
 
