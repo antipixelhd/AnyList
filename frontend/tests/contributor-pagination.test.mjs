@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import vm from 'node:vm';
 import {contributorPages} from '../src/lib/contributor-pages.ts';
-import {contributorRequestPath} from '../src/lib/contributor-page-data.ts';
+import {contributorRequestPath,matchesScreenSelection,projectCompleteScreenSelection} from '../src/lib/contributor-page-data.ts';
 
 const domain=query=>query.get('media_type')==='game'?'game':'movies-series';
 const retainedKey=query=>`${query.get('role')||''}:${domain(query)}`;
@@ -21,9 +21,11 @@ test('a failed replacement filter restores pagination and ignores the older page
     switchView:Object.assign(apply=>apply(),{cancel(){}}),worksMotion:{cancel(){}},replaceContributorSelection:(_region,apply)=>apply(),syncDomainFields(){},paintListButton(){},signal:new AbortController().signal,writeVersion:0,gameEdits:new Map(),syncing:false,syncAgain:false,loading:{hidden:true},
     root:{dataset:{endpoint:'people/1'},querySelector:()=>({addEventListener(){}})},
     contributorSourceRefresh:()=>({update(){},stop(){}}),
-    contributorPages,contributorRequestPath,updateEmpty(){},
+    contributorPages,contributorRequestPath,projectCompleteScreenSelection,updateEmpty(){},
     form:{action:'https://example.test/person/1',querySelectorAll:()=>[],addEventListener:(name,handler)=>{handlers[name]=handler;}},
-    document:{addEventListener(){}},region,more,data,items:new Map(),cancelEpisodeCredits:undefined,
+    document:{addEventListener(){},body:{dataset:{}}},region,more,data,items:new Map(),cancelEpisodeCredits:undefined,
+    location:{origin:'https://example.test'},viewerMembership:{screen(){}},editorStore:{hasPendingWrites:()=>false},
+    previewSelection:undefined,
     error:{hidden:true},params:new URLSearchParams(),
     createPrediction:()=>({cancel(){},consume:async()=>null}),
     fetch:()=>new Promise((resolve,reject)=>pending.push({resolve,reject})),
@@ -39,6 +41,7 @@ test('a failed replacement filter restores pagination and ignores the older page
   pending[1].reject(new Error('Filter failed'));await flush();
   assert.deepEqual(errors,['Filter failed']);
   assert.equal(more.disabled,false);
+  assert.equal(more.hidden,false);
   assert.equal(more.textContent,'Load more');
   pending[0].resolve({ok:true,json:async()=>({works:['stale'],page:2,has_more:false})});
   await flush();
@@ -56,7 +59,8 @@ test('a game filter read waits for pending writes and retries stale membership/c
   const source=readFileSync(new URL('../src/lib/contributor-page.ts',import.meta.url),'utf8');
   const snippet=source.slice(source.indexOf('  const waitForGameWrites='),source.indexOf('  const prediction='));
   const pendingWrites=new Set(),network=[],invalidated=[],document=new EventTarget();
-  const context=vm.createContext({document,DOMException,Error,URLSearchParams,Set,Map,Promise,structuredClone,
+  document.body={dataset:{}};
+  const context=vm.createContext({document,DOMException,Error,URL,URLSearchParams,Set,Map,Promise,structuredClone,location:{origin:'https://example.test'},
     root:{dataset:{endpoint:'contributors/actor/1'},querySelector:()=>null},switchView:Object.assign(apply=>apply(),{cancel(){}}),worksMotion:{cancel(){}},replaceContributorSelection:(_region,apply)=>apply(),syncDomainFields(){},paintListButton(){},signal:new AbortController().signal,data:{},params:new URLSearchParams(),
     contributorSourceRefresh:()=>({update(){},stop(){}}),
     contributorPages,contributorRequestPath,
@@ -114,7 +118,7 @@ test('cache invalidation during a tab switch retries the selected domain instead
     pathFor:query=>contributorRequestPath(root.dataset.endpoint,query),
     params:new URLSearchParams('media_type=all'),data:{kind:'actor',list_count:0},
     scrollY:0,region:{childNodes:[],hidden:false,setAttribute(){},removeAttribute(){},replaceChildren(){}},items:new Map(),
-    error:{hidden:true},sourceRefresh:{update(){}},more:{},requestedView:'timeline',
+    error:{hidden:true},sourceRefresh:{update(){}},more:{},requestedView:'timeline',previewSelection:undefined,
     append:works=>appended.push(...works),updateEmpty(){},syncAgain:false,
     restoreFilterControls(){},paintAvailability(){},showError:message=>errors.push(message),
     location:{href:'https://example.test/person/1'},history:{replaceState(){}},
@@ -160,8 +164,9 @@ test('returning to a contributor domain restores exact cards, filters and loaded
   const node={hidden:false,textContent:'',value:'',removeAttribute(){},setAttribute(){}};
   const region={childNodes:[screenNode],classList:{toggle(){}},setAttribute(){},removeAttribute(){},replaceChildren(...nodes){this.childNodes=nodes;}};
   const params=new URLSearchParams('media_type=movie&role=actor'),data={kind:'actor',list_count:1};
-  const context={Error,DOMException,AbortController,URL,URLSearchParams,Map,
-    switchView:Object.assign(apply=>apply(),{cancel(){}}),worksMotion:{cancel(){}},replaceContributorSelection:(_region,apply)=>apply(),syncDomainFields(){},paintListButton(){},signal:new AbortController().signal,pages:{get(){reads++;throw new Error('Unexpected read');}},revision:0,filterRequest:undefined,prediction:{cancel(){}},
+  const context={Error,DOMException,AbortController,URL,URLSearchParams,Map,previewSelection:undefined,pathFor:query=>query.toString(),
+    visible:item=>matchesScreenSelection(item,params),
+    switchView:Object.assign((apply,options)=>{assert.equal(options.exit,true);apply();},{cancel(){}}),worksMotion:{cancel(){}},replaceContributorSelection:(_region,apply)=>apply(),syncDomainFields(){},paintListButton(){},signal:new AbortController().signal,pages:{peek(){},get(){reads++;throw new Error('Unexpected read');}},revision:0,filterRequest:undefined,prediction:{cancel(){}},
     form:{action:'https://example.test/person/1',querySelector:()=>node,querySelectorAll:()=>[],elements:{namedItem:()=>node},addEventListener:(name,handler)=>submit=handler},
     FormData:class{forEach(fn){fn('game','media_type');fn('actor','role');}},contributorParams:query=>query,
     domain,retainedKey,retained,retainCurrent:true,syncing:false,canRetainSelection:()=>true,paintAvailability(){},scrollY:37,window:{scrollTo:(x,y)=>scrolls.push(y)},

@@ -494,8 +494,8 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
           if (works) scrollToWorks(works);
         }
       };
-      if(sameScreenRole)swap();
-      else await switchView(swap);
+      // Paint the filtered selection immediately, then play the shared entrance.
+      await switchView(swap,{exit:!sameScreenRole});
     };
     const finish=()=>{if(!signal.aborted&&current===revision){
       previewSelection=undefined;
