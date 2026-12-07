@@ -148,14 +148,13 @@ def game_credits(entity_id, kind):
     return select(verified).union_all(projection(entity_id,kind,verified)).cte('game_contributor_credits')
 
 
-async def pending_characters(db,work_ids):
+def pending_character_ids(work_ids):
     from models.catalogue import MetadataSnapshot
     from core.game_imdb_enrichment import now
     jobs=select(MetadataSnapshot.entity_id).where(MetadataSnapshot.provider=='igdb',MetadataSnapshot.kind=='game',
         MetadataSnapshot.entity_id.in_(work_ids),MetadataSnapshot.error_code.is_(None),
         MetadataSnapshot.coverage['characters_complete'].astext.is_distinct_from('true'),
         or_(MetadataSnapshot.next_attempt_at.is_not(None),MetadataSnapshot.lease_until>now()))
-    if not work_ids:return set()
     from sqlalchemy import Integer,column
     from sqlalchemy.orm import aliased
     active=aliased(MetadataSnapshot)
@@ -181,9 +180,13 @@ async def pending_characters(db,work_ids):
     queued=select(future_ids.c.work_id).where(future_ids.c.work_id.in_(work_ids))
     candidates=jobs.union(awaiting,queued).subquery()
     completed=aliased(MetadataSnapshot)
-    return set(await db.scalars(select(candidates.c.entity_id).where(~select(completed.id).where(
+    return select(candidates.c.entity_id).where(~select(completed.id).where(
         completed.provider=='igdb',completed.kind=='game',completed.entity_id==candidates.c.entity_id,
-        completed.coverage['characters_complete'].astext=='true').exists())))
+        completed.coverage['characters_complete'].astext=='true').exists())
+
+
+async def pending_characters(db, work_ids):
+    return set(await db.scalars(pending_character_ids(work_ids))) if work_ids else set()
 
 
 async def role_captions(db,entity_id,kind,work_ids):
@@ -334,7 +337,21 @@ async def works_page(db, viewer, entity_id, kind, *, key, list_scope, status, pa
         associations.c.credit_kind, associations.c.credit_title)).label('captions')).group_by(associations.c.id).cte('game_contributor_captions')
     # One projection supplies the summary, page and its captions. The outer
     # join preserves the summary even for an empty page or a stale cursor.
-    records = (await db.execute(select(summary, window, captions.c.captions)
+    if viewer:
+        base_listed = select(GameEntry.id).where(GameEntry.work_id == window.c.base_work_id,
+            GameEntry.user_id == viewer.id).correlate(window).exists()
+        base_listed = case((window.c.game_class == 'expansion', base_listed), else_=False)
+    else:
+        base_listed = literal(False)
+    pending = literal(False)
+    if kind == 'actor':
+        missing_caption = select(window.c.id).where(~select(associations.c.id).where(
+            associations.c.id == window.c.id, associations.c.character_label.is_not(None),
+            associations.c.character_label != '', associations.c.role.in_(ACTING)).exists()).cte('games_missing_caption')
+        pending = case((select(missing_caption.c.id).exists(),
+                        window.c.id.in_(pending_character_ids(select(missing_caption.c.id)))), else_=False)
+    records = (await db.execute(select(summary, window, captions.c.captions,
+        base_listed.label('base_listed'), pending.label('characters_pending'))
         .select_from(summary.outerjoin(window, literal(True)).outerjoin(captions, captions.c.id == window.c.id))
         .order_by(window.c.released.desc(), window.c.id.desc()))).mappings().all()
     counts = records[0]
@@ -345,16 +362,11 @@ async def works_page(db, viewer, entity_id, kind, *, key, list_scope, status, pa
     has_more = len(rows) > PAGE_SIZE
     rows = rows[:PAGE_SIZE]
     displayed = {row['id']: {**{field: row[field] for field in window.c.keys()}, 'roles': [], 'characters': []} for row in rows}
-    # Only visible expansions need hover eligibility. Keep this private read
-    # out of count/paging queries and batch all displayed bases together.
-    base_ids={row['base_work_id'] for row in rows if row['game_class']=='expansion' and row['base_work_id']}
-    if viewer and base_ids:
-        listed_bases=set(await db.scalars(select(GameEntry.work_id).where(
-            GameEntry.user_id==viewer.id,GameEntry.work_id.in_(base_ids))))
-        for item in displayed.values():
-            if item['game_class']=='expansion':item['base_listed']=item['base_work_id'] in listed_bases
+    has_expansions = viewer and any(row['game_class'] == 'expansion' and row['base_work_id'] for row in rows)
     for row in rows:
         item = displayed[row['id']]
+        if has_expansions and item['game_class'] == 'expansion':
+            item['base_listed'] = row['base_listed']
         for role, label, character, credit_kind, credit_title in row['captions'] or []:
             if credit_kind:
                 source={'kind':credit_kind,'title':credit_title}
@@ -362,15 +374,15 @@ async def works_page(db, viewer, entity_id, kind, *, key, list_scope, status, pa
             item['roles'].append(label or role.replace('_', ' ').title())
             if character and role in ACTING:
                 item['characters'].append(character)
-    pending=await pending_characters(db,{item['id'] for item in displayed.values() if not item['characters']}) if kind=='actor' else set()
     result = []
-    for item in displayed.values():
+    for row in rows:
+        item = displayed[row['id']]
         if item.get('credit_sources'):item['credit_sources'].sort(key=lambda row:(row['kind'],row['title']))
         released = item.pop('released')
         result.append({**item, 'key': f'game:{item["id"]}', 'type': 'game', 'href': f'/games/{item["id"]}',
             'year': released[:4], 'release_date': released or None,
             'roles': sorted(set(item['roles'])), 'characters': sorted(set(item['characters'])),
-            'characters_pending':item['id'] in pending and not item['characters'],
+            'characters_pending':bool(row['characters_pending']) and not item['characters'],
             'entry': None, 'rating_mode': 'manual'})
     next_cursor = json.dumps({'v': 1, 'scope': scope, 'generation': generation,
         'after': [rows[-1]['released'], rows[-1]['id']]}, separators=(',', ':')) if has_more else None

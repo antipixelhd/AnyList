@@ -762,6 +762,60 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(row['id'], row['entry']['notes']) for row in selected['works']], [(old, 'Private note')])
         self.assertEqual((excluded['list_count'], excluded['total'], excluded['has_more']), (1, 24, False))
 
+    async def test_contributor_editor_window_reads_private_state_in_one_statement(self):
+        from models import Collection, CollectionFile, MediaServerConnection
+        from models.base import CollectionSource
+        from models.streaming_library import StreamingLibraryIntent
+        from models.tracking import MediaFavorite
+
+        await self.login()
+        self.key_mock.return_value = 'fixture-key'
+        async with self.Session() as db:
+            media = Media(media_type=MediaType.movie, tmdb_id=2100, title='Fixture title')
+            connection = MediaServerConnection(user_id=self.user_id, type='stremio', name='Test library', url='', token='fixture')
+            db.add_all([media, connection])
+            await db.flush()
+            collection = Collection(user_id=self.user_id, media_id=media.id)
+            db.add_all([collection, MediaFavorite(user_id=self.user_id, media_id=media.id),
+                        TrackedEntry(user_id=self.user_id, media_id=media.id, status='completed', notes='My note'),
+                        StreamingLibraryIntent(user_id=self.user_id, media_id=media.id, desired=False)])
+            await db.flush()
+            db.add(CollectionFile(collection_id=collection.id, connection_id=connection.id, source=CollectionSource.stremio))
+            await db.commit()
+        profile = {'id': 714, 'name': 'Provider-only contributor', 'combined_credits': {'cast': [
+            {'id': 2100, 'media_type': 'movie', 'title': 'Saved work'},
+            {'id': 2101, 'media_type': 'movie', 'title': 'Provider-only work'},
+        ], 'crew': []}}
+        statements = []
+
+        def observe(_conn, _cursor, statement, _params, _context, _many):
+            statements.append(statement)
+
+        event.listen(self.engine.sync_engine, 'before_cursor_execute', observe)
+        try:
+            with patch('core.tmdb.get_person', AsyncMock(return_value=profile)):
+                response = await self.request(key='tmdb:714')
+            self.assertEqual(response.status_code, 200, response.text)
+        finally:
+            event.remove(self.engine.sync_engine, 'before_cursor_execute', observe)
+        rows = {row['tmdb_id']: row for row in response.json()['works']}
+        self.assertTrue(rows[2100]['entry']['favorite'])
+        self.assertEqual(rows[2100]['entry']['notes'], 'My note')
+        self.assertIsNone(rows[2101]['entry'])
+        for row in rows.values():
+            self.assertEqual(row['editor_library'], {'available': True, 'desired': False})
+        overlay = [statement for statement in statements if 'media_favorites' in statement
+                   or 'streaming_library_intents' in statement]
+        self.assertEqual(len(overlay), 1)
+        self.assertIn('collection_files', overlay[0])
+        self.assertIn('screen_works_membership', overlay[0])
+        async with self.Session() as db:
+            key, _ = evidence_key('person', 714, {}, True)
+            saved = (await db.get(ContributorEvidence, key)).payload['screen_works']
+            self.assertEqual([row['tmdb_id'] for row in saved['actor']], [2100, 2101])
+            self.assertEqual(saved['staff'], [])
+            self.assertNotIn('My note', str(saved))
+
     async def test_actor_season_order_is_frozen_across_pages(self):
         from models.screen_appearances import ScreenActorAppearance
         async with self.Session() as db:

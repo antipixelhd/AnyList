@@ -1,6 +1,6 @@
 """Viewer-owned editor snapshots, loaded in batches without provider requests."""
 
-from sqlalchemy import or_, select, tuple_
+from sqlalchemy import and_, case, func, or_, select, true, tuple_
 
 from core.media_images import screen_backdrop
 from core.tracking_rules import effective_score
@@ -8,6 +8,47 @@ from models import Collection, CollectionFile, Media, MediaServerConnection
 from models.base import CollectionSource
 from models.streaming_library import StreamingLibraryIntent
 from models.tracking import MediaFavorite, TrackedEntry
+
+
+def editor_window(viewer_id, media_on, *, source=None):
+    """Read the visible Screen editor overlay with one account-scoped statement."""
+    media, entry, favorite = Media, TrackedEntry, MediaFavorite
+    intent = StreamingLibraryIntent
+    available = select(MediaServerConnection.id).where(
+        MediaServerConnection.user_id == viewer_id,
+        MediaServerConnection.type.in_(('stremio', 'nuvio'))).exists()
+    account = select(available.label('library_available')).subquery()
+    observed = select(Collection.media_id).join(CollectionFile, CollectionFile.collection_id == Collection.id).where(
+        Collection.user_id == viewer_id, Collection.media_id == media.id,
+        CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)),
+        CollectionFile.connection_id.is_not(None)).correlate(media).exists()
+    context = account if source is None else source.join(account, true())
+    return select(media, entry, favorite.media_id.is_not(None), account.c.library_available,
+        case((account.c.library_available, func.coalesce(intent.desired, observed)), else_=False)).select_from(
+        context.outerjoin(media, media_on)
+        .outerjoin(entry, and_(entry.user_id == viewer_id, entry.media_id == media.id))
+        .outerjoin(favorite, and_(favorite.user_id == viewer_id, favorite.media_id == media.id))
+        .outerjoin(intent, and_(account.c.library_available, intent.user_id == viewer_id, intent.media_id == media.id)))
+
+
+async def attach_contributor_editor_context(db, viewer, results):
+    if not viewer or not results:
+        return
+    ids = {work['id'] for work in results if work.get('id')}
+    external = {(work['type'], work['tmdb_id']) for work in results if work.get('tmdb_id')}
+    condition = or_(Media.id.in_(ids), tuple_(Media.media_type, Media.tmdb_id).in_(external))
+    rows = (await db.execute(editor_window(viewer.id, condition).order_by(Media.id))).all()
+    by_id, by_external = {}, {}
+    for cached, entry, favorite, _, desired in rows:
+        if cached is None:
+            continue
+        by_id[cached.id] = (cached, entry, favorite, desired)
+        by_external[cached.media_type.value, cached.tmdb_id] = (cached, entry, favorite, desired)
+    available = rows[0][3]
+    for work in results:
+        matched = by_id.get(work.get('id')) or by_external.get((work['type'], work.get('tmdb_id')))
+        cached, entry, favorite, desired = matched or (None, None, False, False)
+        apply_editor_context(work, cached, entry, favorite, available=available, desired=desired, include_background=False)
 
 
 async def progress_context(db, media, entry, *, release_rows=None):

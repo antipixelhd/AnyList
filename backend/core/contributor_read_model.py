@@ -2,7 +2,7 @@
 
 import os
 
-from sqlalchemy import BigInteger, String, and_, column, func, literal, or_, select, table, true, tuple_
+from sqlalchemy import BigInteger, String, and_, case, column, func, literal, or_, select, table, true, tuple_
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by, insert
 
 from core import contributor_evidence as evidence
@@ -12,8 +12,8 @@ from core.statistics_staff import role_label
 from core.studio_groups import studio_companies, studio_entity_ids
 from models.catalogue import CatalogueCredit, CatalogueEntity, ContributorEvidence
 
-_WORK_FIELDS = ('adult', 'backdrop_path', 'first_air_date', 'genre_ids', 'genres', 'origin_country',
-                'original_language', 'production_countries', 'release_date', 'runtime')
+SCREEN_POLICY_FIELDS = ('adult', 'genre_ids', 'genres', 'origin_country', 'original_language', 'production_countries', 'runtime')
+_WORK_FIELDS = (*SCREEN_POLICY_FIELDS, 'backdrop_path', 'first_air_date', 'release_date')
 _REVISIONS = table('read_model_source_revisions', column('scope', String),
                    column('source_id', BigInteger), column('revision', BigInteger))
 _WORK_KINDS = read_models.Source('screen_contributor_work_kinds', 0)
@@ -60,14 +60,21 @@ async def studio_inputs(db, entity_id, native, viewer, *, refresh):
     return saved or [], profile, pending
 
 
-async def local_credit_facts(db, contributor_ids, *, studio=False, person_id=None):
+def person_member_ids(person_id):
+    return select(CatalogueEntity.id).where(or_(CatalogueEntity.id == person_id,
+        CatalogueEntity.canonical_person_id == person_id,
+        CatalogueEntity.canonical_company_id == person_id)).correlate(None)
+
+
+async def local_credit_facts(db, contributor_ids, *, studio=False, person_id=None, document_checked=False):
     """Prepare canonical person credits. Legacy and viewer-specific links remain live."""
     key, revisions = None, None
     if person_id is not None and enabled():
         key = read_models.DocumentKey('screen_contributor', str(person_id), 'credits', 1)
-        document = await read_models.read_document(db, key, allow_stale=False)
-        if document is not None:
-            return document.payload['works']
+        if not document_checked:
+            document = await read_models.read_document(db, key, allow_stale=False)
+            if document is not None:
+                return document.payload['works']
         # Concurrent first visits can render their local facts while one of
         # them publishes. Keep the publication lock out of upstream requests.
         if not await db.scalar(select(func.pg_try_advisory_xact_lock(724165, person_id))):
@@ -135,29 +142,43 @@ async def credit_facts(db, contributor_ids, *, studio, key, revisions):
     return works
 
 
-async def person_profile(db, native, kind, viewer, *, refresh):
-    """Use the same observed filmography as discovery and availability."""
+async def person_inputs(db, entity_id, native, kind, viewer, *, refresh):
+    """Read the selected public Screen sections and current canonical inputs together."""
     key, _ = evidence.evidence_key('person', native, {}, True)
     table = ContributorEvidence
     fields = {'actor': ('cast',), 'staff': ('crew',), 'person': ('cast', 'crew')}[kind]
-    row = (await db.execute(select(table.payload['person_profile'].label('profile'),
+    roles = ('actor', 'staff') if kind == 'person' else (kind,)
+    prepared = table.payload['screen_works']
+    has_prepared = prepared.astext.is_not(None)
+    identity = select(literal(str(entity_id or 0)).label('value')).subquery('person_identity')
+    document = read_models.current_variants_lateral(
+        'screen_contributor', 'person_identity.value', 1, ('credits',))
+    statement = select(document.c.payload['works'].label('canonical'), table.payload['person_profile'].label('profile'),
         table.expires_at, table.next_attempt_at, table.attempts, table.requested_by,
-        *(table.payload[field].label(field) for field in fields))
-        .where(tuple_(table.kind, table.native_id, table.variant) == key))).mappings().one_or_none()
-    if not row:
-        return None, False
+        *(prepared[role].label(role) for role in roles),
+        *(case((~has_prepared, table.payload[field]), else_=None).label(field) for field in fields)).select_from(
+        identity.outerjoin(document, true()).outerjoin(table, tuple_(table.kind, table.native_id, table.variant) == key))
+    row = (await db.execute(statement)).mappings().one()
+    canonical = row['canonical']
+    if entity_id is not None and canonical is None:
+        canonical = await local_credit_facts(db, person_member_ids(entity_id), person_id=entity_id, document_checked=True)
     stamp = evidence.now()
     if not row['profile'] or row['profile'].get('id') != native:
         owner = viewer.id if viewer else None
         pending = bool(row.requested_by == owner and row.attempts
                        and (row.next_attempt_at or row.expires_at and row.expires_at > stamp))
-        return None, pending
+        return canonical or [], None, pending
     if refresh and row.next_attempt_at is None and (row.expires_at is None or row.expires_at <= stamp):
         from core.contributor_availability import movie_domains
 
         await movie_domains(db, viewer, 'person', native, ())
         await db.commit()
-    return {**row['profile'], 'combined_credits': {field: row[field] for field in fields}}, False
+    profile = dict(row['profile'])
+    if all(row[role] is not None for role in roles):
+        profile['screen_works'] = {role: row[role] for role in roles}
+    else:
+        profile['combined_credits'] = {field: row[field] for field in fields}
+    return canonical or [], profile, False
 
 
 async def company_profile(db, native, viewer, row, *, refresh):

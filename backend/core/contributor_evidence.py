@@ -181,7 +181,7 @@ async def cached_evidence(db, jobs, viewer_id, *, enqueue=True, summaries=None, 
                 shapes.setdefault(requested, []).append(key)
         projections = [(tuple_(table.kind, table.native_id, table.variant).in_(keys),
             table.payload.op('-')(array(sorted({'cast', 'crew', 'works', 'person_identity',
-                'domain_availability', 'person_profile'} - requested)))) for requested, keys in shapes.items()]
+                'domain_availability', 'person_profile', 'screen_works'} - requested)))) for requested, keys in shapes.items()]
         payload = case(*projections, else_=table.payload) if projections else table.payload
         payloads.update({(kind, native, variant): payload for kind, native, variant, payload in await db.execute(
             select(table.kind, table.native_id, table.variant, payload).where(
@@ -313,7 +313,10 @@ async def person_evidence(profile, native):
                'appearance_candidates': appearance_candidates(credits['cast']),
                'domain_availability': await asyncio.to_thread(person_domains, credits)}
     if isinstance(profile.get('name'), str) and profile['name'].strip():
+        from core.contributor_details import prepare_person_works
+
         payload['person_profile'] = {field: profile[field] for field in PERSON_PROFILE_FIELDS if field in profile}
+        payload['screen_works'] = await asyncio.to_thread(prepare_person_works, profile)
     return payload
 
 
