@@ -97,7 +97,7 @@ async def main(args):
         raise SystemExit('--pipeline-people requires one game_people_pipeline case')
     if args.concurrent_readers > 1 and (not args.case or
             not set(args.case) <= {'actor', 'crew', 'studio', 'negative_studio', 'people_combined',
-                                   'all_contributors', 'sparse_viewport'}):
+                                   'all_contributors', 'screen_studio_works', 'sparse_viewport'}):
         raise SystemExit('--concurrent-readers requires explicit screen contributor or sparse_viewport cases')
     if args.verification_scheduler and (not args.case or not set(args.case) <= {
             'actor', 'crew', 'studio', 'negative_studio', 'people_combined', 'all_contributors'}):
@@ -136,7 +136,7 @@ async def main(args):
     fixture = StatisticsDatabaseTests()
     await fixture.asyncSetUp()
     game_models = not args.case or {'game_details_cold', 'game_credits'}.intersection(args.case)
-    contributor_models = not args.case or {'screen_actor_works', 'screen_crew_works'}.intersection(args.case)
+    contributor_models = not args.case or {'screen_actor_works', 'screen_crew_works', 'screen_studio_works'}.intersection(args.case)
     if game_models or contributor_models:
         async with fixture.engine.begin() as conn:
             def read_model_setup(sync):
@@ -192,6 +192,22 @@ async def main(args):
                     tmdb_data=title(900000 + index)))
             screen_ids=[]
             screen_person_id = None
+            screen_studio_id = None
+            if args.case and 'screen_studio_works' in args.case:
+                studio = CatalogueEntity(kind='organization', name='Screen benchmark studio')
+                db.add(studio)
+                await db.flush()
+                screen_studio_id = studio.id
+                db.add(CatalogueIdentity(entity_id=studio.id, namespace='tmdb.company', external_id='9900020', source='tmdb'))
+                works = [CatalogueEntity(kind='movie' if i % 2 == 0 else 'series',
+                    name=f'Studio credit {i:03}', attributes={'release_date': f'{1950 + i % 50}-01-01'})
+                    for i in range(args.credit_works)]
+                db.add_all(works)
+                await db.flush()
+                db.add_all(CatalogueIdentity(entity_id=work.id, namespace=f'tmdb.{work.kind}', external_id=str(9930000 + i),
+                    source='tmdb') for i, work in enumerate(works))
+                db.add_all(CatalogueCredit(work_id=work.id, contributor_id=studio.id,
+                    provider='tmdb', source_key='production', role='producer') for work in works)
             if args.case and any(name in args.case for name in ('screen_actor_works', 'screen_crew_works')):
                 person = CatalogueEntity(kind='person', name='Screen benchmark contributor', image_url='https://example.test/actor.jpg')
                 db.add(person)
@@ -551,6 +567,15 @@ async def main(args):
                 return {'results': [{'provider_id': 8, 'provider_name': 'Fixture service'}]}
             params = params or {}
             page = int(params.get('page', 1))
+            if current_case == 'screen_studio_works':
+                if path == ['company', '9900020']:
+                    return {'id': 9900020, 'name': 'Screen benchmark studio', 'headquarters': 'Burbank'}
+                if path[0] == 'discover':
+                    kind = path[1]
+                    rows = [dict(title(9940000 + i, kind, search=True),
+                        **{'release_date' if kind == 'movie' else 'first_air_date': f'{2025 - i:04}-02-01'})
+                        for i in range(20)]
+                    return {'results': rows, 'total_pages': 1}
             if path[0] == 'search' and path[1] in ('person', 'company'):
                 if current_case.startswith('game_people'):
                     return {'total_pages':1,'results':[]}
@@ -641,7 +666,9 @@ async def main(args):
                     items = [{'season': season['season_number'], **{key: episode[key] for key in
                         ('episode_number', 'title', 'air_date', 'runtime', 'watched', 'released')}}
                         for season in result['seasons'] for episode in season['episodes']]
-                if label.startswith('game_contributor') or label in ('game_person_cached','game_company_cached','screen_actor_works','screen_crew_works'):items=result['works']
+                if label.startswith('game_contributor') or label in ('game_person_cached','game_company_cached',
+                        'screen_actor_works','screen_crew_works','screen_studio_works'):
+                    items=result['works']
                 if label=='game_credits':items=result['people']+result['game_characters']
                 if label=='game_person_roles':items=result['roles']
                 if label=='game_portraits':items=result['people']
@@ -874,6 +901,8 @@ async def main(args):
         if screen_person_id:
             cases += [('screen_actor_works',f'contributors/actor/catalogue:{screen_person_id}',{}),
                       ('screen_crew_works',f'contributors/staff/catalogue:{screen_person_id}',{})]
+        if screen_studio_id:
+            cases.append(('screen_studio_works', f'contributors/studio/catalogue:{screen_studio_id}', {}))
         cases += [
             *([('game_company_cached',f'contributors/studio/catalogue:{game_company_id}',{'media_type':'game','include_tab_snapshot':'true'})] if game_company_id else []),
             *([('game_company_availability',f'contributors/studio/catalogue:{game_company_id}/availability',{})] if game_company_id else []),
@@ -1515,8 +1544,8 @@ async def main(args):
                                 key=lambda row: row.get('search_rank', 0), reverse=True)}
 
                     if args.concurrent_readers > 1:
-                        single_operation = operation
-                        async def operation():
+                        result_field = 'works' if label == 'screen_studio_works' else 'results'
+                        async def operation(single_operation=operation, result_field=result_field):
                             async def read(reader):
                                 token = request_viewer.set(reader)
                                 started = time.perf_counter()
@@ -1526,7 +1555,7 @@ async def main(args):
                                 finally:
                                     request_viewer.reset(token)
                             responses = await asyncio.gather(*(read(reader) for reader in search_viewers))
-                            if any(result['results'] != responses[0][0]['results'] for result, _ in responses):
+                            if any(result[result_field] != responses[0][0][result_field] for result, _ in responses):
                                 if verification_observation:
                                     # Different snapshots can straddle a commit.
                                     # Require exact equality once workers settle.

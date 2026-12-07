@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, patch
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import func, select, update
+from httpx import HTTPStatusError, Request, Response
+from sqlalchemy import event, func, select, update
 
 import test_statistics_pg as fixture
 from core.contributor_evidence import evidence_key, now as evidence_now
@@ -480,6 +481,125 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             scheduled = await db.scalar(select(ContributorEvidence.next_attempt_at).where(ContributorEvidence.native_id == 711))
         self.assertIsNotNone(scheduled)
+
+    async def test_prepared_studio_credits_follow_group_bindings_and_corrections_offline(self):
+        async with self.Session() as db:
+            root = CatalogueEntity(kind='organization', name='DC parent')
+            member = CatalogueEntity(kind='organization', name='DC member')
+            historical = CatalogueEntity(kind='organization', name='Historical studio')
+            work = CatalogueEntity(kind='movie', name='Saved film')
+            db.add_all([root, member, historical, work])
+            await db.flush()
+            db.add(CatalogueIdentity(entity_id=root.id, namespace='tmdb.company', external_id='429', source='tmdb'))
+            credit = CatalogueCredit(work_id=work.id, contributor_id=member.id, provider='tmdb',
+                source_key='studio credit', role='producer')
+            db.add(credit)
+            await db.commit()
+            root_id, member_id, historical_id, work_id, credit_id = (root.id, member.id, historical.id, work.id, credit.id)
+
+        async def titles():
+            response = await self.request('studio', 'tmdb:9993', source='local')
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['name'], 'DC Entertainment')
+            return [row['title'] for row in response.json()['works']]
+
+        self.key_mock.return_value = 'fixture-provider'
+        key = DocumentKey('screen_studio', f'{root_id}:429|9993|165407', 'credits', 1)
+        with patch('core.tmdb.get_company', AsyncMock(side_effect=RuntimeError('offline'))) as provider:
+            self.assertEqual(await titles(), [])
+            self.assertEqual(await titles(), [])
+            provider.assert_awaited_once()
+            async with self.Session() as db:
+                first = await read_document(db, key, allow_stale=False)
+                self.assertEqual(first.payload, {'works': [], 'contributor_ids': [root_id]})
+                identity = CatalogueIdentity(entity_id=member_id, namespace='tmdb.company', external_id='9993', source='tmdb')
+                db.add(identity)
+                await db.commit()
+                identity_id = identity.id
+                # The binding alone did not touch the old direct-credit revisions.
+                self.assertEqual(await read_document(db, key, allow_stale=False), first)
+            self.assertEqual(await titles(), ['Saved film'])
+
+            statements = []
+
+            def observe(_conn, _cursor, statement, _params, _context, _many):
+                statements.append(statement)
+
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', observe)
+            try:
+                self.assertEqual(await titles(), ['Saved film'])
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', observe)
+            prepared = [statement for statement in statements if 'read_model_documents' in statement]
+            self.assertEqual(len(prepared), 1)
+            self.assertIn('catalogue_contributor_evidence', prepared[0])
+            self.assertFalse(any('catalogue_credits' in statement for statement in statements))
+
+            async with self.Session() as db:
+                (await db.get(CatalogueIdentity, identity_id)).entity_id = historical_id
+                await db.commit()
+            self.assertEqual(await titles(), [])
+            async with self.Session() as db:
+                (await db.get(CatalogueEntity, member_id)).canonical_company_id = historical_id
+                (await db.get(CatalogueEntity, work_id)).name = 'Corrected film'
+                await db.commit()
+            self.assertEqual(await titles(), ['Corrected film'])
+            async with self.Session() as db:
+                (await db.get(CatalogueCredit, credit_id)).contributor_id = root_id
+                (await db.get(CatalogueEntity, member_id)).canonical_company_id = None
+                await db.commit()
+            self.assertEqual(await titles(), ['Corrected film'])
+            async with self.Session() as db:
+                await db.delete(await db.get(CatalogueCredit, credit_id))
+                await db.commit()
+            self.assertEqual(await titles(), [])
+
+    async def test_verified_company_profile_survives_outage_and_refreshes_once(self):
+        from core.contributor_evidence import company_profile_key, run_batch
+
+        self.key_mock.return_value = 'fixture-provider'
+        profile = {'id': 711, 'name': 'Provider-only studio', 'headquarters': 'Burbank', 'description': 'Saved profile'}
+        with patch('core.tmdb.get_company', AsyncMock(return_value=profile)) as fetch:
+            initial = await self.request('studio', 'tmdb:711', source='local')
+            fetch.assert_awaited_once()
+        self.assertEqual(initial.status_code, 200, initial.text)
+        self.assertEqual(initial.json()['description'], 'Saved profile')
+        self.assertEqual(initial.json()['source'], 'local')
+        self.assertEqual(initial.json()['works'], [])
+        self.key_mock.reset_mock()
+        with patch('core.tmdb.get_company', AsyncMock(side_effect=RuntimeError('offline'))) as fetch:
+            repeat = await self.request('studio', 'tmdb:711', source='local')
+            self.assertEqual(repeat.json(), initial.json())
+            fetch.assert_not_awaited()
+        self.key_mock.assert_not_awaited()
+
+        key, _ = company_profile_key(711)
+        async with self.Session() as db:
+            row = await db.get(ContributorEvidence, key)
+            row.expires_at = evidence_now() - timedelta(seconds=1)
+            await db.commit()
+        with patch('core.tmdb.get_company', AsyncMock(return_value={**profile, 'description': 'Refreshed profile'})) as fetch:
+            due = await asyncio.gather(*(self.request('studio', 'tmdb:711', source='local') for _ in range(3)))
+            self.assertTrue(all(result.json() == initial.json() for result in due))
+            fetch.assert_not_awaited()
+            self.assertEqual(await run_batch(self.Session), 1)
+            fetch.assert_awaited_once_with(711, api_key='fixture-provider')
+            updated = await self.request('studio', 'tmdb:711', source='local')
+            self.assertEqual(updated.json()['description'], 'Refreshed profile')
+
+    async def test_missing_provider_company_does_not_enqueue_profile_retries(self):
+        from core.contributor_evidence import company_profile_key
+
+        self.key_mock.return_value = 'fixture-provider'
+        request = Request('GET', 'https://example.test/company/711')
+        unavailable = HTTPStatusError('Unknown company', request=request, response=Response(404, request=request))
+        with patch('core.tmdb.get_company', AsyncMock(side_effect=unavailable)) as fetch:
+            result = await self.request('studio', 'tmdb:711')
+            self.assertEqual(result.status_code, 404, result.text)
+            fetch.assert_awaited_once()
+        async with self.Session() as db:
+            key, _ = company_profile_key(711)
+            self.assertIsNone(await db.get(ContributorEvidence, key))
 
     async def test_credit_insert_during_alias_move_versions_the_new_career(self):
         async with self.Session() as db:

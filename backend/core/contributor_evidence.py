@@ -54,6 +54,10 @@ def evidence_key(kind, native, filters, show_anime):
     return (kind, native, variant), config
 
 
+def company_profile_key(native):
+    return ('company', native, 'profile:v1'), {'version': 1}
+
+
 def eligible_work(raw, kind, filters, show_anime, *, released=False):
     if not raw.get('id') or raw.get('adult') or kind not in ('movie', 'series'):
         return False
@@ -193,7 +197,7 @@ async def cached_evidence(db, jobs, viewer_id, *, enqueue=True, summaries=None, 
            (key not in existing and (not skip_settled_initial or key not in settled)) or
            (key in existing and
             (existing[key].expires_at is None or existing[key].expires_at <= current or
-             (recent_failure and not existing[key].attempts and not (payloads.get(key) or {}).get('person_profile')) or
+             (recent_failure and not existing[key].attempts and not (payloads.get(key) or {}).get(f'{key[0]}_profile')) or
              (key not in settled and (payloads.get(key) or {}).get('complete') is False and existing[key].attempts == 0
               and existing[key].next_attempt_at is None))
             and (existing[key].next_attempt_at is None or not recent_failure and existing[key].next_attempt_at <= current)
@@ -216,7 +220,8 @@ async def cached_evidence(db, jobs, viewer_id, *, enqueue=True, summaries=None, 
                 scheduled = current + timedelta(seconds=60) if recent_failure else current
                 failed = {'attempts': 1} if recent_failure else {}
                 unscheduled = table.next_attempt_at.is_(None)
-                missing_profile = ((table.attempts == 0) & table.payload['person_profile'].astext.is_(None)
+                missing_profile = ((table.attempts == 0) & func.coalesce(table.payload['person_profile'].astext,
+                                   table.payload['company_profile'].astext).is_(None)
                                    if recent_failure else False)
                 statement = insert(table).values([dict(kind=k[0], native_id=k[1], variant=k[2], config=jobs[k],
                     requested_by=viewer_id, next_attempt_at=scheduled, **failed) for k in due])
@@ -313,12 +318,21 @@ async def person_evidence(profile, native):
 
 
 def evidence_expiry(payload):
-    return now() + timedelta(days=7 if any(payload.get(k) for k in ('works', 'cast', 'crew')) else 1)
+    return now() + timedelta(days=7 if any(payload.get(k) for k in ('works', 'cast', 'crew', 'company_profile')) else 1)
+
+
+def company_evidence(profile, native):
+    if profile.get('id') != native or not isinstance(profile.get('name'), str) or not profile['name'].strip():
+        raise ValueError('Incomplete company profile')
+    fields = ('id', 'name', 'description', 'logo_path', 'origin_country', 'headquarters', 'homepage')
+    return {'complete': True, 'company_profile': {field: profile[field] for field in fields if field in profile}}
 
 
 async def load_evidence(job, api_key):
     if job['kind'] == 'person':
         return await person_evidence(await tmdb.get_person(job['native_id'], api_key=api_key), job['native_id'])
+    if job['kind'] == 'company':
+        return company_evidence(await tmdb.get_company(job['native_id'], api_key=api_key), job['native_id'])
     config = job['config']
     if config.get('scope')=='domain_availability':
         async def domain(kind):
@@ -362,8 +376,7 @@ async def load_evidence(job, api_key):
 async def run_batch(factory=AsyncSessionLocal):
     """Admit a fair prefix costing at most four concurrent provider calls.
 
-    People need one combined-credit request; studios use remaining media pages.
-    Keep the same upstream ceiling without leaving half of it idle for people.
+    Profiles need one request; studio discovery uses remaining media pages.
     """
     table, current = ContributorEvidence, now()
     from core.search_demand import active, fair_order, serve
@@ -378,7 +391,7 @@ async def run_batch(factory=AsyncSessionLocal):
         for row in rows:
             # A refresh restarts page one; it must not renew old observations.
             payload = row.payload if row.expires_at is None or row.expires_at > current else None
-            cost = 1 if row.kind == 'person' else 2
+            cost = 2 if row.kind == 'studio' else 1
             if row.kind == 'studio' and payload and not payload.get('complete') and row.config.get('scope') != 'domain_availability':
                 pages = payload.get('pages', {'movie': 1, 'series': 1})
                 cost = max(1, sum(pages.get(kind) is not None for kind in ('movie', 'series')))

@@ -96,16 +96,19 @@ def remote_work(raw, kind, *, acting=None):
             "_metadata": {**raw, "genres": [GENRES.get(id, "") for id in raw.get("genre_ids") or []]}}
 
 
-async def known_works(db, entity, native, kind, viewer):
+async def known_works(db, entity, native, kind, viewer, *, canonical_facts=None):
     rows = []
     credits = []
     media_candidates = defaultdict(list)
     work_identities = defaultdict(dict)
     if entity or (kind == 'studio' and native):
-        person_ids = studio_entity_ids(native, entity.id if entity else None) if kind == 'studio' else select(CatalogueEntity.id).where(or_(CatalogueEntity.id == entity.id,
-            CatalogueEntity.canonical_person_id == entity.id, CatalogueEntity.canonical_company_id == entity.id)).correlate(None)
-        credits = await contributor_read_model.local_credit_facts(db, person_ids, studio=kind == 'studio',
-            person_id=entity.id if kind != 'studio' else None)
+        if canonical_facts is None:
+            contributor_ids = studio_entity_ids(native, entity.id if entity else None) if kind == 'studio' else select(CatalogueEntity.id).where(or_(
+                CatalogueEntity.id == entity.id, CatalogueEntity.canonical_person_id == entity.id,
+                CatalogueEntity.canonical_company_id == entity.id)).correlate(None)
+            canonical_facts = await contributor_read_model.local_credit_facts(db, contributor_ids, studio=kind == 'studio',
+                person_id=entity.id if kind != 'studio' else None)
+        credits = canonical_facts
         credits = [fact for fact in credits if accepted_role(kind, fact['role'] == 'actor')]
         ids = {fact['id'] for fact in credits}
         identities = list(await db.scalars(select(CatalogueIdentity).where(
@@ -415,7 +418,11 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 raise ValueError('Invalid appearance cursor')
         elif kind != 'studio' or source == 'local':
             raise ValueError('Invalid timeline cursor')
-    local = [] if games else await known_works(db, entity, native, kind, viewer)
+    canonical_facts, prepared_profile, profile_pending = None, None, False
+    if not games and kind == 'studio' and (entity or native):
+        canonical_facts, prepared_profile, profile_pending = await contributor_read_model.studio_inputs(
+            db, entity.id if entity else None, native, viewer, refresh=not sharing)
+    local = [] if games else await known_works(db, entity, native, kind, viewer, canonical_facts=canonical_facts)
     game_backed_studio=False
     if not games and entity and not native and not local and not allowed(viewer):
         return None
@@ -448,8 +455,9 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     if legacy:
         attrs = {**(legacy.tmdb_data or {}), **attrs}
     prepare_person = contributor_read_model.enabled() and native and kind != 'studio' and not games
-    prepared_profile, profile_pending = (await contributor_read_model.person_profile(
-        db, native, kind, viewer, refresh=not sharing) if prepare_person else (None, False))
+    prepare_studio = contributor_read_model.enabled() and native and kind == 'studio' and not games
+    if prepare_person:
+        prepared_profile, profile_pending = await contributor_read_model.person_profile(db, native, kind, viewer, refresh=not sharing)
     # A provider-only URL still needs a synchronous way to resolve its identity.
     profile_pending = profile_pending and bool(entity or legacy or local)
     profile = prepared_profile or {}
@@ -457,9 +465,12 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     # A Games portfolio already has its own source identity and profile. Do not
     # hold its first usable cards behind an unrelated TMDB profile request.
     saved_game_identity = games and entity and (kind=='studio' or any(row.namespace=='imdb.person' for row in identities))
+    provider_timeline = kind == 'studio' and not games and source != 'local' and list_scope != 'in' and not status
+    provider_cursor = kind == 'studio' and not games and cursor and source != 'local'
+    needs_profile = not prepared_profile and not profile_pending
     provider_key = (await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
-                    if native and not prepared_profile and not saved_game_identity and not profile_pending else None)
-    if provider_key:
+                    if native and not saved_game_identity and (needs_profile or provider_timeline or provider_cursor) else None)
+    if provider_key and needs_profile:
         try:
             async with asyncio.timeout(12):
                 profile = await (tmdb.get_company(native, api_key=provider_key) if kind == "studio" else (tmdb.get_person_profile if games else tmdb.get_person)(native, api_key=provider_key))
@@ -470,9 +481,10 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             if profile and positive_id(profile.get("id")) != native:
                 profile = {}
             notice = SAVED_INFORMATION
-            rejected_key = isinstance(error, HTTPStatusError) and error.response.status_code in (401, 403)
-            if prepare_person and not sharing and not rejected_key:
-                await contributor_read_model.queue_person_profile(db, native, viewer)
+            status_code = error.response.status_code if isinstance(error, HTTPStatusError) else None
+            retry_profile = status_code not in (401, 403) and not (prepare_studio and status_code == 404)
+            if (prepare_person or prepare_studio) and not sharing and retry_profile:
+                await contributor_read_model.queue_profile(db, native, viewer, studio=bool(prepare_studio))
     if kind!='studio' and native and profile and not prepared_profile and not sharing:
         from core.person_identities import verified_tmdb_person
         from core.catalogue import IdentityConflict
@@ -493,6 +505,8 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             except IdentityConflict:pass  # Useful profile/works survive conflicting identifiers.
     if prepare_person and profile and not prepared_profile and not sharing:
         await contributor_read_model.remember_person_profile(db, native, profile)
+    if prepare_studio and profile and not prepared_profile and not sharing:
+        await contributor_read_model.remember_company_profile(db, native, profile)
     remote = remote_person_works(profile, kind) if kind != 'studio' and not games else []
     if games and kind!='studio' and entity:
         ids=[row.external_id for row in identities if row.namespace=='imdb.person']
@@ -532,7 +546,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         attrs = {**raw, **attrs}
     if not name:
         return None
-    if not games and kind == "studio" and cursor and source != "local" and not profile:
+    if provider_cursor and not (profile and provider_key):
         raise RuntimeError("Unable to load more studio works")
     role_options = []
     primary_label = None
@@ -629,7 +643,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         next_cursor = (f'appearance:{appearance_revision}'
                        if has_more and appearance_revision is not None else None)
         result_source = "local"
-        if kind == "studio" and native and provider_key and profile and source != "local" and list_scope != "in" and not status:
+        if provider_timeline and native and provider_key and profile:
             try:
                 async with asyncio.timeout(12):
                     works, has_more, next_cursor = await studio_timeline(db, viewer, all_known, native, provider_key,
