@@ -1142,8 +1142,17 @@
 
 ## 2.8.5 Contributor page read budget
 
-**Status** In progress. Baseline and saved identity coverage refreshed on `95ecd88d`. No manual gate applies to this checkpoint.
+**Status** 2.8.5.1 complete for prepared public content. The whole-page budget remains in progress under 2.8.5.2. No manual gate applies.
 
 - The signed-in route replay matches the previous budget. The warmed direct visit uses three reads on both page types, with no writes or separate availability request. One statement loads the viewer context, one resolves identity and prepared content, and one calculates exact membership and supplies visible editor data. The actor replay's first publication used 20 reads and two writes, matching the prior fixture. It is separate from the settled totals. The [raw replay](#283-portrait-evidence) includes the SQL and ordered work keys.
 - A bounded read-only beta probe measured saved work IDs. DiCaprio Acting had 11 local IDs across 106 works, Staff had one across 68, and the saved Warner Bros. Studio view had 11 across 18, before its separate provider streams. Of the 169 works without a saved ID, zero matched a local row by typed TMDB ID. A warm lookup that only fills missing IDs would leave all three snapshots incomplete. The query and aggregate result are archived at `~/.local/share/anylist-stress-evidence/read-models/contributor-portrait-budget-95ecd88d/`, manifest `8a3b4c730e986d7b4671b467e2901cb9f53158ac05dabcf5789d988c926cd329`.
-- Next action is to test whether the existing career source validation can carry verified local absence from document publication and let a current owner index cover those works. Compare that proof with the existing combined editor/window query at 24 and 250 works. Include the case where a local ID appears or is rebound after publication. For a direct signed-in visit, account for exact counts and visible editor outputs before claiming a read saved. Keep the existing path if total SQL or response cost rises, and measure first usable cards and editor open with equivalent results.
+- Continue with the viewer-state comparison below.
+
+## 2.8.5.2 Viewer-state reuse
+
+**Status** In progress. The eligible interactive path passed disposable PostgreSQL checks. Beta deployment is pending. No manual gate applies to this checkpoint.
+
+- New career publications reuse the existing source validation rows to prove whether works without an ID have a local match. The proof lives in the same public document and is validated by its source stamp. A current owner index can cover these portfolios without the private overlay read. Existing documents acquire the proof on normal rebuild. Active Studio provider streams, stale indices and server-side list filters keep their existing fallback.
+- In the signed-in route replay with an already loaded owner index, People and Studio local-window data reads fell from two to one at both 24 and 250 works. There were zero settled writes. Counts and visible artwork and work IDs matched. Across the four within-candidate comparisons, seven settled request pairs gave median ASGI changes of 14.76 to 9.99 ms and 22.88 to 18.66 ms for People, and 24.17 to 15.91 ms and 23.91 to 20.28 ms for Studio. Gzip responses were 112–120 bytes smaller. These fixtures used one locally tracked title and omit browser and session-shell time.
+- All 24 paired standard benchmark samples matched for result identity, response bytes, SQL and provider use on the ordinary path. The [route regressions](../../backend/tests/test_contributor_details_pg.py) passed, including a different media type with the same provider number, stale viewer state and a newly available local ID. Scoped Ruff and whitespace checks passed.
+- Next action is to verify the deployed revision and the warm authenticated People and Studio routes, then record the live results and archive the fixtures. Direct signed-in views still pay for the private overlay separately.

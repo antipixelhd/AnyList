@@ -888,7 +888,10 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             if snapshot_exclusions:
                 all_known = await exclude_provider_categories(db, all_known, snapshot_exclusions)
         streams_provider = bool(provider_timeline and native and (provider_key or saved_pages) and profile)
-        known_ids = bounded_work_ids(all_known) if career and career.get('membership_current') else None
+        known_ids = None
+        if career and career.get('membership_current'):
+            unbound = (career.get('membership_unbound') or {}).get(kind)
+            known_ids = bounded_work_ids(all_known, allow_unbound=unbound and not streams_provider)
         combined_window = bool(viewer and not streams_provider and known_ids is None)
         deferred_membership = bool(viewer and streams_provider and list_scope == 'all')
         roles = sorted({role for row in all_known for role in row["roles"]}, key=lambda role: (role_order(role), role))
@@ -961,7 +964,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 if cursor:
                     raise RuntimeError("Unable to load more studio works") from None
                 notice = SAVED_INFORMATION
-        if known_ids is not None and all(work.get('id') for work in works):
+        if known_ids is not None and (not streams_provider or all(work.get('id') for work in works)):
             reused_membership = {'membership_work_ids': known_ids}
         elif deferred_membership:
             list_count = await read_timeline_editor(db, viewer, all_known, works)

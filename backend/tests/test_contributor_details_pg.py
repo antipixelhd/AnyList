@@ -37,6 +37,16 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             db.add(ContributorEvidence(kind=key[0], native_id=key[1], variant=key[2], config=config,
                 payload={'complete': True, 'company_profile': {'id': 99, 'name': 'Fixture Studio'}},
                 expires_at=evidence_now() + timedelta(days=1)))
+            remote = CatalogueEntity(kind='movie', name='Remote work', attributes={'release_date': '1999-01-01'})
+            db.add(remote)
+            # The same provider number in the other media type does not establish a binding.
+            db.add(Media(title='Different series', media_type=MediaType.series, tmdb_id=7001))
+            await db.flush()
+            remote_id = remote.id
+            db.add(CatalogueIdentity(entity_id=remote_id, namespace='tmdb.movie', external_id='7001', source='tmdb'))
+            for contributor_id, role in ((self.person_id, 'actor'), (self.studio_id, 'producer')):
+                db.add(CatalogueCredit(work_id=remote_id, contributor_id=contributor_id, provider='tmdb',
+                    source_key=f'remote-{role}', role=role))
         await self.login()
         profile = f'/tracking/profile/{self.viewer.username}/all/index'
         with patch('core.profile_list_read_model.enabled', return_value=True):
@@ -70,9 +80,11 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 if 'works' in new:
                     self.assertIn('membership_work_ids', new, (path, new))
                     self.assertEqual(new['membership_work_ids'], [self.media_id])
-                    self.assertEqual(new['works'][0]['key'], old['works'][0]['key'])
-                    self.assertEqual(old['works'][0]['list_status'], 'completed')
-                    self.assertIsNone(new['works'][0]['entry'])
+                    self.assertEqual([w['key'] for w in new['works']], [w['key'] for w in old['works']])
+                    self.assertEqual(len(new['works']), 2, (path, new['works']))
+                    self.assertEqual(old['list_count'], 1)
+                    self.assertIsNone(next(w for w in new['works'] if w['key'] == f'catalogue:{remote_id}')['id'])
+                    self.assertTrue(all(w['entry'] is None for w in new['works']))
                     self.assertEqual(saved, 1)
                 else:
                     self.assertTrue(new['membership_reused'])
@@ -86,7 +98,25 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 stale = (await self.client.get(path, params={**query, 'membership_revision': index['revision']})).json()
                 self.assertNotIn('membership_work_ids', stale)
                 self.assertNotIn('membership_reused', stale)
-                self.assertEqual((stale.get('works') or stale['results'])[0]['list_status'], 'paused')
+                self.assertEqual(next(w for w in (stale.get('works') or stale['results'])
+                                      if w['id'] == self.media_id)['list_status'], 'paused')
+            async with self.Session.begin() as db:
+                # The full career must discard its old absence when a local match appears.
+                new_media = Media(title='Previously remote movie', media_type=MediaType.movie, tmdb_id=7001)
+                db.add(new_media)
+                await db.flush()
+                db.add(TrackedEntry(user_id=self.user_id, media_id=new_media.id, status='watching'))
+                new_media_id = new_media.id
+            current = (await self.client.get(profile)).json()['canonical_membership']
+            for path, query in cases[:2]:
+                result = await self.client.get(path, params={**query, 'membership_revision': current['revision']})
+                self.assertEqual(result.status_code, 200, result.text)
+                body = result.json()
+                if 'membership_work_ids' in body:
+                    self.assertIn(new_media_id, body['membership_work_ids'])
+                else:
+                    self.assertEqual(body['list_count'], 2)
+                    self.assertEqual(next(w for w in body['works'] if w['id'] == new_media_id)['list_status'], 'watching')
             self.viewer = None
             self.assertNotIn('canonical_membership', (await self.client.get(profile)).json())
 

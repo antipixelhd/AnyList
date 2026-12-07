@@ -33,8 +33,12 @@ class Snapshot:
         return {'scope': self.scope, 'revision': f'{self.revision}:{int(show_anime)}', 'rows': self.rows}
 
 
-def bounded_work_ids(works):
-    """Only reuse canonical IDs, with a bounded list-count payload."""
-    if len(works) > 128 or any(not work.get('id') for work in works):
-        return None
-    return [work['id'] for work in works]
+def bounded_work_ids(works, *, allow_unbound=False):
+    """Omit works proven to have no local list identity and bound the count payload."""
+    ids = []
+    for work in works:
+        if work.get('id'):
+            ids.append(work['id'])
+        elif not allow_unbound:
+            return None
+    return ids if len(ids) <= 128 else None

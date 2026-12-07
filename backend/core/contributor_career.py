@@ -97,7 +97,7 @@ def work_order(row):
     return row.get('release_date') or '', row['title'], row['key']
 
 
-def source_signature(kind, entity_id, native, references):
+def source_signature(kind, entity_id, native, references, *, include_local_keys=False):
     """Validate compatibility inputs in the document read without hydrating their payloads."""
     studio = kind == 'studio'
     dynamic_native = native is not None and not isinstance(native, int)
@@ -153,10 +153,19 @@ def source_signature(kind, entity_id, native, references):
         observation(kind, native)).correlate_except(ContributorEvidence).scalar_subquery() if native is not None else literal(None, String)
     appearances = select(func.max(ScreenActorAppearance.id)).where(
         ScreenActorAppearance.person_id == native).scalar_subquery() if native is not None and not studio else literal(None, BigInteger)
-    return func.md5(cast(func.jsonb_build_array(current_members, row_versions(identities, identities.id.in_(identity_ids)),
-        row_versions(links, links.media_id.in_(work_links), key=links.media_id),
-        row_versions(Media, true(), source=media_ids.join(Media, Media.id == media_ids.c.id)),
+    media_versions = row_versions(Media, true(), source=media_ids.join(Media, Media.id == media_ids.c.id))
+    if include_local_keys:
+        # Return the typed aliases from the same rows that back the revision at publication.
+        facts = media_versions.add_columns(func.jsonb_agg(func.jsonb_build_array(Media.media_type, Media.tmdb_id))
+            .filter(Media.media_type.in_(SCREEN_TYPES), Media.tmdb_id.is_not(None)).label('local_keys')
+        ).cte('career_media_facts')
+        media_versions = select(facts.c[0]).scalar_subquery()
+    stamp = func.md5(cast(func.jsonb_build_array(current_members, row_versions(identities, identities.id.in_(identity_ids)),
+        row_versions(links, links.media_id.in_(work_links), key=links.media_id), media_versions,
         credit_versions, snapshots, profile_version, appearances), String))
+    if include_local_keys:
+        return stamp, select(facts.c.local_keys).scalar_subquery()
+    return stamp
 
 
 def game_tab_evidence(kind, entity_id, now):
@@ -237,9 +246,11 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
     result = func.jsonb_build_object('views', views, 'counts', content['counts'],
         'profile', content['profile'], 'legacy', content['legacy'], type_=JSONB)
     if check_membership:
+        current_membership = screen_membership.is_current(bindparam('viewer_id', type_=BigInteger),
+            settings.show_anime, bindparam('membership_revision', type_=String))
         result = result.op('||', return_type=JSONB)(func.jsonb_build_object(
-            'membership_current', screen_membership.is_current(bindparam('viewer_id', type_=BigInteger),
-                settings.show_anime, bindparam('membership_revision', type_=String))))
+            'membership_current', current_membership,
+            'membership_unbound', content['membership_unbound']))
     if include_tab_snapshot and kind in ('studio', 'person'):
         from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT
         schema = STUDIO_TAB_SNAPSHOT if kind == 'studio' else TAB_SNAPSHOT
@@ -402,12 +413,14 @@ async def build(db, kind, entity_id, native):
                 {'namespace': namespace if '.' in namespace else f'tmdb.{namespace}', 'external_id': str(identifier)}
                 for namespace, identifier in sorted(refs)]}
             plan = literal(references, JSONB)
-            stamp = await conn.scalar(select(source_signature(kind, entity_id, native, plan)))
+            stamp, local_keys = (await conn.execute(select(
+                *source_signature(kind, entity_id, native, plan, include_local_keys=True)))).one()
+            local_keys = {tuple(key) for key in local_keys or ()}
             dependencies = await read_models.observe_sources(conn, (
                 inputs._WORK_KINDS, *(read_models.Source('screen_contributor', identifier) for identifier in member_ids),
                 *(read_models.Source('entity', identifier) for identifier in ids | set(member_ids)),
             ))
-            views = {}
+            views, membership_unbound = {}, {}
             show_anime = await conn.scalar(select(GlobalSettings.show_anime).where(GlobalSettings.id == 1))
             show_anime = show_anime if show_anime is not None else True
             blocked_titles = {(row['type'], row['tmdb_id']) for row in local if row.get('tmdb_id') and (
@@ -422,6 +435,9 @@ async def build(db, kind, entity_id, native):
                 revision = await apply_appearances(conn, native, rows) if role == 'actor' and native else None
                 rows.sort(key=work_order, reverse=True)
                 views[role] = {'revision': revision, 'works': [public_work(row, flags.get(row['key'], [])) for row in rows]}
+                # The existing revision detects a new or rebound typed Media alias.
+                membership_unbound[role] = all(row.get('id') or
+                    (row['type'], row.get('tmdb_id')) not in local_keys for row in rows)
             legacy = None
             if native and not studio:
                 person = (await conn.execute(select(Media.title, Media.overview, Media.poster_path,
@@ -433,6 +449,7 @@ async def build(db, kind, entity_id, native):
                               'tmdb_data': {field: person[field] for field in PROFILE_FIELDS if person[field] is not None}}
             career = {'views': views, 'counts': {role: len(view['works']) for role, view in views.items()},
                       'references': references, 'stamp': stamp, 'legacy': legacy, 'show_anime': show_anime,
+                      'membership_unbound': membership_unbound,
                       'profile': {field: profile[field] for field in PROFILE_FIELDS if field in (profile or {})}}
             payload = {'works': canonical, 'career': career}
             if studio:
