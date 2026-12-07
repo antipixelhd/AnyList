@@ -1124,9 +1124,26 @@
 
 ## 2.8.3 Portrait evidence
 
-**Status** In progress. Automated checks passed. Beta deployment and smoke are pending. No manual gate applies.
+**Status** Complete on beta. No manual gate applies.
 
 - Person identity remains valid when TMDB explicitly reports no primary portrait. The existing profile observation records missing, available or unknown with the provider and check and recheck times. Failed rechecks preserve the prior observation and distinguish permission denial from temporary unavailability.
 - Reuse a verified IMDb portrait already admitted to the canonical person, with protected choices taking precedence. A valid TMDB portrait can replace that fallback when the existing profile refresh or provider identity update supplies it. Older evidence gains the new fields on its normal refresh. The existing one- or seven-day profile expiry and retry schedule apply. No migration or dedicated portrait request is needed.
 - The [route regression](../../backend/tests/test_contributor_details_pg.py) verifies identity without artwork, fallback rendering, coalesced rechecks, and protection after a provider change. Twenty-two unit and 24 PostgreSQL route tests passed. The two benchmark cases matched across all 24 baseline and candidate samples for response identity, payload bytes, SQL reads and writes, and provider use. The settled windows retained two reads, zero writes and zero provider calls in this fixture.
-- Next action is to verify the deployed revision and the warm People route on beta, archive the paired traces, and reconcile 2.8.4 with the existing availability checkpoint.
+- [Implementation `95ecd88d`](https://github.com/antipixelhd/AnyList/commit/95ecd88d) is active on both beta services. The [People route](https://beta.anylist.win/person/tmdb:6193?role=actor) returned HTTP 200. Signed-in Acting and Staff showed a portrait and 24 cards each at desktop and mobile widths. The disposable route test exercised the miss and fallback without changing live portrait data.
+- The checks, raw benchmark samples, runner and beta smoke are archived at `~/.local/share/anylist-stress-evidence/read-models/contributor-portrait-95ecd88d/`, manifest `5a95eeeaf79fd444960975cd4c8bf17ec1f2172c4993bc5a6f57b0c2c4d16638`. Continue with the availability evidence below.
+
+## 2.8.4 Settled tab availability
+
+**Status** Complete on beta. No manual gate applies.
+
+- [The earlier implementation](#skip-settled-tab-availability-requests) shipped in [`c7846563`](https://github.com/antipixelhd/AnyList/commit/c7846563) under the accelerated first-window work. It reuses fresh prepared evidence to omit the separate request while retaining the existing discovery and retry path. No new runtime change was needed.
+- Eleven disposable PostgreSQL availability tests and 14 frontend tests passed, including prepared positives and negatives, unknown evidence, Games access, and scheduled retry. On `95ecd88d`, eight signed-in beta direct opens of Acting, Staff, Studio All and Studio Series issued zero startup availability requests. A previously scheduled Games check deferred People polling. Desktop first Movies and Series switches each made the expected works request. Cached switches on both page types issued zero works requests and kept the approved transition timing. See the [archived checks](#283-portrait-evidence).
+- Continue with the two-read page comparison in 2.8.5.
+
+## 2.8.5 Contributor page read budget
+
+**Status** In progress. Baseline and saved identity coverage refreshed on `95ecd88d`. No manual gate applies to this checkpoint.
+
+- The signed-in route replay matches the previous budget. The warmed direct visit uses three reads on both page types, with no writes or separate availability request. One statement loads the viewer context, one resolves identity and prepared content, and one calculates exact membership and supplies visible editor data. The actor replay's first publication used 20 reads and two writes, matching the prior fixture. It is separate from the settled totals. The [raw replay](#283-portrait-evidence) includes the SQL and ordered work keys.
+- A bounded read-only beta probe measured saved work IDs. DiCaprio Acting had 11 local IDs across 106 works, Staff had one across 68, and the saved Warner Bros. Studio view had 11 across 18, before its separate provider streams. Of the 169 works without a saved ID, zero matched a local row by typed TMDB ID. A warm lookup that only fills missing IDs would leave all three snapshots incomplete. The query and aggregate result are archived at `~/.local/share/anylist-stress-evidence/read-models/contributor-portrait-budget-95ecd88d/`, manifest `8a3b4c730e986d7b4671b467e2901cb9f53158ac05dabcf5789d988c926cd329`.
+- Next action is to test whether the existing career source validation can carry verified local absence from document publication and let a current owner index cover those works. Compare that proof with the existing combined editor/window query at 24 and 250 works. Include the case where a local ID appears or is rebound after publication. For a direct signed-in visit, account for exact counts and visible editor outputs before claiming a read saved. Keep the existing path if total SQL or response cost rises, and measure first usable cards and editor open with equivalent results.
