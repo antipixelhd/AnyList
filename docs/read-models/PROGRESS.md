@@ -982,6 +982,16 @@
 - [Implementation `c7846563`](https://github.com/antipixelhd/AnyList/commit/c7846563) [deployed](https://github.com/antipixelhd/AnyList/actions/runs/47818595686) with both beta services active and no schema change. All eight signed-in pre/post comparisons had one versus zero startup availability requests and identical ordered cards. [DiCaprio Acting and Staff](https://beta.anylist.win/person/tmdb:6193?role=actor) retained 24 cards each at both widths. An existing Games retry deferred the People check by roughly 35 minutes. [Warner Bros. Pictures](https://beta.anylist.win/studio/tmdb:174) served current availability and used no check for All or direct Series at either width.
 - Evidence is archived at `~/.local/share/anylist-stress-evidence/read-models/contributor-availability-c7846563/`, manifest `ad31ec3c576772530ff2cfec11c63d1297a793c86659f59f449605fa543adcf5`. Next action for the broader 2.8.5.1 budget is to compare Studio's remaining list and editor reads with the existing Screen window query while preserving cursor order and exact membership.
 
+#### Four reads for the warm Studio first window
+
+**Status** In progress under 2.8.5.1. Disposable verification passed. Beta deployment pending.
+
+- Co-load current linked Awards Show evidence for observed Studio pages with the existing career read. Evaluate only the loaded page range when viewer policy needs the evidence. Newly acquired provider pages keep their existing category check. Share the Screen membership query and attach Studio's exact known-career list count in the same statement as private editor fields for the visible chronological window.
+- The signed-in warm route trace reduced the ordinary Studio first works request from six reads to four. It uses one read each for session, canonical identity, prepared content and viewer list/editor state. The separate page-context statement stays at one, so the measured whole Studio visit goes from seven to five reads. Both paths had zero warm writes and skipped the availability request. People stays at four first works reads. Studio's **Not in my list** mode still needs membership before chronological selection.
+- Eight focused PostgreSQL route tests passed, including a linked category correction after preparation, a tracked provider card with private editor state, the known-career list count and the **Not in my list** filter. All 12 paired controlled Studio samples retained ordered results, counts and response bytes. The controlled warm samples used one fewer read and zero provider calls or writes in both arms. Sampled wall times varied.
+- The [updated plan](2.8-contributors.md#2851-prepared-first-window-reads) records the one-content-read and at-most-one-viewer-read target. The owner profile list already loads a compact index, and the editor store retains hydrated titles. The next comparison will combine current identity with the prepared document, then compare combining current authorization and shell context with revision-checked viewer misses. Verify full index coverage and retain detailed fields on exposure.
+- Next action is to deploy the checked revision, run the signed-in beta Studio smoke, and archive the trace and benchmark.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.

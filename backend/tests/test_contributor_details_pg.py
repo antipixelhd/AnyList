@@ -1334,9 +1334,33 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 self.key_mock.assert_not_called()
             await self.login()
             movie_mock.reset_mock()
+            show_mock.reset_mock()
+            path = f'catalogue:{self.studio_id}'
+            async with self.Session() as db:
+                cached_movie = Media(media_type=MediaType.movie, tmdb_id=2000, title='Movie 0')
+                db.add(cached_movie)
+                await db.flush()
+                db.add(TrackedEntry(user_id=self.user_id, media_id=cached_movie.id, status='watching', notes='Visible editor state'))
+                latest_awards = CatalogueEntity(kind='series', name='Later category correction')
+                db.add(latest_awards)
+                await db.flush()
+                db.add_all([CatalogueIdentity(entity_id=latest_awards.id, namespace='tmdb.series', external_id='2001', source='tmdb'),
+                            MetadataSnapshot(entity_id=latest_awards.id, provider='tvdb', kind='series', external_id='12001',
+                                             payload={'genres': [{'id': 36, 'name': 'Awards Show'}]})])
+                await db.commit()
+            signed_in = (await self.request('studio', path)).json()
+            self.assertEqual(signed_in['list_count'], 1)  # Only the known local career contributes to this count.
+            self.assertNotIn('series:2001', {row['key'] for row in signed_in['works']})
+            listed_remote = next(row for row in signed_in['works'] if row['key'] == 'movie:2000')
+            self.assertEqual(listed_remote['list_status'], 'watching')
+            self.assertEqual(listed_remote['entry']['notes'], 'Visible editor state')
+            outside = (await self.request('studio', path, list_scope='out')).json()
+            self.assertEqual(outside['list_count'], 1)
+            self.assertNotIn('movie:2000', {row['key'] for row in outside['works']})
             own = (await self.request('studio', f'catalogue:{self.studio_id}', list_scope='in')).json()
             self.assertEqual(len(own['works']), 1)
             movie_mock.assert_not_called()
+            show_mock.assert_not_called()
             self.assertEqual((await self.request('studio', f'catalogue:{self.studio_id}', cursor='{}')).status_code, 422)
 
     async def test_studio_failure_keeps_saved_works_and_continuation_returns_retry(self):

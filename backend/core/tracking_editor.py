@@ -34,15 +34,18 @@ def editor_window(viewer_id, media_on, *, source=None):
         .outerjoin(intent, and_(account.c.library_available, intent.user_id == viewer_id, intent.media_id == media.id)))
 
 
-async def attach_contributor_editor_context(db, viewer, results):
-    if not viewer or not results:
+async def attach_contributor_editor_context(db, viewer, results, *, summary=None, bindings=None):
+    if not viewer or (not results and summary is None):
         return
     ids = {work['id'] for work in results if work.get('id')}
     external = {(work['type'], work['tmdb_id']) for work in results if work.get('tmdb_id')}
     condition = or_(Media.id.in_(ids), tuple_(Media.media_type, Media.tmdb_id).in_(external))
-    rows = (await db.execute(editor_window(viewer.id, condition).order_by(Media.id))).all()
+    statement = editor_window(viewer.id, condition, source=summary).order_by(Media.id)
+    if summary is not None:
+        statement = statement.add_columns(summary.c.list_count)
+    rows = (await db.execute(statement, bindings)).all()
     by_id, by_external = {}, {}
-    for cached, entry, favorite, _, desired in rows:
+    for cached, entry, favorite, _, desired, *_ in rows:
         if cached is None:
             continue
         by_id[cached.id] = (cached, entry, favorite, desired)
@@ -52,6 +55,8 @@ async def attach_contributor_editor_context(db, viewer, results):
         matched = by_id.get(work.get('id')) or by_external.get((work['type'], work.get('tmdb_id')))
         cached, entry, favorite, desired = matched or (None, None, False, False)
         apply_editor_context(work, cached, entry, favorite, available=available, desired=desired, include_background=False)
+    if summary is not None:
+        return rows[0].list_count
 
 
 async def progress_context(db, media, entry, *, release_rows=None):

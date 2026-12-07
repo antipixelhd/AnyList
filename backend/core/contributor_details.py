@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from core import contributor_career, contributor_read_model, settings_store, tmdb
 from core.browse import GENRES, anime_visible
-from core.contributor_screen_window import read_window
+from core.contributor_screen_window import read_timeline_editor, read_window
 from core.media_images import IMAGE_POLICY_VERSION, screen_backdrop
 from core.countries import country_codes
 from core.catalog_search import category_exclusion, result_filter_values, result_filters, matches_result_filters
@@ -447,7 +447,7 @@ def refresh_studio_pages(factory, key, native, owner, due):
 
 
 async def studio_timeline(db, viewer, known, native, provider_key, *, media_type, list_scope, show_anime, cursor, scope,
-                          min_runtime=0, excluded_genres=(), saved_pages=None, document=None):
+                          min_runtime=0, excluded_genres=(), saved_pages=None, saved_awards=(), document=None):
     positions = studio_positions(cursor)
     if cursor and json.loads(cursor).get('scope') != scope:
         raise ValueError('Invalid timeline cursor')
@@ -464,13 +464,7 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
                 and matches_result_filters(row['_metadata'], row['type'], min_runtime=min_runtime, excluded_genres=excluded_genres)
                 and anime_visible(row['_metadata'], show_anime) else None for row in candidates]
 
-    saved_categories = {}
-    if durable and AWARDS_SHOW in excluded_genres:
-        for slot, saved in saved_pages.items():
-            media, _ = slot.split(':')
-            saved_categories[slot] = eligible_rows(saved['rows'], media)
-        observed = {row['key']: row for rows in saved_categories.values() for row in rows if row}
-        allowed_saved = {row['key'] for row in await exclude_provider_categories(db, observed.values(), (AWARDS_SHOW,))}
+    saved_awards = set(saved_awards)
     local = [w for w in known if (media_type == "all" or w["type"] == media_type)
              and (list_scope != "out" or not w.get("list_status"))]
     local.sort(key=lambda w: (w.get("release_date") or "", w["key"]), reverse=True)
@@ -509,14 +503,17 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
                             min_runtime=min_runtime, excluded_genres=excluded_genres)
                         raw_rows = response.get('results') or []
                         next_page = provider_page < min(response.get('total_pages') or 1, 500)
-                    candidates = saved_categories[slot] if was_saved and slot in saved_categories else eligible_rows(raw_rows, media)
+                    candidates = eligible_rows(raw_rows, media)
                     if list_scope == 'out':
                         await attach_list_membership(db, viewer, [r for r in candidates if r])
                         candidates = [r if r and not r.get('list_status') else None for r in candidates]
                     if AWARDS_SHOW in excluded_genres:
-                        allowed_keys = allowed_saved if was_saved else {row['key'] for row in await exclude_provider_categories(
-                            db, [row for row in candidates if row], (AWARDS_SHOW,))}
-                        candidates = [row if row and row['key'] in allowed_keys else None for row in candidates]
+                        if was_saved:
+                            candidates = [row if row and row['key'] not in saved_awards else None for row in candidates]
+                        else:
+                            allowed_keys = {row['key'] for row in await exclude_provider_categories(
+                                db, [row for row in candidates if row], (AWARDS_SHOW,))}
+                            candidates = [row if row and row['key'] in allowed_keys else None for row in candidates]
                     buffers[buffer_key] = (candidates, next_page)
                 candidates, more = buffers[buffer_key]
                 while positions[index_slot] < len(candidates) and candidates[positions[index_slot]] is None:
@@ -853,6 +850,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 all_known = await exclude_provider_categories(db, all_known, snapshot_exclusions)
         streams_provider = bool(provider_timeline and native and (provider_key or saved_pages) and profile)
         combined_window = bool(viewer and not streams_provider)
+        deferred_membership = bool(viewer and streams_provider and list_scope == 'all')
         roles = sorted({role for row in all_known for role in row["roles"]}, key=lambda role: (role_order(role), role))
         share_summary = None
         if sharing:
@@ -874,7 +872,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             share_summary = {'movies':sum(row['type']=='movie' for row in share_rows),
                 'series':sum(row['type']=='series' for row in share_rows),
                 'background':latest.get('backdrop') or latest.get('poster')}
-        if not combined_window:
+        if not combined_window and not deferred_membership:
             await attach_list_membership(db, viewer, all_known)
             list_count = sum(bool(r.get('list_status')) for r in all_known) if viewer else None
         filtered = [r for r in all_known if (media_type == 'all' or r['type'] == media_type)
@@ -910,7 +908,8 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                     works, has_more, next_cursor = await studio_timeline(db, viewer, all_known, native, provider_key,
                         media_type=media_type, list_scope=list_scope, show_anime=show_anime, cursor=cursor,
                         scope=f"{key}:{studio_companies(native)}:{media_type}:{list_scope}:{json.dumps(filters, sort_keys=True)}",
-                        saved_pages=saved_pages, document=contributor_career.document_key(kind, entity.id if entity else None, native),
+                        saved_pages=saved_pages, saved_awards=(career or {}).get('timeline_awards') or (),
+                        document=contributor_career.document_key(kind, entity.id if entity else None, native),
                         **filters)
                 result_source = "provider"
                 total = None  # Local and provider pages overlap; never invent a combined total.
@@ -920,7 +919,9 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 if cursor:
                     raise RuntimeError("Unable to load more studio works") from None
                 notice = SAVED_INFORMATION
-        if not combined_window:
+        if deferred_membership:
+            list_count = await read_timeline_editor(db, viewer, all_known, works)
+        elif not combined_window:
             await attach_contributor_editor_context(db, viewer, works)
         if category_candidates and runtime_eligible and exclusions and result_source == 'local' and list_scope == 'all' and not status:
             # Keep the existing visible page boundary and counts. Allow the

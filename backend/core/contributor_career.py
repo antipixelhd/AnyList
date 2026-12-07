@@ -3,7 +3,7 @@
 import logging
 from types import SimpleNamespace
 
-from sqlalchemy import BigInteger, String, and_, bindparam, case, cast, false, func, literal, literal_column, or_, select, text
+from sqlalchemy import BigInteger, Boolean, String, and_, bindparam, case, cast, false, func, literal, literal_column, or_, select, text, true
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, aggregate_order_by
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -13,7 +13,7 @@ from core import contributor_evidence as evidence
 from core import contributor_read_model as inputs
 from core import read_models
 from core.catalog_search import matches_result_filters
-from core.result_categories import EXCLUDABLE_CATEGORIES
+from core.result_categories import AWARDS_SHOW, EXCLUDABLE_CATEGORIES, default_excluded_categories
 from core.studio_groups import studio_companies, studio_entity_ids, studio_members
 from models import GlobalSettings, Media
 from models.base import MediaType
@@ -241,7 +241,24 @@ async def read(db, kind, entity_id, native, viewer, *, role, studio_pages=(), in
         slots = func.unnest(literal(studio_pages, type_=ARRAY(String))).column_valued('timeline_slot')
         timeline = current.c.payload['timeline'][slots]
         pages = select(func.jsonb_object_agg(slots, timeline)).where(timeline.is_not(None)).correlate(current)
-        result = result.op('||', return_type=JSONB)(func.jsonb_build_object('timeline', pages.scalar_subquery()))
+        pages = pages.scalar_subquery()
+        from core.contributor_details import category_evidence
+
+        page = func.jsonb_each(pages).table_valued('key', 'value')
+        row = func.jsonb_array_elements(func.jsonb_extract_path(page.c.value, 'rows')).table_valued(
+            'value').render_derived()
+        media = func.split_part(page.c.key, ':', 1)
+        identity = CatalogueIdentity
+        candidates = select(identity.entity_id, (media + literal(':') + identity.external_id).label('work_key')
+            ).select_from(page.join(row, true()).join(identity,
+                and_(identity.namespace == literal('tmdb.') + media,
+                     identity.external_id == func.jsonb_extract_path_text(row.c.value, 'id')))
+            ).distinct().subquery()
+        awards = select(func.jsonb_agg(candidates.c.work_key)).where(category_evidence(candidates, (AWARDS_SHOW,)))
+        excludes_awards = func.coalesce(prefs.excluded_categories, literal(default_excluded_categories(), JSONB)
+                                        ).op('@>', return_type=Boolean)(literal([AWARDS_SHOW], JSONB))
+        result = result.op('||', return_type=JSONB)(func.jsonb_build_object(
+            'timeline', pages, 'timeline_awards', case((excludes_awards, awards.scalar_subquery()))))
     counts = ContributorSearch
     statement = select(result, ContributorEvidence.expires_at, ContributorEvidence.next_attempt_at,
         ContributorEvidence.attempts, ContributorEvidence.requested_by,
