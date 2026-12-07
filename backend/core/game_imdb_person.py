@@ -67,7 +67,13 @@ async def view(db,native,*,state=None,include_profile=True,check_mapping=False):
         if row.coverage.get('binding_revision')!=current or row.coverage.get('credit_policy_version')!=CREDIT_POLICY_VERSION:
             # A reviewed/new game mapping can unlock cached person works.
             # Replay the saved connection instead of refetching IMDb for it.
-            if await queue_projection(db,native):state={**state,'state':'pending','pending':True,'complete':False,'error':None,'retry_after':2}
+            if await queue_projection(db,native):
+                state={**state,'state':'pending','pending':True,'complete':False,'error':None,'retry_after':2,'projection_only':True}
+            else:
+                # Another request may have queued the replay since our status read.
+                state=await job_status(db,native,kind=JOB)
+                if not state['pending']:
+                    return await view(db,native,state=state,include_profile=include_profile)
     if row and row.coverage.get('source_complete') and row.coverage.get('unmapped_games',0) and not state['pending']:
         from core.game_imdb_discovery import request as discover,header as discovery_header,status as discovery_status
         if check_mapping and row.generation and row.entity_id:
@@ -86,6 +92,12 @@ async def view(db,native,*,state=None,include_profile=True,check_mapping=False):
         identity_state=await resolve_person(db,native,row.entity_id if check_mapping else None,
             row.identity_bridge,enqueue=check_mapping)
     identity_pending=bool(identity_state and identity_state['pending'])
+    state=dict(state)
+    if (state.pop('projection_only',False) and row and row.coverage.get('source_complete')
+            and row.coverage.get('person_version')==VERSION and row.coverage.get('credit_policy_version')==CREDIT_POLICY_VERSION
+            and row.coverage.get('unmapped_games')==0):
+        # A local replay can correct saved credits while acquisition stays settled.
+        state['works_pending']=False
     return {'id':native,**state,**({'profile':row.profile if row else None} if include_profile else {}),
         **({'identity_pending':True,**({'retry_after':identity_state['retry_after']} if not state['pending'] else {})} if identity_pending else {}),
         'fetched_at':row.fetched_at.replace(tzinfo=timezone.utc).isoformat() if row and row.fetched_at else None,

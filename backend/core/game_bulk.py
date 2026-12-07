@@ -63,7 +63,7 @@ async def status(db,entity_id,kind,state,*,current=None):
                 CatalogueCredit.provider=='imdb' if kind!='studio' else CatalogueCredit.provider=='igdb',
                 (CatalogueCredit.attributes['imdb_title_id'].astext if kind!='studio' else CatalogueCredit.attributes['source_record']['id'].astext)==sources.c.id,
                 CatalogueCredit.attributes['source_active'].astext.is_distinct_from('false')).exists()))
-    works_pending=bool(result.get('pending') and (pending or remaining is None or remaining>0))
+    works_pending=bool(pending or (state.get('works_pending',state.get('pending')) and (remaining is None or remaining>0)))
     if kind=='studio':works_pending=bool(pending or result.get('works_pending',works_pending))
     return {**result,'works_pending':works_pending,'works_current':current,
         'works_total':current+remaining if remaining is not None else None}

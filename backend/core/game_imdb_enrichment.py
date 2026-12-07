@@ -142,6 +142,8 @@ async def header(db,work_id,*,kind=JOB,provider='imdb'):
             & MetadataSnapshot.coverage['principal_generation'].astext.is_not(None),
             active_principals(work_id)), else_=False).label('usable_principals'),
             MetadataSnapshot.coverage['access_revision'].as_integer().label('access_revision'))
+    projection_status = ((MetadataSnapshot.payload['projection_only'].as_boolean().label('projection_only'),)
+        if kind == 'game_person_job' and provider == 'imdb' else ())
     return (await db.execute(snapshot(kind,work_id,provider=provider).with_only_columns(
         MetadataSnapshot.coverage['state'].astext.label('coverage'),
         MetadataSnapshot.coverage['complete'].as_boolean().label('complete'),
@@ -149,7 +151,7 @@ async def header(db,work_id,*,kind=JOB,provider='imdb'):
         MetadataSnapshot.coverage['total'].as_integer().label('total'),
         MetadataSnapshot.coverage['requested_at'].astext.label('requested_at'),
         MetadataSnapshot.lease_until,MetadataSnapshot.next_attempt_at,MetadataSnapshot.error_code,
-        MetadataSnapshot.expires_at, *dataset_status))).one_or_none()
+        MetadataSnapshot.expires_at, *dataset_status, *projection_status))).one_or_none()
 
 
 def active_principals(work_id):
@@ -167,7 +169,8 @@ def status_view(row):
     state='loading' if active else 'retry' if row.error_code and pending else 'pending' if pending else 'ready'
     return {'state':state,'pending':pending,'complete':bool(row.complete) and not pending,
         'coverage':row.coverage or 'unknown','received':row.received or 0,'total':row.total,
-        'error':row.error_code,'retry_after':min(3600,delay)}
+        'error':row.error_code,'retry_after':min(3600,delay),
+        **({'projection_only':True} if pending and getattr(row,'projection_only',False) else {})}
 
 
 def usable_credit_status(row, view):

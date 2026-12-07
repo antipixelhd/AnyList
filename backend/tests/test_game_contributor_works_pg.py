@@ -27,11 +27,61 @@ class GameContributorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.status_code,200,result.text)
             self.assertEqual(len(result.json()['works']),2)
             self.assertEqual(result.json()['game_person_status']['id'],'nm1')
+            self.assertTrue(result.json()['game_person_status']['works_pending'])
             self.assertEqual(result.json()['primary_label'],'Voice Actor')
             staff=await self.request('person',media_type='game',role='staff')
             self.assertEqual(staff.status_code,200,staff.text)
             self.assertEqual(staff.json()['primary_label'],'Composer')
             profile.assert_not_awaited()
+
+    async def test_saved_game_portfolio_rebuild_keeps_work_progress_hidden(self):
+        from datetime import timedelta
+        from core.game_imdb_bindings import BINDING_REVISION
+        from core.game_imdb_enrichment import now, status
+        from core.game_imdb_person import COMPONENT, CREDIT_POLICY_VERSION, JOB, VERSION, view
+        from models.catalogue import MetadataSnapshot
+        from routers.games import approved_router
+
+        games, _, _ = await self.seed(1)
+        self.app.include_router(approved_router, prefix='/tracking/games')
+        async with self.Session() as db:
+            db.add_all([
+                CatalogueIdentity(entity_id=self.person_id, namespace='imdb.person', external_id='nm1', source='imdb'),
+                MetadataSnapshot(provider='imdb', kind=BINDING_REVISION, external_id='current',
+                    coverage={'revision':'new'}),
+                MetadataSnapshot(provider='imdb', kind=JOB, external_id='nm1', entity_id=self.person_id,
+                    coverage={'complete':True}, expires_at=now()+timedelta(days=1)),
+                MetadataSnapshot(provider='imdb', kind=COMPONENT, external_id='nm1', entity_id=self.person_id,
+                    payload={'generation':'saved'}, fetched_at=now(), coverage={
+                        'source_complete':True, 'person_version':VERSION, 'credit_policy_version':CREDIT_POLICY_VERSION,
+                        'binding_revision':'old', 'projection_revision':'saved', 'unmapped_games':0}),
+            ])
+            await db.commit()
+            idle_state = await status(db, 'nm1', kind=JOB)
+        response = await self.request('person', media_type='game', role='actor')
+        self.assertEqual(response.status_code, 200, response.text)
+        page = response.json()
+        self.assertEqual([work['id'] for work in page['works']], [games[0].id])
+        state = page['game_person_status']
+        self.assertTrue(state['pending'])
+        self.assertFalse(state['works_pending'])
+
+        async with self.Session() as db:
+            job = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.kind==JOB))
+            self.assertTrue(job.payload['projection_only'])
+            concurrent = await view(db, 'nm1', state=idle_state, check_mapping=True)
+            self.assertTrue(concurrent['pending'])
+            self.assertFalse(concurrent['works_pending'])
+            self.assertIsNone(await db.scalar(select(MetadataSnapshot.id).where(MetadataSnapshot.kind=='game_bulk')))
+            db.add(MetadataSnapshot(provider='anylist', kind='game_bulk', external_id=f'{self.person_id}:actor',
+                entity_id=self.person_id, coverage={'source_complete':False}))
+            await db.commit()
+        response = await self.client.get('/tracking/games/people/nm1/imdb', params={'work_id':games[0].id})
+        self.assertEqual(response.status_code, 200, response.text)
+        state = response.json()
+        self.assertTrue(state['pending'])
+        self.assertFalse(state['works_pending'])
+        self.assertEqual(state['works_current'], 1)
 
     async def test_compilation_credits_qualify_in_index_and_portfolio(self):
         games,_,_=await self.seed(1)

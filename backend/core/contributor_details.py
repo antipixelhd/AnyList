@@ -844,7 +844,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         if not games:
             local = [row for row in local if row['_credit_role'] == kind]
             remote = [row for row in remote if row['_credit_role'] == kind]
-    if games and entity and imdb_state and imdb_state.get('pending'):
+    if games and entity and imdb_state and imdb_state.get('works_pending',imdb_state.get('pending')):
         from core import game_bulk
         if ids := [row.external_id for row in identities if row.namespace == 'imdb.person']:
             await game_bulk.request(db, entity.id, kind, ids[0])
