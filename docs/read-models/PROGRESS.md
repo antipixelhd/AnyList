@@ -995,13 +995,14 @@
 
 #### Combined contributor page context
 
-**Status** In progress under 2.8.5.1. Combined route verified on disposable PostgreSQL. Beta deployment pending.
+**Status** The combined page-context checkpoint is complete on beta. The one-to-two-read target remains in progress under 2.8.5.1 and 2.8.5.2. No manual gate applies to this checkpoint.
 
 - Use the authenticated title-detail precedent for People and Studio. The combined endpoint validates the session, reuses the compact viewer revision, and loads the first works response with that same authorized viewer. The SSR route consumes the bundled result. The public route, API clients and tab continuation still use the existing works endpoint.
 - Preserve the selected Screen or Games domain, contributor role, list scope and cursor on direct links. Use the tracking preferences already loaded by page context for an implicit media domain. Return contributor errors independently of the authorized page context.
 - The signed-in warm journey falls from five reads to four for both tested page types. One statement loads session and page context, one resolves canonical identity, one loads prepared content and one attaches viewer list/editor state. Both arms have zero settled writes and zero availability requests. The short response for a matching viewer revision still supplies the current works and omits the already-held settings, preferences and profile.
 - Nine contributor tests, three existing page-context tests and 26 focused frontend tests passed. Astro check, scoped Ruff and whitespace passed. All 36 paired work benchmark identities and payload sizes matched.
-- Next action is to deploy and verify the combined endpoint on signed-in beta People and Studio. After this checkpoint, measure a prepared query that resolves canonical identity in the content statement, and then compare revision-checked list membership and editor cache reuse under 2.8.5.2.
+- [Implementation `235b0c51`](https://github.com/antipixelhd/AnyList/commit/235b0c51) [deployed](https://github.com/antipixelhd/AnyList/actions/runs/47857341275) with both beta services active and no schema change. Signed-in Acting, Staff, Studio All and direct Series produced the same ordered cards across desktop and mobile, with zero startup availability requests. The backend recorded eight combined requests for those journeys.
+- Trace, benchmark, tests and deployed smoke evidence are archived at `~/.local/share/anylist-stress-evidence/read-models/contributor-context-235b0c51/`, manifest `e25218e6425bf5948171c2b12385bff103f51b99f959915b36df32dc91c9060b`. Next action is to measure a prepared query that resolves canonical identity in the content statement, then compare revision-checked list membership and editor cache reuse under 2.8.5.2.
 
 ## 2.9 Integrated verification and capacity
 
