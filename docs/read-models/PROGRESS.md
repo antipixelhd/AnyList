@@ -942,12 +942,14 @@
 
 #### Studio reuse of discovered pages
 
-**Status** Implementation verified in the disposable lab. Beta deployment and live smoke pending under 2.8.5.1.
+**Status** Warm Studio provider reuse is complete on beta under 2.8.5.1. No manual gate applies to this follow-up.
 
 - Persist unfiltered chronological Movie and Series discovery pages inside the same Studio career row. The existing prepared read selects only the page range reachable from the requested cursor. A fresh saved page needs no TMDB call or credential lookup. Unseen pages use the existing bounded discovery path and save in one batch. Due pages serve their saved results while refreshing in the background after a 24-hour soft TTL. Failed refreshes keep the last successful observation with a 15-minute retry delay. No migration or viewer-specific document.
 - The saved pages retain public card fields and category evidence and omit adult rows and public scores. Viewer category rules and known runtimes are evaluated on delivery. TMDB discovery generally omits runtime, so an unknown provider runtime follows the same rule as an unknown local runtime. The live fallback stays available under the existing read-model switch.
 - Six PostgreSQL route tests passed, including a full warm pagination replay with provider credentials unavailable, unchanged ordering and totals, stale reads during an outage, and retry suppression. All 12 paired controlled benchmark samples matched identities, ordering, counts and response bytes. Warm SQL fell from 6 to 5 reads and retained zero writes. Both warm benchmark arms had zero provider HTTP calls because the baseline's process cache was already hot. The candidate reused the persisted pages after that cache was cleared for the next policy.
-- Next action is to deploy to beta, exercise the Studio browser journey and confirm that repeat requests reuse the same row and observation timestamps.
+- The controlled first materialization used 35 reads and eight writes, up from 18 and four, at the same three provider calls. This includes initial career and profile creation. A later policy reset retained zero provider calls and writes with the saved pages available.
+- [Implementation `40a9b254`](https://github.com/antipixelhd/AnyList/commit/40a9b254) [deployed to beta](https://github.com/antipixelhd/AnyList/actions/runs/47813334356). Signed-in All, Movies and Series opened on [Warner Bros. Pictures](https://beta.anylist.win/studio/tmdb:174) at 1440 and 390 pixels without a fallback notice or horizontal overflow. Nintendo EPD Games still rendered. The public route replay returned the same 48 unique cards across two ordered pages. The one Studio row retained revision 4 and identical observation timestamps across the repeated requests, with four source pages and 13,881 stored bytes. The PostgreSQL test independently confirmed zero discovery calls with no provider key on the warm route.
+- Evidence is archived at `~/.local/share/anylist-stress-evidence/read-models/studio-40a9b254/`, manifest `f260271c1e0c3854cc0d4248aff5eebe4ce8956c7c9b1a88ececf74cab075025`. The next action for the broader 2.8.5.1 budget is to measure the remaining authorized Studio reads separately from content. Provider freshness stays enabled until the mirror coverage checks establish completeness.
 
 ## 2.9 Integrated verification and capacity
 
