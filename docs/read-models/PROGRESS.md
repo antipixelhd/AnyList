@@ -837,7 +837,7 @@
 
 ## 2.8 People and studios
 
-**Status** People complete. Studio delivery is deployed and [awaiting owner approval](#2822-studio-revision-and-owner-gate).
+**Status** People and Studio delivery are complete and owner-approved. [Studio approval](#2822-studio-revision-and-owner-gate) was recorded on 2026-12-07. The owner asked to pause before the next milestone.
 
 - Resumed from the [2.7.10 approval](https://github.com/antipixelhd/AnyList/commit/6646af31) with [2.8.1.1](2.8-contributors.md). The reference app is [deployed `c03cd666`](https://github.com/antipixelhd/AnyList/actions/runs/47670064615). Signed-in desktop and mobile direct visits rendered Leonardo DiCaprio's Acting and Staff, Warner Bros. Pictures and Nintendo EPD Games with one separate contributor availability request per visit.
 - The first implementation bounds full Screen editor enrichment to the delivered credit window. A compact membership read keeps counts and filters on the entire eligible career. The route checks include a provider-only tracked credit beyond page one, private notes on the filtered result and the complementary list filter. All 34 contributor detail and principal-credit PostgreSQL checks passed. Disposable migration, scoped Ruff and whitespace passed.
@@ -907,16 +907,17 @@
 
 ### 2.8.2.2 Studio revision and owner gate
 
-**Status** Awaiting manual approval. Automated checks and beta verification passed on 2026-12-07.
+**Status** Complete. Automated checks and beta verification passed on 2026-12-07. The owner explicitly approved the Studio delivery milestone on 2026-12-07 after the contributor filter timing correction.
 
 - Both beta services reported active at `326ba71f` with the existing schema. The signed-in first visit published Warner Bros. Pictures' 18 canonical work credits in a 2,522-byte document and saved the verified TMDB company profile. The preceding read-only check found neither record. Controlled PostgreSQL checks verified first and repeat offline reads, reviewed group binding corrections, changed and removed credits, concurrent due profile admission, and refresh publication.
 - At 1440 × 900 and 390 × 844, Warner Bros. All → Movies → Series → All → Movies restored the same ordered cards and showed no loading flash in the frame traces. First Movies and Series selection each made one works request, at 2,634 and 922 encoded bytes. Returning to either prepared window made zero works requests. The existing independent availability request was 104 encoded bytes. Direct Series and Nintendo Games visits kept their four and eleven cards. All eight paired views kept the same card identities, order and navigation response sizes without horizontal overflow. Beta first contentful paint varied between the desktop and mobile probes. The controlled benchmarks above cover server timing and work.
 - The guest received 24 public cards with private, no-store caching, no editor or membership state, and a 401 for the saved-list filter. Lab comparisons, traces and replays are in `~/.local/share/anylist-stress-evidence/read-models/studio-326ba71f/`, manifest `0117b7753a46f584fcbc5155785a55a0803bb8d409e32b02d68a6f37273ea771`.
-- Owner inspection. Open [Warner Bros. Pictures on beta](https://beta.anylist.win/studio/tmdb:174), switch **Movies → Series → Movies**, and expect the original movie cards to return in the same order without a loading flash. A refreshed [direct Series link](https://beta.anylist.win/studio/tmdb:174?media_type=series) should open on Series. After explicit approval, record the approval and start [2.8.3 portrait evidence](2.8-contributors.md).
+- The inspection covered [Warner Bros. Pictures on beta](https://beta.anylist.win/studio/tmdb:174), including the **Movies → Series → Movies** switch and [direct Series entry](https://beta.anylist.win/studio/tmdb:174?media_type=series). The approved deployment includes the [filter timing correction at `8b7bd7b9`](#contributor-filter-timing-correction).
+- The owner requested no further work this turn. On resume, start [2.8.3 portrait evidence](2.8-contributors.md) by tracing how the current TMDB and IMDb paths distinguish a verified identity, a confirmed portrait miss and a transient failure. The pulled-forward 2.8.5.1 and 2.8.5.2 performance work remains in progress.
 
 ### 2.8.5.1 Prepared contributor windows pulled forward
 
-**Status** In progress. On 2026-12-07 the owner pulled the prepared first-window work forward independently of the existing milestone order. The earlier Studio inspection has no recorded owner approval.
+**Status** In progress. On 2026-12-07 the owner pulled the prepared first-window work forward independently of the existing milestone order. [Studio inspection was later approved](#2822-studio-revision-and-owner-gate).
 
 - Use the reviewed implementation at `326ba71f` and the saved SQL and browser traces above. The signed-in baseline has one shell statement, 20 first-window statements and six People or five Studio availability statements. Target one SQL statement for the prepared window and required private overlay, and account separately for session, availability and due work.
 - Compare shared Movies and Series work storage with role-specific projections and the independent Games portfolio. Preserve local and saved works immediately, let missing or stale provider inputs refresh under existing budgets, and use mirror revisions as the freshness authority for coverage verified complete.
