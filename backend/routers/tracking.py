@@ -1101,11 +1101,13 @@ async def contributor_details(
     role: PersonCreditRole | None = None,
     include_tab_snapshot: bool = False,
     category_candidates: bool = False,
+    membership_revision: Annotated[str | None, Query(pattern=r'^[0-9]{1,19}:[0-9]{1,19}:[0-9]{1,19}:[01]$')] = None,
 ) -> ContributorPage:
     response.headers['Cache-Control'] = 'private, no-store'
     return await read_contributor_details(db, viewer, kind, contributor_key, media_type=media_type, list_scope=list_scope,
         status=status, page=page, cursor=cursor, source=source, role=role,
-        include_tab_snapshot=include_tab_snapshot, category_candidates=category_candidates)
+        include_tab_snapshot=include_tab_snapshot, category_candidates=category_candidates,
+        membership_revision=membership_revision)
 
 
 async def read_contributor_details(db, viewer, kind, contributor_key, **options) -> ContributorPage:
@@ -1325,18 +1327,21 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
 @reader
 async def profile_list_index(username: str, media_type: ScreenListScope, db: ScreenListDB,
         viewer: ScreenListViewer, response: Response, background_tasks: BackgroundTasks):
-    from core import list_categories, profile_list_read_model
+    from core import list_categories, profile_list_read_model, screen_membership
     from core.screen_list import members
-    user, _ = await profile_access(db, username, viewer)
+    user, owner = await profile_access(db, username, viewer)
+    prepared = profile_list_read_model.enabled()
+    canonical = screen_membership.Snapshot(media_type) if owner and prepared else None
     response.headers['Cache-Control'] = 'private, no-store'
-    if profile_list_read_model.enabled():
+    if prepared:
         show_anime, result = await profile_list_read_model.screen_members(db, background_tasks, user.id, media_type,
-            progress=True, cap=10000)
+            progress=True, cap=10000, canonical=canonical)
     else:
         show_anime, result = await anime_is_visible(db), None
     if result is None:
-        result = await members(db, user.id, media_type, progress=True, cap=10000, show_anime=show_anime)
+        result = await members(db, user.id, media_type, progress=True, cap=10000, show_anime=show_anime, canonical=canonical)
     return {'complete': result is not None, 'results': [row.index_row() for row in result or []],
+        **({'canonical_membership': canonical.payload(show_anime)} if canonical is not None and result is not None else {}),
         'category_presentation': await list_categories.read(db, user.id, domain='screen')}
 
 
@@ -1682,6 +1687,7 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
                  timeline: Annotated[bool, Query()] = False,
                  cursor: Annotated[str | None, Query(max_length=160)] = None,
                  window_target: Annotated[int | None, Query(ge=24, le=96)] = None,
+                 membership_revision: Annotated[str | None, Query(pattern=r'^[0-9]{1,19}:[0-9]{1,19}:[0-9]{1,19}:[01]$')] = None,
                  db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from core.browse import browse_page, browse_window, MOVIE_GENRES, TV_GENRES
     from core.chronological_discovery import upcoming_request
@@ -1690,7 +1696,7 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
         positions=decode_search_cursor(cursor)
     except ValueError:
         raise HTTPException(422,'Invalid search cursor') from None
-    settings = await settings_store.screen_discovery_settings(db, viewer)
+    settings = await settings_store.screen_discovery_settings(db, viewer, membership_revision=membership_revision)
     require_catalog_access(viewer, settings.allow_guests)
     response.headers['Cache-Control'] = 'private, no-store'
     if include_rereleases is None:
@@ -1707,6 +1713,7 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
     try:
         options = dict(term=q.strip(), media_type=media_type, page=page, source=source, cursor=positions, event_view=timeline,
             season_context_size=None,
+            membership_current=settings.membership_current,
             show_anime=settings.show_anime, key=settings.tmdb_key, mdblist_key=settings.mdblist_key, genres=genre_ids,
             start=start.isoformat() if start else None, end=end.isoformat() if end else None,
             status=status, provider=provider, region=region, sort=sort,

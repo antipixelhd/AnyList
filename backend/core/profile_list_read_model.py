@@ -6,17 +6,17 @@ import logging
 import os
 from datetime import datetime
 
-from sqlalchemy import select, text
+from sqlalchemy import literal, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from core import game_profile_list, read_models, screen_list
+from core import game_profile_list, read_models, screen_list, screen_membership
 from core.config import settings
 from core.game_source_cache import session_factory
 from models import GlobalSettings, MediaType, User
 
 
-MOVIE_MEMBERSHIP_SCOPE = 'profile_movie_membership'
-SERIES_MEMBERSHIP_SCOPE = 'profile_series_membership'
+MOVIE_MEMBERSHIP_SCOPE = screen_membership.MOVIE
+SERIES_MEMBERSHIP_SCOPE = screen_membership.SERIES
 GAME_MEMBERSHIP_SCOPE = 'profile_game_membership'
 MAX_PREPARED_MEMBERS = 1000
 MAX_PREPARED_BYTES = 256 * 1024
@@ -49,13 +49,20 @@ def screen_key(owner_id, scope, progress):
                                    f'{scope}:{"progress" if progress else "default"}', 1)
 
 
-async def screen_members(db, background, owner_id, scope, *, progress, cap=None, placements=None, show_anime=None, schedule_build=True):
+async def screen_members(db, background, owner_id, scope, *, progress, cap=None, placements=None, show_anime=None,
+                         schedule_build=True, canonical=None):
     current = read_models.current_document(screen_key(owner_id, scope, progress)).subquery()
-    if show_anime is None:
-        visible = select(GlobalSettings.id).where(GlobalSettings.id == 1, GlobalSettings.show_anime.is_(True)).exists()
-        show_anime, payload = (await db.execute(select(visible, select(current.c.payload).scalar_subquery()))).one()
-    else:
+    if show_anime is not None and canonical is None:
         payload = await db.scalar(select(current.c.payload))
+    else:
+        visible = (select(GlobalSettings.id).where(GlobalSettings.id == 1, GlobalSettings.show_anime.is_(True)).exists()
+                   if show_anime is None else literal(show_anime))
+        query = select(visible, select(current.c.payload).scalar_subquery())
+        if canonical is not None:
+            query = query.add_columns(screen_membership.revision(owner_id))
+        show_anime, payload, *revision = (await db.execute(query)).one()
+        if canonical is not None:
+            canonical.revision = revision[0]
     if payload is None:
         if schedule_build:
             background.add_task(_run_build, db.bind, owner_id, scope, progress)
@@ -63,12 +70,17 @@ async def screen_members(db, background, owner_id, scope, *, progress, cap=None,
     if scope != 'movie':
         if (inputs := payload['inputs']) is None:
             return show_anime, None
-        members = await screen_list.project_members(db, owner_id, decode_inputs(inputs), show_anime=show_anime,
+        decoded = list(decode_inputs(inputs)) if canonical is not None else decode_inputs(inputs)
+        if canonical is not None:
+            canonical.rows = screen_list.canonical_rows(decoded, show_anime=show_anime)
+        members = await screen_list.project_members(db, owner_id, decoded, show_anime=show_anime,
             progress=progress, cap=cap, placements=placements)
         return show_anime, members
     if (rows := payload['members']) is None:
         return show_anime, None
     excluded = set() if show_anime else set(payload['anime_ids'])
+    if canonical is not None:
+        canonical.rows = [(row[0], 'movie', row[2], row[3]) for row in rows if row[0] not in excluded]
     members = []
     for identifier, title, status, score, progress, updated, year, genres, favorite, _, _ in rows:
         if identifier in excluded:

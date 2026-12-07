@@ -27,6 +27,7 @@ import { cancelUiMotion } from "./ui-motion";
 import {readBrowseSections} from './browse-sections';
 import {initializeBrowseMenus} from "./browse-menus";
 import {writeReturnSeed} from './return-view-cache';
+import {applyScreenMembership,viewerMembership} from './viewer-membership';
 
 type Item = BrowseItem & {search_rank?: number};
 type Payload = {
@@ -183,15 +184,29 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
 
   };
   const json = async (path: string, options: RequestInit = {}) => {
-    const response = await fetch(`/api/proxy/tracking/${path}`, options);
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok)
-      throw new Error(
-        typeof body.detail === "string"
-          ? body.detail
-          : "Unable to load titles. Try again.",
-      );
-    return body;
+    const url=new URL(`/api/proxy/tracking/${path}`,location.origin);
+    const scope=url.searchParams.get('media_type')==='series'?'series':'movie';
+    let reuse=path.startsWith('browse?')&&!options.method;
+    for(;;){
+      const owner=document.body.dataset.cacheUser;
+      const snapshot=reuse&&!editorStore.hasPendingWrites()?viewerMembership.screen(owner,scope):undefined;
+      if(snapshot)url.searchParams.set('membership_revision',snapshot.revision);
+      else url.searchParams.delete('membership_revision');
+      const response = await fetch(url, options);
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok)
+        throw new Error(typeof body.detail === "string" ? body.detail : "Unable to load titles. Try again.");
+      if(body.membership_reused){
+        if(!snapshot)throw new Error('Unable to verify your list state. Please try again.');
+        if(snapshot!==viewerMembership.screen(document.body.dataset.cacheUser,scope)||editorStore.hasPendingWrites()){
+          reuse=false;
+          continue;
+        }
+        applyScreenMembership(body.results,snapshot);
+        delete body.membership_reused;
+      }
+      return body;
+    }
   };
   const paintState = paintBrowseCardState;
   const initialItems = new Map<string, Item>(
@@ -209,7 +224,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     if (!item) return;
     if(restored)restoreBrowseItemState(item);
     items.set(card, item);
-    if ('entry' in item) editorStore.seed(item as EditorTitle);
+    if (!item.editorDeferred && 'entry' in item) editorStore.seed(item as EditorTitle);
     if (grid.contains(card)) seen.add(key(item));
     paintState(card, item);
   });
@@ -275,7 +290,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       const card=createBrowseCard(item,template,signal,readyPosters);
       items.set(card, item);
       cards.push(card);
-      if ('entry' in item) editorStore.seed(item as EditorTitle);
+      if (!item.editorDeferred && 'entry' in item) editorStore.seed(item as EditorTitle);
       fragment.append(card);
     }
     if(destination===grid&&field('view').value==='timeline')appendBrowseTimeline(destination,cards,items,sort.value==='upcoming'||field('status').value==='upcoming');

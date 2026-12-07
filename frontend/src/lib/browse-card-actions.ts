@@ -16,6 +16,7 @@ export type BrowseItem = {
   series_title?: string; series_season?: BrowseSeriesSeason;
   list_status?: string | null; score?: number | null; rating_mode?: string;
   favorite?: boolean;
+  editorDeferred?: boolean;
   entry?: Record<string, any> | null; editor_library?: EditorTitle['editor_library'];
 };
 export const sameBrowseTitle = (a: BrowseItem, b: Pick<EditorTitle, 'id' | 'tmdb_id' | 'type'>) =>
@@ -62,6 +63,14 @@ export function bindBrowseCardActions<T extends BrowseItem>(
   onUpdate: (item: T) => void, onError: (message: string) => void,
 ) {
   const titleFor = (item: T) => editorStore.get({...item, entry:item.entry ?? null});
+  const deferredSubject = (item: T) => item.editorDeferred&&item.id&&(item.type==='movie'||item.type==='series')
+    ?{kind:item.type,media_id:item.id} as const:undefined;
+  const loadDeferred = (item:T, subject:NonNullable<ReturnType<typeof deferredSubject>>) => {
+    const cached=editorStore.findSubject(subject);
+    if(cached&&((cached.entry?.status??null)!==(item.list_status??null)||(cached.entry?.score??null)!==(item.score??null)))
+      editorStore.invalidateSubject(subject);
+    return editorStore.loadSubject(subject);
+  };
   document.addEventListener('anylist:game-categories',()=>{
     for(const [card,item] of items)if(item.type==='game')paintBrowseCardState(card,item);
   },{signal});
@@ -92,7 +101,9 @@ export function bindBrowseCardActions<T extends BrowseItem>(
       warmTimer=setTimeout(()=>{
         if(signal.aborted||!card.isConnected||!predictionAllowed())return;
         const image = card.querySelector<HTMLImageElement>('[data-poster]');
-        const title=item.type==='game'?item.id?editorStore.findSubject({kind:'game',catalogue_id:item.id}):undefined:titleFor(item);
+        const deferred=deferredSubject(item);
+        const title=item.type==='game'?item.id?editorStore.findSubject({kind:'game',catalogue_id:item.id}):undefined
+          :deferred?editorStore.findSubject(deferred):titleFor(item);
         if(title)editorStore.warmArtwork(title, image?.currentSrc || image?.src);
       },180);
     }
@@ -121,8 +132,10 @@ export function bindBrowseCardActions<T extends BrowseItem>(
     let wasNew = !item.list_status;
     const saved = (entry: any) => { if (!signal.aborted) document.dispatchEvent(new CustomEvent('anylist:entry-saved', {detail:entry})); };
     try {
-      const game=item.type==='game';if(game)button.disabled=true;
-      const title=game?await gameTitle(item):titleFor(item);
+      const game=item.type==='game';
+      const deferred=deferredSubject(item);
+      if(game||deferred)button.disabled=true;
+      const title=game?await gameTitle(item):deferred?await loadDeferred(item,deferred):titleFor(item);
       wasNew = !title.entry;
       if(signal.aborted)return;
       if(game)editorStore.warmArtwork(title,card.querySelector<HTMLImageElement>('[data-poster]')?.currentSrc);

@@ -1,7 +1,10 @@
+import type {ScreenMembershipPayload} from './viewer-membership';
+
 // Compact wire projection: no notes, artwork, achievements or editor revisions.
 export type ListIndexRow=[number,string,string,number|null,number|null,string|null,string|null,string[],boolean,number|null,number];
 import type {CategoryPresentation} from './list-categories.ts';
-export type ListIndexResponse={category_presentation?:CategoryPresentation;complete:boolean;results:ListIndexRow[]};
+export type ListIndexResponse={category_presentation?:CategoryPresentation;complete:boolean;results:ListIndexRow[];
+  canonical_membership?:ScreenMembershipPayload};
 export type ListState=Record<string,any>;
 export const entryId=(state:ListState):number=>state.subject?.catalogue_id??state.list_id??state.id;
 type Member={id:number;title:string;status:string;score:number|null;progress:number|null;updated:string;year:string|null;genres:string[];favorite:boolean;base:number|null;rank:number;listed:boolean};

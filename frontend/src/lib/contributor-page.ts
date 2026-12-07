@@ -2,6 +2,7 @@ import {mountWorkProgress,workProgress} from './contributor-work-progress';
 import { bindBrowseCardActions, bindBrowseCardTouch, paintBrowseCardState, sameBrowseTitle } from './browse-card-actions';
 import { contributorParams, contributorRequestPath, contributorYear, contributorMediaLabel, contributorCreditScope, filterContributorCategories, workHref, type ContributorPage, type ContributorWork } from './contributor-page-data';
 import { editorStore } from './editor-store';
+import { applyScreenMembership, viewerMembership } from './viewer-membership';
 import { applyResponsiveArtwork } from './responsive-artwork';
 import { prepareBrowsePoster } from './browse-loading';
 import { mountContributorBiography } from './contributor-biography';
@@ -217,7 +218,7 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
       episodes.hidden=data.kind!=='staff'||item.type!=='series'||!item.tmdb_id;
       if(!episodes.hidden)episodes.dataset.series=String(item.tmdb_id);
     }
-    if (item.type !== 'game' && data.list_count !== null && (item.id || item.tmdb_id)) editorStore.seed(item);
+    if (item.type !== 'game' && !item.editorDeferred && data.list_count !== null && (item.id || item.tmdb_id)) editorStore.seed(item);
     paint(card, item);
     const image = card.querySelector<HTMLImageElement>('[data-poster]')!;
     const missingPoster = () => {
@@ -320,18 +321,36 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
     updateEmpty();
   });
   const requestPage=async(path:string,requestSignal:AbortSignal):Promise<ContributorPage>=>{
-    const games=new URLSearchParams(path.split('?')[1]||'').get('media_type')==='game';
+    const target=new URL(path,location.origin);
+    const games=target.searchParams.get('media_type')==='game';
+    let canReuse=!games&&!target.searchParams.has('status')&&
+      (target.searchParams.get('list_scope')??'all')==='all';
     // Wait outside provider/DB work, and discard a private read if a write began
     // during it. This protects full counts and filtered membership as well as
     // individual cards; a partial overlay cannot repair missing filtered rows.
     for(;;){
       if(games)await waitForGameWrites(requestSignal);
       const started=writeVersion;
-      const response=await fetch(path,{signal:requestSignal,cache:'no-store'});
+      const owner=document.body.dataset.cacheUser;
+      const snapshot=canReuse&&!editorStore.hasPendingWrites()?viewerMembership.screen(owner):undefined;
+      if(snapshot)target.searchParams.set('membership_revision',snapshot.revision);
+      else target.searchParams.delete('membership_revision');
+      const response=await fetch(target,{signal:requestSignal,cache:'no-store'});
       if(!response.ok)throw Object.assign(new Error('Unable to load more works. Please try again.'),{status:response.status});
       const next: ContributorPage = await response.json();
       if(requestSignal.aborted)throw new DOMException('Aborted','AbortError');
       if(games&&started!==writeVersion)continue;
+      if(next.membership_work_ids){
+        if(!snapshot)throw new Error('Unable to verify your list state. Please try again.');
+        if(snapshot!==viewerMembership.screen(document.body.dataset.cacheUser)||editorStore.hasPendingWrites()){
+          canReuse=false;
+          continue;
+        }
+        const members=snapshot.members;
+        next.list_count=next.membership_work_ids.reduce((count,id)=>count+Number(!!members.get(id)?.[2]),0);
+        delete next.membership_work_ids;
+        applyScreenMembership(next.works,snapshot);
+      }
       for(const item of next.works)if(item.type==='game'&&item.id)editorStore.invalidateSubject({kind:'game',catalogue_id:item.id});
       return next.category_exclusions?.length ? filterContributorCategories(next) : next;
     }

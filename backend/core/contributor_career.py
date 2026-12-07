@@ -12,7 +12,7 @@ from sqlalchemy.orm import aliased
 
 from core import contributor_evidence as evidence
 from core import contributor_read_model as inputs
-from core import read_models
+from core import read_models, screen_membership
 from core.catalog_search import matches_result_filters
 from core.result_categories import AWARDS_SHOW, EXCLUDABLE_CATEGORIES, default_excluded_categories
 from core.studio_groups import GROUPS, studio_companies, studio_companies_expression, studio_entity_ids, studio_members
@@ -204,7 +204,8 @@ def game_tab_evidence(kind, entity_id, now):
 
 
 @lru_cache(maxsize=64)
-def read_statement(kind, key_namespace, *, role, include_studio_pages, include_tab_snapshot, signed_in, include_games):
+def read_statement(kind, key_namespace, *, role, include_studio_pages, include_tab_snapshot, signed_in, include_games,
+                   check_membership=False):
     from core.contributor_details import contributor_binding, contributor_binding_columns
 
     resolved = contributor_binding(kind, key_namespace,
@@ -232,6 +233,10 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
         views = func.jsonb_build_object(selected, views[selected], type_=JSONB)
     result = func.jsonb_build_object('views', views, 'counts', content['counts'],
         'profile', content['profile'], 'legacy', content['legacy'], type_=JSONB)
+    if check_membership:
+        result = result.op('||', return_type=JSONB)(func.jsonb_build_object(
+            'membership_current', screen_membership.is_current(bindparam('viewer_id', type_=BigInteger),
+                settings.show_anime, bindparam('membership_revision', type_=String))))
     if include_tab_snapshot and kind in ('studio', 'person'):
         from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT
         schema = STUDIO_TAB_SNAPSHOT if kind == 'studio' else TAB_SNAPSHOT
@@ -303,15 +308,17 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
         ).outerjoin(counts, counts.entity_id == entity_id if kind == 'person' else false())
 
 
-async def read(db, kind, route_key, viewer, *, role, studio_pages=(), include_tab_snapshot=False):
+async def read(db, kind, route_key, viewer, *, role, studio_pages=(), include_tab_snapshot=False, membership_revision=None):
     from core.contributor_details import contributor_route_key
     from core.game_access import allowed
 
     namespace, raw_id, native = contributor_route_key(kind, route_key)
     statement = read_statement(kind, namespace, role=role, include_studio_pages=bool(studio_pages),
-        include_tab_snapshot=include_tab_snapshot, signed_in=viewer is not None, include_games=allowed(viewer))
+        include_tab_snapshot=include_tab_snapshot, signed_in=viewer is not None, include_games=allowed(viewer),
+        check_membership=membership_revision is not None)
     row = (await db.execute(statement, {'route_key': raw_id, 'route_native': native, 'observed_at': evidence.now(),
-        'timeline_slots': studio_pages, 'viewer_id': viewer.id if viewer else None})).one_or_none()
+        'timeline_slots': studio_pages, 'viewer_id': viewer.id if viewer else None,
+        'membership_revision': membership_revision})).one_or_none()
     if row is None:
         return None, None
     entity, native, identities, *prepared = row

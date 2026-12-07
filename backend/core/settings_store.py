@@ -29,9 +29,10 @@ class ScreenDiscoverySettings:
     include_rereleases: bool
     tmdb_key: str | None = field(repr=False)
     mdblist_key: str | None = field(repr=False)
+    membership_current: bool = False
 
 
-async def screen_discovery_settings(db: AsyncSession, viewer: User | None) -> ScreenDiscoverySettings:
+async def screen_discovery_settings(db: AsyncSession, viewer: User | None, *, membership_revision=None) -> ScreenDiscoverySettings:
     # The anchor preserves one row for guests and installations without a global settings row.
     anchor = select(literal(1).label('id')).subquery()
     query = (select(GlobalSettings, anchor.c.id).select_from(anchor)
@@ -47,6 +48,10 @@ async def screen_discovery_settings(db: AsyncSession, viewer: User | None) -> Sc
         if load_profile:
             query = query.outerjoin(UserProfileData, UserProfileData.user_id == viewer.id).add_columns(
                 UserProfileData.country, UserProfileData.minimum_movie_runtime, UserProfileData.excluded_categories)
+        if membership_revision:
+            from core.screen_membership import is_current
+            query = query.add_columns(is_current(viewer.id, GlobalSettings.show_anime, membership_revision)
+                                      .label('membership_current'))
     row = (await db.execute(query)).one()
     global_settings = row[0]
     profile_fields = row if load_profile else profile
@@ -62,6 +67,7 @@ async def screen_discovery_settings(db: AsyncSession, viewer: User | None) -> Sc
         # Discovery uses the shared ranking feed first. Personal score refresh uses its own precedence.
         mdblist_key=(global_settings.mdblist_api_key if global_settings else None)
             or (row.user_mdblist_key if viewer else None),
+        membership_current=bool(getattr(row, 'membership_current', False)),
     )
 
 

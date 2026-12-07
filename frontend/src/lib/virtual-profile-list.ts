@@ -3,6 +3,7 @@ import {acceptGameCategories} from './game-category-store.ts';
 import {initializeEntryAnnotations} from './entry-annotations';
 import {editorStore,type EditorTitle} from './editor-store';
 import {ProfileListIndex,entryId,type ListIndexResponse,type ListState} from './profile-list-index';
+import {viewerMembership} from './viewer-membership';
 import {mountListCoverPreview} from './list-cover-preview';
 import {mountListFilterControls} from './list-filter-controls';
 import {profileListQuery} from './profile-list-query';
@@ -323,6 +324,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       const snapshot:ListIndexResponse=await response.json();
       if(signal.aborted||controller.signal.aborted||version!==writeVersion||editorStore.hasPendingWrites())return;
       if(!snapshot.complete){indexDisabled=true;return;}
+      if(snapshot.canonical_membership)viewerMembership.publish(document.body.dataset.cacheUser,snapshot.canonical_membership);
       if(snapshot.category_presentation&&snapshot.category_presentation.revision!==presentationRevision){applyPresentation(snapshot.category_presentation);return;}
       checkedAt=Date.now();
       index.publish(snapshot);
@@ -352,6 +354,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
         const snapshot:ListIndexResponse=await response.json();
         if(!canApply())return;
         if(!snapshot.complete){indexDisabled=true;index.invalidate();reset();return;}
+        if(snapshot.canonical_membership)viewerMembership.publish(document.body.dataset.cacheUser,snapshot.canonical_membership);
         const changes=index.changedRows(snapshot);
         if(adapter.revalidateRow)for(const offset of wanted)for(const id of pageIds(offset)??[]){
           const state=states.get(id);

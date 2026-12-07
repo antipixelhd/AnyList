@@ -36,6 +36,7 @@ export interface ContributorPage {
   birthday: string | null; deathday: string | null; place_of_birth: string | null; department: string | null;
   aliases: string[]; countries: string[]; headquarters: string | null; links: {label:string;href:string}[];
   roles: string[]; works: ContributorWork[]; known_works: number; list_count: number | null;
+  membership_work_ids?: number[];
   role_options?: ('actor' | 'staff')[]; primary_label?: string;
   tab_roles?:import('./contributor-availability').PersonTabRoles;
   tab_domains?:import('./contributor-availability').Domains;

@@ -116,7 +116,7 @@ async def attach_editor_context(db, viewer, results, *, media_rows=None, tracked
                              include_background=media_rows is not None)
 
 
-def apply_editor_context(row, cached, entry, favorite, *, available, desired, include_background):
+def apply_editor_artwork(row, cached, *, include_background):
     if cached:
         row["id"] = cached.id
         background = screen_backdrop(cached)
@@ -127,6 +127,10 @@ def apply_editor_context(row, cached, entry, favorite, *, available, desired, in
             status = background["background_status"]
             row["background_status"] = {key: value for key, value in status.items() if value}
         row["poster"] = row.get("poster") or cached.poster_path
+
+
+def apply_editor_context(row, cached, entry, favorite, *, available, desired, include_background):
+    apply_editor_artwork(row, cached, include_background=include_background)
     row['favorite'] = favorite or bool(entry and entry.favorite)
     row["entry"] = {
         "status": entry.status, "progress": entry.progress,

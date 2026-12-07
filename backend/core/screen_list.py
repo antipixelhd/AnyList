@@ -5,11 +5,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Literal, NamedTuple
 
-from sqlalchemy import Integer, String, and_, any_, case, column, func, literal, or_, select, values
+from sqlalchemy import Integer, String, and_, any_, case, column, func, literal, or_, select, true, values
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import aliased
 
-from core import list_categories, screen_list_facts, season_completion, season_releases, tracking_projection
+from core import list_categories, screen_list_facts, screen_membership, season_completion, season_releases, tracking_projection
 from core.episode_release import EpisodeRelease
 from core.tracking_access import anime_is_visible
 from core.tracking_rules import effective_score
@@ -610,15 +610,17 @@ class Member:
 
 
 async def members(db, user_id, scope: ScreenScope, *, progress=False, cap=None, placements=None, show_anime=None,
-                  anime_ids=None):
+                  anime_ids=None, canonical=None):
     if show_anime is None:
         show_anime = await anime_is_visible(db)
     inputs = await member_inputs(db, user_id, scope, progress=progress, cap=cap,
-                                 include_anime=not show_anime or anime_ids is not None)
+                                 include_anime=not show_anime or anime_ids is not None, canonical=canonical)
     if inputs is None:
         return None
     if anime_ids is not None:
         anime_ids.update(row.id for row, data in inputs if tracking_projection.is_anime_data(data))
+    if canonical is not None:
+        canonical.rows = canonical_rows(inputs, show_anime=show_anime)
     return await project_members(db, user_id, inputs, show_anime=show_anime, progress=progress,
                                  cap=cap, placements=placements)
 
@@ -640,7 +642,12 @@ class MemberInput(NamedTuple):
     favorite: bool
 
 
-async def member_inputs(db, user_id, scope: ScreenScope, *, progress, cap, include_anime, media_ids=None):
+def canonical_rows(inputs, *, show_anime):
+    return [(row.id, row.media_type.value, row.status, effective_score(row.rating_mode, row.manual_score, row.season_scores))
+            for row, data in inputs if show_anime or not tracking_projection.is_anime_data(data)]
+
+
+async def member_inputs(db, user_id, scope: ScreenScope, *, progress, cap, include_anime, media_ids=None, canonical=None):
     metadata = Media.tmdb_data
     anime_keys = ('origin_country', 'production_countries', 'original_language') if include_anime else ()
     history_keys = ('tracking_episode_ids', 'tracking_import_episode_media_ids',
@@ -662,7 +669,16 @@ async def member_inputs(db, user_id, scope: ScreenScope, *, progress, cap, inclu
         query = query.where(Media.id.in_(media_ids))
     if cap is not None:
         query = query.limit(cap + 1)
-    rows = (await db.execute(query)).all()
+    if canonical is not None:
+        # Preserve the revision for an empty list without a separate round trip.
+        snapshot = select(screen_membership.revision(user_id).label('membership_revision')).subquery()
+        inputs = query.lateral()
+        result = (await db.execute(select(*inputs.c, snapshot.c.membership_revision)
+            .select_from(snapshot.outerjoin(inputs, true())).order_by(inputs.c.title, inputs.c.id))).all()
+        canonical.revision = result[0].membership_revision
+        rows = [row for row in result if row.id is not None]
+    else:
+        rows = (await db.execute(query)).all()
     # A capped result is never represented as a complete local index.
     if cap is not None and len(rows) > cap:
         return None

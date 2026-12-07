@@ -604,11 +604,16 @@ async def resolve_contributor(db, kind, key, *, include_identities=False):
     return (entity, native, [SimpleNamespace(**identity) for identity in identities or ()]) if include_identities else (entity, native)
 
 
-async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scope="all", status="", page=1, cursor=None, source="", sharing=False, role=None, include_tab_snapshot=False, category_candidates=False):
+async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scope="all", status="", page=1, cursor=None,
+                           source="", sharing=False, role=None, include_tab_snapshot=False, category_candidates=False,
+                           membership_revision=None):
     from core.game_access import allowed, require
+    from core.screen_membership import bounded_work_ids
     if media_type == 'game':
         require(viewer)
     games = media_type == "game"
+    if not viewer or games or list_scope != 'all' or status:
+        membership_revision = None
     unified = kind == "person"
     appearance_revision = None
     if cursor and not games:
@@ -625,7 +630,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     prepared = None
     if use_career:
         resolved, prepared = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
-                                                           include_tab_snapshot=include_tab_snapshot)
+            include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision)
     else:
         resolved = await resolve_contributor(db, kind, key, include_identities=True)
     if resolved is None:
@@ -637,7 +642,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         identity = entity.id if entity else None
         if prepared is None and not cursor and await contributor_career.build(db, kind, identity, native):
             resolved, prepared = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
-                                                               include_tab_snapshot=include_tab_snapshot)
+                include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision)
             if resolved is None:
                 return None
             entity, native, identities = resolved
@@ -844,6 +849,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             await db.commit()
     game_result = None
     client_categories = {}
+    reused_membership = {}
     if games:
         from core.game_contributor_works import works_page
         game_result = await works_page(db, viewer, entity.id if entity else None, kind,
@@ -880,7 +886,8 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             if snapshot_exclusions:
                 all_known = await exclude_provider_categories(db, all_known, snapshot_exclusions)
         streams_provider = bool(provider_timeline and native and (provider_key or saved_pages) and profile)
-        combined_window = bool(viewer and not streams_provider)
+        known_ids = bounded_work_ids(all_known) if career and career.get('membership_current') else None
+        combined_window = bool(viewer and not streams_provider and known_ids is None)
         deferred_membership = bool(viewer and streams_provider and list_scope == 'all')
         roles = sorted({role for row in all_known for role in row["roles"]}, key=lambda role: (role_order(role), role))
         share_summary = None
@@ -903,7 +910,9 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             share_summary = {'movies':sum(row['type']=='movie' for row in share_rows),
                 'series':sum(row['type']=='series' for row in share_rows),
                 'background':latest.get('backdrop') or latest.get('poster')}
-        if not combined_window and not deferred_membership:
+        if known_ids is not None:
+            list_count = None
+        elif not combined_window and not deferred_membership:
             await attach_list_membership(db, viewer, all_known)
             list_count = sum(bool(r.get('list_status')) for r in all_known) if viewer else None
         filtered = [r for r in all_known if (media_type == 'all' or r['type'] == media_type)
@@ -950,7 +959,9 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 if cursor:
                     raise RuntimeError("Unable to load more studio works") from None
                 notice = SAVED_INFORMATION
-        if deferred_membership:
+        if known_ids is not None and all(work.get('id') for work in works):
+            reused_membership = {'membership_work_ids': known_ids}
+        elif deferred_membership:
             list_count = await read_timeline_editor(db, viewer, all_known, works)
         elif not combined_window:
             await attach_contributor_editor_context(db, viewer, works)
@@ -1002,7 +1013,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             prepared_tabs=(career['tabs'] or {}) if career is not None and 'tabs' in career else None,
             prepared_screen=prepared_screen,screen_current=bool(prepared_screen and provider_tabs.keys()>=prepared_screen.keys()),
             game_evidence=career.get('game_tabs') if career is not None else None)
-    return {"kind": kind, "key": resolved_key, "name": name, **tabs, **client_categories,
+    return {"kind": kind, "key": resolved_key, "name": name, **tabs, **client_categories, **reused_membership,
         **({'role_options': role_options, 'primary_label': primary_label} if unified else {}),
         "banner": banner,
         "image": profile_image,

@@ -801,6 +801,7 @@ async def browse_page(
     event_view=False,
     attach_context=True,
     context_media=None,
+    membership_current=False,
     season_context_size=0,
     ranked_limit=PAGE_SIZE,
     **filters,
@@ -964,12 +965,11 @@ async def browse_page(
             row["id"] = row.get("id") or mapping.get(row["tmdb_id"])
     for row in results:
         row.update(list_status=None, score=None, rating_mode="manual")
-    from core.tracking_editor import attach_editor_context
     context_rows = known if remote is not None else [media for media in rows if any(row.get('id') == media.id for row in results)]
     if context_media is not None:
         context_media.update((media.id, media) for media in context_rows)
-    if attach_context:
-        await attach_editor_context(db, viewer, results, media_rows=context_rows)
+    membership_reused = attach_context and await attach_browse_editor(
+        db, viewer, results, context_rows, membership_current=membership_current)
     media_by_id = {media.id: media for media in context_rows} if term or show_season else {}
     remote_by_id = {item['id']: item for item in items} if remote is not None and (term or show_season) else {}
     if term:
@@ -998,13 +998,26 @@ async def browse_page(
         "source": source,
         "notice": notice,
         "partial": remote.get('partial', False) if remote else False,
+        **({'membership_reused': True} if membership_reused else {}),
     }
 
 
-async def browse_window(db, viewer, *, target, disconnected, **options):
+async def attach_browse_editor(db, viewer, results, media_rows, *, membership_current):
+    from core.tracking_editor import apply_editor_artwork, attach_editor_context
+
+    if membership_current and results:
+        by_id = {media.id: media for media in media_rows}
+        if all(row.get('id') in by_id for row in results):
+            for row in results:
+                apply_editor_artwork(row, by_id[row['id']], include_background=True)
+            return True
+    await attach_editor_context(db, viewer, results, media_rows=media_rows)
+    return False
+
+
+async def browse_window(db, viewer, *, target, disconnected, membership_current=False, **options):
     """Deliver the same ordered viewport with one viewer-context read."""
     from core.browse_cursor import decode_search_cursor
-    from core.tracking_editor import attach_editor_context
 
     if await disconnected():
         return None
@@ -1043,10 +1056,11 @@ async def browse_window(db, viewer, *, target, disconnected, **options):
             await db.refresh(viewer, ['id'])
         ids = {row['id'] for row in results if row.get('id')}
         media_by_id = {media.id: media for media in await db.scalars(select(Media).where(Media.id.in_(ids)))} if ids else {}
-    await attach_editor_context(db, viewer, results,
-                                media_rows=[media_by_id[identity] for identity in
-                                            dict.fromkeys(row.get('id') for row in results) if identity in media_by_id])
-    return {**last, 'results': results, 'notice': notice, 'windowed': True, 'window_incomplete': incomplete}
+    media_rows = [media_by_id[identity] for identity in
+                  dict.fromkeys(row.get('id') for row in results) if identity in media_by_id]
+    reused = await attach_browse_editor(db, viewer, results, media_rows, membership_current=membership_current)
+    return {**last, 'results': results, 'notice': notice, 'windowed': True, 'window_incomplete': incomplete,
+            **({'membership_reused': True} if reused else {})}
 
 
 async def local_providers(db, region):

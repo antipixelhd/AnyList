@@ -319,7 +319,12 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
                     root = self.root.rsplit('/', 1)[0]
                     response = await self.client.get(f'{root}/{scope}/index')
                     self.assertEqual(response.status_code, 200, response.text)
-                    rows = {r[0]: r for r in response.json()['results']}
+                    index = response.json()
+                    rows = {r[0]: r for r in index['results']}
+                    canonical = {r[0]: r[1:] for r in index['canonical_membership']['rows']}
+                    self.assertEqual(canonical[old_id], ['series', 'watching', None])
+                    self.assertEqual(canonical[dvd_id], ['series', 'watching', None])
+                    self.assertNotIn(season_id(dvd_id, 3), canonical)
                     self.assertEqual(rows[season_id(dvd_id, 3)][2:5], ['watching', None, 1])
                     if not imported:
                         self.assertEqual(rows[season_id(old_id, 1)][2:5],

@@ -117,6 +117,7 @@ class ContributorPage(BaseModel):
     works: list[ContributorWork]
     known_works: int
     list_count: int | None = None
+    membership_work_ids: list[int] | None = Field(default=None, exclude_if=lambda value: value is None)
     total: int | None = None
     page: int
     has_more: bool

@@ -11,9 +11,9 @@ from httpx import HTTPStatusError, Request, Response
 from sqlalchemy import event, func, select, update
 
 import test_statistics_pg as fixture
-from core.contributor_evidence import evidence_key, now as evidence_now
+from core.contributor_evidence import company_profile_key, evidence_key, now as evidence_now
 from core.read_models import DocumentKey, read_document
-from migrations.versions import mt108_read_model_foundation, mt132_screen_contributor_credits
+from migrations.versions import mt108_read_model_foundation, mt116_movie_list_read_model, mt117_profile_list_inputs, mt132_screen_contributor_credits
 from models import GlobalSettings, Media, User
 from models.base import MediaType
 from models.catalogue import CatalogueCredit, CatalogueEntity, CatalogueIdentity, ContributorEvidence
@@ -22,6 +22,74 @@ from models.tracking import TrackedEntry
 
 @unittest.skipUnless(fixture.URL, "Requires explicit disposable statistics PostgreSQL")
 class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_owner_membership_reuses_one_snapshot_for_people_studios_and_browse(self):
+        def migrate(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                mt116_movie_list_read_model.upgrade()
+                mt117_profile_list_inputs.upgrade()
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
+        async with self.Session.begin() as db:
+            media = await db.get(Media, self.media_id)
+            media.tmdb_data = {**media.tmdb_data, 'vote_count': 500, 'popularity': 80}
+            media.poster_path = '/poster.jpg'
+            key, config = company_profile_key(99)
+            db.add(ContributorEvidence(kind=key[0], native_id=key[1], variant=key[2], config=config,
+                payload={'complete': True, 'company_profile': {'id': 99, 'name': 'Fixture Studio'}},
+                expires_at=evidence_now() + timedelta(days=1)))
+        await self.login()
+        profile = f'/tracking/profile/{self.viewer.username}/all/index'
+        with patch('core.profile_list_read_model.enabled', return_value=True):
+            first = await self.client.get(profile)
+            self.assertEqual(first.status_code, 200, first.text)
+            index = first.json()['canonical_membership']
+            self.assertEqual(index['rows'], [[self.media_id, 'movie', 'completed', 8]])
+            self.assertEqual((await self.client.get(profile)).json()['canonical_membership'], index)
+            cases = (
+                (f'/tracking/contributors/person/catalogue:{self.person_id}', {'role': 'actor'}),
+                (f'/tracking/contributors/studio/catalogue:{self.studio_id}', {'source': 'local'}),
+                ('/tracking/browse', {'source': 'local', 'q': 'Fixture movie', 'unfiltered': 'true'}),
+            )
+            for path, query in cases:
+                await self.client.get(path, params=query)  # Build the public document.
+                reads = []
+                def capture(conn, cursor, statement, params, context, many):
+                    if statement.lstrip().startswith(('SELECT', 'WITH')):
+                        reads.append(statement)
+                event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+                try:
+                    normal = await self.client.get(path, params=query)
+                    baseline = len(reads)
+                    reads.clear()
+                    slim = await self.client.get(path, params={**query, 'membership_revision': index['revision']})
+                    saved = baseline - len(reads)
+                finally:
+                    event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+                self.assertEqual(slim.status_code, 200, slim.text)
+                old, new = normal.json(), slim.json()
+                if 'works' in new:
+                    self.assertIn('membership_work_ids', new, (path, new))
+                    self.assertEqual(new['membership_work_ids'], [self.media_id])
+                    self.assertEqual(new['works'][0]['key'], old['works'][0]['key'])
+                    self.assertEqual(old['works'][0]['list_status'], 'completed')
+                    self.assertIsNone(new['works'][0]['entry'])
+                    self.assertEqual(saved, 1)
+                else:
+                    self.assertTrue(new['membership_reused'])
+                    self.assertEqual(new['results'][0]['id'], old['results'][0]['id'])
+                    self.assertEqual(new['results'][0]['backdrop'], old['results'][0]['backdrop'])
+                    self.assertEqual(old['results'][0]['list_status'], 'completed')
+                    self.assertGreaterEqual(saved, 1)
+            async with self.Session.begin() as db:
+                await db.execute(update(TrackedEntry).values(status='paused').where(TrackedEntry.user_id == self.user_id))
+            for path, query in cases:
+                stale = (await self.client.get(path, params={**query, 'membership_revision': index['revision']})).json()
+                self.assertNotIn('membership_work_ids', stale)
+                self.assertNotIn('membership_reused', stale)
+                self.assertEqual((stale.get('works') or stale['results'])[0]['list_status'], 'paused')
+            self.viewer = None
+            self.assertNotIn('canonical_membership', (await self.client.get(profile)).json())
+
     async def test_person_defaults_to_known_department_then_distinct_work_count(self):
         async with self.Session() as db:
             person = await db.get(CatalogueEntity, self.person_id)
