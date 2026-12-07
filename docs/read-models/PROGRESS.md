@@ -993,6 +993,16 @@
 - [Implementation `0a2d4dc6`](https://github.com/antipixelhd/AnyList/commit/0a2d4dc6) [deployed](https://github.com/antipixelhd/AnyList/actions/runs/47822634529) with both services active and no schema change. Signed-in [Warner Bros. Pictures](https://beta.anylist.win/studio/tmdb:174) showed the same ordered cards across 1440 and 390 pixels for All (24), Movies (24) and Series (4). All six opens skipped availability and had no horizontal overflow.
 - The signed-in route trace, benchmark and deploy evidence are archived at `~/.local/share/anylist-stress-evidence/read-models/studio-four-0a2d4dc6/`, manifest `49ac713f4fee96b08a57349f16d8849798353eac26e1f3ae0c9c94dfad65013b`. Next action is to measure a contributor page-context entry point with same-statement canonical resolution and a compact current viewer revision.
 
+#### Combined contributor page context
+
+**Status** In progress under 2.8.5.1. Combined route verified on disposable PostgreSQL. Beta deployment pending.
+
+- Use the authenticated title-detail precedent for People and Studio. The combined endpoint validates the session, reuses the compact viewer revision, and loads the first works response with that same authorized viewer. The SSR route consumes the bundled result. The public route, API clients and tab continuation still use the existing works endpoint.
+- Preserve the selected Screen or Games domain, contributor role, list scope and cursor on direct links. Use the tracking preferences already loaded by page context for an implicit media domain. Return contributor errors independently of the authorized page context.
+- The signed-in warm journey falls from five reads to four for both tested page types. One statement loads session and page context, one resolves canonical identity, one loads prepared content and one attaches viewer list/editor state. Both arms have zero settled writes and zero availability requests. The short response for a matching viewer revision still supplies the current works and omits the already-held settings, preferences and profile.
+- Nine contributor tests, three existing page-context tests and 26 focused frontend tests passed. Astro check, scoped Ruff and whitespace passed. All 36 paired work benchmark identities and payload sizes matched.
+- Next action is to deploy and verify the combined endpoint on signed-in beta People and Studio. After this checkpoint, measure a prepared query that resolves canonical identity in the content statement, and then compare revision-checked list membership and editor cache reuse under 2.8.5.2.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.

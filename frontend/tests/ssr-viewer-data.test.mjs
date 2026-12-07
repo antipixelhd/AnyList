@@ -119,6 +119,30 @@ test('signed-in details reuse their current context and keep title data scoped t
   }
 });
 
+test('signed-in contributor pages use one combined response with route-specific query parameters',async()=>{
+  const calls=[];
+  const auth={
+    contributorPageContext:async(token,kind,key,params,revision)=>{
+      calls.push([kind,key,Object.fromEntries(params),revision]);
+      const contributor={status_code:200,data:{key}};
+      return revision === 'contributor-revision'
+        ? {user:{id:42},profile:null,preferences:null,settings:null,viewer_revision:revision,contributor}
+        : fullContext(42,{viewer_revision:'contributor-revision',contributor});
+    },
+    pageContext:async()=>assert.fail('separate page context'),me:async()=>assert.fail('separate session check'),
+  };
+  for(const [path,kind,key,params,revision] of [
+    ['/actors/77?domain=movies-series','person','tmdb:77',{media_type:'all',role:'actor'},undefined],
+    ['/person/tmdb%3A77?role=staff&media_type=series','person','tmdb:77',{media_type:'series',role:'staff'},'contributor-revision'],
+    ['/studio/catalogue:92?role=actor&list_scope=in','studio','catalogue:92',{list_scope:'in'},'contributor-revision'],
+  ]){
+    const url=new URL(path,'https://example.test');
+    const result=await resolveViewerContext(auth,'contributor-fixture',{url,pathname:url.pathname,isStaticAsset:false});
+    assert.deepEqual(calls.shift(),[kind,key,params,revision]);
+    assert.deepEqual(result.pageContext.contributor.data,{key});
+  }
+});
+
 test('a rejected detail session skips fallback while an unavailable combined route can use normal delivery',async()=>{
   const request={pathname:'/title/1',isStaticAsset:false};
   let pageReads=0;

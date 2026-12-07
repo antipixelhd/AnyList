@@ -2,10 +2,12 @@ import {createHash} from 'node:crypto';
 import {gameStatsQuery} from './game-statistics-data.ts';
 import {profilePanelKey} from './profile-panel.ts';
 import {localMediaId} from './media-detail-data.ts';
+import {metadataKey} from './catalogue-key.ts';
+import {initialContributorParams} from './contributor-page-data.ts';
 import type {PageContext, ViewerContextResponse} from './api';
 
 type ViewerAuth = Pick<typeof import('./api').api.auth, 'me' | 'pageContext' | 'statisticsPageContext'> &
-  Partial<Pick<typeof import('./api').api.auth, 'detailPageContext'>>;
+  Partial<Pick<typeof import('./api').api.auth, 'detailPageContext' | 'contributorPageContext'>>;
 type PageRequest = {pathname: string; url?: URL; isStaticAsset: boolean; profilePanel?: boolean; reload?: boolean; deviceCountry?: string};
 const AUTH_REDIRECTS = new Set(['/login', '/register', '/logout']);
 const CONTEXT_TTL_MS = 60_000;
@@ -100,6 +102,15 @@ async function readViewerContext(
       kind === 'game' ? request.deviceCountry : undefined,
       kind === 'game' && request.url ? request.url.searchParams.get('tab') === 'requirements' : undefined).catch(recover);
     const context = response?.detail && restore(response);
+    if (context) return {user:context.user, pageContext:context};
+  }
+  const contributor = /^\/(person|actors|studio)\/([^/]+)\/?$/.exec(request.pathname);
+  const contributorKey = metadataKey(contributor?.[2]);
+  if (contributor && contributorKey && request.url && auth.contributorPageContext) {
+    const kind = contributor[1] === 'studio' ? 'studio' : 'person';
+    const params = initialContributorParams(request.url.searchParams, true, contributor[1] === 'actors' ? 'actor' : kind);
+    const response = await auth.contributorPageContext(token, kind, contributorKey, params, cached?.revision).catch(recover);
+    const context = response?.contributor && restore(response);
     if (context) return {user:context.user, pageContext:context};
   }
   if(request.url&&(route?.key==='stats'||route?.key==='stats/games')){

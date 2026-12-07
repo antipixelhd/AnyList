@@ -1102,20 +1102,23 @@ async def contributor_details(
     include_tab_snapshot: bool = False,
     category_candidates: bool = False,
 ) -> ContributorPage:
+    response.headers['Cache-Control'] = 'private, no-store'
+    return await read_contributor_details(db, viewer, kind, contributor_key, media_type=media_type, list_scope=list_scope,
+        status=status, page=page, cursor=cursor, source=source, role=role,
+        include_tab_snapshot=include_tab_snapshot, category_candidates=category_candidates)
+
+
+async def read_contributor_details(db, viewer, kind, contributor_key, **options) -> ContributorPage:
     from core.contributor_details import contributor_page
     from core.game_contributor_works import GameWorksChanged
 
     await catalog_access(db, viewer)
     if int(contributor_key.split(':')[1]) > 2147483647:
         raise HTTPException(422, 'Invalid contributor identifier')
-    if not viewer and (list_scope != 'all' or status):
+    if not viewer and (options.get('list_scope', 'all') != 'all' or options.get('status')):
         raise HTTPException(401, 'Sign in to filter your list')
-    response.headers['Cache-Control'] = 'private, no-store'
     try:
-        result = await contributor_page(db, viewer, kind=kind, key=contributor_key,
-                                        media_type=media_type, list_scope=list_scope, status=status,
-                                        page=page, cursor=cursor, source=source, role=role,
-                                        include_tab_snapshot=include_tab_snapshot, category_candidates=category_candidates)
+        result = await contributor_page(db, viewer, kind=kind, key=contributor_key, **options)
     except GameWorksChanged:
         raise HTTPException(409, 'Game works changed. Refresh the works to continue.') from None
     except ValueError:

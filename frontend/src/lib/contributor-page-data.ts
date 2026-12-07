@@ -68,6 +68,13 @@ export function contributorParams(search: URLSearchParams, signedIn: boolean) {
   if (search.get('source') === 'local' || search.get('source') === 'provider') params.set('source', search.get('source')!);
   return params;
 }
+export function initialContributorParams(search: URLSearchParams, signedIn: boolean, kind: 'person' | 'actor' | 'studio') {
+  const params = contributorParams(search, signedIn);
+  if (search.get('domain') === 'movies-series' && !params.has('media_type')) params.set('media_type', 'all');
+  if (kind === 'actor' && !params.has('role')) params.set('role', 'actor');
+  if (kind === 'studio') params.delete('role');
+  return params;
+}
 export function contributorRequestPath(endpoint: string, query: URLSearchParams, categoryCandidates = false) {
   const params = new URLSearchParams(query);
   params.set('media_type', params.get('media_type') || 'all');

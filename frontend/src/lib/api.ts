@@ -678,6 +678,7 @@ export type PageContext = {
     data: import('./stats-overview-data').OverviewResponse | import('./game-statistics-data').GameStatsResponse | null;
   };
   detail?: {status_code: number; data: Record<string, any> | null};
+  contributor?: {status_code: number; data: import('./contributor-page-data').ContributorPage | null};
 };
 
 export type PageDisplaySettings = Pick<UserSettings, 'blur_explicit' | 'time_format_24h' |
@@ -721,6 +722,9 @@ export const api = {
         {...params, reuse_viewer: true}, token),
     detailPageContext: (token: string, kind: 'title' | 'game', id: number, revision?: string, country?: string, includeRequirements?: boolean) =>
       get<ViewerContextResponse>(`/auth/page-context/detail/${kind}/${id}`, {viewer_revision: revision, country, include_requirements: includeRequirements}, token),
+    contributorPageContext: (token: string, kind: 'person' | 'studio', key: string, query: URLSearchParams, revision?: string) =>
+      get<ViewerContextResponse>(`/auth/page-context/contributor/${kind}/${encodeURIComponent(key)}`,
+        {...Object.fromEntries(query), viewer_revision: revision}, token),
     devicePending: (userCode: string, token: string) =>
       get<DevicePending>("/auth/device/pending", { user_code: userCode }, token),
     deviceGrants: (token: string) =>

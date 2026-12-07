@@ -27,6 +27,7 @@ from models.users import User, UserSettings, TotpBackupCode
 from models.global_settings import GlobalSettings
 from models.profile import UserProfileData
 from models.connections import MediaServerConnection
+from models.tracking import TrackingPreferences
 from models.scrobble_connection import ScrobbleConnection
 from models.email_activation import EmailActivation
 from models.password_reset import PasswordResetToken
@@ -50,6 +51,7 @@ from core.limiter import limiter
 from core.backup import restore_backup
 from core.nuvio import NuvioAPIError, parse_profile_id
 import schemas
+from schemas_contributors import ContributorMediaScope, ContributorPage, ListScope, PersonCreditRole
 from schemas_game_statistics import GameStatsResponse, GameStatsSection, GameStatsSort
 from schemas_statistics import MediaScope, OverviewResponse
 from dependencies import get_current_user, invalid_session, strict_session_claims, _work_user, DEVICE_TOKEN_TYPE, oauth2_scheme
@@ -438,6 +440,15 @@ class DetailPageContext(PageContext):
     detail: DetailPageData
 
 
+class ContributorPageData(BaseModel):
+    status_code: int
+    data: ContributorPage | None
+
+
+class ContributorPageContext(PageContext):
+    contributor: ContributorPageData
+
+
 @router.get('/page-context', response_model=PageContext)
 async def page_context(
     db: Annotated[AsyncSession, Depends(get_db, scope='function')],
@@ -450,7 +461,7 @@ async def page_context(
     viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
 ) -> PageContext:
     response.headers['Cache-Control'] = 'private, no-store'
-    context, _ = await _page_context(db, strict_session_claims(token), include_notifications,
+    context, _, _ = await _page_context(db, strict_session_claims(token), include_notifications,
                                      include_library_availability, library_profile, reuse_viewer, viewer_revision)
     return context
 
@@ -472,7 +483,7 @@ async def detail_page_context(
     from routers import catalogue, tracking
 
     response.headers['Cache-Control'] = 'private, no-store'
-    context, viewer = await _page_context(db, strict_session_claims(token), True, kind == 'title',
+    context, viewer, _ = await _page_context(db, strict_session_claims(token), True, kind == 'title',
                                           None, True, viewer_revision)
     try:
         if kind == 'title':
@@ -494,6 +505,38 @@ async def detail_page_context(
     return DetailPageContext(**dict(context), detail=detail)
 
 
+@router.get('/page-context/contributor/{kind}/{contributor_key}', response_model=ContributorPageContext)
+async def contributor_page_context(
+    kind: Literal['person', 'studio'],
+    contributor_key: Annotated[str, Path(pattern=r'^(catalogue|tmdb):[1-9][0-9]{0,9}$')],
+    db: Annotated[AsyncSession, Depends(get_db, scope='function')],
+    token: Annotated[str, Depends(oauth2_scheme)],
+    response: Response,
+    viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
+    media_type: ContributorMediaScope | None = None,
+    list_scope: ListScope = 'all',
+    page: Annotated[int, Query(ge=1, le=500)] = 1,
+    cursor: Annotated[str | None, Query(max_length=400)] = None,
+    source: Literal['', 'local', 'provider'] = '',
+    role: PersonCreditRole | None = None,
+) -> ContributorPageContext:
+    from core.game_access import allowed
+    from routers.tracking import read_contributor_details
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    context, viewer, prefs = await _page_context(db, strict_session_claims(token), True, False, None, True, viewer_revision)
+    if media_type is None:
+        media_type = 'game' if allowed(viewer) and prefs and not prefs.show_movies_series and prefs.show_games else 'all'
+    try:
+        data = await read_contributor_details(db, viewer, kind, contributor_key, media_type=media_type,
+            list_scope=list_scope, page=page, cursor=cursor, source=source, role=role,
+            include_tab_snapshot=True, category_candidates=media_type != 'game')
+        contributor = ContributorPageData(status_code=200, data=data)
+    except HTTPException as error:
+        contributor = ContributorPageData(status_code=error.status_code, data=None)
+    return ContributorPageContext(**dict(context), contributor=contributor)
+
+
 @router.get('/page-context/statistics/{username}', response_model=StatisticsPageContext)
 async def statistics_page_context(
     username: str,
@@ -512,7 +555,7 @@ async def statistics_page_context(
     from core import game_access, game_statistics, statistics_snapshots
 
     response.headers['Cache-Control'] = 'private, no-store'
-    context, current_user = await _page_context(db, strict_session_claims(token), include_notifications,
+    context, current_user, _ = await _page_context(db, strict_session_claims(token), include_notifications,
                                                 False, username if include_library_availability else None,
                                                 reuse_viewer, viewer_revision)
     try:
@@ -535,11 +578,10 @@ async def _page_context(
     db: AsyncSession, session: tuple[int, int], include_notifications: bool,
     include_library_availability: bool, library_profile: str | None,
     reuse_viewer: bool, known_revision: str | None,
-) -> tuple[PageContext, User]:
+) -> tuple[PageContext, User, TrackingPreferences | None]:
     from core.notification_feed import NotificationSources, notification_feed, notification_source_columns
     from core.profile_images import configured_background_url
     from core.viewer_preferences import preference_data
-    from models.tracking import TrackingPreferences
 
     user_id, session_version = session
     query = (select(User, UserSettings, TrackingPreferences, GlobalSettings)
@@ -624,8 +666,8 @@ async def _page_context(
             current_user = (await db.execute(query)).one_or_none()
             if current_user is None:
                 raise invalid_session()
-            current_user = current_user[0]
-    return result, current_user
+            current_user, _, prefs, *_ = current_user
+    return result, current_user, prefs
 
 @router.delete("/me")
 async def delete_user_me(

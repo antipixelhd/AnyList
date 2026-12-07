@@ -543,6 +543,36 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             self.assertEqual((await read_document(db, key, allow_stale=False)).revision, saved.revision)
 
+    async def test_combined_contributor_context_reuses_current_viewer_and_matches_the_route(self):
+        from core.security import create_session_token
+        from models.users import UserSettings
+        from routers.auth import router as auth_router
+
+        await self.login()
+        async with self.Session() as db:
+            db.add(UserSettings(user_id=self.user_id))
+            await db.commit()
+        self.app.include_router(auth_router, prefix='/auth')
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.viewer)
+        path = f'/auth/page-context/contributor/studio/catalogue:{self.studio_id}'
+        params = {'media_type':'movie','source':'local'}
+        expected = await self.request('studio', f'catalogue:{self.studio_id}', **params,
+                                      include_tab_snapshot='true', category_candidates='true')
+        first = await self.client.get(path, params=params)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.headers['cache-control'], 'private, no-store')
+        data = first.json()
+        self.assertEqual(data['contributor']['data'], expected.json())
+        self.assertTrue(data['viewer_revision'])
+        reused = (await self.client.get(path, params={**params,'viewer_revision':data['viewer_revision']})).json()
+        self.assertIsNone(reused['profile'])
+        self.assertEqual(reused['contributor'], data['contributor'])
+        missing = (await self.client.get('/auth/page-context/contributor/studio/catalogue:2147483647')).json()
+        self.assertEqual(missing['contributor']['status_code'], 404)
+        self.assertEqual(missing['user']['id'], self.user_id)
+        denied = await self.client.get(path, headers={'Authorization':'Bearer invalid'})
+        self.assertEqual(denied.status_code, 401)
+
     async def test_prepared_tabs_verify_both_contributor_kinds_and_expire_unknown_domains(self):
         from core.contributor_availability import movie_job
         from core.contributor_read_model import remember_company_profile, remember_person_profile
