@@ -888,14 +888,16 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             if snapshot_exclusions:
                 all_known = await exclude_provider_categories(db, all_known, snapshot_exclusions)
         streams_provider = bool(provider_timeline and native and (provider_key or saved_pages) and profile)
+        unbound = bool(career and (career.get('membership_unbound') or {}).get(kind))
         known_ids = None
         if career and career.get('membership_current'):
-            unbound = (career.get('membership_unbound') or {}).get(kind)
             known_ids = bounded_work_ids(all_known, allow_unbound=unbound and not streams_provider)
         library_available = career.get('unbound_library_available') if career else None
         empty_membership = bool(viewer and not streams_provider and library_available is not None
                                 and (career.get('membership_empty') or {}).get(kind))
-        combined_window = bool(viewer and not streams_provider and known_ids is None and not empty_membership)
+        private_window = bool(viewer and not streams_provider and known_ids is None and not empty_membership)
+        compact_window = private_window and unbound and list_scope == 'all' and not status
+        combined_window = private_window and not compact_window
         deferred_membership = bool(viewer and streams_provider and list_scope == 'all')
         roles = sorted({role for row in all_known for role in row["roles"]}, key=lambda role: (role_order(role), role))
         share_summary = None
@@ -922,7 +924,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             list_count = 0
         elif known_ids is not None:
             list_count = None
-        elif not combined_window and not deferred_membership:
+        elif not private_window and not deferred_membership:
             await attach_list_membership(db, viewer, all_known)
             list_count = sum(bool(r.get('list_status')) for r in all_known) if viewer else None
         filtered = [r for r in all_known if (media_type == 'all' or r['type'] == media_type)
@@ -941,7 +943,8 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         if combined_window:
             ordered = filtered if media_type == 'all' else filtered + [r for r in all_known if r['type'] != media_type]
             works, list_count, total, has_more, has_series = await read_window(
-                db, viewer, ordered, media_type=media_type, list_scope=list_scope, status=status, page=page, page_size=PAGE_SIZE)
+                db, viewer, ordered, media_type=media_type, list_scope=list_scope, status=status, page=page,
+                page_size=PAGE_SIZE, local_only=unbound and list_scope == 'in')
             if not has_series:
                 appearance_revision = requested_appearance_revision
         else:
@@ -975,8 +978,8 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             for work in works:
                 apply_editor_context(work, None, None, False, available=library_available, desired=False,
                                      include_background=False)
-        elif deferred_membership:
-            list_count = await read_timeline_editor(db, viewer, all_known, works)
+        elif compact_window or deferred_membership:
+            list_count = await read_timeline_editor(db, viewer, all_known, works, local_only=compact_window)
         elif not combined_window:
             await attach_contributor_editor_context(db, viewer, works)
         if category_candidates and runtime_eligible and exclusions and result_source == 'local' and list_scope == 'all' and not status:

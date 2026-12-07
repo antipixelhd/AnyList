@@ -1,43 +1,55 @@
 """Screen credit window selection and private card output for the current viewer."""
 
 from sqlalchemy import Integer, String, and_, bindparam, column, func, or_, select, true
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
 from core.tracking_editor import apply_editor_context, attach_contributor_editor_context, editor_window
 from models import Media
 from models.tracking import TrackedEntry
 
 
-def membership_rows(viewer_id, works):
+def membership_rows(viewer_id, works, *, local_only=False):
     inputs = [{'ordinal': i, 'media_id': work.get('id'), 'tmdb_id': work.get('tmdb_id'), 'kind': work['type']}
-              for i, work in enumerate(works)]
+              for i, work in enumerate(works) if not local_only or work.get('id')]
     source = func.jsonb_to_recordset(bindparam('works', type_=JSONB)).table_valued(
         column('ordinal', Integer), column('media_id', Integer), column('tmdb_id', Integer),
         column('kind', String)).render_derived(name='screen_career_works', with_types=True)
-    match = select(Media.id).where(or_(Media.id == source.c.media_id,
-        and_(Media.tmdb_id == source.c.tmdb_id, Media.media_type.cast(String) == source.c.kind))
-    ).order_by((Media.id == source.c.media_id).desc().nulls_last(), Media.id.desc()).limit(1).lateral()
-    matched = select(source.c.ordinal, source.c.kind, source.c.tmdb_id, match.c.id.label('media_id'),
-        func.nullif(TrackedEntry.status, '').label('status')).select_from(source.outerjoin(match, true()).outerjoin(TrackedEntry,
-        and_(TrackedEntry.media_id == match.c.id, TrackedEntry.user_id == viewer_id))).cte('screen_works_membership')
+    media_id, rows = source.c.media_id, source
+    if not local_only:
+        match = select(Media.id).where(or_(Media.id == source.c.media_id,
+            and_(Media.tmdb_id == source.c.tmdb_id, Media.media_type.cast(String) == source.c.kind))
+        ).order_by((Media.id == source.c.media_id).desc().nulls_last(), Media.id.desc()).limit(1).lateral()
+        media_id, rows = match.c.id, source.outerjoin(match, true())
+    matched = select(source.c.ordinal, source.c.kind, source.c.tmdb_id, media_id.label('media_id'),
+        func.nullif(TrackedEntry.status, '').label('status')).select_from(rows.outerjoin(TrackedEntry,
+        and_(TrackedEntry.media_id == media_id, TrackedEntry.user_id == viewer_id))).cte('screen_works_membership')
     return matched, {'works': inputs}
 
 
-async def read_timeline_editor(db, viewer, known, visible):
+async def read_timeline_editor(db, viewer, known, visible, *, local_only=False):
     """Keep the saved career's exact list count while enriching the merged visible page."""
     if not known:
         await attach_contributor_editor_context(db, viewer, visible)
         return 0
-    membership, bindings = membership_rows(viewer.id, known)
-    summary = select(func.count(membership.c.status).label('list_count')).subquery()
-    return await attach_contributor_editor_context(db, viewer, visible, summary=summary, bindings=bindings)
+    if local_only:
+        # The validated career rules out local aliases for works without an ID.
+        # Keep duplicate IDs in the count, since the total counts works in the career.
+        bindings = {'career_media_ids': [work['id'] for work in known if work.get('id')]}
+        media_id = func.unnest(bindparam('career_media_ids', type_=ARRAY(Integer))).column_valued('career_media_id')
+        summary = select(func.count(func.nullif(TrackedEntry.status, '')).label('list_count')).where(
+            TrackedEntry.user_id == viewer.id, TrackedEntry.media_id == media_id).subquery()
+    else:
+        membership, bindings = membership_rows(viewer.id, known)
+        summary = select(func.count(membership.c.status).label('list_count')).subquery()
+    return await attach_contributor_editor_context(db, viewer, visible, summary=summary, bindings=bindings,
+                                                   local_only=local_only)
 
 
-async def read_window(db, viewer, works, *, media_type, list_scope, status, page, page_size):
+async def read_window(db, viewer, works, *, media_type, list_scope, status, page, page_size, local_only=False):
     """Keep exact career membership while loading full editor state only for the selected window."""
     if not works:
         return [], 0, 0, False, False
-    matched, bindings = membership_rows(viewer.id, works)
+    matched, bindings = membership_rows(viewer.id, works, local_only=local_only)
     predicates = []
     if media_type != 'all':
         predicates.append(matched.c.kind == media_type)

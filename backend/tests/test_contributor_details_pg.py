@@ -70,6 +70,7 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 try:
                     normal = await self.client.get(path, params=query)
                     baseline = len(reads)
+                    normal_sql = tuple(reads)
                     reads.clear()
                     slim = await self.client.get(path, params={**query, 'membership_revision': index['revision']})
                     saved = baseline - len(reads)
@@ -78,6 +79,10 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(slim.status_code, 200, slim.text)
                 old, new = normal.json(), slim.json()
                 if 'works' in new:
+                    overlay = [sql for sql in normal_sql if 'media_favorites' in sql]
+                    self.assertEqual(len(overlay), 1)
+                    self.assertIn('career_media_id', overlay[0])
+                    self.assertNotIn('screen_career_works', overlay[0])
                     self.assertIn('membership_work_ids', new, (path, new))
                     self.assertEqual(new['membership_work_ids'], [self.media_id])
                     self.assertEqual([w['key'] for w in new['works']], [w['key'] for w in old['works']])
@@ -86,6 +91,13 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(next(w for w in new['works'] if w['key'] == f'catalogue:{remote_id}')['id'])
                     self.assertTrue(all(w['entry'] is None for w in new['works']))
                     self.assertEqual(saved, 1)
+                    outside = (await self.client.get(path, params={**query, 'list_scope': 'out'})).json()
+                    self.assertEqual((outside['list_count'], outside['total']), (1, 1))
+                    self.assertEqual([w['key'] for w in outside['works']], [f'catalogue:{remote_id}'])
+                    inside = (await self.client.get(path, params={**query, 'list_scope': 'in', 'status': 'completed'})).json()
+                    self.assertEqual((inside['list_count'], inside['total']), (1, 1))
+                    self.assertEqual([(w['id'], w['entry']['status']) for w in inside['works']],
+                                     [(self.media_id, 'completed')])
                 else:
                     self.assertTrue(new['membership_reused'])
                     self.assertEqual(new['results'][0]['id'], old['results'][0]['id'])

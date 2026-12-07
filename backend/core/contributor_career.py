@@ -259,7 +259,8 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
             (content['counts']['actor'].as_integer() + content['counts']['staff'].as_integer()) > 0)
         library_available = editor_library_available(bindparam('viewer_id', type_=BigInteger))
         fields.extend((
-            'membership_empty', empty_lists, 'unbound_library_available', case((empty & has_works, library_available))))
+            'membership_unbound', content['membership_unbound'], 'membership_empty', empty_lists,
+            'unbound_library_available', case((empty & has_works, library_available))))
     result = func.jsonb_build_object(*fields, type_=JSONB)
     if include_tab_snapshot and kind in ('studio', 'person'):
         from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT
