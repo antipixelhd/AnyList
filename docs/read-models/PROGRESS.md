@@ -1006,12 +1006,13 @@
 
 #### Resolve contributor identity with the prepared document
 
-**Status** In progress under 2.8.5.1. Disposable replay verified three settled reads. Beta deployment pending.
+**Status** The combined identity and content read is complete on beta. The remaining viewer budget is in progress under 2.8.5.2. No manual gate applies to this checkpoint.
 
 - Resolve the incoming AnyList or TMDB ID and its current canonical record in the existing career statement. Select the existing revision-checked document by the resolved key and verify the existing source signature. Reuse the same binding rules for legacy routes, including reviewed Studio groups. On a document miss or source change, the response can still use the existing bounded build and provider fallback. No schema or document key change.
 - Cache the parameterized statement structure only. IDs, caller and current evidence timestamp are bound separately on every request. The first implementation without statement reuse lost time constructing the larger query. With reuse, all 36 controlled pairs retained ordered work identities, counts and response bytes. Sampled warm route times fell across the three cases and policies, with mixed cursor time and zero warm writes or provider calls.
 - In the signed-in route replay the entire warm visit fell from four reads to three for both People and Studio. The reads cover authorized page context, canonical identity and prepared content together, and private list/editor state. Both arms skipped availability. Tests include moved person aliases, a revised local credit, and changed Studio group bindings.
-- Next action is to deploy and verify equivalent rendered cards from AnyList and TMDB URLs on beta. Under 2.8.5.2, compare reusing a complete current owner list for membership and hydrating only missing editor fields. Keep session, share and viewer cache scopes independent.
+- [Implementation `e14dbd92`](https://github.com/antipixelhd/AnyList/commit/e14dbd92) [deployed](https://github.com/antipixelhd/AnyList/actions/runs/47861707816) with both beta services active and no schema change. Eleven focused and eleven availability PostgreSQL checks passed. Signed-in AnyList and TMDB URLs showed 24 identical ordered cards for DiCaprio and Warner Bros. Pictures at 1440 and 390 pixels, with zero startup availability requests.
+- Trace, benchmark, tests and deployed smoke evidence are archived at `~/.local/share/anylist-stress-evidence/read-models/contributor-identity-e14dbd92/`, manifest `dbae664c0c4c811a4a0bfd69767b5d56588377d90a2adaa279b912003ca31e94`. Next action under 2.8.5.2 is to compare reusing a complete current owner list for membership and hydrating only missing editor fields, with signed-in scope and cross-session edits covered.
 
 ## 2.9 Integrated verification and capacity
 
