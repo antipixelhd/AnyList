@@ -2,15 +2,18 @@
 
 import asyncio
 import json
+import logging
 import re
 from collections import defaultdict
 from datetime import date
+from time import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from httpx import HTTPStatusError
 from sqlalchemy import String, exists, func, literal, or_, select, tuple_, union_all
 from sqlalchemy.orm import load_only
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from core import contributor_career, contributor_read_model, settings_store, tmdb
 from core.browse import GENRES, anime_visible
@@ -33,6 +36,10 @@ from models.tracking import TrackedEntry
 
 PAGE_SIZE = 24
 SAVED_INFORMATION = 'Online metadata is temporarily unavailable. Showing saved information.'
+STUDIO_DISCOVERY_BUDGET = 8
+STUDIO_PAGE_TTL = 24 * 60 * 60
+_studio_refreshes = {}
+log = logging.getLogger(__name__)
 WORK_MEDIA = (Media.id, Media.title, Media.media_type, Media.tmdb_id, Media.tvdb_id, Media.imdb_id, Media.adult,
               Media.release_date, Media.poster_path, Media.backdrop_path, Media.runtime, Media.tmdb_data)
 
@@ -367,11 +374,11 @@ async def provider_category_flags(db, works, *, studio):
             for key, *values in await db.execute(select(candidates.c.work_key, *checks))}
 
 
-async def studio_timeline(db, viewer, known, native, provider_key, *, media_type, list_scope, show_anime, cursor, scope, min_runtime=0, excluded_genres=()):
+def studio_positions(cursor):
     positions = [0, 1, 0, 1, 0]
     if cursor:
         parsed = json.loads(cursor)
-        if not isinstance(parsed, dict) or parsed.get("scope") != scope:
+        if not isinstance(parsed, dict):
             raise ValueError("Invalid timeline cursor")
         positions = parsed.get("positions")
         if (not isinstance(positions, list) or len(positions) != 5
@@ -379,6 +386,74 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
                 or any(not 1 <= positions[i] <= 501 for i in (1, 3))
                 or any(positions[i] > 20 for i in (2, 4))):
             raise ValueError("Invalid timeline cursor")
+    return positions
+
+
+def studio_page_slots(media_type, cursor):
+    try:
+        positions = studio_positions(cursor)
+    except ValueError:
+        return []
+    return [f'{media}:{page}' for media, start in (('movie', positions[1]), ('series', positions[3]))
+            if media_type in ('all', media)
+            for page in range(start, min(start + STUDIO_DISCOVERY_BUDGET, 501))]
+
+
+async def discover_studio_page(native, media, page, provider_key, *, min_runtime=0, excluded_genres=()):
+    return await (tmdb.discover_movies if media == 'movie' else tmdb.discover_shows)(
+        page=page, with_companies=studio_companies(native), vote_count_min=0,
+        excluded_genre_ids=excluded_genres, minimum_runtime=min_runtime if media == 'movie' else 0,
+        sort_by='primary_release_date.desc' if media == 'movie' else 'first_air_date.desc', api_key=provider_key)
+
+
+async def observed_studio_page(native, media, page, provider_key):
+    response = await discover_studio_page(native, media, page, provider_key)
+    rows = response.get('results')
+    total = response.get('total_pages')
+    if not isinstance(rows, list) or type(total) is not int:
+        raise RuntimeError('Invalid studio discovery response')
+    # Keep offsets for cursor compatibility and discard scores and hidden adult content.
+    fields = (*contributor_read_model.SCREEN_POLICY_FIELDS, 'id', 'title', 'name',
+              'poster_path', 'backdrop_path', 'release_date', 'first_air_date')
+    return {'rows': [{field: row[field] for field in fields if field in row} if not row.get('adult') else {}
+                     for row in rows], 'more': page < min(total, 500), 'observed': time()}
+
+
+def refresh_studio_pages(factory, key, native, owner, due):
+    if not due or key in _studio_refreshes or len(_studio_refreshes) >= 4:
+        return
+
+    async def refresh():
+        try:
+            async with factory() as conn:
+                token = await settings_store.get_user_tmdb_key(conn, owner)
+            if not token:
+                return
+            pages = {}
+            for slot, previous in due.items():
+                media, page = slot.split(':')
+                try:
+                    async with asyncio.timeout(12):
+                        pages[slot] = await observed_studio_page(native, media, int(page), token)
+                except Exception:
+                    pages[slot] = {**previous, 'retry_after': time() + 15 * 60}
+            await contributor_career.save_studio_pages(factory, key, pages)
+        except Exception:
+            log.warning('Studio timeline refresh failed', exc_info=True)
+        finally:
+            _studio_refreshes.pop(key, None)
+
+    _studio_refreshes[key] = asyncio.create_task(refresh())
+
+
+async def studio_timeline(db, viewer, known, native, provider_key, *, media_type, list_scope, show_anime, cursor, scope,
+                          min_runtime=0, excluded_genres=(), saved_pages=None, document=None):
+    positions = studio_positions(cursor)
+    if cursor and json.loads(cursor).get('scope') != scope:
+        raise ValueError('Invalid timeline cursor')
+    durable = saved_pages is not None
+    acquired, due = {}, {}
+    owner = viewer.id if viewer else -1
     # Three sorted streams: complete known works, movie discovery and series
     # discovery. Retain provider offsets so later pages cannot jump backwards.
     known_external = {(w["type"], w.get("tmdb_id")) for w in known if w.get("tmdb_id")}
@@ -398,15 +473,26 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
                 provider_page = positions[page_slot]
                 buffer_key = (media, provider_page)
                 if buffer_key not in buffers:
-                    if requests >= 8:
+                    if requests >= STUDIO_DISCOVERY_BUDGET:
                         unresolved = True
                         break
                     requests += 1
-                    response = await (tmdb.discover_movies if media == "movie" else tmdb.discover_shows)(
-                        page=provider_page, with_companies=studio_companies(native), vote_count_min=0,
-                        excluded_genre_ids=excluded_genres, minimum_runtime=min_runtime if media == "movie" else 0,
-                        sort_by="primary_release_date.desc" if media == "movie" else "first_air_date.desc", api_key=provider_key)
-                    raw_rows = response.get("results") or []
+                    if durable:
+                        slot = f'{media}:{provider_page}'
+                        saved = saved_pages.get(slot)
+                        if saved is None:
+                            provider_key = provider_key or await settings_store.get_user_tmdb_key(db, owner)
+                            if not provider_key:
+                                raise RuntimeError('Studio discovery is unavailable')
+                            saved = acquired[slot] = await observed_studio_page(native, media, provider_page, provider_key)
+                        elif max(saved['observed'] + STUDIO_PAGE_TTL, saved.get('retry_after', 0)) <= time():
+                            due[slot] = saved
+                        raw_rows, next_page = saved['rows'], saved['more']
+                    else:
+                        response = await discover_studio_page(native, media, provider_page, provider_key,
+                            min_runtime=min_runtime, excluded_genres=excluded_genres)
+                        raw_rows = response.get('results') or []
+                        next_page = provider_page < min(response.get('total_pages') or 1, 500)
                     candidates = [remote_work(r, media) for r in raw_rows]
                     if list_scope == 'out':
                         await attach_list_membership(db, viewer, [r for r in candidates if r])
@@ -418,7 +504,7 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
                         allowed_keys = {row['key'] for row in await exclude_provider_categories(
                             db, [row for row in candidates if row], (AWARDS_SHOW,))}
                         candidates = [row if row and row['key'] in allowed_keys else None for row in candidates]
-                    buffers[buffer_key] = (candidates, provider_page < min(response.get("total_pages") or 1, 500))
+                    buffers[buffer_key] = (candidates, next_page)
                 candidates, more = buffers[buffer_key]
                 while positions[index_slot] < len(candidates) and candidates[positions[index_slot]] is None:
                     positions[index_slot] += 1
@@ -442,6 +528,12 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
                 positions[page_slot] = positions[page_slot] + 1 if has_next else 501
                 positions[index_slot] = 0
     more = positions[0] < len(local) or any(positions[i] <= 500 for i in (1, 3))
+    if acquired or due:
+        factory = async_sessionmaker(db.bind, expire_on_commit=False)
+        if acquired:
+            await db.commit()
+            await contributor_career.save_studio_pages(factory, document, acquired)
+        refresh_studio_pages(factory, document, native, owner, due)
     return output, more, json.dumps({"scope": scope, "positions": positions}, separators=(",", ":")) if more else None
 
 
@@ -489,15 +581,17 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         elif kind != 'studio' or source == 'local':
             raise ValueError('Invalid timeline cursor')
     canonical_facts, prepared_profile, profile_pending = None, None, False
+    provider_timeline = kind == 'studio' and not games and source != 'local' and list_scope != 'in' and not status
+    studio_pages = studio_page_slots(media_type, cursor) if native and provider_timeline else []
     prepare_person = contributor_read_model.enabled() and native and kind != 'studio' and not games
     prepared = None
     career, prepared_filters, prepared_anime = None, None, None
     prepared_game_counts = {}
     if not games and not sharing and contributor_read_model.enabled() and (entity or native):
         identity = entity.id if entity else None
-        prepared = await contributor_career.read(db, kind, identity, native, viewer, role=role)
+        prepared = await contributor_career.read(db, kind, identity, native, viewer, role=role, studio_pages=studio_pages)
         if prepared is None and not cursor and await contributor_career.build(db, kind, identity, native):
-            prepared = await contributor_career.read(db, kind, identity, native, viewer, role=role)
+            prepared = await contributor_career.read(db, kind, identity, native, viewer, role=role, studio_pages=studio_pages)
         if prepared:
             data, expires, scheduled, attempts, requested_by, show_anime, runtime, categories, game_actor, game_staff = prepared
             actor_revision = data['views'].get('actor', {}).get('revision')
@@ -573,11 +667,12 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     # A Games portfolio already has its own source identity and profile. Do not
     # hold its first usable cards behind an unrelated TMDB profile request.
     saved_game_identity = games and entity and (kind=='studio' or any(row.namespace=='imdb.person' for row in identities))
-    provider_timeline = kind == 'studio' and not games and source != 'local' and list_scope != 'in' and not status
+    saved_pages = (career.get('timeline') or {}) if career is not None and studio_pages else None
     provider_cursor = kind == 'studio' and not games and cursor and source != 'local'
     needs_profile = not prepared_profile and not profile_pending
     provider_key = (await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
-                    if native and not saved_game_identity and (needs_profile or provider_timeline or provider_cursor) else None)
+                    if native and not saved_game_identity and (needs_profile or (provider_timeline or provider_cursor)
+                                                               and not saved_pages) else None)
     if provider_key and needs_profile:
         try:
             async with asyncio.timeout(12):
@@ -615,6 +710,8 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         await contributor_read_model.remember_person_profile(db, native, profile)
     if prepare_studio and profile and not prepared_profile and not sharing:
         await contributor_read_model.remember_company_profile(db, native, profile)
+        if studio_pages and career is None and await contributor_career.build(db, kind, entity.id if entity else None, native):
+            saved_pages = {}
     remote = []
     if kind != 'studio' and not games and career is None:
         sections = profile.get('screen_works')
@@ -658,7 +755,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         attrs = {**raw, **attrs}
     if not name:
         return None
-    if provider_cursor and not (profile and provider_key):
+    if provider_cursor and not (profile and (provider_key or saved_pages)):
         raise RuntimeError("Unable to load more studio works")
     role_options = []
     primary_label = None
@@ -732,7 +829,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             snapshot_exclusions = exclusions if kind != 'studio' else [value for value in exclusions if value == AWARDS_SHOW]
             if snapshot_exclusions:
                 all_known = await exclude_provider_categories(db, all_known, snapshot_exclusions)
-        streams_provider = bool(provider_timeline and native and provider_key and profile)
+        streams_provider = bool(provider_timeline and native and (provider_key or saved_pages) and profile)
         combined_window = bool(viewer and not streams_provider)
         roles = sorted({role for row in all_known for role in row["roles"]}, key=lambda role: (role_order(role), role))
         share_summary = None
@@ -790,7 +887,9 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 async with asyncio.timeout(12):
                     works, has_more, next_cursor = await studio_timeline(db, viewer, all_known, native, provider_key,
                         media_type=media_type, list_scope=list_scope, show_anime=show_anime, cursor=cursor,
-                        scope=f"{key}:{studio_companies(native)}:{media_type}:{list_scope}:{json.dumps(filters, sort_keys=True)}", **filters)
+                        scope=f"{key}:{studio_companies(native)}:{media_type}:{list_scope}:{json.dumps(filters, sort_keys=True)}",
+                        saved_pages=saved_pages, document=contributor_career.document_key(kind, entity.id if entity else None, native),
+                        **filters)
                 result_source = "provider"
                 total = None  # Local and provider pages overlap; never invent a combined total.
             except (ValueError, json.JSONDecodeError):

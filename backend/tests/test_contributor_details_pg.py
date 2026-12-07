@@ -1199,10 +1199,11 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
 
         with patch('core.contributor_details.tmdb.get_company', AsyncMock(return_value={'id':99,'name':'Online Studio','headquarters':'HQ'})), \
              patch('core.contributor_details.tmdb.discover_movies', AsyncMock(side_effect=movies)) as movie_mock, \
-             patch('core.contributor_details.tmdb.discover_shows', AsyncMock(side_effect=shows)):
+             patch('core.contributor_details.tmdb.discover_shows', AsyncMock(side_effect=shows)) as show_mock:
             data = (await self.request('studio', f'catalogue:{self.studio_id}')).json()
             self.assertEqual(data['name'], 'Fixture Studio')
             self.assertEqual(data['headquarters'], 'HQ')
+            opening = data
             all_rows = list(data['works'])
             page = 1
             while data['has_more']:
@@ -1217,6 +1218,43 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('movie:2000', {row['key'] for row in all_rows})
             dates = [row['release_date'] or '' for row in all_rows]
             self.assertEqual(dates, sorted(dates, reverse=True))
+            movie_mock.reset_mock()
+            show_mock.reset_mock()
+            self.key_mock.reset_mock()
+            self.key_mock.return_value = None
+            warm = (await self.request('studio', f'catalogue:{self.studio_id}')).json()
+            self.assertEqual(warm, opening)
+            warm_rows = list(warm['works'])
+            for page in range(2, 4):
+                reply = await self.request('studio', f'catalogue:{self.studio_id}', page=page,
+                                           cursor=warm['next_cursor'], source='provider')
+                self.assertEqual(reply.status_code, 200)
+                warm = reply.json()
+                warm_rows.extend(warm['works'])
+            self.assertFalse(warm['has_more'])
+            self.assertEqual(warm_rows, all_rows)
+            movie_mock.assert_not_called()
+            show_mock.assert_not_called()
+            self.key_mock.assert_not_called()
+            from core import contributor_details
+            self.key_mock.return_value = 'fixture'
+            async def fail_refresh(**kwargs):
+                raise RuntimeError('Provider offline')
+
+            movie_mock.side_effect = fail_refresh
+            show_mock.side_effect = fail_refresh
+            future = contributor_details.time() + contributor_details.STUDIO_PAGE_TTL + 1
+            with patch.object(contributor_details, 'time', return_value=future):
+                stale = (await self.request('studio', f'catalogue:{self.studio_id}')).json()
+                self.assertEqual(stale, opening)
+                refreshes = list(contributor_details._studio_refreshes.values())
+                if refreshes:
+                    await asyncio.gather(*refreshes)
+                movie_mock.assert_awaited_once()
+                show_mock.assert_awaited_once()
+                self.key_mock.reset_mock()
+                self.assertEqual((await self.request('studio', f'catalogue:{self.studio_id}')).json(), opening)
+                self.key_mock.assert_not_called()
             await self.login()
             movie_mock.reset_mock()
             own = (await self.request('studio', f'catalogue:{self.studio_id}', list_scope='in')).json()

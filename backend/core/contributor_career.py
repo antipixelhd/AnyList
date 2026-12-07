@@ -3,8 +3,8 @@
 import logging
 from types import SimpleNamespace
 
-from sqlalchemy import BigInteger, String, and_, case, cast, false, func, literal, literal_column, or_, select, text
-from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
+from sqlalchemy import BigInteger, String, and_, bindparam, case, cast, false, func, literal, literal_column, or_, select, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, aggregate_order_by
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -26,6 +26,30 @@ PROFILE_FIELDS = (*evidence.PERSON_PROFILE_FIELDS, 'logo_path', 'description', '
 CARD_FIELDS = ('key', 'id', 'tmdb_id', 'type', 'title', 'poster', 'backdrop', 'href', 'release_date', 'year',
                'roles', 'characters', 'appearance', '_credit_role')
 SCREEN_TYPES = (MediaType.movie, MediaType.series)
+_TIMELINE = text("""
+    SELECT payload->'timeline' FROM read_model_documents
+    WHERE (namespace, identity, variant, schema_version) = (:namespace, :identity, :variant, :schema_version)
+    FOR UPDATE
+""")
+_SAVE_TIMELINE = text("""
+    UPDATE read_model_documents SET
+        payload = jsonb_set(payload, '{timeline}', coalesce(payload->'timeline', '{}'::jsonb) || :pages),
+        revision = revision + 1
+    WHERE (namespace, identity, variant, schema_version) = (:namespace, :identity, :variant, :schema_version)
+      AND payload ? 'career'
+      AND NOT coalesce(payload->'timeline', '{}'::jsonb) @> :pages
+""").bindparams(bindparam('pages', type_=JSONB))
+
+
+async def save_studio_pages(factory, key, pages):
+    async with factory() as conn, conn.begin():
+        existing = await conn.scalar(_TIMELINE, vars(key)) or {}
+        latest = {slot: page for slot, page in pages.items() if (
+            page['observed'] > existing.get(slot, {}).get('observed', 0)
+            or page['observed'] == existing.get(slot, {}).get('observed')
+            and page.get('retry_after', 0) > existing[slot].get('retry_after', 0))}
+        if latest:
+            await conn.execute(_SAVE_TIMELINE, {**vars(key), 'pages': latest})
 
 
 def document_key(kind, entity_id, native):
@@ -123,7 +147,7 @@ def source_signature(kind, entity_id, native, references):
         row_versions(Media, media_source), credit_versions, snapshots, profile_version, appearances), String))
 
 
-async def read(db, kind, entity_id, native, viewer, *, role):
+async def read(db, kind, entity_id, native, viewer, *, role, studio_pages=()):
     key = document_key(kind, entity_id, native)
     current = read_models.current_document(key).subquery()
     content = current.c.payload['career']
@@ -137,6 +161,11 @@ async def read(db, kind, entity_id, native, viewer, *, role):
         views = func.jsonb_build_object(selected, views[selected], type_=JSONB)
     result = func.jsonb_build_object('views', views, 'counts', content['counts'],
         'profile', content['profile'], 'legacy', content['legacy'], type_=JSONB)
+    if studio_pages:
+        slots = func.unnest(literal(studio_pages, type_=ARRAY(String))).column_valued('timeline_slot')
+        timeline = current.c.payload['timeline'][slots]
+        pages = select(func.jsonb_object_agg(slots, timeline)).where(timeline.is_not(None)).correlate(current)
+        result = result.op('||', return_type=JSONB)(func.jsonb_build_object('timeline', pages.scalar_subquery()))
     counts = ContributorSearch
     statement = select(result, ContributorEvidence.expires_at, ContributorEvidence.next_attempt_at,
         ContributorEvidence.attempts, ContributorEvidence.requested_by,
@@ -255,6 +284,9 @@ async def build(db, kind, entity_id, native):
             payload = {'works': canonical, 'career': career}
             if studio:
                 payload['contributor_ids'] = sorted(member_ids)
+                timeline = await conn.scalar(_TIMELINE, vars(key))
+                if timeline:
+                    payload['timeline'] = timeline
             return await read_models.publish(conn, key, dependencies, payload)
     except DBAPIError as error:
         if getattr(error.orig, 'sqlstate', None) == '40001':

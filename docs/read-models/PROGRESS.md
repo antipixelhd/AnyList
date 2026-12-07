@@ -940,6 +940,15 @@
 - The benchmark, SQL traces, test logs, saved-row check and signed-in captures are archived at `~/.local/share/anylist-stress-evidence/read-models/contributor-career-33bf48f7/`, manifest `593c1d50b0c42d98bc2476c81490180fe5fe60328feb192622c2ae4223fd10c1`.
 - Next action under 2.8.5.1 is to measure the provider-only scope on Studio continuation and validate that the existing row can incorporate newly discovered works in bounded chronological batches. Preserve exact ordering and keep refresh due until mirror coverage has been verified.
 
+#### Studio reuse of discovered pages
+
+**Status** Implementation verified in the disposable lab. Beta deployment and live smoke pending under 2.8.5.1.
+
+- Persist unfiltered chronological Movie and Series discovery pages inside the same Studio career row. The existing prepared read selects only the page range reachable from the requested cursor. A fresh saved page needs no TMDB call or credential lookup. Unseen pages use the existing bounded discovery path and save in one batch. Due pages serve their saved results while refreshing in the background after a 24-hour soft TTL. Failed refreshes keep the last successful observation with a 15-minute retry delay. No migration or viewer-specific document.
+- The saved pages retain public card fields and category evidence and omit adult rows and public scores. Viewer category rules and known runtimes are evaluated on delivery. TMDB discovery generally omits runtime, so an unknown provider runtime follows the same rule as an unknown local runtime. The live fallback stays available under the existing read-model switch.
+- Six PostgreSQL route tests passed, including a full warm pagination replay with provider credentials unavailable, unchanged ordering and totals, stale reads during an outage, and retry suppression. All 12 paired controlled benchmark samples matched identities, ordering, counts and response bytes. Warm SQL fell from 6 to 5 reads and retained zero writes. Both warm benchmark arms had zero provider HTTP calls because the baseline's process cache was already hot. The candidate reused the persisted pages after that cache was cleared for the next policy.
+- Next action is to deploy to beta, exercise the Studio browser journey and confirm that repeat requests reuse the same row and observation timestamps.
+
 ## 2.9 Integrated verification and capacity
 
 **Status** Planned. The migration resumed in 2.6.2.
