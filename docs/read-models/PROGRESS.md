@@ -984,13 +984,14 @@
 
 #### Four reads for the warm Studio first window
 
-**Status** In progress under 2.8.5.1. Disposable verification passed. Beta deployment pending.
+**Status** This four-read Studio checkpoint is complete on beta. The combined page-context budget remains in progress under 2.8.5.1. No manual gate applies to this follow-up.
 
 - Co-load current linked Awards Show evidence for observed Studio pages with the existing career read. Evaluate only the loaded page range when viewer policy needs the evidence. Newly acquired provider pages keep their existing category check. Share the Screen membership query and attach Studio's exact known-career list count in the same statement as private editor fields for the visible chronological window.
 - The signed-in warm route trace reduced the ordinary Studio first works request from six reads to four. It uses one read each for session, canonical identity, prepared content and viewer list/editor state. The separate page-context statement stays at one, so the measured whole Studio visit goes from seven to five reads. Both paths had zero warm writes and skipped the availability request. People stays at four first works reads. Studio's **Not in my list** mode still needs membership before chronological selection.
 - Eight focused PostgreSQL route tests passed, including a linked category correction after preparation, a tracked provider card with private editor state, the known-career list count and the **Not in my list** filter. All 12 paired controlled Studio samples retained ordered results, counts and response bytes. The controlled warm samples used one fewer read and zero provider calls or writes in both arms. Sampled wall times varied.
 - The [updated plan](2.8-contributors.md#2851-prepared-first-window-reads) records the one-content-read and at-most-one-viewer-read target. The owner profile list already loads a compact index, and the editor store retains hydrated titles. The next comparison will combine current identity with the prepared document, then compare combining current authorization and shell context with revision-checked viewer misses. Verify full index coverage and retain detailed fields on exposure.
-- Next action is to deploy the checked revision, run the signed-in beta Studio smoke, and archive the trace and benchmark.
+- [Implementation `0a2d4dc6`](https://github.com/antipixelhd/AnyList/commit/0a2d4dc6) [deployed](https://github.com/antipixelhd/AnyList/actions/runs/47822634529) with both services active and no schema change. Signed-in [Warner Bros. Pictures](https://beta.anylist.win/studio/tmdb:174) showed the same ordered cards across 1440 and 390 pixels for All (24), Movies (24) and Series (4). All six opens skipped availability and had no horizontal overflow.
+- The signed-in route trace, benchmark and deploy evidence are archived at `~/.local/share/anylist-stress-evidence/read-models/studio-four-0a2d4dc6/`, manifest `49ac713f4fee96b08a57349f16d8849798353eac26e1f3ae0c9c94dfad65013b`. Next action is to measure a contributor page-context entry point with same-statement canonical resolution and a compact current viewer revision.
 
 ## 2.9 Integrated verification and capacity
 
