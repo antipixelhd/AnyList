@@ -1108,7 +1108,8 @@
 
 ## Contributor filter motion follow-up
 
-**Status** Motion restoration is in verification. No manual gate applies to this bug fix.
+**Status** Motion restoration complete on beta. No manual gate applies to this bug fix. Milestone 2.8.5.2 remains in progress.
 
 - The latency fix bypassed the entire shared transition for Screen selections in the same role. All, Movies, Series and In my list now apply their results immediately and play the original entrance. The animation uses the existing reduced-motion and cancellation paths. Layout changes and role or media-domain switches retain their existing exit and entrance.
-- The focused filter, pagination, list shortcut, and content motion tests passed. Next action is deploying to beta and verifying signed-in normal and reduced-motion filter transitions on desktop and mobile.
+- [Implementation `762eb4a0`](https://github.com/antipixelhd/AnyList/commit/762eb4a0) shipped in the [successful beta deployment](https://github.com/antipixelhd/AnyList/actions/runs/47881675980). All 32 focused tests, Astro check and production build passed. Signed-in tests on [People](https://beta.anylist.win/person/catalogue:2880?role=actor) and [Studio](https://beta.anylist.win/studio/catalogue:2712) captured the entrance on all Screen filters at desktop and 390 px, including zero works requests on cached repeats. Reduced motion kept the selected results visible and static. Studio Compact retained its exit and entrance. Code review found no other transitions bypassed by the latency fix.
+- The motion review shipped the captured filters and Studio Compact with no further fixes. Browser frames and raw checks are archived at `~/.local/share/anylist-stress-evidence/read-models/contributor-motion-762eb4a0/`, manifest `009ab0d48e4ed44cd1e88671b64e46638c895abd11c50cd71b02266a1c2beafe`. Resume with the canonical coverage and authorized first-page read comparison in the preceding checkpoint.
