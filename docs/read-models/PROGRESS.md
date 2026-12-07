@@ -1116,7 +1116,7 @@
 
 ## Contributor filter timing correction
 
-**Status** Timing correction is in verification. No manual gate applies to this bug fix.
+**Status** Timing correction complete on beta. No manual gate applies to this bug fix. Milestone 2.8.5.2 remains in progress.
 
 - The owner reported that the entrance-only restoration felt different. [The pre-regression filter path](https://github.com/antipixelhd/AnyList/blob/9e142f83/frontend/src/lib/contributor-page.ts) used the shared 120 ms ease-in exit, swapped the cards, then played the 180 ms entrance with its original easing. All Screen filters use that sequence again. The displayed cards stay in place until the exit, and the cache and server improvements are retained.
-- All 77 focused frontend tests passed. Next action is to deploy and measure the actual exit and entrance timings in the browser, including a cached repeat and reduced motion.
+- [Implementation `8b7bd7b9`](https://github.com/antipixelhd/AnyList/commit/8b7bd7b9) is active on beta. All 77 focused frontend tests, Astro check and production build passed. Signed-in desktop and 390 px People and Studio checks measured the 120 ms ease-in exit, results swap and 180 ms `cubic-bezier(0.2, 0.7, 0.2, 1)` entrance for the Screen filters. Cached repeats issued zero works requests. Reduced motion skipped both phases. Evidence is archived at `~/.local/share/anylist-stress-evidence/read-models/contributor-original-timing-8b7bd7b9/`, manifest `4119c1dfa57f259519bd10b95577c01ed6e5eace0b0b70598ab21289169aaa96`. Resume with the canonical coverage and authorized first-page read comparison.
