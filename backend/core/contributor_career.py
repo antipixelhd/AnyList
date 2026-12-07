@@ -243,14 +243,24 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
     views = content['views']
     if selected:
         views = func.jsonb_build_object(selected, views[selected], type_=JSONB)
-    result = func.jsonb_build_object('views', views, 'counts', content['counts'],
-        'profile', content['profile'], 'legacy', content['legacy'], type_=JSONB)
+    fields = ['views', views, 'counts', content['counts'], 'profile', content['profile'], 'legacy', content['legacy']]
     if check_membership:
         current_membership = screen_membership.is_current(bindparam('viewer_id', type_=BigInteger),
             settings.show_anime, bindparam('membership_revision', type_=String))
-        result = result.op('||', return_type=JSONB)(func.jsonb_build_object(
+        fields.extend((
             'membership_current', current_membership,
             'membership_unbound', content['membership_unbound']))
+    elif signed_in and not include_studio_pages:
+        from core.tracking_editor import editor_library_available
+
+        empty_lists = content['membership_empty']
+        empty = empty_lists[selected].as_boolean() if selected else empty_lists.contains({'actor': True, 'staff': True})
+        has_works = (content['counts'][selected].as_integer() > 0) if selected else (
+            (content['counts']['actor'].as_integer() + content['counts']['staff'].as_integer()) > 0)
+        library_available = editor_library_available(bindparam('viewer_id', type_=BigInteger))
+        fields.extend((
+            'membership_empty', empty_lists, 'unbound_library_available', case((empty & has_works, library_available))))
+    result = func.jsonb_build_object(*fields, type_=JSONB)
     if include_tab_snapshot and kind in ('studio', 'person'):
         from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT
         schema = STUDIO_TAB_SNAPSHOT if kind == 'studio' else TAB_SNAPSHOT
@@ -420,7 +430,7 @@ async def build(db, kind, entity_id, native):
                 inputs._WORK_KINDS, *(read_models.Source('screen_contributor', identifier) for identifier in member_ids),
                 *(read_models.Source('entity', identifier) for identifier in ids | set(member_ids)),
             ))
-            views, membership_unbound = {}, {}
+            views, membership_unbound, membership_empty = {}, {}, {}
             show_anime = await conn.scalar(select(GlobalSettings.show_anime).where(GlobalSettings.id == 1))
             show_anime = show_anime if show_anime is not None else True
             blocked_titles = {(row['type'], row['tmdb_id']) for row in local if row.get('tmdb_id') and (
@@ -438,6 +448,7 @@ async def build(db, kind, entity_id, native):
                 # The existing revision detects a new or rebound typed Media alias.
                 membership_unbound[role] = all(row.get('id') or
                     (row['type'], row.get('tmdb_id')) not in local_keys for row in rows)
+                membership_empty[role] = membership_unbound[role] and not any(row.get('id') for row in rows)
             legacy = None
             if native and not studio:
                 person = (await conn.execute(select(Media.title, Media.overview, Media.poster_path,
@@ -449,7 +460,7 @@ async def build(db, kind, entity_id, native):
                               'tmdb_data': {field: person[field] for field in PROFILE_FIELDS if person[field] is not None}}
             career = {'views': views, 'counts': {role: len(view['works']) for role, view in views.items()},
                       'references': references, 'stamp': stamp, 'legacy': legacy, 'show_anime': show_anime,
-                      'membership_unbound': membership_unbound,
+                      'membership_unbound': membership_unbound, 'membership_empty': membership_empty,
                       'profile': {field: profile[field] for field in PROFILE_FIELDS if field in (profile or {})}}
             payload = {'works': canonical, 'career': career}
             if studio:

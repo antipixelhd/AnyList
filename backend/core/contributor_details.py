@@ -27,7 +27,7 @@ from core.statistics_staff import ACTING, role_label, role_order
 from core.credit_roles import work_credit
 from core.contributor_roles import PERSON_ROLES, game_primary_profession, preferred_role, primary_profession
 from core.result_categories import AWARDS_SHOW, EXCLUDABLE_CATEGORIES
-from core.tracking_editor import attach_contributor_editor_context
+from core.tracking_editor import apply_editor_context, attach_contributor_editor_context
 from core.studio_groups import (studio_root, studio_root_expression, studio_members, studio_companies,
                                studio_display_name, studio_entity_ids)
 from models import Media
@@ -892,7 +892,10 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         if career and career.get('membership_current'):
             unbound = (career.get('membership_unbound') or {}).get(kind)
             known_ids = bounded_work_ids(all_known, allow_unbound=unbound and not streams_provider)
-        combined_window = bool(viewer and not streams_provider and known_ids is None)
+        library_available = career.get('unbound_library_available') if career else None
+        empty_membership = bool(viewer and not streams_provider and library_available is not None
+                                and (career.get('membership_empty') or {}).get(kind))
+        combined_window = bool(viewer and not streams_provider and known_ids is None and not empty_membership)
         deferred_membership = bool(viewer and streams_provider and list_scope == 'all')
         roles = sorted({role for row in all_known for role in row["roles"]}, key=lambda role: (role_order(role), role))
         share_summary = None
@@ -915,7 +918,9 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             share_summary = {'movies':sum(row['type']=='movie' for row in share_rows),
                 'series':sum(row['type']=='series' for row in share_rows),
                 'background':latest.get('backdrop') or latest.get('poster')}
-        if known_ids is not None:
+        if empty_membership:
+            list_count = 0
+        elif known_ids is not None:
             list_count = None
         elif not combined_window and not deferred_membership:
             await attach_list_membership(db, viewer, all_known)
@@ -966,6 +971,10 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 notice = SAVED_INFORMATION
         if known_ids is not None and (not streams_provider or all(work.get('id') for work in works)):
             reused_membership = {'membership_work_ids': known_ids}
+        elif empty_membership:
+            for work in works:
+                apply_editor_context(work, None, None, False, available=library_available, desired=False,
+                                     include_background=False)
         elif deferred_membership:
             list_count = await read_timeline_editor(db, viewer, all_known, works)
         elif not combined_window:

@@ -727,6 +727,75 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         denied = await self.client.get(path, headers={'Authorization':'Bearer invalid'})
         self.assertEqual(denied.status_code, 401)
 
+    async def test_combined_context_skips_private_overlay_for_verified_unbound_works(self):
+        from core.contributor_availability import movie_job
+        from core.security import create_session_token
+        from models.connections import MediaServerConnection
+        from routers.auth import router as auth_router
+
+        await self.login()
+        async with self.Session.begin() as db:
+            person = CatalogueEntity(kind='person', name='Remote Actor')
+            studio = CatalogueEntity(kind='organization', name='Remote Studio')
+            work = CatalogueEntity(kind='series', name='Remote Series', attributes={'first_air_date': '2024-01-01'})
+            db.add_all([person, studio, work])
+            await db.flush()
+            person_id, studio_id = person.id, studio.id
+            db.add_all([
+                CatalogueIdentity(entity_id=person_id, namespace='tmdb.person', external_id='7703', source='tmdb'),
+                CatalogueIdentity(entity_id=studio_id, namespace='tmdb.company', external_id='7704', source='tmdb'),
+                CatalogueIdentity(entity_id=work.id, namespace='tmdb.series', external_id='7003', source='tmdb'),
+                CatalogueCredit(work_id=work.id, contributor_id=person.id, provider='tmdb', source_key='remote-actor', role='actor'),
+                CatalogueCredit(work_id=work.id, contributor_id=studio.id, provider='tmdb', source_key='remote-studio', role='producer'),
+                MediaServerConnection(user_id=self.user_id, type='stremio', name='Fixture library', url='', token='fixture'),
+            ])
+            empty = {'movie': 'empty', 'series': 'empty'}
+            for (key, config), payload in (
+                (evidence_key('person', 7703, {}, True), {'person_profile': {'id': 7703, 'name': person.name},
+                    'screen_works': {'actor': [], 'staff': []}, 'domain_availability': {'actor': empty, 'staff': empty}}),
+                (company_profile_key(7704), {'company_profile': {'id': 7704, 'name': studio.name}}),
+                (movie_job('studio', 7704), {'domain_availability': {'studio': empty}}),
+            ):
+                db.add(ContributorEvidence(kind=key[0], native_id=key[1], variant=key[2], config=config,
+                    payload={'complete': True, **payload}, expires_at=evidence_now() + timedelta(days=1)))
+        self.app.include_router(auth_router, prefix='/auth')
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.viewer)
+        paths = (f'person/catalogue:{person_id}', f'studio/catalogue:{studio_id}')
+        for path in paths:
+            url = f'/auth/page-context/contributor/{path}'
+            await self.client.get(url, params={'source': 'local'})
+            statements = []
+            def capture(conn, cursor, statement, params, context, many):
+                if statement.lstrip().startswith(('SELECT', 'WITH')):
+                    statements.append(statement)
+            event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+            try:
+                for scope in ('all', 'in', 'out'):
+                    statements.clear()
+                    result = await self.client.get(url, params={'source': 'local', 'list_scope': scope})
+                    self.assertEqual(result.status_code, 200, result.text)
+                    self.assertEqual(len(statements), 2, (path, scope, [statement[-550:] for statement in statements]))
+                    page = result.json()['contributor']['data']
+                    self.assertEqual(page['list_count'], 0)
+                    self.assertEqual(page['total'], int(scope != 'in'))
+                    if scope != 'in':
+                        card = page['works'][0]
+                        self.assertEqual(card['editor_library'], {'available': True, 'desired': False})
+                        self.assertIsNone(card['entry'])
+            finally:
+                event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+        async with self.Session.begin() as db:
+            media = Media(title='Local Series', media_type=MediaType.series, tmdb_id=7003)
+            db.add(media)
+            await db.flush()
+            db.add(TrackedEntry(user_id=self.user_id, media_id=media.id, status='watching', notes='Owner note'))
+        for path in paths:
+            result = await self.client.get(f'/auth/page-context/contributor/{path}',
+                                           params={'source': 'local', 'list_scope': 'in'})
+            page = result.json()['contributor']['data']
+            self.assertEqual(page['list_count'], 1)
+            self.assertEqual(page['works'][0]['entry']['notes'], 'Owner note')
+
     async def test_prepared_tabs_verify_both_contributor_kinds_and_expire_unknown_domains(self):
         from core.contributor_availability import movie_job
         from core.contributor_read_model import remember_company_profile, remember_person_profile

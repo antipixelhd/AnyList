@@ -11,14 +11,17 @@ from models.streaming_library import StreamingLibraryIntent
 from models.tracking import MediaFavorite, TrackedEntry
 
 
+def editor_library_available(viewer_id):
+    return select(MediaServerConnection.id).where(
+        MediaServerConnection.user_id == viewer_id,
+        MediaServerConnection.type.in_(('stremio', 'nuvio'))).exists()
+
+
 def editor_window(viewer_id, media_on, *, source=None):
     """Read the visible Screen editor overlay with one account-scoped statement."""
     media, entry, favorite = Media, TrackedEntry, MediaFavorite
     intent = StreamingLibraryIntent
-    available = select(MediaServerConnection.id).where(
-        MediaServerConnection.user_id == viewer_id,
-        MediaServerConnection.type.in_(('stremio', 'nuvio'))).exists()
-    account = select(available.label('library_available')).subquery()
+    account = select(editor_library_available(viewer_id).label('library_available')).subquery()
     observed = select(Collection.media_id).join(CollectionFile, CollectionFile.collection_id == Collection.id).where(
         Collection.user_id == viewer_id, Collection.media_id == media.id,
         CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)),
