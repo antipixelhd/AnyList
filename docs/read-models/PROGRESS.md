@@ -1279,3 +1279,11 @@
 - Starts from the [worker verification `38d5f874`](https://github.com/antipixelhd/AnyList/commit/38d5f874). The [separate warm replay](2.9.3-capacity.md#same-session-warm-browser-replay) completed all 16 actions per build on the same disposable seed. Six desktop and mobile repeats of the same title used five → two browser data calls and 66 → 17–18 foreground SQL statements. Usable heading median was 795 → 733 ms with no new first-party asset bytes. The two candidate artwork requests are still counted.
 - Both builds preserved ordered Browse and Search results on Back with zero application or SQL requests. Candidate returns took 324–463 ms across the four samples. The checksummed evidence labels the warm browser and partially ready artwork separately. The loaded quality threshold and cold completion remain separate.
 - Next action is to trace the two repeated title artwork reads. Verify whether the background already reports a current negative or matching usable source. Compare skipping a proven redundant call while retaining missing, due and changed sources. Use the existing artwork fixtures before any user-facing change.
+
+### 2.9.4 Reuse checked screen backdrops
+
+**Status** In progress. Targeted checks passed and deployment verification is pending.
+
+- The [warm comparison `71b3399b`](https://github.com/antipixelhd/AnyList/commit/71b3399b) showed that a checked empty hero still caused a `/background` read. The title now keeps the backdrop and freshness from the same media observation and skips the mount-time request when that observation is ready. Missing and due observations still use the existing request and retry path. The current workload follows that rule and the historical request arm keeps its original rule.
+- Six disposable PostgreSQL route tests and 21 focused frontend tests passed. The added route case covers a prepared empty backdrop paired with a newer local observation and covers an expired observation. Astro check reported zero errors and warnings. Ruff, workload JavaScript syntax and diff whitespace passed. There is no migration.
+- Next verify the exact beta build with the same desktop and mobile session replay. Check the absent ready backdrop on repeated visits and the first due lookup separately. Record the deployment, raw traces, request and SQL savings, and repeat the qualifying capacity bracket.

@@ -11,6 +11,7 @@ from sqlalchemy import event, select, update
 
 from core import movie_read_model
 from core.config import settings
+from core.media_images import BACKGROUND_POLICY_VERSION
 from core.read_models import read_document
 from dependencies import get_current_user
 from models import CatalogueCredit, CatalogueEntity, CatalogueLegacyLink, GlobalSettings, Media
@@ -112,6 +113,30 @@ class MovieReadModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.document()).payload['primary']['tmdb_score'], 8.027)
         with patch('core.movie_read_model.screen_primary', side_effect=AssertionError('Warm lookup rebuilt primary')):
             self.assertEqual((await self.hit())['tmdb_score'], 8.027)
+
+    async def test_warm_movie_uses_backdrop_from_the_same_observation_as_readiness(self):
+        now = datetime.now(timezone.utc)
+        hero = 'https://image.tmdb.org/t/p/original/selected.jpg'
+        observations = [
+            (None, now, 'ready'),
+            (hero, now, 'ready'),
+            (hero, now - timedelta(days=400), 'pending'),
+        ]
+        await self.hit()
+        prepared = await self.document()
+        self.assertIsNone(prepared.payload['artwork']['backdrop'])
+        for image, fetched_at, state in observations:
+            with self.subTest(state=state, image=image):
+                async with self.Session.begin() as db:
+                    media = await db.get(Media, self.media_id)
+                    media.tmdb_data = {'_anylist_backdrop': {
+                        'version': BACKGROUND_POLICY_VERSION, 'image': image, 'fetched_at': fetched_at.isoformat(),
+                    }}
+                # The media row and prepared document are read in separate statements.
+                with patch.object(movie_read_model, 'read', return_value=prepared):
+                    warm = await self.hit()
+                self.assertEqual(warm['background_status']['state'], state)
+                self.assertEqual(warm['backdrop'], image)
 
     async def test_warm_movie_reads_updates_to_independent_favorite_and_character_readiness(self):
         await self.hit()

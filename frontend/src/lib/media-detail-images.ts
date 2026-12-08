@@ -538,7 +538,8 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
         if(data.backdrop)paintHero(data.backdrop);
         return data.background_status;
       },()=>{});
-    if(!initialHero||info.backgroundStatus?.state!=='ready')void background.load();
+    // A current observation can confirm that no backdrop is available.
+    if(info.backgroundStatus?.state!=='ready')void background.load();
     const artworkPanel=root.querySelector<HTMLElement>('[data-detail-panel="artwork"]');
     if(info.imagesAvailable&&artworkPanel&&!artworkPanel.hidden)void loadImages();
   }

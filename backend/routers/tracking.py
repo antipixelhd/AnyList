@@ -2072,7 +2072,8 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
     details = await deliver_screen_related(db, media, details, cards, **result_policy)
     from core.media_images import screen_images
     details.update(screen_images(media, details))
-    details.update(artwork)
+    # Keep backdrop URLs and readiness from the same observation on the media row.
+    details.update({field: artwork[field] for field in ('poster', 'artwork_preview') if field in artwork})
     details['character_status'] = character_readiness(media, details.get('catalogue_id'))
     from core.external_scores import effective_mdblist_key, scores_are_fresh
     details['scores_pending'] = bool(viewer and media.tmdb_id and not scores_are_fresh(media)

@@ -125,7 +125,8 @@ function detailLedger(user, journey, index) {
   const route = '/api/proxy/tracking/title/' + id;
   const calls = [];
   if (data.heroAvailable && data.previewStatus?.state !== 'ready') calls.push(['detail_preview', route + '/artwork-preview']);
-  if (data.heroAvailable && (!(data.backdropDesktop || data.backdropMobile) || data.backgroundStatus?.state !== 'ready')) {
+  if (data.heroAvailable && (data.backgroundStatus?.state !== 'ready' ||
+      (referenceLedger && !(data.backdropDesktop || data.backdropMobile)))) {
     calls.push(['detail_background', route + '/background']);
   }
   if (data.backgroundAvailable && (referenceLedger || data.scoresPending)) calls.push(['detail_scores', route + '/scores']);
