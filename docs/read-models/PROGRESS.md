@@ -1318,3 +1318,11 @@
 - The signed-in title page now derives score availability from the personal and global settings already joined by its authorized page context. The query returns a boolean. Unconfigured, configured and fresh score cases keep their original result, and the standalone title route retains its original credential lookup for due scores.
 - The focused regression reproduced separate settings queries against `fcfa03ce`. Seven checks passed on the candidate against disposable PostgreSQL, including title and direct-route parity, configured and missing credentials, fresh score data, viewer reuse and revocation, and optional notification failures. Scoped Ruff and diff whitespace passed. There is no migration or change to the page's visual contract.
 - Next action is to capture the deployed SHA and repeat the same desktop and mobile warm browser journeys, then run the 24- and 36-client bracket with fresh-document title timing tracked separately.
+
+### 2.9.4 Verify deployed score availability reuse
+
+**Status** Score availability reuse deployed and verified. Integrated qualification remains in progress.
+
+- [Preview deployment `5ea13ee3`](https://github.com/antipixelhd/AnyList/actions/runs/47981735633) passed. Both services reported the exact SHA and active status, with HTTP 200 on beta login. No manual gate applies to the query consolidation.
+- The [same-session browser replay](2.9.3-capacity.md#score-availability-in-the-authorized-title-context) completed all 16 actions. Six matched warm repeats saved two foreground SQL statements each, falling from 12–13 to 10–11. The median for a usable heading was 683 ms on both builds. Browse and Search Back retained the same ordered results with zero application and SQL requests.
+- Next action is to finish the isolated 24- and 36-client bracket. Use the title-frame trace and top SQL statements to identify the next measured source of latency or VPS work.
