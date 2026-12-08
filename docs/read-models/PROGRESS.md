@@ -1303,3 +1303,10 @@
 - The [loaded bracket](2.9.3-capacity.md#backdrop-reuse-capacity-bracket) passed 12 and 24 clients. The 24-client result reached 6.16 successful journeys/s, or 2.07× the reference's best passing rate. Warm-title browser p95 at 24 was 1,648 ms, with 354 HTTP requests across 177 warm-title journeys. Across all three stages, 1,351 HTTP journeys and 64 production health probes succeeded.
 - The 48-client stage stopped on warm title, Browse, Search and Profile first-content p95 and unrecovered sync work. The monitor recorded CPU throttling in 311 of 590 periods. The 3× target and higher required stages remain open. No manual gate applies to this replay.
 - Next action is to finish the isolated 36-client bracket with title-frame and Browse timing, then check whether the first limit is page startup, server work or sync recovery. Preserve the existing p95 measurement alongside the additional diagnostics.
+
+### 2.9.4 First-content attribution at 36 clients
+
+**Status** In progress. The best passing stage remains 24 clients. No manual gate applies to the diagnostic.
+
+- The [36-client timing and sync evidence](2.9.3-capacity.md#backdrop-reuse-capacity-bracket) records 571 successful HTTP journeys, 26 passing production health probes and no remaining sync jobs at 36. Warm-title and Browse p95 still crossed two seconds. The first warm-title probe waited 2,187 ms for document first bytes, while the other four showed usable title content within 984 ms. The 48-client sync check overlapped a newly admitted five-minute scheduled pull batch after latency measurement.
+- Next action is to reduce warm-title work in the signed-in document response. The repeat trace identifies separate personal and global score-capability reads after the same page context already joins both settings rows. Compare folding that capability into the existing authorized context, with the original route preserved for other callers. Record normal browser request and SQL counts before repeating the 24- and 36-client checks.
