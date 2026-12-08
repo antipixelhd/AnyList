@@ -277,6 +277,38 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         await self.db.commit()
         self.assertEqual((await self.client.get(combined_path)).status_code, 401)
 
+    async def test_title_context_resolves_score_availability_without_an_extra_settings_read(self):
+        self.movie.tmdb_id = 12345
+        preferences = await self.db.scalar(select(UserSettings).where(UserSettings.user_id == self.owner.id))
+        shared = await self.db.get(GlobalSettings, 1)
+        combined = f'/auth/page-context/detail/title/{self.movie.id}'
+        direct = f'/tracking/title/{self.movie.id}?episodes=false'
+        known_revision = None
+        for personal, global_key, ready, pending in (
+            (None, '', False, False),
+            ('', 'fixture-shared-score-key', False, True),
+            ('fixture-personal-score-key', None, False, True),
+            ('fixture-personal-score-key', None, True, False),
+        ):
+            with self.subTest(personal=bool(personal), global_key=bool(global_key), ready=ready):
+                preferences.mdblist_api_key = personal
+                shared.mdblist_api_key = global_key
+                self.movie.external_scores_updated_at = datetime.now(timezone.utc).replace(tzinfo=None) if ready else None
+                await self.db.commit()
+                self.statements.clear()
+                path = f'{combined}?viewer_revision={known_revision}' if known_revision else combined
+                response = await self.client.get(path)
+                self.assertEqual(response.status_code, 200, response.text)
+                payload = response.json()
+                self.assertEqual(payload['detail']['data']['scores_pending'], pending)
+                self.assertNotIn('fixture-personal-score-key', response.text)
+                self.assertNotIn('fixture-shared-score-key', response.text)
+                self.assertFalse(any(sql.lstrip().startswith(('SELECT user_settings.mdblist_api_key',
+                                                              'SELECT global_settings.mdblist_api_key'))
+                                     for sql in self.statements))
+                self.assertEqual((await self.get(direct))['scores_pending'], pending)
+                known_revision = payload['viewer_revision']
+
     async def test_seasons_fragment_uses_only_current_specials_policy_and_private_watch_state(self):
         from core.config import settings
         from core.tracking_episode_loading import fresh

@@ -1310,3 +1310,11 @@
 
 - The [36-client timing and sync evidence](2.9.3-capacity.md#backdrop-reuse-capacity-bracket) records 571 successful HTTP journeys, 26 passing production health probes and no remaining sync jobs at 36. Warm-title and Browse p95 still crossed two seconds. The first warm-title probe waited 2,187 ms for document first bytes, while the other four showed usable title content within 984 ms. The 48-client sync check overlapped a newly admitted five-minute scheduled pull batch after latency measurement.
 - Next action is to reduce warm-title work in the signed-in document response. The repeat trace identifies separate personal and global score-capability reads after the same page context already joins both settings rows. Compare folding that capability into the existing authorized context, with the original route preserved for other callers. Record normal browser request and SQL counts before repeating the 24- and 36-client checks.
+
+### 2.9.4 Reuse score availability in the authorized title context
+
+**Status** In progress. Targeted checks passed. Deployment verification is pending.
+
+- The signed-in title page now derives score availability from the personal and global settings already joined by its authorized page context. The query returns a boolean. Unconfigured, configured and fresh score cases keep their original result, and the standalone title route retains its original credential lookup for due scores.
+- The focused regression reproduced separate settings queries against `fcfa03ce`. Seven checks passed on the candidate against disposable PostgreSQL, including title and direct-route parity, configured and missing credentials, fresh score data, viewer reuse and revocation, and optional notification failures. Scoped Ruff and diff whitespace passed. There is no migration or change to the page's visual contract.
+- Next action is to capture the deployed SHA and repeat the same desktop and mobile warm browser journeys, then run the 24- and 36-client bracket with fresh-document title timing tracked separately.

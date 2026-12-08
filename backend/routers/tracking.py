@@ -1971,7 +1971,8 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     return await read_title(db, media_id, viewer, background_tasks, episodes)
 
 
-async def read_title(db, media_id, viewer, background_tasks, episodes, *, profile_loaded=False):
+async def read_title(db, media_id, viewer, background_tasks, episodes, *, profile_loaded=False,
+                     scores_configured: bool | None = None):
     await catalog_access(db, viewer)
     from core import related_read_model, series_release_index
     from core.read_models import current_document
@@ -2076,8 +2077,10 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
     details.update({field: artwork[field] for field in ('poster', 'artwork_preview') if field in artwork})
     details['character_status'] = character_readiness(media, details.get('catalogue_id'))
     from core.external_scores import effective_mdblist_key, scores_are_fresh
-    details['scores_pending'] = bool(viewer and media.tmdb_id and not scores_are_fresh(media)
-                                     and await effective_mdblist_key(db, viewer.id))
+    scores_due = bool(viewer and media.tmdb_id and not scores_are_fresh(media))
+    if scores_due and scores_configured is None:
+        scores_configured = bool(await effective_mdblist_key(db, viewer.id))
+    details['scores_pending'] = scores_due and bool(scores_configured)
     editor_entry = tracking_projection.entry_data(entry, media, True, favorite=favorite) if entry else None
     from core.tracking_editor import progress_context
     progress = await progress_context(db, media, editor_entry, release_rows=release_rows) if not episodes else {}

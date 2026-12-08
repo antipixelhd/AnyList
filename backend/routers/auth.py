@@ -461,8 +461,8 @@ async def page_context(
     viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
 ) -> PageContext:
     response.headers['Cache-Control'] = 'private, no-store'
-    context, _, _ = await _page_context(db, strict_session_claims(token), include_notifications,
-                                     include_library_availability, library_profile, reuse_viewer, viewer_revision)
+    context, _, _, _ = await _page_context(db, strict_session_claims(token), include_notifications,
+                                        include_library_availability, library_profile, reuse_viewer, viewer_revision)
     return context
 
 
@@ -483,11 +483,13 @@ async def detail_page_context(
     from routers import catalogue, tracking
 
     response.headers['Cache-Control'] = 'private, no-store'
-    context, viewer, _ = await _page_context(db, strict_session_claims(token), True, kind == 'title',
-                                          None, True, viewer_revision)
+    context, viewer, _, scores_configured = await _page_context(
+        db, strict_session_claims(token), True, kind == 'title', None, True, viewer_revision,
+        screen_scores=kind == 'title')
     try:
         if kind == 'title':
-            data = await tracking.read_title(db, media_id, viewer, background, episodes=False, profile_loaded=True)
+            data = await tracking.read_title(db, media_id, viewer, background, episodes=False, profile_loaded=True,
+                                             scores_configured=scores_configured)
         elif game_access.allowed(viewer):
             data = await catalogue.read_media_detail(db, media_id, viewer, background, country=country, compact_redirect=True,
                                                     include_requirements=include_requirements)
@@ -524,7 +526,7 @@ async def contributor_page_context(
     from routers.tracking import read_contributor_details
 
     response.headers['Cache-Control'] = 'private, no-store'
-    context, viewer, prefs = await _page_context(db, strict_session_claims(token), True, False, None, True, viewer_revision)
+    context, viewer, prefs, _ = await _page_context(db, strict_session_claims(token), True, False, None, True, viewer_revision)
     if media_type is None:
         media_type = 'game' if allowed(viewer) and prefs and not prefs.show_movies_series and prefs.show_games else 'all'
     try:
@@ -555,7 +557,7 @@ async def statistics_page_context(
     from core import game_access, game_statistics, statistics_snapshots
 
     response.headers['Cache-Control'] = 'private, no-store'
-    context, current_user, _ = await _page_context(db, strict_session_claims(token), include_notifications,
+    context, current_user, _, _ = await _page_context(db, strict_session_claims(token), include_notifications,
                                                 False, username if include_library_availability else None,
                                                 reuse_viewer, viewer_revision)
     try:
@@ -577,8 +579,8 @@ async def statistics_page_context(
 async def _page_context(
     db: AsyncSession, session: tuple[int, int], include_notifications: bool,
     include_library_availability: bool, library_profile: str | None,
-    reuse_viewer: bool, known_revision: str | None,
-) -> tuple[PageContext, User, TrackingPreferences | None]:
+    reuse_viewer: bool, known_revision: str | None, *, screen_scores: bool = False,
+) -> tuple[PageContext, User, TrackingPreferences | None, bool | None]:
     from core.notification_feed import NotificationSources, notification_feed, notification_source_columns
     from core.profile_images import configured_background_url
     from core.viewer_preferences import preference_data
@@ -603,6 +605,9 @@ async def _page_context(
                       UserSettings.radarr_customize_on_add, UserSettings.sonarr_customize_on_add),
             load_only(GlobalSettings.image_cache_enabled),
         )
+    if screen_scores:
+        query = query.add_columns(or_(func.nullif(UserSettings.mdblist_api_key, '').is_not(None),
+                                      func.nullif(GlobalSettings.mdblist_api_key, '').is_not(None)))
     if include_library_availability or library_profile is not None:
         availability = select(MediaServerConnection.id).where(
             MediaServerConnection.user_id == User.id,
@@ -631,7 +636,7 @@ async def _page_context(
     if row is None:
         raise invalid_session()
     current_user, settings, prefs, global_settings, *optional, has_library = row
-    revision = optional[0] if optional and settings else None
+    revision = optional[0] if reuse_viewer and settings else None
     _work_user(current_user)
     settings_data = None
     if not reuse_viewer:
@@ -657,6 +662,7 @@ async def _page_context(
     result = PageContext(user=schemas.User.model_validate(current_user), settings=settings_data,
         preferences=preferences, profile=profile_data, notifications=None,
         has_streaming_library=has_library, viewer_revision=revision)
+    scores_configured = optional[-1] if screen_scores else None
     if sources is not None:
         try:
             result.notifications = await notification_feed(db, result.user.id, prefs, sources=sources, now=now)
@@ -667,7 +673,7 @@ async def _page_context(
             if current_user is None:
                 raise invalid_session()
             current_user, _, prefs, *_ = current_user
-    return result, current_user, prefs
+    return result, current_user, prefs, scores_configured
 
 @router.delete("/me")
 async def delete_user_me(
