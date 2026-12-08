@@ -314,6 +314,9 @@ async def fill_screen_related(db, media, api_key):
             return
     except (ValueError, TypeError):
         pass
+    # Authorization and metadata reads are finished. Provider calls can
+    # wait on shared work without occupying the request connection.
+    await db.commit()
     try:
         collection = data.get('belongs_to_collection') or {}
         if collection.get('id') and (cache.get('collection') or {}).get('id') != collection['id']:

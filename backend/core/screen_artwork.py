@@ -72,9 +72,11 @@ async def _get_artwork(path, api_key):
             return await tvdb._get(path, api_key)
 
 
-async def title_artwork(db, media, tvdb_key, tmdb_key=None):
+async def title_artwork(db, media, tvdb_key, tmdb_key=None, *, release_read_transaction=False):
     kind = media.media_type.value
     native = dict(await screen_sources(db, media)).get('tvdb')
+    if release_read_transaction:
+        await db.commit()
     ids = (media.tmdb_data or {}).get('external_ids') or {}
     if not native and not ids and media.tmdb_id and tmdb_key:
         ids = await tmdb.get_external_ids(media.tmdb_id, kind, api_key=tmdb_key)

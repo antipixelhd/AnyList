@@ -51,6 +51,48 @@ class MovieReadModelTests(unittest.IsolatedAsyncioTestCase):
     async def hit(self):
         return (await self.client.get(self.path)).raise_for_status().json()
 
+    async def test_background_refresh_releases_pool_during_provider_and_same_title_waits(self):
+        provider_entered = asyncio.Event()
+        second_waiting = asyncio.Event()
+        finish_provider = asyncio.Event()
+
+        class ObservedLock(asyncio.Lock):
+            async def acquire(self):
+                if self.locked():
+                    second_waiting.set()
+                return await super().acquire()
+
+        async def external_ids(*args, **kwargs):
+            provider_entered.set()
+            await finish_provider.wait()
+            return {'imdb_id': 'tt9876543'}
+
+        async with self.Session.begin() as db:
+            media = await db.get(Media, self.media_id)
+            media.imdb_id = None
+            media.tmdb_data = {}
+
+        path = f'/tracking/title/{self.media_id}/background'
+        with (patch('core.media_images._backdrop_fills', {self.media_id: ObservedLock()}),
+              patch('core.settings_store.get_user_tmdb_key', return_value='fixture'),
+              patch('core.tmdb.get_external_ids', side_effect=external_ids) as provider):
+            first = asyncio.create_task(self.client.get(path))
+            second = None
+            try:
+                await asyncio.wait_for(provider_entered.wait(), 5)
+                self.assertEqual(self.engine.pool.checkedout(), 0)
+                second = asyncio.create_task(self.client.get(path))
+                await asyncio.wait_for(second_waiting.wait(), 5)
+                self.assertEqual(self.engine.pool.checkedout(), 0)
+            finally:
+                finish_provider.set()
+                tasks = [first, second] if second else [first]
+                results = await asyncio.wait_for(asyncio.gather(*tasks), 5)
+            provider.assert_awaited_once()
+            self.assertEqual(len(results), 2)
+            self.assertEqual(results[0].raise_for_status().json(), results[1].raise_for_status().json())
+            self.assertEqual(results[0].json()['background_status']['state'], 'ready')
+
     async def document(self, *, allow_stale=True):
         async with self.Session() as db:
             return await read_document(db, movie_read_model.movie_key(self.media_id), allow_stale=allow_stale)

@@ -143,6 +143,9 @@ def best_tmdb_backdrop(raw):
 
 async def fill_screen_backdrop(db,media,api_key):
     """Resolve only the hero: direct MetaHub movies or ranked textless TMDB series."""
+    # Callers finish their authorization reads before entering this refresh.
+    # Return the connection while another request owns this title's fill.
+    await db.commit()
     lock=_backdrop_fills.setdefault(media.id,asyncio.Lock())
     async with lock:
         await db.refresh(media)
@@ -153,6 +156,7 @@ async def fill_screen_backdrop(db,media,api_key):
         now=datetime.now(timezone.utc)
         if cache.get('version') == BACKGROUND_POLICY_VERSION and _fresh(cache, media, now):return
         from core import tmdb
+        await db.commit()
         try:
             if media.media_type.value=='movie':
                 ids=await tmdb.get_external_ids(media.tmdb_id,'movie',api_key=api_key)
@@ -198,6 +202,7 @@ def screen_artwork_preview(media):
 async def fill_artwork_preview(db,media,api_key,tvdb_key):
     """One ranked, textless TVDB preview, without downloading or curating galleries."""
     if not tvdb_key:return
+    await db.commit()
     lock=_preview_fills.setdefault(media.id,asyncio.Lock())
     async with lock:
         await db.refresh(media)
@@ -207,7 +212,7 @@ async def fill_artwork_preview(db,media,api_key,tvdb_key):
         if screen_artwork_preview(media)['preview_status']['state'] != 'pending':return
         from core.screen_artwork import title_artwork, ArtworkIdentityUnavailable
         try:
-            raw=await title_artwork(db,media,tvdb_key,api_key)
+            raw=await title_artwork(db,media,tvdb_key,api_key, release_read_transaction=True)
             rows=image_candidates(raw,'tvdb')['artwork']
             first=next(iter(rows),{})
             cache={'image':first.get('url'),'thumbnail':image(first.get('thumbnail')),
