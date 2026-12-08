@@ -9,7 +9,7 @@ import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import Float, String, cast, delete, func, or_, select, text, update
+from sqlalchemy import Float, String, cast, delete, func, or_, select, text, true, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
@@ -213,14 +213,17 @@ class GameBackground:
         order=(model.user_id,model.work_id) if phase==2 else (model.id,)
         cursor=payload.get('list_cursor',0)
         after=tuple_(*order)>tuple(cursor) if phase==2 and isinstance(cursor,list) else model.user_id>0 if phase==2 else model.id>cursor
-        query=select(order[-1],model.user_id,model.work_id,CatalogueIdentity.external_id).join(
-            CatalogueIdentity,CatalogueIdentity.entity_id==model.work_id).join(CatalogueEntity,CatalogueEntity.id==model.work_id)
+        canonical_id = CatalogueEntity.attributes['igdb_id'].astext
+        # Keep the ordered list scan outside the identity join. Flattening the
+        # join can scan and sort an entire library before applying the limit.
+        identity = (select(CatalogueIdentity.external_id).select_from(CatalogueIdentity)
+            .join(CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id)
+            .where(CatalogueIdentity.entity_id == model.work_id, CatalogueIdentity.namespace == 'igdb.game',
+                   or_(canonical_id.is_(None), CatalogueIdentity.external_id == canonical_id))
+            .correlate(model).offset(0).lateral())
+        query = select(order[-1], model.user_id, model.work_id, identity.c.external_id).select_from(model).join(identity, true())
         if phase==1:query=query.where(GameChildState.base_entry_id.is_not(None))
-        rows=(await db.execute(query
-            .where(after,CatalogueIdentity.namespace=='igdb.game',
-                or_(CatalogueEntity.attributes['igdb_id'].astext.is_(None),
-                    CatalogueIdentity.external_id==CatalogueEntity.attributes['igdb_id'].astext))
-            .order_by(*order).limit(250))).all() if seed_due else []
+        rows=(await db.execute(query.where(after).order_by(*order).limit(250))).all() if seed_due else []
         # Validate removals from imports/account deletion too, without loading libraries.
         removed=[]
         if cleanup_due:

@@ -1333,3 +1333,12 @@
 
 - The [loaded score-context follow-up](2.9.3-capacity.md#loaded-score-context-follow-up) completed 386 HTTP journeys. Warm-title browser p95 stopped the 24-client stage at 2,092 ms. Four of five actual title frames were visible within 376 ms. The first probe was delayed by document first bytes under the initial load burst. All safety probes and sync recovery passed. The 36-client stage did not run under the original stop rule.
 - The top SQL time comes from local Search and Browse. The highest-buffer background statement joins Games library entries to identities before the worker limit. It used 2.05 million shared hits in 70 calls. Next compare a correlated indexed identity lookup against the same Games worker SQL on the disposable archive, retaining eligible rows, cursor progress and removals. Continue within 2.9.4. No manual gate applies to this diagnostic.
+
+### 2.9.4 Bound Games mapper identity lookup to the eligible list scan
+
+**Status** In progress. Query comparison and targeted tests passed. Deployment verification is pending.
+
+- The Games mapper streams the ordered library rows and resolves each row's canonical IGDB candidate through the work identity index. This preserves the eligible-row limit, durable cursor, canonical selection, unavailable identity handling and removal work. The previous database plan joined and sorted a large library on each turn before returning 250 rows.
+- The paired query returned the same 250 rows at four cursor positions on the isolated 48,024-entry fixture. Five alternating samples per cursor reduced median query time from 17.64–34.38 ms to 0.51–0.56 ms and shared blocks from 24,847 to 420–440. The six-file `mapper-lookup-2.9.4/query-plans/` archive within the VPS evidence root verifies manifest `df3928d7395bf25042d6ee1116d92f11a8620eea786a4f221418ff6ae2a49c57`.
+- Four focused PostgreSQL worker tests passed, including canonical alias filtering, linked expansions and unlisted favorites, distinct users and existing interest expiry, bounded removals, and continued frontier progress. Scoped Ruff and whitespace passed. No migration or manual gate applies.
+- Next verify the exact deployed revision, repeat the loaded comparison with worker SQL capture and follow the first stop threshold. The separate warm browser evidence remains available for the latest foreground changes.

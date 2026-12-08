@@ -835,9 +835,12 @@ class BackgroundMappingTests(unittest.IsolatedAsyncioTestCase):
     async def test_list_seed_includes_listed_expansions_and_unlisted_favorites(self):
         from models.games import GameEntry,GameChildState,GameFavorite
         async with self.Session() as db:
+            base = await db.get(CatalogueEntity, self.base)
+            base.attributes = {**(base.attributes or {}), 'igdb_id': 10}
             entry=GameEntry(user_id=self.user.id,work_id=self.base,status='playing')
             db.add(entry);await db.flush()
-            db.add_all([CatalogueIdentity(entity_id=self.child,namespace='igdb.game',external_id='20',source='igdb'),
+            db.add_all([CatalogueIdentity(entity_id=self.base,namespace='igdb.game',external_id='11',source='igdb'),
+                CatalogueIdentity(entity_id=self.child,namespace='igdb.game',external_id='20',source='igdb'),
                 CatalogueIdentity(entity_id=self.unknown,namespace='igdb.game',external_id='30',source='igdb'),
                 GameChildState(user_id=self.user.id,work_id=self.child,base_work_id=self.base,
                     base_entry_id=entry.id,status='playing'),GameFavorite(user_id=self.user.id,work_id=self.unknown,position=0)])
