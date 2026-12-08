@@ -1448,3 +1448,10 @@
 - [Beta deployment of `e10849c0`](https://github.com/antipixelhd/AnyList/actions/runs/48102515672) passed. The exact deployed checkout, both active services, login HTTP 200 and idle mapper lock without an open transaction were verified.
 - The [matched warm replay](2.9.3-capacity.md#games-mapper-advisory-lock-follow-up) reduced the mapper's request-pool time outside timed SQL from 65.7 to 5.1 connection-seconds and reduced long holds with little SQL from 17 to one. Both stages passed with comparable acquisition p95, mixed browser timings and no throughput gain. The linked report retains the sync exposure, four PostgreSQL checks and checksummed evidence.
 - The original workload stopped at 36 users on warm title, Browse and Search first-content p95. All 554 HTTP journeys and sync recovery passed. Next trace the competing first-document and screen-result work during the original startup burst, with the same original 36/48 bracket and thresholds. Leave the site-wide gate pending qualification. After mirror coverage and change catch-up are verified, narrow automatic Games mapping to new games and unresolved mappings.
+
+### 2.9.4 Compare embedded and separate catalogue workers
+
+**Status** In progress. No manual gate applies to the isolated comparison. Beta still runs `e10849c0` with embedded catalogue work and no API read workers.
+
+- The owner requested a direct comparison. Both arms use the same deployed build, the same private seed and the same three-core and 5 GiB limits. The embedded arm allows 30 API pool connections and one mapper lock connection. The external arm allows 25 API pool connections, four catalogue pool connections, its ownership lease and one mapper lock connection. Both total 31 application connections. The two arms have the same four-user execution target at 84 warm users.
+- Next collect the warm k6 comparison in embedded, separate, separate, embedded order. Check actual sync execution and completed work, catalogue activity, pool pressure, browser median and p95, and CPU. Then compare the original 36-user workload and record a deployment decision. The earlier worker-topology numbers used different pool settings.

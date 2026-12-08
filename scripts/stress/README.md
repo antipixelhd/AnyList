@@ -260,3 +260,12 @@ network waits and scheduling delays. It is not a direct measure of idle time.
 The per-process reports retain up to 20,000 recent events per category and
 disclose dropped samples. Preserve the host log and process reports with
 the benchmark evidence.
+
+For a catalogue process comparison, keep API read workers at zero in both
+arms. Use `--split-catalogue` for the external arm and set
+`STRESS_CATALOGUE_POOL_SIZE` and `STRESS_CATALOGUE_POOL_OVERFLOW` to partition
+the application pool budget. These settings apply only to the lab catalogue
+process. Include one connection for the external catalogue ownership lease
+and one for the Games mapper lock in the total. The runtime manifest records
+the overrides. Keep PostgreSQL, the app processes, and the load generators
+within the same lab CPU and memory quota across arms.

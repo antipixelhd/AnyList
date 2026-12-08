@@ -31,6 +31,13 @@ if (( split_catalogue )); then
 else
     export CATALOGUE_WORKER_MODE=embedded
 fi
+if [[ -n ${STRESS_CATALOGUE_POOL_SIZE:-} || -n ${STRESS_CATALOGUE_POOL_OVERFLOW:-} ]]; then
+    if (( ! split_catalogue )) || [[ ! ${STRESS_CATALOGUE_POOL_SIZE:-} =~ ^[1-9][0-9]*$ ||
+          ! ${STRESS_CATALOGUE_POOL_OVERFLOW:-} =~ ^[0-9]+$ ]]; then
+        echo 'Catalogue pool overrides require split mode, a positive size and nonnegative overflow.' >&2
+        exit 1
+    fi
+fi
 baseline=0
 viewer_state=0
 activity_burst=0
@@ -56,10 +63,15 @@ else
 fi
 "$python" - <<'PY' >"$state/runtime-config.json"
 import json
+import os
 from core.config import settings
-print(json.dumps({name: getattr(settings, name) for name in (
+config = {name: getattr(settings, name) for name in (
     'database_pool_size', 'database_pool_overflow', 'api_read_workers',
-    'sync_concurrency', 'catalogue_worker_mode')}))
+    'sync_concurrency', 'catalogue_worker_mode')}
+if os.getenv('STRESS_CATALOGUE_POOL_SIZE'):
+    config['catalogue_database_pool_size'] = int(os.environ['STRESS_CATALOGUE_POOL_SIZE'])
+    config['catalogue_database_pool_overflow'] = int(os.environ['STRESS_CATALOGUE_POOL_OVERFLOW'])
+print(json.dumps(config))
 PY
 
 shutdown() {
@@ -111,7 +123,12 @@ fixture_pid=$!
 "$python" "$root/scripts/stress/server.py" >"$state/backend.log" 2>&1 &
 app_pid=$!
 if (( split_catalogue )); then
-    "$python" "$root/scripts/stress/server.py" catalogue >"$state/catalogue.log" 2>&1 &
+    catalogue_env=()
+    if [[ -n ${STRESS_CATALOGUE_POOL_SIZE:-} ]]; then
+        catalogue_env=("DATABASE_POOL_SIZE=$STRESS_CATALOGUE_POOL_SIZE"
+                       "DATABASE_POOL_OVERFLOW=$STRESS_CATALOGUE_POOL_OVERFLOW")
+    fi
+    env "${catalogue_env[@]}" "$python" "$root/scripts/stress/server.py" catalogue >"$state/catalogue.log" 2>&1 &
     catalogue_pid=$!
     printf '%s\n' "$catalogue_pid" >"$state/catalogue-pid"
 fi
