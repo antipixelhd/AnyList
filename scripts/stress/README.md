@@ -204,10 +204,21 @@ screen details (40%) and Movies Browse (20%). This represents that set of
 screen journeys. Games, edits and deliberate first visits are outside this mix.
 Keep the original workload for fresh-browser probes and cold detail work.
 
-The probe reuses one browser context on the same viewport and primes the
-four measured paths before recording medians and p95. The workload checks
-content and annotates the actual traffic shares. A category more than three
-percentage points from its target invalidates the stage.
+Use k6 for HTTP journeys and run the warm browser probe alongside it.
+Install the pinned tool with
+`npm install --prefix /path/to/browser-tools --save-exact playwright-core@1.58.2`. Set
+`STRESS_PLAYWRIGHT_MANIFEST` to that directory's absolute `package.json`
+path. The probe uses the pinned Chromium executable above and reuses one
+browser context without request interception. It primes the four paths
+before recording when the expected content is visible in the viewport
+after first contentful paint. Retain the raw `warm-browser-*.jsonl` traces.
+Require five successful samples per category, with no probe failures.
+The workload annotates the actual traffic shares. A category more than
+three percentage points from its target invalidates the stage.
+
+Use the last completed HTTP journey to measure k6 drain time. Take the SQL
+snapshot at the end of the measured stage and check queue recovery after
+the fixed cooldown, independently of browser teardown.
 
 The sync driver rotates the normal full Jellyfin connection request through
 connected accounts in the active cohort. The initial comparison pins the

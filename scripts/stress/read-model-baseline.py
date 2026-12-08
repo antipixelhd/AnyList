@@ -11,6 +11,7 @@ import sys
 import time
 from itertools import pairwise
 from pathlib import Path
+from statistics import median, quantiles
 
 import asyncpg
 import httpx
@@ -48,7 +49,7 @@ async def sql_totals(db):
     return {row['kind']: {key: value for key, value in dict(row).items() if key != 'kind'} for row in rows}
 
 
-def summarize(stats, users, started, duration, finished, code, before, after, sql, telemetry, *, sync=None):
+def summarize(stats, users, started, duration, finished, code, before, after, sql, telemetry, *, sync=None, warm=None):
     result = {
         'users': users, 'start_unix': started, 'duration': duration, 'k6_exit': code,
         'drain_seconds': round(max(finished - started - duration, 0), 2),
@@ -70,6 +71,13 @@ def summarize(stats, users, started, duration, finished, code, before, after, sq
         successes += count - failures
         probe = values('first_content_ms', journey)
         browser_errors = values('browser_failed', journey).get('passes', 0)
+        if warm is not None:
+            samples = [row for row in warm if row['journey'] == journey]
+            times = [row['ms'] for row in samples if 'ms' in row]
+            browser_errors = len(samples) - len(times)
+            probe = {'count': len(times)}
+            if len(times) >= 2:
+                probe.update(med=median(times), max=max(times), **{'p(95)': quantiles(times, n=100, method='inclusive')[94]})
         result['journeys'][journey] = {
             'attempts': count, 'failures': failures, 'http': actual,
             'first_content': probe, 'browser_failures': browser_errors,
@@ -79,7 +87,7 @@ def summarize(stats, users, started, duration, finished, code, before, after, sq
             result['journeys'][journey]['response_characters'] = values('journey_response_characters', journey).get('count', 0)
         if not count or failures / count >= .01:
             stops.append(f'{journey}: missing samples or at least 1% failed journeys')
-        if not probe.get('count') or browser_errors:
+        if probe.get('count', 0) < (5 if warm is not None else 1) or browser_errors:
             stops.append(f'{journey}: missing or failed browser samples')
         elif probe['p(95)'] >= 2000:
             stops.append(f'{journey}: first content p95 reached 2 seconds')
@@ -92,6 +100,11 @@ def summarize(stats, users, started, duration, finished, code, before, after, sq
         stops.append('first-visit screen detail share outside 9–11%')
     if sync is not None:
         result['sync_overlap'] = sync
+        http_finished = values('representative_http_finished_ms').get('max')
+        if http_finished is None:
+            stops.append('missing representative HTTP completion time')
+        else:
+            result['drain_seconds'] = round(max(0, http_finished / 1000 - duration), 2)
         started_journeys = sum(values['attempts'] for values in counts.values())
         if started_journeys:
             result['mix'] = {
@@ -187,6 +200,37 @@ async def sync_overlap(db, task, jobs, target, duration):
             'admission_failures': failures, 'admitted': len(jobs), 'completed': statuses.get('completed', 0),
             'failed': statuses.get('failed', 0) + statuses.get('cancelled', 0) + sum(row['errors'] for row in rows),
             'unsettled': statuses.get('pending', 0) + statuses.get('running', 0), 'samples': samples}
+
+
+async def representative_measurements(stage, task, target, cooldown):
+    db = await asyncpg.connect(host='127.0.0.1', port=57639, user='anylist_stress', database='anylist_test_stress')
+    try:
+        measured_end = stage.started + stage.duration
+        await asyncio.sleep(max(0, measured_end - time.perf_counter()))
+        sql = await sql_totals(db)
+        await asyncio.sleep(max(0, measured_end + cooldown - time.perf_counter()))
+        queues = await queue_state(db)
+        sync = await sync_overlap(db, task, stage.sync_started_ids, target, stage.duration)
+        return sql, queues, sync
+    finally:
+        await db.close()
+
+
+async def warm_browser_probe(state, users, accounts, started, duration):
+    results = state / f'warm-browser-{users}.jsonl'
+    script = Path(__file__).with_name('read-model-warm-browser.mjs')
+    with results.open('x') as output, results.with_suffix('.log').open('x') as log:
+        process = await asyncio.create_subprocess_exec(
+            'node', str(script), str(accounts), str(round(started * 1000)), str(duration),
+            stdout=output, stderr=log,
+        )
+        try:
+            code = await asyncio.wait_for(process.wait(), duration + 15)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            code = -1
+    return [json.loads(line) for line in results.read_text().splitlines()], code
 
 
 async def verify_local_visibility(state, client, db, fixture):
@@ -452,6 +496,8 @@ async def run(state, mode):
             raise SystemExit('Capacity levels must be a positive, strictly increasing list outside smoke mode.')
     if representative and (not requested or sync_target(max(levels)) > int(os.environ.get('SYNC_CONCURRENCY', '1'))):
         raise SystemExit('Set representative levels that fit the explicitly configured sync slots.')
+    if representative and not Path(os.getenv('STRESS_PLAYWRIGHT_MANIFEST', '')).is_file():
+        raise SystemExit('Set STRESS_PLAYWRIGHT_MANIFEST to the absolute package.json path for the pinned Playwright tool.')
     if mode not in ('--controls', '--home-activity', '--home-activity-parity') and len(fixture['users']) <= max(levels):
         raise SystemExit('A dedicated browser account is required in addition to the load accounts.')
 
@@ -487,32 +533,44 @@ async def run(state, mode):
                 telemetry = Stage(client, db, fixture, 0, users, duration + cooldown, 3.5)
                 telemetry.started = time.perf_counter()
                 telemetry.finished = telemetry.started + duration + cooldown
-                sync_task = None
+                measurements = None
+                warm_probe = None
                 if representative:
                     sync_stage = Stage(client, db, fixture, 0, users, duration, 3.5)
                     sync_stage.started = telemetry.started
                     sync_task = asyncio.create_task(keep_syncs_running(sync_stage, cohort, target))
+                    measurements = asyncio.create_task(representative_measurements(sync_stage, sync_task, target, cooldown))
                 with (state / f'k6-{users}.log').open('x') as log:
                     process = await asyncio.create_subprocess_exec(
                         os.environ['STRESS_K6'], 'run', '--quiet', '--no-usage-report', str(script),
                         stdout=log, stderr=subprocess.STDOUT, env={
                             **os.environ, 'STRESS_FIXTURE': str(accounts), 'STRESS_VUS': str(users),
                             'STRESS_SECONDS': str(duration), 'STRESS_COLD_START': str(cold_start),
+                            'STRESS_STAGE_UNIX_MS': str(round(started * 1000)),
                             'STRESS_PROBE_START': str(probe_start), 'STRESS_K6_SUMMARY': str(summary),
                         },
                     )
                     (state / 'load-pid').write_text(str(process.pid))
                     sampling = asyncio.create_task(telemetry.telemetry())
+                    if representative:
+                        warm_probe = asyncio.create_task(warm_browser_probe(state, users, accounts, started, duration))
                     code = await process.wait()
                     finished = time.time()
-                    sql = await sql_totals(db)
-                    await asyncio.sleep(cooldown)
+                    if measurements:
+                        sql, queues, overlap = await measurements
+                    else:
+                        sql = await sql_totals(db)
+                        await asyncio.sleep(cooldown)
+                        await sampling
+                        queues, overlap = await queue_state(db), None
                     await sampling
                 if not summary.exists():
                     raise RuntimeError(f'No k6 summary for {users} users; see {log.name}.')
-                overlap = await sync_overlap(db, sync_task, sync_stage.sync_started_ids, target, duration) if sync_task else None
+                warm, browser_code = await warm_probe if warm_probe else (None, 0)
                 result = summarize(json.loads(summary.read_text()), users, started, duration,
-                                   finished, code, before, await queue_state(db), sql, telemetry.samples, sync=overlap)
+                                   finished, code, before, queues, sql, telemetry.samples, sync=overlap, warm=warm)
+                if browser_code:
+                    result['stop_reasons'].append(f'Warm browser exited unexpectedly ({browser_code})')
                 with (state / 'baseline-results.jsonl').open('a') as output:
                     print(json.dumps(result), file=output)
                 print(json.dumps({key: value for key, value in result.items() if key not in ('telemetry', 'sql')}), flush=True)
