@@ -105,9 +105,19 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(old['results'][0]['list_status'], 'completed')
                     self.assertGreaterEqual(saved, 1)
             async with self.Session.begin() as db:
+                # Another session changes an editor field without touching the displayed status or score.
+                await db.execute(update(TrackedEntry).values(notes='Edited in the other session')
+                                 .where(TrackedEntry.user_id == self.user_id))
+            for path, query in cases[:2]:
+                page = (await self.client.get(path, params={**query, 'membership_revision': index['revision']})).json()
+                self.assertNotIn('membership_work_ids', page)
+                entry = next(work['entry'] for work in page['works'] if work['id'] == self.media_id)
+                self.assertEqual((entry['status'], entry['score'], entry['notes']), ('completed', 8, 'Edited in the other session'))
+            updated_index = (await self.client.get(profile)).json()['canonical_membership']
+            async with self.Session.begin() as db:
                 await db.execute(update(TrackedEntry).values(status='paused').where(TrackedEntry.user_id == self.user_id))
             for path, query in cases:
-                stale = (await self.client.get(path, params={**query, 'membership_revision': index['revision']})).json()
+                stale = (await self.client.get(path, params={**query, 'membership_revision': updated_index['revision']})).json()
                 self.assertNotIn('membership_work_ids', stale)
                 self.assertNotIn('membership_reused', stale)
                 self.assertEqual(next(w for w in (stale.get('works') or stale['results'])
