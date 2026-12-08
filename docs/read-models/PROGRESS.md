@@ -1326,3 +1326,10 @@
 - [Preview deployment `5ea13ee3`](https://github.com/antipixelhd/AnyList/actions/runs/47981735633) passed. Both services reported the exact SHA and active status, with HTTP 200 on beta login. No manual gate applies to the query consolidation.
 - The [same-session browser replay](2.9.3-capacity.md#score-availability-in-the-authorized-title-context) completed all 16 actions. Six matched warm repeats saved two foreground SQL statements each, falling from 12–13 to 10–11. The median for a usable heading was 683 ms on both builds. Browse and Search Back retained the same ordered results with zero application and SQL requests.
 - Next action is to finish the isolated 24- and 36-client bracket. Use the title-frame trace and top SQL statements to identify the next measured source of latency or VPS work.
+
+### 2.9.4 Attribute the remaining VPS work
+
+**Status** In progress. `5ea13ee3` remains deployed. The 3× target and higher stages are pending.
+
+- The [loaded score-context follow-up](2.9.3-capacity.md#loaded-score-context-follow-up) completed 386 HTTP journeys. Warm-title browser p95 stopped the 24-client stage at 2,092 ms. Four of five actual title frames were visible within 376 ms. The first probe was delayed by document first bytes under the initial load burst. All safety probes and sync recovery passed. The 36-client stage did not run under the original stop rule.
+- The top SQL time comes from local Search and Browse. The highest-buffer background statement joins Games library entries to identities before the worker limit. It used 2.05 million shared hits in 70 calls. Next compare a correlated indexed identity lookup against the same Games worker SQL on the disposable archive, retaining eligible rows, cursor progress and removals. Continue within 2.9.4. No manual gate applies to this diagnostic.
