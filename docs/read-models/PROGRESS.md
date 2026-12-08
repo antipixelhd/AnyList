@@ -1383,3 +1383,11 @@
 - The [matched warm staircase](2.9.3-capacity.md#matched-1248-user-staircase) used matching workload files against `7dd0439c` and `c792e590`. Both arms passed through 36 users. At 36, throughput went from 8.25 to 9.98 journeys/s and average lab CPU from 2.75 to 2.20 cores. SQL read calls fell from 34,306 to 14,191. Warm Movies list median fell from 997 to 299 ms, and beta's worst warm p95 was 796 ms. All HTTP journeys and 160 production health probes succeeded. K6 inspection verified the original scenario retains its browser probe and the representative scenario runs HTTP only.
 - The matched run reached two executing syncs in 81.36% → 85.91% of intervals at 36. The candidate processed 23% more tagged items, with 31 shared submissions. Both 48-user stages encountered the scheduled batch and lost tagged overlap. The reference also crossed the Browse latency threshold and retained sync work at cooldown.
 - Next collect the fresh 48/60-user arms already scheduled sequentially. Resolve the first failing level with a smaller bracket if practical. Keep these warm results separate from the still-open original qualification.
+
+### 2.9.4 Tighten the representative warm user bracket
+
+**Status** In progress. No manual gate applies. The matched 12–48 evidence was pushed as `7ed3ad52`.
+
+- In the [fresh 48-user comparison](2.9.3-capacity.md#fresh-48-user-comparison), the two tagged syncs overlapped for 84.55% of intervals before and 85.00% after, with no scheduled burst. Beta passed at 12.56 journeys/s. The reference recorded four Profile Overview samples with a 3,813 ms median, then independently failed at 42 users with 3,538 ms Profile Overview p95. Its highest verified level is 36.
+- The 60-user beta run completed 928/928 journeys with a 1,136 ms worst warm p95 and an empty queue after cooldown. It reached all three requested syncs in 77.27% of intervals, below the 80% target. The fresh comparisons and reference bracket had 95 successful production health probes. The reference and beta 48-user workload checksums match.
+- Next collect the 60/72-user beta rerun. The pending driver change checks job turnover at 100 ms and keeps the independent 250 ms measurements, queue and latency limits. Apply the stop rule to the first failed level and measure the gap if it is practical. The original 3× and required stage checks remain open.

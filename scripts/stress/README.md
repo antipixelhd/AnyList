@@ -230,4 +230,7 @@ since the deployed and original stress configuration can have fewer slots.
 Probe executing users after sync admission. The stage must reach its target
 in at least 80% of 250 ms samples after the first five seconds. Retain the raw
 overlap samples, admitted and completed work, any error and queue recovery.
+The refill loop checks turnover separately. Use fresh labs for short upper
+brackets so the fixture's first scheduled pull batch does not displace the
+requested cohort. Report scheduled-batch runs with their observed overlap.
 The existing first-content, failure and cooldown limits still apply.
