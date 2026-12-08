@@ -181,7 +181,9 @@ Record browser probe measurements separately.
 With `STRESS_RESTORE_SEED=1`, put the verified `seed.dump` and `fixture.json`
 at the fresh lab root. The runner restores and migrates that disposable
 database, refreshes the fixture tokens, and uses the same provider simulation
-and workers. If the deployed candidate uses indexed placement capture, place
+and workers. It analyzes the restored media catalogue before starting the
+workload or workers so both arms have planner statistics for catalogue reads.
+If the deployed candidate uses indexed placement capture, place
 the corresponding guard-checked activation SQL at
 `activate-profile-placements.sql` at the lab root. Its database and revision
 guards must target the disposable schema.

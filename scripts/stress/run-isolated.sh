@@ -114,6 +114,11 @@ else
         "$pg/psql" -X -q -d anylist_test_stress -c 'CREATE SCHEMA stress_metrics; CREATE EXTENSION pg_stat_statements WITH SCHEMA stress_metrics;'
         "$python" "$root/scripts/stress/fixture.py" "$state/fixture.json" "${STRESS_ACCOUNTS:-400}"
     fi
+    if (( baseline && restore_seed )); then
+        # A logical restore has no column statistics. Collect the catalogue's
+        # ranking statistics before the workload or a background worker starts.
+        "$pg/psql" -X -q -v ON_ERROR_STOP=1 -d anylist_test_stress -c 'ANALYZE media;'
+    fi
     if (( baseline )) && [[ $# == 0 ]]; then
         "$pg/pg_dump" -Fc -d anylist_test_stress -f "$state/seed.dump"
     fi
