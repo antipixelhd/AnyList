@@ -196,6 +196,29 @@ class SeasonDatabaseTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
             self.assertIsNotNone(await db.get(SeasonReconcileJob, (self.user_id, empty_id)))
 
+    async def test_unavailable_cleanup_keeps_busy_receipts_and_reconciliation_advances(self):
+        async with self.Session.begin() as db:
+            unavailable = [Media(title=f'Unhydrated series {index}', media_type=MediaType.series)
+                           for index in range(3)]
+            db.add_all(unavailable)
+            await db.flush()
+            busy, available, later = [media.id for media in unavailable]
+            db.add_all([TrackedEntry(user_id=self.user_id, media_id=media.id, status='watching')
+                        for media in unavailable])
+
+        async with self.Session.begin() as db:
+            await db.scalar(select(TrackedEntry).where(TrackedEntry.user_id == self.user_id,
+                TrackedEntry.media_id == busy).with_for_update())
+            self.assertEqual(await clear_unavailable_jobs(self.Session, 3), 1)
+            jobs = set(await db.scalars(select(SeasonReconcileJob.media_id)))
+            self.assertEqual(jobs, {self.series_id, busy, later})
+
+        self.assertEqual(await run_batch(self.Session, limit=3), 3)
+        async with self.Session() as db:
+            self.assertEqual(list(await db.scalars(select(SeasonReconcileJob.media_id))), [])
+            self.assertIsNotNone(await db.scalar(select(SeasonTracking.season_id).join(SeriesSeason).where(
+                SeriesSeason.media_id == self.series_id, SeasonTracking.user_id == self.user_id)))
+
     async def test_series_list_projects_one_parent_and_moves_the_active_season(self):
         root = f'/tracking/profile/{self.viewer.username}/series'
         editor = f'/tracking/entry/{self.series_id}'

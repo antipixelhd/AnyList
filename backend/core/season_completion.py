@@ -516,8 +516,14 @@ async def clear_unavailable_jobs(factory, limit):
     """
     if limit <= 0:
         return 0
+    keys = (SeasonReconcileJob.user_id, SeasonReconcileJob.media_id)
+    # This is an opportunistic cleanup. Inspect only the next receipts, then
+    # let normal reconciliation make progress when the prefix is ineligible.
+    prefix = select(*keys).order_by(*keys).limit(limit).cte('receipt_prefix').prefix_with('MATERIALIZED')
     async with factory() as db:
-        pairs = (await db.execute(select(SeasonReconcileJob.user_id, SeasonReconcileJob.media_id)
+        pairs = (await db.execute(select(*keys)
+            .join(prefix, (prefix.c.user_id == SeasonReconcileJob.user_id)
+                  & (prefix.c.media_id == SeasonReconcileJob.media_id))
             .join(TrackedEntry, (TrackedEntry.user_id == SeasonReconcileJob.user_id)
                   & (TrackedEntry.media_id == SeasonReconcileJob.media_id))
             .join(Media, Media.id == SeasonReconcileJob.media_id)
@@ -526,7 +532,7 @@ async def clear_unavailable_jobs(factory, limit):
                 ~select(SeriesSeason.id).where(SeriesSeason.media_id == Media.id).exists(),
                 ~select(TrackingActivity.id).where(TrackingActivity.user_id == TrackedEntry.user_id,
                     TrackingActivity.media_id == Media.id).exists())
-            .order_by(SeasonReconcileJob.user_id, SeasonReconcileJob.media_id).limit(limit)
+            .order_by(*keys)
             .with_for_update(of=(SeasonReconcileJob, TrackedEntry), skip_locked=True))).all()
         if pairs:
             await db.execute(delete(SeasonReconcileJob).where(tuple_(
