@@ -15,13 +15,18 @@ const probeStart = Number(__ENV.STRESS_PROBE_START);
 const home = __ENV.STRESS_HOME_ACTIVITY === '1';
 const ledgerArm = __ENV.STRESS_REQUEST_LEDGER_ARM;
 const referenceLedger = ledgerArm === 'reference';
-const journeys = [
+const representative = __ENV.STRESS_REPRESENTATIVE === '1';
+const journeys = representative ? [
+  'profile', 'detail_warm', 'browse', 'profile', 'detail_warm',
+  'profile_overview', 'detail_warm', 'browse', 'profile', 'detail_warm',
+] : [
   'detail_warm', 'browse', 'detail_warm', 'search', 'detail_warm',
   'profile', 'detail_warm', 'edit', 'detail_warm', 'detail_cold',
   'browse', 'detail_warm', 'search', 'detail_warm', 'profile',
   'detail_warm', 'edit', 'detail_warm', 'search', 'browse',
 ];
-const probeJourneys = home ? ['home'] : ['detail_warm', 'search', 'browse', 'profile', 'edit', 'detail_cold'];
+const probeJourneys = home ? ['home'] : representative ? ['detail_warm', 'profile', 'browse', 'profile_overview']
+  : ['detail_warm', 'search', 'browse', 'profile', 'edit', 'detail_cold'];
 const httpStarted = new Counter('journey_started');
 const httpFailed = new Rate('journey_failed');
 const httpTime = new Trend('journey_ms', true);
@@ -45,7 +50,10 @@ export const options = {
       executor: 'constant-vus', exec: 'load', vus: users,
       duration: seconds + 's', gracefulStop: '20s',
     },
-    probe: {
+    probe: representative ? {
+      executor: 'shared-iterations', exec: 'warmProbe', vus: 1, iterations: 1,
+      maxDuration: seconds + 's', gracefulStop: '20s', options: { browser: { type: 'chromium' } },
+    } : {
       executor: 'constant-vus', exec: 'probe', vus: 1,
       duration: seconds + 's', gracefulStop: '20s', options: { browser: { type: 'chromium' } },
     },
@@ -211,6 +219,10 @@ function exercise(user, journey, turn) {
     if (list.total > 100) calls.push(['profile_window', base + '/list?limit=100&offset=100&grouped=true']);
     return ledgerBatch(user, journey, calls).every(response => response.status === 200);
   }
+  if (journey === 'profile_overview') {
+    const response = ledgerGet(user, journey, journey, '/user/' + user.username);
+    return response.status === 200 && response.body.includes('profile-overview');
+  }
   const index = 5000 + (exec.vu.idInTest * 13 % 1000);
   const notes = 'Baseline edit ' + turn;
   const response = request(user, journey, proxy + '/entry/' + media[index], {
@@ -221,6 +233,7 @@ function exercise(user, journey, turn) {
 }
 
 export function load() {
+  if (representative && exec.vu.iterationInScenario === 0) sleep((exec.vu.idInTest % 17) / 5);
   const turn = exec.scenario.iterationInTest;
   const journey = journeys[turn % journeys.length];
   const tags = { journey };
@@ -234,6 +247,55 @@ export function load() {
     httpTime.add(Date.now() - started, tags);
     httpFailed.add(!success, tags);
     sleep(3.5);
+  }
+}
+
+export async function warmProbe() {
+  const user = accounts[accounts.length - 1];
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const plans = [
+    ['detail_warm', '/title/' + media[0], '[data-media-detail] .detail-heading h1', expectedTitle(0)],
+    ['profile', listPath(user), '#entry-groups .entry-title-link', 'Stress Atlas'],
+    ['browse', '/browse?type=movie&sort=popular', '[data-browse-region] .browse-card-title-row a', 'Stress Atlas'],
+    ['profile_overview', '/user/' + user.username, '.profile-overview', null],
+  ];
+  const navigate = async ([, path, selector, expected]) => {
+    const response = await page.goto(origin + path, { waitUntil: 'domcontentloaded', timeout: 8000 });
+    const status = response?.status();
+    const actual = await page.evaluate(() => location.pathname);
+    if (actual !== path.split('?')[0] || (status && status !== 200 && status !== 304)) {
+      throw new Error(`Navigation ${path} reached ${actual}, HTTP ${status ?? 'cached'}`);
+    }
+    const visible = page.locator(selector).nth(0);
+    await visible.waitFor({ state: 'visible', timeout: 8000 });
+    if (expected && !(await visible.textContent()).includes(expected)) throw new Error('Wrong visible content');
+  };
+  try {
+    await context.addCookies([{ name: 'token', value: user.token, url: origin }]);
+    await page.route(/^https:\/\//, route => route.abort());
+    for (const plan of plans) await navigate(plan);
+    const ends = exec.scenario.startTime + seconds * 1000;
+    while (Date.now() < ends - 8000) {
+      for (const plan of plans) {
+        const tags = { journey: plan[0] };
+        const started = Date.now();
+        let success = false;
+        try {
+          await navigate(plan);
+          firstContent.add(Date.now() - started, tags);
+          success = true;
+        } catch (error) {
+          console.warn(plan[0] + ': ' + String(error));
+        } finally {
+          browserFailed.add(!success, tags);
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 750));
+    }
+  } finally {
+    await page.close();
+    await context.close();
   }
 }
 

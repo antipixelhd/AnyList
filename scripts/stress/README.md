@@ -190,3 +190,33 @@ Use `STRESS_CAPACITY_LEVELS=1` for the one-client calibration. Omit it for
 the required staircase. Use a strictly increasing comma-separated list when
 bracketing passing and failing levels. This setting retains the measured
 stage duration, pacing and cooldown.
+
+### Representative warm capacity
+
+Set `STRESS_REPRESENTATIVE=1`, the corresponding `STRESS_REQUEST_LEDGER_ARM`
+and explicit `STRESS_CAPACITY_LEVELS`. Keep this diagnostic separate from
+the pinned qualification run. Use the same seed, engine settings, worker
+mode and resource limits in both arms. The initial paired comparison uses
+the existing 60-second stage, 30-second cooldown and 3.5-second think time.
+Virtual users stagger initial starts by up to 3.2 seconds. They request
+their own screen lists (30%), Profile Overview (10%), already opened
+screen details (40%) and Movies Browse (20%). This represents that set of
+screen journeys. Games, edits and deliberate first visits are outside this mix.
+Keep the original workload for fresh-browser probes and cold detail work.
+
+The probe reuses one browser context on the same viewport and primes the
+four measured paths before recording medians and p95. The workload checks
+content and annotates the actual traffic shares. A category more than three
+percentage points from its target invalidates the stage.
+
+The sync driver rotates the normal full Jellyfin connection request through
+connected accounts in the active cohort. The initial comparison pins the
+existing 48-item fixture and `STRESS_JELLYFIN_MS=1200` in both arms. It targets
+the nearest whole number of users to 5%, rounding ties up, with a minimum of
+one. Set `SYNC_CONCURRENCY` equally in both labs and at least as high as the
+largest requested level needs. Report its value alongside the fixture delay,
+since the deployed and original stress configuration can have fewer slots.
+Probe executing users after sync admission. The stage must reach its target
+in at least 80% of 250 ms samples after the first five seconds. Retain the raw
+overlap samples, admitted and completed work, any error and queue recovery.
+The existing first-content, failure and cooldown limits still apply.

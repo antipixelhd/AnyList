@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import time
+from itertools import pairwise
 from pathlib import Path
 
 import asyncpg
@@ -18,6 +19,7 @@ from load import BACKEND, FRONTEND, Stage
 
 LEVELS = (1, 100, 200, 500, 1000, 2000)
 JOURNEYS = ('detail_warm', 'detail_cold', 'browse', 'search', 'profile', 'edit')
+REPRESENTATIVE_JOURNEYS = ('detail_warm', 'browse', 'profile', 'profile_overview')
 STAGE_SECONDS = 60
 COOLDOWN_SECONDS = 30
 
@@ -46,7 +48,7 @@ async def sql_totals(db):
     return {row['kind']: {key: value for key, value in dict(row).items() if key != 'kind'} for row in rows}
 
 
-def summarize(stats, users, started, duration, finished, code, before, after, sql, telemetry):
+def summarize(stats, users, started, duration, finished, code, before, after, sql, telemetry, *, sync=None):
     result = {
         'users': users, 'start_unix': started, 'duration': duration, 'k6_exit': code,
         'drain_seconds': round(max(finished - started - duration, 0), 2),
@@ -60,7 +62,7 @@ def summarize(stats, users, started, duration, finished, code, before, after, sq
 
     successes = 0
     stops = result['stop_reasons'] = []
-    for journey in JOURNEYS:
+    for journey in REPRESENTATIVE_JOURNEYS if sync is not None else JOURNEYS:
         count = values('journey_started', journey).get('count', 0)
         actual = values('journey_ms', journey)
         # A dropped or interrupted iteration counts as a failure too.
@@ -83,11 +85,26 @@ def summarize(stats, users, started, duration, finished, code, before, after, sq
             stops.append(f'{journey}: first content p95 reached 2 seconds')
 
     counts = result['journeys']
-    cold = counts['detail_cold']['attempts']
+    cold = counts.get('detail_cold', {}).get('attempts', 0)
     detail_total = cold + counts['detail_warm']['attempts']
     result['cold_share'] = round(cold / detail_total, 5) if detail_total else None
-    if users >= 100 and (not detail_total or abs(cold / detail_total - .10) > .01):
+    if sync is None and users >= 100 and (not detail_total or abs(cold / detail_total - .10) > .01):
         stops.append('first-visit screen detail share outside 9–11%')
+    if sync is not None:
+        result['sync_overlap'] = sync
+        started_journeys = sum(values['attempts'] for values in counts.values())
+        if started_journeys:
+            result['mix'] = {
+                'list_profile': (counts['profile']['attempts'] + counts['profile_overview']['attempts']) / started_journeys,
+                'detail': counts['detail_warm']['attempts'] / started_journeys,
+                'browse': counts['browse']['attempts'] / started_journeys,
+            }
+            if any(abs(actual - expected) > .03 for actual, expected in zip(result['mix'].values(), (.4, .4, .2))):
+                stops.append('representative journey mix outside three percentage points')
+        if sync['sample_share_at_target'] < .8:
+            stops.append('actual concurrent sync below target for more than 20% of sampled time')
+        if sync['admission_failures'] or sync['failed'] or sync['unsettled']:
+            stops.append('representative sync failed admission, execution or cooldown')
     result['successful_journeys_per_second'] = round(successes / (duration + result['drain_seconds']), 2)
     result['cold_completion_ms'] = values('cold_complete_ms')
     if os.getenv('STRESS_REQUEST_LEDGER_ARM'):
@@ -97,6 +114,79 @@ def summarize(stats, users, started, duration, finished, code, before, after, sq
     if code not in (0, 99):
         stops.append(f'k6 exited unexpectedly ({code})')
     return result
+
+
+def sync_target(users):
+    return max(1, (users + 10) // 20)
+
+
+async def keep_syncs_running(stage, accounts, target):
+    """Keep normal user syncs in flight and sample work after server admission."""
+    async with asyncpg.create_pool(host='127.0.0.1', port=57639, user='anylist_stress',
+                                  database='anylist_test_stress', min_size=2, max_size=2) as db:
+        active = {}
+        submissions = []
+        failures = 0
+        turn = 0
+        status_sql = 'SELECT id, user_id, status FROM sync_jobs WHERE id=ANY($1::int[])'
+
+        async def submit(user):
+            response = await stage.api(user, 'representative_sync', f'/sync/connection/{user["connection"]}?full=true',
+                                       method='POST', verify=lambda r: bool(r.json().get('job_id')))
+            return response.json()['job_id'] if response else None
+
+        async def sample():
+            samples = []
+            while time.perf_counter() < stage.started + stage.duration:
+                now = time.perf_counter()
+                rows = await db.fetch(status_sql, stage.sync_started_ids)
+                samples.append({'elapsed': round(now - stage.started, 3),
+                    'running': len({row['user_id'] for row in rows if row['status'] == 'running'}),
+                    'queued': len({row['user_id'] for row in rows if row['status'] == 'pending'})})
+                await asyncio.sleep(max(.05, .25 - (time.perf_counter() - now)))
+            return samples
+
+        sampling = asyncio.create_task(sample())
+        while time.perf_counter() < stage.started + stage.duration:
+            now = time.perf_counter()
+            rows = await db.fetch(status_sql, list(active.values())) if active else []
+            finished = {row['id'] for row in rows if row['status'] not in ('running', 'pending')}
+            active = {user: job for user, job in active.items() if job not in finished}
+            due = []
+            while len(active) + len(due) < target:
+                user = accounts[turn % len(accounts)]
+                turn += 1
+                if user['username'] not in active:
+                    due.append(user)
+                    submissions.append(user['username'])
+            for user, job in zip(due, await asyncio.gather(*(submit(user) for user in due)), strict=True):
+                if job is None:
+                    failures += 1
+                else:
+                    active[user['username']] = job
+                    stage.sync_started_ids.append(job)
+            await asyncio.sleep(max(.05, .25 - (time.perf_counter() - now)))
+        return await sampling, failures, submissions
+
+
+async def sync_overlap(db, task, jobs, target, duration):
+    samples, failures, submissions = await task
+    rows = await db.fetch("""SELECT status, count(*)::int AS jobs,
+        coalesce(sum(processed_items), 0)::int AS items,
+        count(*) FILTER (WHERE errors>0 OR coalesce((stats->>'errors')::int,0)>0)::int AS errors
+        FROM sync_jobs WHERE id=ANY($1::int[]) GROUP BY status""", jobs)
+    statuses = {row['status']: row['jobs'] for row in rows}
+    complete_samples = {int(sample['elapsed'] * 4): sample for sample in samples if 5 <= sample['elapsed'] < duration}
+    expected_samples = (duration - 5) * 4
+    overlap = sum(sample['running'] >= target for sample in complete_samples.values()) / expected_samples
+    boundaries = [5, *(sample['elapsed'] for sample in complete_samples.values()), duration]
+    return {'users_target': target, 'sample_share_at_target': round(overlap, 4),
+            'sample_coverage': round(len(complete_samples) / expected_samples, 4),
+            'longest_sample_gap_s': round(max(b - a for a, b in pairwise(boundaries)), 3),
+            'processed_items': sum(row['items'] for row in rows), 'submission_order': submissions,
+            'admission_failures': failures, 'admitted': len(jobs), 'completed': statuses.get('completed', 0),
+            'failed': statuses.get('failed', 0) + statuses.get('cancelled', 0) + sum(row['errors'] for row in rows),
+            'unsettled': statuses.get('pending', 0) + statuses.get('running', 0), 'samples': samples}
 
 
 async def verify_local_visibility(state, client, db, fixture):
@@ -350,6 +440,9 @@ async def run_home(state, client, db, fixture, *, parity_only=False):
 async def run(state, mode):
     check_environment()
     smoke = mode == '--smoke'
+    representative = os.getenv('STRESS_REPRESENTATIVE') == '1'
+    if representative and (mode or os.getenv('STRESS_REQUEST_LEDGER_ARM') not in ('reference', 'candidate')):
+        raise SystemExit('Use the representative workload with a paired request-ledger arm and explicit capacity levels.')
     accounts = state / 'fixture.json'
     fixture = json.loads(accounts.read_text())
     levels, duration, cooldown = ((4,), 40, 5) if smoke else (LEVELS, STAGE_SECONDS, COOLDOWN_SECONDS)
@@ -357,6 +450,8 @@ async def run(state, mode):
         levels = tuple(map(int, requested.split(',')))
         if smoke or not levels or tuple(sorted(set(levels))) != levels or levels[0] < 1:
             raise SystemExit('Capacity levels must be a positive, strictly increasing list outside smoke mode.')
+    if representative and (not requested or sync_target(max(levels)) > int(os.environ.get('SYNC_CONCURRENCY', '1'))):
+        raise SystemExit('Set representative levels that fit the explicitly configured sync slots.')
     if mode not in ('--controls', '--home-activity', '--home-activity-parity') and len(fixture['users']) <= max(levels):
         raise SystemExit('A dedicated browser account is required in addition to the load accounts.')
 
@@ -381,6 +476,10 @@ async def run(state, mode):
                 if probe_start + 32 > 5000:
                     raise RuntimeError('Cold screen fixture pools overlap the edit pool.')
                 before = await queue_state(db)
+                cohort = [user for user in fixture['users'][:users] if user['connection']] if representative else []
+                target = sync_target(users)
+                if representative and len(cohort) < target:
+                    raise RuntimeError('The fixture has fewer active connected accounts than the sync target.')
                 await db.execute('SELECT stress_metrics.pg_stat_statements_reset()')
                 await client.get(BACKEND + '/__stress/metrics')
                 summary = state / f'k6-{users}.json'
@@ -388,6 +487,11 @@ async def run(state, mode):
                 telemetry = Stage(client, db, fixture, 0, users, duration + cooldown, 3.5)
                 telemetry.started = time.perf_counter()
                 telemetry.finished = telemetry.started + duration + cooldown
+                sync_task = None
+                if representative:
+                    sync_stage = Stage(client, db, fixture, 0, users, duration, 3.5)
+                    sync_stage.started = telemetry.started
+                    sync_task = asyncio.create_task(keep_syncs_running(sync_stage, cohort, target))
                 with (state / f'k6-{users}.log').open('x') as log:
                     process = await asyncio.create_subprocess_exec(
                         os.environ['STRESS_K6'], 'run', '--quiet', '--no-usage-report', str(script),
@@ -406,8 +510,9 @@ async def run(state, mode):
                     await sampling
                 if not summary.exists():
                     raise RuntimeError(f'No k6 summary for {users} users; see {log.name}.')
+                overlap = await sync_overlap(db, sync_task, sync_stage.sync_started_ids, target, duration) if sync_task else None
                 result = summarize(json.loads(summary.read_text()), users, started, duration,
-                                   finished, code, before, await queue_state(db), sql, telemetry.samples)
+                                   finished, code, before, await queue_state(db), sql, telemetry.samples, sync=overlap)
                 with (state / 'baseline-results.jsonl').open('a') as output:
                     print(json.dumps(result), file=output)
                 print(json.dumps({key: value for key, value in result.items() if key not in ('telemetry', 'sql')}), flush=True)
