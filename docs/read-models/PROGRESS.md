@@ -1238,3 +1238,11 @@
 - Starts from the [2.9.2 handoff `4abc0065`](https://github.com/antipixelhd/AnyList/commit/4abc0065). The [capacity replay](2.9.3-capacity.md) models current response readiness, bounded Browse continuations, session facet reuse and reference profile requests. The existing historical workload behavior remains available without the ledger setting.
 - Both one-client calibrations passed with 17 of 17 HTTP journeys. Candidate cold completion p95 was 1,229 ms. Both Browse and Search missed the one-second target. The revised reference stopped at 100 clients with 9.37 successful journeys/s and five browser categories over two seconds. All 46 reference health safeguards returned 200.
 - Bash, JavaScript and Python syntax, Ruff and whitespace passed. [Calibration and reference evidence](2.9.3-capacity.md#calibration-and-results) is checksummed. The full candidate run is underway in the isolated lab. Next record its first failing or highest passing level, then measure comparable intermediate stages to bracket usable capacity. There is no runtime deployment for this benchmark-only change.
+
+### 2.9.3 Required staircase cutoff
+
+**Status** In progress. No manual gate applies.
+
+- Both revised workloads from [`cd8d2dbd`](https://github.com/antipixelhd/AnyList/commit/cd8d2dbd) stopped escalation at 100 clients. The candidate delivered 14.53 successful journeys/s versus 9.37 for the reference. Both had five browser categories at or above two seconds. Two of 49 candidate cold detail journeys failed. These saturation results cannot establish the 3× gain at equal quality.
+- The candidate served 970 valid journeys with 24,277 PostgreSQL reads against 641 and 38,269 in the reference. CPU reached 2.90 and 2.96 cores respectively under the same 3-CPU quota. Both sync queues recovered and all 91 production guard checks passed. The [capacity results](2.9.3-capacity.md#calibration-and-results) link the checksummed logs and per-journey readout. The active application candidate remains the deployed `a79be16e`.
+- Next action is to finish the 12-, 24- and 48-client bracket, stopping each arm at its first failed stage. Use that evidence to rank work in 2.9.4. The 200- and 500-client stages remain pending after remediation.
