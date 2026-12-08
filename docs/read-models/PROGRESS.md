@@ -1522,3 +1522,10 @@
 
 - The narrower facet candidate passed at 84 warm users with four concurrent syncs and reduced the fallback to one scan. Browse median improved and p95 was slower than both control runs. The original 36-user replay stopped on Browse, Search and warm title and delivered 8.40 versus 8.83 journeys/s. Both facet variants were held back. Their reversible code and checksummed results are archived in the [facet evidence](2.9.3-capacity.md#regional-streaming-facets-during-browse).
 - The verified restored-fixture setup from `e46be4cf` remains on beta's Git branch, and the deployed application remains the reference for the next check. The original workload passed at 24 and stopped at 36. Next run the representative stage at 100 warm users with five concurrent syncs, then use the authorized-detail timings to localize work held outside SQL before another implementation. The site-wide manual gate stays pending original qualification.
+
+### 2.9.4 Find the current warm capacity limit
+
+**Status** The 100-user representative stage is measured. Integrated qualification remains in progress. Beta was verified on `f74cced0` with both services active and login returning HTTP 200. No manual gate applies to this diagnostic.
+
+- The [100-user warm result](2.9.3-capacity.md#representative-capacity-at-100-warm-active-users) delivered 19.33 journeys/s with zero HTTP errors and zero deliberate cold journeys. Five real syncs overlapped for 90.91% of measured intervals. All 25 jobs completed and the queue recovered. Profile Overview p95 was 2,519 ms and held the stage below qualification. The warm 84-user repeat also showed run-to-run tail variation. The original 24-user pass and 36-user stop remain the qualification bracket.
+- Next add phase timings to the shared page context, authorized title context and Profile Overview in the isolated runner. Replay the original 36-user startup and the representative warm workload at 100 users. Identify which phase contributes to the measured connection holds and browser tail before changing the pool or the request path. Keep the 3× throughput target and site-wide visual gate pending.
