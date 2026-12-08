@@ -6,11 +6,7 @@ from collections import Counter
 from pathlib import Path
 from statistics import median, quantiles
 
-from summarize import process_usage
-
-
-def json_lines(path):
-    return [json.loads(line) for line in path.read_text().splitlines()]
+from summarize import process_usage, records
 
 
 def timings(values):
@@ -61,8 +57,8 @@ def summarize(state):
     }
     if not roles:
         raise SystemExit('Missing pool-probe process reports.')
-    host = json_lines(state / 'host.jsonl')
-    for stage in json_lines(state / 'baseline-results.jsonl'):
+    host = records(state / 'host.jsonl')
+    for stage in records(state / 'baseline-results.jsonl'):
         start = stage['start_unix']
         end = start + stage['duration']
         resources = [sample for sample in host if start <= sample['unix'] < end]
