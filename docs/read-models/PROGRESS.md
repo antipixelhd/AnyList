@@ -1037,11 +1037,11 @@
 
 ## 2.9 Integrated verification and capacity
 
-**Status** Planned. The migration resumed in 2.6.2.
+**Status** In progress under 2.9.1. No manual gate applies to the request ledger.
 
 - Added the [Phase 2 exit milestone](2.9-verification.md) at the owner’s request on beta at `78b1cf23`. It owns the system-wide request ledger, background-write verification and final capacity loop. The [accepted baseline](1.3-baseline.md) at `7dd0439c` and [qualification criteria](1.3-acceptance.md) already cover the reference and stress method. Earlier route evidence is reusable where still representative.
 - Planning checks cover local document links and diff whitespace. Runtime qualification is pending. No manual gate or deployment applies to this planning change.
-- Once Phase 2 route owners finish, pin the integrated candidate and reconcile its registered routes and callers with the inventory under 2.9.1.
+- See the [current request reconciliation checkpoint](#291-integrated-request-ledger) for the deployed revision, measured gaps and next action.
 
 ## 2.10 Site-wide visual verification and fixes
 
@@ -1202,3 +1202,13 @@
 - Six focused PostgreSQL tests passed. A notes-only edit from another database session invalidated the owner index receipt and returned the new note on the next People and Studio data request with the same status and score. Eighty-six frontend checks passed, covering contributor refresh, viewer isolation, pending edits, editor coalescing and cache reuse. A real beta reload created a new document and displayed the current list count. Scoped Ruff and whitespace passed.
 - GPT-6.2 Sol approved retaining live authorization and checking editor reuse in one review round. No blocking findings or runtime edits resulted. Usage was unavailable. The archived replay, tests and browser traces are stored on the VPS at `~/.local/share/anylist-stress-evidence/read-models/contributor-navigation-ttl-c5c2e9d6/`, manifest `2d01d7588844103efeb570d23d31dbc8a7ac51a89e8f2b8bc897dc0c23ca7d37`.
 - Next action is [2.9.1](2.9-verification.md#291-account-for-the-requests). Pin beta, reconcile normal callers with the route inventory, and carry the direct and in-app contributor evidence into the integrated request ledger.
+
+## 2.9.1 Integrated request ledger
+
+**Status** In progress. No manual approval applies to this checkpoint.
+
+- Pinned deployed beta [`a79be16e`](https://github.com/antipixelhd/AnyList/commit/a79be16e) on both services and compared it with branch checkpoint [`ec33a149`](https://github.com/antipixelhd/AnyList/commit/ec33a149) and reference [`7dd0439c`](1.3-baseline.md). The [request ledger](2.9.1-requests.md) reconciles all 461 handoff route/method pairs, eight additional registered pairs and the new Astro sidebar partial. It carries forward the existing paired evidence and identifies missing integrated comparisons.
+- The signed-in desktop and mobile list runs covered direct loads, idle, scroll, filter, editor opening and retained tab returns. No first window was duplicated on hydration. Combined and Games each made one offset-20 request on scroll, while the shorter Movies and Series lists reused their rows. Each first filter requested one window and one compact index. The browser also sampled signed-in visitors and anonymous and denied routes.
+- The current Statistics page-context test expected three quiet reads from the old separate session and shell lookups. The authorized snapshot now uses two reads including session and shell. Updated the assertion to check two read-only statements, retaining the existing response, privacy and rejection checks. All 11 targeted tests passed on migrated disposable PostgreSQL after correction. Scoped Ruff and whitespace passed.
+- [Evidence and replay](2.9.1-requests.md#checkpoint-evidence) are checksummed on the VPS. Profile Overview's speculative Statistics fetch cost 40,143 encoded bytes in the beta sample. Games Ratings and Offers repeated on an early sample and disappeared on settled repeats. These are comparison targets for 2.9.4. This checkpoint changes tests and docs. The deployed application and database revision stay at the pinned runtime.
+- Next action is to replay the missing pinned-reference and candidate request sequences through production Astro on disposable data and finish per-hop attribution, especially Browse/facets and profile first-window, filter and edit delivery. Use the existing paired archives where they still apply. Then start [2.9.2](2.9-verification.md#292-follow-writes-through-publication) with the recorded quiet-worker SQL controls.

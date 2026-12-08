@@ -205,7 +205,10 @@ class GameStatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code,200)
                 self.assertEqual(response.headers['cache-control'],'private, no-store')
                 self.assertEqual(response.json()['statistics'],{'status_code':200,'data':expected.json()})
-                self.assertEqual(len(statements),3,statements)
+                # Page context checks the session and loads the shell in one read.
+                # The settled snapshot and its current visibility use a second read.
+                self.assertEqual(len(statements), 2, statements)
+                self.assertTrue(all(statement.lstrip().startswith('SELECT ') for statement in statements), statements)
             async with self.Session() as db:
                 profile=await db.scalar(select(UserProfileData).where(UserProfileData.user_id==self.user_id))
                 profile.privacy_level=PrivacyLevel.private
