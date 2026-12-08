@@ -1457,3 +1457,11 @@
 - Next collect the warm k6 comparison in embedded, separate, separate, embedded order. Check actual sync execution and completed work, catalogue activity, pool pressure, browser median and p95, and CPU. Then compare the original 36-user workload and record a deployment decision. The earlier worker-topology numbers used different pool settings.
 
 - The verified connection budget is 32 in both layouts. The catalogue ownership lease is present even in embedded mode. The first matched 84-user pair had 17.54 versus 17.48 journeys/s, and both completed the same 24 sync submissions. The separate arm passed and the embedded arm stopped on Profile Overview p95. The separate arm completed 42 versus six mapper items during sampled stage time. The repeat starts from the same seed. First-pair manifests live in `pool-2.9.4/layout-a1-84-20-10/` and `pool-2.9.4/layout-b1-84-20-6/`.
+
+### 2.9.4 Decide the catalogue worker layout
+
+**Status** Worker comparison complete. Integrated qualification remains in progress. Beta stays on `e10849c0` with the embedded catalogue worker and no API read workers. No manual gate applies to the isolated tests. The harness and first replay were pushed through `884da4a0`.
+
+- The [matched catalogue comparison](2.9.3-capacity.md#embedded-versus-separate-catalogue-worker) ran two fresh 84-user warm stages per layout with the same CPU, memory and 32-connection budget. Average throughput was 17.05 → 17.01 journeys/s and lab CPU was 2.52 → 2.68 cores. The separate layout completed 42–47 mapper items per stage versus 6–7 embedded. Warm latency moved in both directions. The original 36-user pair stopped on warm title and Browse in both layouts.
+- All six runs had zero HTTP errors and pool timeouts, recovered their queues, and passed 146 production health probes. The external worker acquired singleton ownership in every external arm. The report links verified raw manifests, records actual sync exposure and documents the reserved connections in both layouts.
+- Next trace the competing warm-title and screen-result work during the first five seconds of the original 36-user burst. Recheck a separate catalogue owner if mirror change catch-up becomes a measured bottleneck. The site-wide gate and original qualification remain open.
