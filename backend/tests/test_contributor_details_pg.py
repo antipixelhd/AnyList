@@ -1169,6 +1169,7 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((excluded['list_count'], excluded['total'], excluded['has_more']), (1, 24, False))
 
     async def test_contributor_editor_window_reads_private_state_in_one_statement(self):
+        from sqlalchemy import JSON
         from models import Collection, CollectionFile, MediaServerConnection
         from models.base import CollectionSource
         from models.streaming_library import StreamingLibraryIntent
@@ -1177,9 +1178,11 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         await self.login()
         self.key_mock.return_value = 'fixture-key'
         async with self.Session() as db:
-            media = Media(media_type=MediaType.movie, tmdb_id=2100, title='Fixture title')
+            media = Media(media_type=MediaType.movie, tmdb_id=2100, title='Fixture title',
+                          tmdb_data={'external_ids': {'imdb_id': 'tt2100'}, 'overview': 'Large provider metadata'})
             connection = MediaServerConnection(user_id=self.user_id, type='stremio', name='Test library', url='', token='fixture')
-            db.add_all([media, connection])
+            db.add_all([media, connection, Media(media_type=MediaType.movie, tmdb_id=2102,
+                                               title='No cached metadata', tmdb_data=JSON.NULL)])
             await db.flush()
             collection = Collection(user_id=self.user_id, media_id=media.id)
             db.add_all([collection, MediaFavorite(user_id=self.user_id, media_id=media.id),
@@ -1191,6 +1194,7 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         profile = {'id': 714, 'name': 'Provider-only contributor', 'combined_credits': {'cast': [
             {'id': 2100, 'media_type': 'movie', 'title': 'Saved work'},
             {'id': 2101, 'media_type': 'movie', 'title': 'Provider-only work'},
+            {'id': 2102, 'media_type': 'movie', 'title': 'Work without cached metadata'},
         ], 'crew': []}}
         statements = []
 
@@ -1207,7 +1211,10 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         rows = {row['tmdb_id']: row for row in response.json()['works']}
         self.assertTrue(rows[2100]['entry']['favorite'])
         self.assertEqual(rows[2100]['entry']['notes'], 'My note')
+        self.assertEqual(rows[2100]['backdrop'], 'https://images.metahub.space/background/high/tt2100/img')
         self.assertIsNone(rows[2101]['entry'])
+        self.assertIsNotNone(rows[2102]['id'])
+        self.assertIsNone(rows[2102]['backdrop'])
         for row in rows.values():
             self.assertEqual(row['editor_library'], {'available': True, 'desired': False})
         overlay = [statement for statement in statements if 'media_favorites' in statement
@@ -1215,10 +1222,11 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(overlay), 1)
         self.assertIn('collection_files', overlay[0])
         self.assertIn('screen_works_membership', overlay[0])
+        self.assertNotIn(', media.tmdb_data,', overlay[0])
         async with self.Session() as db:
             key, _ = evidence_key('person', 714, {}, True)
             saved = (await db.get(ContributorEvidence, key)).payload['screen_works']
-            self.assertEqual([row['tmdb_id'] for row in saved['actor']], [2100, 2101])
+            self.assertEqual([row['tmdb_id'] for row in saved['actor']], [2100, 2101, 2102])
             self.assertEqual(saved['staff'], [])
             self.assertNotIn('My note', str(saved))
 

@@ -1,7 +1,8 @@
 """Viewer-owned editor snapshots, loaded in batches without provider requests."""
 
 from sqlalchemy import and_, case, func, or_, select, true, tuple_
-from sqlalchemy.orm import load_only
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Bundle
 
 from core.media_images import screen_backdrop
 from core.tracking_rules import effective_score
@@ -27,10 +28,16 @@ def editor_window(viewer_id, media_on, *, source=None):
         CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)),
         CollectionFile.connection_id.is_not(None)).correlate(media).exists()
     context = account if source is None else source.join(account, true())
-    return select(media, entry, favorite.media_id.is_not(None), account.c.library_available,
-        case((account.c.library_available, func.coalesce(intent.desired, observed)), else_=False)).options(
-        load_only(media.id, media.media_type, media.tmdb_id, media.imdb_id, media.release_date,
-                  media.poster_path, media.backdrop_path, media.tmdb_data)).select_from(
+    # Keep large provider descriptions, credits and release payloads out of card reads.
+    metadata = func.jsonb_each(case((func.jsonb_typeof(media.tmdb_data) == 'object', media.tmdb_data))
+                              ).table_valued('key', 'value')
+    artwork = select(func.jsonb_object_agg(metadata.c.key, metadata.c.value, type_=JSONB)).where(
+        metadata.c.key.in_(('external_ids', 'imdb_id', '_anylist_backdrop', '_anylist_images', '_anylist_artwork_preview'))
+    ).correlate(media).scalar_subquery()
+    card_media = Bundle('card_media', media.id, media.media_type, media.tmdb_id, media.imdb_id,
+                        media.release_date, media.poster_path, media.backdrop_path, artwork.label('tmdb_data'))
+    return select(card_media, entry, favorite.media_id.is_not(None), account.c.library_available,
+        case((account.c.library_available, func.coalesce(intent.desired, observed)), else_=False)).select_from(
         context.outerjoin(media, media_on)
         .outerjoin(entry, and_(entry.user_id == viewer_id, entry.media_id == media.id))
         .outerjoin(favorite, and_(favorite.user_id == viewer_id, favorite.media_id == media.id))
@@ -51,7 +58,7 @@ async def attach_contributor_editor_context(db, viewer, results, *, summary=None
     rows = (await db.execute(statement, bindings)).all()
     by_id, by_external = {}, {}
     for cached, entry, favorite, _, desired, *_ in rows:
-        if cached is None:
+        if cached.id is None:
             continue
         by_id[cached.id] = (cached, entry, favorite, desired)
         by_external[cached.media_type.value, cached.tmdb_id] = (cached, entry, favorite, desired)
@@ -124,7 +131,7 @@ async def attach_editor_context(db, viewer, results, *, media_rows=None, tracked
 
 
 def apply_editor_artwork(row, cached, *, include_background):
-    if cached:
+    if cached is not None and cached.id is not None:
         row["id"] = cached.id
         background = screen_backdrop(cached)
         row["backdrop"] = background["backdrop"]
