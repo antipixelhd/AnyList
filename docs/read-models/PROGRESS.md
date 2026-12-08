@@ -1440,3 +1440,11 @@
 - Four focused PostgreSQL checks passed. The blocked-provider case observed zero request pool checkouts, an idle advisory-lock connection, competing runner exclusion, and recovery after cancellation. Existing cases covered job admission, a stopped runner and resuming a saved cursor. Python compile and Git whitespace checks passed. The deployment needs no schema migration.
 - Keep automatic mapping available while [mirror coverage](3.1-ingestion.md#ingestion-and-cutover) and change catch-up are being proven. Once the mirror supplies verified mappings, narrow fallback demand to newly added and still-unmapped games.
 - Next verify the exact beta deployment and collect a matched 60-user pool run. Repeat the original qualification bracket under its existing stop rules.
+
+### 2.9.4 Verify deployed Games mapper connection release
+
+**Status** Mapper fix complete. Integrated qualification remains in progress. No manual gate applies to the connection handling change.
+
+- [Beta deployment of `e10849c0`](https://github.com/antipixelhd/AnyList/actions/runs/48102515672) passed. The exact deployed checkout, both active services, login HTTP 200 and idle mapper lock without an open transaction were verified.
+- The [matched warm replay](2.9.3-capacity.md#games-mapper-advisory-lock-follow-up) reduced the mapper's request-pool time outside timed SQL from 65.7 to 5.1 connection-seconds and reduced long holds with little SQL from 17 to one. Both stages passed with comparable acquisition p95, mixed browser timings and no throughput gain. The linked report retains the sync exposure, four PostgreSQL checks and checksummed evidence.
+- The original workload stopped at 36 users on warm title, Browse and Search first-content p95. All 554 HTTP journeys and sync recovery passed. Next trace the competing first-document and screen-result work during the original startup burst, with the same original 36/48 bracket and thresholds. Leave the site-wide gate pending qualification. After mirror coverage and change catch-up are verified, narrow automatic Games mapping to new games and unresolved mappings.
