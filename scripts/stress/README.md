@@ -242,3 +242,21 @@ number of jobs in flight, counting both waiting and executing jobs. The
 application limits simultaneous execution to the configured slots. The
 independent sampler and queue recovery check still apply. Report the in-flight
 limit and actual overlap alongside the measured user count.
+
+### Connection pool diagnostics
+
+Set `STRESS_POOL_PROBE=1` on an isolated run to capture SQLAlchemy connection
+acquisition, checked-out time, physical connection creation and per-checkout
+cursor execution time. For a beta topology comparison use the embedded
+catalogue worker and `API_READ_WORKERS=0`. Keep the seed, other environment
+settings, k6 mix, sync exposure, browser probe and resource ceilings identical.
+Vary only `DATABASE_POOL_SIZE` and `DATABASE_POOL_OVERFLOW`.
+
+Run `python3 scripts/stress/summarize_pool.py /path/to/lab/state` after the
+lab stops. The outputs include the whole stage and its first five seconds.
+Acquisition includes pool wait, connection setup and the liveness check.
+Time outside cursor execution includes ORM work, transaction cleanup,
+network waits and scheduling delays. It is not a direct measure of idle time.
+The per-process reports retain up to 20,000 recent events per category and
+disclose dropped samples. Preserve the host log and process reports with
+the benchmark evidence.

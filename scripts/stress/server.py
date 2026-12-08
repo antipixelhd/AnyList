@@ -215,6 +215,22 @@ def observe_database(engine):
         sql['peak_pool'] = max(engine.pool.checkedout(), sql['peak_pool'])
 
 
+def database_metrics(engine):
+    pool_report = None
+    if os.getenv('STRESS_POOL_PROBE') == '1':
+        from core.config import settings
+        from pool_probe import observe_pool
+        pool_report = observe_pool(engine, settings.database_pool_size + settings.database_pool_overflow)
+
+    def report():
+        metrics = {'providers': dict(provider_requests), 'sql': dict(sql)}
+        if pool_report:
+            metrics['pool_probe'] = pool_report()
+        return metrics
+
+    return report
+
+
 def configure_app(*, role='primary'):
     check_environment()
     httpx.AsyncHTTPTransport.handle_async_request = benchmark_transport
@@ -223,8 +239,7 @@ def configure_app(*, role='primary'):
     from cpu_profile import ProcessTelemetry, record_process
     from db import engine
     app = create_app(role=role)
-    app.add_middleware(ProcessTelemetry, finish=record_process(
-        'api', lambda: {'providers': dict(provider_requests), 'sql': dict(sql)}))
+    app.add_middleware(ProcessTelemetry, finish=record_process('api', database_metrics(engine)))
     observe_database(engine)
     app.state.read_worker_factory = 'server:configure_app'
     if os.getenv('STRESS_VIEWER_TRACE') == '1':
@@ -317,7 +332,7 @@ if __name__ == '__main__':
         from db import engine
 
         logging.basicConfig(level=logging.INFO)
-        record_process('catalogue', lambda: {'providers': dict(provider_requests), 'sql': dict(sql)})
+        record_process('catalogue', database_metrics(engine))
         observe_database(engine)
         httpx.AsyncHTTPTransport.handle_async_request = benchmark_transport
         try:
