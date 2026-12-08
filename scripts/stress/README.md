@@ -265,7 +265,7 @@ For a catalogue process comparison, keep API read workers at zero in both
 arms. Use `--split-catalogue` for the external arm and set
 `STRESS_CATALOGUE_POOL_SIZE` and `STRESS_CATALOGUE_POOL_OVERFLOW` to partition
 the application pool budget. These settings apply only to the lab catalogue
-process. Include one connection for the external catalogue ownership lease
-and one for the Games mapper lock in the total. The runtime manifest records
+process. Include one connection for the catalogue ownership lease and one
+for the Games mapper lock in both layouts. The runtime manifest records
 the overrides. Keep PostgreSQL, the app processes, and the load generators
 within the same lab CPU and memory quota across arms.
