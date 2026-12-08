@@ -1037,7 +1037,7 @@
 
 ## 2.9 Integrated verification and capacity
 
-**Status** In progress under 2.9.3. Request accounting and publication checks are complete.
+**Status** In progress under 2.9.4. Request accounting, publication checks and initial capacity measurements are complete. Capacity qualification remains open.
 
 - Added the [Phase 2 exit milestone](2.9-verification.md) at the owner’s request on beta at `78b1cf23`. It owns the system-wide request ledger, background-write verification and final capacity loop. The [accepted baseline](1.3-baseline.md) at `7dd0439c` and [qualification criteria](1.3-acceptance.md) already cover the reference and stress method. Earlier route evidence is reusable where still representative.
 - Planning checks cover local document links and diff whitespace. Runtime qualification is pending. No manual gate or deployment applies to this planning change.
@@ -1246,3 +1246,11 @@
 - Both revised workloads from [`cd8d2dbd`](https://github.com/antipixelhd/AnyList/commit/cd8d2dbd) stopped escalation at 100 clients. The candidate delivered 14.53 successful journeys/s versus 9.37 for the reference. Both had five browser categories at or above two seconds. Two of 49 candidate cold detail journeys failed. These saturation results cannot establish the 3× gain at equal quality.
 - The candidate served 970 valid journeys with 24,277 PostgreSQL reads against 641 and 38,269 in the reference. CPU reached 2.90 and 2.96 cores respectively under the same 3-CPU quota. Both sync queues recovered and all 91 production guard checks passed. The [capacity results](2.9.3-capacity.md#calibration-and-results) link the checksummed logs and per-journey readout. The active application candidate remains the deployed `a79be16e`.
 - Next action is to finish the 12-, 24- and 48-client bracket, stopping each arm at its first failed stage. Use that evidence to rank work in 2.9.4. The 200- and 500-client stages remain pending after remediation.
+
+### 2.9.3 Usable concurrency bracket
+
+**Status** Measurement complete. Qualification remains in progress under 2.9.4. No manual gate applies.
+
+- Starts from the [100-client cutoff checkpoint `cc569655`](https://github.com/antipixelhd/AnyList/commit/cc569655). Both builds passed escalation at 12 and first failed at 24. At 12, the candidate served 3.05 successful journeys/s versus 2.98 with lower browser p95 in every category. The 1.02× throughput gain at the highest verified passing level falls short of 3×. At 24, only candidate Browse exceeded the two-second threshold at 2,138 ms p95. All 1,145 HTTP journeys in the bracket succeeded and all 90 host safeguards returned 200.
+- The [bracket report](2.9.3-capacity.md#usable-concurrency-bracket) includes per-journey browser and HTTP p95, SQL, VPS CPU, cold completion and recovery. All 26 archived files verified. The 48-client bracket and 200- and 500-client qualification stages remain beyond the stop point on the current deployment.
+- Next action in [2.9.4](2.9-verification.md#294-fix-repeat-and-close) is to compare a bounded job prefix for season reconciliation. The zero-traffic backlog SQL trace attributes 13.79 seconds of PostgreSQL execution and 28.68 million buffer hits per 60 seconds to the existing unavailable-receipt query. Verify identical retirement eligibility and continued progress behind locked or hydrated receipts. Profile candidate Browse first content at 24 clients and rerun integrated qualification after capacity-affecting fixes.
