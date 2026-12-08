@@ -133,7 +133,7 @@ def sync_target(users):
     return max(1, (users + 10) // 20)
 
 
-async def keep_syncs_running(stage, accounts, target):
+async def keep_syncs_running(stage, accounts, in_flight_limit):
     """Keep normal user syncs in flight and sample work after server admission."""
     async with asyncpg.create_pool(host='127.0.0.1', port=57639, user='anylist_stress',
                                   database='anylist_test_stress', min_size=2, max_size=2) as db:
@@ -166,7 +166,7 @@ async def keep_syncs_running(stage, accounts, target):
             finished = {row['id'] for row in rows if row['status'] not in ('running', 'pending')}
             active = {user: job for user, job in active.items() if job not in finished}
             due = []
-            while len(active) + len(due) < target:
+            while len(active) + len(due) < in_flight_limit:
                 user = accounts[turn % len(accounts)]
                 turn += 1
                 if user['username'] not in active:
@@ -178,7 +178,9 @@ async def keep_syncs_running(stage, accounts, target):
                 else:
                     active[user['username']] = job
                     stage.sync_started_ids.append(job)
-            await asyncio.sleep(max(.05, .25 - (time.perf_counter() - now)))
+            # Refill promptly between admissions. The separate sampler still
+            # measures actual execution on its fixed 250 ms cadence.
+            await asyncio.sleep(max(.05, .10 - (time.perf_counter() - now)))
         return await sampling, failures, submissions
 
 
@@ -485,6 +487,8 @@ async def run(state, mode):
     check_environment()
     smoke = mode == '--smoke'
     representative = os.getenv('STRESS_REPRESENTATIVE') == '1'
+    reserve = os.getenv('STRESS_REPRESENTATIVE_RESERVE') == '1'
+    sync_slots = int(os.environ.get('SYNC_CONCURRENCY', '1'))
     if representative and (mode or os.getenv('STRESS_REQUEST_LEDGER_ARM') not in ('reference', 'candidate')):
         raise SystemExit('Use the representative workload with a paired request-ledger arm and explicit capacity levels.')
     accounts = state / 'fixture.json'
@@ -494,8 +498,10 @@ async def run(state, mode):
         levels = tuple(map(int, requested.split(',')))
         if smoke or not levels or tuple(sorted(set(levels))) != levels or levels[0] < 1:
             raise SystemExit('Capacity levels must be a positive, strictly increasing list outside smoke mode.')
-    if representative and (not requested or sync_target(max(levels)) > int(os.environ.get('SYNC_CONCURRENCY', '1'))):
+    if representative and (not requested or sync_target(max(levels)) > sync_slots):
         raise SystemExit('Set representative levels that fit the explicitly configured sync slots.')
+    if reserve and (not representative or any(sync_target(users) != sync_slots for users in levels)):
+        raise SystemExit('A sync reserve requires representative levels whose target equals the configured slots.')
     if representative and not Path(os.getenv('STRESS_PLAYWRIGHT_MANIFEST', '')).is_file():
         raise SystemExit('Set STRESS_PLAYWRIGHT_MANIFEST to the absolute package.json path for the pinned Playwright tool.')
     if mode not in ('--controls', '--home-activity', '--home-activity-parity') and len(fixture['users']) <= max(levels):
@@ -524,8 +530,9 @@ async def run(state, mode):
                 before = await queue_state(db)
                 cohort = [user for user in fixture['users'][:users] if user['connection']] if representative else []
                 target = sync_target(users)
-                if representative and len(cohort) < target:
-                    raise RuntimeError('The fixture has fewer active connected accounts than the sync target.')
+                in_flight_limit = target * (2 if reserve else 1)
+                if representative and len(cohort) < in_flight_limit:
+                    raise RuntimeError('The fixture has fewer active connected accounts than the sync driver needs.')
                 await db.execute('SELECT stress_metrics.pg_stat_statements_reset()')
                 await client.get(BACKEND + '/__stress/metrics')
                 summary = state / f'k6-{users}.json'
@@ -538,7 +545,7 @@ async def run(state, mode):
                 if representative:
                     sync_stage = Stage(client, db, fixture, 0, users, duration, 3.5)
                     sync_stage.started = telemetry.started
-                    sync_task = asyncio.create_task(keep_syncs_running(sync_stage, cohort, target))
+                    sync_task = asyncio.create_task(keep_syncs_running(sync_stage, cohort, in_flight_limit))
                     measurements = asyncio.create_task(representative_measurements(sync_stage, sync_task, target, cooldown))
                 with (state / f'k6-{users}.log').open('x') as log:
                     process = await asyncio.create_subprocess_exec(
@@ -571,6 +578,8 @@ async def run(state, mode):
                                    finished, code, before, queues, sql, telemetry.samples, sync=overlap, warm=warm)
                 if browser_code:
                     result['stop_reasons'].append(f'Warm browser exited unexpectedly ({browser_code})')
+                if overlap:
+                    overlap['in_flight_limit'] = in_flight_limit
                 with (state / 'baseline-results.jsonl').open('a') as output:
                     print(json.dumps(result), file=output)
                 print(json.dumps({key: value for key, value in result.items() if key not in ('telemetry', 'sql')}), flush=True)

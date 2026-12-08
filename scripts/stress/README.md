@@ -234,3 +234,11 @@ The refill loop checks turnover separately. Use fresh labs for short upper
 brackets so the fixture's first scheduled pull batch does not displace the
 requested cohort. Report scheduled-batch runs with their observed overlap.
 The existing first-content, failure and cooldown limits still apply.
+
+If turnover between jobs keeps execution below the target, rerun with
+`STRESS_REPRESENTATIVE_RESERVE=1` and set `SYNC_CONCURRENCY` to the exact
+target at every requested level. The driver keeps at most twice the target
+number of jobs in flight, counting both waiting and executing jobs. The
+application limits simultaneous execution to the configured slots. The
+independent sampler and queue recovery check still apply. Report the in-flight
+limit and actual overlap alongside the measured user count.

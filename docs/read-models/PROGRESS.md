@@ -1391,3 +1391,11 @@
 - In the [fresh 48-user comparison](2.9.3-capacity.md#fresh-48-user-comparison), the two tagged syncs overlapped for 84.55% of intervals before and 85.00% after, with no scheduled burst. Beta passed at 12.56 journeys/s. The reference recorded four Profile Overview samples with a 3,813 ms median, then independently failed at 42 users with 3,538 ms Profile Overview p95. Its highest verified level is 36.
 - The 60-user beta run completed 928/928 journeys with a 1,136 ms worst warm p95 and an empty queue after cooldown. It reached all three requested syncs in 77.27% of intervals, below the 80% target. The fresh comparisons and reference bracket had 95 successful production health probes. The reference and beta 48-user workload checksums match.
 - Next collect the 60/72-user beta rerun. The pending driver change checks job turnover at 100 ms and keeps the independent 250 ms measurements, queue and latency limits. Apply the stop rule to the first failed level and measure the gap if it is practical. The original 3× and required stage checks remain open.
+
+### 2.9.4 Verify sustained warm load through 84 users
+
+**Status** In progress. No manual gate applies to the stress harness. The fresh 48-user comparison and tighter reference bracket were pushed as `3d8cb6c8`.
+
+- At 60 the faster refill passed with three executing syncs in 80.45% of measured intervals. At 72 the page checks passed but four syncs overlapped for only 64.55% of the interval. The [upper beta bracket](2.9.3-capacity.md#upper-beta-bracket) records those traces and the rerun with a queued reserve.
+- The reserve keeps twice the target jobs in flight and requires the configured slots to equal the execution target. With four lab slots, the exact beta build passed 72 and 84 users. The 84-user result was 19.77 journeys/s, zero HTTP errors, 91.82% four-user overlap and 1,754 ms worst warm p95. All 88 health probes across the upper runs passed. The focused guard check rejected mismatched slots and use with the original workload. Node syntax, Python compile and Git whitespace checks passed.
+- Next collect the active 96/108-user beta bracket with a five-slot reserve. Apply the first failing threshold and record the tightest supported user count. The original mixed fresh-browser qualification remains open.
