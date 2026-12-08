@@ -1515,3 +1515,10 @@
 - The first candidate reduced local fallback scans from 79 and 80 to one in the two 84-user stages, and from 46 to one in the original 36-user pair. Warm title p95 exceeded two seconds in both candidate warm stages. The original qualification also remained stopped at 36. The [facet capacity evidence](2.9.3-capacity.md#regional-streaming-facets-during-browse) links the raw traces.
 - The narrower candidate preserves connection handling during the external provider request. It releases the connection for duplicate callers waiting on the same local region. Nine scoped API tests passed locally, both facet tests passed on disposable PostgreSQL, and all 24 benchmark samples matched. The comparison uses the tracked restore setup from `e46be4cf`.
 - Next finish the narrower 84-user warm replay and 36-user original replay, record common-route timings and fallback SQL work, and decide whether to deploy the narrower change. The original capacity and site-wide gates remain open.
+
+### 2.9.4 Close the Browse facet experiment and bracket warm capacity
+
+**Status** Facet experiment complete. Integrated qualification remains in progress. Beta application remains `f74cced0`. No manual gate applies to this experiment.
+
+- The narrower facet candidate passed at 84 warm users with four concurrent syncs and reduced the fallback to one scan. Browse median improved and p95 was slower than both control runs. The original 36-user replay stopped on Browse, Search and warm title and delivered 8.40 versus 8.83 journeys/s. Both facet variants were held back. Their reversible code and checksummed results are archived in the [facet evidence](2.9.3-capacity.md#regional-streaming-facets-during-browse).
+- The verified restored-fixture setup from `e46be4cf` remains on beta's Git branch, and the deployed application remains the reference for the next check. The original workload passed at 24 and stopped at 36. Next run the representative stage at 100 warm users with five concurrent syncs, then use the authorized-detail timings to localize work held outside SQL before another implementation. The site-wide manual gate stays pending original qualification.
