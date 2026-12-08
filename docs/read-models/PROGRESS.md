@@ -1342,3 +1342,11 @@
 - The paired query returned the same 250 rows at four cursor positions on the isolated 48,024-entry fixture. Five alternating samples per cursor reduced median query time from 17.64–34.38 ms to 0.51–0.56 ms and shared blocks from 24,847 to 420–440. The six-file `mapper-lookup-2.9.4/query-plans/` archive within the VPS evidence root verifies manifest `df3928d7395bf25042d6ee1116d92f11a8620eea786a4f221418ff6ae2a49c57`.
 - Four focused PostgreSQL worker tests passed, including canonical alias filtering, linked expansions and unlisted favorites, distinct users and existing interest expiry, bounded removals, and continued frontier progress. Scoped Ruff and whitespace passed. No migration or manual gate applies.
 - Next verify the exact deployed revision, repeat the loaded comparison with worker SQL capture and follow the first stop threshold. The separate warm browser evidence remains available for the latest foreground changes.
+
+### 2.9.4 Verify deployed Games mapper lookup
+
+**Status** Worker fix deployed and verified. Integrated qualification remains in progress.
+
+- [Preview deployment `c792e590`](https://github.com/antipixelhd/AnyList/actions/runs/47982731435) passed. Both services reported the exact SHA and active status, with HTTP 200 on beta login. The [loaded and query evidence](2.9.3-capacity.md#games-mapper-lookup-follow-up) verifies the same 70 worker queries at 24 clients fell from 2.05 million to 88,895 shared buffer hits and from 2,301 to 105 ms of SQL execution. No manual gate applies to the worker fix.
+- At 24 clients the candidate achieved 6.13 successful journeys/s within the thresholds. At 36 it reached 9.20 with no HTTP or sync failures, but Browse p95 reached 2,062 ms. This leaves 3× quality qualification open. The first Browse data request in the slowest sample started at 1,716 ms and the last response finished at 1,990 ms. Subsequent samples began their requests within 658 ms.
+- Next compare loading the relevant Browse initializer on direct entry and the other initializer on tab demand. Verify desktop and mobile routes, cross-tab state and retry, and retained Back behavior against the exact deployed build. Check the first result request and script work at 36 clients with the same thresholds. Run deployed owner review if the comparison warrants shipping the Browse transition change.
