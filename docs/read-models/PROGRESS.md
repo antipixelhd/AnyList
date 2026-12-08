@@ -1507,3 +1507,11 @@
 - Runner commit `e46be4cf` passed the 84-user warm stage with four concurrent sync users at 18.04 journeys/s and the original 24-user stage at 6.05 journeys/s. The original 36-user stage is the current failing bracket. Both tracked-runner stages had zero HTTP errors and recovered their queues. The [capacity report](2.9.3-capacity.md#planner-statistics-for-restored-capacity-fixtures) links the raw results.
 - During the analyzed original startup, repeated `/tracking/browse/facets` fetches scanned stored streaming provider data while title requests acquired connections at the pool cap. The candidate shares the public fallback per region for 60 seconds and releases the authorization and settings read connection before external provider I/O or a shared fill. The focused API tests and disposable PostgreSQL facet check passed.
 - Next compare local facet scan calls, shared blocks and warm browser timing at 84 users, then run the original 36-user check. Use matching restored statistics and hold the request pool at beta's 20+10 in both arms. Evaluate the result before pushing the application change to beta.
+
+### 2.9.4 Narrow the Browse facet change after warm replay
+
+**Status** In progress. Beta application remains `f74cced0`. There is no manual gate for the isolated comparison.
+
+- The first candidate reduced local fallback scans from 79 and 80 to one in the two 84-user stages, and from 46 to one in the original 36-user pair. Warm title p95 exceeded two seconds in both candidate warm stages. The original qualification also remained stopped at 36. The [facet capacity evidence](2.9.3-capacity.md#regional-streaming-facets-during-browse) links the raw traces.
+- The narrower candidate preserves connection handling during the external provider request. It releases the connection for duplicate callers waiting on the same local region. Nine scoped API tests passed locally, both facet tests passed on disposable PostgreSQL, and all 24 benchmark samples matched. The comparison uses the tracked restore setup from `e46be4cf`.
+- Next finish the narrower 84-user warm replay and 36-user original replay, record common-route timings and fallback SQL work, and decide whether to deploy the narrower change. The original capacity and site-wide gates remain open.
