@@ -169,3 +169,24 @@ at equal responsiveness and reliability with the same VPS resource limits.
 Capture the paired stage JSONL and host monitor before comparing. SQL bytes
 report PostgreSQL buffer work and WAL, and HTTP timings measure an entire
 journey. Report browser first-content and cold completion independently.
+
+For integrated qualification, set `STRESS_REQUEST_LEDGER_ARM=reference` or
+`candidate` on the corresponding production build. These HTTP journeys replay
+the [observed request groups](../../docs/read-models/2.9.1-requests.md#pinned-reference-replay).
+They use detail readiness from the HTML, reuse facets within a virtual user's
+session, follow Browse continuations when the first window is short, and
+include the reference list's first extra window and index where applicable.
+Record browser probe measurements separately.
+
+With `STRESS_RESTORE_SEED=1`, put the verified `seed.dump` and `fixture.json`
+at the fresh lab root. The runner restores and migrates that disposable
+database, refreshes the fixture tokens, and uses the same provider simulation
+and workers. If the deployed candidate uses indexed placement capture, place
+the corresponding guard-checked activation SQL at
+`activate-profile-placements.sql` at the lab root. Its database and revision
+guards must target the disposable schema.
+
+Use `STRESS_CAPACITY_LEVELS=1` for the one-client calibration. Omit it for
+the required staircase. Use a strictly increasing comma-separated list when
+bracketing passing and failing levels. This setting retains the measured
+stage duration, pacing and cooldown.

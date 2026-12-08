@@ -34,6 +34,10 @@ fi
 baseline=0
 viewer_state=0
 activity_burst=0
+restore_seed=0
+if [[ ${STRESS_RESTORE_SEED:-0} == 1 ]]; then
+    restore_seed=1
+fi
 if [[ ${1:-} == '--read-model-baseline' ]]; then
     baseline=1
     shift
@@ -80,15 +84,20 @@ if [[ ${STRESS_REUSE:-0} == 1 ]]; then
     "$python" "$root/scripts/stress/fixture.py" "$state/fixture.json" --refresh-tokens
 else
     "$pg/createdb" anylist_test_stress
-    if (( viewer_state )); then
+    if (( viewer_state || restore_seed )); then
         test -f "$root/seed.dump" && test -f "$root/fixture.json"
         "$pg/pg_restore" -e --no-owner --no-privileges -d anylist_test_stress "$root/seed.dump"
         cp "$root/fixture.json" "$state/fixture.json"
     fi
     (cd "$root/backend" && "$python" -m alembic upgrade head) >"$state/migrations.log" 2>&1
-    if (( viewer_state )); then
+    if (( viewer_state || restore_seed )); then
+        if [[ -f "$root/activate-profile-placements.sql" ]]; then
+            "$pg/psql" -X -q -v ON_ERROR_STOP=1 -d anylist_test_stress -f "$root/activate-profile-placements.sql"
+        fi
         "$python" "$root/scripts/stress/fixture.py" "$state/fixture.json" --refresh-tokens
-        "$pg/psql" -X -q -v ON_ERROR_STOP=1 -d anylist_test_stress -f "$root/scripts/stress/viewer-state-fixture.sql"
+        if (( viewer_state )); then
+            "$pg/psql" -X -q -v ON_ERROR_STOP=1 -d anylist_test_stress -f "$root/scripts/stress/viewer-state-fixture.sql"
+        fi
     else
         "$pg/psql" -X -q -d anylist_test_stress -c 'CREATE SCHEMA stress_metrics; CREATE EXTENSION pg_stat_statements WITH SCHEMA stress_metrics;'
         "$python" "$root/scripts/stress/fixture.py" "$state/fixture.json" "${STRESS_ACCOUNTS:-400}"

@@ -13,6 +13,8 @@ const seconds = Number(__ENV.STRESS_SECONDS);
 const coldStart = Number(__ENV.STRESS_COLD_START);
 const probeStart = Number(__ENV.STRESS_PROBE_START);
 const home = __ENV.STRESS_HOME_ACTIVITY === '1';
+const ledgerArm = __ENV.STRESS_REQUEST_LEDGER_ARM;
+const referenceLedger = ledgerArm === 'reference';
 const journeys = [
   'detail_warm', 'browse', 'detail_warm', 'search', 'detail_warm',
   'profile', 'detail_warm', 'edit', 'detail_warm', 'detail_cold',
@@ -23,6 +25,8 @@ const probeJourneys = home ? ['home'] : ['detail_warm', 'search', 'browse', 'pro
 const httpStarted = new Counter('journey_started');
 const httpFailed = new Rate('journey_failed');
 const httpTime = new Trend('journey_ms', true);
+const journeyRequests = new Counter('journey_requests');
+const journeyCharacters = new Counter('journey_response_characters');
 const browserFailed = new Rate('browser_failed');
 const firstContent = new Trend('first_content_ms', true);
 const coldComplete = new Trend('cold_complete_ms', true);
@@ -52,17 +56,21 @@ export const options = {
     [`journey_started{journey:${journey}}`, ['count>0']],
     [`journey_failed{journey:${journey}}`, ['rate<0.01']],
     [`journey_ms{journey:${journey}}`, ['p(95)>=0']],
+    ...(ledgerArm ? [[`journey_requests{journey:${journey}}`, ['count>0']],
+      [`journey_response_characters{journey:${journey}}`, ['count>0']]] : []),
     [`browser_failed{journey:${journey}}`, ['rate<0.01']],
     [`first_content_ms{journey:${journey}}`, ['p(95)>0']],
   ])),
 };
 
-function request(user, name, path, body = null) {
+function requestParams(user, name, body = null) {
   const headers = { Cookie: 'token=' + user.token, Origin: origin, Referer: origin + '/browse' };
   if (body) headers['Content-Type'] = 'application/json';
-  return http.request(body ? 'PATCH' : 'GET', origin + path, body && JSON.stringify(body), {
-    headers, tags: { name }, timeout: '8s', redirects: 0,
-  });
+  return { headers, tags: { name }, timeout: '8s', redirects: 0 };
+}
+
+function request(user, name, path, body = null) {
+  return http.request(body ? 'PATCH' : 'GET', origin + path, body && JSON.stringify(body), requestParams(user, name, body));
 }
 
 function expectedTitle(index) {
@@ -82,11 +90,98 @@ function listPath(user) {
   return '/user/' + user.username + '/movies';
 }
 
+function scriptData(html, id) {
+  const contents = html.match(new RegExp(`<script[^>]+id="${id}"[^>]*>([^]*?)</script>`))?.[1];
+  return contents ? JSON.parse(contents) : null;
+}
+
+function ledgerGet(user, journey, name, path) {
+  const response = request(user, name, path);
+  ledgerCount(journey, response);
+  return response;
+}
+
+function ledgerCount(journey, response) {
+  journeyRequests.add(1, { journey });
+  journeyCharacters.add(response.body?.length ?? 0, { journey });
+}
+
+function ledgerBatch(user, journey, calls) {
+  if (!calls.length) return [];
+  const responses = http.batch(calls.map(([name, path]) => ({
+    method: 'GET', url: origin + path, params: requestParams(user, name),
+  })));
+  responses.forEach(response => ledgerCount(journey, response));
+  return responses;
+}
+
+function detailLedger(user, journey, index) {
+  const id = media[index];
+  const page = ledgerGet(user, journey, journey, '/title/' + id);
+  if (page.status !== 200 || !page.body.includes(expectedTitle(index))) return false;
+  const data = scriptData(page.body, 'media-detail-data');
+  if (!data) return false;
+
+  const route = '/api/proxy/tracking/title/' + id;
+  const calls = [];
+  if (data.heroAvailable && data.previewStatus?.state !== 'ready') calls.push(['detail_preview', route + '/artwork-preview']);
+  if (data.heroAvailable && (!(data.backdropDesktop || data.backdropMobile) || data.backgroundStatus?.state !== 'ready')) {
+    calls.push(['detail_background', route + '/background']);
+  }
+  if (data.backgroundAvailable && (referenceLedger || data.scoresPending)) calls.push(['detail_scores', route + '/scores']);
+  if (data.relatedPending) calls.push(['detail_related', route + '/related']);
+  if (data.backgroundAvailable && (referenceLedger || data.screenPrimaryPending || data.creditsPending !== false)) {
+    calls.push(['detail_people', route + '/people']);
+  }
+  const responses = ledgerBatch(user, journey, calls);
+  if (responses.some(response => response.status !== 200)) return false;
+  if (!referenceLedger) return true;
+
+  const people = responses[calls.findIndex(([name]) => name === 'detail_people')]?.json();
+  const status = people?.character_status;
+  const pending = status && !status.error && (status.pending || ['pending', 'deferred', 'partial'].includes(status.state));
+  return !pending || ledgerGet(user, journey, 'detail_characters', route + '/people?characters=true').status === 200;
+}
+
+let facetsReady = false;
+function browseLedger(user, journey, search) {
+  const query = '&sort=popular' + (search ? '&q=' + encodeURIComponent(search) : '');
+  if (ledgerGet(user, journey, journey + '_shell', '/browse?type=movie' + query).status !== 200) return false;
+
+  const route = '/api/proxy/tracking/browse';
+  const request = 'media_type=movie&region=US' + query + '&page=1' + (search && !referenceLedger ? '&window_target=24' : '');
+  const resultCall = [journey, route + '?' + request];
+  const calls = facetsReady ? [resultCall] : [resultCall, ['browse_facets', route + '/facets?media_type=movie&region=US']];
+  const [first, facets] = ledgerBatch(user, journey, calls);
+  if (facets?.status === 200) facetsReady = true;
+  if (first.status !== 200 || (facets && !facetsReady)) return false;
+  let page = first.json();
+  let nextQuery = request;
+  if (search && !page.results.length && !page.has_more && !page.notice && !page.verification_pending) {
+    nextQuery += '&unfiltered=true';
+    const expanded = ledgerGet(user, journey, 'search_expanded', route + '?' + nextQuery);
+    if (expanded.status !== 200) return false;
+    page = expanded.json();
+  }
+  const rows = new Map(page.results.map(row => [row.id ?? row.tmdb_id, row]));
+  for (let count = 0; !page.windowed && page.has_more && rows.size < 24 && count < 5; count++) {
+    const pageQuery = nextQuery.replace('&page=1', '&page=' + (page.page + 1));
+    const cursor = page.cursor ? '&cursor=' + encodeURIComponent(page.cursor) : '';
+    const source = page.source ? '&source=' + encodeURIComponent(page.source) : '';
+    const extra = ledgerGet(user, journey, 'browse_continuation', route + '?' + pageQuery + cursor + source);
+    if (extra.status !== 200) return false;
+    page = extra.json();
+    page.results.forEach(row => rows.set(row.id ?? row.tmdb_id, row));
+  }
+  return [...rows.values()].some(row => search ? row.title === search : row.title?.startsWith('Stress Atlas'));
+}
+
 function exercise(user, journey, turn) {
   const proxy = '/api/proxy/tracking';
   if (journey === 'detail_warm' || journey === 'detail_cold') {
     const index = journey === 'detail_cold' ? coldStart + Math.floor(turn / journeys.length) : warmIndex(turn);
     if (journey === 'detail_cold' && index >= probeStart) throw new Error('HTTP cold pool exhausted');
+    if (ledgerArm) return detailLedger(user, journey, index);
     const id = media[index];
     const page = request(user, journey, '/title/' + id);
     if (page.status !== 200 || !page.body.includes(expectedTitle(index))) return false;
@@ -95,6 +190,7 @@ function exercise(user, journey, turn) {
   }
   if (journey === 'browse' || journey === 'search') {
     const search = journey === 'search' ? expectedTitle(searchIndex(turn)) : '';
+    if (ledgerArm) return browseLedger(user, journey, search);
     const query = '&sort=popular' + (search ? '&q=' + encodeURIComponent(search) : '');
     if (request(user, journey + '_shell', '/browse?type=movie' + query).status !== 200) return false;
     const response = request(user, journey, proxy + '/browse?media_type=movie&region=US' + query);
@@ -103,13 +199,23 @@ function exercise(user, journey, turn) {
   }
   if (journey === 'profile') {
     const response = request(user, journey, listPath(user));
-    return response.status === 200 && /data-list-title-label>Stress Atlas /.test(response.body);
+    if (ledgerArm) ledgerCount(journey, response);
+    if (response.status !== 200 || !/data-list-title-label>Stress Atlas /.test(response.body)) return false;
+    if (!referenceLedger) return true;
+
+    const list = scriptData(response.body, 'virtual-list-page');
+    if (!list) return false;
+    const base = proxy + '/profile/' + user.username + '/movie';
+    const calls = [['profile_index', base + '/index']];
+    if (list.total > 100) calls.push(['profile_window', base + '/list?limit=100&offset=100&grouped=true']);
+    return ledgerBatch(user, journey, calls).every(response => response.status === 200);
   }
   const index = 5000 + (exec.vu.idInTest * 13 % 1000);
   const notes = 'Baseline edit ' + turn;
   const response = request(user, journey, proxy + '/entry/' + media[index], {
     notes, manual_score: 7.5, status: 'planning',
   });
+  if (ledgerArm) ledgerCount(journey, response);
   return response.status === 200 && response.json('notes') === notes;
 }
 

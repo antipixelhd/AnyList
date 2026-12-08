@@ -1037,7 +1037,7 @@
 
 ## 2.9 Integrated verification and capacity
 
-**Status** In progress under 2.9.1. No manual gate applies to the request ledger.
+**Status** In progress under 2.9.3. Request accounting and publication checks are complete.
 
 - Added the [Phase 2 exit milestone](2.9-verification.md) at the owner’s request on beta at `78b1cf23`. It owns the system-wide request ledger, background-write verification and final capacity loop. The [accepted baseline](1.3-baseline.md) at `7dd0439c` and [qualification criteria](1.3-acceptance.md) already cover the reference and stress method. Earlier route evidence is reusable where still representative.
 - Planning checks cover local document links and diff whitespace. Runtime qualification is pending. No manual gate or deployment applies to this planning change.
@@ -1230,3 +1230,11 @@
 - The production proxy accepted all 24 notes writes and a fresh authorized client saw every acknowledgement's value on its first read. A stale Games edit returned 409 and preserved the latest value. The measured ack-to-visible p95 was 52.6 ms for Movies and 65.8 ms for Games in the short isolated run. The standard correction was visible in 22.9 ms. Two viewers' concurrent notes stayed private, an absent title returned 404, and the 48-item synthetic sync completed with zero errors. All 11 targeted disposable PostgreSQL and 64 editor and Home frontend tests passed.
 - Recorded six zero-user-traffic worker windows. The restored backlog used 7,493–9,355 SQL calls per 20 seconds and about 0.67 CPU core. The empty control used 1,044–1,398 and about 0.05 core with zero due jobs. Transaction setup and repeated checks dominated the empty controls. The aged 2,001-account seed still had due mapper and Statistics work. All 33 guard probes passed. Use this evidence to separate real background work from recurring empty checks when interpreting qualification.
 - The [archive](2.9.2-publication.md#evidence-archive) verifies all 17 files. Next run [2.9.3](2.9-verification.md#293-find-the-highest-usable-client-count). Calibrate equivalent user actions with the observed Browse facet/expansion and optional detail paths on both production builds. Preserve the seed, quotas, worker ownership, provider simulator and per-journey acceptance thresholds.
+
+## 2.9.3 Capacity calibration
+
+**Status** In progress. No manual gate applies.
+
+- Starts from the [2.9.2 handoff `4abc0065`](https://github.com/antipixelhd/AnyList/commit/4abc0065). The [capacity replay](2.9.3-capacity.md) models current response readiness, bounded Browse continuations, session facet reuse and reference profile requests. The existing historical workload behavior remains available without the ledger setting.
+- Both one-client calibrations passed with 17 of 17 HTTP journeys. Candidate cold completion p95 was 1,229 ms. Both Browse and Search missed the one-second target. The revised reference stopped at 100 clients with 9.37 successful journeys/s and five browser categories over two seconds. All 46 reference health safeguards returned 200.
+- Bash, JavaScript and Python syntax, Ruff and whitespace passed. [Calibration and reference evidence](2.9.3-capacity.md#calibration-and-results) is checksummed. The full candidate run is underway in the isolated lab. Next record its first failing or highest passing level, then measure comparable intermediate stages to bracket usable capacity. There is no runtime deployment for this benchmark-only change.

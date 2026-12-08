@@ -72,6 +72,9 @@ def summarize(stats, users, started, duration, finished, code, before, after, sq
             'attempts': count, 'failures': failures, 'http': actual,
             'first_content': probe, 'browser_failures': browser_errors,
         }
+        if os.getenv('STRESS_REQUEST_LEDGER_ARM'):
+            result['journeys'][journey]['http_requests'] = values('journey_requests', journey).get('count', 0)
+            result['journeys'][journey]['response_characters'] = values('journey_response_characters', journey).get('count', 0)
         if not count or failures / count >= .01:
             stops.append(f'{journey}: missing samples or at least 1% failed journeys')
         if not probe.get('count') or browser_errors:
@@ -87,6 +90,8 @@ def summarize(stats, users, started, duration, finished, code, before, after, sq
         stops.append('first-visit screen detail share outside 9–11%')
     result['successful_journeys_per_second'] = round(successes / (duration + result['drain_seconds']), 2)
     result['cold_completion_ms'] = values('cold_complete_ms')
+    if os.getenv('STRESS_REQUEST_LEDGER_ARM'):
+        result['received_bytes'] = values('data_received').get('count', 0)
     if after['pending'] > before['pending'] or after['running'] > before['running'] or after['failed'] > before['failed']:
         stops.append('sync queue did not recover within cooldown')
     if code not in (0, 99):
@@ -348,6 +353,10 @@ async def run(state, mode):
     accounts = state / 'fixture.json'
     fixture = json.loads(accounts.read_text())
     levels, duration, cooldown = ((4,), 40, 5) if smoke else (LEVELS, STAGE_SECONDS, COOLDOWN_SECONDS)
+    if requested := os.getenv('STRESS_CAPACITY_LEVELS'):
+        levels = tuple(map(int, requested.split(',')))
+        if smoke or not levels or tuple(sorted(set(levels))) != levels or levels[0] < 1:
+            raise SystemExit('Capacity levels must be a positive, strictly increasing list outside smoke mode.')
     if mode not in ('--controls', '--home-activity', '--home-activity-parity') and len(fixture['users']) <= max(levels):
         raise SystemExit('A dedicated browser account is required in addition to the load accounts.')
 
