@@ -7,10 +7,12 @@ import asyncio
 import json
 import logging
 import uuid
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import Float, String, cast, delete, func, or_, select, text, true, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import aliased
 
 from core.config import settings
@@ -193,6 +195,7 @@ class GameBackground:
         from core.game_imdb_discovery import GamePersonDiscovery
         from core.game_company_works import GameCompanyWorks
         self.sessions=sessions
+        self.lock_engine = None
         self.sources=GameBrowseSources(sessions)
         self.credits=GameIMDbEnrichment(sessions,page_budget=1)
         self.people=GameIMDbPersonEnrichment(sessions,page_budget=1)
@@ -501,12 +504,43 @@ class GameBackground:
             if job.next_attempt_at:return max(now(),job.next_attempt_at)
         return min(deadline,job.expires_at) if job and job.expires_at else deadline
 
+    @asynccontextmanager
+    async def runner_lock(self):
+        if self.lock_engine is None:
+            self.lock_engine = create_async_engine(
+                self.sessions.kw['bind'].url,
+                pool_size=1,
+                max_overflow=0,
+                pool_pre_ping=True,
+                isolation_level='AUTOCOMMIT',
+                skip_autocommit_rollback=True,
+                connect_args={'server_settings': {'application_name': 'anylist-game-mapper-lock'}},
+            )
+        key = {'key': _lock_key('game-background-runner')}
+        # A session lock keeps the same cross-process exclusion as the old
+        # transaction lock. Its dedicated socket stays idle during provider work.
+        async with self.lock_engine.connect() as connection:
+            try:
+                acquired = await connection.scalar(text('SELECT pg_try_advisory_lock(:key)'), key)
+            except BaseException:
+                await connection.invalidate()
+                raise
+            try:
+                yield acquired
+            finally:
+                if acquired:
+                    try:
+                        if not await connection.scalar(text('SELECT pg_advisory_unlock(:key)'), key):
+                            raise RuntimeError('Games mapper lost its advisory lock')
+                    except BaseException:
+                        # The lock must never be returned to the pool still held.
+                        await connection.invalidate()
+                        raise
+
     async def tick(self):
         if not settings.game_background_mapper_enabled:return False
-        # One automatic stage across processes. The connection owns no catalogue
-        # lock and is released on crash; ordinary user workers run independently.
-        async with self.sessions() as guard:
-            if not await guard.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'),{'key':_lock_key('game-background-runner')}):return False
+        async with self.runner_lock() as acquired:
+            if not acquired:return False
             async with self.sessions() as db:
                 runner=await state(db)
                 if not runner.enabled:return False
@@ -588,7 +622,11 @@ class GameBackground:
                     await db.commit()
 
     async def close(self):
-        await self.discovery.source.close()
+        try:
+            await self.discovery.source.close()
+        finally:
+            if self.lock_engine is not None:
+                await self.lock_engine.dispose()
 
 
 async def summary(db):

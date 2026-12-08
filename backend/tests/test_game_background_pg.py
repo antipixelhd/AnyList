@@ -253,6 +253,7 @@ class BackgroundMappingTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancelled_stage_is_resumed_once_by_a_replacement_runner(self):
         entered=asyncio.Event()
         service=GameBackground(self.Session)
+        self.addAsyncCleanup(service.close)
         service.seed_lists=AsyncMock(return_value=False)
         async def blocked(item):entered.set();await asyncio.Event().wait()
         service.game=blocked
@@ -262,10 +263,25 @@ class BackgroundMappingTests(unittest.IsolatedAsyncioTestCase):
         task=asyncio.create_task(service.tick())
         try:
             await asyncio.wait_for(entered.wait(),5)
+            self.assertEqual(self.engine.pool.checkedout(), 0)
+            async with self.Session() as db:
+                # The dedicated backend owns the same lock as older runners,
+                # with no open transaction while provider work is paused.
+                self.assertEqual(await db.scalar(text("""
+                    SELECT state FROM pg_stat_activity
+                    WHERE datname=current_database() AND application_name='anylist-game-mapper-lock'
+                """)), 'idle')
+                from core.game_work import _lock_key
+                self.assertFalse(await db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'),
+                                                 {'key': _lock_key('game-background-runner')}))
             other=GameBackground(self.Session)
+            self.addAsyncCleanup(other.close)
             self.assertFalse(await other.tick())
         finally:
             task.cancel();await asyncio.gather(task,return_exceptions=True)
+        self.assertEqual(service.lock_engine.pool.checkedout(), 0)
+        async with service.runner_lock() as acquired:
+            self.assertTrue(acquired)
         async with self.Session() as db:
             runner=await state(db)
             self.assertIsNone(runner.lease_token)
@@ -276,6 +292,7 @@ class BackgroundMappingTests(unittest.IsolatedAsyncioTestCase):
             runner.lease_token='abandoned';runner.lease_until=now()+timedelta(minutes=2)
             await db.commit()
         replacement=GameBackground(self.Session)
+        self.addAsyncCleanup(replacement.close)
         replacement.seed_lists=AsyncMock(return_value=False)
         replacement.game=AsyncMock(return_value=now()+timedelta(days=1))
         self.assertTrue(await replacement.tick())
