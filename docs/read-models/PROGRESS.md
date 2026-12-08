@@ -1295,3 +1295,11 @@
 - [Preview deployment `fcfa03ce`](https://github.com/antipixelhd/AnyList/actions/runs/47979678006) succeeded. Both services reported the exact SHA and active status. Beta login returned HTTP 200. The production build passed locally. The added route check reproduced an older document masking the live backdrop before the fix and passed afterward. The existing display and interaction contract passed the targeted checks. No manual gate applies to eliminating the redundant request.
 - The [same-session browser replay](2.9.3-capacity.md#checked-backdrop-reuse) completed all 16 actions. Six warm title repeats used two → one browser data requests and 17–18 → 12–13 foreground SQL statements, with a 733 → 683 ms heading median. The due first visit made one successful background request. Browse and Search Back kept their ordered results and zero application or SQL requests. The checksummed evidence uses the exact beta frontend build and a disposable database.
 - Next action is to finish the 12-, 24- and 48-client capacity bracket, stopping at its first hard threshold. Compare the locally warm title and Browse probes with the prior season-worker run. The separate same-session replay does not substitute for loaded p95 or required higher stages.
+
+### 2.9.4 Backdrop reuse capacity bracket
+
+**Status** In progress. Beta runtime remains `fcfa03ce`. The 24-client stage met the escalation checks.
+
+- The [loaded bracket](2.9.3-capacity.md#backdrop-reuse-capacity-bracket) passed 12 and 24 clients. The 24-client result reached 6.16 successful journeys/s, or 2.07× the reference's best passing rate. Warm-title browser p95 at 24 was 1,648 ms, with 354 HTTP requests across 177 warm-title journeys. Across all three stages, 1,351 HTTP journeys and 64 production health probes succeeded.
+- The 48-client stage stopped on warm title, Browse, Search and Profile first-content p95 and unrecovered sync work. The monitor recorded CPU throttling in 311 of 590 periods. The 3× target and higher required stages remain open. No manual gate applies to this replay.
+- Next action is to finish the isolated 36-client bracket with title-frame and Browse timing, then check whether the first limit is page startup, server work or sync recovery. Preserve the existing p95 measurement alongside the additional diagnostics.
