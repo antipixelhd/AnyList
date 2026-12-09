@@ -1536,3 +1536,11 @@
 
 - Verified all files in four archived workload manifests. The [bottleneck review](2.9.4-bottlenecks.md) records the current waits, the separate Profile Overview shell and data hops, the expensive one-statement Movies window, and the tested-work index with replay conditions. The deployed reference for the reviewed runs is `f74cced0` with the restored-statistics runner from `e46be4cf`.
 - First future action, once implementation resumes, is to attribute shared page context, authorized title, and Profile Overview phases on the pinned original 36-user and warm 100-user workloads. Follow with the measured sources of highest work. Keep the original stop rules and the site-wide gate pending.
+
+### 2.9.4 Evaluate selective list delivery across all four profile scopes
+
+**Status** Design evaluation complete. Implementation and qualification remain open. No manual gate applies to this documentation checkpoint.
+
+- The [list delivery decision](2.6-profile.md#follow-up-on-efficient-list-delivery) favors one bounded content response and reuse of complete eligible browser data. It retains server windows and uses compact prepared membership or facets where savings justify publication. Existing Movies, Series/combined and Games experiments are linked there.
+- GPT-6.2-Sol approved after two completed rounds. S1 tightened local eligibility to current authorized, complete unfiltered coverage with canonical operands. S2 added first-filter dual requests, uncached rows, aged revalidation and write costs to the comparison. S3 distinguished the existing publication and browser caps. No findings remain open. Usage was unavailable. The review used existing evidence.
+- Next, when implementing this decision, compare Movies first on a complete small list and a large list. Measure skipping the first redundant filter request separately from reducing the server membership and facet work. Reuse the existing benchmarks and verify the shared behavior against Series, combined and Games before generalizing it. The original qualification and site-wide gate remain pending.
