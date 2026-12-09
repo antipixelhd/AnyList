@@ -29,7 +29,7 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
                 for revision in ('mt108_read_model_foundation', 'mt116_movie_list_read_model', 'mt117_profile_list_inputs',
-                                 'mt118_profile_placement_sources'):
+                                 'mt118_profile_placement_sources', 'mt134_movie_list_facts'):
                     importlib.import_module(f'migrations.versions.{revision}').upgrade()
                 self.assertEqual(conn.scalar(text("""SELECT count(*) FROM pg_trigger t JOIN pg_class c
                     ON c.oid=t.tgrelid WHERE c.relnamespace = to_regnamespace(current_schema())
@@ -163,6 +163,37 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
         denied = await self.client.get(f'{self.root}/list', params={'include_local_filters': 'true'})
         self.assertIn(denied.status_code, (401, 403))
         self.assertNotIn('local_filter_index', denied.text)
+
+    async def test_movie_window_uses_backfilled_facts_and_refreshes_only_changes(self):
+        baseline = await self.read('list')
+        self.assertIn(self.media_id, {row['id'] for row in baseline['results']})
+        fact = text('SELECT xmin::text FROM movie_list_facts WHERE id=:id')
+        async with self.Session.begin() as db:
+            revision = await db.scalar(fact, {'id': self.media_id})
+            self.assertIsNotNone(revision)
+            movie = await db.get(Media, self.media_id)
+            movie.tmdb_data = {**(movie.tmdb_data or {}), 'overview': 'Changed description'}
+        async with self.Session.begin() as db:
+            self.assertEqual(await db.scalar(fact, {'id': self.media_id}), revision)
+            movie = await db.get(Media, self.media_id)
+            movie.title = 'Revised movie'
+            movie.release_date = '2025-01-02'
+            movie.tmdb_data = {'genres': ['Drama', {'name': 'Adventure'}]}
+        new_window = await self.read('list', q='revised', year='2025', genre='Adventure')
+        self.assertEqual([row['id'] for row in new_window['results']], [self.media_id])
+        self.assertIn('Adventure', new_window['genres'])
+        self.assertIn('2025', new_window['years'])
+        async with self.Session.begin() as db:
+            movie = await db.get(Media, self.media_id)
+            movie.tmdb_data = {'genres': [{'name': 'Animation'}], 'production_countries': [{'iso_3166_1': 'jp'}]}
+            await db.execute(update(GlobalSettings).values(show_anime=False))
+        self.assertNotIn(self.media_id, {row['id'] for row in (await self.read('list'))['results']})
+        async with self.Session.begin() as db:
+            await db.execute(update(GlobalSettings).values(show_anime=True))
+        self.assertIn(self.media_id, {row['id'] for row in (await self.read('list'))['results']})
+        async with self.Session.begin() as db:
+            await db.execute(update(Media).where(Media.id == self.media_id).values(media_type=MediaType.series))
+        self.assertNotIn(self.media_id, {row['id'] for row in (await self.read('list'))['results']})
 
     async def test_combined_window_uses_current_owner_library_intent_over_observation(self):
         from models import Collection, CollectionFile, MediaServerConnection

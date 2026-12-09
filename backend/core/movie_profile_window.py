@@ -10,25 +10,17 @@ from models import Media, MediaType, TrackedEntry
 
 
 _MEMBERS = """
-    SELECT m.id, lower(m.title) AS title, e.status, e.updated_at,
-           CASE WHEN left(m.release_date,4) ~ '^[0-9]{4}$' THEN left(m.release_date,4) END AS year,
-           genres.names AS genres, e.favorite OR f.media_id IS NOT NULL AS favorite,
+    SELECT m.id, m.title, e.status, e.updated_at, m.year, m.genres,
+           e.favorite OR f.media_id IS NOT NULL AS favorite,
            CASE WHEN e.rating_mode = 'manual' THEN nullif(e.manual_score,0)
                 ELSE (SELECT avg(CAST(value AS numeric)) FROM jsonb_each_text(e.season_scores)
                       WHERE CAST(key AS int)>0 AND CAST(value AS numeric)>0) END AS score,
            (e.progress <> 0 OR e.status='completed' OR
                (:sort_progress AND EXISTS (SELECT FROM watch_events v
                 WHERE v.user_id=a.id AND v.media_id=m.id AND v.completed))) AS progress
-    FROM allowed a JOIN tracked_entries e ON e.user_id=a.id JOIN media m ON m.id=e.media_id
+    FROM allowed a JOIN tracked_entries e ON e.user_id=a.id JOIN movie_list_facts m ON m.id=e.media_id
     LEFT JOIN media_favorites f ON f.user_id=a.id AND f.media_id=m.id
-    CROSS JOIN LATERAL (SELECT ARRAY(SELECT CASE WHEN jsonb_typeof(g)='string' THEN g #>> '{}'
-        ELSE g->>'name' END FROM jsonb_array_elements(coalesce(nullif(m.tmdb_data->'genres','null'),'[]')) g
-        WHERE jsonb_typeof(g)='string' OR (jsonb_typeof(g->'name')='string' AND g->>'name'<>'')) AS names) genres
-    WHERE m.media_type='movie' AND (a.show_anime OR NOT (
-        EXISTS (SELECT FROM unnest(genres.names) g WHERE lower(g)='animation') AND (
-        coalesce(m.tmdb_data->>'original_language'='ja',false) OR
-        EXISTS (SELECT FROM jsonb_array_elements_text(coalesce(nullif(m.tmdb_data->'origin_country','null'),'[]')) c WHERE upper(c)='JP') OR
-        EXISTS (SELECT FROM jsonb_array_elements(coalesce(nullif(m.tmdb_data->'production_countries','null'),'[]')) c WHERE upper(c->>'iso_3166_1')='JP'))))
+    WHERE a.show_anime OR NOT m.anime
 """
 
 _QUERY = SCREEN_WINDOW_AUTHORITY + """

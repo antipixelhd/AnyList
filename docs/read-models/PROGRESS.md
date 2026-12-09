@@ -1572,3 +1572,12 @@
 - The 11-title warm first-row median went from 223 to 228 ms on desktop and 214 to 234 ms on mobile, with mixed tails. The page delivered 1,018 more encoded bytes. The browser's supported filter action retains its measured request reduction.
 - The candidate passed the 84-user warm stage at 18.28 journeys/s versus 17.53 for the control, with 24 versus 29 completed sync jobs. The original pairs both stopped at 36 and produced 8.81 and 8.54 journeys/s. All four stages recovered their queues and had zero HTTP errors. The isolated comparisons provide no higher verified usable client count.
 - Next, after explicit owner approval, record it and compare reducing larger-list membership and facet work before extending local coverage. Keep the 3× threshold and site-wide gate pending.
+
+### 2.9.4 Reduce work on the initial Movies window
+
+**Status** In progress. Targeted technical and representative warm checks passed. The owner directed work on the initial window to continue while the Movies inspection was pending.
+
+- Against beta `d51a7dd9`, the window now uses one compact catalogue facts row per movie and still reads current viewer state. The migration backfills existing movies and maintains shared facts in the catalogue write transaction. Tracking updates do not write facts. GPT-6.2-Sol approved after one implementation round with no open findings. Usage was unavailable.
+- All 16 disposable PostgreSQL route tests and the Alembic upgrade passed. The 36 matched existing benchmark samples preserved results, SQL and provider counts, and payload bytes in their default modes. The private archive `movie-facts-verification-2.9.4/` has manifest SHA-256 `ef590162af74cc3363de81772fc17543624463bef5444d572d019b29324d07cf`.
+- The [Movies window evidence](2.9.3-capacity.md#initial-movies-window-with-shared-catalogue-facts) records exact output parity across four sorts and two window sizes at 167 and 1,500 titles. The 84-user warm replay reduced mean Movies statement time from 16.75 to 7.07 ms and buffers per call by 24%. Both stages passed with zero HTTP errors and recovered sync queues. Movies first-content median went from 1,219 to 757 ms. Site-wide qualification remains open.
+- Next finish the cache-warmed browser replay and original 36-user stage, compare the next representative rung with five syncs, then deploy and confirm the `mt134_movie_list_facts` migration and signed-in page on beta. Present the pending Movies owner gate after live verification.
