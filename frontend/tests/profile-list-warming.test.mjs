@@ -49,27 +49,33 @@ test('filter interaction keeps empty, oversized and data-saving lists on windows
   }
 });
 
-test('year input previews only a locally supported query and release submits the selection', () => {
+test('year preview reuses cached rows and coalesces missing rows into a server window', () => {
   const submit = source.slice(source.indexOf('  function submit('), source.indexOf('  function resetFiltersOnReturn('));
   const resets = [];
+  const timers = [];
+  let year = '2024';
   const context = {
-    URLSearchParams, form: {}, FormData: class extends Array {constructor(){super(['year', '2024']);}},
+    URLSearchParams, form: {}, FormData: class extends Array {constructor(){super(['year', year]);}},
     profileListQuery: values=>values, adapter: {}, defaultSort: 'title', root: {dataset: {}},
-    index: {resident: true, select: ()=>({ids: []})}, checkedAt: 0, profileRefreshAge: 1,
-    residentListFresh: ()=>false, query: new URLSearchParams(), previewingYear: false,
-    searchTimer: undefined, clearTimeout(){}, preview: {hide(){}}, controls: {sync(){}},
-    reset: ()=>resets.push(context.previewingYear),
+    index: {resident: false, select: ()=>({ids: [1]})},
+    profileListPageSize: 20, states: new Map([[1, {}]]), staleRows: new Set(),
+    query: new URLSearchParams(), previewingYear: false, searchTimer: undefined, refreshing: false, flights: new Set(),
+    setTimeout: callback=>timers.push(callback), clearTimeout(){}, preview: {hide(){}}, controls: {sync(){}},
+    schedule(){}, reset: (_preserve, _fallback, server)=>resets.push([context.query.get('year'), server]),
   };
   runInNewContext(stripTypeScriptTypes(submit), context);
-  context.submit(undefined, true);
-  context.residentListFresh = ()=>true;
-  context.index.select = ()=>null;
-  context.submit(undefined, true);
-  assert.deepEqual(resets, []);
-  context.submit();
-  context.index.select = ()=>({ids: []});
-  context.submit(undefined, true);
+  context.submit(undefined, 'preview');
+  context.submit(undefined, 'commit');
+  assert.deepEqual(resets, [['2024', false]]);
+  assert.equal(context.previewingYear, false);
+  context.index.select = ()=>({ids: [2]});
+  year = '2023';
+  context.submit(undefined, 'preview');
+  year = '2022';
+  context.submit(undefined, 'preview');
+  assert.equal(timers.length, 1);
   assert.equal(context.query.get('year'), '2024');
-  context.submit();
-  assert.deepEqual(resets, [false, true, false]);
+  timers[0]();
+  context.submit(undefined, 'commit');
+  assert.deepEqual(resets, [['2024', false], ['2022', true]]);
 });

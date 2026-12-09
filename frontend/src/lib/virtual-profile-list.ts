@@ -343,6 +343,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       if(snapshot.category_presentation&&snapshot.category_presentation.revision!==presentationRevision){applyPresentation(snapshot.category_presentation);return;}
       checkedAt=Date.now();
       index.publish(snapshot);
+      if(refreshing)return;
       local=index.select(query);
       root.dataset.listIndex=local?'ready':'server';
       if(local){geometry({...local,offset:0,results:[]});schedule();}
@@ -420,10 +421,10 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     finally{checking=false;}
   }
 
-  function reset(preserveGeometry=false, fallback?:SavedPage){
+  function reset(preserveGeometry=false, fallback?:SavedPage, serverWindow=false){
     epoch++;requests.abort();requests=new AbortController();flights.clear();blocked.clear();pages.clear();if(!preserveGeometry)layouts.clear();anchor=undefined;clearTimeout(retryTimer);retryTimer=undefined;
     if(index.resident&&!residentListFresh(checkedAt,profileRefreshAge)){index.invalidate();fallback=undefined;}
-    local=index.select(query);root.dataset.listIndex=local?'ready':'server';
+    local=serverWindow?null:index.select(query);root.dataset.listIndex=local?'ready':'server';
     error.hidden=true;wanted.clear();refreshing=true;
     if(local){geometry({...local,offset:0,results:[]});refreshing=false;schedule();}
     else if(fallback?.ids.every(id=>states.has(id))){
@@ -431,15 +432,29 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     }
     else if(panelActive(panel))void acquire(0);else dirty=true;
   }
-  function submit(fallback?:SavedPage, yearPreview=false){
+  function submit(fallback?:SavedPage, yearMode?:'preview'|'commit'){
     const values=new URLSearchParams();for(const [key,value] of new FormData(form))if(typeof value==='string')values.set(key,value);
     const next=profileListQuery(values,adapter.statuses,defaultSort);
-    if(yearPreview&&((index.resident&&!residentListFresh(checkedAt,profileRefreshAge))||!index.select(next)))return;
-    previewingYear=yearPreview;
+    const sameQuery=next.toString()===query.toString();
+    const selection=yearMode&&(!index.resident||residentListFresh(checkedAt,profileRefreshAge))?index.select(next):null;
+    const cached=selection?.ids.slice(0,profileListPageSize).every(id=>states.has(id)&&!staleRows.has(id));
+    if(yearMode==='preview'&&!cached){
+      // Coalesce slider movement. Keep the current rows on screen until the next window arrives.
+      if(searchTimer===undefined)searchTimer=setTimeout(()=>{
+        searchTimer=undefined;
+        submit(undefined,refreshing&&flights.has(0)?'preview':'commit');
+      },160);
+      return;
+    }
     clearTimeout(searchTimer);searchTimer=undefined;preview.hide();
+    if(yearMode&&sameQuery){
+      if(yearMode==='commit'&&previewingYear){previewingYear=false;schedule();}
+      return;
+    }
+    previewingYear=yearMode==='preview';
     query=next;controls.sync(query.get('status')||'all',defaultSort);
     root.dataset.status=query.get('status')||'';root.dataset.sort=query.get('sort')||'title';root.dataset.favorites=String(query.has('favorites'));
-    reset(false,fallback);
+    reset(false,fallback,yearMode==='commit'&&!cached);
   }
   function resetFiltersOnReturn(){
     for(const name of ['q','genre','favorites','status','year'])field(name).value='';
@@ -497,8 +512,8 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   filters.addEventListener('keydown',requestIndex,{signal});
   form.addEventListener('submit',event=>{event.preventDefault();submit();},{signal});
   filters.querySelectorAll<HTMLButtonElement>('[data-status]').forEach(button=>button.addEventListener('click',()=>{field('status').value=button.dataset.status==='all'?'':button.dataset.status!;submit();},{signal}));
-  form.addEventListener('input',event=>{if((event.target as Element).closest('[data-category-editor]'))return;const input=event.target as HTMLInputElement;if(input.id==='year-filter'){submit(undefined,true);return;}clearTimeout(searchTimer);if(input.name==='q')searchTimer=setTimeout(submit,250);else submit();},{signal});
-  filters.querySelector('#year-filter')!.addEventListener('change',()=>submit(),{signal});
+  form.addEventListener('input',event=>{if((event.target as Element).closest('[data-category-editor]'))return;const input=event.target as HTMLInputElement;if(input.id==='year-filter'){submit(undefined,'preview');return;}clearTimeout(searchTimer);if(input.name==='q')searchTimer=setTimeout(submit,250);else submit();},{signal});
+  filters.querySelector('#year-filter')!.addEventListener('change',()=>submit(undefined,'commit'),{signal});
   window.addEventListener('scroll',()=>{
     if(!panelActive(panel))return;
     const now=performance.now();
