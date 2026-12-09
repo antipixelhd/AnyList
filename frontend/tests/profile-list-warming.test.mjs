@@ -14,6 +14,7 @@ function fixture(size, connection = {}) {
     signal: {aborted: false}, panel: {}, panelActive: () => true,
     warming: undefined, warmTimer: undefined, warmAttempts: 0, indexDisabled: false, indexRequested: false,
     editorStore: {hasPendingWrites: () => false}, index: {ready: false},
+    query: new URLSearchParams(),
     setTimeout: (callback, delay) => requested.push([callback, delay]),
   };
   runInNewContext(stripTypeScriptTypes(admission), context);
@@ -29,6 +30,16 @@ test('list hydration and synthetic input do not request the entire index', () =>
   context.queueWarm();
   assert.equal(requested.length, 1);
   assert.equal(requested[0][1], 1000);
+});
+
+test('resident title filters skip the index request and another sort can upgrade after intent', () => {
+  const {context, requested} = fixture(11);
+  context.index = {ready: true, resident: true};
+  context.requestIndex({isTrusted: true});
+  assert.equal(requested.length, 0);
+  context.query.set('sort', 'progress');
+  context.queueWarm();
+  assert.equal(requested.length, 1);
 });
 
 test('filter interaction keeps empty, oversized and data-saving lists on windows', () => {

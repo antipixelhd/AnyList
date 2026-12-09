@@ -76,19 +76,33 @@ SELECT t.*, (SELECT available FROM library) AS available,(SELECT categories FROM
     (SELECT jsonb_object_agg(status,n) FROM (SELECT status,count(*) n FROM filtered GROUP BY status) s) AS groups,
     ARRAY(SELECT DISTINCT unnest(genres) FROM members) AS genres,
     ARRAY(SELECT DISTINCT year FROM members WHERE year IS NOT NULL) AS years,
-    (SELECT jsonb_agg(to_jsonb(cards) ORDER BY position) FROM cards) AS cards
+    (SELECT jsonb_agg(to_jsonb(cards) ORDER BY position) FROM cards) AS cards{local_index}
 FROM target t
 """
 
+# Reuse the initial statement's authorized rows. Start no new scan of catalogue data.
+_LOCAL_INDEX = """,
+    CASE WHEN NOT EXISTS (SELECT FROM filtered OFFSET :limit) THEN (
+        SELECT coalesce(jsonb_agg(jsonb_build_array(id,title,status,NULL,NULL,NULL,year,genres,favorite,NULL,rank)
+                                  ORDER BY rank), '[]'::jsonb)
+        FROM (SELECT *, row_number() OVER (ORDER BY title,id) AS rank FROM page) ranked
+    ) END AS local_filter_rows
+"""
 
-async def window(db, username, viewer, *, status, sort, q, genre, year, favorites, offset, limit):
+
+async def window(db, username, viewer, *, status, sort, q, genre, year, favorites, offset, limit,
+                 include_local_filters=False):
     primary = {'title':'title','progress':'progress DESC','score':'score DESC NULLS LAST','updated':'updated_at DESC'}[sort]
     ordering = """coalesce((SELECT min(ord) FROM prefs,jsonb_array_elements_text(
         categories->'order') WITH ORDINALITY AS item(key,ord) WHERE item.key=filtered.status),
         1000000+array_position(CAST(:defaults AS text[]),status)), """ + primary
-    sql = _QUERY.replace('{members}', _MEMBERS).replace('{order}', ordering)
+    search = q.strip().lower()
+    include_local_filters = (include_local_filters and offset == 0 and sort == 'title'
+                             and not (status or search or genre or year or favorites))
+    sql = (_QUERY.replace('{members}', _MEMBERS).replace('{order}', ordering)
+           .replace('{local_index}', _LOCAL_INDEX if include_local_filters else ''))
     row = (await db.execute(text(sql), dict(username=username, viewer=viewer.id if viewer else -1, status=status,
-        search=q.strip().lower(), genre=genre, year=year, favorites=favorites, offset=offset, limit=limit,
+        search=search, genre=genre, year=year, favorites=favorites, offset=offset, limit=limit,
         defaults=list(screen_list.SCREEN_STATUSES), sort_progress=sort=='progress'))).mappings().one_or_none()
     header = authorized_screen_window_header(row, viewer)
     results = []
@@ -106,6 +120,9 @@ async def window(db, username, viewer, *, status, sort, q, genre, year, favorite
                                  desired=card['desired'], include_background=True)
         results.append({k:v for k,v in item.items() if k in screen_list.ROW_FIELDS})
     presentation = list_categories.resolve('screen',preferences={'list_categories':{'screen':row.categories}})
-    return dict(results=results, profile=header, category_presentation=presentation, total=row.total, offset=offset,
-                status_counts=row.counts or {}, group_counts=row.groups or {}, genres=sorted(row.genres),
-                years=sorted(row.years,reverse=True))
+    response = dict(results=results, profile=header, category_presentation=presentation, total=row.total, offset=offset,
+                    status_counts=row.counts or {}, group_counts=row.groups or {}, genres=sorted(row.genres),
+                    years=sorted(row.years,reverse=True))
+    if include_local_filters and row.local_filter_rows is not None:
+        response['local_filter_index'] = {'complete': True, 'title_filters_only': True, 'results': row.local_filter_rows}
+    return response

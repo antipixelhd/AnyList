@@ -2,7 +2,7 @@ import {type CategoryPresentation} from './list-categories.ts';
 import {acceptGameCategories} from './game-category-store.ts';
 import {initializeEntryAnnotations} from './entry-annotations';
 import {editorStore,type EditorTitle} from './editor-store';
-import {ProfileListIndex,entryId,type ListIndexResponse,type ListState} from './profile-list-index';
+import {ProfileListIndex,entryId,residentListFresh,type ListIndexResponse,type ListState} from './profile-list-index';
 import {viewerMembership} from './viewer-membership';
 import {mountListCoverPreview} from './list-cover-preview';
 import {mountListFilterControls} from './list-filter-controls';
@@ -113,16 +113,26 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     return local?local.ids.slice(offset,offset+profileListPageSize):pages.get(offset);
   }
   const seed=panel.querySelector('#virtual-list-page')!;
-  const {returnList:retained,...initial}=JSON.parse(seed.textContent!) as Page & {returnList?:ReturnList};
+  const {returnList:retained,local_filter_index,local_filter_checked_at,...initial}=JSON.parse(seed.textContent!) as Page & {
+    returnList?:ReturnList;local_filter_index?:ListIndexResponse;local_filter_checked_at?:number;
+  };
   seed.remove();
   if(retained){
     query=new URLSearchParams(retained.query);
     ahead=retained.ahead;
     checkedAt=panel.hasAttribute('data-return-list-dirty')||document.body.dataset.returnView==='dirty'?0:retained.checkedAt;
     panel.removeAttribute('data-return-list-dirty');
-    if(retained.index){index.publish(retained.index);local=index.select(query);}
+    if(retained.index&&(!retained.index.title_filters_only||residentListFresh(checkedAt,profileRefreshAge))){
+      index.publish(retained.index);local=index.select(query);
+    }
     retained.pages.forEach(([offset,ids])=>pages.set(offset,ids));
     retained.staleRows.forEach(id=>staleRows.add(id));
+    root.dataset.listIndex=local?'ready':'server';
+  }else if(local_filter_index&&local_filter_checked_at&&residentListFresh(local_filter_checked_at,profileRefreshAge)&&
+           !editorStore.hasPendingWrites()){
+    checkedAt=local_filter_checked_at;
+    index.publish(local_filter_index);
+    local=index.select(query);
     root.dataset.listIndex=local?'ready':'server';
   }
   function saveDefault(data:Page):SavedPage {
@@ -302,15 +312,18 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     indexRequested=true;
     queueWarm();
   }
+  function needsIndex(){
+    return !index.ready||(index.resident&&(query.get('sort')||'title')!=='title');
+  }
   function queueWarm(){
     if(!indexRequested)return;
     const connection=(navigator as Navigator&{connection?:{saveData?:boolean;effectiveType?:string}}).connection;
     const size=Object.values(JSON.parse(root.dataset.statusCounts||'{}') as Record<string,number>).reduce((a,b)=>a+b,0);
-    if(signal.aborted||!panelActive(panel)||warming||warmTimer||indexDisabled||warmAttempts>=3||editorStore.hasPendingWrites()||index.ready||!size||size>10000||connection?.saveData||/^(slow-)?2g$/.test(connection?.effectiveType||''))return;
+    if(signal.aborted||!panelActive(panel)||warming||warmTimer||indexDisabled||warmAttempts>=3||editorStore.hasPendingWrites()||!needsIndex()||!size||size>10000||connection?.saveData||/^(slow-)?2g$/.test(connection?.effectiveType||''))return;
     warmTimer=setTimeout(()=>{warmTimer=undefined;void warmIndex();},warmAttempts?30000:1000);
   }
   async function warmIndex(){
-    if(!panelActive(panel)||signal.aborted||editorStore.hasPendingWrites())return;
+    if(!panelActive(panel)||signal.aborted||editorStore.hasPendingWrites()||!needsIndex())return;
     const version=writeVersion,controller=new AbortController();warming=controller;warmAttempts++;
     try{
       const response=await fetch(`${endpoint}/index`,{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15_000)]),cache:'no-store',priority:'low'});
@@ -336,19 +349,22 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   }
 
   async function revalidate(){
-    if(checking||warming||refreshing||!panelActive(panel)||Date.now()-checkedAt<profileRefreshAge||editorStore.hasPendingWrites())return;
+    if(checking||warming||refreshing||!panelActive(panel)||residentListFresh(checkedAt,profileRefreshAge)||editorStore.hasPendingWrites())return;
     checking=true;
     const version=epoch,write=writeVersion,readSignal=requests.signal;
     const params=new URLSearchParams(query);
     params.set('offset','0');params.set('limit',String(profileListPageSize));params.set('grouped','true');
     try{
-      const useIndex=index.ready;
+      const useIndex=index.ready&&!index.resident;
       const path=useIndex?'index':`list?${params}`;
       const response=await fetch(`${endpoint}/${path}`,{signal:AbortSignal.any([readSignal,AbortSignal.timeout(15_000)]),cache:'no-store'});
       const canApply=()=>!readSignal.aborted&&version===epoch&&write===writeVersion&&panelActive(panel)&&!editorStore.hasPendingWrites();
       if(!canApply())return;
-      checkedAt=Date.now();
-      if([401,403,404].includes(response.status)){panel.dispatchEvent(new Event('anylist:profile-access-changed',{bubbles:true}));return;}
+      if(!index.resident)checkedAt=Date.now();
+      if([401,403,404].includes(response.status)){
+        index.invalidate();local=null;
+        panel.dispatchEvent(new Event('anylist:profile-access-changed',{bubbles:true}));return;
+      }
       if(!response.ok)return;
       if(useIndex){
         const snapshot:ListIndexResponse=await response.json();
@@ -374,7 +390,9 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       const data:Page=await response.json();
       if(!canApply())return;
       const ids=data.results.map(entryId),before=pageIds(0);
-      const changed=data.total!==total||Object.keys({...counts,...data.group_counts}).some(key=>counts[key]!==data.group_counts[key])||
+      const wasResident=index.resident;
+      if(wasResident){index.invalidate();checkedAt=Date.now();}
+      const changed=wasResident||data.total!==total||Object.keys({...counts,...data.group_counts}).some(key=>counts[key]!==data.group_counts[key])||
         JSON.stringify(ids)!==JSON.stringify(before)||
         data.results.some(item=>{
           const previous=states.get(entryId(item));
@@ -396,12 +414,13 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
         for(const offset of wanted)if(offset!==0)for(const id of pages.get(offset)??[])staleRows.add(id);
         schedule();
       }
-    }catch{if(!readSignal.aborted)checkedAt=Date.now();}
+    }catch{if(!readSignal.aborted&&!index.resident)checkedAt=Date.now();}
     finally{checking=false;}
   }
 
   function reset(preserveGeometry=false, fallback?:SavedPage){
     epoch++;requests.abort();requests=new AbortController();flights.clear();blocked.clear();pages.clear();if(!preserveGeometry)layouts.clear();anchor=undefined;clearTimeout(retryTimer);retryTimer=undefined;
+    if(index.resident&&!residentListFresh(checkedAt,profileRefreshAge)){index.invalidate();fallback=undefined;}
     local=index.select(query);root.dataset.listIndex=local?'ready':'server';
     error.hidden=true;wanted.clear();refreshing=true;
     if(local){geometry({...local,offset:0,results:[]});refreshing=false;schedule();}

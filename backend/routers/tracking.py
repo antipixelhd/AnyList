@@ -1282,14 +1282,16 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
         sort: Literal['title', 'score', 'progress', 'updated'] = 'title',
         q: Annotated[str, Query(max_length=200)] = '', genre: Annotated[str, Query(max_length=200)] = '',
         year: Annotated[str | None, Query(pattern=r'^\d{4}$')] = None, favorites: bool = False,
-        offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 100):
+        offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 100,
+        include_local_filters: bool = False):
     from core import list_categories, profile_list_read_model, screen_list
     from core.tracking_access import screen_window_context
     if media_type == 'movie' and profile_list_read_model.enabled():
         from core import movie_profile_window
         response.headers['Cache-Control'] = 'private, no-store'
         return await movie_profile_window.window(db, username, viewer, status=status, sort=sort, q=q, genre=genre,
-                                               year=year, favorites=favorites, offset=offset, limit=limit)
+                                               year=year, favorites=favorites, offset=offset, limit=limit,
+                                               include_local_filters=include_local_filters)
     response.headers['Cache-Control'] = 'private, no-store'
     filters = dict(status=status, sort=sort, q=q, genre=genre, year=year, favorites=favorites, offset=offset, limit=limit)
     prepared = None

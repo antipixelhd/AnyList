@@ -4,9 +4,13 @@ import type {ScreenMembershipPayload} from './viewer-membership';
 export type ListIndexRow=[number,string,string,number|null,number|null,string|null,string|null,string[],boolean,number|null,number];
 import type {CategoryPresentation} from './list-categories.ts';
 export type ListIndexResponse={category_presentation?:CategoryPresentation;complete:boolean;results:ListIndexRow[];
-  canonical_membership?:ScreenMembershipPayload};
+  canonical_membership?:ScreenMembershipPayload;title_filters_only?:boolean};
 export type ListState=Record<string,any>;
 export const entryId=(state:ListState):number=>state.subject?.catalogue_id??state.list_id??state.id;
+export function residentListFresh(checkedAt:number, maxAge:number, now=Date.now()){
+  const age=now-checkedAt;
+  return age>=0&&age<maxAge;
+}
 type Member={id:number;title:string;status:string;score:number|null;progress:number|null;updated:string;year:string|null;genres:string[];favorite:boolean;base:number|null;rank:number;listed:boolean};
 // Server timestamps are UTC. Preserve microprogress, which Date.parse discards.
 const timestamp=(value:string|null)=>value?value.replace(/(\.\d+)?(?:Z|\+00:00)?$/,(_match,fraction='')=>(fraction||'.').padEnd(7,'0')):'';
@@ -15,6 +19,7 @@ const timestamp=(value:string|null)=>value?value.replace(/(\.\d+)?(?:Z|\+00:00)?
 export class ProfileListIndex {
   private members=new Map<number,Member>();
   private complete=false;
+  private titleFiltersOnly=false;
   private order:Map<string,number>;
   constructor(statuses:ReadonlyArray<readonly [string,string]>){
     this.order=new Map(statuses.map(([status],index)=>[status,index]));
@@ -23,9 +28,10 @@ export class ProfileListIndex {
     this.order=new Map(statuses.map(([status],index)=>[status,index]));
   }
   get ready(){return this.complete;}
+  get resident(){return this.titleFiltersOnly;}
   snapshot():ListIndexResponse|undefined{
     if(!this.complete)return;
-    return {complete:true,results:[...this.members.values()].filter(row=>row.listed).map(row=>[
+    return {complete:true,...(this.resident&&{title_filters_only:true}),results:[...this.members.values()].filter(row=>row.listed).map(row=>[
       row.id,row.title,row.status,row.score,row.progress,row.updated,row.year,row.genres,row.favorite,row.base,row.rank,
     ])};
   }
@@ -46,9 +52,10 @@ export class ProfileListIndex {
     if(!snapshot.complete)return false;
     for(const [id,title,status,score,progress,updated,year,genres,favorite,base,rank] of snapshot.results)
       this.members.set(id,{id,title,status,score,progress,updated:timestamp(updated),year,genres,favorite,base,rank,listed:true});
+    this.titleFiltersOnly=snapshot.title_filters_only===true;
     this.complete=true;return true;
   }
-  invalidate(){this.complete=false;this.members.clear();}
+  invalidate(){this.complete=false;this.titleFiltersOnly=false;this.members.clear();}
   update(state:ListState){
     if(!this.complete)return;
     const member=this.members.get(entryId(state));
@@ -59,11 +66,12 @@ export class ProfileListIndex {
   }
   select(query:URLSearchParams){
     // PostgreSQL case conversion is authoritative for non-ASCII searches.
-    if(!this.complete||/[^\x00-\x7f]/.test(query.get('q')||''))return null;
+    const sort=query.get('sort')||'title';
+    if(!this.complete||(this.resident&&sort!=='title')||/[^\x00-\x7f]/.test(query.get('q')||''))return null;
     const eligible=[...this.members.values()].filter(row=>row.listed&&(!row.base||this.members.get(row.base)?.listed));
     const status_counts:Record<string,number>={},group_counts:Record<string,number>={};
     for(const row of eligible)status_counts[row.status]=(status_counts[row.status]||0)+1;
-    const q=(query.get('q')||'').toLowerCase(),sort=query.get('sort')||'title';
+    const q=(query.get('q')||'').toLowerCase();
     const matches=eligible.filter(row=>(!query.get('status')||row.status===query.get('status'))&&row.title.includes(q)&&
       (!query.get('genre')||row.genres.includes(query.get('genre')!))&&(!query.get('year')||row.year===query.get('year'))&&
       (!query.has('favorites')||row.favorite));

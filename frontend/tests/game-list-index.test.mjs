@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ProfileListIndex} from '../src/lib/profile-list-index.ts';
+import {ProfileListIndex,residentListFresh} from '../src/lib/profile-list-index.ts';
 
 test('an index recheck detects revisions beyond the first list page',()=>{
   const index=new ProfileListIndex([['completed','Completed']]);
@@ -28,6 +28,28 @@ test('incomplete and invalidated indexes always use server queries',()=>{
   assert.equal(index.select(query('q=zulu')),null);
   index.publish({complete:true,results:snapshot()});index.invalidate();
   assert.equal(index.select(query('')),null);
+});
+
+test('a resident filter seed preserves its title-only coverage through a retained view',()=>{
+  const index=new ProfileListIndex(gameStatuses);
+  index.publish({complete:true,title_filters_only:true,results:snapshot()});
+  assert.deepEqual(index.select(query('status=playing&q=alpha')).ids,[2]);
+  assert.deepEqual(index.select(query('favorites=true')).ids,[4]);
+  assert.equal(index.select(query('sort=score')),null);
+  assert.equal(index.select(query('q=Ä')),null);
+  const retained=index.snapshot();
+  index.invalidate();
+  assert.equal(index.resident,false);
+  index.publish(retained);
+  assert.equal(index.select(query('sort=updated')),null);
+  assert.deepEqual(index.select(query('genre=Adventure')).ids,[2,1,3,4]);
+});
+
+test('resident filter freshness rejects an expired seed or a timestamp ahead of the browser clock',()=>{
+  assert.equal(residentListFresh(200,120,199),false);
+  assert.equal(residentListFresh(200,120,200),true);
+  assert.equal(residentListFresh(200,120,319),true);
+  assert.equal(residentListFresh(200,120,320),false);
 });
 
 test('complete index filters the entire library, grouping with canonical database title ranks',()=>{

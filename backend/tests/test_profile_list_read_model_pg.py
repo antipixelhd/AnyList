@@ -135,6 +135,35 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertNotIn('editor_library', card)
 
+    async def test_movie_local_filter_seed_requires_complete_authorized_title_window(self):
+        async with self.Session.begin() as db:
+            movie = Media(title='Film: 100% Match', media_type=MediaType.movie, release_date='2024-01-02',
+                          tmdb_data={'genres': [{'name': 'Drama'}]})
+            db.add(movie)
+            await db.flush()
+            movie_id = movie.id
+            db.add(TrackedEntry(user_id=self.user_id, media_id=movie_id, status='planning', favorite=True))
+        page = await self.read('list', include_local_filters='true', limit=20)
+        snapshot = page.pop('local_filter_index')
+        self.assertTrue(snapshot['complete'])
+        self.assertTrue(snapshot['title_filters_only'])
+        self.assertEqual({row[0] for row in snapshot['results']}, {row['id'] for row in page['results']})
+        self.assertEqual(next(row[:9] for row in snapshot['results'] if row[0] == movie_id),
+                         [movie_id, 'film: 100% match', 'planning', None, None, None, '2024', ['Drama'], True])
+        self.assertEqual(page, await self.read('list', limit=20))
+        for filters in ({'limit': 1}, {'offset': 1}, {'q': '%'}, {'status': 'planning'},
+                        {'genre': 'Drama'}, {'year': '2024'}, {'favorites': 'true'}, {'sort': 'score'}):
+            with self.subTest(filters=filters):
+                result = await self.read('list', include_local_filters='true', **filters)
+                self.assertNotIn('local_filter_index', result)
+        async with self.Session.begin() as db:
+            await db.execute(update(UserProfileData).where(UserProfileData.user_id == self.user_id)
+                             .values(privacy_level=PrivacyLevel.private))
+        self.viewer = None
+        denied = await self.client.get(f'{self.root}/list', params={'include_local_filters': 'true'})
+        self.assertIn(denied.status_code, (401, 403))
+        self.assertNotIn('local_filter_index', denied.text)
+
     async def test_combined_window_uses_current_owner_library_intent_over_observation(self):
         from models import Collection, CollectionFile, MediaServerConnection
         from models.base import CollectionSource
