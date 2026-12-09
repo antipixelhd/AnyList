@@ -60,6 +60,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   let stateTextSize=0;
   const endpoint=`/api/proxy/tracking/${root.dataset.listEndpoint!}`;
   let local:ReturnType<ProfileListIndex['select']>=null,writeVersion=0;
+  let previewingYear=false;
   let indexRequested=false;
   let warmTimer:ReturnType<typeof setTimeout>|undefined,warming:AbortController|undefined,warmAttempts=0,indexDisabled=false;
   const pages=new Map<number,number[]>(),flights=new Set<number>(),wanted=new Set<number>(),blocked=new Set<number>();
@@ -287,7 +288,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     for(const offset of profileListDemand(visiblePages,wanted)){
       const ids=pageIds(offset);
       ids?.forEach(id=>nearbyIds.add(id));
-      if(flights.size<2&&!ids?.every(id=>states.has(id)&&!staleRows.has(id))&&!flights.has(offset)&&!blocked.has(offset)&&retryTimer===undefined)void acquire(offset);
+      if(!previewingYear&&flights.size<2&&!ids?.every(id=>states.has(id)&&!staleRows.has(id))&&!flights.has(offset)&&!blocked.has(offset)&&retryTimer===undefined)void acquire(offset);
     }
     const mounted=new Set([...root!.querySelectorAll<HTMLElement>('[data-list-entry]')].map(row=>Number(row.dataset.listEntry)));
     for(const id of rowCache.keys()){
@@ -430,10 +431,13 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     }
     else if(panelActive(panel))void acquire(0);else dirty=true;
   }
-  function submit(fallback?:SavedPage){
-    clearTimeout(searchTimer);searchTimer=undefined;preview.hide();
+  function submit(fallback?:SavedPage, yearPreview=false){
     const values=new URLSearchParams();for(const [key,value] of new FormData(form))if(typeof value==='string')values.set(key,value);
-    query=profileListQuery(values,adapter.statuses,defaultSort);controls.sync(query.get('status')||'all',defaultSort);
+    const next=profileListQuery(values,adapter.statuses,defaultSort);
+    if(yearPreview&&((index.resident&&!residentListFresh(checkedAt,profileRefreshAge))||!index.select(next)))return;
+    previewingYear=yearPreview;
+    clearTimeout(searchTimer);searchTimer=undefined;preview.hide();
+    query=next;controls.sync(query.get('status')||'all',defaultSort);
     root.dataset.status=query.get('status')||'';root.dataset.sort=query.get('sort')||'title';root.dataset.favorites=String(query.has('favorites'));
     reset(false,fallback);
   }
@@ -441,7 +445,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     for(const name of ['q','genre','favorites','status','year'])field(name).value='';
     filters.querySelector<HTMLInputElement>('#year-filter')!.value='0';
     field('sort').value=defaultSort;
-    const reload=dirty||refreshing||query.toString()!==defaultQuery;
+    const reload=previewingYear||dirty||refreshing||query.toString()!==defaultQuery;
     dirty=false;
     if(reload)submit(defaultPage);
     else controls.sync('all',defaultSort);
@@ -493,7 +497,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   filters.addEventListener('keydown',requestIndex,{signal});
   form.addEventListener('submit',event=>{event.preventDefault();submit();},{signal});
   filters.querySelectorAll<HTMLButtonElement>('[data-status]').forEach(button=>button.addEventListener('click',()=>{field('status').value=button.dataset.status==='all'?'':button.dataset.status!;submit();},{signal}));
-  form.addEventListener('input',event=>{if((event.target as Element).closest('[data-category-editor]'))return;const input=event.target as HTMLInputElement;if(input.id==='year-filter')return;clearTimeout(searchTimer);if(input.name==='q')searchTimer=setTimeout(submit,250);else submit();},{signal});
+  form.addEventListener('input',event=>{if((event.target as Element).closest('[data-category-editor]'))return;const input=event.target as HTMLInputElement;if(input.id==='year-filter'){submit(undefined,true);return;}clearTimeout(searchTimer);if(input.name==='q')searchTimer=setTimeout(submit,250);else submit();},{signal});
   filters.querySelector('#year-filter')!.addEventListener('change',()=>submit(),{signal});
   window.addEventListener('scroll',()=>{
     if(!panelActive(panel))return;
