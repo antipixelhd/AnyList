@@ -1623,3 +1623,10 @@
 - [`a56ad526`](https://github.com/antipixelhd/AnyList/actions/runs/48347672881) deployed live year previews for supported local queries. The preview uses resident rows and defers missing-row requests until the slider commits. Without a usable index the existing server filter runs on commit. This change uses the existing response formats and database paths.
 - Twenty focused frontend tests passed. The signed-in beta smoke selected two years on the 11-title warm Movies list before commit. Both selections reduced the count to one with zero list data requests. On the 135-entry Games list without a warm index the count stayed at 135 during input and reached one after a single year-filtered request on commit.
 - Next action remains tracing Profile Overview and the existing catalogue sync deadlock. No capacity measurement was taken for the slider fix.
+
+### 2.9.4 Keep Games rows visible during year filtering
+
+**Status** Deployed and verified on beta.
+
+- [`2fa81004`](https://github.com/antipixelhd/AnyList/actions/runs/48381341557) fixes the reported blank Games preview. Cached matches display immediately. If cards or the index are missing, movement coalesces into a filtered window request after 160 ms, keeping the previous rows visible until the response. Release reuses the request when it already targets the selected year.
+- Twenty focused frontend tests passed. Signed-in Games browser probes in Score order held a year-filtered response with the index cold and warm. In both cases rows stayed visible while waiting, matching rows appeared before release, and release sent no duplicate filtered request. Next action remains tracing Profile Overview and the catalogue sync deadlock.
