@@ -890,6 +890,12 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
         saved = await self.save(status='completed', score=8, notes='Owner only')
         await self.client.patch(f'/tracking/games/children/{self.child}', json={'status': 'paused', 'score': 7})
         await self.client.put(f'/tracking/games/favorites/{self.base}', json={'favorite': True})
+        def migrate(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                importlib.import_module('migrations.versions.mt135_game_list_facts').upgrade()
+
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
         path = '/tracking/games/users/player/list'
         for viewer in (self.user, self.other):
             self.viewer = viewer
@@ -910,10 +916,24 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(actual.json(), reference.json())
                 self.assertEqual(len(statements), 1)
         self.viewer = self.user
+        fact = text('SELECT xmin::text FROM game_list_facts WHERE id=:id')
+        async with self.Session.begin() as db:
+            before = await db.scalar(fact, {'id': self.base})
+            self.assertIsNotNone(before)
+            game = await db.get(CatalogueEntity, self.base)
+            game.attributes = {**game.attributes, 'summary': 'Unrelated edit'}
         await self.save(revision=saved['revision'], notes='Committed edit')
         with patch('core.profile_list_read_model.enabled', return_value=True):
             owner = await self.client.get(path, params={'favorites': True})
             self.assertEqual(owner.json()['results'][0]['notes'], 'Committed edit')
+            async with self.Session.begin() as db:
+                self.assertEqual(await db.scalar(fact, {'id': self.base}), before)
+                game = await db.get(CatalogueEntity, self.base)
+                game.name = 'Revised game'
+                game.attributes = {**game.attributes, 'genres': ['Strategy'], 'release_date': '2025-01-02'}
+            filtered = await self.client.get(path, params={'q': 'revised', 'genre': 'Strategy', 'year': 2025})
+            self.assertEqual(filtered.json()['total'], 1)
+            self.assertIn('Strategy', filtered.json()['genres'])
             async with self.Session.begin() as db:
                 profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.user.id))
                 profile.privacy_level = PrivacyLevel.private

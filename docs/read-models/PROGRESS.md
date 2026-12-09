@@ -1596,3 +1596,11 @@
 
 - The owner approved the deployed Movies slice on 2026-12-09 and authorized applying the same approach to Series and Games. The owner asked to honor the account's combined-list setting and avoid writing prepared data for unused list views. The Movies deployment is `22ed5f36`. [Deployment evidence](https://github.com/antipixelhd/AnyList/actions/runs/48228774343)
 - Next capture the current Series, combined and Games queries, then test how to share catalogue facts and reuse only the per-title placement that a requested list actually needs. Preserve the account setting and direct routes. Measure warm list loads and tracking write work before opening the next owner gate.
+
+### 2.9.4 Verify shared inputs for Series, combined and Games
+
+**Status** In progress. Implementation and focused tests passed. Beta remains on `22ed5f36` while warm load verification continues.
+
+- Games uses the compact `mt135_game_list_facts` table. Series reuses per-title placements and joins episode metadata after selecting the episode IDs. Combined loads Movies from the same compact facts as Movies and reuses the Series placements. Preference changes and movie edits leave those placements intact.
+- GPT-6.2-Sol approved after three rounds. S1 widened legacy score-key handling and added a regression. S2 verified the active beta placement row and 18 enabled triggers. The final round checked episode selection and aggregation. Usage was unavailable. The 18 focused PostgreSQL tests, Alembic upgrade and 36 matched existing benchmark samples passed. The [route evidence](2.9.3-capacity.md#initial-series-combined-and-games-windows) links the matched window plans and the interleaved 800-Series overlap check.
+- The first warm 84-user pair recovered both queues with zero HTTP errors and reduced measured SQL writes, while candidate response medians worsened at higher host CPU pressure. The exact next action is to finish the original 36-user replay and compare the reverse-order warm runs. Then deploy, verify migration coverage and current beta placement activation, and open the Series, combined and Games owner gate if the checks support the release.

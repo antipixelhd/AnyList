@@ -13,8 +13,7 @@ from schemas_games import GameListOut
 # Only compact membership and sort fields cross the whole list. Join display
 # and editor payloads after applying the requested ordering and limit.
 _MEMBERS = """
-    SELECT m.*, c.name, left(c.attributes->>'release_date', 4) AS year,
-           c.attributes->'genres' AS genres, f.work_id IS NOT NULL AS favorite
+    SELECT m.*, c.title, c.year, c.genres, f.work_id IS NOT NULL AS favorite
     FROM allowed a
     CROSS JOIN LATERAL (
         SELECT work_id, status, score, total_seconds, updated_at FROM game_entries WHERE user_id = a.id
@@ -22,7 +21,7 @@ _MEMBERS = """
         SELECT work_id, status, score, NULL, updated_at FROM game_child_states
         WHERE user_id = a.id AND base_entry_id IS NOT NULL
     ) m
-    JOIN catalogue_entities c ON c.id = m.work_id
+    JOIN game_list_facts c ON c.id = m.work_id
     LEFT JOIN game_favorites f ON f.user_id = a.id AND f.work_id = m.work_id
 """
 
@@ -39,8 +38,8 @@ WITH target AS (
 ), members AS ({members}), filtered AS (
     SELECT * FROM members
     WHERE (CAST(:status AS text) IS NULL OR status = :status)
-      AND (:search = '' OR strpos(lower(name), lower(:search)) > 0)
-      AND (:genre = '' OR genres @> jsonb_build_array(CAST(:genre AS text)))
+      AND strpos(title, lower(:search)) > 0
+      AND (:genre = '' OR :genre = ANY(genres))
       AND (CAST(:year AS text) IS NULL OR year = :year)
       AND (NOT :favorites OR favorite)
 ), page AS (
@@ -84,9 +83,7 @@ SELECT t.id, t.username, t.owner, t.public, t.profile_color, t.has_avatar, t.bac
        (SELECT categories FROM preferences) AS categories, (SELECT count(*) FROM filtered) AS total,
        (SELECT jsonb_object_agg(status, n) FROM (SELECT status, count(*) n FROM members GROUP BY status) s) AS counts,
        (SELECT jsonb_object_agg(status, n) FROM (SELECT status, count(*) n FROM filtered WHERE :grouped GROUP BY status) s) AS groups,
-       ARRAY(SELECT DISTINCT value #>> '{}' FROM members CROSS JOIN LATERAL jsonb_array_elements(
-           CASE WHEN jsonb_typeof(genres) = 'array' THEN genres ELSE '[]' END) value
-           WHERE jsonb_typeof(value) = 'string') AS genres,
+       ARRAY(SELECT DISTINCT unnest(genres) FROM members) AS genres,
        ARRAY(SELECT DISTINCT year FROM members WHERE year ~ '^[0-9]{4}$') AS years,
        (SELECT jsonb_agg(to_jsonb(cards) ORDER BY position) FROM cards) AS cards
 FROM target t
@@ -94,7 +91,7 @@ FROM target t
 
 
 async def window(db, username, viewer, *, status, sort, q, genre, year, favorites, grouped, offset, limit):
-    ordering = {'title': 'lower(name)', 'progress': 'total_seconds DESC NULLS LAST',
+    ordering = {'title': 'title', 'progress': 'total_seconds DESC NULLS LAST',
                 'score': 'score DESC NULLS LAST', 'updated': 'updated_at DESC'}[sort]
     if grouped:
         # Stored categories precede the remaining defaults, as in list_categories.resolve.

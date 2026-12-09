@@ -12,22 +12,25 @@ from models import Media, MediaType, TrackedEntry
 
 CARD_FACTS = """
 , selected AS MATERIALIZED (
-    SELECT p.media_id, p.placement, p.episode_ids, p.watched_ids, m.media_type,
+    SELECT m.id AS media_id, p.placement, p.episode_ids, p.watched_ids, m.media_type,
         m.tmdb_id, m.tvdb_id, m.tvdb_air_schedule,
         coalesce(nullif(m.tmdb_data->>'status',''),m.status) AS release_status
-    FROM screen_profile_placements p JOIN media m ON m.id = p.media_id
-    WHERE p.user_id = (SELECT id FROM allowed) AND p.media_id IN (SELECT media_id FROM page)
+    FROM media m LEFT JOIN screen_profile_placements p ON p.media_id = m.id
+        AND m.media_type = 'series' AND p.user_id = (SELECT id FROM allowed)
+    WHERE m.id IN (SELECT media_id FROM page)
 ), library AS (
     SELECT EXISTS (SELECT FROM allowed a JOIN media_server_connections c ON c.user_id = a.id
         WHERE a.owner AND c.type IN ('stremio','nuvio')) AS available
+), selected_episodes AS MATERIALIZED (
+    SELECT s.media_id, ids.media_id AS episode_id, ids.media_id = ANY(s.watched_ids) AS watched
+    FROM selected s CROSS JOIN LATERAL unnest(s.episode_ids) ids(media_id)
+    WHERE s.media_type = 'series'
 ), history AS MATERIALIZED (
     SELECT s.media_id, jsonb_agg(jsonb_build_object('id', e.id, 'season_number', e.season_number,
         'episode_number', e.episode_number, 'release_date', e.release_date,
         'imported', CAST(e.tmdb_data->>'tracking_import_released' AS boolean),
-        'watched', e.id = ANY(s.watched_ids)) ORDER BY e.id) AS episodes
-    FROM selected s CROSS JOIN LATERAL unnest(s.episode_ids) ids(media_id)
-    JOIN media e ON e.id = ids.media_id
-    WHERE s.media_type = 'series'
+        'watched', s.watched) ORDER BY e.id) AS episodes
+    FROM selected_episodes s JOIN media e ON e.id = s.episode_id
     GROUP BY s.media_id
 ), detailed AS MATERIALIZED (
     SELECT s.media_id, CAST(season->>'number' AS integer) AS number, season->>'order' AS episode_order,
@@ -77,7 +80,9 @@ CARD_FACTS = """
                     'version',m.tmdb_data#>'{_anylist_images,version}',
                     'primary_poster',m.tmdb_data#>'{_anylist_images,primary_poster}',
                     'artwork',m.tmdb_data#>'{_anylist_images,artwork}'))) AS media,
-        l.available AS library_available, cardinality(s.watched_ids) > 0 AS movie_completed,
+        l.available AS library_available,
+        s.media_type = 'movie' AND EXISTS (SELECT FROM watch_events w
+            WHERE w.user_id = a.id AND w.media_id = s.media_id AND w.completed) AS movie_completed,
         e.favorite OR f.media_id IS NOT NULL AS favorite,
         NOT a.owner AND EXISTS (SELECT FROM ratings r WHERE r.user_id=a.id AND r.media_id=s.media_id
             AND r.season_number>0 AND r.rating>0) AS has_season_ratings,

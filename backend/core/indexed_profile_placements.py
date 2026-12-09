@@ -13,8 +13,8 @@ from sqlalchemy.types import Integer
 from core import indexed_profile_cards, list_categories, read_models, screen_list, tracking_projection
 from core.episode_release import EpisodeRelease
 from core.game_source_cache import session_factory
+from core.movie_profile_window import MOVIE_MEMBERS
 from core.tracking_access import SCREEN_WINDOW_AUTHORITY, authorized_screen_window_header
-from models import MediaType
 
 
 MAX_BATCH = 32
@@ -45,12 +45,13 @@ VALUES (:owner, :media, :row_id, :ordinal, :title, :status, :score, :progress, :
 _STALE_TITLES = text("""
 WITH tracked AS (
     SELECT e.media_id FROM tracked_entries e JOIN media m ON m.id = e.media_id
-    WHERE e.user_id = :owner AND e.media_id > :after AND m.media_type IN ('movie', 'series')
+    WHERE e.user_id = :owner AND e.media_id > :after AND m.media_type = 'series'
 ), candidates AS MATERIALIZED (
     SELECT coalesce(t.media_id, p.media_id) AS media_id, p.dependencies, p.valid_until,
            p.episode_ids, p.watched_ids, t.media_id IS NULL OR p.media_id IS NULL AS missing
     FROM tracked t FULL JOIN (
-        SELECT * FROM screen_profile_placements WHERE user_id = :owner AND media_id > :after
+        SELECT p.* FROM screen_profile_placements p JOIN media m ON m.id = p.media_id
+        WHERE p.user_id = :owner AND p.media_id > :after AND m.media_type = 'series'
     ) p USING (media_id)
 ), episode_evidence AS MATERIALIZED (
     SELECT c.media_id, e.id, e.id = ANY(c.watched_ids) AS completed
@@ -115,18 +116,14 @@ async def refresh_requested_owner(engine, owner):
 
 
 _INDEXED_PAGE = SCREEN_WINDOW_AUTHORITY + """
-tracked AS MATERIALIZED (
-    SELECT e.media_id FROM tracked_entries e
-    WHERE e.user_id = (SELECT id FROM allowed) AND (SELECT m.media_type FROM media m WHERE m.id = e.media_id)
-        IN ('series'::mediatype, CASE WHEN :combined THEN 'movie'::mediatype ELSE 'series'::mediatype END)
-), covered AS MATERIALIZED (
+covered AS MATERIALIZED (
     SELECT t.media_id, p.user_id, p.base_title, p.anime, p.valid_until, p.dependencies, p.episode_ids, p.watched_ids
-    FROM tracked t LEFT JOIN screen_profile_placements p ON p.user_id = (SELECT id FROM allowed) AND p.media_id = t.media_id
+    FROM allowed a JOIN tracked_entries t ON t.user_id = a.id
+    JOIN media m ON m.id = t.media_id AND m.media_type = 'series'
+    LEFT JOIN screen_profile_placements p ON p.user_id = a.id AND p.media_id = t.media_id
 ), dependencies AS MATERIALIZED (
     SELECT DISTINCT d.* FROM covered p
     CROSS JOIN LATERAL jsonb_to_recordset(p.dependencies) d(scope text, source_id bigint, revision bigint)
-), watched AS MATERIALIZED (
-    SELECT DISTINCT media_id FROM watch_events WHERE user_id = (SELECT id FROM allowed) AND completed
 ), episode_evidence AS MATERIALIZED (
     SELECT e.id, e.id = ANY(p.watched_ids) AS completed
     FROM covered p CROSS JOIN LATERAL unnest(p.episode_ids) AS e(id)
@@ -137,14 +134,23 @@ tracked AS MATERIALIZED (
             SELECT FROM dependencies d LEFT JOIN read_model_source_revisions s USING (scope, source_id)
             WHERE coalesce(s.revision, 0) <> d.revision OR s.deleted
         ) AND NOT EXISTS (
-            SELECT FROM episode_evidence e
-            LEFT JOIN watched w ON w.media_id = e.id
-            WHERE (w.media_id IS NOT NULL) IS DISTINCT FROM e.completed
+            SELECT FROM episode_evidence e WHERE EXISTS (
+                SELECT FROM watch_events w WHERE w.user_id = (SELECT id FROM allowed)
+                    AND w.media_id = e.id AND w.completed
+            ) IS DISTINCT FROM e.completed
         ) AS ready
+), movies AS (
+    {movie_members}
 ), members AS MATERIALIZED (
-    SELECT r.*, p.base_title FROM readiness gate JOIN covered p ON gate.ready
+    SELECT r.media_id, r.row_id, r.ordinal, r.title, r.status, r.score, r.progress, r.updated_at,
+           r.year, r.genres, r.favorite, p.base_title
+    FROM readiness gate JOIN covered p ON gate.ready
     JOIN screen_profile_placement_rows r ON r.user_id = p.user_id AND r.media_id = p.media_id
     WHERE (SELECT show_anime FROM allowed) OR NOT p.anime
+    UNION ALL
+    SELECT m.id, m.id, 0, m.title, m.status, CASE WHEN m.score > 0 THEN m.score::double precision END,
+           m.progress::integer, m.updated_at, m.year, m.genres, m.favorite, m.title
+    FROM readiness gate JOIN movies m ON gate.ready AND :combined
 ), filtered AS MATERIALIZED (
     SELECT * FROM members WHERE (CAST(:status AS text) IS NULL OR status = :status)
         AND strpos(title, :needle) > 0 AND (:genre = '' OR :genre = ANY(genres))
@@ -177,7 +183,9 @@ async def select_page(db, username, viewer, scope, *, status, sort, q, genre, ye
     ordering = """coalesce((SELECT min(ord) FROM prefs,jsonb_array_elements_text(
         categories->'order') WITH ORDINALITY AS item(key,ord) WHERE item.key=filtered.status),
         1000000+array_position(CAST(:defaults AS text[]),status)), """ + primary
-    row = (await db.execute(text(_INDEXED_PAGE.replace('{order}', ordering)), dict(username=username, viewer=viewer.id if viewer else -1,
+    sql = _INDEXED_PAGE.replace('{order}', ordering).replace('{movie_members}', MOVIE_MEMBERS)
+    row = (await db.execute(text(sql), dict(username=username, viewer=viewer.id if viewer else -1,
+        sort_progress=sort == 'progress', sort_score=sort == 'score',
         combined=scope == 'all', defaults=list(screen_list.SCREEN_STATUSES), status=status, needle=q.strip().lower(),
         genre=genre, year=year, favorites=favorites, offset=offset, limit=limit))).one_or_none()
     header = authorized_screen_window_header(row, viewer)
@@ -199,8 +207,6 @@ def _sources(owner, row, data):
         read_models.Source('screen_placement_entry', _pair(owner, row.id)),
         read_models.Source('media', row.id),
     }
-    if row.media_type == MediaType.movie:
-        return sources
     sources.add(read_models.Source('screen_placement_seasons', row.id))
     provider = 'tvdb' if data.get('tracking_catalogue_provider') == 'tvdb' else 'tmdb'
     sources.update(read_models.Source(f'screen_placement_{provider}_episode', episode)
@@ -233,14 +239,14 @@ async def publish_titles(db, owner, media_ids, *, now=None):
     if not ids or len(ids) > MAX_BATCH:
         raise ValueError(f'Publish between 1 and {MAX_BATCH} titles at a time')
     now = now or datetime.now(timezone.utc)
-    inputs = await screen_list.member_inputs(db, owner, 'all', progress=True, cap=None, include_anime=True, media_ids=ids)
-    history = await screen_list.episode_history(db, owner, [data for row, data in inputs if row.media_type == MediaType.series])
+    inputs = await screen_list.member_inputs(db, owner, 'series', progress=True, cap=None, include_anime=True, media_ids=ids)
+    history = await screen_list.episode_history(db, owner, [data for _, data in inputs])
     # Fence deleted memberships too, so a concurrent re-add cannot win over an
     # older deletion in a later publisher transaction.
     all_sources = {read_models.Source('screen_placement_entry', _pair(owner, identifier)) for identifier in ids}
     facts = {}
     for row, data in inputs:
-        episodes = history(data) if row.media_type == MediaType.series else ()
+        episodes = history(data)
         sources = _sources(owner, row, data)
         facts[row.id] = (sources, tracking_projection.is_anime_data(data),
                          _release_deadline(row.tvdb_air_schedule, episodes, now), episodes)
@@ -249,8 +255,6 @@ async def publish_titles(db, owner, media_ids, *, now=None):
     placements = {}
     members = await screen_list.project_members(db, owner, inputs, show_anime=True, progress=True, cap=None,
                                                 placements=placements, now=now)
-    movie_ids = [row.id for row, _ in inputs if row.media_type == MediaType.movie]
-    completed_movies = await screen_list.completed_movies(db, owner, movie_ids)
     await db.execute(text("SET LOCAL lock_timeout = '50ms'"))
     if not await read_models.lock_sources(db, expected):
         return False
@@ -259,11 +263,8 @@ async def publish_titles(db, owner, media_ids, *, now=None):
     member_rows = []
     for row, _ in inputs:
         sources, anime, deadline, episodes = facts[row.id]
-        if row.media_type == MediaType.movie:
-            episode_ids, watched_ids = [row.id], [row.id] if row.id in completed_movies else []
-        else:
-            episode_ids = sorted(episode.id for episode in episodes)
-            watched_ids = sorted(episode.id for episode in episodes if episode.watched)
+        episode_ids = sorted(episode.id for episode in episodes)
+        watched_ids = sorted(episode.id for episode in episodes if episode.watched)
         placement = placements.get(row.id)
         title_rows.append(dict(owner=owner, media=row.id, title=row.title, anime=anime, valid_until=deadline,
             dependencies=read_models.encode_dependencies({source: expected[source] for source in sources}),

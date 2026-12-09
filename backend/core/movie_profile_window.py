@@ -9,12 +9,17 @@ from core.tracking_editor import apply_editor_context
 from models import Media, MediaType, TrackedEntry
 
 
-_MEMBERS = """
+MOVIE_MEMBERS = """
     SELECT m.id, m.title, e.status, e.updated_at, m.year, m.genres,
            e.favorite OR f.media_id IS NOT NULL AS favorite,
-           CASE WHEN e.rating_mode = 'manual' THEN nullif(e.manual_score,0)
-                ELSE (SELECT avg(CAST(value AS numeric)) FROM jsonb_each_text(e.season_scores)
-                      WHERE CAST(key AS int)>0 AND CAST(value AS numeric)>0) END AS score,
+           CASE WHEN :sort_score THEN
+               CASE WHEN e.rating_mode = 'manual' THEN nullif(e.manual_score,0)
+                    ELSE (SELECT avg(CASE WHEN jsonb_typeof(value)='number'
+                                          THEN nullif(greatest(CAST(value AS numeric),0),0) END)
+                          FROM jsonb_each(CASE WHEN jsonb_typeof(e.season_scores)='object'
+                                               THEN e.season_scores ELSE '{}'::jsonb END)
+                          WHERE key ~ '^[[:space:]]*[+]?0*[1-9][0-9]*[[:space:]]*$') END
+           END AS score,
            (e.progress <> 0 OR e.status='completed' OR
                (:sort_progress AND EXISTS (SELECT FROM watch_events v
                 WHERE v.user_id=a.id AND v.media_id=m.id AND v.completed))) AS progress
@@ -91,11 +96,11 @@ async def window(db, username, viewer, *, status, sort, q, genre, year, favorite
     search = q.strip().lower()
     include_local_filters = (include_local_filters and offset == 0 and sort == 'title'
                              and not (status or search or genre or year or favorites))
-    sql = (_QUERY.replace('{members}', _MEMBERS).replace('{order}', ordering)
+    sql = (_QUERY.replace('{members}', MOVIE_MEMBERS).replace('{order}', ordering)
            .replace('{local_index}', _LOCAL_INDEX if include_local_filters else ''))
     row = (await db.execute(text(sql), dict(username=username, viewer=viewer.id if viewer else -1, status=status,
         search=search, genre=genre, year=year, favorites=favorites, offset=offset, limit=limit,
-        defaults=list(screen_list.SCREEN_STATUSES), sort_progress=sort=='progress'))).mappings().one_or_none()
+        defaults=list(screen_list.SCREEN_STATUSES), sort_progress=sort=='progress', sort_score=sort=='score'))).mappings().one_or_none()
     header = authorized_screen_window_header(row, viewer)
     results = []
     for card in row.cards or []:
