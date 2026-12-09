@@ -1615,3 +1615,11 @@
 - Owner inspection starts at [List Settings](https://beta.anylist.win/settings/lists). Toggle **Combine movies and series** and open your profile. The profile shows separate Movie and Series tabs or the combined Movie/Series tab according to the setting, with Games available in both modes. Open the lists and confirm that entries and filters still behave as expected. After explicit approval, record the approval. Next trace Profile Overview and the existing catalogue sync deadlock before repeating warm capacity at a comparable VPS load. The site-wide gate and 3× qualification remain pending.
 
 - Next action after approval is to trace the Profile Overview page and its shared `/auth/page-context` request during warm traffic with active syncs. Attribute pool wait, authorization and viewer context, Overview reads, and serialization before choosing a change. Trace the existing catalogue sync deadlock in the same qualification work. The Games list already received the compact facts optimization.
+
+### 2.9.4 Restore live year-slider feedback
+
+**Status** Complete for the year-slider fix. Integrated qualification remains in progress.
+
+- [`a56ad526`](https://github.com/antipixelhd/AnyList/actions/runs/48347672881) deployed live year previews for supported local queries. The preview uses resident rows and defers missing-row requests until the slider commits. Without a usable index the existing server filter runs on commit. This change uses the existing response formats and database paths.
+- Twenty focused frontend tests passed. The signed-in beta smoke selected two years on the 11-title warm Movies list before commit. Both selections reduced the count to one with zero list data requests. On the 135-entry Games list without a warm index the count stayed at 135 during input and reached one after a single year-filtered request on commit.
+- Next action remains tracing Profile Overview and the existing catalogue sync deadlock. No capacity measurement was taken for the slider fix.
