@@ -44,6 +44,7 @@ async function initialize(panel:Panel,signal:AbortSignal,styles?:Promise<void>,c
     if(loaded.status==='rejected')throw loaded.reason;
     if(layout.status==='rejected')throw layout.reason;
     if(signal.aborted||panel.lifetime.signal.aborted||!panel.root.isConnected)return;
+    if(isProfileList(panel.kind))panel.root.dataset.profileListCheckedAt=String(panel.checkedAt);
     loaded.value?.(statistics??panel.root,AbortSignal.any([signal,panel.lifetime.signal]));panel.ready=true;
   })().finally(()=>{panel.initializing=undefined;});
   panel.initializing=pending;return pending;

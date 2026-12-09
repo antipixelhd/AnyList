@@ -19,12 +19,8 @@ const {default_sort:defaultSort}=await viewerMediaPreferences(Astro.locals);
 const query=profileListQuery(Astro.url.searchParams,statuses,defaultSort);
 const request=new URLSearchParams(query);request.set('limit',String(profileListPageSize));
 if(mediaType==='movie')request.set('include_local_filters','true');
-const listCheckedAt=Date.now();
 let data:any=null,error='';
-try{
-  data=await tracker(`${endpoint}/list?${request}`,Astro.locals.token);
-  if(data.local_filter_index)data.local_filter_checked_at=listCheckedAt;
-}
+try{data=await tracker(`${endpoint}/list?${request}`,Astro.locals.token);}
 catch(cause){const failure=trackerFailure(cause);error=failure.message;Astro.response.status=failure.status;}
 const owner=data?.profile?.owner===true,entries=data?.results||[];
 const categoryPresentation:CategoryPresentation|undefined=data?.category_presentation;

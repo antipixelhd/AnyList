@@ -113,9 +113,10 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     return local?local.ids.slice(offset,offset+profileListPageSize):pages.get(offset);
   }
   const seed=panel.querySelector('#virtual-list-page')!;
-  const {returnList:retained,local_filter_index,local_filter_checked_at,...initial}=JSON.parse(seed.textContent!) as Page & {
-    returnList?:ReturnList;local_filter_index?:ListIndexResponse;local_filter_checked_at?:number;
+  const {returnList:retained,local_filter_index,...initial}=JSON.parse(seed.textContent!) as Page & {
+    returnList?:ReturnList;local_filter_index?:ListIndexResponse;
   };
+  const panelCheckedAt=Number(panel.dataset.profileListCheckedAt);
   seed.remove();
   if(retained){
     query=new URLSearchParams(retained.query);
@@ -128,9 +129,9 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     retained.pages.forEach(([offset,ids])=>pages.set(offset,ids));
     retained.staleRows.forEach(id=>staleRows.add(id));
     root.dataset.listIndex=local?'ready':'server';
-  }else if(local_filter_index&&local_filter_checked_at&&residentListFresh(local_filter_checked_at,profileRefreshAge)&&
+  }else if(local_filter_index&&residentListFresh(panelCheckedAt,profileRefreshAge)&&
            !editorStore.hasPendingWrites()){
-    checkedAt=local_filter_checked_at;
+    checkedAt=panelCheckedAt;
     index.publish(local_filter_index);
     local=index.select(query);
     root.dataset.listIndex=local?'ready':'server';
