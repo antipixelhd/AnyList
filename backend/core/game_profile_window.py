@@ -11,7 +11,7 @@ from models.games import GameChildState, GameEntry
 from schemas_games import GameListIndexOut, GameListOut
 
 _RESIDENT_LIMIT = 160
-_RESIDENT_BYTES = 128 * 1024
+_RESIDENT_BYTES = 160 * 1024
 _RESIDENT_CATALOGUE_BYTES = 512 * 1024
 
 # Only compact membership and sort fields cross the whole list. Join display
