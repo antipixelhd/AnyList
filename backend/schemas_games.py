@@ -108,7 +108,21 @@ class GamePlayingOut(BaseModel):
     total: int
 
 
+# id, server-normalized title, status, score, seconds, updated, year, genres,
+# favorite, base work, canonical title order. No editor state or artwork.
+GameListIndexRow = tuple[int, str, GameStatus, float | None, int | None,
+    str | None, str | None, list[str], bool, int | None, int]
+
+
+class GameListIndexOut(BaseModel):
+    category_presentation: CategoryPresentation = Field(default_factory=CategoryPresentation)
+    complete: bool
+    results: list[GameListIndexRow] = Field(default_factory=list)
+
+
 class GameListOut(BaseModel):
+    local_filter_index: GameListIndexOut | None = Field(default=None, exclude_if=lambda value: value is None)
+    resident_rows: list[dict] | None = Field(default=None, exclude_if=lambda value: value is None)
     category_presentation: CategoryPresentation = Field(default_factory=CategoryPresentation)
     results: list[GameEntryOut]
     total: int
@@ -165,15 +179,3 @@ class AchievementPage(BaseModel):
     limit: int
     steam_app_id: str | None = None
     achievement_catalogue: dict | None = None
-
-
-# id, server-normalized title, status, score, seconds, updated, year, genres,
-# favorite, base work, canonical title order. No editor state or artwork.
-GameListIndexRow = tuple[int, str, GameStatus, float | None, int | None,
-    str | None, str | None, list[str], bool, int | None, int]
-
-
-class GameListIndexOut(BaseModel):
-    category_presentation: CategoryPresentation = Field(default_factory=CategoryPresentation)
-    complete: bool
-    results: list[GameListIndexRow] = Field(default_factory=list)

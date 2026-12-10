@@ -14,6 +14,7 @@ import '../../../styles/game-list.css';
 const preferences=await viewerMediaPreferences(Astro.locals);
 const {query}=gameListQuery(Astro.url.searchParams,preferences.default_sort);
 const request=new URLSearchParams(query);request.set('grouped','true');request.set('limit',String(profileListPageSize));
+request.set('include_resident_list','true');
 let data:any=null,error='';
 try{data=await tracker(`games/users/${encodeURIComponent(Astro.params.username!)}/list?${request}`,Astro.locals.token);}
 catch(cause){const failure=trackerFailure(cause);error=failure.message;Astro.response.status=failure.status;}

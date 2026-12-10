@@ -38,6 +38,8 @@ For mobile/touch do not use a square/rectangular click feedback for buttons
 
 ## Search and results performance
 
+- Keep profile list DOM rendering windowed. When a complete authorized list fits the measured row and byte budget, reuse its display rows and filter operands in the browser so scrolling and filtering need no extra list reads. Keep bounded server windows for larger or unsupported lists and load images only as needed. Measure first paint, compressed bytes, and total work through scroll and filter interactions.
+
 - Read and apply [search-results-performance](.agents/skills/search-results-performance/SKILL.md) when changing retrieval, ranking, filtering, pagination, caching, enrichment or result loading; adding result features; improving search/results performance; or modifying their benchmarks. This includes browse, timelines, people and studios, and future media types.
 - Reject known exclusions before provider fan-out, share valid metadata components, and reuse policy-specific eligibility summaries. Avoid transferring full credit payloads when warm eligibility is already known; evidence-header reads are the current approach. Keep unknown evidence distinct from a verified negative, and private viewer state separate from shared metadata.
 - Run the existing `scripts/benchmark_search.py` for affected cases before and after covered implementation changes. Compare result correctness, SQL statements/payload cost and provider requests as well as latency; use the skill's benchmark reference for scope and interpretation.

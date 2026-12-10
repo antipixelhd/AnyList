@@ -916,6 +916,28 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(actual.json(), reference.json())
                 self.assertEqual(len(statements), 1)
         self.viewer = self.user
+        with patch('core.profile_list_read_model.enabled', return_value=True):
+            seeded = (await self.client.get(path, params={'grouped': True, 'limit': 1,
+                                                          'include_resident_list': True})).json()
+            self.assertEqual(len(seeded['results']), 1)
+            self.assertEqual(len(seeded['resident_rows']), 1)
+            self.assertTrue(seeded['local_filter_index']['complete'])
+            self.assertEqual({row[0] for row in seeded['local_filter_index']['results']}, {self.base, self.child})
+            for budget in ('_RESIDENT_LIMIT', '_RESIDENT_BYTES'):
+                with patch(f'core.game_profile_window.{budget}', 1):
+                    bounded = (await self.client.get(path, params={'grouped': True, 'limit': 1,
+                                                                   'include_resident_list': True})).json()
+                self.assertEqual(bounded['results'], seeded['results'])
+                self.assertNotIn('resident_rows', bounded)
+                self.assertNotIn('local_filter_index', bounded)
+            async with self.Session.begin() as db:
+                entry = await db.scalar(select(GameEntry).where(GameEntry.work_id == self.base))
+                entry.notes = 'Long note ' * 900
+            with patch('core.game_profile_window._RESIDENT_BYTES', 8192):
+                oversized = (await self.client.get(path, params={'grouped': True, 'limit': 1,
+                                                                 'include_resident_list': True})).json()
+            self.assertEqual(len(oversized['results']), 1)
+            self.assertNotIn('resident_rows', oversized)
         fact = text('SELECT xmin::text FROM game_list_facts WHERE id=:id')
         async with self.Session.begin() as db:
             before = await db.scalar(fact, {'id': self.base})

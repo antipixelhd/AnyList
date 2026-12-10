@@ -13,7 +13,7 @@ import {copyReturnForm,writeReturnSeed} from './return-view-cache';
 
 type Page={category_presentation?:CategoryPresentation;offset:number;total:number;results:Record<string,any>[];group_counts:Record<string,number>;status_counts:Record<string,number>;genres:string[];years:string[]};
 type SavedPage=Omit<Page,'results'>&{ids:number[]};
-type ReturnList={query:string;checkedAt:number;index?:ListIndexResponse;pages:[number,number[]][];defaultPage?:SavedPage;staleRows:number[];ahead:number};
+type ReturnList={query:string;checkedAt:number;index?:ListIndexResponse;pages:[number,number[]][];defaultPage?:SavedPage;staleRows:number[];ahead:number;residentDisplay?:boolean};
 const stateLimit=10_000;
 const stateTextBudget=4*1024*1024;
 const rowNodeLimit=450;
@@ -114,10 +114,11 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     return local?local.ids.slice(offset,offset+profileListPageSize):pages.get(offset);
   }
   const seed=panel.querySelector('#virtual-list-page')!;
-  const {returnList:retained,local_filter_index,...initial}=JSON.parse(seed.textContent!) as Page & {
-    returnList?:ReturnList;local_filter_index?:ListIndexResponse;
+  const {returnList:retained,local_filter_index,resident_rows,...initial}=JSON.parse(seed.textContent!) as Page & {
+    returnList?:ReturnList;local_filter_index?:ListIndexResponse;resident_rows?:ListState[];
   };
   const panelCheckedAt=Number(panel.dataset.profileListCheckedAt);
+  let residentDisplay=false;
   seed.remove();
   if(retained){
     query=new URLSearchParams(retained.query);
@@ -126,6 +127,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     panel.removeAttribute('data-return-list-dirty');
     if(retained.index&&(!retained.index.title_filters_only||residentListFresh(checkedAt,profileRefreshAge))){
       index.publish(retained.index);local=index.select(query);
+      residentDisplay=!!retained.residentDisplay;
     }
     retained.pages.forEach(([offset,ids])=>pages.set(offset,ids));
     retained.staleRows.forEach(id=>staleRows.add(id));
@@ -144,6 +146,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   let defaultPage:SavedPage|undefined=retained?.defaultPage||(!retained&&query.toString()===defaultQuery?saveDefault(initial):undefined);
   for(const row of root.querySelectorAll<HTMLElement>('[data-list-entry]'))rowCache.set(Number(row.dataset.listEntry),row);
   initial.results.forEach(rememberRead);
+  if(local&&resident_rows){resident_rows.forEach(rememberRead);residentDisplay=true;}
   if(!retained)pages.set(initial.offset,initial.results.map(state=>entryId(state)));
   else {
     retained.staleRows.forEach(id=>staleRows.add(id));
@@ -342,6 +345,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       if(snapshot.canonical_membership)viewerMembership.publish(document.body.dataset.cacheUser,snapshot.canonical_membership);
       if(snapshot.category_presentation&&snapshot.category_presentation.revision!==presentationRevision){applyPresentation(snapshot.category_presentation);return;}
       checkedAt=Date.now();
+      residentDisplay=false;
       index.publish(snapshot);
       if(refreshing)return;
       local=index.select(query);
@@ -375,6 +379,8 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
         if(!snapshot.complete){indexDisabled=true;index.invalidate();reset();return;}
         if(snapshot.canonical_membership)viewerMembership.publish(document.body.dataset.cacheUser,snapshot.canonical_membership);
         const changes=index.changedRows(snapshot);
+        // The membership index cannot detect cover, note or achievement changes.
+        if(residentDisplay)for(const id of states.keys())staleRows.add(id);
         if(adapter.revalidateRow)for(const offset of wanted)for(const id of pageIds(offset)??[]){
           const state=states.get(id);
           if(state&&adapter.revalidateRow(state))staleRows.add(id);
@@ -384,6 +390,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
           return;
         }
         for(const id of changes)if(states.has(id))staleRows.add(id);
+        residentDisplay=false;
         index.publish(snapshot);
         defaultPage=undefined;
         if(snapshot.category_presentation&&snapshot.category_presentation.revision!==presentationRevision)applyPresentation(snapshot.category_presentation);
@@ -537,6 +544,8 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     const savedPages=[...pages].filter(([offset])=>offset===0||visibleOffsets.includes(offset));
     const ids=new Set([...mountedIds,...(defaultPage?.ids||[]),...savedPages.flatMap(([,values])=>values),
       ...visibleOffsets.flatMap(offset=>pageIds(offset)||[])]);
+    const retainDisplay=residentDisplay&&!!local&&!capture.compact;
+    if(retainDisplay)for(const row of index.snapshot()?.results||[])ids.add(row[0]);
     const rows=[...ids].map(id=>states.get(id)).filter((row):row is ListState=>!!row);
     const target=capture.target;
     rowLifecycle?.resetSnapshot?.(target);
@@ -549,7 +558,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       status_counts:JSON.parse(root.dataset.statusCounts||'{}'),
       genres:[...root.querySelectorAll<HTMLOptionElement>('#genre-filter option')].map(option=>option.value).filter(Boolean),
       years:JSON.parse(root.querySelector<HTMLInputElement>('#year-filter')?.dataset.years||'[]'),
-      results:rows,returnList:{query:query.toString(),checkedAt,ahead,index:capture.compact?undefined:index.snapshot(),pages:savedPages,
+      results:rows,returnList:{query:query.toString(),checkedAt,ahead,index:capture.compact?undefined:index.snapshot(),pages:savedPages,residentDisplay:retainDisplay,
         defaultPage,staleRows:[...staleRows].filter(id=>ids.has(id))},
     });
     capture.saved=true;
