@@ -54,29 +54,6 @@ test('a cached list keeps its artwork at full opacity on first return and resele
   assert.equal(f.changes.length,1);
 });
 
-test('Overview arms its genre entrance when a prepared tab becomes visible',()=>{
-  const f=fixture(true),armed=[];
-  f.context.panels.get('overview').root.querySelector=selector=>selector==='[data-profile-tab-content]'
-    ?{setAttribute:name=>armed.push(name)}:null;
-  f.switchTab('overview');
-  f.switchTab('overview');
-  f.switchTab('series');
-  f.switchTab('overview');
-  assert.deepEqual(armed,['data-animate-genres','data-animate-genres']);
-  assert.equal(f.requests.length,0);
-  assert.deepEqual(f.motions,[]);
-});
-
-test('Overview compares summaries without the transient entrance attribute',()=>{
-  const serializer=source.slice(source.indexOf('const summaryHtml='),source.indexOf('const parseSeed='));
-  const html='<main data-profile-tab-content="">Text data-animate-genres=""</main>';
-  const armed={outerHTML:html.replace('>',' data-animate-genres="">'),getAttribute:()=>''};
-  const summaryHtml=runInNewContext(stripTypeScriptTypes(serializer)+';summaryHtml;');
-  assert.equal(summaryHtml(armed),summaryHtml({outerHTML:html,getAttribute:()=>null}));
-  assert.equal(summaryHtml(armed),html);
-  assert.notEqual(armed.outerHTML,html);
-});
-
 for(const [status,redirected] of [[401,false],[403,false],[404,false],[200,true]])test(`fresh tab reads still reject access response ${status}, redirected=${redirected}`,async()=>{
   const ProfileAccessChanged=class extends Error{};
   const context={AbortSignal,signal:new AbortController().signal,ProfileAccessChanged,profilePanelHeader,

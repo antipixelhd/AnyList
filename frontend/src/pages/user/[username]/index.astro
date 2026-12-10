@@ -37,10 +37,10 @@ const gameFavorites = overview ? overview.game_favorites : [];
 const gameActivityFailed = domains.show_games && overview?.game_activity === null;
 const activities = mergeActivityFeeds([overview?.screen_activity ?? [], overview?.game_activity ?? []], 12);
 ---
-<Tracker title={profile?.display_name||'Profile'} ownerProfileColor={profile?.profile_color} ownerIsViewer={profile?.owner === true}>{profile?<><ProfileHeader profile={profile}/><div data-profile-panels><div data-profile-url={Astro.url.href}><main class="page-width profile-overview" data-profile-tab-content data-profile-owner={String(profile.owner === true)} data-animate-genres={Astro.locals.profilePanel===true?undefined:''}>
+<Tracker title={profile?.display_name||'Profile'} ownerProfileColor={profile?.profile_color} ownerIsViewer={profile?.owner === true}>{profile?<><ProfileHeader profile={profile}/><main class="page-width profile-overview" data-profile-tab-content data-profile-owner={String(profile.owner === true)}>
   <ProfileOverviewLeft profile={profile} movieStats={movieStats} seriesStats={seriesStats} {domains} {gameFavorites}/>
   <section class="overview-activity activity-stream" aria-labelledby="profile-activity"><div class="section-heading"><h2 id="profile-activity">Recent activity</h2></div>
     {gameActivityFailed&&<p class="section-empty" role="status">Game activity is temporarily unavailable.</p>}
     {activities.length?activities.map((a:any)=><ActivityCard activity={a}/>):!gameActivityFailed&&<div class="empty-state"><span class="empty-symbol"><Icon name="play"/></span><h2>No recent activity</h2><p>Tracking updates and ratings will appear here.</p></div>}
   </section>
-</main></div></div></>:<main class="page-width"><p class="error-message" role="alert">{error}</p></main>}</Tracker>
+</main></>:<main class="page-width"><p class="error-message" role="alert">{error}</p></main>}</Tracker>

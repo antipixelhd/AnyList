@@ -16,8 +16,7 @@ const summaryBudget = 512 * 1024;
 type Panel={root:HTMLElement;url:string;title:string;ready:boolean;kind:string;lifetime:AbortController;styles?:DocumentFragment;initializing?:Promise<void>;preparing?:Promise<void>;summary?:string;checkedAt:number;visibilityCheckedAt:number;revision:number;saved?:boolean};
 let session:AbortController|undefined;
 let currentHost:HTMLElement|undefined;
-const summaryHtml=(content:Element|null)=>content?.getAttribute('data-animate-genres')===''
-  ?content.outerHTML.replace(' data-animate-genres=""',''):content?.outerHTML;
+const summaryHtml=(panel:Panel)=>panel.root.querySelector('[data-profile-tab-content]')?.outerHTML;
 const parseSeed=(html:string)=>{
   const template=document.createElement('template');template.innerHTML=html;
   return template.content;
@@ -70,20 +69,13 @@ function setup(){
   const panels=new Map<string,Panel>(),flights=new Map<string,Promise<Panel>>();
   const forget=(panel:Panel)=>{panel.lifetime.abort();for(const [key,value] of panels)if(value===panel)panels.delete(key);};
   signal.addEventListener('abort',()=>{panels.clear();flights.clear();},{once:true});
-  const initialStage=host.querySelector<HTMLElement>(':scope > [data-profile-panels]');
-  const mounted=initialStage?.querySelector<HTMLElement>(':scope > [data-profile-url]');
-  const stage=mounted?initialStage!:document.createElement('div');
-  const first=mounted??document.createElement('div');first.dataset.profileUrl=location.href;
+  const first=document.createElement('div');first.dataset.profileUrl=location.href;
   if(restored){
     first.dataset.profileStatsCheckedAt=restoredDirty?'0':document.body.dataset.profileReturnCheckedAt||'0';
     if(Date.now()-Number(first.dataset.profileStatsCheckedAt)>=profileRefreshAge)first.dataset.returnListDirty='';
   }
-  // Overview already has its panel container so its first-paint animation
-  // can keep running while the shell initializes.
-  if(!mounted){
-    for(const child of [...host.childNodes])if(child!==header&&child!==nav)first.append(child);
-    stage.dataset.profilePanels='';host.append(stage);stage.append(first);
-  }
+  for(const child of [...host.childNodes])if(child!==header&&child!==nav)first.append(child);
+  const stage=document.createElement('div');stage.dataset.profilePanels='';host.append(stage);stage.append(first);
 
   let active=route.key,wanted=active,shown:HTMLElement=first;
   let selection=0;
@@ -95,7 +87,7 @@ function setup(){
     const now=Date.now();
     const panel:Panel={root,url,title,kind,styles,ready:false,lifetime:new AbortController(),checkedAt:now,visibilityCheckedAt:now,revision:summaryRevision};
     if(isProfileSummary(kind)){
-      const html=summaryHtml(root.querySelector('[data-profile-tab-content]'));
+      const html=summaryHtml(panel);
       if(html&&new Blob([html]).size<=summaryBudget)panel.summary=html;
     }
     return panel;
@@ -150,8 +142,7 @@ function setup(){
       }:await readPage(url,background?AbortSignal.any([signal,background]):signal,!!background);
       if(signal.aborted||revision!==generation)throw new DOMException('Preview invalidated','AbortError');
       const root=document.createElement('div');root.dataset.profileUrl=url;
-      const source=content.querySelector(':scope > [data-profile-panels] > [data-profile-url]')??content;
-      for(const child of [...source.childNodes])if(!(child instanceof Element)||!child.matches('.profile-hero,.profile-tabs,script:not([type="application/json"])'))root.append(child);
+      for(const child of [...content.childNodes])if(!(child instanceof Element)||!child.matches('.profile-hero,.profile-tabs,script:not([type="application/json"])'))root.append(child);
       const styles=document.createDocumentFragment();
       for(const style of doc.querySelectorAll('style,link[rel=stylesheet][href]'))if(!style.closest('noscript'))styles.append(style);
       const panel=createPanel(root,url,seed?.title??(doc as Document).title,key,styles);
@@ -216,7 +207,7 @@ function setup(){
       panel.visibilityCheckedAt=Date.now();
       const next=content.querySelector<HTMLElement>('[data-profile-tab-content]');
       if(!next||readSignal.aborted||revision!==summaryRevision||!canRefreshSummary(panel))return;
-      const html=summaryHtml(next)!;
+      const html=next.outerHTML;
       if(html===panel.summary){panel.checkedAt=Date.now();panel.revision=revision;panel.saved=false;queueWarm();return;}
       const init=await panelInitializer(panel.kind);
       if(readSignal.aborted||revision!==summaryRevision||!canRefreshSummary(panel))return;
@@ -236,8 +227,6 @@ function setup(){
         }
       }
       const top=scrollY;
-      // Refreshing activity or stats should not replay the Overview entrance.
-      if(panel.kind==='overview')next.removeAttribute('data-animate-genres');
       panel.lifetime.abort();panel.lifetime=new AbortController();
       previous.replaceWith(next);
       panel.summary=new Blob([html]).size<=summaryBudget?html:undefined;
@@ -377,7 +366,6 @@ function setup(){
       const commit=()=>{
         if(!isCurrent())return;
         const changedPanel=shown!==panel.root;
-        if(changedPanel&&panel.kind==='overview')panel.root.querySelector('[data-profile-tab-content]')?.setAttribute('data-animate-genres','');
         stopProgress();setPanelWaiting(source,false);show(panel.root);active=key;document.body.toggleAttribute('data-list-landing',isProfileList(key));
         if(outgoing!==panel&&isProfileSummary(outgoing.kind)&&outgoing.summary===undefined)forget(outgoing);
         pruneLists(panel);
@@ -432,7 +420,6 @@ function setup(){
   function snapshot(panel:Panel,compact=false){
     if(!panel.ready||panel.preparing||panel.root.querySelector('[data-profile-writing],[data-reordering="true"]'))return;
     const copy=document.createElement('template').content.ownerDocument.importNode(panel.root,true);
-    if(panel.kind==='overview')copy.querySelector('[data-profile-tab-content]')?.removeAttribute('data-animate-genres');
     copy.querySelectorAll('[data-token]').forEach(element=>element.removeAttribute('data-token'));
     copy.querySelectorAll('[data-list-row-key]').forEach(row=>row.removeAttribute('data-list-row-key'));
     if(isProfileList(panel.kind)){
@@ -541,12 +528,7 @@ function setup(){
           link.classList.toggle('active',selected);
           if(selected)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
         }
-        content.append(document.importNode(header,true),tabs);
-        if(panel.kind==='overview'){
-          const savedStage=document.createElement('div');savedStage.dataset.profilePanels='';
-          copy.querySelector('[data-profile-tab-content]')?.setAttribute('data-animate-genres','');
-          savedStage.append(copy);content.append(savedStage);
-        }else content.append(...copy.childNodes);
+        content.append(document.importNode(header,true),tabs,...copy.childNodes);
         if(title)title.textContent=panel.title;
         body.toggleAttribute('data-list-landing',isProfileList(panel.kind));
         body.dataset.profileReturnCheckedAt=String(panel.checkedAt);
