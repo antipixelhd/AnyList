@@ -1686,10 +1686,17 @@
 
 ### 2.9.4 Start Overview's genre animation when it becomes visible
 
-**Status** Awaiting manual approval with Profile Overview.
+**Status** Superseded by the owner's request to remove the genre animation.
 
 - The owner reported delayed or skipped motion. On the prior beta build, the bar was fully drawn on the first frame and the entrance began 158 ms later, with a 401 ms gap on repeat. A warmed List → Overview switch skipped the entrance with zero data fetches.
 - [`d2fe738d`](https://github.com/antipixelhd/AnyList/actions/runs/48655604025) deployed the fix. The direct page renders the final panel container and starts the bar animation with its first painted state. Every actual Overview tab reveal starts the bar animation, including a preloaded or retained tab. Background refresh compares summaries without the transient animation attribute.
 - GPT-6.2-Sol approved after three rounds. The refresh comparison fix excludes the animation flag and preserves matching literal text in the content. All 58 focused tests, Astro check and the deploy build passed.
 - Beta browser verified the bar was already at its animation start transform in the first eligible direct frame. The entrance also played from Social, the warmed List tab, and Browse via the profile button. A retained return still made zero Overview requests. Reduced Motion showed the static bar. Desktop rating hover and the mobile dialog opened without tracking fetches. The before/after events and replay are in `profile-overview-context-2.9.4/`, manifest SHA-256 `aab28029ed54bc77f2a5970816417c637586946d315cf375a85cddcc7a7e545f`.
-- Next action is to open [Profile Overview on beta](https://beta.anylist.win/user/antipixel) from a list tab or the Browse profile button and confirm the genre bar begins as Overview appears. Record explicit approval before resuming the integrated startup trace.
+
+### 2.9.4 Remove Overview's genre animation
+
+**Status** Awaiting manual approval of Profile Overview on beta.
+
+- The owner requested a static genre bar. [`ed69d21b`](https://github.com/antipixelhd/AnyList/actions/runs/48657792660) removed the entrance styles and triggers and reverted the shell changes that only served that effect. Sol approved. All 54 focused frontend tests and the production build passed.
+- Beta showed the full bar from the first eligible frame and no genre entrance from Browse, Social, a preloaded list tab, a cached return, or under Reduced Motion. The cached return made zero Overview requests, and the rating breakdown still opened on desktop hover. Evidence and replay are in `profile-overview-context-2.9.4/`, manifest SHA-256 `f4f88e2770758ee4e2b5d578b9230e39d5c9b4025865ebe66b8319a1759fbef6`.
+- Next action is to confirm the static bar on [beta Overview](https://beta.anylist.win/user/antipixel), record owner approval, and resume the integrated startup trace.
