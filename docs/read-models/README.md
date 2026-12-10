@@ -4,6 +4,10 @@ The owner approved the Phase 1 handoff. Implementation can begin on beta with th
 
 Resume from the latest checkpoint in the [progress log](PROGRESS.md).
 
+The owner moved provider mirroring ahead of the remaining Phase 2 checks. Start with the [provider scope review](3.1.1-provider-mirror-inventory.md) and obtain explicit approval before bulk retrieval. Resume [2.9.5 capacity qualification](2.9.5-concurrent-capacity.md) after the provider mirrors are populated and cut over. Run [2.10 visual verification](2.10-visual-verification.md) after 2.9 closes.
+
+Keep the mirror jobs and provider data off GitHub. Run and maintain the mirror implementation on the VPS outside the AnyList checkout. Local testing is allowed. Keep local test copies of mirror code and authorized provider data outside Git. Store only plans, sanitized checks and handoffs for the mirror in the beta repository. [Storage and handoff rules](3.1-ingestion.md#mirror-storage-and-handoff)
+
 ## Goal
 
 Maximize the number of concurrent active users the current VPS can support at the agreed responsiveness, reliability, correctness and privacy thresholds. Use the [capacity criteria](1.3-acceptance.md) to compare successful journeys per second and the highest usable concurrency. Treat the 3× throughput target as a minimum. Consider changes to both delivery and API design when they reduce total work for the same user journey.
