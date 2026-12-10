@@ -1633,7 +1633,7 @@
 
 ### 2.9.4 Pilot complete bounded Games display rows
 
-**Status** Awaiting manual approval for the Games pilot. Integrated qualification remains in progress.
+**Status** Covered by the owner's 2.9.4 approval on 2026-12-10. Further Games display optimization is deferred.
 
 - [`c6c0b808`](https://github.com/antipixelhd/AnyList/actions/runs/48581469373) added a complete initial Games seed from the existing authorized statement. [`717f8273`](https://github.com/antipixelhd/AnyList/actions/runs/48581782608) raised the wire cap to 160 KiB after the real 135-game list exceeded the provisional 128 KiB cap. The server still renders 20 cards, uses existing rows for editing and sends the remaining display data once when the unfiltered list fits. Other views keep their existing delivery. No schema change. AGENTS.md records the list delivery and measurement rules.
 - The 135-game disposable fixture returned identical display results and one SQL statement for either initial request. The resident response went from 18,386 to 96,067 decoded bytes, or 1,359 to 4,767 bytes with offline gzip. Median API time was 13.74 to 34.69 ms. A full windowed scroll plus one year filter added seven SQL reads and 9,320 gzip bytes. These figures describe the API, with browser and image timings outside the fixture. The 12 existing default-route samples matched output and request counts. The focused PostgreSQL route check and 20 frontend tests passed. Evidence is in private `games-resident-2.9.4/` with manifest SHA-256 `2aa88560fc85b4bd46b136f12ae0e1bcf5ea2a7ba13303592835b6a2f3c8aca9`.
@@ -1644,7 +1644,7 @@
 
 ### 2.9.4 Compare lighter and prepared Games display rows
 
-**Status** Comparison complete. Games pilot approval remains pending. Beta runtime remains `717f8273` for this change.
+**Status** Comparison complete. Further Games display optimization is deferred. Beta runtime was `717f8273` for this comparison.
 
 - The disposable PostgreSQL comparison returned the same 135 compact owner rows in one authorized statement per arm. Across 28 interleaved warm reads, live composition took 3.214 ms at the median and prepared rows took 1.700 ms. Sampled plans touched 549 and 11 shared buffers respectively. Synchronous refresh of the affected projection after score changes added 0.880, 1.125 and 3.759 ms for 1, 16 and 135 rows. Added WAL was 592, 9,496 and 80,516 bytes respectively. Write trials rolled back and excluded commit, worker and contention costs. The probe omitted full card fields, child membership, artwork pins, achievements, delivery, and editor opens. The final replay and script are in `games-display-comparison-final-2.9.4/`, manifest SHA-256 `5bec41ae930f43a906ba1d71a1710f0b08f92cb4f38dd85d520fc45d13c605dd`.
 - Sol approved after three rounds. Review narrowed the claims to the fixture and corrected the set-based favorites comparison. Prepared rows win this read-only comparison. Lighter live rows keep tracking edits on the current write path. The probe does not establish a production crossover. The current Games membership revision covers membership, not every display dependency. Shared catalogue changes may fan out across owner projections if copied into each row.
@@ -1672,7 +1672,7 @@
 
 ### 2.9.4 Reuse the authenticated session for Profile Overview
 
-**Status** Awaiting manual approval. Integrated qualification remains in progress.
+**Status** Owner-approved on 2026-12-10. Capacity qualification remains open.
 
 - Started from beta runtime `a3254341`. A slow warm browser visit spent 332 ms acquiring the viewer-context connection and 799 ms acquiring a second connection for Overview. Astro finished the remaining server work in about 7 ms after those calls. The candidate uses one authenticated API request and one checkout for the same shell and Overview content. The quiet path on the matched fixture uses two SQL statements down from three. The original route still handles anonymous and legacy delivery.
 - The first candidate run exposed a fallback when a validated viewer revision reached its cache lifetime while the request was in flight. Its slowest Overview sample performed all three API hops. Reuse now finishes that same live-validated request while preserving expiry on subsequent visits. Post-authentication Overview read failures return the authenticated shell with a section-level status, without dispatching the failed section's pending work or repeating its reads.
@@ -1682,7 +1682,7 @@
 - [`6cfd4492`](https://github.com/antipixelhd/AnyList/commit/6cfd44929c1fd2fcb73d27227786fe7f76da453a) deployed in [run 48642113619](https://github.com/antipixelhd/AnyList/actions/runs/48642113619). Verified the exact checkout, active beta services, login HTTP 200 and Alembic `mt135_game_list_facts`. Both beta builds produced the same 12 initial activity cards, five seeded rating breakdowns and one Playtime control. Desktop hover and the mobile rating dialog needed zero tracking fetches. Returning to Overview reused the retained tab with zero new Overview fetches. In an isolated browser, a locally held Playtime write updated immediately, remained pending across a list round trip, and rolled back after a simulated 503. The test sent no tracking write to beta.
 - Owner inspection starts at [Profile Overview on beta](https://beta.anylist.win/user/antipixel). Hover a series score in Recent activity, or tap it on mobile, to see the season breakdown. Open a list tab and return to Overview. The activity should already be visible on return.
 - The signed-in desktop motion recheck recorded the 450 ms genre bar entrance on direct load and first opening Overview from Social. The season breakdown hover ran its 140 ms opacity and transform transitions. The retained Overview tab returned immediately without replaying the entrance, matching the existing tab code. Reduced Motion disabled the entrance. The motion events and replay extend the same private archive. Updated manifest SHA-256 `7b356c15934f039d43c9137bc75040e82944032177f93d5c91c9f18e73b7ea26`.
-- Next action is to record explicit owner approval. Resume integrated qualification with the original mixed-workload startup trace and the unresolved shared wait under the representative warm run. Keep the approved list design and deferred Games work in place.
+- The owner approved 2.9.4 after the static genre bar was deployed. The next performance investigation is deferred under 2.9.5.
 
 ### 2.9.4 Start Overview's genre animation when it becomes visible
 
@@ -1695,8 +1695,15 @@
 
 ### 2.9.4 Remove Overview's genre animation
 
-**Status** Awaiting manual approval of Profile Overview on beta.
+**Status** Complete. The owner approved 2.9.4 on 2026-12-10. The next performance pass is deferred.
 
 - The owner requested a static genre bar. [`ed69d21b`](https://github.com/antipixelhd/AnyList/actions/runs/48657792660) removed the entrance styles and triggers and reverted the shell changes that only served that effect. Sol approved. All 54 focused frontend tests and the production build passed.
 - Beta showed the full bar from the first eligible frame and no genre entrance from Browse, Social, a preloaded list tab, a cached return, or under Reduced Motion. The cached return made zero Overview requests, and the rating breakdown still opened on desktop hover. Evidence and replay are in `profile-overview-context-2.9.4/`, manifest SHA-256 `f4f88e2770758ee4e2b5d578b9230e39d5c9b4025865ebe66b8319a1759fbef6`.
-- Next action is to confirm the static bar on [beta Overview](https://beta.anylist.win/user/antipixel), record owner approval, and resume the integrated startup trace.
+- Owner approval covers the deployed 2.9.4 work, including the static bar on [beta Overview](https://beta.anylist.win/user/antipixel). The 100-VU stage remains a failing qualification point. Approval closes this beta work and does not change benchmark outcomes.
+
+### 2.9.5 Qualify a concurrent-session capacity claim
+
+**Status** Deferred at the owner's request. No new run, runtime change, or deployment.
+
+- Wrote the [capacity claim test plan](2.9.5-concurrent-capacity.md) and linked it from the [verification plan](2.9-verification.md#295-qualify-a-concurrent-session-capacity-claim). Reviewed the current harness, the paired Overview evidence, official Grafana and Google Analytics guidance, and public AniList and Trakt information.
+- Next action when the owner starts the next performance pass is to trace representative user journeys and calibrate pacing. Keep the existing 3.5-second pause as a comparator. Choose any changed pace from the journey evidence before the closed and arrival-rate comparisons. Resume the unresolved integrated qualification with its original checks and evidence intact.
