@@ -4,7 +4,7 @@ import ProfileHeader from '../../../components/ProfileHeader.astro';
 import ActivityCard from '../../../components/ActivityCard.astro';
 import Icon from '../../../components/Icon.astro';
 import ProfileOverviewLeft from '../../../components/ProfileOverviewLeft.astro';
-import {tracker,trackerFailure} from '../../../lib/tracker';
+import {tracker,TrackerRequestError,trackerFailure} from '../../../lib/tracker';
 import type { ProfileOverviewSummary } from '../../../lib/profile-overview';
 import '../../../styles/profile-overview.css';
 import {viewerMediaPreferences} from '../../../lib/viewer-media-preferences';
@@ -17,7 +17,13 @@ const options = new URLSearchParams({
 });
 let overview = null, error = '';
 try {
-  overview = await tracker(`people/${encodeURIComponent(Astro.params.username!)}/overview?${options}`, Astro.locals.token);
+  const prepared=Astro.locals.pageContext?.overview;
+  if(prepared){
+    if(prepared.status_code!==200)throw new TrackerRequestError(prepared.status_code);
+    overview=prepared.data;
+  }else{
+    overview=await tracker(`people/${encodeURIComponent(Astro.params.username!)}/overview?${options}`, Astro.locals.token);
+  }
 } catch (cause) {
   const failure = trackerFailure(cause);
   error = failure.message;

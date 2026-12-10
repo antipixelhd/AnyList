@@ -73,6 +73,55 @@ test('only title and requested profile pages opt in to library availability',asy
   assert.deepEqual(choices,[true,'alex',undefined,'alex',undefined]);
 });
 
+test('Overview reuses authenticated context and treats target denial as a page result',async()=>{
+  const calls=[];
+  const overview={status_code:200,data:{screen_activity:[{rating_breakdown:{series_score:9,season_scores:{1:8}}}]}};
+  const denied={status_code:403,data:null};
+  const unavailable={status_code:503,data:null};
+  const auth={profileOverviewPageContext:async(token,name,params)=>{
+    calls.push([token,name,params]);
+    return name!=='alex'
+      ? {user:{id:42},profile:null,settings:null,preferences:null,viewer_revision:'known',overview:name==='other'?denied:unavailable}
+      : fullContext(42,{viewer_revision:'known',overview});
+  },pageContext:async()=>assert.fail('separate page context'),me:async()=>assert.fail('separate session check')};
+  const visit=(pathname,profilePanel)=>resolveViewerContext(auth,'overview-fixture',{
+    url:new URL(pathname,'https://example.test'),pathname,isStaticAsset:false,profilePanel
+  });
+  assert.equal((await visit('/user/alex',false)).pageContext.overview,overview);
+  const second=await visit('/user/other',true);
+  assert.equal(second.pageContext.overview,denied);
+  assert.equal(second.pageContext.settings.has_rpdb_key,true);
+  assert.equal((await visit('/user/unavailable',true)).pageContext.overview,unavailable);
+  assert.deepEqual(calls,[
+    ['overview-fixture','alex',{include_notifications:true,include_library_availability:true,viewer_revision:undefined}],
+    ['overview-fixture','other',{include_notifications:false,viewer_revision:'known'}],
+    ['overview-fixture','unavailable',{include_notifications:false,viewer_revision:'known'}]
+  ]);
+});
+
+test('Overview uses an in-flight validated revision across cache expiry once',async()=>{
+  const realNow=Date.now;
+  const start=realNow();
+  const hints=[];
+  const overview={status_code:200,data:{}};
+  const auth={profileOverviewPageContext:async(_token,_name,{viewer_revision})=>{
+    hints.push(viewer_revision);
+    if(!viewer_revision)return fullContext(42,{viewer_revision:'known',overview});
+    Date.now=()=>start+60_001;
+    return {user:{id:42},profile:null,settings:null,preferences:null,viewer_revision:'known',overview};
+  },pageContext:async()=>assert.fail('duplicate read after expiry'),me:async()=>assert.fail('unexpected auth retry')};
+  const url=new URL('https://example.test/user/alex');
+  const visit=()=>resolveViewerContext(auth,'overview-expiry',{url,pathname:url.pathname,isStaticAsset:false});
+  try{
+    Date.now=()=>start;
+    await visit();
+    Date.now=()=>start+59_999;
+    assert.equal((await visit()).pageContext.overview,overview);
+    await visit();
+  }finally{Date.now=realNow;}
+  assert.deepEqual(hints,[undefined,'known',undefined]);
+});
+
 test('signed-in Statistics SSR requests its scope with the same page context',async()=>{
   const calls=[];
   const context=fullContext(1,{statistics:{status_code:200,data:{generation:7}}});

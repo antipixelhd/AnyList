@@ -35,6 +35,71 @@ URL = os.getenv("STATISTICS_TEST_DATABASE_URL") or os.getenv("TRACKING_TEST_DATA
 
 @unittest.skipUnless(URL, "Requires explicit disposable statistics PostgreSQL")
 class StatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_authenticated_profile_overview_preserves_content_and_live_access(self):
+        from core.security import create_session_token
+        from models import UserSettings
+        from models.tracking import TrackingPreferences
+        from routers.auth import router as auth_router
+
+        self.app.include_router(auth_router, prefix='/auth')
+        async with self.Session.begin() as db:
+            owner = await db.get(User, self.user_id)
+            db.add_all([UserSettings(user_id=owner.id), TrackingPreferences(user_id=owner.id)])
+            token = create_session_token(owner)
+            visitor = User(username='overview-visitor', email='overview-visitor@example.test', api_key='overview-visitor')
+            db.add(visitor)
+            await db.flush()
+            visitor_token = create_session_token(visitor)
+        name = self.viewer.username
+        path = f'/auth/page-context/profile/{name}'
+        original = await self.client.get(f'/tracking/people/{name}/overview')
+        self.assertEqual(original.status_code, 200, original.text)
+
+        async def page(path=path, *, auth=token, revision=None):
+            params = {'include_notifications': 'false'}
+            if revision:
+                params['viewer_revision'] = revision
+            return await self.client.get(path, params=params, headers={'Authorization': f'Bearer {auth}'})
+
+        combined = await page()
+        self.assertEqual(combined.status_code, 200, combined.text)
+        self.assertEqual(combined.headers['cache-control'], 'private, no-store')
+        self.assertEqual(combined.json()['overview'], {'status_code': 200, 'data': original.json()})
+        revision = combined.json()['viewer_revision']
+        self.assertTrue(revision)
+        reused = (await page(revision=revision)).json()
+        self.assertIsNone(reused['preferences'])
+        self.assertEqual(reused['overview'], combined.json()['overview'])
+
+        def unexpected_background_work():
+            self.fail('Failed Overview should not dispatch background work')
+
+        async def fail_overview(_db, background, *_):
+            background.add_task(unexpected_background_work)
+            raise RuntimeError('Fixture Overview failure')
+
+        with patch('core.profile_overview.read', side_effect=fail_overview) as read, self.assertLogs('routers.auth'):
+            unavailable = await page()
+        read.assert_awaited_once()
+        self.assertEqual(unavailable.status_code, 200)
+        self.assertEqual(unavailable.json()['user']['id'], self.user_id)
+        self.assertEqual(unavailable.json()['overview'], {'status_code': 503, 'data': None})
+
+        async with self.Session.begin() as db:
+            await db.execute(update(TrackingPreferences).where(TrackingPreferences.user_id == self.user_id)
+                             .values(show_movies_series=False))
+            await db.execute(update(UserProfileData).where(UserProfileData.user_id == self.user_id)
+                             .values(privacy_level=PrivacyLevel.private))
+        changed = (await page(revision=revision)).json()
+        self.assertFalse(changed['preferences']['show_movies_series'])
+        self.assertIsNone(changed['overview']['data']['summaries'])
+        self.assertEqual((await page(auth=visitor_token)).json()['overview'], {'status_code': 403, 'data': None})
+        missing = await page('/auth/page-context/profile/missing-profile')
+        self.assertEqual(missing.json()['overview'], {'status_code': 404, 'data': None})
+        async with self.Session.begin() as db:
+            await db.execute(update(User).where(User.id == self.user_id).values(session_version=User.session_version + 1))
+        self.assertEqual((await page()).status_code, 401)
+
     async def test_guest_browse_and_screen_lists_follow_the_public_setting(self):
         username = self.viewer.username
         async with self.Session() as db:

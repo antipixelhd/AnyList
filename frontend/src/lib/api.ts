@@ -678,6 +678,7 @@ export type PageContext = {
     data: import('./stats-overview-data').OverviewResponse | import('./game-statistics-data').GameStatsResponse | null;
   };
   detail?: {status_code: number; data: Record<string, any> | null};
+  overview?: {status_code: number; data: Record<string, any> | null};
   contributor?: {status_code: number; data: import('./contributor-page-data').ContributorPage | null};
 };
 
@@ -720,6 +721,8 @@ export const api = {
     statisticsPageContext: (token: string, username: string, params: Record<string, ParamValue>) =>
       get<ViewerContextResponse>(`/auth/page-context/statistics/${encodeURIComponent(username)}`,
         {...params, reuse_viewer: true}, token),
+    profileOverviewPageContext: (token: string, username: string, params: Record<string, ParamValue>) =>
+      get<ViewerContextResponse>(`/auth/page-context/profile/${encodeURIComponent(username)}`, params, token),
     detailPageContext: (token: string, kind: 'title' | 'game', id: number, revision?: string, country?: string, includeRequirements?: boolean) =>
       get<ViewerContextResponse>(`/auth/page-context/detail/${kind}/${id}`, {viewer_revision: revision, country, include_requirements: includeRequirements}, token),
     contributorPageContext: (token: string, kind: 'person' | 'studio', key: string, query: URLSearchParams, revision?: string) =>

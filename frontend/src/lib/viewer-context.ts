@@ -7,7 +7,7 @@ import {initialContributorParams} from './contributor-page-data.ts';
 import type {PageContext, ViewerContextResponse} from './api';
 
 type ViewerAuth = Pick<typeof import('./api').api.auth, 'me' | 'pageContext' | 'statisticsPageContext'> &
-  Partial<Pick<typeof import('./api').api.auth, 'detailPageContext' | 'contributorPageContext'>>;
+  Partial<Pick<typeof import('./api').api.auth, 'detailPageContext' | 'contributorPageContext' | 'profileOverviewPageContext'>>;
 type PageRequest = {pathname: string; url?: URL; isStaticAsset: boolean; profilePanel?: boolean; reload?: boolean; deviceCountry?: string};
 const AUTH_REDIRECTS = new Set(['/login', '/register', '/logout']);
 const CONTEXT_TTL_MS = 60_000;
@@ -70,7 +70,7 @@ async function readViewerContext(
     }
     return undefined;
   };
-  const restore = (context: ViewerContextResponse): PageContext | undefined => {
+  const restore = (context: ViewerContextResponse, freshnessTime = Date.now()): PageContext | undefined => {
     const {profile, preferences, settings, viewer_revision: revision, ...live} = context;
     if (profile && preferences && settings) {
       const remaining = CONTEXT_TTL_MS - (Date.now() - startedAt);
@@ -85,7 +85,7 @@ async function readViewerContext(
     }
     if (profile === null && preferences === null && settings === null &&
         cached && revision === cached.revision && cached.userId === live.user.id &&
-        Date.now() - cached.loadedAt < CONTEXT_TTL_MS) {
+        freshnessTime - cached.loadedAt < CONTEXT_TTL_MS) {
       return {...live, profile: cached.profile, preferences: cached.preferences, settings: cached.settings};
     }
     return undefined;
@@ -112,6 +112,17 @@ async function readViewerContext(
     const response = await auth.contributorPageContext(token, kind, contributorKey, params, cached?.revision).catch(recover);
     const context = response?.contributor && restore(response);
     if (context) return {user:context.user, pageContext:context};
+  }
+  if(route?.key==='overview'&&auth.profileOverviewPageContext){
+    const response=await auth.profileOverviewPageContext(token,route.username,{
+      include_notifications:!request.profilePanel,
+      ...(libraryAvailability&&{include_library_availability:true}),
+      viewer_revision:cached?.revision,
+    }).catch(recover);
+    // The API validated the revision for this request. Finish it even if the
+    // reusable slot expired in flight, without retaining it for another visit.
+    const context=response?.overview&&restore(response,startedAt);
+    if(context)return {user:context.user,pageContext:context};
   }
   if(request.url&&(route?.key==='stats'||route?.key==='stats/games')){
     const search=request.url.searchParams;

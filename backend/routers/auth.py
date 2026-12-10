@@ -440,6 +440,10 @@ class DetailPageContext(PageContext):
     detail: DetailPageData
 
 
+class ProfileOverviewPageContext(PageContext):
+    overview: DetailPageData
+
+
 class ContributorPageData(BaseModel):
     status_code: int
     data: ContributorPage | None
@@ -537,6 +541,43 @@ async def contributor_page_context(
     except HTTPException as error:
         contributor = ContributorPageData(status_code=error.status_code, data=None)
     return ContributorPageContext(**dict(context), contributor=contributor)
+
+
+@router.get('/page-context/profile/{username}', response_model=ProfileOverviewPageContext)
+async def profile_overview_page_context(
+    username: str,
+    db: Annotated[AsyncSession, Depends(get_db, scope='function')],
+    token: Annotated[str, Depends(oauth2_scheme)],
+    response: Response,
+    background: BackgroundTasks,
+    include_notifications: bool = True,
+    include_library_availability: bool = False,
+    viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
+) -> ProfileOverviewPageContext:
+    from core import profile_overview
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    context, viewer, preferences, _ = await _page_context(
+        db, strict_session_claims(token), include_notifications, False,
+        username if include_library_availability else None, True, viewer_revision,
+    )
+    overview_tasks = BackgroundTasks()
+    try:
+        data = await profile_overview.read(
+            db, overview_tasks, username, viewer,
+            preferences is None or preferences.show_movies_series is not False,
+            preferences is None or preferences.show_games is not False,
+        )
+        overview = DetailPageData(status_code=200, data=data)
+    except HTTPException as error:
+        # A profile-level denial does not revoke the current viewer's session.
+        overview = DetailPageData(status_code=error.status_code, data=None)
+    except Exception:
+        logger.exception('Profile Overview unavailable after viewer validation')
+        overview = DetailPageData(status_code=503, data=None)
+    else:
+        background.tasks.extend(overview_tasks.tasks)
+    return ProfileOverviewPageContext(**dict(context), overview=overview)
 
 
 @router.get('/page-context/statistics/{username}', response_model=StatisticsPageContext)
