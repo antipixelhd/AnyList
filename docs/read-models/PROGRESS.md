@@ -1037,7 +1037,7 @@
 
 ## 2.9 Integrated verification and capacity
 
-**Status** In progress under 2.9.4. Request accounting, publication checks and initial capacity measurements are complete. Capacity qualification remains open.
+**Status** Capacity qualification deferred until provider mirroring and cutover. Request accounting, publication checks, initial capacity measurements and the owner review of 2.9.4 are complete.
 
 - Added the [Phase 2 exit milestone](2.9-verification.md) at the owner’s request on beta at `78b1cf23`. It owns the system-wide request ledger, background-write verification and final capacity loop. The [accepted baseline](1.3-baseline.md) at `7dd0439c` and [qualification criteria](1.3-acceptance.md) already cover the reference and stress method. Earlier route evidence is reusable where still representative.
 - Planning checks cover local document links and diff whitespace. Runtime qualification is pending. No manual gate or deployment applies to this planning change.
@@ -1045,7 +1045,7 @@
 
 ## 2.10 Site-wide visual verification and fixes
 
-**Status** Planned. The owner requested this milestone on 2026-12-03.
+**Status** Deferred at the owner's request on 2026-12-10. Run after provider mirroring and the deferred 2.9 capacity pass.
 
 - Added the [visual pass](2.10-visual-verification.md) as the final Phase 2 milestone after 2.9. It covers page and popup opens, navigation and refresh across AnyList, with deployed beta verification and an owner gate.
 - The [initial plan](https://github.com/antipixelhd/AnyList/commit/14f5ebb9) now includes the Impeccable motion workflow and Sol scoring before and after the fixes, with a target of at least 9.5/10 in each of the four interaction categories.
@@ -1054,7 +1054,7 @@
 
 ## 3.1.1 Provider mirror inventory and 5.1 background artwork evaluation
 
-**Status** Planned. The owner requested both planning additions on 2026-12-05.
+**Status** Planning recorded on 2026-12-05. See the [current 3.1.1 checkpoint](#311-provider-mirror-scope-review) for the owner gate. Phase 5 remains pending.
 
 - The [3.1.1 owner gate](3.1-ingestion.md#311-provider-mirror-inventory-and-owner-gate) requires review of what AnyList will mirror from every provider before bulk retrieval. The existing IGDB readers request cover image IDs or URLs. The plan now explicitly requires verifying capture and updates of these references in the mirror and proving first poster delivery with the metadata API offline.
 - The [first Phase 5 milestone](README.md#51-background-artwork-acquisition-and-caching) evaluates mapper work made redundant by provider mirrors, a bounded worker for missing heroes and posters, and a SteamGridDB mirror limited to one main hero per game. It compares metadata references and image bytes separately. This planning checkpoint has no app deployment or database migration. When Phase 3 starts, prepare the provider scope table for approval before bulk retrieval. At the start of Phase 5, use the approved inventory and measured coverage to check mapper responsibilities before comparing artwork options.
@@ -1703,7 +1703,19 @@
 
 ### 2.9.5 Qualify a concurrent-session capacity claim
 
-**Status** Deferred at the owner's request. No new run, runtime change, or deployment.
+**Status** Deferred until provider mirroring and cutover at the owner's request. No new run, runtime change, or deployment.
 
 - Wrote the [capacity claim test plan](2.9.5-concurrent-capacity.md) and linked it from the [verification plan](2.9-verification.md#295-qualify-a-concurrent-session-capacity-claim). Reviewed the current harness, the paired Overview evidence, official Grafana and Google Analytics guidance, and public AniList and Trakt information.
-- Next action when the owner starts the next performance pass is to trace representative user journeys and calibrate pacing. Keep the existing 3.5-second pause as a comparator. Choose any changed pace from the journey evidence before the closed and arrival-rate comparisons. Resume the unresolved integrated qualification with its original checks and evidence intact.
+- Next action after provider mirroring and cutover is to trace representative user journeys and calibrate pacing. Keep the existing 3.5-second pause as a comparator. Choose any changed pace from the journey evidence before the closed and arrival-rate comparisons. Resume the unresolved integrated qualification with its original checks and evidence intact. Run 2.10 after 2.9 closes.
+
+## 3.1.1 Provider mirror scope review
+
+**Status** Awaiting manual approval.
+
+- Started from beta `0ca8b6f1`, which records 2.9.4 approval and the 2.9.5 deferral. On 2026-12-10 the owner deferred 2.10 and directed Phase 3 mirroring to proceed first. Resume capacity qualification after mirror cutover and run 2.10 after 2.9 closes.
+- The reviewed inventory and sequencing shipped as documentation in [`0dd90777`](https://github.com/antipixelhd/AnyList/commit/0dd907776430353e7521a079662c899cc83cf83f).
+- The [scope artifact](3.1.1-provider-mirror-inventory.md) records catalogue coverage, source and access conditions, gaps, change semantics, sample payloads, and estimated costs. The owner directed IMDb inclusion from the renewed local dataset with each validated generation supplying additions and changes to the common worker. The [renewal design](3.1.1-provider-mirror-inventory.md#imdb-dataset-renewal) also covers confirmed removals and partial/replayed imports. Beta source already has a narrower daily IMDb game-reference job from `95dec197`. Verify shared-use license coverage for the proposed mirror and the legacy job. Live API denials remain independent of file availability.
+- The owner directed that provider data and mirror-specific code stay off GitHub and allowed local testing. The artifact uses synthetic samples. Implementation, provider records and detailed evidence are assigned to private VPS storage outside the checkout. Local work uses the same boundary. [Storage and handoff rules](3.1-ingestion.md#mirror-storage-and-handoff)
+- Local document links and anchors, IGDB cover-field references and whitespace passed. Header-only checks returned HTTP 200 on all seven public IMDb files with Last-Modified timestamps from the same day's release. Beta login returned HTTP 200. GitHub reports the prior runtime deployment of `ed69d21b` succeeded. This checkpoint has no runtime or schema change and needs no deployment. [File list](https://datasets.imdbws.com/) · [Prior beta deployment](https://github.com/antipixelhd/AnyList/actions/runs/48657792660)
+- GPT-6.2-Sol approved after three rounds. Review added MetaHub (S1), per-source acquisition and reconciliation estimates plus a foreground comparison (S2), recovery beyond the TMDB change window (S3), and the current handoff (S4). The IMDb importer and diff have distinct links (S5). The final round verified the private VPS boundary and caught a stale staged draft. Re-staging the sanitized version and checking the exact committed paths resolved R3-1.
+- Next action is explicit owner approval of the [provider scopes](3.1.1-provider-mirror-inventory.md#owner-inspection). After approval, begin 3.1.2 by verifying provider-level access and retention rights, then establish durable change cursors for permitted sources. IMDb shared-use licensing is still unverified. No new catalogue files were downloaded and no new mirror jobs were enabled.
