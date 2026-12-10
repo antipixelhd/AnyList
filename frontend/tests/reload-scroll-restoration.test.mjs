@@ -155,7 +155,7 @@ test('routed non-list profile tabs land at the top and preserve horizontal tab p
       body: { hasAttribute: () => false },
       addEventListener: (name, callback) => handlers.set(name, callback),
       querySelector: selector => new Map([
-        ['.profile-tabs', incoming], ['#content > [data-profile-tab-content]', content], ['#content, #settings-content', main],
+        ['.profile-tabs', incoming], ['#content > [data-profile-tab-content], #content > [data-profile-panels] > [data-profile-url] > [data-profile-tab-content]', content], ['#content, #settings-content', main],
       ]).get(selector) ?? null,
     },
     window: { scrollY: 0, scrollTo: (...coordinates) => scrolls.push(coordinates) },

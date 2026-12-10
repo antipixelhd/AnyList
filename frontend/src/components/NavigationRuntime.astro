@@ -520,7 +520,7 @@
       }
       if(pageEntrance&&!pageEntrance.aborted){
         if(profileTabPosition&&tabs&&!listLanding){
-          const content=document.querySelector<HTMLElement>('#content > [data-profile-tab-content]');
+          const content=document.querySelector<HTMLElement>('#content > [data-profile-tab-content], #content > [data-profile-panels] > [data-profile-url] > [data-profile-tab-content]');
           if(content)settleNavigationContent(content,'tab',pageEntrance);
         }else{
           const content=document.querySelector<HTMLElement>('#content, #settings-content');
