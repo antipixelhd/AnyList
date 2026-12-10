@@ -10,6 +10,11 @@ from core.tracking_editor import apply_editor_context
 from models import Media, MediaType, TrackedEntry
 
 
+NEEDS_DETAILED_SEASON = """(season->>'order' <> 'tmdb:aired'
+        OR s.tvdb_air_schedule IS NOT NULL AND s.tvdb_air_schedule <> '{}'::jsonb
+        OR s.tmdb_id IS NOT NULL AND s.release_status = 'Returning Series')"""
+
+
 CARD_FACTS = """
 , selected AS MATERIALIZED (
     SELECT m.id AS media_id, p.placement, p.episode_ids, p.watched_ids, m.media_type,
@@ -38,8 +43,7 @@ CARD_FACTS = """
     FROM selected s CROSS JOIN LATERAL jsonb_array_elements(s.placement->'active') item
     CROSS JOIN LATERAL (SELECT item->0 AS season) facts
     WHERE -(s.media_id::bigint * 2097152 + CAST(season->>'number' AS integer)) IN (SELECT row_id FROM page)
-       AND (season->>'order' <> 'tmdb:aired' OR s.tvdb_air_schedule IS NOT NULL AND s.tvdb_air_schedule <> '{}'::jsonb
-            OR s.tmdb_id IS NOT NULL AND s.release_status = 'Returning Series')
+       AND """ + NEEDS_DETAILED_SEASON + """
 ), detailed_episodes AS (
     SELECT d.media_id, d.number, e.id, e.tmdb_id, e.tvdb_id, e.season_number, e.episode_number, e.release_date,
         CAST(e.tmdb_data->>'tracking_import_released' AS boolean) IS TRUE AS imported_release,

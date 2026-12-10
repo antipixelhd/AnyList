@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.types import Integer
 
-from core import indexed_profile_cards, list_categories, read_models, screen_list, tracking_projection
+from core import indexed_profile_cards, list_categories, read_models, screen_list, screen_list_resident, tracking_projection
 from core.episode_release import EpisodeRelease
 from core.game_source_cache import session_factory
 from core.movie_profile_window import MOVIE_MEMBERS
@@ -143,21 +143,21 @@ covered AS MATERIALIZED (
     {movie_members}
 ), members AS MATERIALIZED (
     SELECT r.media_id, r.row_id, r.ordinal, r.title, r.status, r.score, r.progress, r.updated_at,
-           r.year, r.genres, r.favorite, p.base_title
+           r.year, r.genres, r.favorite, p.base_title, false AS is_movie
     FROM readiness gate JOIN covered p ON gate.ready
     JOIN screen_profile_placement_rows r ON r.user_id = p.user_id AND r.media_id = p.media_id
     WHERE (SELECT show_anime FROM allowed) OR NOT p.anime
     UNION ALL
     SELECT m.id, m.id, 0, m.title, m.status, CASE WHEN m.score > 0 THEN m.score::double precision END,
-           m.progress::integer, m.updated_at, m.year, m.genres, m.favorite, m.title
+           m.progress::integer, m.updated_at, m.year, m.genres, m.favorite, m.title, true
     FROM readiness gate JOIN movies m ON gate.ready AND :combined
 ), filtered AS MATERIALIZED (
     SELECT * FROM members WHERE (CAST(:status AS text) IS NULL OR status = :status)
         AND strpos(title, :needle) > 0 AND (:genre = '' OR :genre = ANY(genres))
         AND (CAST(:year AS text) IS NULL OR year = :year) AND (NOT :favorites OR favorite)
-), page AS (
+){resident_budget}, page AS (
     SELECT row_id, media_id, row_number() OVER (ORDER BY {order}) AS position FROM filtered
-    ORDER BY {order} LIMIT :limit OFFSET :offset
+    ORDER BY {order} LIMIT {page_limit} OFFSET :offset
 )
 """ + indexed_profile_cards.CARD_FACTS + """
 SELECT t.*, ready, EXISTS (SELECT FROM screen_profile_placement_activation) AS active,
@@ -172,22 +172,50 @@ SELECT t.*, ready, EXISTS (SELECT FROM screen_profile_placement_activation) AS a
     (SELECT jsonb_object_agg(status, n) FROM (SELECT status, count(*) n FROM members GROUP BY status) s) AS status_counts,
     (SELECT jsonb_object_agg(status, n) FROM (SELECT status, count(*) n FROM filtered GROUP BY status) s) AS group_counts,
     ARRAY(SELECT DISTINCT unnest(genres) FROM members) AS genres,
-    ARRAY(SELECT DISTINCT year FROM members WHERE year IS NOT NULL) AS years
+    ARRAY(SELECT DISTINCT year FROM members WHERE year IS NOT NULL) AS years{resident_index}
 FROM target t CROSS JOIN readiness
 """
 
+# Independent episode lookups may exceed the prepared history estimate. Only
+# the live window can contain those lookups when it would grow into a full seed.
+_RESIDENT_EPISODE_BUDGET = """
+    AND (SELECT coalesce(sum(cardinality(episode_ids)),0) FROM covered) <= 1500
+    AND NOT EXISTS (
+        SELECT FROM (
+            SELECT row_id, media_id, row_number() OVER (ORDER BY {order}) AS position FROM filtered
+        ) tail
+        JOIN screen_profile_placements p ON p.media_id=tail.media_id AND p.user_id=(SELECT id FROM allowed)
+        JOIN LATERAL (
+            SELECT m.id AS media_id, m.tmdb_id, m.tvdb_air_schedule,
+                   coalesce(nullif(m.tmdb_data->>'status',''),m.status) AS release_status
+            FROM media m WHERE m.id=tail.media_id
+        ) s ON true
+        CROSS JOIN LATERAL jsonb_array_elements(p.placement->'active') item
+        CROSS JOIN LATERAL (SELECT item->0 AS season) facts
+        WHERE tail.position > :limit
+          AND tail.row_id=-(s.media_id::bigint * 2097152 + CAST(season->>'number' AS integer))
+          AND """ + indexed_profile_cards.NEEDS_DETAILED_SEASON + """
+    )
+"""
 
-async def select_page(db, username, viewer, scope, *, status, sort, q, genre, year, favorites, offset, limit):
+
+async def select_page(db, username, viewer, scope, *, status, sort, q, genre, year, favorites, offset, limit,
+                      include_resident_list=False):
     primary = {'title': 'base_title, media_id, ordinal', 'progress': 'progress DESC, row_id',
                'score': 'score DESC NULLS LAST, row_id', 'updated': 'updated_at DESC NULLS LAST, row_id'}[sort]
     ordering = """coalesce((SELECT min(ord) FROM prefs,jsonb_array_elements_text(
         categories->'order') WITH ORDINALITY AS item(key,ord) WHERE item.key=filtered.status),
         1000000+array_position(CAST(:defaults AS text[]),status)), """ + primary
     sql = _INDEXED_PAGE.replace('{order}', ordering).replace('{movie_members}', MOVIE_MEMBERS)
-    row = (await db.execute(text(sql), dict(username=username, viewer=viewer.id if viewer else -1,
+    needle = q.strip().lower()
+    resident = include_resident_list and offset == 0 and not (status or needle or genre or year or favorites)
+    params = dict(username=username, viewer=viewer.id if viewer else -1,
         sort_progress=sort == 'progress', sort_score=sort == 'score',
-        combined=scope == 'all', defaults=list(screen_list.SCREEN_STATUSES), status=status, needle=q.strip().lower(),
-        genre=genre, year=year, favorites=favorites, offset=offset, limit=limit))).one_or_none()
+        combined=scope == 'all', defaults=list(screen_list.SCREEN_STATUSES), status=status, needle=needle,
+        genre=genre, year=year, favorites=favorites, offset=offset, limit=limit)
+    budget = _RESIDENT_EPISODE_BUDGET.replace('{order}', ordering) if resident else ''
+    sql = screen_list_resident.window_sql(sql, params, enabled=resident, indexed=True, extra_budget=budget)
+    row = (await db.execute(text(sql), params)).one_or_none()
     header = authorized_screen_window_header(row, viewer)
     presentation = list_categories.resolve('screen', preferences={'list_categories': {'screen': row.categories}})
     if not row.ready:
@@ -195,6 +223,10 @@ async def select_page(db, username, viewer, scope, *, status, sort, q, genre, ye
     summary = dict(offset=offset, total=row.total, status_counts=row.status_counts or {}, group_counts=row.group_counts or {},
                    genres=sorted(row.genres), years=sorted(row.years, reverse=True))
     results = indexed_profile_cards.present(row.cards, row.detailed, row.ids, row.owner)
+    if resident:
+        page = {**summary, 'profile': header, 'category_presentation': presentation}
+        return header, presentation, row.show_anime, row.active, screen_list_resident.attach(
+            page, results, row.resident_index, limit)
     return header, presentation, row.show_anime, row.active, {**summary, 'results': results}
 
 

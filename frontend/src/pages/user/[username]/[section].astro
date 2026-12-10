@@ -18,6 +18,7 @@ const endpoint=`profile/${encodeURIComponent(username!)}/${mediaType}`;
 const {default_sort:defaultSort}=await viewerMediaPreferences(Astro.locals);
 const query=profileListQuery(Astro.url.searchParams,statuses,defaultSort);
 const request=new URLSearchParams(query);request.set('limit',String(profileListPageSize));
+request.set('include_resident_list','true');
 if(mediaType==='movie')request.set('include_local_filters','true');
 let data:any=null,error='';
 try{data=await tracker(`${endpoint}/list?${request}`,Astro.locals.token);}

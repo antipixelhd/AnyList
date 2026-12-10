@@ -3,7 +3,7 @@ from datetime import datetime
 
 from sqlalchemy import text
 
-from core import list_categories, screen_list, tracking_projection
+from core import list_categories, screen_list, screen_list_resident, tracking_projection
 from core.tracking_access import SCREEN_WINDOW_AUTHORITY, authorized_screen_window_header
 from core.tracking_editor import apply_editor_context
 from models import Media, MediaType, TrackedEntry
@@ -12,30 +12,23 @@ from models import Media, MediaType, TrackedEntry
 MOVIE_MEMBERS = """
     SELECT m.id, m.title, e.status, e.updated_at, m.year, m.genres,
            e.favorite OR f.media_id IS NOT NULL AS favorite,
-           CASE WHEN :sort_score THEN
-               CASE WHEN e.rating_mode = 'manual' THEN nullif(e.manual_score,0)
-                    ELSE (SELECT avg(CASE WHEN jsonb_typeof(value)='number'
-                                          THEN nullif(greatest(CAST(value AS numeric),0),0) END)
-                          FROM jsonb_each(CASE WHEN jsonb_typeof(e.season_scores)='object'
-                                               THEN e.season_scores ELSE '{}'::jsonb END)
-                          WHERE key ~ '^[[:space:]]*[+]?0*[1-9][0-9]*[[:space:]]*$') END
-           END AS score,
+           CASE WHEN :sort_score THEN {movie_score} END AS score,
            (e.progress <> 0 OR e.status='completed' OR
-               (:sort_progress AND EXISTS (SELECT FROM watch_events v
-                WHERE v.user_id=a.id AND v.media_id=m.id AND v.completed))) AS progress
+               (:sort_progress AND {movie_watched})) AS progress
     FROM allowed a JOIN tracked_entries e ON e.user_id=a.id JOIN movie_list_facts m ON m.id=e.media_id
     LEFT JOIN media_favorites f ON f.user_id=a.id AND f.media_id=m.id
     WHERE a.show_anime OR NOT m.anime
-"""
+""".format(movie_score=screen_list_resident.MOVIE_SCORE,
+           movie_watched=screen_list_resident.MOVIE_WATCHED.format(media='m.id'))
 
 _QUERY = SCREEN_WINDOW_AUTHORITY + """
 members AS ({members}), filtered AS (
     SELECT * FROM members WHERE (CAST(:status AS text) IS NULL OR status=:status)
     AND strpos(title,:search)>0 AND (:genre='' OR :genre=ANY(genres))
     AND (CAST(:year AS text) IS NULL OR year=:year) AND (NOT :favorites OR favorite)
-), page AS (
+){resident_budget}, page AS (
     SELECT *, row_number() OVER (ORDER BY {order},id) AS position FROM filtered
-    ORDER BY {order},id LIMIT :limit OFFSET :offset
+    ORDER BY {order},id LIMIT {page_limit} OFFSET :offset
 ), library AS (
     SELECT EXISTS (SELECT FROM allowed a JOIN media_server_connections c ON c.user_id=a.id
         WHERE a.owner AND c.type IN ('stremio','nuvio')) AS available
@@ -73,7 +66,7 @@ SELECT t.*, (SELECT available FROM library) AS available,(SELECT categories FROM
     (SELECT jsonb_object_agg(status,n) FROM (SELECT status,count(*) n FROM filtered GROUP BY status) s) AS groups,
     ARRAY(SELECT DISTINCT unnest(genres) FROM members) AS genres,
     ARRAY(SELECT DISTINCT year FROM members WHERE year IS NOT NULL) AS years,
-    (SELECT jsonb_agg(to_jsonb(cards) ORDER BY position) FROM cards) AS cards{local_index}
+    (SELECT jsonb_agg(to_jsonb(cards) ORDER BY position) FROM cards) AS cards{local_index}{resident_index}
 FROM target t
 """
 
@@ -88,7 +81,7 @@ _LOCAL_INDEX = """,
 
 
 async def window(db, username, viewer, *, status, sort, q, genre, year, favorites, offset, limit,
-                 include_local_filters=False):
+                 include_local_filters=False, include_resident_list=False):
     primary = {'title':'title','progress':'progress DESC','score':'score DESC NULLS LAST','updated':'updated_at DESC'}[sort]
     ordering = """coalesce((SELECT min(ord) FROM prefs,jsonb_array_elements_text(
         categories->'order') WITH ORDINALITY AS item(key,ord) WHERE item.key=filtered.status),
@@ -96,11 +89,14 @@ async def window(db, username, viewer, *, status, sort, q, genre, year, favorite
     search = q.strip().lower()
     include_local_filters = (include_local_filters and offset == 0 and sort == 'title'
                              and not (status or search or genre or year or favorites))
+    resident = include_resident_list and offset == 0 and not (status or search or genre or year or favorites)
+    params = dict(username=username, viewer=viewer.id if viewer else -1, status=status,
+        search=search, genre=genre, year=year, favorites=favorites, offset=offset, limit=limit,
+        defaults=list(screen_list.SCREEN_STATUSES), sort_progress=sort=='progress', sort_score=sort=='score')
     sql = (_QUERY.replace('{members}', MOVIE_MEMBERS).replace('{order}', ordering)
            .replace('{local_index}', _LOCAL_INDEX if include_local_filters else ''))
-    row = (await db.execute(text(sql), dict(username=username, viewer=viewer.id if viewer else -1, status=status,
-        search=search, genre=genre, year=year, favorites=favorites, offset=offset, limit=limit,
-        defaults=list(screen_list.SCREEN_STATUSES), sort_progress=sort=='progress', sort_score=sort=='score'))).mappings().one_or_none()
+    sql = screen_list_resident.window_sql(sql, params, enabled=resident)
+    row = (await db.execute(text(sql), params)).mappings().one_or_none()
     header = authorized_screen_window_header(row, viewer)
     results = []
     for card in row.cards or []:
@@ -120,6 +116,8 @@ async def window(db, username, viewer, *, status, sort, q, genre, year, favorite
     response = dict(results=results, profile=header, category_presentation=presentation, total=row.total, offset=offset,
                     status_counts=row.counts or {}, group_counts=row.groups or {}, genres=sorted(row.genres),
                     years=sorted(row.years,reverse=True))
-    if include_local_filters and row.local_filter_rows is not None:
+    if resident:
+        response = screen_list_resident.attach(response, results, row.resident_index, limit)
+    if include_local_filters and len(results) <= limit and row.local_filter_rows is not None and 'local_filter_index' not in response:
         response['local_filter_index'] = {'complete': True, 'title_filters_only': True, 'results': row.local_filter_rows}
     return response

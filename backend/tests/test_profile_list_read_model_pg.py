@@ -164,6 +164,69 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(denied.status_code, (401, 403))
         self.assertNotIn('local_filter_index', denied.text)
 
+    async def test_screen_resident_seed_reuses_authorized_rows_in_one_statement(self):
+        from sqlalchemy import event
+        from core import indexed_profile_placements as indexed, screen_list_resident as resident
+
+        async with self.Session.begin() as db:
+            for kind in (MediaType.movie, MediaType.series):
+                titles = [Media(title=f'{kind.value} {name}', media_type=kind, release_date='2024-01-02',
+                                tmdb_data={'genres': [{'name': 'Drama'}]}) for name in ('Alpha', 'Beta')]
+                db.add_all(titles)
+                await db.flush()
+                db.add_all([TrackedEntry(user_id=self.user_id, media_id=title.id, status='completed',
+                                         rating_mode='average', season_scores={'1': score}, favorite=True, notes='Visible')
+                            for title, score in zip(titles, (6, 9))])
+        self.assertEqual(await indexed.refresh_batch(self.engine, self.user_id), 2)
+
+        async def route(scope, **params):
+            response = await self.client.get(f'{self.root.rsplit("/", 1)[0]}/{scope}/list', params=params)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        calls = []
+
+        def capture(conn, cursor, statement, parameters, context, many):
+            calls.append(statement)
+
+        def row_id(row):
+            return row.get('list_id', row['id'])
+
+        owner = self.viewer
+        with patch.object(profile_list_read_model, 'indexed_enabled', return_value=True):
+            for scope in ('movie', 'series', 'all'):
+                for viewer in (owner, None):
+                    self.viewer = viewer
+                    with self.subTest(scope=scope, owner=bool(viewer)):
+                        expected = await route(scope, sort='score', limit=1)
+                        complete = await route(scope, sort='score')
+                        title_order = await route(scope, sort='title', status='completed', year='2024')
+                        calls.clear()
+                        event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
+                        try:
+                            page = await route(scope, sort='score', limit=1, include_resident_list='true')
+                        finally:
+                            event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
+                        self.assertEqual(len(calls), 1)
+                        tail = page.pop('resident_rows')
+                        snapshot = page.pop('local_filter_index')
+                        self.assertTrue(snapshot['complete'])
+                        self.assertEqual(page, expected)
+                        self.assertEqual(page['results'] + tail, complete['results'])
+                        self.assertEqual({row[0] for row in snapshot['results']}, {row_id(row) for row in complete['results']})
+                        self.assertEqual([row[0] for row in snapshot['results'] if row[6] == '2024'],
+                                         [row_id(row) for row in title_order['results']])
+                        scores = [6, 6, 9, 9] if scope == 'all' else [6, 9]
+                        self.assertEqual(sorted(row[3] for row in snapshot['results'] if row[6] == '2024'), scores)
+                        title_seed = await route(scope, sort='title', limit=1, include_resident_list='true')
+                        self.assertEqual(title_seed['local_filter_index'], snapshot)
+                        for cap in ('RESIDENT_LIMIT', 'RESIDENT_BYTES'):
+                            with patch.object(resident, cap, 1):
+                                self.assertEqual(await route(scope, sort='score', limit=1, include_resident_list='true'),
+                                                 expected)
+                        self.assertEqual(await route(scope, year='2024', include_resident_list='true'),
+                                         await route(scope, year='2024'))
+
     async def test_movie_window_uses_backfilled_facts_and_refreshes_only_changes(self):
         baseline = await self.read('list')
         self.assertIn(self.media_id, {row['id'] for row in baseline['results']})
@@ -605,6 +668,18 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(card['editor_library'], {'available':True, 'desired':True})
             else:
                 self.assertNotIn('editor_library', card)
+
+        async with self.Session.begin() as db:
+            await db.execute(update(Media).where(Media.id == self.media_id).values(title='A Movie'))
+            await db.execute(update(TrackedEntry).where(TrackedEntry.media_id == self.media_id).values(status='watching'))
+        with patch.object(profile_list_read_model, 'indexed_enabled', return_value=True):
+            ordinary = (await self.client.get(url, params={'limit': 1})).json()
+            fallback = (await self.client.get(url, params={'limit': 1, 'include_resident_list': True})).json()
+            self.assertEqual(ordinary['results'][0]['id'], self.media_id)
+            self.assertEqual(fallback, ordinary)
+            resident = (await self.client.get(url, params={'limit': 2, 'include_resident_list': True})).json()
+            self.assertTrue(resident['local_filter_index']['complete'])
+            self.assertEqual(resident['resident_rows'], [])
 
     async def test_game_windows_match_live_and_unlisted_children_disappear(self):
         self.app.include_router(games_router)

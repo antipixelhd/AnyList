@@ -1283,7 +1283,7 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
         q: Annotated[str, Query(max_length=200)] = '', genre: Annotated[str, Query(max_length=200)] = '',
         year: Annotated[str | None, Query(pattern=r'^\d{4}$')] = None, favorites: bool = False,
         offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 100,
-        include_local_filters: bool = False):
+        include_local_filters: bool = False, include_resident_list: bool = False):
     from core import list_categories, profile_list_read_model, screen_list
     from core.tracking_access import screen_window_context
     if media_type == 'movie' and profile_list_read_model.enabled():
@@ -1291,7 +1291,8 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
         response.headers['Cache-Control'] = 'private, no-store'
         return await movie_profile_window.window(db, username, viewer, status=status, sort=sort, q=q, genre=genre,
                                                year=year, favorites=favorites, offset=offset, limit=limit,
-                                               include_local_filters=include_local_filters)
+                                               include_local_filters=include_local_filters,
+                                               include_resident_list=include_resident_list)
     response.headers['Cache-Control'] = 'private, no-store'
     filters = dict(status=status, sort=sort, q=q, genre=genre, year=year, favorites=favorites, offset=offset, limit=limit)
     prepared = None
@@ -1299,7 +1300,7 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
     if profile_list_read_model.indexed_enabled() and media_type != 'movie':
         from core import indexed_profile_placements
         header, presentation, show_anime, active, prepared = await indexed_profile_placements.select_page(
-            db, username, viewer, media_type, **filters)
+            db, username, viewer, media_type, include_resident_list=include_resident_list, **filters)
         if active and prepared is None:
             background_tasks.add_task(indexed_profile_placements.refresh_requested_owner, db.bind, header['id'])
     else:
