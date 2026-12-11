@@ -1710,7 +1710,7 @@
 
 ## 3.1.1 Provider mirror scope review
 
-**Status** Awaiting manual approval.
+**Status** Complete. The owner explicitly approved the remaining provider scopes on 2026-12-11.
 
 - Started from beta `0ca8b6f1`, which records 2.9.4 approval and the 2.9.5 deferral. On 2026-12-10 the owner deferred 2.10 and directed Phase 3 mirroring to proceed first. Resume capacity qualification after mirror cutover and run 2.10 after 2.9 closes.
 - The reviewed inventory and sequencing shipped as documentation in [`0dd90777`](https://github.com/antipixelhd/AnyList/commit/0dd907776430353e7521a079662c899cc83cf83f).
@@ -1722,7 +1722,7 @@
 
 ### 3.1.1 TVmaze pilot, promotion and provider pacing
 
-**Status** Awaiting manual approval of the revised scopes.
+**Status** Complete. The owner approved the bounded TVmaze pilot and the remaining scopes on 2026-12-11.
 
 - On 2026-12-11 the owner asked whether TVmaze episode lookups can be mirrored, requested a later transfer of the beta source generation to main, and reserved one request per second below each provider's maximum. The TVmaze option is limited to already verified series with an episode lookup gap. TVmaze explicitly licenses API data under CC BY-SA 4.0. One documented episode-list sample returned HTTP 200 and passed the identity and required-field check. Broader coverage remains a later owner decision. [TVmaze licensing](https://www.tvmaze.com/api#licensing) · [Revised inspection artifact](3.1.1-provider-mirror-inventory.md#owner-inspection)
 - The beta rehearsal will measure the source generation and temporary promotion space, then test a source-only copy, cursor replay and offline reads against disposable PostgreSQL. Decide the size of beta after those measurements. The shared provider budget leaves one request/s below verified limits, which gives 3 requests/s for IGDB. The owner subsequently approved a TVmaze exception of 2 requests/s total per egress IP, including current character-art lookups. A 3 requests/s TheTVDB entitlement would allow 2 requests/s. The reviewed public v4 docs leave that ceiling unverified. [Promotion rehearsal](3.1-ingestion.md#promote-one-mirror-to-main) · [Request budgets](3.1-ingestion.md#provider-request-budgets)
@@ -1731,3 +1731,10 @@
 - The pacing clarification starts from `3c29cc8a`. TheTVDB API information, v4 reference and schema were reachable. Source review confirmed an application interval of 0.5 seconds on the catalogue client, a separate legacy TVDB HTTP path, and TVmaze calls in the character-art scheduler and repair. Link, rate-bound and pending-gate checks passed, and GPT-6.2-Sol approved the clarification. No runtime change or deployment. [TheTVDB API information](https://thetvdb.com/api-information) · [TVmaze limits](https://www.tvmaze.com/api#rate-limiting)
 - The owner approved the bounded TVmaze pilot and requested season-specific actors/characters and crew first, followed by episode metadata and credits when episode views are developed. Reviewed beta `0278cff7`. TMDB season aggregate credit acquisition currently publishes cast evidence, and episode detail requests credits with metadata. TheTVDB exposes episode characters in its extended schema and the existing episode formatter keeps display metadata. Bounded TVmaze samples returned HTTP 200 and supplied guest actor/character pairs and guest crew job types. These samples establish response shape. The matched cross-provider comparison will measure added coverage. The remaining 3.1.1 scopes still await explicit approval before bulk retrieval. [Coverage audit and pilot checks](3.1.1-provider-mirror-inventory.md#season-and-episode-credits-coverage)
 - GPT-6.2-Sol approved the credit scope after two rounds. A1 aligned the ingestion and updater handoffs with pilot approval and its attribution, pacing and durable-capture prerequisites. Link, sanitized-content, API response shape and whitespace checks passed. No deployment.
+
+## 3.1.2 Durable change capture and baseline admission
+
+**Status** In progress.
+
+- Resumed from beta `179719dd` after the owner's explicit approval of 3.1.1 on 2026-12-11. Approval covers bulk retrieval within the agreed scope after verifying the applicable provider rights, access, shared admission and durable change capture. No further general approval gate applies. Material scope additions and separate authorization requirements return to the owner.
+- VPS SSH and beta services were reachable. Root filesystem had 95 GiB available by `df -hP`; this is current headroom and does not size the mirror. Next verify actual source entitlements and existing change and admission paths, then stage private capture outside Git for the sources that can proceed. [Ingestion sequence](3.1-ingestion.md#ingestion-and-cutover)
