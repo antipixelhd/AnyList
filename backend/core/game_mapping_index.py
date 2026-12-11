@@ -4,7 +4,7 @@ import json
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import DateTime, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from core.game_imdb_enrichment import now
@@ -33,10 +33,13 @@ async def write(factory, generation, records):
             names = sorted({f'!person:{word[:size]}' for word in normalized(record['title']).split()
                 for size in range(1, min(100, len(word)) + 1)})
         fingerprint = hashlib.sha256(json.dumps(support, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+        stored = {'value': data, 'fingerprint': fingerprint}
+        if (observed_at := record.get('observed_at')) is not None:
+            stored['observed_at'] = observed_at.isoformat()
         rows.append(dict(generation=generation, native=record['id'], title=record['title'],
                          year=record.get('year'), names=names,
                          imdb_ids=record.get('imdb_ids', []), igdb_ids=record.get('igdb_ids', []),
-                         data={'value': data, 'fingerprint': fingerprint}))
+                         data=stored))
     if not rows:
         return
     async with factory() as db:
@@ -84,11 +87,15 @@ async def lookup(factory, source, *, native=None, natives=None, imdb_id=None, im
     if factory is None:
         return []
     value = Reference.data['value']
+    observed_at = Generation.observed_at
     if source == 'imdb' and not include_principals:
         value = value.op('-')('principals')
+    if source == 'wikidata':
+        observed_at = func.coalesce(Reference.data['observed_at'].astext.cast(DateTime()), observed_at)
     query = select(Reference.native, value.label('value'), Generation.id.label('generation'),
-                   Generation.observed_at,Generation.coverage).join(Generation, Generation.id == Reference.generation).where(
-        Generation.source == source, Generation.active.is_(True), Generation.observed_at >= now() - max_age)
+                   observed_at.label('observed_at'), Generation.coverage).join(
+        Generation, Generation.id == Reference.generation).where(
+        Generation.source == source, Generation.active.is_(True), observed_at >= now() - max_age)
     if native is not None:
         query = query.where(Reference.native == native)
     elif natives:

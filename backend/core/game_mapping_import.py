@@ -236,11 +236,13 @@ async def refresh_cached_wikidata(factory):
     from models.catalogue import MetadataSnapshot
     from models.game_mapping import GameMappingGeneration
     async with factory() as db:
+        await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         headers=list((await db.execute(select(MetadataSnapshot.id,MetadataSnapshot.fetched_at).where(
             MetadataSnapshot.provider=='wikidata',MetadataSnapshot.kind=='game_credit_items',
             MetadataSnapshot.expires_at>now(),MetadataSnapshot.fetched_at.is_not(None)))).all())
         if not headers:return {'rows':0,'skipped':True}
-        signature=hashlib.sha256(json.dumps(sorted((row.id,row.fetched_at.isoformat()) for row in headers)).encode()).hexdigest()
+        source_stamps = sorted((row.id, row.fetched_at.isoformat()) for row in headers)
+        signature = hashlib.sha256(json.dumps(['record-observation-v1', source_stamps]).encode()).hexdigest()
         current=await db.scalar(select(GameMappingGeneration.coverage).where(GameMappingGeneration.source=='wikidata',
             GameMappingGeneration.active.is_(True)))
         if current and current.get('cache_signature')==signature:return {'rows':current['rows'],'skipped':True}
@@ -249,14 +251,18 @@ async def refresh_cached_wikidata(factory):
         claims=func.jsonb_build_object(*[part for prop in ('P345','P5794','P9043','P1733')
             for part in (prop,func.coalesce(value['claims'][prop],literal([],type_=JSONB)))])
         compact=func.jsonb_build_object('id',value['id'],'lastrevid',value['lastrevid'],'labels',value['labels'],'claims',claims)
-        payloads=list(await db.scalars(select(compact).select_from(MetadataSnapshot).join(entities, true()).where(
-            MetadataSnapshot.id.in_([row.id for row in headers]))))
+        payloads = (await db.execute(select(compact, MetadataSnapshot.fetched_at)
+            .select_from(MetadataSnapshot).join(entities, true())
+            .where(MetadataSnapshot.id.in_([row.id for row in headers])))).all()
     records={}
-    for item in payloads:
+    for item, fetched_at in payloads:
         record=wiki_record(item)
         if record is None:continue
         previous=records.get(record['id'])
-        if previous is None or (item.get('lastrevid') or 0)>(previous['data'].get('lastrevid') or 0):records[record['id']]=record
+        if previous is None or (item.get('lastrevid') or 0, fetched_at) > (
+                previous['data'].get('lastrevid') or 0, previous['observed_at']):
+            record['observed_at'] = fetched_at
+            records[record['id']] = record
     if not records:return {'rows':0,'skipped':True}
     generation=await begin(factory,'wikidata',observed_at=min(row.fetched_at for row in headers))
     try:

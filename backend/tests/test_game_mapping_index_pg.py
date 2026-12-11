@@ -181,6 +181,34 @@ class MappingIndexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row['value']['claims']['P345'][0]['mainsnak']['datavalue']['value'],'tt1')
         self.assertTrue((await refresh_cached_wikidata(self.Session))['skipped'])
 
+    async def test_cached_wikidata_lookup_uses_the_retained_records_observation_time(self):
+        from core.game_mapping_import import refresh_cached_wikidata
+        from core.game_source_cache import utcnow
+        from test_game_credit_sources import item, claim
+
+        stamp = utcnow()
+        fresh_at = stamp - timedelta(hours=1)
+        older_at = stamp - timedelta(days=3)
+        fresh = item('Q1', 'Fresh', {'P345': [claim('tt1')], 'P9043': [claim('10')]})
+        old = item('Q2', 'Older', {'P345': [claim('tt2')], 'P9043': [claim('20')]})
+        older_revision = {**old, 'lastrevid': old['lastrevid'] - 1}
+        async with self.Session.begin() as db:
+            db.add_all([
+                MetadataSnapshot(provider='wikidata', kind='game_credit_items', external_id='v1:older',
+                    payload={'entities': {'Q1': fresh, 'Q2': old}},
+                    fetched_at=older_at, expires_at=now() + timedelta(days=1)),
+                MetadataSnapshot(provider='wikidata', kind='game_credit_items', external_id='v1:fresh',
+                    payload={'entities': {'Q1': fresh, 'Q2': older_revision}},
+                    fetched_at=fresh_at, expires_at=now() + timedelta(days=1)),
+            ])
+
+        self.assertEqual((await refresh_cached_wikidata(self.Session))['rows'], 2)
+        current = await index.lookup(self.Session, 'wikidata', natives=['Q1', 'Q2'])
+        self.assertEqual([(row['native'], row['observed_at']) for row in current], [('Q1', fresh_at)])
+        discovery = await index.lookup(self.Session, 'wikidata', natives=['Q1', 'Q2'], max_age=timedelta(days=7))
+        self.assertEqual({row['native']: row['observed_at'] for row in discovery}, {'Q1': fresh_at, 'Q2': older_at})
+        self.assertTrue((await refresh_cached_wikidata(self.Session))['skipped'])
+
     async def test_title_rule_upgrade_reuses_positive_candidates_and_refreshes_old_empty_scope_once(self):
         import hashlib
         from core.game_source_cache import GameSourceCache
