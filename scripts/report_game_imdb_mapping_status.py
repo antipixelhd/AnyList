@@ -2,17 +2,17 @@
 import asyncio
 import json
 import os
-import time
-from pathlib import Path
 import sys
+from pathlib import Path
 
+os.environ.setdefault("DATABASE_POOL_SIZE", "2")
+os.environ.setdefault("DATABASE_POOL_OVERFLOW", "1")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-
-from sqlalchemy import func, select
 
 from core.game_imdb_enrichment import JOB, now
 from db import AsyncSessionLocal, engine
 from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
+from sqlalchemy import func, select
 
 
 async def read_status() -> dict:
@@ -25,50 +25,59 @@ async def read_status() -> dict:
                 CatalogueIdentity.namespace == "imdb.title"
             )
         )
-        queued = await db.scalar(
-            select(func.count()).select_from(MetadataSnapshot).where(
-                MetadataSnapshot.provider == "imdb", MetadataSnapshot.kind == JOB,
-                MetadataSnapshot.next_attempt_at.is_not(None),
+        row = (
+            await db.execute(
+                select(
+                    func.count().filter(MetadataSnapshot.next_attempt_at.is_not(None)).label("queued"),
+                    func.count().filter(MetadataSnapshot.error_code == "identity_conflict").label("conflicts"),
+                    func.count().filter(MetadataSnapshot.coverage["state"].astext == "unmapped").label("unmapped"),
+                    func.count().filter(MetadataSnapshot.coverage["state"].astext == "unresolved").label("unresolved"),
+                    func.count().filter(MetadataSnapshot.coverage["state"].astext == "excluded").label("excluded"),
+                    func.count().filter(MetadataSnapshot.coverage["detail_pending"].as_boolean().is_(True)).label("detail_pending"),
+                    func.count().filter(MetadataSnapshot.coverage["principal_generation"].astext.is_not(None)).label("principals_ready"),
+                )
+                .select_from(MetadataSnapshot)
+                .where(MetadataSnapshot.provider == "imdb", MetadataSnapshot.kind == JOB)
             )
-        )
-        conflicts = await db.scalar(
-            select(func.count()).select_from(MetadataSnapshot).where(
-                MetadataSnapshot.provider == "imdb", MetadataSnapshot.kind == JOB,
-                MetadataSnapshot.error_code == "identity_conflict",
-            )
-        )
-        complete = await db.scalar(
-            select(func.count()).select_from(MetadataSnapshot).where(
-                MetadataSnapshot.provider == "imdb", MetadataSnapshot.kind == JOB,
-                MetadataSnapshot.coverage["state"].astext == "unmapped",
-            )
-        )
-        detail = await db.scalar(
-            select(func.count()).select_from(MetadataSnapshot).where(
-                MetadataSnapshot.provider == "imdb", MetadataSnapshot.kind == JOB,
-                MetadataSnapshot.coverage["detail_pending"].as_boolean().is_(True),
-            )
-        )
+        ).one()
+    total_target = int(target or 0)
+    total_bound = int(bound or 0)
+    total_unmapped = int(row.unmapped or 0)
+    total_unresolved = int(row.unresolved or 0)
+    total_excluded = int(row.excluded or 0)
+    total_conflicts = int(row.conflicts or 0)
+    total_queued = int(row.queued or 0)
+    checked = min(total_target, total_bound + total_unmapped + total_unresolved + total_excluded + total_conflicts)
     return {
-        "phase": "scanning" if queued else "complete",
+        "phase": "scanning" if total_queued else "complete",
         "reason": "igdb_imdb_mapping",
         "updated_at": now().isoformat() + "+00:00",
-        "read": int(target or 0), "staged": int(bound or 0), "target": int(target or 0),
-        "pending": int(queued or 0), "available": int(bound or 0),
-        "unmapped": int(complete or 0), "conflicts": int(conflicts or 0),
-        "detail_pending": int(detail or 0),
+        "read": checked,
+        "staged": checked,
+        "target": total_target,
+        "pending": total_queued,
+        "available": total_bound,
+        "unmapped": total_unmapped,
+        "unresolved": total_unresolved,
+        "excluded": total_excluded,
+        "conflicts": total_conflicts,
+        "detail_pending": int(row.detail_pending or 0),
+        "principals_ready": int(row.principals_ready or 0),
     }
 
 
 async def main() -> None:
     path = Path(os.environ.get("MIRROR_STATUS_PATH", "/var/lib/anylist-mirror/worker-status/imdb-mapping.json"))
     interval = max(5, int(os.environ.get("MIRROR_STATUS_INTERVAL", "15")))
-    while True:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(await read_status()), encoding="utf-8")
-        temporary.replace(path)
-        await asyncio.sleep(interval)
+    try:
+        while True:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(await read_status()), encoding="utf-8")
+            temporary.replace(path)
+            await asyncio.sleep(interval)
+    finally:
+        await engine.dispose()
 
 
 if __name__ == "__main__":

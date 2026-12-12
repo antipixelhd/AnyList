@@ -1,36 +1,192 @@
-"""Promote mapped games into the independent IMDb detail worker lane."""
+"""Promote mapped games into the independent IMDb detail and local-principals lane."""
+import argparse
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
 
+_workers = max(1, int(os.environ.get('GAME_IMDB_WORKERS', '2')))
+os.environ.setdefault('DATABASE_POOL_SIZE', str(min(5, _workers + 2)))
+os.environ.setdefault('DATABASE_POOL_OVERFLOW', '2')
+os.environ.setdefault('GAME_IMDB_DETAIL_ONLY', '1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 
-from sqlalchemy import update
+from datetime import timedelta
+
+from core import catalogue
+from core.game_imdb_enrichment import JOB, GameIMDbEnrichment, now
 from db import AsyncSessionLocal, engine
-from models.catalogue import MetadataSnapshot
-from core.game_imdb_enrichment import GameIMDbEnrichment, JOB, now
+from models.catalogue import CatalogueIdentity, MetadataSnapshot
+from models.game_mapping import GameMappingGeneration
+from sqlalchemy import func, or_, select, update
 
 
 async def promote(limit=100):
     async with AsyncSessionLocal() as db:
-        result = await db.execute(update(MetadataSnapshot).where(
-            MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
-            MetadataSnapshot.coverage['state'].astext == 'mapped',
-            MetadataSnapshot.coverage['detail_pending'].as_boolean().is_(True),
-            MetadataSnapshot.next_attempt_at.is_(None),
-        ).values(next_attempt_at=now(), coverage=MetadataSnapshot.coverage.op('-')('detail_pending')))
+        candidates = (
+            select(MetadataSnapshot.id)
+            .where(
+                MetadataSnapshot.provider == 'imdb',
+                MetadataSnapshot.kind == JOB,
+                MetadataSnapshot.coverage['state'].astext == 'mapped',
+                MetadataSnapshot.coverage['detail_pending'].as_boolean().is_(True),
+                MetadataSnapshot.next_attempt_at.is_(None),
+            )
+            .order_by(MetadataSnapshot.id)
+            .limit(limit)
+        )
+        result = await db.execute(
+            update(MetadataSnapshot)
+            .where(MetadataSnapshot.id.in_(candidates))
+            .values(
+                next_attempt_at=now(),
+                coverage=MetadataSnapshot.coverage.op('-')('detail_pending'),
+            )
+        )
         await db.commit()
         return result.rowcount
 
 
+async def publish_local_principals_batch(service: GameIMDbEnrichment, *, limit: int = 200) -> int:
+    """Ingest local IMDb dataset principal credits for bound games with zero HTTP calls."""
+    async with AsyncSessionLocal() as db:
+        generation = await db.scalar(
+            select(GameMappingGeneration.id).where(
+                GameMappingGeneration.source == 'imdb',
+                GameMappingGeneration.active.is_(True),
+                GameMappingGeneration.coverage['principal_credits'].as_boolean().is_(True),
+            )
+        )
+        if not generation:
+            return 0
+        rows = (
+            await db.execute(
+                select(
+                    CatalogueIdentity.entity_id,
+                    CatalogueIdentity.external_id,
+                    CatalogueIdentity.evidence['evidence_revision'].astext,
+                )
+                .outerjoin(
+                    MetadataSnapshot,
+                    (MetadataSnapshot.provider == 'imdb')
+                    & (MetadataSnapshot.kind == JOB)
+                    & (MetadataSnapshot.external_id == func.cast(CatalogueIdentity.entity_id, MetadataSnapshot.external_id.type)),
+                )
+                .where(
+                    CatalogueIdentity.namespace == 'imdb.title',
+                    func.coalesce(CatalogueIdentity.evidence['mapping_state'].astext, 'active') == 'active',
+                    func.coalesce(MetadataSnapshot.coverage['principal_generation'].astext, '') != generation,
+                    or_(MetadataSnapshot.lease_until.is_(None), MetadataSnapshot.lease_until <= now()),
+                )
+                .order_by(CatalogueIdentity.entity_id)
+                .limit(limit)
+            )
+        ).all()
+    if not rows:
+        return 0
+    processed = 0
+    for work_id, title_id, binding_revision in rows:
+        try:
+            async with AsyncSessionLocal() as db:
+                snap = await db.scalar(
+                    select(MetadataSnapshot).where(
+                        MetadataSnapshot.provider == 'imdb',
+                        MetadataSnapshot.kind == JOB,
+                        MetadataSnapshot.external_id == str(work_id),
+                    )
+                )
+                if snap is None:
+                    snap = MetadataSnapshot(
+                        provider='imdb',
+                        kind=JOB,
+                        external_id=str(work_id),
+                        entity_id=work_id,
+                        payload={'state': 'mapped', 'complete': True, 'title_id': title_id},
+                        coverage={'state': 'mapped', 'mapping_complete': True},
+                        fetched_at=now(),
+                    )
+                    db.add(snap)
+                token = f'principals-{work_id}'
+                snap.lease_token = token
+                snap.lease_until = now() + timedelta(minutes=2)
+                await db.commit()
+            await service.publish_principals(work_id, token, title_id, binding_revision)
+            async with AsyncSessionLocal() as db:
+                await db.execute(
+                    update(MetadataSnapshot)
+                    .where(
+                        MetadataSnapshot.provider == 'imdb',
+                        MetadataSnapshot.kind == JOB,
+                        MetadataSnapshot.external_id == str(work_id),
+                        MetadataSnapshot.lease_token == token,
+                    )
+                    .values(
+                        lease_token=None,
+                        lease_until=None,
+                        coverage=MetadataSnapshot.coverage.op('||')({'principal_generation': generation}),
+                    )
+                )
+                await db.commit()
+            processed += 1
+        except catalogue.IdentityConflict:
+            async with AsyncSessionLocal() as db:
+                await db.execute(
+                    update(MetadataSnapshot)
+                    .where(
+                        MetadataSnapshot.provider == 'imdb',
+                        MetadataSnapshot.kind == JOB,
+                        MetadataSnapshot.external_id == str(work_id),
+                    )
+                    .values(
+                        lease_token=None,
+                        lease_until=None,
+                        coverage=MetadataSnapshot.coverage.op('||')({'principal_generation': generation}),
+                    )
+                )
+                await db.commit()
+    return processed
+
+
 async def main():
-    service = GameIMDbEnrichment(AsyncSessionLocal, page_budget=1)
-    while True:
-        await promote()
-        worked = await service.tick()
-        if not worked:
-            await asyncio.sleep(float(os.environ.get('GAME_IMDB_IDLE_SLEEP', '2')))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        '--principals-only',
+        action='store_true',
+        default=os.environ.get('GAME_IMDB_PRINCIPALS_ONLY') == '1',
+        help='Ingest local IMDb dataset principal credits without live IMDb GraphQL calls',
+    )
+    parser.add_argument('--once', action='store_true', help='Drain available local principals and exit')
+    parser.add_argument('--batch-size', type=int, default=200)
+    args = parser.parse_args()
+
+    service = GameIMDbEnrichment(
+        AsyncSessionLocal,
+        page_budget=max(1, int(os.environ.get('GAME_IMDB_PAGE_BUDGET', '1'))),
+        mapping_only=False,
+        detail_only=True,
+    )
+    try:
+        if args.principals_only:
+            total = 0
+            while True:
+                count = await publish_local_principals_batch(service, limit=max(10, args.batch_size))
+                total += count
+                if count:
+                    print(json.dumps({'phase': 'principals_batch', 'batch': count, 'total': total}), flush=True)
+                    continue
+                if args.once:
+                    print(json.dumps({'phase': 'principals_complete', 'total': total}), flush=True)
+                    return
+                await asyncio.sleep(float(os.environ.get('GAME_IMDB_IDLE_SLEEP', '15')))
+
+        while True:
+            await promote(max(1, int(os.environ.get('GAME_IMDB_PROMOTE_LIMIT', '100'))))
+            worked = await service.tick()
+            if not worked:
+                await asyncio.sleep(float(os.environ.get('GAME_IMDB_IDLE_SLEEP', '2')))
+    finally:
+        await engine.dispose()
 
 
 if __name__ == '__main__':

@@ -1,0 +1,959 @@
+"""Fast evidence-backed IGDB-to-IMDb mapping against a complete local IGDB mirror."""
+import asyncio
+import json
+import logging
+import re
+import sqlite3
+import uuid
+from collections import Counter
+from datetime import timedelta, timezone
+from pathlib import Path
+
+from sqlalchemy import func, select, text
+from sqlalchemy.dialects.postgresql import insert
+
+from core import catalogue
+from core.config import settings
+from core.enrichment_retry import content_recheck, requested_coverage
+from core.game_imdb_bindings import BINDING_REVISION
+from core.game_imdb_discovery_source import project_game
+from core.game_imdb_enrichment import CREDIT_OBSERVATION, JOB, now
+from core.game_imdb_mapping import game_mapping
+from core.game_imdb_snapshot import title_header
+from core.game_mapping_policy import corroboration_useful
+from core.game_title_match import (
+    VERSION as MATCHER_VERSION,
+    decide,
+    spelling,
+    title_formats,
+    valid_binding_evidence,
+)
+from core.game_types import CREDIT_CHILDREN, capabilities, igdb_game_class, mobile_only
+from core.game_version_scope import VERSION as SCOPE_VERSION, predates_version
+from core.game_work import Priority, job_key
+from core.wikidata_claims import best_claims, qualified, snak_value
+from models.catalogue import CatalogueIdentity, MetadataSnapshot
+from models.game_mapping import GameMappingGeneration, GameMappingReference
+from models.game_runner import GameWorkDemand
+
+log = logging.getLogger(__name__)
+
+COMPACT_FIELDS = (
+    'id', 'name', 'slug', 'alternative_names', 'first_release_date', 'release_dates',
+    'game_type', 'version_parent', 'parent_game', 'websites', 'external_games',
+    'involved_companies', 'platforms', 'ports', 'genres', 'cover', 'remakes', 'remasters',
+)
+ANNUAL_RE = re.compile(r'(.+?)\s+(?:\(([0-9]{4})\)|([0-9]{4}))\Z')
+EPISODE_RE = re.compile(r'^(.*?)(?::\s*|\s+[-–—]\s+)(episode\s+(?:[0-9]+|[a-z]+))\s*\Z', re.IGNORECASE)
+
+
+def _compact_igdb(raw: dict) -> dict:
+    return {field: raw[field] for field in COMPACT_FIELDS if field in raw}
+
+
+def _igdb_names(raw: dict) -> list[str]:
+    names = []
+    if isinstance(raw.get('name'), str) and raw['name'].strip():
+        names.append(raw['name'])
+    for alt in raw.get('alternative_names') or []:
+        if isinstance(alt, dict) and isinstance(alt.get('name'), str) and alt['name'].strip():
+            names.append(alt['name'])
+    return names
+
+
+def _is_sport(raw: dict) -> bool:
+    return any(isinstance(g, dict) and g.get('name') == 'Sport' for g in raw.get('genres') or [])
+
+
+class LocalIGDBMirror:
+    """In-memory indexed view of a complete local IGDB capture SQLite database."""
+
+    def __init__(self, sqlite_path: str | Path):
+        self.path = Path(sqlite_path)
+        self.games: dict[int, dict] = {}
+        self.by_spelling: dict[str, set[int]] = {}
+        self.by_format: dict[str, set[int]] = {}
+        self.by_parent_spelling: dict[str, set[int]] = {}
+        self.by_parent_format: dict[str, set[int]] = {}
+        self.sports_by_base_format: dict[str, set[int]] = {}
+
+    def load(self) -> int:
+        uri = self.path.resolve().as_uri() + '?mode=ro'
+        conn = sqlite3.connect(uri, uri=True, timeout=5)
+        try:
+            for gid, facts_str in conn.execute('SELECT id, facts FROM games'):
+                raw = _compact_igdb(json.loads(facts_str))
+                self.games[gid] = raw
+                for name in _igdb_names(raw):
+                    sp = spelling(name)
+                    if sp:
+                        self.by_spelling.setdefault(sp, set()).add(gid)
+                    for fmt in title_formats(name):
+                        self.by_format.setdefault(fmt, set()).add(gid)
+                kind = igdb_game_class(raw)
+                if kind in CREDIT_CHILDREN:
+                    parent = raw.get('parent_game')
+                    if isinstance(parent, dict) and isinstance(parent.get('name'), str):
+                        psp = spelling(parent['name'])
+                        if psp:
+                            self.by_parent_spelling.setdefault(psp, set()).add(gid)
+                        if kind == 'episode':
+                            for fmt in title_formats(parent['name']):
+                                self.by_parent_format.setdefault(fmt, set()).add(gid)
+                if kind == 'game' and not raw.get('parent_game') and not raw.get('version_parent') and _is_sport(raw):
+                    m = ANNUAL_RE.fullmatch(raw.get('name', ''))
+                    if m:
+                        for fmt in title_formats(m[1]):
+                            self.sports_by_base_format.setdefault(fmt, set()).add(gid)
+        finally:
+            conn.close()
+        return len(self.games)
+
+    def candidates_for_title(self, imdb_title: dict) -> list[dict]:
+        names = [imdb_title.get('title', ''), *(imdb_title.get('aliases') or [])]
+        ids: set[int] = set()
+        for name in names:
+            if not isinstance(name, str) or not name.strip():
+                continue
+            sp = spelling(name)
+            if sp and sp in self.by_spelling:
+                ids.update(self.by_spelling[sp])
+            for fmt in title_formats(name):
+                if fmt in self.by_format:
+                    ids.update(self.by_format[fmt])
+                if fmt in self.sports_by_base_format:
+                    ids.update(self.sports_by_base_format[fmt])
+        primary = imdb_title.get('title', '')
+        if isinstance(primary, str):
+            if ':' in primary:
+                psp = spelling(primary.split(':', 1)[0])
+                if psp in self.by_parent_spelling:
+                    ids.update(self.by_parent_spelling[psp])
+            ep = EPISODE_RE.fullmatch(primary)
+            if ep:
+                for fmt in title_formats(ep[1]):
+                    if fmt in self.by_parent_format:
+                        ids.update(self.by_parent_format[fmt])
+        return [self.games[gid] for gid in sorted(ids)]
+
+
+class LocalReferenceIndex:
+    """In-memory index of active PostgreSQL IMDb and Wikidata reference generations."""
+
+    def __init__(self):
+        self.imdb_generation: str | None = None
+        self.imdb_observed_at: str | None = None
+        self.imdb_by_id: dict[str, dict] = {}
+        self.imdb_by_spelling: dict[str, list[str]] = {}
+        self.imdb_by_format: dict[str, list[str]] = {}
+        self.imdb_by_colon_prefix: dict[str, list[str]] = {}
+        self.imdb_by_ep_prefix_format: dict[str, list[str]] = {}
+
+        self.wiki_generation: str | None = None
+        self.wiki_observed_at: str | None = None
+        self.wiki_is_complete: bool = False
+        self.wiki_by_igdb_id: dict[int, list[dict]] = {}
+        self.wiki_by_slug: dict[str, list[dict]] = {}
+
+    async def load(self, sessions) -> dict:
+        stamp = now()
+        async with sessions() as db:
+            imdb_gen = (
+                await db.execute(
+                    select(GameMappingGeneration.id, GameMappingGeneration.observed_at).where(
+                        GameMappingGeneration.source == 'imdb',
+                        GameMappingGeneration.active.is_(True),
+                        GameMappingGeneration.observed_at >= stamp - timedelta(days=2),
+                    )
+                )
+            ).one_or_none()
+            if not imdb_gen:
+                raise RuntimeError('No fresh active IMDb mapping generation found (observed within 2 days)')
+            self.imdb_generation = imdb_gen.id
+            self.imdb_observed_at = imdb_gen.observed_at.isoformat()
+
+            stream = await db.stream(
+                select(
+                    GameMappingReference.native,
+                    GameMappingReference.title,
+                    GameMappingReference.year,
+                    GameMappingReference.names,
+                    GameMappingReference.data['value']['aliases'].label('aliases'),
+                ).where(
+                    GameMappingReference.generation == imdb_gen.id,
+                    GameMappingReference.native.startswith('tt'),
+                )
+            )
+            async for batch in stream.partitions(5000):
+                for native, title, year, names, aliases in batch:
+                    alias_list = aliases if isinstance(aliases, list) else []
+                    val = {'id': native, 'title': title, 'year': year, 'aliases': alias_list}
+                    self.imdb_by_id[native] = val
+                    for sp in names or []:
+                        self.imdb_by_spelling.setdefault(sp, []).append(native)
+                    seen_fmt = set()
+                    for label in (title, *alias_list):
+                        if not isinstance(label, str) or not label.strip():
+                            continue
+                        for fmt in title_formats(label):
+                            if fmt not in seen_fmt:
+                                seen_fmt.add(fmt)
+                                self.imdb_by_format.setdefault(fmt, []).append(native)
+                    if isinstance(title, str):
+                        if ':' in title:
+                            psp = spelling(title.split(':', 1)[0])
+                            if psp:
+                                self.imdb_by_colon_prefix.setdefault(psp, []).append(native)
+                        ep = EPISODE_RE.fullmatch(title)
+                        if ep:
+                            for fmt in title_formats(ep[1]):
+                                self.imdb_by_ep_prefix_format.setdefault(fmt, []).append(native)
+
+            wiki_gen = (
+                await db.execute(
+                    select(
+                        GameMappingGeneration.id,
+                        GameMappingGeneration.observed_at,
+                        GameMappingGeneration.coverage,
+                    ).where(
+                        GameMappingGeneration.source == 'wikidata',
+                        GameMappingGeneration.active.is_(True),
+                    )
+                )
+            ).one_or_none()
+            if wiki_gen:
+                self.wiki_generation = wiki_gen.id
+                self.wiki_observed_at = wiki_gen.observed_at.isoformat()
+                scope = (wiki_gen.coverage or {}).get('scope')
+                self.wiki_is_complete = bool(
+                    scope in ('complete_wikidata_dump', 'complete_wikidata_game_links')
+                    and wiki_gen.observed_at >= stamp - timedelta(days=7)
+                )
+                wstream = await db.stream(
+                    select(
+                        GameMappingReference.igdb_ids,
+                        GameMappingReference.data['value'].label('value'),
+                    ).where(GameMappingReference.generation == wiki_gen.id)
+                )
+                async for batch in wstream.partitions(2000):
+                    for igdb_ids, value in batch:
+                        if not isinstance(value, dict):
+                            continue
+                        for gid in igdb_ids or []:
+                            self.wiki_by_igdb_id.setdefault(int(gid), []).append(value)
+                        for row in best_claims(value, 'P5794'):
+                            slug = snak_value(row.get('mainsnak'))
+                            if isinstance(slug, str) and slug:
+                                self.wiki_by_slug.setdefault(slug, []).append(value)
+
+        return {
+            'imdb_generation': self.imdb_generation,
+            'imdb_titles': len(self.imdb_by_id),
+            'wiki_generation': self.wiki_generation,
+            'wiki_is_complete': self.wiki_is_complete,
+            'wiki_igdb_ids': len(self.wiki_by_igdb_id),
+            'wiki_slugs': len(self.wiki_by_slug),
+        }
+
+    def candidate_imdb_ids(self, raw: dict) -> list[str]:
+        hits: set[str] = set()
+        for name in _igdb_names(raw):
+            sp = spelling(name)
+            if sp and sp in self.imdb_by_spelling:
+                hits.update(self.imdb_by_spelling[sp])
+            for fmt in title_formats(name):
+                if fmt in self.imdb_by_format:
+                    hits.update(self.imdb_by_format[fmt])
+        kind = igdb_game_class(raw)
+        if kind in CREDIT_CHILDREN:
+            parent = raw.get('parent_game')
+            if isinstance(parent, dict) and isinstance(parent.get('name'), str):
+                psp = spelling(parent['name'])
+                if psp in self.imdb_by_colon_prefix:
+                    hits.update(self.imdb_by_colon_prefix[psp])
+                if kind == 'episode':
+                    for fmt in title_formats(parent['name']):
+                        if fmt in self.imdb_by_ep_prefix_format:
+                            hits.update(self.imdb_by_ep_prefix_format[fmt])
+        if kind == 'game' and not raw.get('parent_game') and not raw.get('version_parent') and _is_sport(raw):
+            m = ANNUAL_RE.fullmatch(raw.get('name', ''))
+            if m:
+                for fmt in title_formats(m[1]):
+                    if fmt in self.imdb_by_format:
+                        hits.update(self.imdb_by_format[fmt])
+        return sorted(hits)
+
+    def wikidata_for_game(self, igdb_id: int, slug: str | None) -> list[dict]:
+        seen = {}
+        for item in self.wiki_by_igdb_id.get(igdb_id, ()):
+            seen[item['id']] = item
+        if slug:
+            for item in self.wiki_by_slug.get(slug, ()):
+                seen[item['id']] = item
+        return list(seen.values())
+
+
+def _build_evidence(source: str, title_id: str, native: str, base_evidence: dict) -> dict:
+    dependencies = [f'imdb:{title_id}', f'igdb:{native}']
+    if item := (base_evidence.get('wikidata') or {}).get('wikidata_id'):
+        dependencies.append(f'wikidata:{item}')
+    proof = base_evidence.get('matching') or {}
+    for name in [(proof.get('imdb') or {}).get('title'), *(proof.get('imdb') or {}).get('aliases', [])]:
+        if spelling(name):
+            dependencies.extend([f'imdb-name:{spelling(name)}', f'igdb-name:{spelling(name)}'])
+    dependencies.extend(proof.get('dependencies', []))
+    return {
+        **base_evidence,
+        'mapping_state': 'active',
+        'matcher_version': MATCHER_VERSION,
+        'version_scope_policy': SCOPE_VERSION,
+        'evidence_revision': uuid.uuid4().hex,
+        'dependencies': sorted(set([*dependencies, *base_evidence.get('dependencies', [])])),
+    }
+
+
+def _evaluate_game(
+    work_id: int,
+    native: str,
+    slug: str | None,
+    attrs: dict,
+    updated_at,
+    created_at,
+    valid_child_parent: bool,
+    mirror: LocalIGDBMirror,
+    refs: LocalReferenceIndex,
+) -> tuple[str, dict]:
+    """Pure CPU evaluation of one unbound game against complete local mirror & references."""
+    if not (capabilities(attrs).searchable or valid_child_parent):
+        if not mobile_only(attrs) and attrs.get('game_class', 'unknown') in CREDIT_CHILDREN | {'unknown'}:
+            return 'skip_retry', {}
+        return 'excluded', {}
+
+    igdb_int = int(native)
+    wiki_status = 'unmapped'
+    wiki_mappings = []
+    if refs.wiki_is_complete:
+        wiki_items = refs.wikidata_for_game(igdb_int, slug)
+        if wiki_items:
+            mappings = [game_mapping(raw, native, slug) for raw in wiki_items]
+            canonical = {raw['id'] for raw in wiki_items}
+            titles = {row['imdb_id'] for row in mappings if row['status'] == 'verified'}
+            if len(canonical) != 1 or any(row['status'] == 'conflict' for row in mappings) or len(titles) > 1:
+                wiki_status = 'conflict'
+                wiki_mappings = mappings
+            elif not titles:
+                wiki_status = 'unmapped'
+                wiki_mappings = mappings
+            elif any(row['status'] != 'verified' for row in mappings):
+                wiki_status = 'conflict'
+                wiki_mappings = mappings
+            else:
+                mapped = mappings[0]
+                title_id = mapped['imdb_id']
+                imdb_rec = refs.imdb_by_id.get(title_id)
+                if not imdb_rec:
+                    return 'needs_live', {'reason': 'wikidata_title_outside_dataset'}
+                header = title_header(imdb_rec)
+                if predates_version(header, attrs):
+                    return 'needs_live', {'reason': 'predates_version'}
+                evidence = _build_evidence(
+                    'wikidata',
+                    title_id,
+                    native,
+                    {
+                        'title_type': 'videoGame',
+                        'igdb_id': native,
+                        'wikidata': {
+                            **mapped['evidence'],
+                            'support': {
+                                'check_wikidata_generation': True,
+                                'wikidata_generation': refs.wiki_generation,
+                                'wiki_snapshots': [],
+                            },
+                        },
+                        'mapping_fetched_at': refs.wiki_observed_at,
+                        'identity_fetched_at': refs.imdb_observed_at,
+                        'imdb_identity': header,
+                    },
+                )
+                return 'bind', {'source': 'wikidata', 'title_id': title_id, 'evidence': evidence}
+
+    # Reverse lookup via local IGDB mirror + local IMDb generation
+    raw = mirror.games.get(igdb_int)
+    if raw is None:
+        return 'needs_live', {'reason': 'missing_from_igdb_mirror'}
+
+    candidate_ids = refs.candidate_imdb_ids(raw)
+    if len(candidate_ids) >= 101:
+        return 'unresolved', {'reason': 'incomplete_candidates'}
+
+    raw_names = _igdb_names(raw)
+    local_revision = updated_at.isoformat()
+
+    if not candidate_ids:
+        if wiki_status == 'conflict':
+            return 'conflict', {}
+        if not refs.wiki_is_complete:
+            return 'needs_live', {'reason': 'wiki_not_complete'}
+        miss = {
+            'dataset_generation': refs.imdb_generation,
+            'local_revision': local_revision,
+            'names': sorted({spelling(n) for n in raw_names if spelling(n)}),
+        }
+        return 'unmapped', {'checked_no_connection': True, 'local_miss': miss, 'native': native}
+
+    accepted = []
+    possible = []
+    uncertain = False
+    for tid in candidate_ids:
+        t_val = refs.imdb_by_id[tid]
+        decision = decide(
+            t_val,
+            [raw],
+            complete=True,
+            branches=[{'kind': 'local_imdb_index', 'generation': refs.imdb_generation, 'complete': True}],
+        )
+        if decision['status'] == 'verified':
+            accepted.append((t_val, decision))
+        elif decision['evidence']['candidates']:
+            possible.append((t_val, decision))
+            if t_val.get('year') is None or not decision['evidence']['candidates'][0]['years']:
+                uncertain = True
+
+    if not accepted and len(possible) == 1:
+        accepted = possible
+        uncertain = False
+
+    if len(accepted) != 1 or uncertain:
+        checked_no_connection = refs.wiki_is_complete and wiki_status == 'unmapped' and not accepted and not possible
+        miss = None
+        if checked_no_connection:
+            miss = {
+                'dataset_generation': refs.imdb_generation,
+                'local_revision': local_revision,
+                'names': sorted({spelling(n) for n in raw_names if spelling(n)}),
+            }
+        state = 'unresolved' if (accepted or uncertain) else ('conflict' if wiki_status == 'conflict' else 'unmapped')
+        return state, {'checked_no_connection': checked_no_connection, 'local_miss': miss, 'native': native}
+
+    t_val, _ = accepted[0]
+    title_id = t_val['id']
+
+    for mapping in wiki_mappings:
+        claims = {snak_value(row.get('mainsnak')) for row in mapping.get('evidence', {}).get('P345', [])} - {None}
+        if claims and claims != {title_id}:
+            return ('conflict' if wiki_status == 'conflict' else 'unresolved'), {}
+
+    header = title_header(t_val)
+    current_title = {
+        **t_val,
+        'id': title_id,
+        'title': header['titleText']['text'],
+        'year': (header.get('releaseYear') or {}).get('year'),
+    }
+    igdb_candidates = mirror.candidates_for_title(current_title)
+    proof = decide(
+        current_title,
+        igdb_candidates,
+        complete=True,
+        branches=[{'kind': 'local_igdb_mirror', 'complete': True}],
+    )
+    if proof['status'] == 'unresolved' and corroboration_useful(proof):
+        return 'needs_live', {'reason': 'corroboration_useful', 'title_id': title_id}
+    if proof['status'] != 'verified' or str(proof['igdb_id']) != native:
+        return 'unresolved', {'reason': 'changed_imdb_identity'}
+
+    if wiki_status == 'conflict':
+        scope = {igdb_int, *[row['id'] for row in proof['evidence'].get('rename_scope', [])]}
+        slugs = {row.get('slug') for row in igdb_candidates if row['id'] in scope} - {None}
+        if not wiki_mappings:
+            return 'conflict', {}
+        for mapping in wiki_mappings:
+            ev = mapping.get('evidence', {})
+            ids = [snak_value(row.get('mainsnak')) for row in ev.get('P9043', [])]
+            ids.extend(value for row in ev.get('P5794', []) for value in qualified(row, 'P9043'))
+            names_p = [snak_value(row.get('mainsnak')) for row in ev.get('P5794', [])]
+            if not ids and not names_p:
+                return 'conflict', {}
+            if any(not isinstance(value, str) or not value.isdigit() or int(value) not in scope for value in ids):
+                return 'conflict', {}
+            if not ids and any(value not in slugs for value in names_p):
+                return 'conflict', {}
+
+    games_map = {row['id']: row for row in igdb_candidates}
+    parent = raw.get('parent_game')
+    if igdb_game_class(raw) in CREDIT_CHILDREN and isinstance(parent, dict) and parent.get('id') not in games_map:
+        parent_raw = mirror.games.get(parent['id'])
+        if parent_raw:
+            games_map[parent['id']] = parent_raw
+    projected = project_game(title_id, raw, games_map, proof['evidence'])
+    if projected['status'] != 'verified':
+        return projected['status'], {'reason': projected.get('reason')}
+
+    scope_names = sorted({spelling(n) for n in [current_title['title'], *current_title.get('aliases', [])] if spelling(n)})
+    proof['evidence'].update(
+        direction='igdb_to_imdb',
+        support={
+            'check_wikidata_generation': True,
+            'wikidata_generation': refs.wiki_generation,
+            'wiki_snapshots': [],
+            'imdb_generation': refs.imdb_generation,
+            'snapshots': [],
+        },
+        dependencies=[
+            f'wikidata-imdb:{title_id}',
+            *[f'igdb-name:{name}' for name in scope_names],
+            *[
+                f'wikidata:{m["evidence"]["wikidata_id"]}'
+                for m in wiki_mappings
+                if m.get('evidence', {}).get('wikidata_id')
+            ],
+        ],
+    )
+    evidence = _build_evidence(
+        'matched',
+        title_id,
+        native,
+        {
+            'title_type': 'videoGame',
+            'igdb_id': native,
+            'matching': proof['evidence'],
+            'imdb_identity': header,
+            'identity_fetched_at': refs.imdb_observed_at,
+        },
+    )
+    if not valid_binding_evidence(evidence, title_id):
+        return 'unresolved', {'reason': 'invalid_evidence'}
+    return 'bind', {'source': 'matched', 'title_id': title_id, 'evidence': evidence}
+
+
+async def _flush_bindings(sessions, batch: list[tuple[int, str, str, dict]], stats: Counter):
+    if not batch:
+        return
+    stamp = now()
+    expires = stamp + timedelta(days=30)
+    work_ids = [w for w, _, _, _ in batch]
+    title_ids = [t for _, _, t, _ in batch]
+    async with sessions() as db:
+        await catalogue.write_lock(db)
+        existing_works = set(
+            await db.scalars(
+                select(CatalogueIdentity.entity_id).where(
+                    CatalogueIdentity.namespace == 'imdb.title',
+                    CatalogueIdentity.entity_id.in_(work_ids),
+                )
+            )
+        )
+        existing_titles = set(
+            await db.scalars(
+                select(CatalogueIdentity.external_id).where(
+                    CatalogueIdentity.namespace == 'imdb.title',
+                    CatalogueIdentity.external_id.in_(title_ids),
+                )
+            )
+        )
+        ident_rows = []
+        snap_rows = []
+        seen_works = set(existing_works)
+        seen_titles = set(existing_titles)
+        for work_id, source, title_id, evidence in batch:
+            if work_id in seen_works:
+                stats['skipped_already_bound'] += 1
+                continue
+            if title_id in seen_titles:
+                stats['title_collision'] += 1
+                snap_rows.append({
+                    'provider': 'imdb',
+                    'kind': JOB,
+                    'external_id': str(work_id),
+                    'entity_id': work_id,
+                    'payload': {'state': 'conflict', 'complete': False},
+                    'coverage': {'state': 'conflict', 'complete': False, 'retry_mode': 'on_demand'},
+                    'lease_token': None,
+                    'lease_until': None,
+                    'next_attempt_at': None,
+                    'error_code': 'identity_conflict',
+                    'attempts': 0,
+                    'fetched_at': stamp,
+                    'expires_at': stamp + timedelta(days=30),
+                })
+                continue
+            seen_works.add(work_id)
+            seen_titles.add(title_id)
+            ident_rows.append({
+                'entity_id': work_id,
+                'namespace': 'imdb.title',
+                'external_id': title_id,
+                'source': source,
+                'evidence': evidence,
+                'created_at': stamp,
+            })
+            snap_rows.append({
+                'provider': 'imdb',
+                'kind': JOB,
+                'external_id': str(work_id),
+                'entity_id': work_id,
+                'payload': {'state': 'mapped', 'complete': True, 'title_id': title_id},
+                'coverage': {'state': 'mapped', 'mapping_complete': True, 'detail_pending': True},
+                'lease_token': None,
+                'lease_until': None,
+                'next_attempt_at': None,
+                'error_code': None,
+                'attempts': 0,
+                'fetched_at': stamp,
+                'expires_at': expires,
+            })
+            stats[f'bound_{source}'] += 1
+        if ident_rows:
+            await db.execute(insert(CatalogueIdentity).values(ident_rows).on_conflict_do_nothing())
+            version = {'revision': uuid.uuid4().hex}
+            await db.execute(
+                insert(MetadataSnapshot)
+                .values(
+                    provider='imdb',
+                    kind=BINDING_REVISION,
+                    external_id='current',
+                    coverage=version,
+                    fetched_at=stamp,
+                )
+                .on_conflict_do_update(
+                    constraint='uq_catalogue_snapshot',
+                    set_={'coverage': version, 'fetched_at': stamp},
+                )
+            )
+        if snap_rows:
+            stmt = insert(MetadataSnapshot).values(snap_rows)
+            await db.execute(
+                stmt.on_conflict_do_update(
+                    constraint='uq_catalogue_snapshot',
+                    set_={
+                        'payload': stmt.excluded.payload,
+                        'coverage': stmt.excluded.coverage,
+                        'lease_token': None,
+                        'lease_until': None,
+                        'next_attempt_at': None,
+                        'error_code': stmt.excluded.error_code,
+                        'attempts': 0,
+                        'fetched_at': stamp,
+                        'expires_at': stmt.excluded.expires_at,
+                    },
+                )
+            )
+        await db.commit()
+
+
+async def _flush_outcomes(sessions, batch: list[dict], obs_updates: list[tuple[int, dict]]):
+    if not batch and not obs_updates:
+        return
+    async with sessions() as db:
+        if batch:
+            stmt = insert(MetadataSnapshot).values(batch)
+            await db.execute(
+                stmt.on_conflict_do_update(
+                    constraint='uq_catalogue_snapshot',
+                    set_={
+                        'payload': stmt.excluded.payload,
+                        'coverage': stmt.excluded.coverage,
+                        'lease_token': None,
+                        'lease_until': None,
+                        'next_attempt_at': None,
+                        'error_code': None,
+                        'attempts': 0,
+                        'fetched_at': stmt.excluded.fetched_at,
+                        'expires_at': stmt.excluded.expires_at,
+                    },
+                    where=func.coalesce(MetadataSnapshot.coverage['state'].astext, '').not_in(('mapped', 'complete')),
+                )
+            )
+        if obs_updates:
+            await db.execute(
+                text(
+                    """
+                    UPDATE catalogue_entities AS e
+                    SET game_refresh_observations = coalesce(e.game_refresh_observations, '{}'::jsonb) || v.obs
+                    FROM (
+                        SELECT (elem->>'id')::int AS id, (elem->'obs')::jsonb AS obs
+                        FROM jsonb_array_elements(CAST(:rows AS jsonb)) AS elem
+                    ) AS v
+                    WHERE e.id = v.id
+                    """
+                ),
+                {'rows': json.dumps([{'id': wid, 'obs': {CREDIT_OBSERVATION: obs}} for wid, obs in obs_updates])},
+            )
+        await db.commit()
+
+
+async def _flush_live_queue(sessions, work_ids: list[int]):
+    if not work_ids:
+        return
+    stamp = now()
+    demand_until = stamp + timedelta(seconds=30)
+    req_cov = requested_coverage(stamp)
+    async with sessions() as db:
+        demand_rows = [
+            {
+                'key': job_key('imdb', JOB, wid),
+                'origin': int(Priority.FINISH),
+                'priority': int(Priority.FINISH),
+                'owner': 'system',
+                'active_until': demand_until,
+            }
+            for wid in work_ids
+        ]
+        d_stmt = insert(GameWorkDemand).values(demand_rows)
+        await db.execute(
+            d_stmt.on_conflict_do_update(
+                index_elements=['key'],
+                set_={
+                    'origin': func.least(GameWorkDemand.origin, d_stmt.excluded.origin),
+                    'priority': func.least(GameWorkDemand.priority, d_stmt.excluded.priority),
+                    'active_until': func.greatest(GameWorkDemand.active_until, d_stmt.excluded.active_until),
+                },
+            )
+        )
+        snap_rows = [
+            {
+                'provider': 'imdb',
+                'kind': JOB,
+                'external_id': str(wid),
+                'entity_id': wid,
+                'next_attempt_at': stamp,
+                'coverage': req_cov,
+            }
+            for wid in work_ids
+        ]
+        s_stmt = insert(MetadataSnapshot).values(snap_rows)
+        await db.execute(
+            s_stmt.on_conflict_do_update(
+                constraint='uq_catalogue_snapshot',
+                set_={
+                    'next_attempt_at': stamp,
+                    'lease_token': None,
+                    'lease_until': None,
+                    'error_code': None,
+                    'coverage': MetadataSnapshot.coverage.op('||')(req_cov),
+                },
+                where=func.coalesce(MetadataSnapshot.coverage['state'].astext, '') != 'mapped',
+            )
+        )
+        await db.commit()
+
+
+async def run_local_mirror_pass(
+    sessions,
+    mirror_path: str | Path,
+    *,
+    bind_batch_size: int = 250,
+    outcome_batch_size: int = 2000,
+    on_progress=None,
+) -> dict:
+    """Map every unbound IGDB game in PostgreSQL against the complete local mirror & indexes."""
+    mirror = LocalIGDBMirror(mirror_path)
+    mirror_count = await asyncio.to_thread(mirror.load)
+    refs = LocalReferenceIndex()
+    ref_summary = await refs.load(sessions)
+
+    # Pre-load valid child->parent game map and already-bound imdb.title set
+    async with sessions() as db:
+        claimed_titles = set(
+            await db.scalars(
+                select(CatalogueIdentity.external_id).where(CatalogueIdentity.namespace == 'imdb.title')
+            )
+        )
+        # Pre-compute child works that have exactly 1 active parent in INDEPENDENT - {'port'}
+        parent_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT r.source_id, count(*) AS cnt,
+                           bool_and(p.kind = 'game' AND p.attributes->>'game_class' IN ('game','remake','remaster','expanded_game','standalone_expansion')) AS ok
+                    FROM catalogue_relationships r
+                    JOIN catalogue_entities s ON s.id = r.source_id
+                    JOIN catalogue_entities p ON p.id = r.target_id
+                    WHERE s.kind = 'game'
+                      AND s.attributes->>'game_class' IN ('dlc','expansion','standalone_expansion','episode')
+                      AND r.relation = s.attributes->>'game_class'
+                      AND coalesce(r.attributes->>'source_active', 'true') <> 'false'
+                    GROUP BY r.source_id
+                    """
+                )
+            )
+        ).all()
+        valid_children = {int(row[0]) for row in parent_rows if row[1] == 1 and row[2]}
+
+    stats = Counter()
+    bind_batch = []
+    outcome_batch = []
+    obs_updates = []
+    live_batch = []
+    stamp = now()
+    cursor = 0
+    scan_size = 5000
+
+    while True:
+        async with sessions() as db:
+            rows = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT e.id, e.attributes, e.updated_at, e.created_at,
+                               array_agg(ci.external_id) AS igdb_ids,
+                               (SELECT s.coverage->>'dataset_generation'
+                                FROM catalogue_metadata_snapshots s
+                                WHERE s.provider='imdb' AND s.kind='game_credit_job' AND s.external_id = e.id::text
+                                  AND s.coverage->>'state' = 'unmapped'
+                                  AND s.next_attempt_at IS NULL
+                                  AND s.expires_at > :stamp
+                                LIMIT 1) AS settled_gen,
+                               (SELECT s.coverage->>'wiki_generation'
+                                FROM catalogue_metadata_snapshots s
+                                WHERE s.provider='imdb' AND s.kind='game_credit_job' AND s.external_id = e.id::text
+                                  AND s.coverage->>'state' = 'unmapped'
+                                  AND s.next_attempt_at IS NULL
+                                  AND s.expires_at > :stamp
+                                LIMIT 1) AS settled_wiki
+                        FROM catalogue_entities e
+                        JOIN catalogue_identities ci ON ci.entity_id = e.id AND ci.namespace = 'igdb.game'
+                        WHERE e.kind = 'game'
+                          AND e.id > :cursor
+                          AND NOT EXISTS (
+                              SELECT 1 FROM catalogue_identities i2
+                              WHERE i2.entity_id = e.id AND i2.namespace = 'imdb.title'
+                          )
+                        GROUP BY e.id
+                        ORDER BY e.id
+                        LIMIT :lim
+                        """
+                    ),
+                    {'cursor': cursor, 'lim': scan_size, 'stamp': stamp},
+                )
+            ).all()
+        if not rows:
+            break
+        cursor = int(rows[-1][0])
+
+        for work_id, attrs, updated_at, created_at, igdb_ids, settled_gen, settled_wiki in rows:
+            stats['scanned'] += 1
+            attrs = attrs or {}
+            if settled_gen == refs.imdb_generation and (
+                not refs.wiki_is_complete or settled_wiki == refs.wiki_generation
+            ):
+                stats['already_settled'] += 1
+                continue
+            native_set = set(igdb_ids or [])
+            primary = attrs.get('igdb_id')
+            if primary is not None and str(primary) in native_set:
+                native_set = {str(primary)}
+            if len(native_set) != 1:
+                stats['multi_igdb_root'] += 1
+                live_batch.append(work_id)
+                continue
+            native = next(iter(native_set))
+            slug = attrs.get('slug') or attrs.get('igdb_slug')
+            is_valid_child = (
+                not mobile_only(attrs)
+                and attrs.get('game_class') in CREDIT_CHILDREN
+                and work_id in valid_children
+            )
+            action, info = _evaluate_game(
+                work_id, native, slug, attrs, updated_at, created_at, is_valid_child, mirror, refs
+            )
+            if action == 'bind':
+                title_id = info['title_id']
+                if title_id in claimed_titles:
+                    stats['title_collision'] += 1
+                    outcome_batch.append({
+                        'provider': 'imdb',
+                        'kind': JOB,
+                        'external_id': str(work_id),
+                        'entity_id': work_id,
+                        'payload': {'state': 'conflict', 'complete': False},
+                        'coverage': {'state': 'conflict', 'complete': False, 'retry_mode': 'on_demand'},
+                        'lease_token': None,
+                        'lease_until': None,
+                        'next_attempt_at': None,
+                        'error_code': None,
+                        'attempts': 0,
+                        'fetched_at': stamp,
+                        'expires_at': stamp + timedelta(days=30),
+                    })
+                else:
+                    claimed_titles.add(title_id)
+                    bind_batch.append((work_id, info['source'], title_id, info['evidence']))
+            elif action == 'needs_live':
+                stats['queued_live'] += 1
+                stats[f"live_{info.get('reason', 'other')}"] += 1
+                live_batch.append(work_id)
+            elif action == 'skip_retry':
+                stats['skip_retry'] += 1
+            else:
+                stats[f'settled_{action}'] += 1
+                local_miss = info.get('local_miss')
+                checked_no_conn = bool(info.get('checked_no_connection'))
+                recheck_release = type('Rel', (), {'attributes': attrs, 'created_at': created_at})()
+                expires = content_recheck(recheck_release, stamp)
+                if created_at and created_at + timedelta(days=30) > stamp:
+                    expires = min(expires, stamp + timedelta(days=7))
+                cov = {'state': action, 'complete': False, 'retry_mode': 'on_demand'}
+                if checked_no_conn:
+                    cov['checked_no_connection'] = True
+                if local_miss:
+                    cov['lookup_names'] = local_miss['names']
+                    cov['dataset_generation'] = local_miss['dataset_generation']
+                    if refs.wiki_is_complete and refs.wiki_generation:
+                        cov['wiki_generation'] = refs.wiki_generation
+                payload = {'state': action, 'complete': False}
+                if local_miss:
+                    payload['local_miss'] = local_miss
+                outcome_batch.append({
+                    'provider': 'imdb',
+                    'kind': JOB,
+                    'external_id': str(work_id),
+                    'entity_id': work_id,
+                    'payload': payload,
+                    'coverage': cov,
+                    'lease_token': None,
+                    'lease_until': None,
+                    'next_attempt_at': None,
+                    'error_code': None,
+                    'attempts': 0,
+                    'fetched_at': stamp,
+                    'expires_at': expires,
+                })
+                if local_miss and checked_no_conn and action == 'unmapped':
+                    obs_updates.append((
+                        work_id,
+                        {
+                            'igdb_id': native,
+                            'dataset_generation': refs.imdb_generation,
+                            'local_revision': local_miss['local_revision'],
+                            'access_revision': settings.imdb_title_credit_access_revision,
+                            'expires_at': expires.replace(tzinfo=timezone.utc).timestamp(),
+                        },
+                    ))
+
+            if len(bind_batch) >= bind_batch_size:
+                await _flush_bindings(sessions, bind_batch, stats)
+                bind_batch.clear()
+            if len(outcome_batch) >= outcome_batch_size:
+                await _flush_outcomes(sessions, outcome_batch, obs_updates)
+                outcome_batch.clear()
+                obs_updates.clear()
+            if len(live_batch) >= 1000:
+                await _flush_live_queue(sessions, live_batch)
+                live_batch.clear()
+
+        if bind_batch:
+            await _flush_bindings(sessions, bind_batch, stats)
+            bind_batch.clear()
+        if outcome_batch or obs_updates:
+            await _flush_outcomes(sessions, outcome_batch, obs_updates)
+            outcome_batch.clear()
+            obs_updates.clear()
+        if live_batch:
+            await _flush_live_queue(sessions, live_batch)
+            live_batch.clear()
+        if on_progress:
+            await on_progress(dict(stats))
+
+    return {'mirror_games': mirror_count, 'references': ref_summary, 'stats': dict(stats)}

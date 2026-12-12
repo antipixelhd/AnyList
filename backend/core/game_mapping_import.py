@@ -122,16 +122,18 @@ def wiki_record(item):
     imdb = [snak_value(row.get('mainsnak')) for row in best_claims(item, 'P345')]
     imdb = [value for value in imdb if isinstance(value, str) and re.fullmatch(r'tt[0-9]+', value)]
     slugs = best_claims(item, 'P5794')
+    slug_values = sorted({value for row in slugs if isinstance((value := snak_value(row.get('mainsnak'))), str) and value})
     numeric = [snak_value(row.get('mainsnak')) for row in best_claims(item, 'P9043')]
     numeric += [value for row in slugs for value in qualified(row, 'P9043')]
     ids = sorted({int(value) for value in numeric if isinstance(value, str) and re.fullmatch(r'[1-9][0-9]*', value) and int(value) <= 2147483647})
     if not imdb or not (ids or slugs):
         return None
     title = ((item.get('labels') or {}).get('en') or {}).get('value') or item['id']
-    return {'id': item['id'], 'title': title, 'imdb_ids': sorted(set(imdb)), 'igdb_ids': ids, 'data': item}
+    return {'id': item['id'], 'title': title, 'imdb_ids': sorted(set(imdb)), 'igdb_ids': ids,
+            'igdb_slugs': slug_values, 'data': item}
 
 
-async def import_jsonl(factory, source, path, *, observed_at=None):
+async def import_jsonl(factory, source, path, *, observed_at=None, scope=None):
     if observed_at is not None and observed_at.tzinfo:
         observed_at=observed_at.astimezone(timezone.utc).replace(tzinfo=None)
     generation = await begin(factory, source, observed_at=observed_at)
@@ -180,6 +182,7 @@ async def import_jsonl(factory, source, path, *, observed_at=None):
             row=await db.get(GameMappingGeneration,generation)
             row.observed_at=feed_stamp;await db.commit()
         await publish(factory, generation, {'complete': True, 'rows': count, 'aliases_complete': source == 'imdb',
+            **({'scope': scope} if scope else {}),
             **({'principal_credits': True} if principal_credits else {})})
         return {'generation': generation, 'rows': count}
     except BaseException:
@@ -243,9 +246,13 @@ async def refresh_cached_wikidata(factory):
         if not headers:return {'rows':0,'skipped':True}
         source_stamps = sorted((row.id, row.fetched_at.isoformat()) for row in headers)
         signature = hashlib.sha256(json.dumps(['record-observation-v1', source_stamps]).encode()).hexdigest()
-        current=await db.scalar(select(GameMappingGeneration.coverage).where(GameMappingGeneration.source=='wikidata',
-            GameMappingGeneration.active.is_(True)))
-        if current and current.get('cache_signature')==signature:return {'rows':current['rows'],'skipped':True}
+        current=(await db.execute(select(GameMappingGeneration.coverage, GameMappingGeneration.observed_at).where(
+            GameMappingGeneration.source=='wikidata', GameMappingGeneration.active.is_(True)))).one_or_none()
+        if current:
+            cov, obs = current
+            if cov and cov.get('cache_signature')==signature:return {'rows':cov['rows'],'skipped':True}
+            if cov and cov.get('scope') in ('complete_wikidata_dump','complete_wikidata_game_links') and obs and obs >= now() - timedelta(days=7):
+                return {'rows': cov.get('rows', 0), 'skipped': True}
         entities=func.jsonb_each(MetadataSnapshot.payload['entities']).table_valued(column('key'),column('value',JSONB)).lateral()
         value=entities.c.value
         claims=func.jsonb_build_object(*[part for prop in ('P345','P5794','P9043','P1733')

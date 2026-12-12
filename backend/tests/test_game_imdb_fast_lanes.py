@@ -1,0 +1,140 @@
+"""Focused checks for fast IMDb mapping lanes, Wikidata index lookup, and local mirror matching."""
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from core.game_imdb_enrichment import GameIMDbEnrichment
+from core.game_imdb_local_mirror import LocalIGDBMirror, LocalReferenceIndex, _evaluate_game
+from core.game_mapping_import import wiki_record
+from core.game_title_match import spelling, valid_binding_evidence
+from test_game_credit_sources import claim, item, snak
+
+
+def _make_mirror(games: list[dict]) -> tuple[tempfile.TemporaryDirectory, LocalIGDBMirror]:
+    tmp = tempfile.TemporaryDirectory()
+    db_path = Path(tmp.name) / "capture.sqlite3"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE games (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, digest TEXT NOT NULL, facts TEXT NOT NULL)")
+    for g in games:
+        conn.execute("INSERT INTO games VALUES (?, 1, 'd', ?)", (g["id"], json.dumps(g)))
+    conn.commit()
+    conn.close()
+    mirror = LocalIGDBMirror(db_path)
+    mirror.load()
+    return tmp, mirror
+
+
+def _make_refs(imdb_rows: list[dict], wiki_rows: list[dict] = ()) -> LocalReferenceIndex:
+    refs = LocalReferenceIndex()
+    refs.imdb_generation = "imdb-gen-1"
+    refs.imdb_observed_at = "2026-12-12T00:00:00"
+    for row in imdb_rows:
+        refs.imdb_by_id[row["id"]] = row
+        for label in [row["title"], *row.get("aliases", [])]:
+            sp = spelling(label)
+            if sp:
+                refs.imdb_by_spelling.setdefault(sp, []).append(row["id"])
+    refs.wiki_generation = "wiki-gen-1"
+    refs.wiki_observed_at = "2026-12-12T00:00:00"
+    refs.wiki_is_complete = True
+    for rec in wiki_rows:
+        for gid in rec.get("igdb_ids", []):
+            refs.wiki_by_igdb_id.setdefault(gid, []).append(rec["data"])
+        for slug in rec.get("igdb_slugs", []):
+            refs.wiki_by_slug.setdefault(slug, []).append(rec["data"])
+    return refs
+
+
+class FastLaneUnitTests(unittest.TestCase):
+    def test_wiki_record_extracts_numeric_ids_and_slugs(self):
+        raw = item(
+            "Q42",
+            "Sample Game",
+            {
+                "P345": [claim("tt1234567")],
+                "P5794": [claim("sample-game", qualifiers={"P9043": [snak("999")]})],
+            },
+        )
+        rec = wiki_record(raw)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["igdb_ids"], [999])
+        self.assertEqual(rec["igdb_slugs"], ["sample-game"])
+        self.assertEqual(rec["imdb_ids"], ["tt1234567"])
+
+        slug_only = item(
+            "Q43",
+            "Slug Only Game",
+            {
+                "P345": [claim("tt7654321")],
+                "P5794": [claim("slug-only-game")],
+            },
+        )
+        rec2 = wiki_record(slug_only)
+        self.assertIsNotNone(rec2)
+        self.assertEqual(rec2["igdb_ids"], [])
+        self.assertEqual(rec2["igdb_slugs"], ["slug-only-game"])
+
+    def test_enrichment_lane_flags_respect_explicit_overrides(self):
+        dummy_wiki = SimpleNamespace(sources=SimpleNamespace(cache=None))
+        dummy_bindings = SimpleNamespace(source=SimpleNamespace(), wiki=dummy_wiki)
+        with patch.dict(os.environ, {"GAME_IMDB_MAPPING_ONLY": "1", "GAME_IMDB_DETAIL_ONLY": "0"}):
+            mapper = GameIMDbEnrichment(None, bindings=dummy_bindings)
+            self.assertTrue(mapper.mapping_only)
+            self.assertFalse(mapper.detail_only)
+            detail = GameIMDbEnrichment(None, bindings=dummy_bindings, mapping_only=False, detail_only=True)
+            self.assertFalse(detail.mapping_only)
+            self.assertTrue(detail.detail_only)
+
+    def test_local_mirror_evaluates_wikidata_matched_unmapped_and_ambiguous(self):
+        games = [
+            {"id": 100, "name": "Elden Ring", "slug": "elden-ring", "first_release_date": 1645747200, "game_type": {"id": 0, "type": "Main Game"}, "platforms": [{"id": 6, "name": "PC"}]},
+            {"id": 200, "name": "Hollow Knight", "slug": "hollow-knight", "first_release_date": 1487894400, "game_type": {"id": 0, "type": "Main Game"}, "platforms": [{"id": 6, "name": "PC"}]},
+            {"id": 300, "name": "No Match Indie", "slug": "no-match-indie", "first_release_date": 1609459200, "game_type": {"id": 0, "type": "Main Game"}, "platforms": [{"id": 6, "name": "PC"}]},
+            {"id": 400, "name": "Duplicate Title", "slug": "dup-1", "first_release_date": 1609459200, "game_type": {"id": 0, "type": "Main Game"}, "platforms": [{"id": 6, "name": "PC"}]},
+            {"id": 401, "name": "Duplicate Title", "slug": "dup-2", "first_release_date": 1609459200, "game_type": {"id": 0, "type": "Main Game"}, "platforms": [{"id": 6, "name": "PC"}]},
+        ]
+        wiki_raw = item("Q900", "Elden Ring", {"P345": [claim("tt10562854")], "P5794": [claim("elden-ring", qualifiers={"P9043": [snak("100")]})]})
+        imdb_rows = [
+            {"id": "tt10562854", "title": "Elden Ring", "year": 2022, "aliases": []},
+            {"id": "tt6505000", "title": "Hollow Knight", "year": 2017, "aliases": []},
+            {"id": "tt9999999", "title": "Duplicate Title", "year": 2021, "aliases": []},
+        ]
+        tmp, mirror = _make_mirror(games)
+        try:
+            refs = _make_refs(imdb_rows, [wiki_record(wiki_raw)])
+            ts = datetime(2026, 12, 12, 0, 0, 0)
+
+            # 1. Explicit Wikidata binding
+            act, info = _evaluate_game(1, "100", "elden-ring", {"game_class": "game"}, ts, ts, False, mirror, refs)
+            self.assertEqual(act, "bind")
+            self.assertEqual(info["source"], "wikidata")
+            self.assertEqual(info["title_id"], "tt10562854")
+
+            # 2. Unique local IGDBxIMDb verified title match
+            act, info = _evaluate_game(2, "200", "hollow-knight", {"game_class": "game"}, ts, ts, False, mirror, refs)
+            self.assertEqual(act, "bind")
+            self.assertEqual(info["source"], "matched")
+            self.assertEqual(info["title_id"], "tt6505000")
+            self.assertTrue(valid_binding_evidence(info["evidence"], "tt6505000"))
+
+            # 3. Provably unmapped (zero hits)
+            act, info = _evaluate_game(3, "300", "no-match-indie", {"game_class": "game"}, ts, ts, False, mirror, refs)
+            self.assertEqual(act, "unmapped")
+            self.assertTrue(info["checked_no_connection"])
+            self.assertEqual(info["local_miss"]["dataset_generation"], "imdb-gen-1")
+
+            # 4. Ambiguous exact tie stays unresolved (never title-only forced!)
+            act, info = _evaluate_game(4, "400", "dup-1", {"game_class": "game"}, ts, ts, False, mirror, refs)
+            self.assertEqual(act, "unresolved")
+        finally:
+            tmp.cleanup()
+
+
+if __name__ == "__main__":
+    unittest.main()

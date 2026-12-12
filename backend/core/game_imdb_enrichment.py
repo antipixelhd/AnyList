@@ -186,11 +186,13 @@ async def status(db,work_id,*,kind=JOB,provider='imdb'):
 
 
 class GameIMDbEnrichment:
-    def __init__(self,sessions,*,bindings=None,page_budget=12):
+    def __init__(self,sessions,*,bindings=None,page_budget=12,mapping_only=None,detail_only=None):
         self.sessions=sessions
         self.bindings=bindings or GameIMDbBindings(sessions)
         self.source=self.bindings.source
         self.page_budget=page_budget
+        self.mapping_only=(os.environ.get('GAME_IMDB_MAPPING_ONLY')=='1') if mapping_only is None else bool(mapping_only)
+        self.detail_only=(os.environ.get('GAME_IMDB_DETAIL_ONLY')=='1') if detail_only is None else bool(detail_only)
 
     async def page_size(self,work_id,state):
         # Origin priority is not enough: a click can promote an already-running
@@ -259,7 +261,7 @@ class GameIMDbEnrichment:
                 await self.finish_unmatched(work_id,token,binding['status'],expected_request=expected_request,
                     checked_no_connection=binding.get('checked_no_connection', False), local_miss=binding.get('local_miss'))
                 return binding['status']
-            if os.environ.get('GAME_IMDB_MAPPING_ONLY') == '1':
+            if self.mapping_only:
                 await self.finish_mapping_only(work_id, token, binding)
                 return 'mapped'
             title_id=binding['binding']['id']
@@ -586,9 +588,29 @@ class GameIMDbEnrichment:
 
     async def tick(self):
         from core.game_work import eligible_jobs, job_order
+        from models.catalogue import CatalogueIdentity
+        lane_filters = []
+        if self.mapping_only:
+            lane_filters.append(func.coalesce(MetadataSnapshot.coverage['state'].astext, '') != 'mapped')
+            lane_filters.append(or_(
+                MetadataSnapshot.coverage['mapping_revalidation'].astext.is_not(None),
+                ~select(CatalogueIdentity.id).where(
+                    CatalogueIdentity.entity_id == MetadataSnapshot.entity_id,
+                    CatalogueIdentity.namespace == 'imdb.title',
+                ).exists(),
+            ))
+        elif self.detail_only:
+            lane_filters.append(or_(
+                MetadataSnapshot.coverage['state'].astext == 'mapped',
+                select(CatalogueIdentity.id).where(
+                    CatalogueIdentity.entity_id == MetadataSnapshot.entity_id,
+                    CatalogueIdentity.namespace == 'imdb.title',
+                ).exists(),
+            ))
         async with self.sessions() as db:
             ids=list(await db.scalars(select(MetadataSnapshot.entity_id).where(MetadataSnapshot.provider=='imdb',
                 MetadataSnapshot.kind==JOB,MetadataSnapshot.next_attempt_at<=now(),eligible_jobs(),
+                *lane_filters,
                 or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
                 .order_by(job_order(),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(
                     max(1, int(os.environ.get('GAME_IMDB_TICK_LIMIT', '2'))))))

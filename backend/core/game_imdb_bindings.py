@@ -1,6 +1,7 @@
 """Verified or reviewed IMDb bindings on existing IGDB catalogue games."""
 import hashlib
 import json
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -14,7 +15,7 @@ from core.game_browse_sources import GameBrowseSources
 from core.game_credit_sources import GameCreditSources
 from core.game_imdb_mapping import game_mapping
 from core.game_imdb_source import IMDbGameSource, identifier, game_header
-from core.game_imdb_snapshot import DATASET, title_with_fallback
+from core.game_imdb_snapshot import DATASET, title_header, title_reference, title_with_fallback
 from core.game_types import capabilities
 from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueCredit, CatalogueRelationship, MetadataSnapshot
 
@@ -158,33 +159,56 @@ class GameIMDbBindings:
             else:retained=None
             slug=(work.attributes or {}).get('slug') or (work.attributes or {}).get('igdb_slug')
         if retained:return await self.revalidate(work_id,native,retained)
-        from core.game_mapping_index import wikidata_generation
-        wiki_generation=await wikidata_generation(self.sessions)
-        key=hashlib.sha256(json.dumps([native,slug,sorted(items)]).encode()).hexdigest()
-        async def lookup():
-            candidates=items
-            if not candidates:
-                bridge=await self.wiki.game_item(int(native),slug)
-                candidates=[bridge['data']['item']] if bridge['data']['item'] else []
-            if not candidates:return {'status':'unmapped','imdb_id':None}
-            fetched=await self.wiki.entities(candidates)
-            entities=fetched['data']['entities']
-            if set(entities)!=set(candidates):raise ProviderError('bad_response')
-            mappings=[game_mapping(raw,native,slug) for raw in entities.values()]
-            canonical={raw['id'] for raw in entities.values()}
-            titles={row['imdb_id'] for row in mappings if row['status']=='verified'}
-            if len(canonical)!=1 or any(row['status']=='conflict' for row in mappings) or len(titles)>1:
-                return {'status':'conflict','imdb_id':None,'mappings':mappings}
-            if not titles:return {'status':'unmapped','imdb_id':None,'mappings':mappings}
-            if any(row['status']!='verified' for row in mappings):
-                return {'status':'conflict','imdb_id':None,'mappings':mappings}
-            return mappings[0]
-        cached=await self.cache.get('wikidata','game_imdb_mapping',key,lookup,
-            ttl=timedelta(days=7),max_stale=timedelta(days=30))
-        mapped=cached['data']
-        if cached.get('stale'):return {'status':'unresolved','reason':'mapping_support_stale'}
-        mapped={**mapped,'_support':{'check_wikidata_generation':True,'wikidata_generation':wiki_generation,
-            'wiki_snapshots':[{'kind':'game_imdb_mapping','key':key,'fetched_at':cached['fetched_at']}] if cached.get('fetched_at') else []}}
+        from core.game_mapping_index import complete_wikidata_generation, lookup as index_lookup, wikidata_generation
+        complete_wiki = await complete_wikidata_generation(self.sessions)
+        if complete_wiki:
+            wiki_generation = complete_wiki['id']
+            wiki_rows = await index_lookup(self.sessions, 'wikidata', igdb_id=native, igdb_slug=slug, max_age=timedelta(days=7))
+            if not wiki_rows:
+                mapped = {'status': 'unmapped', 'imdb_id': None}
+            else:
+                entities = {row['native']: row['value'] for row in wiki_rows}
+                mappings = [game_mapping(raw, native, slug) for raw in entities.values()]
+                canonical = {raw['id'] for raw in entities.values()}
+                titles = {row['imdb_id'] for row in mappings if row['status'] == 'verified'}
+                if len(canonical) != 1 or any(row['status'] == 'conflict' for row in mappings) or len(titles) > 1:
+                    mapped = {'status': 'conflict', 'imdb_id': None, 'mappings': mappings}
+                elif not titles:
+                    mapped = {'status': 'unmapped', 'imdb_id': None, 'mappings': mappings}
+                elif any(row['status'] != 'verified' for row in mappings):
+                    mapped = {'status': 'conflict', 'imdb_id': None, 'mappings': mappings}
+                else:
+                    mapped = mappings[0]
+            cached = {'data': mapped, 'fetched_at': complete_wiki['observed_at'], 'stale': False}
+            mapped = {**mapped, '_support': {'check_wikidata_generation': True, 'wikidata_generation': wiki_generation,
+                'wiki_snapshots': []}}
+        else:
+            wiki_generation=await wikidata_generation(self.sessions)
+            key=hashlib.sha256(json.dumps([native,slug,sorted(items)]).encode()).hexdigest()
+            async def lookup():
+                candidates=items
+                if not candidates:
+                    bridge=await self.wiki.game_item(int(native),slug)
+                    candidates=[bridge['data']['item']] if bridge['data']['item'] else []
+                if not candidates:return {'status':'unmapped','imdb_id':None}
+                fetched=await self.wiki.entities(candidates)
+                entities=fetched['data']['entities']
+                if set(entities)!=set(candidates):raise ProviderError('bad_response')
+                mappings=[game_mapping(raw,native,slug) for raw in entities.values()]
+                canonical={raw['id'] for raw in entities.values()}
+                titles={row['imdb_id'] for row in mappings if row['status']=='verified'}
+                if len(canonical)!=1 or any(row['status']=='conflict' for row in mappings) or len(titles)>1:
+                    return {'status':'conflict','imdb_id':None,'mappings':mappings}
+                if not titles:return {'status':'unmapped','imdb_id':None,'mappings':mappings}
+                if any(row['status']!='verified' for row in mappings):
+                    return {'status':'conflict','imdb_id':None,'mappings':mappings}
+                return mappings[0]
+            cached=await self.cache.get('wikidata','game_imdb_mapping',key,lookup,
+                ttl=timedelta(days=7),max_stale=timedelta(days=30))
+            mapped=cached['data']
+            if cached.get('stale'):return {'status':'unresolved','reason':'mapping_support_stale'}
+            mapped={**mapped,'_support':{'check_wikidata_generation':True,'wikidata_generation':wiki_generation,
+                'wiki_snapshots':[{'kind':'game_imdb_mapping','key':key,'fetched_at':cached['fetched_at']}] if cached.get('fetched_at') else []}}
         if mapped['status']!='verified':
             return await self.reverse_lookup(work_id,native,mapped,previous_miss=previous_miss,
                 local_revision=work.updated_at.isoformat())
@@ -196,7 +220,12 @@ class GameIMDbBindings:
                 lambda:self.source.title(native),ttl=timedelta(days=30),max_stale=timedelta(days=90)))
             return cached_header['data']
 
-        header = await title_with_fallback(self.sessions, cached_title, title_id)
+        local_ref = await title_reference(self.sessions, title_id) if os.environ.get('GAME_IMDB_LOCAL_INDEX_FIRST') == '1' else None
+        if local_ref:
+            header = title_header(local_ref['value'])
+            cached_header['fetched_at'] = local_ref['observed_at'].isoformat()
+        else:
+            header = await title_with_fallback(self.sessions, cached_title, title_id)
         game_header(header,title_id)
         from core.game_version_scope import predates_version
         if predates_version(header,work.attributes or {}):
@@ -213,6 +242,11 @@ class GameIMDbBindings:
             'imdb_identity':header},expected_igdb=native)
 
     async def observe_title(self, title_id, reference=None):
+        if os.environ.get('GAME_IMDB_LOCAL_INDEX_FIRST') == '1':
+            local_ref = reference or await title_reference(self.sessions, title_id)
+            if local_ref and local_ref.get('value'):
+                obs = local_ref.get('observed_at')
+                return title_header(local_ref['value']), obs.isoformat() if hasattr(obs, 'isoformat') else obs
         observed_at = None
 
         async def live(native):

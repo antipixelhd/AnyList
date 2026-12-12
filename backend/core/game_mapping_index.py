@@ -29,6 +29,8 @@ async def write(factory, generation, records):
         support = {'id':data.get('id'),'claims':data['claims']} if 'claims' in data else {
             key:data.get(key) for key in ('id','title','year','aliases','canonical_id')}
         names = sorted({spelling(name) for name in [record['title'], *record.get('aliases', [])] if spelling(name)})
+        if record.get('igdb_slugs'):
+            names = sorted({*names, *(f'!igdb-slug:{slug}' for slug in record['igdb_slugs'] if isinstance(slug, str) and slug)})
         if record.get('person'):
             names = sorted({f'!person:{word[:size]}' for word in normalized(record['title']).split()
                 for size in range(1, min(100, len(word)) + 1)})
@@ -83,9 +85,10 @@ async def publish(factory, generation, coverage):
 
 
 async def lookup(factory, source, *, native=None, natives=None, imdb_id=None, imdb_ids=None, igdb_id=None,
-                 names=None, person=None, include_principals=False, max_age=timedelta(days=2)):
+                 igdb_slug=None, names=None, person=None, include_principals=False, max_age=timedelta(days=2)):
     if factory is None:
         return []
+    from sqlalchemy import or_
     value = Reference.data['value']
     observed_at = Generation.observed_at
     if source == 'imdb' and not include_principals:
@@ -104,8 +107,13 @@ async def lookup(factory, source, *, native=None, natives=None, imdb_id=None, im
         query = query.where(Reference.imdb_ids.contains([imdb_id]))
     elif imdb_ids:
         query = query.where(Reference.imdb_ids.overlap(imdb_ids))
-    elif igdb_id is not None:
-        query = query.where(Reference.igdb_ids.contains([int(igdb_id)]))
+    elif igdb_id is not None or igdb_slug is not None:
+        clauses = []
+        if igdb_id is not None:
+            clauses.append(Reference.igdb_ids.contains([int(igdb_id)]))
+        if igdb_slug:
+            clauses.append(Reference.names.contains([f'!igdb-slug:{igdb_slug}']))
+        query = query.where(or_(*clauses))
     elif names:
         query = query.where(Reference.names.overlap([spelling(name) for name in names]))
     elif person:
@@ -130,3 +138,18 @@ async def wikidata_generation(factory):
     if factory is None:return None
     async with factory() as db:
         return await db.scalar(select(Generation.id).where(Generation.source=='wikidata',Generation.active.is_(True)))
+
+
+async def complete_wikidata_generation(factory, *, max_age=timedelta(days=7)):
+    if factory is None:
+        return None
+    async with factory() as db:
+        row = (await db.execute(select(Generation.id, Generation.observed_at, Generation.coverage).where(
+            Generation.source == 'wikidata', Generation.active.is_(True),
+            Generation.observed_at >= now() - max_age))).one_or_none()
+        if not row:
+            return None
+        scope = (row.coverage or {}).get('scope')
+        if scope in ('complete_wikidata_dump', 'complete_wikidata_game_links'):
+            return {'id': row.id, 'observed_at': row.observed_at.isoformat(), 'scope': scope}
+        return None
