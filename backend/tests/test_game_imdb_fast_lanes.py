@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from core.game_imdb_enrichment import GameIMDbEnrichment
 from core.game_imdb_local_mirror import LocalIGDBMirror, LocalReferenceIndex, _evaluate_game, _evaluate_imdb_title
-from core.game_imdb_local_mirror import _contenders, _empty_search, _reference_aliases
+from core.game_imdb_local_mirror import _contenders, _empty_search, _reference_aliases, _related_release
 from core.game_mapping_import import wiki_record
 from core.game_title_match import spelling, valid_binding_evidence
 from test_game_credit_sources import claim, item, snak
@@ -91,6 +91,21 @@ class FastLaneUnitTests(unittest.TestCase):
         labels = [{"title": name, "types": r"\N", "attributes": attr} for name, attr in
                   [("Box", "game box title"), ("Short", "short title"), ("Early", "working title")]]
         self.assertEqual(_reference_aliases("Primary", ["Alternate", "Box"], labels), ["Alternate", "Box"])
+        literal = {"types": r"\N", "attributes": "literal title", "title": "DreamMix TV World Fighters"}
+        self.assertEqual(_reference_aliases("Primary", [], [literal, {**literal, "title": "Battle"}]),
+                         ["DreamMix TV World Fighters"])
+
+    def test_related_release_requires_a_real_edge_and_separate_years(self):
+        source = item("Q1", "Series", {"P345": [claim("tt1"), claim("tt2")]})
+        original = {"id": 10, "game_type": {"id": 0}, "first_release_date": 1483228800}
+        remake = {"id": 11, "game_type": {"id": 8}, "first_release_date": 1609459200, "parent_game": {"id": 10}}
+        title = {"id": "tt2", "year": 2021}
+        self.assertTrue(_related_release(title, remake, original, source))
+        self.assertFalse(_related_release(title, {**remake, "parent_game": {"id": 12}}, original, source))
+        self.assertFalse(_related_release(title, remake, {**original, "first_release_date": 1609459200}, source))
+        self.assertFalse(_related_release({**title, "id": "tt3"}, remake, original, source))
+        self.assertTrue(_related_release({"id": "tt1", "year": 2017}, original,
+                                         {**remake, "game_type": {"id": 11}}, source))
 
     def test_technical_filename_aliases_do_not_fan_out_title_candidates(self):
         games = [

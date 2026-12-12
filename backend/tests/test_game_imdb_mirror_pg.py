@@ -12,6 +12,7 @@ from core.game_title_candidates import candidate_scope
 from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
 from models.game_mapping import GameMappingGeneration, GameMappingReference
 from test_game_imdb_fast_lanes import _make_mirror
+from test_game_credit_sources import item, claim
 
 
 @unittest.skipUnless(fixture.URL, 'Requires explicit disposable Games PostgreSQL')
@@ -20,6 +21,42 @@ class MirrorRepairTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         await fixture.GamesDatabaseTests.asyncSetUp(self)
+
+    async def test_quarantined_original_needs_live_and_mirror_agreement_against_later_port(self):
+        stamp = now()
+        title = {'title': 'Arcade game', 'id': 'tt7', 'year': 2017}
+        game = dict(id=10, name=title['title'], slug='arcade-game', first_release_date=1483228800,
+                    game_type={'id': 0}, platforms=[{'id': 6}])
+        port = {**game, 'id': 12, 'first_release_date': 1609459200, 'game_type': {'id': 11},
+                'parent_game': {'id': 10}, 'platforms': [{'id': 34}]}
+        tmp, mirror = _make_mirror([game, port])
+        self.addCleanup(tmp.cleanup)
+        async with self.Session() as db:
+            for source, scope in [('imdb', 'games'), ('wikidata', 'complete_wikidata_game_links')]:
+                db.add(GameMappingGeneration(id=source, source=source, observed_at=stamp, active=True,
+                                             coverage={'scope': scope}))
+            await db.flush()
+            db.add(GameMappingReference(generation='imdb', native='tt7', title=title['title'], year=2017))
+            wiki = item('Q7', title['title'], {'P345': [claim('tt7')], 'P9043': [claim('12')]})
+            db.add(GameMappingReference(generation='wikidata', native='Q7', title=title['title'],
+                                        data={'value': wiki}, imdb_ids=['tt7'], igdb_ids=[12]))
+            db.add(CatalogueIdentity(entity_id=self.base, namespace='igdb.game', external_id='10', source='igdb'))
+            db.add(CatalogueIdentity(entity_id=self.base, namespace='imdb.title', external_id='tt7', source='matched',
+                                     evidence={'igdb_id': '10', 'title_type': 'videoGame', 'mapping_state': 'quarantined'}))
+            db.add(MetadataSnapshot(provider='imdb', kind=JOB, external_id=str(self.base), entity_id=self.base,
+                                    coverage={'state': 'conflict'}))
+            await db.commit()
+        for expected in [0, 1]:
+            result = await run_imdb_first_pass(self.Session, mirror.path, reconcile_only=True)
+            self.assertEqual(result['stats'].get('revalidated', 0), expected)
+            if not expected:
+                async with self.Session() as db:
+                    key = candidate_scope(title)[2]
+                    db.add(MetadataSnapshot(provider='igdb', kind='game_title_candidates', external_id=f'v1:{key}',
+                        payload={'complete': True, 'branches': [], 'rows': [game, port],
+                                 'scope_fingerprint': 'fixture', 'scope_observations': {}},
+                        fetched_at=stamp, expires_at=stamp + timedelta(days=1)))
+                    await db.commit()
 
     async def test_only_unique_unclaimed_titles_bind_and_only_complete_misses_are_marked(self):
         stamp = now()

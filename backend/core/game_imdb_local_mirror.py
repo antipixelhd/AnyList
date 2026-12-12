@@ -75,10 +75,16 @@ def _reference_aliases(title, aliases, akas):
     # episodes, bootlegs, reissues or abbreviations. Keep the provider data intact.
     labels = list(aliases) if isinstance(aliases, list) else []
     for row in akas or []:
-        if (isinstance(row, dict) and row.get('types') == r'\N'
-                and row.get('attributes') in {'complete title', 'long title', 'game box title',
-                                              'alternative spelling', 'alternative transliteration', 'transliterated title'}):
-            labels.append(row.get('title'))
+        if not isinstance(row, dict) or row.get('types') != r'\N':
+            continue
+        attr, label = row.get('attributes'), row.get('title')
+        # Literal translations and unspecified regional labels are useful for
+        # romanized titles. Exclude short names and generic single words.
+        if (attr in {'complete title', 'long title', 'game box title', 'alternative spelling',
+                     'alternative transliteration', 'transliterated title'}
+                or (attr in {r'\N', 'literal title', 'literal English title'}
+                    and len(spelling(label)) >= 10 and ' ' in spelling(label))):
+            labels.append(label)
     return list(dict.fromkeys(name for name in labels if isinstance(name, str) and name.strip() and name != title))
 
 
@@ -1058,12 +1064,32 @@ def _contenders(proof):
     return [r['id'] for r in rows]
 
 
+def _related_release(title, winner, referenced, item):
+    """A shared item can span a distinct remake or a later port of the winner."""
+    year = title.get('year')
+    if not year or year not in years(winner) or not years(referenced):
+        return False
+    ids = {snak_value(row.get('mainsnak')) for row in best_claims(item, 'P345')}
+    if title['id'] not in ids:
+        return False
+    if winner['id'] == referenced['id']:
+        return len(ids) > 1
+    def follows(child, parent):
+        edge = child.get('parent_game')
+        return (igdb_game_class(child) in ('port', 'remake', 'remaster')
+                and isinstance(edge, dict) and edge.get('id') == parent['id'])
+    return ((follows(referenced, winner) and year < min(years(referenced)))
+            or (len(ids) > 1 and follows(winner, referenced) and year > max(years(referenced))))
+
+
 def _evaluate_imdb_title(
     title_id: str,
     t_val: dict,
     mirror: LocalIGDBMirror,
     refs: LocalReferenceIndex,
     igdb_by_slug: dict[str, int],
+    *,
+    rechecking=False,
 ) -> tuple[str, dict]:
     """Pure CPU evaluation of one IMDb videoGame title against complete local IGDB + Wikidata."""
     header = title_header(t_val)
@@ -1093,7 +1119,9 @@ def _evaluate_imdb_title(
                             if parent_raw:
                                 games_map[parent['id']] = parent_raw
                         projected = project_game(title_id, raw, games_map, mapped['evidence'])
-                        if projected['status'] == 'verified':
+                        later_version = (rechecking and igdb_game_class(raw) in ('remake', 'remaster')
+                                         and t_val.get('year') and years(raw) and t_val['year'] < min(years(raw)))
+                        if projected['status'] == 'verified' and not later_version:
                             native = str(raw['id'])
                             evidence = _build_evidence(
                                 'wikidata',
@@ -1398,10 +1426,24 @@ async def _recheck_binding(sessions, wid, title, mirror, refs, slugs, stats):
             if (old.source not in ('matched', 'wikidata') or not refs.wiki_is_complete
                     or (old.evidence or {}).get('mapping_state') not in ('stale', 'quarantined')):
                 return
-            action, info = _evaluate_imdb_title(tid, title, mirror, refs, slugs)
-            if (action != 'bind' or str(info['igdb_id']) != native or predates_version(info['header'], work.attributes)
-                    or (info['source'] == 'matched' and refs.wiki_by_imdb_id.get(tid))):
+            action, info = _evaluate_imdb_title(tid, title, mirror, refs, slugs, rechecking=True)
+            if action != 'bind' or str(info['igdb_id']) != native or predates_version(info['header'], work.attributes):
                 return
+            items = refs.wiki_by_imdb_id.get(tid, [])
+            if info['source'] == 'matched' and items:
+                # The full mirror and an independent fresh search must already
+                # agree with the existing binding. Never override an unrelated ID.
+                ref = game_reference(items[0]) if len(items) == 1 else None
+                referenced = mirror.games.get(ref.get('id') or slugs.get(ref.get('slug'))) if ref else None
+                if not referenced or not _related_release(title, mirror.games[int(native)], referenced, items[0]):
+                    return
+                siblings = {snak_value(r.get('mainsnak')) for r in best_claims(items[0], 'P345')} - {tid}
+                if any(refs.imdb_by_id[other].get('year') in (None, title['year'])
+                       for other in siblings if other in refs.imdb_by_id):
+                    return
+                info['evidence']['matching']['related_release'] = {
+                    'item': items[0]['id'], 'igdb_id': referenced['id'], 'years': sorted(years(referenced))}
+                info['evidence']['dependencies'].append(f"igdb:{referenced['id']}")
             await _check_generations(db, refs)
             evidence = info['evidence']
             if info['source'] == 'matched':
@@ -1412,6 +1454,8 @@ async def _recheck_binding(sessions, wid, title, mirror, refs, slugs, stats):
             await revision(db)
             stats['revalidated'] += 1
         coverage = dict(job.coverage)
+        if not active:
+            coverage.pop('principal_generation', None)
         for key in ('mapping_revalidation', 'retry_mode', 'same_failure_count'):
             coverage.pop(key, None)
         job.coverage = {**coverage, 'state': 'mapped', 'mapping_complete': True, 'detail_pending': True}
