@@ -90,7 +90,7 @@ async def publish_local_principals_batch(service: GameIMDbEnrichment, *, limit: 
         return 0
     processed = 0
     for work_id, title_id, binding_revision in rows:
-        token = f'principals-{uuid.uuid4().hex}'
+        token = uuid.uuid4().hex
         claimed = False
         try:
             async with AsyncSessionLocal() as db:
