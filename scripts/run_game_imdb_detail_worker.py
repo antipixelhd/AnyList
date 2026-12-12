@@ -4,6 +4,8 @@ import asyncio
 import json
 import os
 import sys
+import uuid
+from datetime import timedelta
 from pathlib import Path
 
 _workers = max(1, int(os.environ.get('GAME_IMDB_WORKERS', '2')))
@@ -12,14 +14,13 @@ os.environ.setdefault('DATABASE_POOL_OVERFLOW', '2')
 os.environ.setdefault('GAME_IMDB_DETAIL_ONLY', '1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 
-from datetime import timedelta
-
 from core import catalogue
 from core.game_imdb_enrichment import JOB, GameIMDbEnrichment, now
 from db import AsyncSessionLocal, engine
-from models.catalogue import CatalogueIdentity, MetadataSnapshot
+from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
 from models.game_mapping import GameMappingGeneration
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 
 
 async def promote(limit=100):
@@ -67,6 +68,7 @@ async def publish_local_principals_batch(service: GameIMDbEnrichment, *, limit: 
                     CatalogueIdentity.external_id,
                     CatalogueIdentity.evidence['evidence_revision'].astext,
                 )
+                .join(CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id)
                 .outerjoin(
                     MetadataSnapshot,
                     (MetadataSnapshot.provider == 'imdb')
@@ -74,6 +76,7 @@ async def publish_local_principals_batch(service: GameIMDbEnrichment, *, limit: 
                     & (MetadataSnapshot.external_id == func.cast(CatalogueIdentity.entity_id, MetadataSnapshot.external_id.type)),
                 )
                 .where(
+                    CatalogueEntity.kind == 'game',
                     CatalogueIdentity.namespace == 'imdb.title',
                     func.coalesce(CatalogueIdentity.evidence['mapping_state'].astext, 'active') == 'active',
                     func.coalesce(MetadataSnapshot.coverage['principal_generation'].astext, '') != generation,
@@ -87,30 +90,44 @@ async def publish_local_principals_batch(service: GameIMDbEnrichment, *, limit: 
         return 0
     processed = 0
     for work_id, title_id, binding_revision in rows:
+        token = f'principals-{uuid.uuid4().hex}'
+        claimed = False
         try:
             async with AsyncSessionLocal() as db:
-                snap = await db.scalar(
-                    select(MetadataSnapshot).where(
-                        MetadataSnapshot.provider == 'imdb',
-                        MetadataSnapshot.kind == JOB,
-                        MetadataSnapshot.external_id == str(work_id),
-                    )
-                )
-                if snap is None:
-                    snap = MetadataSnapshot(
+                stamp = now()
+                await db.execute(
+                    insert(MetadataSnapshot)
+                    .values(
                         provider='imdb',
                         kind=JOB,
                         external_id=str(work_id),
                         entity_id=work_id,
                         payload={'state': 'mapped', 'complete': True, 'title_id': title_id},
                         coverage={'state': 'mapped', 'mapping_complete': True},
-                        fetched_at=now(),
+                        fetched_at=stamp,
                     )
-                    db.add(snap)
-                token = f'principals-{work_id}'
+                    .on_conflict_do_nothing(constraint='uq_catalogue_snapshot')
+                )
+                snap = await db.scalar(
+                    select(MetadataSnapshot)
+                    .where(
+                        MetadataSnapshot.provider == 'imdb',
+                        MetadataSnapshot.kind == JOB,
+                        MetadataSnapshot.external_id == str(work_id),
+                    )
+                    .with_for_update(skip_locked=True)
+                )
+                if (
+                    snap is None
+                    or (snap.coverage or {}).get('principal_generation') == generation
+                    or (snap.lease_until is not None and snap.lease_until > stamp)
+                ):
+                    await db.rollback()
+                    continue
                 snap.lease_token = token
-                snap.lease_until = now() + timedelta(minutes=2)
+                snap.lease_until = stamp + timedelta(minutes=2)
                 await db.commit()
+                claimed = True
             await service.publish_principals(work_id, token, title_id, binding_revision)
             async with AsyncSessionLocal() as db:
                 await db.execute(
@@ -130,6 +147,8 @@ async def publish_local_principals_batch(service: GameIMDbEnrichment, *, limit: 
                 await db.commit()
             processed += 1
         except catalogue.IdentityConflict:
+            if not claimed:
+                continue
             async with AsyncSessionLocal() as db:
                 await db.execute(
                     update(MetadataSnapshot)
@@ -137,6 +156,7 @@ async def publish_local_principals_batch(service: GameIMDbEnrichment, *, limit: 
                         MetadataSnapshot.provider == 'imdb',
                         MetadataSnapshot.kind == JOB,
                         MetadataSnapshot.external_id == str(work_id),
+                        MetadataSnapshot.lease_token == token,
                     )
                     .values(
                         lease_token=None,

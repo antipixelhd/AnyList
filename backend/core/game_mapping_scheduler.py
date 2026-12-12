@@ -52,7 +52,7 @@ async def mapping_status_reporter():
         return
     import json
     from pathlib import Path
-    from sqlalchemy import func, select
+    from sqlalchemy import func, or_, select
     from db import AsyncSessionLocal
     from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
     from core.game_imdb_enrichment import JOB, now
@@ -72,7 +72,8 @@ async def mapping_status_reporter():
                     MetadataSnapshot.next_attempt_at.is_not(None)))
                 conflicts = await db.scalar(select(func.count()).select_from(MetadataSnapshot).where(
                     MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
-                    MetadataSnapshot.error_code == 'identity_conflict'))
+                    or_(MetadataSnapshot.error_code == 'identity_conflict',
+                        MetadataSnapshot.coverage['state'].astext == 'conflict')))
                 detail = await db.scalar(select(func.count()).select_from(MetadataSnapshot).where(
                     MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
                     MetadataSnapshot.coverage['detail_pending'].as_boolean().is_(True)))

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from core.game_imdb_enrichment import JOB, now
 from db import AsyncSessionLocal, engine
 from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 
 async def read_status() -> dict:
@@ -30,7 +30,14 @@ async def read_status() -> dict:
             await db.execute(
                 select(
                     func.count().filter(MetadataSnapshot.next_attempt_at.is_not(None)).label("queued"),
-                    func.count().filter(MetadataSnapshot.error_code == "identity_conflict").label("conflicts"),
+                    func.count()
+                    .filter(
+                        or_(
+                            MetadataSnapshot.error_code == "identity_conflict",
+                            MetadataSnapshot.coverage["state"].astext == "conflict",
+                        )
+                    )
+                    .label("conflicts"),
                     func.count().filter(MetadataSnapshot.coverage["state"].astext == "unmapped").label("unmapped"),
                     func.count().filter(MetadataSnapshot.coverage["state"].astext == "unresolved").label("unresolved"),
                     func.count().filter(MetadataSnapshot.coverage["state"].astext == "excluded").label("excluded"),
