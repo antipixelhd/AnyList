@@ -2,7 +2,7 @@
 
 from alembic import op
 
-revision = 'mt137_fast_game_stats_entity_trigger'
+revision = 'mt137_fast_game_stats_trigger'
 down_revision = 'mt136_person_imdb_id_index'
 branch_labels = None
 depends_on = None
