@@ -1482,6 +1482,26 @@ async def _recheck_binding(sessions, wid, title, mirror, refs, slugs, stats):
         stats['repaired_jobs'] += 1
 
 
+async def _reviewed_candidates(db, refs):
+    """Only skip reviewed pairs for the same work revision and complete reference sets."""
+    if not refs.wiki_is_complete or not refs.imdb_generation or not refs.wiki_generation:
+        return set()
+    job = MetadataSnapshot
+    coverage = job.coverage
+    rows = await db.execute(select(job.entity_id, coverage['reviewed_igdb_id'].astext,
+        coverage['reviewed_candidates'], job.payload['local_miss']['local_revision'].astext,
+        CatalogueEntity.updated_at).join(CatalogueEntity, CatalogueEntity.id == job.entity_id).where(
+            job.provider == 'imdb', job.kind == JOB, job.expires_at > now(),
+            job.error_code.is_(None), job.lease_token.is_(None), job.next_attempt_at.is_(None),
+            coverage['state'].astext == 'unmapped', coverage['reviewed_candidates'].is_not(None),
+            coverage['dataset_generation'].astext == refs.imdb_generation,
+            coverage['wiki_generation'].astext == refs.wiki_generation,
+            coverage['mapping_revalidation'].astext.is_(None)))
+    return {(wid, native, title) for wid, native, titles, revision, updated in rows
+            if updated and updated.isoformat() == revision and isinstance(titles, list)
+            for title in titles if isinstance(title, str)}
+
+
 async def _primary_exclusions(db, mirror, entries):
     """Participation can survive even when a game has no independent detail page."""
     from core.game_imdb_coverage import detail_games
@@ -1600,6 +1620,7 @@ async def run_imdb_first_pass(
         }
 
         shared = set(await db.scalars(shared_editions()))
+        reviewed = await _reviewed_candidates(db, refs)
         excluded = await _primary_exclusions(db, mirror, igdb_to_work)
 
     stats = Counter()
@@ -1677,12 +1698,18 @@ async def run_imdb_first_pass(
             stats['imdb_needs_corroboration'] += 1
             for gid in info.get('igdb_ids', ()):
                 entry = igdb_to_work.get(gid)
+                if entry and (entry[0], str(gid), title_id) in reviewed:
+                    stats['reviewed_candidate'] += 1
+                    continue
                 if entry and not entry[4] and entry[0] not in bound_works:
                     needs_live_works.add(entry[0])
         elif action == 'unresolved':
             stats['imdb_unresolved'] += 1
             for gid in info.get('igdb_ids', ()):
                 entry = igdb_to_work.get(gid)
+                if entry and (entry[0], str(gid), title_id) in reviewed:
+                    stats['reviewed_candidate'] += 1
+                    continue
                 if entry and not entry[4] and entry[0] not in bound_works:
                     unresolved_works.add(entry[0])
         else:
@@ -1904,6 +1931,7 @@ async def run_steam_corroboration_pass(
             for row in beta_rows
         }
         shared = set(await db.scalars(shared_editions()))
+        reviewed = await _reviewed_candidates(db, refs)
         excluded = await _primary_exclusions(db, mirror, igdb_to_work)
         igdb_to_work = {gid: row for gid, row in igdb_to_work.items() if row[0] not in excluded}
         pending_unbound_works = set(
@@ -1961,6 +1989,7 @@ async def run_steam_corroboration_pass(
             and r['id'] in contenders
             and r['id'] in igdb_to_work
             and not igdb_to_work[r['id']][2]
+            and (igdb_to_work[r['id']][0], str(r['id']), title_id) not in reviewed
         ]
         steam_selected = [
             r for r in selected

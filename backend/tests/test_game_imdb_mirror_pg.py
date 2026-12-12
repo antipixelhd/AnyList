@@ -22,6 +22,33 @@ class MirrorRepairTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await fixture.GamesDatabaseTests.asyncSetUp(self)
 
+    async def test_reviewed_nonmatch_is_pair_scoped_and_expires(self):
+        from types import SimpleNamespace
+        from core.game_imdb_local_mirror import _reviewed_candidates
+        refs = SimpleNamespace(imdb_generation='a', wiki_generation='b', wiki_is_complete=True)
+        async with self.Session() as db:
+            work = CatalogueEntity(kind='game', name='Same name', attributes={'game_class': 'game'})
+            db.add(work)
+            await db.flush()
+            job = MetadataSnapshot(provider='imdb', kind=JOB, entity_id=work.id, external_id=str(work.id),
+                coverage={'state': 'unmapped', 'reviewed_candidates': ['tt1'], 'reviewed_igdb_id': '10',
+                          'dataset_generation': 'a', 'wiki_generation': 'b'},
+                payload={'local_miss': {'local_revision': work.updated_at.isoformat()}},
+                expires_at=now() + timedelta(days=1))
+            db.add(job)
+            await db.flush()
+            self.assertEqual(await _reviewed_candidates(db, refs), {(work.id, '10', 'tt1')})
+            refs.imdb_generation = 'new'
+            self.assertFalse(await _reviewed_candidates(db, refs))
+            refs.imdb_generation = 'a'
+            job.expires_at = now() - timedelta(seconds=1)
+            await db.flush()
+            self.assertFalse(await _reviewed_candidates(db, refs))
+            job.expires_at = now() + timedelta(days=1)
+            work.updated_at = now() + timedelta(minutes=1)
+            await db.flush()
+            self.assertFalse(await _reviewed_candidates(db, refs))
+
     async def test_shared_edition_follows_only_the_reviewed_primary(self):
         from core.game_credit_projection import displayed_credits
         from core.game_imdb_bindings import shared_editions
