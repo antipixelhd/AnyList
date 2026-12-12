@@ -49,6 +49,30 @@ async def promote(limit=100):
         return result.rowcount
 
 
+LOOKUP_CHUNK_SIZE = 100
+
+
+async def fetch_principal_references(sessions, title_ids, *, generation: str, chunk_size: int = LOOKUP_CHUNK_SIZE) -> dict[str, dict]:
+    """Batch-fetch IMDb principal references in chunks <= 100 to stay below lookup()'s 101-row limit."""
+    from core.game_mapping_index import lookup
+
+    unique_ids = sorted(set(title_ids))
+    step = max(1, min(LOOKUP_CHUNK_SIZE, int(chunk_size)))
+    refs_by_title: dict[str, dict] = {}
+    for offset in range(0, len(unique_ids), step):
+        chunk = set(unique_ids[offset:offset + step])
+        refs_list = await lookup(
+            sessions,
+            'imdb',
+            natives=chunk,
+            include_principals=True,
+        )
+        for row in refs_list:
+            if row.get('generation') == generation:
+                refs_by_title[row['native']] = row
+    return refs_by_title
+
+
 async def publish_local_principals_batch(service: GameIMDbEnrichment, *, limit: int = 200) -> int:
     """Ingest local IMDb dataset principal credits for bound games with zero HTTP calls."""
     async with AsyncSessionLocal() as db:
@@ -88,18 +112,11 @@ async def publish_local_principals_batch(service: GameIMDbEnrichment, *, limit: 
         ).all()
     if not rows:
         return 0
-    from core.game_mapping_index import lookup
-    refs_list = await lookup(
+    refs_by_title = await fetch_principal_references(
         AsyncSessionLocal,
-        'imdb',
-        natives={title_id for _, title_id, _ in rows},
-        include_principals=True,
+        [title_id for _, title_id, _ in rows],
+        generation=generation,
     )
-    refs_by_title = {
-        row['native']: row
-        for row in refs_list
-        if row.get('generation') == generation
-    }
     processed = 0
     for work_id, title_id, binding_revision in rows:
         token = uuid.uuid4().hex

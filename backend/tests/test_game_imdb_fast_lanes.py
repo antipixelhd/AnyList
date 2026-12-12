@@ -187,5 +187,55 @@ class FastLaneUnitTests(unittest.TestCase):
             tmp.cleanup()
 
 
+class PrincipalBatchLookupTests(unittest.TestCase):
+    def test_fetch_principal_references_chunks_below_lookup_cap_for_all_batch_sizes(self):
+        import asyncio
+        import importlib.util
+        from unittest.mock import patch
+
+        script_path = Path(__file__).resolve().parents[2] / "scripts" / "run_game_imdb_detail_worker.py"
+        spec = importlib.util.spec_from_file_location("run_game_imdb_detail_worker", script_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        generation = "gen-active"
+
+        for batch_size in (100, 101, 102, 200, 500):
+            all_ids = [f"tt{i:07d}" for i in range(1, batch_size + 1)]
+            # Keep every 17th ID genuinely absent and one ID on a stale generation
+            missing_ids = {tid for idx, tid in enumerate(all_ids, 1) if idx % 17 == 0}
+            stale_id = all_ids[0]
+            store = {}
+            for tid in all_ids:
+                if tid in missing_ids:
+                    continue
+                store[tid] = {
+                    "native": tid,
+                    "generation": "gen-old" if tid == stale_id else generation,
+                    "value": {"id": tid, "principals": [{"name": {"id": "nm1"}}]},
+                    "coverage": {"principal_credits": True},
+                }
+
+            chunk_sizes_seen = []
+
+            async def fake_lookup(sessions, source, *, natives=None, include_principals=False):
+                self.assertEqual(source, "imdb")
+                self.assertTrue(include_principals)
+                chunk_sizes_seen.append(len(natives))
+                # Mirror game_mapping_index.lookup's hard limit(101) cap
+                matched = [store[tid] for tid in sorted(natives) if tid in store]
+                return matched[:101]
+
+            async def run_case():
+                with patch("core.game_mapping_index.lookup", side_effect=fake_lookup):
+                    return await mod.fetch_principal_references(None, all_ids, generation=generation)
+
+            result = asyncio.run(run_case())
+            expected_ids = {tid for tid in all_ids if tid not in missing_ids and tid != stale_id}
+            self.assertEqual(set(result.keys()), expected_ids, f"mismatch for batch_size={batch_size}")
+            self.assertTrue(all(size <= 100 for size in chunk_sizes_seen))
+            self.assertEqual(len(chunk_sizes_seen), (batch_size + 99) // 100)
+
+
 if __name__ == "__main__":
     unittest.main()
