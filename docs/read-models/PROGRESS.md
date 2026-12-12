@@ -2025,3 +2025,9 @@
 - Commit `69596795` adds `scripts/run_game_imdb_mirror_worker.py` and makes the IMDb mapper concurrency configurable through `GAME_IMDB_WORKERS` and `GAME_IMDB_TICK_LIMIT`.
 - Two beta mirror worker processes are now active with four mapper slots each. They claim jobs through the existing database leases and provider budget, so completed receipts remain intact and concurrent workers cannot process the same lease.
 - The queue moved from 8,915 to 8,799 pending jobs while bound games rose from 3,626 to 3,684 during the first observed window. The mirror payloads, logs, status files, and VPS worker units remain outside Git. Only source code and this progress record were pushed.
+
+#### IMDb local-index and detail split
+
+- The active IMDb generation contains 140,704 title rows. Its `igdb_ids` array is empty for those rows because the IGDB cross-reference belongs to the Wikidata evidence generation. That generation currently carries 111 unique IGDB links. The existing reverse lookup already searches the local IMDb title index by normalized names. It now checks locally stored Wikidata IGDB links first, then uses the existing name candidate path when no direct local link exists.
+- Mapping and IMDb detail ingestion are split at the worker boundary. Mapping-only workers finish after saving a verified identity. Detail workers promote mapped jobs into the separate IMDb credit/page lane, so IMDb rate limits do not hold the identity queue.
+- Dashboard status now includes the number of mapped games waiting for detail ingestion. No provider payloads or mirror runtime files are added to Git.

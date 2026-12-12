@@ -43,6 +43,12 @@ async def read_status() -> dict:
                 MetadataSnapshot.coverage["state"].astext == "unmapped",
             )
         )
+        detail = await db.scalar(
+            select(func.count()).select_from(MetadataSnapshot).where(
+                MetadataSnapshot.provider == "imdb", MetadataSnapshot.kind == JOB,
+                MetadataSnapshot.coverage["detail_pending"].as_boolean().is_(True),
+            )
+        )
     return {
         "phase": "scanning" if queued else "complete",
         "reason": "igdb_imdb_mapping",
@@ -50,6 +56,7 @@ async def read_status() -> dict:
         "read": int(target or 0), "staged": int(bound or 0), "target": int(target or 0),
         "pending": int(queued or 0), "available": int(bound or 0),
         "unmapped": int(complete or 0), "conflicts": int(conflicts or 0),
+        "detail_pending": int(detail or 0),
     }
 
 

@@ -259,6 +259,9 @@ class GameIMDbEnrichment:
                 await self.finish_unmatched(work_id,token,binding['status'],expected_request=expected_request,
                     checked_no_connection=binding.get('checked_no_connection', False), local_miss=binding.get('local_miss'))
                 return binding['status']
+            if os.environ.get('GAME_IMDB_MAPPING_ONLY') == '1':
+                await self.finish_mapping_only(work_id, token, binding)
+                return 'mapped'
             title_id=binding['binding']['id']
             binding_revision=(binding['binding'].get('evidence') or {}).get('evidence_revision')
             started=state.get('started_at')
@@ -318,13 +321,27 @@ class GameIMDbEnrichment:
             await self.fail(work_id,token,code,retry_after=getattr(error,'retry_after',None))
             return 'retry'
         except asyncio.CancelledError:
-            # Page publication is atomic. Another worker can resume the durable
-            # cursor after this lease expires; shutdown is not negative evidence.
             await self.release(work_id,token)
             raise
         except Exception:
             await self.fail(work_id,token,'ingestion_failed')
             return 'retry'
+
+    async def finish_mapping_only(self, work_id, token, binding):
+        """Close identity work while leaving detail admission to its own lane."""
+        async with self.sessions() as db:
+            job = await db.scalar(snapshot(JOB, work_id).with_for_update())
+            if not job or job.lease_token != token:
+                return
+            job.payload = {'state': 'mapped', 'complete': True,
+                           'title_id': binding['binding']['id']}
+            job.coverage = {**(job.coverage or {}), 'state': 'mapped',
+                            'mapping_complete': True, 'detail_pending': True}
+            job.lease_token = job.lease_until = job.next_attempt_at = None
+            job.error_code = None
+            job.expires_at = now() + timedelta(days=30)
+            job.fetched_at = now()
+            await db.commit()
 
     async def publish_principals(self, work_id, token, title_id, binding_revision):
         reference = await title_reference(self.sessions, title_id, include_principals=True)

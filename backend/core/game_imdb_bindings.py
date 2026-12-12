@@ -243,7 +243,15 @@ class GameIMDbBindings:
         rows=await self.wiki.sources.igdb('games',f'fields {FIELDS}; where id={int(native)}; limit 1;')
         if len(rows)!=1 or str(rows[0].get('id'))!=native:raise ProviderError('identity_conflict')
         raw=rows[0];names=[raw['name'],*[row['name'] for row in raw.get('alternative_names',[]) if isinstance(row.get('name'),str)]]
-        titles=await lookup(self.sessions,'imdb',names=names)
+        wiki_rows=await lookup(self.sessions,'wikidata',igdb_id=native)
+        local_ids=[]
+        for row in wiki_rows:
+            mapped=game_mapping(row['value'],native,(raw.get('slug') or ''))
+            if mapped['status']=='verified' and mapped.get('imdb_id'):
+                local_ids.append(mapped['imdb_id'])
+        titles=await lookup(self.sessions,'imdb',natives=sorted(set(local_ids))) if local_ids else []
+        if not titles:
+            titles=await lookup(self.sessions,'imdb',names=names)
         if len(titles)>=101:return {'status':'unresolved','reason':'incomplete_candidates'}
         accepted=[];possible=[]
         uncertain=False

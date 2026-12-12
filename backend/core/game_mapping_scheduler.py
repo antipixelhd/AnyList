@@ -68,10 +68,14 @@ async def mapping_status_reporter():
                 conflicts = await db.scalar(select(func.count()).select_from(MetadataSnapshot).where(
                     MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
                     MetadataSnapshot.error_code == 'identity_conflict'))
+                detail = await db.scalar(select(func.count()).select_from(MetadataSnapshot).where(
+                    MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
+                    MetadataSnapshot.coverage['detail_pending'].as_boolean().is_(True)))
             payload = {'phase': 'scanning' if pending else 'complete', 'reason': 'igdb_imdb_mapping',
                 'updated_at': now().isoformat() + '+00:00', 'read': int(target or 0),
                 'staged': int(bound or 0), 'target': int(target or 0), 'pending': int(pending or 0),
-                'available': int(bound or 0), 'conflicts': int(conflicts or 0)}
+                'available': int(bound or 0), 'conflicts': int(conflicts or 0),
+                'detail_pending': int(detail or 0)}
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_suffix('.tmp')
             temporary.write_text(json.dumps(payload), encoding='utf-8')
