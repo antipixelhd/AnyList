@@ -1075,6 +1075,17 @@ def _related_release(title, winner, referenced, item):
         return False
     if winner['id'] == referenced['id']:
         return len(ids) > 1
+    # Some collection add-ons republish an entire older game. Require
+    # the explicit collection parent and the full original title as suffix.
+    if igdb_game_class(referenced) == 'dlc':
+        parent = referenced.get('parent_game')
+        prefix, separator, suffix = referenced.get('name', '').partition(':')
+        name = spelling(winner.get('name'))
+        return bool(isinstance(parent, dict) and parent.get('id') and parent['id'] != winner['id']
+                    and igdb_game_class(parent) == 'game' and igdb_game_class(winner) == 'game'
+                    and separator and spelling(prefix) == spelling(parent.get('name'))
+                    and len(name.split()) >= 4 and name == spelling(suffix) == spelling(title.get('title'))
+                    and year == min(years(winner)) and max(years(winner)) < min(years(referenced)))
     def follows(child, parent):
         edge = child.get('parent_game')
         return (igdb_game_class(child) in ('port', 'remake', 'remaster')
@@ -1483,6 +1494,8 @@ async def _primary_exclusions(db, mirror, entries):
             reasons[wid] = 'mobile_only'
         elif erotic_game(raw) or attrs.get('adult') is True:
             reasons[wid] = 'adult'
+        elif igdb_game_class(raw) == 'port' and variant_parent(raw):
+            reasons[wid] = 'no_independent_detail'
         elif wid not in eligible and attrs.get('game_class') not in (None, 'unknown'):
             reasons[wid] = 'no_independent_detail'
         else:

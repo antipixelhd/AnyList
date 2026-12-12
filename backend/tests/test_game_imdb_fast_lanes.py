@@ -53,6 +53,18 @@ def _make_refs(imdb_rows: list[dict], wiki_rows: list[dict] = ()) -> LocalRefere
 
 
 class FastLaneUnitTests(unittest.TestCase):
+    def test_collection_addon_must_reproduce_the_full_older_title(self):
+        source = item("Q1", "Series", {"P345": [claim("tt1")]})
+        title = {"id": "tt1", "year": 2017, "title": "Arcade Heroes: The Return"}
+        original = {"id": 10, "name": title["title"], "game_type": {"id": 0}, "first_release_date": 1483228800}
+        addon = {"id": 11, "game_type": {"id": 1}, "first_release_date": 1609459200,
+                 "name": "Arcade Collection: Arcade Heroes - The Return",
+                 "parent_game": {"id": 20, "name": "Arcade Collection", "game_type": {"id": 0}}}
+        self.assertTrue(_related_release(title, original, addon, source))
+        for change in ({"parent_game": None}, {"name": addon["name"] + " Soundtrack"},
+                       {"first_release_date": 1483228800}, {"name": "Other: Arcade Heroes - The Return"}):
+            self.assertFalse(_related_release(title, original, {**addon, **change}, source))
+
     def test_long_compound_fallback_rechecks_the_whole_alias_scope(self):
         title = {"id": "tt10", "title": "Nanatsukaze no Shima Monogatari", "year": 1997}
         game = {"id": 100, "name": "Nanatsu Kaze no Shima Monogatari", "slug": "seven-winds",
