@@ -36,6 +36,11 @@ async def main():
         help='Submissive background mode: lower OS priority, smaller batches, yields to foreground users',
     )
     parser.add_argument(
+        '--corroborate-steam',
+        action='store_true',
+        help='Run local-IGDB + local-principals Steam Store corroboration pass and settle non-Steam unresolved on demand',
+    )
+    parser.add_argument(
         '--once',
         action='store_true',
         help='Exit after completing the local mirror pass instead of continuing into live queue ticks',
@@ -55,6 +60,7 @@ async def main():
             from core.game_imdb_local_mirror import (
                 run_imdb_first_pass,
                 run_local_mirror_pass,
+                run_steam_corroboration_pass,
             )
 
             async def report(progress):
@@ -62,7 +68,15 @@ async def main():
 
             bind_size = min(100, args.bind_batch_size) if args.reserved else args.bind_batch_size
             outcome_size = min(500, args.outcome_batch_size) if args.reserved else args.outcome_batch_size
-            if args.direction == 'imdb':
+            if args.corroborate_steam:
+                summary = await run_steam_corroboration_pass(
+                    AsyncSessionLocal,
+                    args.igdb_mirror,
+                    bind_batch_size=max(25, min(50, bind_size)),
+                    outcome_batch_size=max(100, outcome_size),
+                    on_progress=report,
+                )
+            elif args.direction == 'imdb':
                 summary = await run_imdb_first_pass(
                     AsyncSessionLocal,
                     args.igdb_mirror,

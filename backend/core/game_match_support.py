@@ -1,11 +1,13 @@
 """Independent, bounded corroboration only for unresolved title candidates."""
 import hashlib
 import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from html import unescape
 
 from core.catalogue_providers import ProviderError
+from core.game_imdb_snapshot import FALLBACK_ERRORS, title_reference
 from core.game_imdb_source import IMDbGameSource
 from core.game_store_source import store_request, store_data
 from core.game_title_match import products, spelling, years
@@ -62,7 +64,30 @@ async def cached(sources, provider, kind, key, loader):
     return result['data'],{'provider':provider,'kind':kind,'key':key,'fingerprint':result['data']['fingerprint']}
 
 
-async def corroborate(sources,title,candidates):
+async def _local_principal_credits(sessions, title_id):
+    if sessions is None:
+        return None
+    ref = await title_reference(sessions, title_id, include_principals=True)
+    if not ref:
+        return None
+    rows = []
+    for row in (ref.get('value') or {}).get('principals') or []:
+        person = row.get('name') or {}
+        cat = (row.get('category') or {}).get('id')
+        if cat not in ('actor', 'actress', 'director', 'writer', 'composer'):
+            continue
+        if not person.get('id') or not (person.get('nameText') or {}).get('text'):
+            continue
+        rows.append({
+            'id': person['id'],
+            'name': person['nameText']['text'],
+            'role': cat,
+            'characters': [r['name'] for r in row.get('characters') or [] if isinstance(r.get('name'), str)],
+        })
+    return {'people': rows, 'complete': False, 'release_date': None}
+
+
+async def corroborate(sources,title,candidates,*,local_only_steam=False):
     """Return positive evidence; missing coverage is never negative identity proof."""
     candidates=[raw for raw in candidates if not mobile_only(raw)]
     if not candidates:
@@ -71,6 +96,8 @@ async def corroborate(sources,title,candidates):
     selected=[raw for raw in candidates if spelling(raw.get('name')) in names and not raw.get('version_parent')]
     evidence={};snapshots=[]
     if not selected:
+        if local_only_steam:
+            return {},[]
         from core.game_wikidata_title_support import corroborate as wiki_corroborate
         return await wiki_corroborate(sources,title,candidates)
     if len(selected)>4:return {},[]
@@ -83,7 +110,7 @@ async def corroborate(sources,title,candidates):
     # Non-store titles need not be forced through Steam for a regional date.
     # IMDb's primary year and detailed release date can legitimately differ.
     # A focused, cached current identity read preserves that evidence explicitly.
-    regional=[raw for raw in selected if not products(raw) and type(title.get('year')) is int
+    regional=[] if local_only_steam else [raw for raw in selected if not products(raw) and type(title.get('year')) is int
         and years(raw) and title['year'] not in years(raw)]
     if regional:
         async def load_identity():
@@ -103,17 +130,32 @@ async def corroborate(sources,title,candidates):
             if supported({'years':sorted(years(raw)),'corroboration':proof},title):evidence[raw['id']]=proof
 
     async def load_credits():
+        sessions = getattr(getattr(sources, 'cache', None), 'sessions', None)
+        if local_only_steam or os.environ.get('GAME_IMDB_LOCAL_INDEX_FIRST') == '1':
+            local_credits = await _local_principal_credits(sessions, title['id'])
+            if local_credits is not None:
+                return local_credits
+            if local_only_steam:
+                return {'people': [], 'complete': False, 'release_date': None}
         source=IMDbGameSource(sources.api.http)
         rows=[];cursor=None
-        for _ in range(3):
-            page=await source.credits(title['id'],cursor)
-            for row in page['rows']:
-                person=row.get('name') or {}
-                if (row.get('category') or {}).get('id') not in ('actor','actress','director','writer','composer'):continue
-                rows.append({'id':person['id'],'name':person['nameText']['text'],
-                    'role':row['category']['id'],'characters':[r['name'] for r in row.get('characters') or [] if isinstance(r.get('name'),str)]})
-            if not page['has_next']:break
-            cursor=page['cursor']
+        try:
+            for _ in range(3):
+                page=await source.credits(title['id'],cursor)
+                for row in page['rows']:
+                    person=row.get('name') or {}
+                    if (row.get('category') or {}).get('id') not in ('actor','actress','director','writer','composer'):continue
+                    rows.append({'id':person['id'],'name':person['nameText']['text'],
+                        'role':row['category']['id'],'characters':[r['name'] for r in row.get('characters') or [] if isinstance(r.get('name'),str)]})
+                if not page['has_next']:break
+                cursor=page['cursor']
+        except (ProviderError, TimeoutError) as error:
+            if isinstance(error, ProviderError) and error.code not in FALLBACK_ERRORS:
+                raise
+            local_credits = await _local_principal_credits(sessions, title['id'])
+            if local_credits is not None:
+                return local_credits
+            raise
         point=(page.get('header') or {}).get('releaseDate') or {}
         try:
             if any(type(point.get(key)) is not int for key in ('year','month','day')):raise ValueError()
@@ -226,7 +268,7 @@ async def corroborate(sources,title,candidates):
                         support['full_release']={'date':launch.isoformat(),'initial_date':initial.isoformat(),'announcement':str(article['gid'])};break
         if support['characters'] or len(support['people'])>=2 or support.get('cast_character') or support.get('early_access') or support.get('full_release') or support.get('release_scope'):
             evidence[raw['id']]=support
-    if not evidence:
+    if not evidence and not local_only_steam:
         from core.game_wikidata_title_support import corroborate as wiki_corroborate
         extra,references=await wiki_corroborate(sources,title,candidates)
         evidence.update(extra);snapshots.extend(references)
