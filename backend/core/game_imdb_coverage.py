@@ -23,7 +23,8 @@ CHECKS = (
 )
 
 
-def coverage_query():
+def detail_games():
+    """Catalogue games eligible for their own IMDb title coverage."""
     game = CatalogueEntity
     redirect = aliased(CatalogueEntity)
     kind = game.attributes['game_class'].astext
@@ -34,13 +35,17 @@ def coverage_query():
     ).correlate(game).exists()
     # Use the shared catalogue cohort. A private list may still link directly
     # to an edition that redirects for everyone else.
-    games = select(game.id, game.name).where(game.kind == 'game',
+    return select(game.id, game.name).where(game.kind == 'game',
         kind.in_((INDEPENDENT - {'port'}) | {'expansion'}),
         game.attributes['mobile_only'].astext.is_distinct_from('true'),
         game.attributes['adult'].astext.is_distinct_from('true'),
         ~alias_target, ~and_(kind == 'bundle', release_bundle),
         select(CatalogueIdentity.id).where(CatalogueIdentity.entity_id == game.id,
-            CatalogueIdentity.namespace == 'igdb.game').correlate(game).exists()).cte('imdb_games')
+            CatalogueIdentity.namespace == 'igdb.game').correlate(game).exists())
+
+
+def coverage_query():
+    games = detail_games().cte('imdb_games')
 
     evidence = CatalogueIdentity.evidence
     # The game IMDb binding is unique by work ID. Keep the lookup keyed to

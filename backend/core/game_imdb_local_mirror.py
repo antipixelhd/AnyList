@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert
 from core import catalogue
 from core.config import settings
 from core.enrichment_retry import content_recheck, requested_coverage
+from core.game_content import erotic_game
 from core.game_credit_parents import (
     KIND as PARENT_KIND,
     VERSION as PARENT_VERSION,
@@ -42,7 +43,7 @@ from core.game_types import CREDIT_CHILDREN, capabilities, igdb_game_class, mobi
 from core.game_version_scope import VERSION as SCOPE_VERSION, predates_version
 from core.game_work import Priority, job_key
 from core.wikidata_claims import best_claims, qualified, snak_value
-from models.catalogue import CatalogueIdentity, MetadataSnapshot
+from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
 from models.game_mapping import GameMappingGeneration, GameMappingReference
 from models.game_runner import GameWorkDemand
 
@@ -1467,6 +1468,64 @@ async def _recheck_binding(sessions, wid, title, mirror, refs, slugs, stats):
         stats['repaired_jobs'] += 1
 
 
+async def _primary_exclusions(db, mirror, entries):
+    """Participation can survive even when a game has no independent detail page."""
+    from core.game_imdb_coverage import detail_games
+    eligible = set(await db.scalars(detail_games().with_only_columns(CatalogueEntity.id)))
+    reasons = {}
+    supported = set()
+    for gid, (wid, attrs, *_) in entries.items():
+        native = attrs.get('igdb_id')
+        if native and str(native) != str(gid):
+            continue
+        raw = mirror.games.get(gid, {})
+        if mobile_only(raw) or mobile_only(attrs):
+            reasons[wid] = 'mobile_only'
+        elif erotic_game(raw) or attrs.get('adult') is True:
+            reasons[wid] = 'adult'
+        elif wid not in eligible and attrs.get('game_class') not in (None, 'unknown'):
+            reasons[wid] = 'no_independent_detail'
+        else:
+            supported.add(wid)
+    return {wid: why for wid, why in reasons.items() if wid not in supported}
+
+
+async def _retire_non_detail_jobs(sessions, reasons):
+    """Close idle primary checks only. Keep identities, credits and review history."""
+    from sqlalchemy import update
+    if not reasons:
+        return 0
+    count = 0
+    stamp = now()
+    for reason in sorted(set(reasons.values())):
+        ids = [wid for wid, value in reasons.items() if value == reason]
+        for offset in range(0, len(ids), 500):
+            async with sessions() as db:
+                await catalogue.write_lock(db)
+                jobs = select(MetadataSnapshot.id).where(
+                    MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
+                    MetadataSnapshot.entity_id.in_(ids[offset:offset+500]),
+                    MetadataSnapshot.coverage['state'].astext.in_(('unresolved', 'conflict')),
+                    MetadataSnapshot.lease_token.is_(None), MetadataSnapshot.next_attempt_at.is_(None),
+                    MetadataSnapshot.coverage['mapping_revalidation'].astext.is_(None),
+                    MetadataSnapshot.error_code.is_(None),
+                    ~select(CatalogueIdentity.id).where(
+                        CatalogueIdentity.entity_id == MetadataSnapshot.entity_id,
+                        CatalogueIdentity.namespace == 'imdb.title',
+                        (CatalogueIdentity.source == 'reviewed')
+                        | CatalogueIdentity.evidence['mapping_state'].astext.is_distinct_from('quarantined')
+                    ).exists()).with_for_update(skip_locked=True)
+                result = await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.id.in_(jobs)).values(
+                    coverage=MetadataSnapshot.coverage.op('||')({'state': 'excluded', 'reason': reason,
+                        'complete': False, 'retry_mode': 'on_demand'}),
+                    payload={'state': 'excluded', 'reason': reason, 'complete': False},
+                    fetched_at=stamp, expires_at=stamp + timedelta(days=7)
+                ).execution_options(synchronize_session=False))
+                await db.commit()
+                count += result.rowcount
+    return count
+
+
 async def run_imdb_first_pass(
     sessions,
     mirror_path: str | Path,
@@ -1524,7 +1583,10 @@ async def run_imdb_first_pass(
             for row in beta_rows
         }
 
+        excluded = await _primary_exclusions(db, mirror, igdb_to_work)
+
     stats = Counter()
+    stats['excluded_non_detail'] = await _retire_non_detail_jobs(sessions, excluded)
     proposals = {}
     collisions = set()
     misses = {}
@@ -1537,6 +1599,8 @@ async def run_imdb_first_pass(
     for idx, (title_id, t_val) in enumerate(refs.imdb_by_id.items(), 1):
         stats['imdb_scanned'] += 1
         if title_id in recheck:
+            if recheck[title_id] in excluded:
+                continue
             await _recheck_binding(sessions, recheck[title_id], t_val, mirror, refs, igdb_by_slug, stats)
             continue
         if title_id in claimed_titles:
@@ -1550,6 +1614,9 @@ async def run_imdb_first_pass(
                 stats['verified_not_in_beta'] += 1
                 continue
             work_id, attrs, _, _, has_imdb = entry
+            if work_id in excluded:
+                stats['not_primary'] += 1
+                continue
             if has_imdb or work_id in bound_works:
                 stats['work_already_bound'] += 1
                 continue
@@ -1581,7 +1648,7 @@ async def run_imdb_first_pass(
             stats['imdb_projected_unresolved'] += 1
         elif action == 'parent':
             entry = igdb_to_work.get(info['parent_igdb_id'])
-            if entry is not None:
+            if entry is not None and entry[0] not in excluded:
                 parent_work_id = entry[0]
                 parent_batch.append((info['title_id'], parent_work_id, info['proof']))
                 if len(parent_batch) >= bind_batch_size:
@@ -1629,6 +1696,8 @@ async def run_imdb_first_pass(
         await on_progress({'stage': 'imdb_pass_done', **dict(stats), 'needs_live_works': len(needs_live_works)})
 
     # Queue only the corroboration/edge-case works for live workers
+    needs_live_works.difference_update(excluded)
+    unresolved_works.difference_update(excluded)
     live_list = [] if reconcile_only else sorted(needs_live_works - bound_works - collisions)
     for offset in range(0, len(live_list), 1000):
         await _flush_live_queue(sessions, live_list[offset:offset + 1000], priority=live_priority)
@@ -1641,7 +1710,7 @@ async def run_imdb_first_pass(
     cursor = 0
     outcome_batch: list[dict] = []
     obs_updates: list[tuple[int, dict]] = []
-    exclude_works = bound_works | (needs_live_works - collisions)
+    exclude_works = bound_works | (needs_live_works - collisions) | excluded.keys()
 
     while True:
         async with sessions() as db:
@@ -1817,6 +1886,8 @@ async def run_steam_corroboration_pass(
             int(row[0]): (int(row[1]), row[2] or {}, bool(row[3]))
             for row in beta_rows
         }
+        excluded = await _primary_exclusions(db, mirror, igdb_to_work)
+        igdb_to_work = {gid: row for gid, row in igdb_to_work.items() if row[0] not in excluded}
         pending_unbound_works = set(
             await db.scalars(
                 text(

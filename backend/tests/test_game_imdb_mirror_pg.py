@@ -22,6 +22,37 @@ class MirrorRepairTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await fixture.GamesDatabaseTests.asyncSetUp(self)
 
+    async def test_only_non_detail_jobs_retire_and_quarantine_is_preserved(self):
+        from core.game_imdb_local_mirror import _primary_exclusions, _retire_non_detail_jobs
+        games = [dict(id=i, name=f'Game {i}', game_type={'id': 0}) for i in range(10, 17)]
+        games[2]['themes'] = [{'id': 42}]
+        games[3]['platforms'] = [{'id': 34}]
+        games[4]['platforms'] = [{'id': 34}, {'id': 6}]
+        tmp, mirror = _make_mirror(games)
+        self.addCleanup(tmp.cleanup)
+        entries = {}
+        async with self.Session() as db:
+            for i, kind in enumerate(['port', 'dlc', 'game', 'game', 'game', 'expansion', 'game'], 10):
+                work = CatalogueEntity(kind='game', name=f'Game {i}', attributes={'game_class': kind})
+                db.add(work)
+                await db.flush()
+                entries[i] = (work.id, work.attributes)
+                db.add(CatalogueIdentity(entity_id=work.id, namespace='igdb.game', external_id=str(i), source='igdb'))
+                db.add(MetadataSnapshot(provider='imdb', kind=JOB, entity_id=work.id, external_id=str(work.id),
+                    coverage={'state': 'conflict' if i == 10 else 'unresolved'}, lease_token='busy' if i == 11 else None))
+                if i == 10:
+                    db.add(CatalogueIdentity(entity_id=work.id, namespace='imdb.title', source='matched',
+                        external_id='tt123', evidence={'igdb_id': '10', 'title_type': 'videoGame',
+                                                     'mapping_state': 'quarantined'}))
+            await db.commit()
+            excluded = await _primary_exclusions(db, mirror, entries)
+        self.assertEqual(set(excluded), {entries[i][0] for i in range(10, 14)})
+        self.assertEqual(await _retire_non_detail_jobs(self.Session, excluded), 3)
+        self.assertEqual(await _retire_non_detail_jobs(self.Session, excluded), 0)
+        async with self.Session() as db:
+            self.assertEqual((await db.scalar(select(CatalogueIdentity.evidence).where(
+                CatalogueIdentity.external_id == 'tt123')))['mapping_state'], 'quarantined')
+
     async def test_quarantined_original_needs_live_and_mirror_agreement_against_later_port(self):
         stamp = now()
         title = {'title': 'Arcade game', 'id': 'tt7', 'year': 2017}
