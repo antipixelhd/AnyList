@@ -1496,6 +1496,7 @@ async def run_steam_corroboration_pass(
     *,
     bind_batch_size: int = 50,
     outcome_batch_size: int = 1000,
+    concurrency: int = 4,
     on_progress=None,
 ) -> dict:
     """Corroborate Steam-linked year-mismatched IMDb titles using local IGDB + local IMDb principals.
@@ -1646,117 +1647,132 @@ async def run_steam_corroboration_pass(
     sources = GameBrowseSources(sessions)
     bind_batch: list[tuple[int, str, str, dict]] = []
     steam_unresolved: list[dict] = []
+    sem = asyncio.Semaphore(max(1, concurrency))
+    chunk_size = max(20, max(1, concurrency) * 10)
 
-    for idx, (title_id, current_title, cands, cand_works) in enumerate(steam_queue, 1):
+    async def _fetch_one(item):
+        title_id, current_title, cands, cand_works = item
         if title_id in claimed_titles:
-            continue
-        stats['steam_checked'] += 1
-        try:
-            extra, deeper = await corroborate(sources, current_title, cands, local_only_steam=True)
-        except (ProviderError, TimeoutError) as err:
-            stats[f"steam_err_{getattr(err, 'code', 'timeout')}"] += 1
-            extra, deeper = {}, []
-        except Exception:
-            stats['steam_err_other'] += 1
-            extra, deeper = {}, []
+            return title_id, current_title, cands, cand_works, None, [], None
+        async with sem:
+            try:
+                extra, deeper = await corroborate(sources, current_title, cands, local_only_steam=True)
+                return title_id, current_title, cands, cand_works, extra, deeper, None
+            except (ProviderError, TimeoutError) as err:
+                return title_id, current_title, cands, cand_works, {}, [], f"steam_err_{getattr(err, 'code', 'timeout')}"
+            except Exception:
+                return title_id, current_title, cands, cand_works, {}, [], 'steam_err_other'
 
-        bound_this = False
-        if extra:
-            proof = decide(
-                current_title,
-                cands,
-                complete=True,
-                branches=[{'kind': 'local_igdb_mirror', 'complete': True}],
-                corroboration=extra,
-            )
-            if proof['status'] == 'verified':
-                gid = proof['igdb_id']
-                raw = mirror.games.get(gid)
-                entry = igdb_to_work.get(gid)
-                if raw and entry and not entry[2] and entry[0] not in bound_works:
-                    work_id, attrs, _ = entry
-                    games_map = {row['id']: row for row in cands}
-                    parent = raw.get('parent_game')
-                    if igdb_game_class(raw) in CREDIT_CHILDREN and isinstance(parent, dict) and parent.get('id') not in games_map:
-                        parent_raw = mirror.games.get(parent['id'])
-                        if parent_raw:
-                            games_map[parent['id']] = parent_raw
-                    projected = project_game(title_id, raw, games_map, proof['evidence'])
-                    header = title_header(refs.imdb_by_id[title_id])
-                    if projected['status'] == 'verified' and not predates_version(header, attrs):
-                        native = str(gid)
-                        scope_names = sorted({
-                            spelling(n)
-                            for n in [current_title['title'], *current_title.get('aliases', [])]
-                            if spelling(n)
+    done = 0
+    for start in range(0, len(steam_queue), chunk_size):
+        chunk = steam_queue[start:start + chunk_size]
+        results = await asyncio.gather(*(_fetch_one(item) for item in chunk))
+        for title_id, current_title, cands, cand_works, extra, deeper, err_key in results:
+            done += 1
+            if extra is None or title_id in claimed_titles:
+                continue
+            stats['steam_checked'] += 1
+            if err_key:
+                stats[err_key] += 1
+
+            bound_this = False
+            if extra:
+                proof = decide(
+                    current_title,
+                    cands,
+                    complete=True,
+                    branches=[{'kind': 'local_igdb_mirror', 'complete': True}],
+                    corroboration=extra,
+                )
+                if proof['status'] == 'verified':
+                    gid = proof['igdb_id']
+                    raw = mirror.games.get(gid)
+                    entry = igdb_to_work.get(gid)
+                    if raw and entry and not entry[2] and entry[0] not in bound_works:
+                        work_id, attrs, _ = entry
+                        games_map = {row['id']: row for row in cands}
+                        parent = raw.get('parent_game')
+                        if igdb_game_class(raw) in CREDIT_CHILDREN and isinstance(parent, dict) and parent.get('id') not in games_map:
+                            parent_raw = mirror.games.get(parent['id'])
+                            if parent_raw:
+                                games_map[parent['id']] = parent_raw
+                        projected = project_game(title_id, raw, games_map, proof['evidence'])
+                        header = title_header(refs.imdb_by_id[title_id])
+                        if projected['status'] == 'verified' and not predates_version(header, attrs):
+                            native = str(gid)
+                            scope_names = sorted({
+                                spelling(n)
+                                for n in [current_title['title'], *current_title.get('aliases', [])]
+                                if spelling(n)
+                            })
+                            proof['evidence'].update(
+                                method='title_match',
+                                direction='imdb_to_igdb',
+                                scope='primary_title',
+                                support={
+                                    'check_wikidata_generation': True,
+                                    'wikidata_generation': refs.wiki_generation,
+                                    'wiki_snapshots': [],
+                                    'imdb_generation': refs.imdb_generation,
+                                    'snapshots': deeper,
+                                },
+                                dependencies=[
+                                    f'imdb:{title_id}',
+                                    f'igdb:{native}',
+                                    f'wikidata-imdb:{title_id}',
+                                    *[f'igdb-name:{name}' for name in scope_names],
+                                    *[f'support:{row["provider"]}:{row["kind"]}:{row["key"]}' for row in deeper],
+                                ],
+                            )
+                            evidence = _build_evidence(
+                                'matched',
+                                title_id,
+                                native,
+                                {
+                                    'title_type': 'videoGame',
+                                    'igdb_id': native,
+                                    'matching': proof['evidence'],
+                                    'imdb_identity': header,
+                                    'identity_fetched_at': refs.imdb_observed_at,
+                                },
+                            )
+                            if valid_binding_evidence(evidence, title_id):
+                                claimed_titles.add(title_id)
+                                bound_works.add(work_id)
+                                bind_batch.append((work_id, 'matched', title_id, evidence))
+                                bound_this = True
+                                stats['steam_bound'] += 1
+
+            if not bound_this:
+                now_stamp = now()
+                for wid in cand_works:
+                    if wid not in bound_works:
+                        steam_unresolved.append({
+                            'provider': 'imdb',
+                            'kind': JOB,
+                            'external_id': str(wid),
+                            'entity_id': wid,
+                            'payload': {'state': 'unresolved', 'complete': False},
+                            'coverage': {'state': 'unresolved', 'complete': False, 'retry_mode': 'on_demand'},
+                            'lease_token': None,
+                            'lease_until': None,
+                            'next_attempt_at': None,
+                            'error_code': None,
+                            'attempts': 0,
+                            'fetched_at': now_stamp,
+                            'expires_at': now_stamp,
                         })
-                        proof['evidence'].update(
-                            method='title_match',
-                            direction='imdb_to_igdb',
-                            scope='primary_title',
-                            support={
-                                'check_wikidata_generation': True,
-                                'wikidata_generation': refs.wiki_generation,
-                                'wiki_snapshots': [],
-                                'imdb_generation': refs.imdb_generation,
-                                'snapshots': deeper,
-                            },
-                            dependencies=[
-                                f'imdb:{title_id}',
-                                f'igdb:{native}',
-                                f'wikidata-imdb:{title_id}',
-                                *[f'igdb-name:{name}' for name in scope_names],
-                                *[f'support:{row["provider"]}:{row["kind"]}:{row["key"]}' for row in deeper],
-                            ],
-                        )
-                        evidence = _build_evidence(
-                            'matched',
-                            title_id,
-                            native,
-                            {
-                                'title_type': 'videoGame',
-                                'igdb_id': native,
-                                'matching': proof['evidence'],
-                                'imdb_identity': header,
-                                'identity_fetched_at': refs.imdb_observed_at,
-                            },
-                        )
-                        if valid_binding_evidence(evidence, title_id):
-                            claimed_titles.add(title_id)
-                            bound_works.add(work_id)
-                            bind_batch.append((work_id, 'matched', title_id, evidence))
-                            bound_this = True
-                            stats['steam_bound'] += 1
+                        stats['settled_on_demand_steam'] += 1
 
-        if not bound_this:
-            now_stamp = now()
-            for wid in cand_works:
-                if wid not in bound_works:
-                    steam_unresolved.append({
-                        'provider': 'imdb',
-                        'kind': JOB,
-                        'external_id': str(wid),
-                        'entity_id': wid,
-                        'payload': {'state': 'unresolved', 'complete': False},
-                        'coverage': {'state': 'unresolved', 'complete': False, 'retry_mode': 'on_demand'},
-                        'lease_token': None,
-                        'lease_until': None,
-                        'next_attempt_at': None,
-                        'error_code': None,
-                        'attempts': 0,
-                        'fetched_at': now_stamp,
-                        'expires_at': now_stamp,
-                    })
-                    stats['settled_on_demand_steam'] += 1
+            if len(bind_batch) >= bind_batch_size:
+                await _flush_bindings(sessions, bind_batch, stats)
+                bind_batch.clear()
+            if len(steam_unresolved) >= 100:
+                await _flush_outcomes(sessions, steam_unresolved, [])
+                steam_unresolved.clear()
 
-        if len(bind_batch) >= bind_batch_size:
-            await _flush_bindings(sessions, bind_batch, stats)
-            bind_batch.clear()
-        if len(steam_unresolved) >= 100:
-            await _flush_outcomes(sessions, steam_unresolved, [])
-            steam_unresolved.clear()
-        if idx % 100 == 0 and on_progress:
-            await on_progress({'stage': 'steam_corrob', 'done': idx, 'total': len(steam_queue), **dict(stats)})
+        if on_progress:
+            await on_progress({'stage': 'steam_corrob', 'done': done, 'total': len(steam_queue), **dict(stats)})
 
     if bind_batch:
         await _flush_bindings(sessions, bind_batch, stats)

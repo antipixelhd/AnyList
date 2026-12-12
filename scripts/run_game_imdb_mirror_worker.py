@@ -47,6 +47,7 @@ async def main():
     )
     parser.add_argument('--bind-batch-size', type=int, default=250)
     parser.add_argument('--outcome-batch-size', type=int, default=2000)
+    parser.add_argument('--concurrency', type=int, default=4)
     args = parser.parse_args()
 
     if args.reserved and hasattr(os, 'nice'):
@@ -74,6 +75,7 @@ async def main():
                     args.igdb_mirror,
                     bind_batch_size=max(25, min(50, bind_size)),
                     outcome_batch_size=max(100, outcome_size),
+                    concurrency=max(1, args.concurrency),
                     on_progress=report,
                 )
             elif args.direction == 'imdb':

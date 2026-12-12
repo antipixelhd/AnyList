@@ -345,8 +345,9 @@ class GameIMDbEnrichment:
             job.fetched_at = now()
             await db.commit()
 
-    async def publish_principals(self, work_id, token, title_id, binding_revision):
-        reference = await title_reference(self.sessions, title_id, include_principals=True)
+    async def publish_principals(self, work_id, token, title_id, binding_revision, *, reference=None, release_lease=False):
+        if reference is None:
+            reference = await title_reference(self.sessions, title_id, include_principals=True)
         if not reference or not reference['coverage'].get('principal_credits'):
             return
         async with self.sessions() as db:
@@ -357,12 +358,16 @@ class GameIMDbEnrichment:
             _, native, binding, _ = await context(db, work_id, participation=True)
             if not binding or binding.external_id != title_id or (
                     binding.evidence or {}).get('evidence_revision') != binding_revision:
+                if release_lease:
+                    job.lease_token = None
+                    job.lease_until = None
+                    await db.commit()
                 return
             rows = reference['value'].get('principals', [])
             doc, _ = credit_document(native, title_id, rows, generation=reference['generation'])
-            from core.game_imdb_people import bridge_people
-            await bridge_people(db, doc['credits'])
             if doc['credits']:
+                from core.game_imdb_people import bridge_people
+                await bridge_people(db, doc['credits'])
                 await catalogue.ingest_document(db, doc, DATASET, project_screen_roles=False)
             await db.execute(update(CatalogueCredit).where(
                 CatalogueCredit.work_id == work_id, CatalogueCredit.provider == DATASET,
@@ -371,6 +376,9 @@ class GameIMDbEnrichment:
                 .values(attributes=CatalogueCredit.attributes.op('||')({'source_active': False}))
                 .execution_options(synchronize_session=False))
             job.coverage = {**(job.coverage or {}), 'principal_generation': reference['generation']}
+            if release_lease:
+                job.lease_token = None
+                job.lease_until = None
             await db.commit()
             from core.game_credit_updates import published
             published(db.bind, work_id)

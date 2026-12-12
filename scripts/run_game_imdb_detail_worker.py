@@ -88,10 +88,23 @@ async def publish_local_principals_batch(service: GameIMDbEnrichment, *, limit: 
         ).all()
     if not rows:
         return 0
+    from core.game_mapping_index import lookup
+    refs_list = await lookup(
+        AsyncSessionLocal,
+        'imdb',
+        natives={title_id for _, title_id, _ in rows},
+        include_principals=True,
+    )
+    refs_by_title = {
+        row['native']: row
+        for row in refs_list
+        if row.get('generation') == generation
+    }
     processed = 0
     for work_id, title_id, binding_revision in rows:
         token = uuid.uuid4().hex
         claimed = False
+        ref = refs_by_title.get(title_id)
         try:
             async with AsyncSessionLocal() as db:
                 stamp = now()
@@ -124,27 +137,25 @@ async def publish_local_principals_batch(service: GameIMDbEnrichment, *, limit: 
                 ):
                     await db.rollback()
                     continue
+                if ref is None:
+                    snap.lease_token = None
+                    snap.lease_until = None
+                    snap.coverage = {**(snap.coverage or {}), 'principal_generation': generation}
+                    await db.commit()
+                    processed += 1
+                    continue
                 snap.lease_token = token
                 snap.lease_until = stamp + timedelta(minutes=2)
                 await db.commit()
                 claimed = True
-            await service.publish_principals(work_id, token, title_id, binding_revision)
-            async with AsyncSessionLocal() as db:
-                await db.execute(
-                    update(MetadataSnapshot)
-                    .where(
-                        MetadataSnapshot.provider == 'imdb',
-                        MetadataSnapshot.kind == JOB,
-                        MetadataSnapshot.external_id == str(work_id),
-                        MetadataSnapshot.lease_token == token,
-                    )
-                    .values(
-                        lease_token=None,
-                        lease_until=None,
-                        coverage=MetadataSnapshot.coverage.op('||')({'principal_generation': generation}),
-                    )
-                )
-                await db.commit()
+            await service.publish_principals(
+                work_id,
+                token,
+                title_id,
+                binding_revision,
+                reference=ref,
+                release_lease=True,
+            )
             processed += 1
         except catalogue.IdentityConflict:
             if not claimed:
