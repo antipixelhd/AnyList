@@ -4,7 +4,7 @@ from sqlalchemy import String, and_, case, cast, func, or_, select, true
 from sqlalchemy.orm import aliased
 
 from core.game_edition_sources import BUNDLE_ALIAS
-from core.game_imdb_bindings import verified_bindings
+from core.game_imdb_bindings import verified_bindings, shared_editions
 from core.game_imdb_enrichment import COMPONENT, JOB
 from core.game_release_bundles import active_edge
 from core.game_source_cache import SCHEMA_VERSION
@@ -54,10 +54,12 @@ def coverage_query():
         evidence['identity_fetched_at'].astext.is_not(None),
         and_(CatalogueIdentity.source == 'reviewed', evidence['validated_at'].astext.is_not(None))
     ).label('observed_live')).correlate(games).limit(1).lateral('imdb_binding')
+    shared = shared_editions().cte('shared_editions').prefix_with('MATERIALIZED')
+    title_id = func.coalesce(binding.c.imdb_id, shared.c.imdb_id)
     snapshot = MetadataSnapshot
     live_snapshot = select(snapshot.id).where(snapshot.provider == 'imdb', snapshot.fetched_at.is_not(None), or_(
-        and_(snapshot.kind == 'game_imdb_identity', snapshot.external_id == f'{SCHEMA_VERSION}:' + binding.c.imdb_id),
-        and_(snapshot.kind == COMPONENT, snapshot.entity_id == games.c.id, snapshot.external_id == binding.c.imdb_id),
+        and_(snapshot.kind == 'game_imdb_identity', snapshot.external_id == f'{SCHEMA_VERSION}:' + title_id),
+        and_(snapshot.kind == COMPONENT, snapshot.entity_id == func.coalesce(shared.c.owner_id, games.c.id), snapshot.external_id == title_id),
     )).exists()
     live_credits = select(CatalogueCredit.id).where(CatalogueCredit.work_id == games.c.id,
         CatalogueCredit.provider == 'imdb', CatalogueCredit.scope == 'title',
@@ -66,11 +68,11 @@ def coverage_query():
     local_title = select(GameMappingReference.native).join(GameMappingGeneration,
         GameMappingGeneration.id == GameMappingReference.generation).where(
         GameMappingGeneration.source == 'imdb', GameMappingGeneration.active.is_(True),
-        GameMappingReference.native == binding.c.imdb_id).exists()
-    bound = binding.c.imdb_id.is_not(None)
-    observations = select(games.c.id, games.c.name, binding.c.imdb_id,
+        GameMappingReference.native == title_id).exists()
+    bound = title_id.is_not(None)
+    observations = select(games.c.id, games.c.name, title_id.label('imdb_id'),
         and_(bound, or_(binding.c.observed_live, live_snapshot, live_credits)).label('live'),
-        and_(bound, local_title).label('local')).select_from(games.outerjoin(binding, true())
+        and_(bound, local_title).label('local')).select_from(games.outerjoin(binding, true()).outerjoin(shared, shared.c.work_id == games.c.id)
     ).cte('imdb_observations').prefix_with('MATERIALIZED')
     c = observations.c
     job = aliased(MetadataSnapshot)

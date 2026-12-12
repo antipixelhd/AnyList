@@ -84,6 +84,11 @@ async def request(db,work_id,*,kind=JOB,entity_id=None,provider='imdb'):
     """Cheap admission only; provider work stays off the request path."""
     stamp=now()
     row=await header(db,work_id,kind=kind,provider=provider)
+    if kind == JOB and provider == 'imdb' and row and row.coverage == 'shared':
+        from core.game_imdb_bindings import shared_editions
+        shared = (await db.execute(shared_editions(work_id))).one_or_none()
+        if shared:
+            return await request(db, shared.owner_id)
     view=status_view(row)
     from core.game_work import demand, job_key
     if kind == JOB and provider == 'imdb' and row and row.access_revision and not view['pending']:
@@ -182,6 +187,11 @@ def usable_credit_status(row, view):
 
 async def status(db,work_id,*,kind=JOB,provider='imdb'):
     row = await header(db,work_id,kind=kind,provider=provider)
+    if kind == JOB and provider == 'imdb' and row and row.coverage == 'shared':
+        from core.game_imdb_bindings import shared_editions
+        shared = (await db.execute(shared_editions(work_id))).one_or_none()
+        if shared:
+            row = await header(db, shared.owner_id)
     return usable_credit_status(row, status_view(row))
 
 

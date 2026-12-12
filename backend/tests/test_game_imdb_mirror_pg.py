@@ -22,6 +22,44 @@ class MirrorRepairTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await fixture.GamesDatabaseTests.asyncSetUp(self)
 
+    async def test_shared_edition_follows_only_the_reviewed_primary(self):
+        from core.game_credit_projection import displayed_credits
+        from core.game_imdb_bindings import shared_editions
+        from core.game_imdb_coverage import coverage_query
+        from core.game_imdb_enrichment import status, request
+        from models.catalogue import CatalogueCredit
+        async with self.Session() as db:
+            base, sibling = [CatalogueEntity(kind='game', name=name, attributes={'game_class': 'game'})
+                             for name in ('White', 'Blue')]
+            person = CatalogueEntity(kind='person', name='Creator')
+            db.add_all([base, sibling, person])
+            await db.flush()
+            for work, native in [(base, '10'), (sibling, '11')]:
+                db.add(CatalogueIdentity(entity_id=work.id, namespace='igdb.game', external_id=native, source='igdb'))
+            primary = CatalogueIdentity(entity_id=base.id, namespace='imdb.title', source='reviewed',
+                external_id='tt123', evidence={'igdb_id': '10', 'title_type': 'videoGame'})
+            db.add(primary)
+            db.add(MetadataSnapshot(provider='imdb', kind='game_credit_shared', entity_id=sibling.id,
+                external_id='11', payload={'igdb_id': '11', 'owner_igdb_id': '10', 'title_id': 'tt123'},
+                coverage={'reviewed': True}))
+            for work, state in [(base, 'complete'), (sibling, 'shared')]:
+                db.add(MetadataSnapshot(provider='imdb', kind=JOB, entity_id=work.id, external_id=str(work.id),
+                    coverage={'state': state}, expires_at=now() + timedelta(days=1)))
+            for tid in ('tt123', 'tt456'):
+                db.add(CatalogueCredit(work_id=base.id, contributor_id=person.id, provider='imdb_dataset',
+                    role='writer', source_key=tid, attributes={'imdb_title_id': tid}))
+            await db.flush()
+            self.assertEqual((await db.execute(shared_editions(sibling.id))).one().owner_id, base.id)
+            self.assertEqual(len(await displayed_credits(db, sibling.id)), 1)
+            self.assertEqual((await request(db, sibling.id))['coverage'], 'complete')
+            self.assertEqual((await status(db, sibling.id))['coverage'], 'complete')
+            coverage = coverage_query().subquery()
+            self.assertEqual(await db.scalar(select(coverage.c.detail).where(coverage.c.id == sibling.id)), 'tt123')
+            primary.evidence = {**primary.evidence, 'mapping_state': 'quarantined'}
+            await db.flush()
+            self.assertIsNone(await db.scalar(shared_editions(sibling.id)))
+            self.assertEqual(await displayed_credits(db, sibling.id), [])
+
     async def test_only_non_detail_jobs_retire_and_quarantine_is_preserved(self):
         from core.game_imdb_local_mirror import _primary_exclusions, _retire_non_detail_jobs
         games = [dict(id=i, name=f'Game {i}', game_type={'id': 0}) for i in range(10, 17)]

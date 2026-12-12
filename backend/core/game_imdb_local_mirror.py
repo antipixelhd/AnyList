@@ -23,7 +23,7 @@ from core.game_credit_parents import (
     parent_proposal,
     variant_parent,
 )
-from core.game_imdb_bindings import BINDING_REVISION, context, validate_support, verified_bindings
+from core.game_imdb_bindings import BINDING_REVISION, context, validate_support, verified_bindings, shared_editions
 from core.game_imdb_discovery_source import game_reference, project_game
 from core.game_imdb_enrichment import CREDIT_OBSERVATION, JOB, now
 from core.game_imdb_mapping import game_mapping
@@ -851,6 +851,7 @@ async def run_local_mirror_pass(
 
     # Pre-load valid child->parent game map and already-bound imdb.title set
     async with sessions() as db:
+        shared = set(await db.scalars(shared_editions()))
         claimed_titles = set(
             await db.scalars(
                 select(CatalogueIdentity.external_id).where(CatalogueIdentity.namespace == 'imdb.title')
@@ -929,6 +930,8 @@ async def run_local_mirror_pass(
         cursor = int(rows[-1][0])
 
         for work_id, attrs, updated_at, created_at, igdb_ids, settled_gen, settled_wiki in rows:
+            if work_id in shared:
+                continue
             stats['scanned'] += 1
             attrs = attrs or {}
             if settled_gen == refs.imdb_generation and (
@@ -1596,6 +1599,7 @@ async def run_imdb_first_pass(
             for row in beta_rows
         }
 
+        shared = set(await db.scalars(shared_editions()))
         excluded = await _primary_exclusions(db, mirror, igdb_to_work)
 
     stats = Counter()
@@ -1604,7 +1608,7 @@ async def run_imdb_first_pass(
     collisions = set()
     misses = {}
     parent_batch: list[tuple[str, int, dict]] = []
-    bound_works: set[int] = {wid for wid, _, _, _, has_imdb in igdb_to_work.values() if has_imdb}
+    bound_works: set[int] = {wid for wid, _, _, _, has_imdb in igdb_to_work.values() if has_imdb} | shared
     needs_live_works: set[int] = set()
     unresolved_works: set[int] = set()
     live_priority = int(Priority.AUTOMATIC if reserved else Priority.FINISH)
@@ -1899,6 +1903,7 @@ async def run_steam_corroboration_pass(
             int(row[0]): (int(row[1]), row[2] or {}, bool(row[3]))
             for row in beta_rows
         }
+        shared = set(await db.scalars(shared_editions()))
         excluded = await _primary_exclusions(db, mirror, igdb_to_work)
         igdb_to_work = {gid: row for gid, row in igdb_to_work.items() if row[0] not in excluded}
         pending_unbound_works = set(
@@ -1921,7 +1926,7 @@ async def run_steam_corroboration_pass(
         )
 
     stats = Counter()
-    bound_works: set[int] = {wid for wid, _, has_imdb in igdb_to_work.values() if has_imdb}
+    bound_works: set[int] = {wid for wid, _, has_imdb in igdb_to_work.values() if has_imdb} | shared
     steam_queue: list[tuple[str, dict, list[dict], list[int]]] = []
     steam_works: set[int] = set()
     non_steam_works: set[int] = set()

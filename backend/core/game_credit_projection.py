@@ -8,6 +8,9 @@ from models.catalogue import CatalogueEntity, CatalogueCredit, CharacterAppearan
 
 
 async def displayed_credits(db,work_id):
+    from core.game_imdb_bindings import shared_editions
+    from core.game_imdb_snapshot import DATASET
+    shared = shared_editions(work_id).cte('shared_title')
     fields=('id','work_id','contributor_id','provider','role','role_label','position',
         'character_label','character_image_url','screen_character_id')
     query=select(*(getattr(CatalogueCredit,key) for key in fields),
@@ -15,7 +18,10 @@ async def displayed_credits(db,work_id):
         CatalogueCredit.attributes['game_role'].label('game_role'),
         CatalogueCredit.attributes['uncredited'].label('uncredited'),CatalogueEntity).join(
             CatalogueEntity,CatalogueEntity.id==CatalogueCredit.contributor_id).where(
-            CatalogueCredit.work_id==work_id,
+            or_(CatalogueCredit.work_id == work_id,
+                (CatalogueCredit.work_id == select(shared.c.owner_id).scalar_subquery())
+                & CatalogueCredit.provider.in_(('imdb', DATASET)) & (CatalogueCredit.scope == 'title')
+                & (CatalogueCredit.attributes['imdb_title_id'].astext == select(shared.c.imdb_id).scalar_subquery())),
             or_(CatalogueCredit.scope!='person',select(CharacterPerformance.id).where(
                 CharacterPerformance.credit_id==CatalogueCredit.id,CharacterPerformance.source=='reviewed').exists()),
             ~func.coalesce(CatalogueCredit.attributes['source_active'].astext=='false',False))

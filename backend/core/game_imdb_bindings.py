@@ -5,7 +5,7 @@ import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
@@ -43,6 +43,33 @@ def verified_bindings(title_ids=None):
         select(igdb.id).where(igdb.entity_id==CatalogueEntity.id,igdb.namespace=='igdb.game',
             igdb.external_id==CatalogueIdentity.evidence['igdb_id'].astext).exists())
     return query.where(CatalogueIdentity.external_id.in_(title_ids)) if title_ids is not None else query
+
+
+def shared_editions(work_id=None):
+    """Reviewed sibling editions borrow one verified title without merging IGDB works."""
+    link = MetadataSnapshot
+    root = aliased(CatalogueIdentity)
+    sibling = aliased(CatalogueEntity)
+    other = aliased(CatalogueIdentity)
+    owner = verified_bindings().where(CatalogueIdentity.source == 'reviewed').subquery()
+    query = select(link.entity_id.label('work_id'), owner.c.work_id.label('owner_id'),
+                   owner.c.imdb_id, root.external_id.label('igdb_id')).select_from(link).join(
+        owner, (owner.c.imdb_id == link.payload['title_id'].astext)
+        & (owner.c.igdb_id == link.payload['owner_igdb_id'].astext)).join(
+        root, (root.entity_id == link.entity_id) & (root.namespace == 'igdb.game')
+        & (root.external_id == link.payload['igdb_id'].astext)).join(
+        sibling, sibling.id == link.entity_id).where(
+        link.provider == 'imdb', link.kind == 'game_credit_shared',
+        link.external_id == link.payload['igdb_id'].astext,
+        link.coverage['reviewed'].astext == 'true', owner.c.work_id != link.entity_id,
+        sibling.kind == 'game',
+        or_(sibling.attributes['igdb_id'].astext == root.external_id,
+            and_(sibling.attributes['igdb_id'].astext.is_(None),
+                ~select(other.id).where(other.entity_id == link.entity_id,
+                    other.namespace == 'igdb.game', other.id != root.id).correlate(link, root).exists())),
+        ~select(CatalogueIdentity.id).where(CatalogueIdentity.entity_id == link.entity_id,
+            CatalogueIdentity.namespace == 'imdb.title').correlate(link).exists())
+    return query.where(link.entity_id == work_id) if work_id is not None else query
 
 
 async def revision(db):
