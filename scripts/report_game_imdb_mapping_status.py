@@ -21,9 +21,10 @@ async def read_status() -> dict:
             select(func.count()).select_from(CatalogueEntity).where(CatalogueEntity.kind == "game")
         )
         bound = await db.scalar(
-            select(func.count()).select_from(CatalogueIdentity).where(
-                CatalogueIdentity.namespace == "imdb.title"
-            )
+            select(func.count())
+            .select_from(CatalogueIdentity)
+            .join(CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id)
+            .where(CatalogueEntity.kind == "game", CatalogueIdentity.namespace == "imdb.title")
         )
         row = (
             await db.execute(

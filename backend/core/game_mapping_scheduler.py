@@ -61,7 +61,12 @@ async def mapping_status_reporter():
         try:
             async with AsyncSessionLocal() as db:
                 target = await db.scalar(select(func.count()).select_from(CatalogueEntity).where(CatalogueEntity.kind == 'game'))
-                bound = await db.scalar(select(func.count()).select_from(CatalogueIdentity).where(CatalogueIdentity.namespace == 'imdb.title'))
+                bound = await db.scalar(
+                    select(func.count())
+                    .select_from(CatalogueIdentity)
+                    .join(CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id)
+                    .where(CatalogueEntity.kind == 'game', CatalogueIdentity.namespace == 'imdb.title')
+                )
                 pending = await db.scalar(select(func.count()).select_from(MetadataSnapshot).where(
                     MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
                     MetadataSnapshot.next_attempt_at.is_not(None)))

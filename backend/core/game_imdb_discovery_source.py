@@ -93,7 +93,7 @@ class GameIMDbDiscoverySource:
         if self.sessions is not None:
             from core.game_mapping_index import lookup
             records=await lookup(self.sessions,'wikidata',imdb_ids=ids,max_age=timedelta(days=7))
-            if records and len(records)<101 and all(row['coverage'].get('scope')=='complete_wikidata_dump' for row in records):
+            if records and len(records)<101 and all(row['coverage'].get('scope') in ('complete_wikidata_dump','complete_wikidata_game_links') for row in records):
                 known={native:[] for native in ids}
                 for record in records:
                     item=record['value']
