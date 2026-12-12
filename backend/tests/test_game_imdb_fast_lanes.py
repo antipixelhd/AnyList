@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from core.game_imdb_enrichment import GameIMDbEnrichment
-from core.game_imdb_local_mirror import LocalIGDBMirror, LocalReferenceIndex, _evaluate_game
+from core.game_imdb_local_mirror import LocalIGDBMirror, LocalReferenceIndex, _evaluate_game, _evaluate_imdb_title
 from core.game_mapping_import import wiki_record
 from core.game_title_match import spelling, valid_binding_evidence
 from test_game_credit_sources import claim, item, snak
@@ -132,6 +132,57 @@ class FastLaneUnitTests(unittest.TestCase):
             # 4. Ambiguous exact tie stays unresolved (never title-only forced!)
             act, info = _evaluate_game(4, "400", "dup-1", {"game_class": "game"}, ts, ts, False, mirror, refs)
             self.assertEqual(act, "unresolved")
+        finally:
+            tmp.cleanup()
+
+    def test_imdb_first_recovers_multi_igdb_wikidata_and_parent_proposals_and_excludes_ports(self):
+        games = [
+            # Classic game with a port on the same Wikidata item (like Tomb Raider 1996)
+            {"id": 912, "name": "Tomb Raider", "slug": "tomb-raider", "first_release_date": 846201600, "game_type": {"id": 0, "type": "Main Game"}, "platforms": [{"id": 7, "name": "PS1"}]},
+            {"id": 2537, "name": "Tomb Raider", "slug": "tomb-raider-port", "first_release_date": 1068854400, "game_type": {"id": 11, "type": "Port"}, "parent_game": {"id": 912, "name": "Tomb Raider", "game_type": {"id": 0, "type": "Main Game"}}, "platforms": [{"id": 42, "name": "N-Gage"}]},
+            # Standalone port should NOT bind as primary work
+            {"id": 48219, "name": "Puss 'n Boots: Pero's Great Adventure", "slug": "puss-n-boots", "first_release_date": 657417600, "game_type": {"id": 11, "type": "Port"}, "platforms": [{"id": 18, "name": "NES"}]},
+            # Edition with version_parent should emit a parent_proposal participation link
+            {"id": 11581, "name": "Zoo Tycoon 2", "slug": "zoo-tycoon-2", "first_release_date": 1099958400, "game_type": {"id": 0, "type": "Main Game"}, "platforms": [{"id": 6, "name": "PC"}]},
+            {"id": 23011, "name": "Zoo Tycoon 2: Zookeeper Collection", "slug": "zt2-collection", "first_release_date": 1161043200, "game_type": {"id": 3, "type": "Bundle"}, "version_parent": 11581, "platforms": [{"id": 6, "name": "PC"}]},
+        ]
+        wiki_multi = item(
+            "Q317620",
+            "Tomb Raider",
+            {
+                "P345": [claim("tt0190838")],
+                "P9043": [claim("912"), claim("2537")],
+            },
+        )
+        imdb_rows = [
+            {"id": "tt0190838", "title": "Tomb Raider", "year": 1996, "aliases": []},
+            {"id": "tt0156854", "title": "Puss N Boots: Pero's Great Adventure", "year": 1990, "aliases": []},
+            {"id": "tt0992939", "title": "Zoo Tycoon 2: Zookeeper Collection", "year": 2006, "aliases": []},
+        ]
+        tmp, mirror = _make_mirror(games)
+        try:
+            rec = wiki_record(wiki_multi)
+            refs = _make_refs(imdb_rows, [rec])
+            for tid in rec["imdb_ids"]:
+                refs.wiki_by_imdb_id.setdefault(tid, []).append(rec["data"])
+            igdb_by_slug = {g["slug"]: g["id"] for g in games}
+
+            # 1. Multi-IGDB Wikidata item falls through cleanly to decide() and binds main game 912
+            act, info = _evaluate_imdb_title("tt0190838", imdb_rows[0], mirror, refs, igdb_by_slug)
+            self.assertEqual(act, "bind")
+            self.assertEqual(info["source"], "matched")
+            self.assertEqual(info["igdb_id"], 912)
+            self.assertTrue(valid_binding_evidence(info["evidence"], "tt0190838"))
+
+            # 2. Port is NOT bound as primary work
+            act, info = _evaluate_imdb_title("tt0156854", imdb_rows[1], mirror, refs, igdb_by_slug)
+            self.assertEqual(act, "projected_unresolved")
+
+            # 3. Edition emits automatic parent participation for base game 11581
+            act, info = _evaluate_imdb_title("tt0992939", imdb_rows[2], mirror, refs, igdb_by_slug)
+            self.assertEqual(act, "parent")
+            self.assertEqual(info["parent_igdb_id"], 11581)
+            self.assertEqual(info["kind"], "edition")
         finally:
             tmp.cleanup()
 

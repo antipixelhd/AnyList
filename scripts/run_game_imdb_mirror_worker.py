@@ -24,6 +24,18 @@ async def main():
         help='Optional path to a complete local IGDB SQLite mirror for bulk mapping pass',
     )
     parser.add_argument(
+        '--direction',
+        choices=('imdb', 'igdb'),
+        default=os.environ.get('GAME_IMDB_DIRECTION', 'imdb'),
+        help='Authoritative IMDb-first pass (default, faster & higher recall) or legacy IGDB-first pass',
+    )
+    parser.add_argument(
+        '--reserved',
+        action='store_true',
+        default=os.environ.get('GAME_IMDB_RESERVED') == '1',
+        help='Submissive background mode: lower OS priority, smaller batches, yields to foreground users',
+    )
+    parser.add_argument(
         '--once',
         action='store_true',
         help='Exit after completing the local mirror pass instead of continuing into live queue ticks',
@@ -32,20 +44,42 @@ async def main():
     parser.add_argument('--outcome-batch-size', type=int, default=2000)
     args = parser.parse_args()
 
+    if args.reserved and hasattr(os, 'nice'):
+        try:
+            os.nice(15)
+        except OSError:
+            pass
+
     try:
         if args.igdb_mirror:
-            from core.game_imdb_local_mirror import run_local_mirror_pass
+            from core.game_imdb_local_mirror import (
+                run_imdb_first_pass,
+                run_local_mirror_pass,
+            )
 
             async def report(progress):
                 print(json.dumps({'phase': 'mirror_pass', **progress}), flush=True)
 
-            summary = await run_local_mirror_pass(
-                AsyncSessionLocal,
-                args.igdb_mirror,
-                bind_batch_size=max(25, args.bind_batch_size),
-                outcome_batch_size=max(100, args.outcome_batch_size),
-                on_progress=report,
-            )
+            bind_size = min(100, args.bind_batch_size) if args.reserved else args.bind_batch_size
+            outcome_size = min(500, args.outcome_batch_size) if args.reserved else args.outcome_batch_size
+            if args.direction == 'imdb':
+                summary = await run_imdb_first_pass(
+                    AsyncSessionLocal,
+                    args.igdb_mirror,
+                    bind_batch_size=max(25, bind_size),
+                    outcome_batch_size=max(100, outcome_size),
+                    reserved=args.reserved,
+                    yield_seconds=0.15 if args.reserved else 0.0,
+                    on_progress=report,
+                )
+            else:
+                summary = await run_local_mirror_pass(
+                    AsyncSessionLocal,
+                    args.igdb_mirror,
+                    bind_batch_size=max(25, bind_size),
+                    outcome_batch_size=max(100, outcome_size),
+                    on_progress=report,
+                )
             print(json.dumps({'phase': 'mirror_pass_complete', **summary}), flush=True)
             if args.once:
                 return
