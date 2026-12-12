@@ -2,6 +2,7 @@
 import asyncio
 import uuid
 import logging
+import os
 from weakref import WeakKeyDictionary
 from datetime import datetime, timedelta, timezone
 from time import monotonic
@@ -27,7 +28,7 @@ CREDIT_OBSERVATION = 'imdb_credits'
 DATASET_RETRY_LIMIT = 3
 DATASET_RECHECK_LIMIT = timedelta(days=30)
 _flights={}
-_slots=asyncio.Semaphore(2)
+_slots=asyncio.Semaphore(max(1, int(os.environ.get('GAME_IMDB_WORKERS', '2'))))
 _wakeups=WeakKeyDictionary()
 log=logging.getLogger(__name__)
 
@@ -572,7 +573,8 @@ class GameIMDbEnrichment:
             ids=list(await db.scalars(select(MetadataSnapshot.entity_id).where(MetadataSnapshot.provider=='imdb',
                 MetadataSnapshot.kind==JOB,MetadataSnapshot.next_attempt_at<=now(),eligible_jobs(),
                 or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
-                .order_by(job_order(),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(2)))
+                .order_by(job_order(),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(
+                    max(1, int(os.environ.get('GAME_IMDB_TICK_LIMIT', '2'))))))
         if ids:await asyncio.gather(*(self.run(work_id) for work_id in ids))
         return bool(ids)
 
