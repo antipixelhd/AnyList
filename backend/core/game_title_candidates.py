@@ -39,12 +39,17 @@ def observations(rows):
         sort_keys=True).encode()).hexdigest() for row in rows}
 
 
-async def retrieve(sources, title):
+def candidate_scope(title):
     names = list(dict.fromkeys([title['title'], *title.get('aliases', [])]))
     if not names or len(names) > 20 or any(not isinstance(name, str) or not 1 <= len(name) <= 500 for name in names):
         raise ProviderError('coverage_limited')
     annual_year=title.get('year') if type(title.get('year')) is int and not re.search(r'[0-9]{4}',title['title']) else None
     key = hashlib.sha256(json.dumps([RETRIEVAL_VERSION,names,annual_year], ensure_ascii=True).encode()).hexdigest()
+    return names, annual_year, key
+
+
+async def retrieve(sources, title):
+    names, annual_year, key = candidate_scope(title)
     source_names={spelling(name) for name in names}
     source_formats=set().union(*(title_formats(name) for name in names))
     episode=re.fullmatch(r'(.+?)(?::\s*|\s+[-–—]\s+)(episode\s+(?:[0-9]+|[a-z]+))\s*',title['title'],re.IGNORECASE)

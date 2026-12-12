@@ -78,6 +78,8 @@ async def context(db,work_id,*,participation=False):
     if primary is not None and str(primary) in native:
         native={str(primary)}  # Explicit edition aliases retain their IGDB parent root.
     titles=[row for row in identities if row.namespace=='imdb.title']
+    if not native and not titles and any(row.namespace == 'steam.app' for row in identities):
+        raise GameNotEligible('Steam-only games need an IGDB root before IMDb mapping')
     if len(native)!=1 or len(titles)>1:
         raise catalogue.IdentityConflict('Conflicting game identities require review')
     return work,next(iter(native)),titles[0] if titles else None,[row.external_id for row in identities if row.namespace=='wikidata.item']

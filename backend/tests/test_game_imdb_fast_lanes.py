@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from core.game_imdb_enrichment import GameIMDbEnrichment
 from core.game_imdb_local_mirror import LocalIGDBMirror, LocalReferenceIndex, _evaluate_game, _evaluate_imdb_title
+from core.game_imdb_local_mirror import _contenders, _empty_search, _reference_aliases
 from core.game_mapping_import import wiki_record
 from core.game_title_match import spelling, valid_binding_evidence
 from test_game_credit_sources import claim, item, snak
@@ -52,6 +53,62 @@ def _make_refs(imdb_rows: list[dict], wiki_rows: list[dict] = ()) -> LocalRefere
 
 
 class FastLaneUnitTests(unittest.TestCase):
+    def test_long_compound_fallback_rechecks_the_whole_alias_scope(self):
+        title = {"id": "tt10", "title": "Nanatsukaze no Shima Monogatari", "year": 1997}
+        game = {"id": 100, "name": "Nanatsu Kaze no Shima Monogatari", "slug": "seven-winds",
+                "first_release_date": 852076800, "game_type": {"id": 0}, "platforms": [{"id": 6}]}
+        other = {**game, "id": 101, "name": "Another", "alternative_names": [{"name": game["name"]}]}
+        for games, expected in (([game], "bind"), ([game, other], "corroborate")):
+            tmp, mirror = _make_mirror(games)
+            self.addCleanup(tmp.cleanup)
+            action, info = _evaluate_imdb_title("tt10", title, mirror, _make_refs([title]), {})
+            self.assertEqual(action, expected)
+            if action == "bind":
+                self.assertTrue(valid_binding_evidence(info["evidence"], "tt10"))
+        self.assertNotIn("aliases", title)
+
+    def test_credit_queue_prunes_only_incompatible_dated_namesakes(self):
+        rows = [dict(id=i, edition=False, year_match=i == 1, years=dates, game_class="game")
+                for i, dates in enumerate(([1984], [2021], []))]
+        proof = {"evidence": {"candidates": rows}}
+        self.assertEqual(_contenders(proof), [1, 2])
+        rows[1]["year_match"] = False
+        self.assertEqual(_contenders(proof), [0, 1, 2])
+
+    def test_no_igdb_requires_full_empty_search_and_keyword_scope(self):
+        title = {"title": "Unlisted Adventure", "year": 2000}
+        branches = [{"name": title["title"], "kind": kind, "complete": True} for kind in ("exact", "search")]
+        data = {"rows": [], "complete": True, "branches": branches}
+        self.assertFalse(_empty_search(title, data))
+        branches.append({"name": "Unlisted", "kind": "keyword", "complete": True})
+        self.assertTrue(_empty_search(title, data))
+        self.assertFalse(_empty_search(title, {**data, "rows": [{"id": 10}]}))
+        self.assertFalse(_empty_search({**title, "aliases": ["Different Title"]}, data))
+        branches[0]["complete"] = False
+        self.assertFalse(_empty_search(title, data))
+
+    def test_release_labels_exclude_short_and_working_titles(self):
+        labels = [{"title": name, "types": r"\N", "attributes": attr} for name, attr in
+                  [("Box", "game box title"), ("Short", "short title"), ("Early", "working title")]]
+        self.assertEqual(_reference_aliases("Primary", ["Alternate", "Box"], labels), ["Alternate", "Box"])
+
+    def test_technical_filename_aliases_do_not_fan_out_title_candidates(self):
+        games = [
+            {"id": 100, "name": "A Real Game", "slug": "a-real-game", "first_release_date": 1609459200,
+             "game_type": {"id": 0, "type": "Main Game"}, "alternative_names": [{"name": "Game.exe"}]},
+            {"id": 101, "name": "Another Game", "slug": "another-game", "first_release_date": 1609459200,
+             "game_type": {"id": 0, "type": "Main Game"}, "alternative_names": [{"name": "Another.exe"}]},
+            {"id": 102, "name": "Actual.exe", "game_localizations": [{"name": "Localized Title"}]},
+        ]
+        tmp, mirror = _make_mirror(games)
+        try:
+            self.assertEqual(mirror.candidates_for_title({"title": "Game.exe", "year": 2015}), [])
+            for name in ("Actual.exe", "Localized Title"):
+                self.assertEqual([r["id"] for r in mirror.candidates_for_title({"title": name})], [102])
+            self.assertEqual([row["id"] for row in mirror.candidates_for_title({"title": "A Real Game", "year": 2021})], [100])
+        finally:
+            tmp.cleanup()
+
     def test_wiki_record_extracts_numeric_ids_and_slugs(self):
         raw = item(
             "Q42",

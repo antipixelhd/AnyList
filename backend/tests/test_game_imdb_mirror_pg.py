@@ -1,0 +1,83 @@
+"""Exercise the IMDb-first repair against an isolated catalogue and a tiny IGDB capture."""
+import unittest
+from datetime import timedelta
+
+from sqlalchemy import select
+
+import test_games_pg as fixture
+from core.game_imdb_bindings import GameIMDbBindings
+from core.game_imdb_enrichment import JOB, now
+from core.game_imdb_local_mirror import run_imdb_first_pass
+from core.game_title_candidates import candidate_scope
+from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
+from models.game_mapping import GameMappingGeneration, GameMappingReference
+from test_game_imdb_fast_lanes import _make_mirror
+
+
+@unittest.skipUnless(fixture.URL, 'Requires explicit disposable Games PostgreSQL')
+class MirrorRepairTests(unittest.IsolatedAsyncioTestCase):
+    cleanup = fixture.GamesDatabaseTests.cleanup
+
+    async def asyncSetUp(self):
+        await fixture.GamesDatabaseTests.asyncSetUp(self)
+
+    async def test_only_unique_unclaimed_titles_bind_and_only_complete_misses_are_marked(self):
+        stamp = now()
+        games = [dict(id=i, name=n, first_release_date=1609459200, game_type={'id': 0},
+                      slug=f'game-{i}', platforms=[{'id': 6, 'name': 'PC'}])
+                 for i, n in enumerate(['Collision', 'Match', 'Unrelated', 'Protected', 'Pinned', 'Child'], 10)]
+        games[-1].update(game_type={'id': 11}, parent_game={'id': 11})
+        tmp, mirror = _make_mirror(games)
+        self.addCleanup(tmp.cleanup)
+        async with self.Session() as db:
+            for source, scope in [('imdb', 'games'), ('wikidata', 'complete_wikidata_game_links')]:
+                db.add(GameMappingGeneration(id=source, source=source, observed_at=stamp, active=True,
+                                             coverage={'scope': scope}))
+            await db.flush()
+            for i, label in enumerate(['Collision', 'Match', 'Collision', 'Missing title', 'Pinned', 'Child'], 1):
+                db.add(GameMappingReference(generation='imdb', native=f'tt{i}', title=label, year=2021))
+            for g in games[:-1]:
+                work = CatalogueEntity(kind='game', name=g['name'],
+                    attributes={'game_class': 'game', 'igdb_id': str(g['id'])})
+                db.add(work)
+                await db.flush()
+                db.add(CatalogueIdentity(entity_id=work.id, namespace='igdb.game',
+                                         external_id=str(g['id']), source='igdb'))
+                if g['id'] == 14:
+                    db.add(CatalogueIdentity(entity_id=work.id, namespace='imdb.title', source='reviewed',
+                        external_id='tt5', evidence={'igdb_id': '14', 'title_type': 'videoGame', 'reason': 'pinned'}))
+                db.add(MetadataSnapshot(provider='imdb', kind=JOB, entity_id=work.id, external_id=str(work.id),
+                    coverage={'state': 'conflict' if g['id'] == 14 else 'unresolved'},
+                    lease_token='busy' if g['id'] == 13 else None))
+            db.add(CatalogueIdentity(entity_id=self.base, namespace='steam.app', external_id='888', source='steam'))
+            db.add(MetadataSnapshot(provider='imdb', kind=JOB, entity_id=self.base, external_id=str(self.base),
+                                    error_code='identity_conflict'))
+            title = {'title': 'Missing title', 'year': 2021}
+            key = candidate_scope(title)[2]
+            branches = [{'name': name, 'kind': kind, 'complete': True} for name, kind in
+                        [('Missing title', 'exact'), ('Missing title', 'search'), ('Missing', 'keyword')]]
+            db.add(MetadataSnapshot(provider='igdb', kind='game_title_candidates', external_id=f'v1:{key}',
+                payload={'scope_key': key, 'branches': branches, 'rows': [], 'complete': True},
+                fetched_at=stamp, expires_at=stamp + timedelta(days=1)))
+            await db.commit()
+        self.assertEqual((await GameIMDbBindings(self.Session).resolve(self.base))['status'], 'excluded')
+        for attempt in range(3):
+            await run_imdb_first_pass(self.Session, mirror.path, bind_batch_size=1, reconcile_only=True,
+                                      confirmed_missing=frozenset({'tt4'}) if attempt else frozenset())
+            async with self.Session() as db:
+                bindings = dict((await db.execute(select(CatalogueIdentity.external_id, CatalogueIdentity.source)
+                                .where(CatalogueIdentity.namespace == 'imdb.title'))).all())
+                self.assertEqual(bindings, {'tt2': 'matched', 'tt5': 'reviewed'})
+                jobs = {name: job for name, job in await db.execute(select(CatalogueEntity.name, MetadataSnapshot)
+                        .join(MetadataSnapshot, MetadataSnapshot.entity_id == CatalogueEntity.id)
+                        .where(MetadataSnapshot.kind == JOB))}
+                self.assertEqual(jobs['Collision'].coverage['state'], 'unresolved')
+                self.assertEqual(jobs['Unrelated'].coverage['state'], 'unmapped')
+                self.assertEqual(jobs['Protected'].lease_token, 'busy')
+                self.assertEqual(jobs['Pinned'].coverage['state'], 'mapped')
+                self.assertEqual(jobs['Elden fixture'].coverage['reason'], 'steam_only')
+                check = await db.scalar(select(MetadataSnapshot.coverage)
+                    .where(MetadataSnapshot.kind == 'game_igdb_check'))
+                self.assertEqual(check and check['state'], 'NO IGDB' if attempt else None)
+                self.assertEqual(await db.scalar(select(MetadataSnapshot.external_id)
+                    .where(MetadataSnapshot.kind == 'game_credit_parent')), 'tt6')

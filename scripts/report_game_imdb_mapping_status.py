@@ -26,6 +26,13 @@ async def read_status() -> dict:
             .join(CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id)
             .where(CatalogueEntity.kind == "game", CatalogueIdentity.namespace == "imdb.title")
         )
+        # IMDb-side misses are a separate population. Never include these in
+        # the count of checked catalogue games.
+        no_igdb = await db.scalar(select(func.count()).select_from(MetadataSnapshot).where(
+            MetadataSnapshot.provider == "imdb", MetadataSnapshot.kind == "game_igdb_check",
+            MetadataSnapshot.coverage["state"].astext == "NO IGDB", MetadataSnapshot.expires_at > now(),
+            ~select(CatalogueIdentity.id).where(CatalogueIdentity.namespace == "imdb.title",
+                CatalogueIdentity.external_id == MetadataSnapshot.external_id).exists()))
         row = (
             await db.execute(
                 select(
@@ -66,6 +73,7 @@ async def read_status() -> dict:
         "pending": total_queued,
         "available": total_bound,
         "unmapped": total_unmapped,
+        "no_igdb": int(no_igdb or 0),
         "unresolved": total_unresolved,
         "excluded": total_excluded,
         "conflicts": total_conflicts,

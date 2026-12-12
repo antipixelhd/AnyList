@@ -22,25 +22,27 @@ from core.game_credit_parents import (
     parent_proposal,
     variant_parent,
 )
-from core.game_imdb_bindings import BINDING_REVISION
+from core.game_imdb_bindings import BINDING_REVISION, context, validate_support, verified_bindings
 from core.game_imdb_discovery_source import game_reference, project_game
 from core.game_imdb_enrichment import CREDIT_OBSERVATION, JOB, now
 from core.game_imdb_mapping import game_mapping
 from core.game_imdb_snapshot import title_header
 from core.game_mapping_policy import corroboration_useful
-from core.game_title_candidates import IDENTITY_FIELDS
+from core.game_title_candidates import IDENTITY_FIELDS, candidate_scope
+from core.game_source_cache import GameSourceCache
 from core.game_title_match import (
     VERSION as MATCHER_VERSION,
     decide,
     spelling,
     title_formats,
     valid_binding_evidence,
+    years,
 )
 from core.game_types import CREDIT_CHILDREN, capabilities, igdb_game_class, mobile_only
 from core.game_version_scope import VERSION as SCOPE_VERSION, predates_version
 from core.game_work import Priority, job_key
 from core.wikidata_claims import best_claims, qualified, snak_value
-from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
+from models.catalogue import CatalogueIdentity, MetadataSnapshot
 from models.game_mapping import GameMappingGeneration, GameMappingReference
 from models.game_runner import GameWorkDemand
 
@@ -49,14 +51,35 @@ log = logging.getLogger(__name__)
 COMPACT_FIELDS = (
     'id', 'name', 'slug', 'alternative_names', 'first_release_date', 'release_dates',
     'game_type', 'version_parent', 'parent_game', 'websites', 'external_games',
-    'involved_companies', 'platforms', 'ports', 'genres', 'cover', 'remakes', 'remasters',
+    'involved_companies', 'platforms', 'ports', 'genres', 'cover', 'remakes', 'remasters', 'themes',
 )
 ANNUAL_RE = re.compile(r'(.+?)\s+(?:\(([0-9]{4})\)|([0-9]{4}))\Z')
 EPISODE_RE = re.compile(r'^(.*?)(?::\s*|\s+[-–—]\s+)(episode\s+(?:[0-9]+|[a-z]+))\s*\Z', re.IGNORECASE)
 
 
 def _compact_igdb(raw: dict) -> dict:
-    return {field: raw[field] for field in COMPACT_FIELDS if field in raw}
+    game = {field: raw[field] for field in COMPACT_FIELDS if field in raw}
+    # Launch filenames are not aliases. One Game.exe label alone collides with
+    # thousands of unrelated games. Never filter the actual primary title.
+    labels = [row for key in ('alternative_names', 'game_localizations')
+              for row in raw.get(key) or [] if isinstance(row, dict)
+              and isinstance(row.get('name'), str) and row['name'].strip()
+              and not row['name'].strip().casefold().endswith('.exe')]
+    if labels or 'alternative_names' in game:
+        game['alternative_names'] = labels
+    return game
+
+
+def _reference_aliases(title, aliases, akas):
+    # These are labels of the same release, not working titles, subtitles,
+    # episodes, bootlegs, reissues or abbreviations. Keep the provider data intact.
+    labels = list(aliases) if isinstance(aliases, list) else []
+    for row in akas or []:
+        if (isinstance(row, dict) and row.get('types') == r'\N'
+                and row.get('attributes') in {'complete title', 'long title', 'game box title',
+                                              'alternative spelling', 'alternative transliteration', 'transliterated title'}):
+            labels.append(row.get('title'))
+    return list(dict.fromkeys(name for name in labels if isinstance(name, str) and name.strip() and name != title))
 
 
 def _igdb_names(raw: dict) -> list[str]:
@@ -73,6 +96,25 @@ def _is_sport(raw: dict) -> bool:
     return any(isinstance(g, dict) and g.get('name') == 'Sport' for g in raw.get('genres') or [])
 
 
+def _spacing_key(name):
+    words = spelling(name).split()
+    if len(words) >= 3 and sum(len(word) for word in words if word.isalpha()) >= 14:
+        return ''.join(words)
+    return None
+
+
+def _single_compound(one, two):
+    """Allow one split/join in a long title with at least two unchanged words."""
+    left, right = spelling(one).split(), spelling(two).split()
+    if len(left) > len(right):
+        left, right = right, left
+    if len(left) < 3 or len(right) <= len(left):
+        return False
+    width = len(right) - len(left) + 1
+    return any(word.isalpha() and left[:i] == right[:i] and left[i+1:] == right[i+width:]
+               and word == ''.join(right[i:i+width]) for i, word in enumerate(left))
+
+
 class LocalIGDBMirror:
     """In-memory indexed view of a complete local IGDB capture SQLite database."""
 
@@ -81,6 +123,7 @@ class LocalIGDBMirror:
         self.games: dict[int, dict] = {}
         self.by_spelling: dict[str, set[int]] = {}
         self.by_format: dict[str, set[int]] = {}
+        self.by_spacing: dict[str, list[int]] = {}
         self.by_parent_spelling: dict[str, set[int]] = {}
         self.by_parent_format: dict[str, set[int]] = {}
         self.sports_by_base_format: dict[str, set[int]] = {}
@@ -92,6 +135,8 @@ class LocalIGDBMirror:
             for gid, facts_str in conn.execute('SELECT id, facts FROM games'):
                 raw = _compact_igdb(json.loads(facts_str))
                 self.games[gid] = raw
+                if key := _spacing_key(raw.get('name')):
+                    self.by_spacing.setdefault(key, []).append(gid)
                 for name in _igdb_names(raw):
                     sp = spelling(name)
                     if sp:
@@ -188,17 +233,18 @@ class LocalReferenceIndex:
                     GameMappingReference.year,
                     GameMappingReference.names,
                     GameMappingReference.data['value']['aliases'].label('aliases'),
+                    GameMappingReference.data['value']['akas'].label('akas'),
                 ).where(
                     GameMappingReference.generation == imdb_gen.id,
                     GameMappingReference.native.startswith('tt'),
                 )
             )
             async for batch in stream.partitions(5000):
-                for native, title, year, names, aliases in batch:
-                    alias_list = aliases if isinstance(aliases, list) else []
+                for native, title, year, names, aliases, akas in batch:
+                    alias_list = _reference_aliases(title, aliases, akas)
                     val = {'id': native, 'title': title, 'year': year, 'aliases': alias_list}
                     self.imdb_by_id[native] = val
-                    for sp in names or []:
+                    for sp in set(names or []) | {spelling(name) for name in alias_list}:
                         self.imdb_by_spelling.setdefault(sp, []).append(native)
                     seen_fmt = set()
                     for label in (title, *alias_list):
@@ -565,11 +611,25 @@ async def _flush_bindings(sessions, batch: list[tuple[int, str, str, dict]], sta
                 )
             )
         )
+        existing_titles.update(await db.scalars(select(MetadataSnapshot.external_id).where(
+            MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind.in_((PARENT_KIND, 'game_credit_alias')),
+            MetadataSnapshot.external_id.in_(title_ids))))
+        roots = set((await db.execute(select(CatalogueIdentity.entity_id, CatalogueIdentity.external_id)
+            .where(CatalogueIdentity.entity_id.in_(work_ids), CatalogueIdentity.namespace == 'igdb.game'))).all())
+        protected = set(await db.scalars(select(MetadataSnapshot.entity_id).where(
+            MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
+            MetadataSnapshot.entity_id.in_(work_ids), (MetadataSnapshot.lease_token.is_not(None)
+                | MetadataSnapshot.coverage['mapping_revalidation'].astext.is_not(None)
+                | (MetadataSnapshot.coverage['state'].astext == 'conflict')
+                | (MetadataSnapshot.error_code == 'identity_conflict')))))
         ident_rows = []
         snap_rows = []
         seen_works = set(existing_works)
         seen_titles = set(existing_titles)
         for work_id, source, title_id, evidence in batch:
+            if (work_id, evidence['igdb_id']) not in roots or work_id in protected:
+                stats['skipped_changed'] += 1
+                continue
             if work_id in seen_works:
                 stats['skipped_already_bound'] += 1
                 continue
@@ -650,6 +710,8 @@ async def _flush_bindings(sessions, batch: list[tuple[int, str, str, dict]], sta
                         'fetched_at': stamp,
                         'expires_at': stmt.excluded.expires_at,
                     },
+                    where=MetadataSnapshot.lease_token.is_(None)
+                          & MetadataSnapshot.coverage['mapping_revalidation'].astext.is_(None),
                 )
             )
         await db.commit()
@@ -660,8 +722,15 @@ async def _flush_outcomes(sessions, batch: list[dict], obs_updates: list[tuple[i
         return
     async with sessions() as db:
         if batch:
+            await catalogue.write_lock(db)
+            bound = set(await db.scalars(select(CatalogueIdentity.entity_id).where(
+                CatalogueIdentity.namespace == 'imdb.title',
+                CatalogueIdentity.entity_id.in_([row['entity_id'] for row in batch]))))
+            batch = [row for row in batch if row['entity_id'] not in bound]
+            if not batch:
+                return
             stmt = insert(MetadataSnapshot).values(batch)
-            await db.execute(
+            written = set(await db.scalars(
                 stmt.on_conflict_do_update(
                     constraint='uq_catalogue_snapshot',
                     set_={
@@ -675,9 +744,13 @@ async def _flush_outcomes(sessions, batch: list[dict], obs_updates: list[tuple[i
                         'fetched_at': stmt.excluded.fetched_at,
                         'expires_at': stmt.excluded.expires_at,
                     },
-                    where=func.coalesce(MetadataSnapshot.coverage['state'].astext, '').not_in(('mapped', 'complete')),
-                )
-            )
+                    where=(func.coalesce(MetadataSnapshot.coverage['state'].astext, '').not_in(('mapped', 'complete', 'conflict'))
+                           & MetadataSnapshot.error_code.is_distinct_from('identity_conflict')
+                           & MetadataSnapshot.lease_token.is_(None)
+                           & MetadataSnapshot.coverage['mapping_revalidation'].astext.is_(None)),
+                ).returning(MetadataSnapshot.entity_id)
+            ))
+            obs_updates = [(wid, obs) for wid, obs in obs_updates if wid in written]
         if obs_updates:
             await db.execute(
                 text(
@@ -746,7 +819,10 @@ async def _flush_live_queue(sessions, work_ids: list[int], *, priority: int = in
                     'error_code': None,
                     'coverage': MetadataSnapshot.coverage.op('||')(req_cov),
                 },
-                where=func.coalesce(MetadataSnapshot.coverage['state'].astext, '') != 'mapped',
+                where=(func.coalesce(MetadataSnapshot.coverage['state'].astext, '').not_in(('mapped', 'complete', 'conflict'))
+                       & MetadataSnapshot.error_code.is_distinct_from('identity_conflict')
+                       & MetadataSnapshot.lease_token.is_(None)
+                       & MetadataSnapshot.coverage['mapping_revalidation'].astext.is_(None)),
             )
         )
         await db.commit()
@@ -972,6 +1048,16 @@ async def run_local_mirror_pass(
     return {'mirror_games': mirror_count, 'references': ref_summary, 'stats': dict(stats)}
 
 
+def _contenders(proof):
+    """Only queue games still in contention, never all historical namesakes."""
+    rows = [r for r in proof['evidence']['candidates'] if not r['edition']]
+    if any(r['year_match'] and r['game_class'] != 'unknown' for r in rows):
+        # Same exclusion as decide(): incompatible *known* years cannot
+        # displace the dated candidate. Undated competitors remain unknown.
+        rows = [r for r in rows if r['year_match'] or not r['years']]
+    return [r['id'] for r in rows]
+
+
 def _evaluate_imdb_title(
     title_id: str,
     t_val: dict,
@@ -1038,6 +1124,16 @@ def _evaluate_imdb_title(
                             }
 
     candidates = mirror.candidates_for_title(current_title)
+    if not candidates and current_title.get('year') and not wiki_items:
+        # A long compound sometimes has different word breaks in romanized
+        # names. Expand the entire scope again, including aliases and editions.
+        original = current_title['title']
+        ids = mirror.by_spacing.get(_spacing_key(original), ())
+        labels = sorted({mirror.games[gid]['name'] for gid in ids})
+        if labels and all(_single_compound(original, name) for name in labels):
+            current_title = {**current_title, 'spacing_variants': labels,
+                             'aliases': [*current_title.get('aliases', []), *labels]}
+            candidates = mirror.candidates_for_title(current_title)
     if not candidates:
         return 'no_candidate', {}
 
@@ -1047,7 +1143,9 @@ def _evaluate_imdb_title(
         complete=True,
         branches=[{'kind': 'local_igdb_mirror', 'complete': True}],
     )
-    if proof['status'] == 'verified':
+    # A port can win the year comparison but never own a primary IMDb ID.
+    # Let the existing strict parent validator examine it, just like an edition.
+    if proof['status'] == 'verified' and igdb_game_class(mirror.games[proof['igdb_id']]) != 'port':
         gid = proof['igdb_id']
         raw = mirror.games[gid]
         games_map = {row['id']: row for row in candidates}
@@ -1110,7 +1208,7 @@ def _evaluate_imdb_title(
     if proposal:
         child_raw = mirror.games.get(proposal['child_igdb_id'])
         parent_raw = mirror.games.get(proposal['parent_igdb_id'])
-        if child_raw and parent_raw:
+        if child_raw and parent_raw and not mobile_only(parent_raw):
             scope_names = sorted({spelling(n) for n in [current_title['title'], *current_title.get('aliases', [])] if spelling(n)})
             parent_proof = {
                 **proof['evidence'],
@@ -1147,91 +1245,182 @@ def _evaluate_imdb_title(
                     'proof': parent_proof,
                 }
 
-    if proof['status'] == 'unresolved' and corroboration_useful(proof):
-        cand_ids = [row['id'] for row in proof['evidence'].get('candidates', []) if not row.get('edition')]
-        return 'corroborate', {'igdb_ids': cand_ids}
+    if proof['status'] == 'verified':
+        return 'projected_unresolved', {'igdb_id': proof['igdb_id'], 'reason': 'edition_or_port'}
 
     if proof['status'] == 'unresolved':
-        cand_ids = [row['id'] for row in proof['evidence'].get('candidates', []) if not row.get('edition')]
-        return 'unresolved', {'igdb_ids': cand_ids, 'reason': proof.get('reason')}
+        action = 'corroborate' if corroboration_useful(proof) else 'unresolved'
+        return action, {'igdb_ids': _contenders(proof), 'reason': proof.get('reason')}
 
     return 'unmapped', {}
 
 
-async def _flush_parent_participations(sessions, batch: list[tuple[str, int, str, str, dict]], stats: Counter):
-    if not batch:
-        return
-    stamp = now()
-    title_ids = [t for t, _, _, _, _ in batch]
-    async with sessions() as db:
-        await catalogue.write_lock(db)
-        existing_bound = set(
-            await db.scalars(
-                select(CatalogueIdentity.external_id).where(
-                    CatalogueIdentity.namespace == 'imdb.title',
-                    CatalogueIdentity.external_id.in_(title_ids),
-                )
-            )
-        )
-        existing_links = set(
-            await db.scalars(
-                select(MetadataSnapshot.external_id).where(
-                    MetadataSnapshot.provider == 'imdb',
-                    MetadataSnapshot.kind.in_((PARENT_KIND, 'game_credit_alias')),
-                    MetadataSnapshot.external_id.in_(title_ids),
-                )
-            )
-        )
-        rows = []
-        for title_id, parent_work_id, kind, title_text, proof in batch:
-            if title_id in existing_bound or title_id in existing_links:
+async def _flush_parent_participations(sessions, batch, stats):
+    from core.game_credit_parents import save_automatic_parent
+    for tid, parent_id, proof in batch:
+        async with sessions() as db:
+            try:
+                await save_automatic_parent(db, tid, parent_id, proof)
+            except catalogue.IdentityConflict:
                 stats['parent_skipped_existing'] += 1
                 continue
-            rows.append({
-                'provider': 'imdb',
-                'kind': PARENT_KIND,
-                'external_id': title_id,
-                'entity_id': parent_work_id,
-                'payload': {
-                    'title': title_text,
-                    'kind': kind,
-                    'evidence': proof,
-                    'dependencies': proof.get('dependencies', []),
-                },
-                'coverage': {'automatic': True, 'policy_version': PARENT_VERSION, 'mapping_state': 'active'},
-                'fetched_at': stamp,
-            })
+            await db.commit()
             stats['bound_parent_participation'] += 1
+
+
+async def _exclude_steam_only_jobs(sessions):
+    """Steam-only roots need manual Data Health review before mapping can run."""
+    async with sessions() as db:
+        await catalogue.write_lock(db)
+        jobs = (await db.scalars(select(MetadataSnapshot).where(
+            MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
+            MetadataSnapshot.error_code == 'identity_conflict',
+            MetadataSnapshot.next_attempt_at.is_(None), MetadataSnapshot.lease_token.is_(None),
+            MetadataSnapshot.coverage['mapping_revalidation'].astext.is_(None),
+            select(CatalogueIdentity.id).where(CatalogueIdentity.entity_id == MetadataSnapshot.entity_id,
+                CatalogueIdentity.namespace == 'steam.app').exists(),
+            ~select(CatalogueIdentity.id).where(CatalogueIdentity.entity_id == MetadataSnapshot.entity_id,
+                CatalogueIdentity.namespace.in_(('igdb.game', 'imdb.title'))).exists(),
+        ).with_for_update(skip_locked=True))).all()
+        for job in jobs:
+            job.coverage = {'state': 'excluded', 'reason': 'steam_only', 'complete': False, 'retry_mode': 'on_demand'}
+            job.payload = {'state': 'excluded', 'reason': 'steam_only', 'complete': False}
+            job.error_code, job.attempts = None, 0
+            job.fetched_at = job.expires_at = now()
+        await db.commit()
+        return len(jobs)
+
+
+async def _claimed_titles(db):
+    # Participation and reviewed aliases already own their IMDb title, even
+    # when the parent has a different primary identity.
+    return set(await db.scalars(
+        select(CatalogueIdentity.external_id).where(CatalogueIdentity.namespace == 'imdb.title')
+        .union_all(select(MetadataSnapshot.external_id).where(
+            MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind.in_((PARENT_KIND, 'game_credit_alias'))))
+    ))
+
+
+def _empty_search(title, data):
+    """Require independent exact, search and broader keyword coverage."""
+    branches = data.get('branches') or []
+    if (not title.get('year') or title.get('aliases') or data.get('complete') is not True
+            or data.get('rows') != [] or not all(b.get('complete') is True for b in branches)):
+        return False
+    return ({'exact', 'search'} <= {b.get('kind') for b in branches if b.get('name') == title['title']}
+            and any(b.get('kind') == 'keyword' and b.get('name') != title['title'] for b in branches))
+
+
+async def _record_empty_searches(sessions, misses, refs):
+    """Keep IMDb-side observations separate from IGDB-side credit jobs."""
+    if not misses:
+        return 0
+    stamp = now()
+    async with sessions() as db:
+        searches = (await db.execute(select(
+            MetadataSnapshot.payload, MetadataSnapshot.fetched_at, MetadataSnapshot.expires_at
+        ).where(MetadataSnapshot.provider == 'igdb', MetadataSnapshot.kind == 'game_title_candidates',
+                MetadataSnapshot.expires_at > stamp, MetadataSnapshot.error_code.is_(None),
+                MetadataSnapshot.payload['rows'] == []))).all()
+        by_key = {data['scope_key']: (data, fetched, expires) for data, fetched, expires in searches
+                  if data.get('scope_key') and fetched}
+        if not by_key:
+            return 0
+        await catalogue.write_lock(db)
+        await _check_generations(db, refs)
+        claimed = await _claimed_titles(db)
+        rows = []
+        for tid, title in misses.items():
+            if tid in claimed or title.get('aliases') or not 1 <= len(title['title']) <= 500:
+                continue
+            key = candidate_scope(title)[2]
+            if key not in by_key:
+                continue
+            data, fetched, expires = by_key[key]
+            if _empty_search(title, data):
+                rows.append(dict(provider='imdb', kind='game_igdb_check', external_id=tid,
+                                 payload={'title': title, 'branches': data['branches'], 'scope_key': key},
+                                 coverage={'state': 'NO IGDB', 'reviewed': True, 'dataset_generation': refs.imdb_generation,
+                                           'wiki_generation': refs.wiki_generation},
+                                 fetched_at=fetched, expires_at=expires))
         if rows:
             stmt = insert(MetadataSnapshot).values(rows)
-            await db.execute(
-                stmt.on_conflict_do_update(
-                    constraint='uq_catalogue_snapshot',
-                    set_={
-                        'entity_id': stmt.excluded.entity_id,
-                        'payload': stmt.excluded.payload,
-                        'coverage': stmt.excluded.coverage,
-                        'fetched_at': stmt.excluded.fetched_at,
-                    },
-                    where=MetadataSnapshot.coverage['automatic'].astext == 'true',
-                )
-            )
-            version = {'revision': uuid.uuid4().hex}
-            await db.execute(
-                insert(MetadataSnapshot)
-                .values(
-                    provider='imdb',
-                    kind=BINDING_REVISION,
-                    external_id='current',
-                    coverage=version,
-                    fetched_at=stamp,
-                )
-                .on_conflict_do_update(
-                    constraint='uq_catalogue_snapshot',
-                    set_={'coverage': version, 'fetched_at': stamp},
-                )
-            )
+            await db.execute(stmt.on_conflict_do_update(constraint='uq_catalogue_snapshot',
+                set_={k: getattr(stmt.excluded, k) for k in ('coverage', 'payload', 'fetched_at', 'expires_at')}))
+            await db.commit()
+        return len(rows)
+
+
+async def _check_generations(db, refs):
+    await validate_support(db, {'support': {'imdb_generation': refs.imdb_generation,
+        'check_wikidata_generation': True, 'wikidata_generation': refs.wiki_generation}})
+
+
+async def _recheck_binding(sessions, wid, title, mirror, refs, slugs, stats):
+    """Repair a stranded job or refresh the same identity. Never move a binding."""
+    from core.game_mapping_lifecycle import revision
+    tid = title['id']
+    async with sessions() as db:
+        await catalogue.write_lock(db)
+        job = await db.scalar(select(MetadataSnapshot).where(
+            MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
+            MetadataSnapshot.external_id == str(wid), MetadataSnapshot.entity_id == wid,
+            MetadataSnapshot.coverage['state'].astext.in_(('conflict', 'unresolved')),
+            MetadataSnapshot.lease_token.is_(None), MetadataSnapshot.next_attempt_at.is_(None)
+        ).with_for_update(skip_locked=True))
+        if not job:
+            return
+        try:
+            work, native, old, _ = await context(db, wid, participation=True)
+        except catalogue.IdentityConflict:
+            return
+        if not old or old.external_id != tid or (old.evidence or {}).get('igdb_id') != native:
+            return
+        active = await db.scalar(verified_bindings([tid]))
+        if old.source != 'reviewed':
+            # A conflicting release (including a different live winner) still
+            # needs review even when the previous binding is marked active.
+            if not title.get('title') or len(title.get('aliases', [])) >= 20:
+                return
+            key = candidate_scope(title)[2]
+            query = GameSourceCache.query('igdb', 'game_title_candidates', key)
+            cached = await db.scalar(query.where(MetadataSnapshot.expires_at > now(),
+                MetadataSnapshot.error_code.is_(None)).with_for_update(read=True))
+            data = cached.payload if cached else None
+            if not data or data.get('complete') is not True:
+                return
+            live = decide(title, data['rows'], complete=True, branches=data['branches'])
+            if str(live.get('igdb_id')) != native:
+                return
+        if not active:
+            # Reopening an inactive identity needs agreement from both the
+            # complete mirror and a fresh independent live candidate search.
+            if (old.source not in ('matched', 'wikidata') or not refs.wiki_is_complete
+                    or (old.evidence or {}).get('mapping_state') not in ('stale', 'quarantined')):
+                return
+            action, info = _evaluate_imdb_title(tid, title, mirror, refs, slugs)
+            if (action != 'bind' or str(info['igdb_id']) != native or predates_version(info['header'], work.attributes)
+                    or (info['source'] == 'matched' and refs.wiki_by_imdb_id.get(tid))):
+                return
+            await _check_generations(db, refs)
+            evidence = info['evidence']
+            if info['source'] == 'matched':
+                evidence['matching']['support'].update(candidate_key=key,
+                    candidate_fingerprint=data['scope_fingerprint'], candidate_observations=data['scope_observations'])
+                evidence['dependencies'].append(f'igdb-query:{key}')
+            old.source, old.evidence = info['source'], evidence
+            await revision(db)
+            stats['revalidated'] += 1
+        coverage = dict(job.coverage)
+        for key in ('mapping_revalidation', 'retry_mode', 'same_failure_count'):
+            coverage.pop(key, None)
+        job.coverage = {**coverage, 'state': 'mapped', 'mapping_complete': True, 'detail_pending': True}
+        job.payload = {'state': 'mapped', 'complete': True, 'title_id': tid}
+        job.error_code, job.attempts = None, 0
+        job.fetched_at = now()
+        job.expires_at = job.fetched_at + timedelta(days=30)
         await db.commit()
+        stats['repaired_jobs'] += 1
 
 
 async def run_imdb_first_pass(
@@ -1241,6 +1430,8 @@ async def run_imdb_first_pass(
     bind_batch_size: int = 250,
     outcome_batch_size: int = 2000,
     reserved: bool = False,
+    reconcile_only: bool = False,
+    confirmed_missing: frozenset[str] = frozenset(),
     yield_seconds: float = 0.0,
     on_progress=None,
 ) -> dict:
@@ -1256,13 +1447,17 @@ async def run_imdb_first_pass(
     ref_summary = await refs.load(sessions)
 
     async with sessions() as db:
-        claimed_titles = set(
-            await db.scalars(
-                select(CatalogueIdentity.external_id)
-                .join(CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id)
-                .where(CatalogueEntity.kind == 'game', CatalogueIdentity.namespace == 'imdb.title')
-            )
-        )
+        claimed_titles = await _claimed_titles(db)
+        unsettled = (await db.execute(
+            select(MetadataSnapshot.entity_id, CatalogueIdentity.external_id)
+            .outerjoin(CatalogueIdentity, (CatalogueIdentity.entity_id == MetadataSnapshot.entity_id)
+                       & (CatalogueIdentity.namespace == 'imdb.title'))
+            .where(MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
+                   MetadataSnapshot.coverage['state'].astext.in_(('conflict', 'unresolved')),
+                   MetadataSnapshot.next_attempt_at.is_(None), MetadataSnapshot.lease_token.is_(None))
+        )).all()
+        pending_review = {wid for wid, tid in unsettled if not tid}
+        recheck = {tid: wid for wid, tid in unsettled if tid}
         beta_rows = (
             await db.execute(
                 text(
@@ -1286,8 +1481,10 @@ async def run_imdb_first_pass(
         }
 
     stats = Counter()
-    bind_batch: list[tuple[int, str, str, dict]] = []
-    parent_batch: list[tuple[str, int, str, str, dict]] = []
+    proposals = {}
+    collisions = set()
+    misses = {}
+    parent_batch: list[tuple[str, int, dict]] = []
     bound_works: set[int] = {wid for wid, _, _, _, has_imdb in igdb_to_work.values() if has_imdb}
     needs_live_works: set[int] = set()
     unresolved_works: set[int] = set()
@@ -1295,6 +1492,9 @@ async def run_imdb_first_pass(
 
     for idx, (title_id, t_val) in enumerate(refs.imdb_by_id.items(), 1):
         stats['imdb_scanned'] += 1
+        if title_id in recheck:
+            await _recheck_binding(sessions, recheck[title_id], t_val, mirror, refs, igdb_by_slug, stats)
+            continue
         if title_id in claimed_titles:
             stats['imdb_already_bound'] += 1
             continue
@@ -1309,23 +1509,37 @@ async def run_imdb_first_pass(
             if has_imdb or work_id in bound_works:
                 stats['work_already_bound'] += 1
                 continue
+            raw = mirror.games[gid]
+            if (str(attrs.get('igdb_id') or gid) != str(gid) or mobile_only(attrs)
+                    or (info['source'] == 'wikidata' and t_val.get('year') and years(raw)
+                        and t_val['year'] < min(years(raw)))):
+                unresolved_works.add(work_id)
+                stats['version_review'] += 1
+                continue
             if predates_version(info['header'], attrs):
                 needs_live_works.add(work_id)
                 stats['imdb_predates_version'] += 1
                 continue
-            claimed_titles.add(title_id)
-            bound_works.add(work_id)
-            bind_batch.append((work_id, info['source'], title_id, info['evidence']))
-            if len(bind_batch) >= bind_batch_size:
-                await _flush_bindings(sessions, bind_batch, stats)
-                bind_batch.clear()
-                if yield_seconds > 0:
-                    await asyncio.sleep(yield_seconds)
+            if work_id in proposals:
+                collisions.add(work_id)
+                unresolved_works.add(work_id)
+                continue
+            proposals[work_id] = (work_id, info['source'], title_id, info['evidence'])
+        elif action == 'no_candidate':
+            stats['imdb_no_candidate'] += 1
+            # Empty searches alone miss translations and transliterations.
+            if title_id in confirmed_missing and refs.wiki_is_complete and not refs.wiki_by_imdb_id.get(title_id):
+                misses[title_id] = t_val
+        elif action == 'projected_unresolved':
+            entry = igdb_to_work.get(info['igdb_id'])
+            if entry:
+                unresolved_works.add(entry[0])
+            stats['imdb_projected_unresolved'] += 1
         elif action == 'parent':
             entry = igdb_to_work.get(info['parent_igdb_id'])
             if entry is not None:
                 parent_work_id = entry[0]
-                parent_batch.append((info['title_id'], parent_work_id, info['kind'], info['title'], info['proof']))
+                parent_batch.append((info['title_id'], parent_work_id, info['proof']))
                 if len(parent_batch) >= bind_batch_size:
                     await _flush_parent_participations(sessions, parent_batch, stats)
                     parent_batch.clear()
@@ -1349,9 +1563,20 @@ async def run_imdb_first_pass(
         if idx % 10000 == 0 and on_progress:
             await on_progress({'stage': 'imdb_pass', **dict(stats)})
 
-    if bind_batch:
-        await _flush_bindings(sessions, bind_batch, stats)
-        bind_batch.clear()
+    async with sessions() as db:
+        await _check_generations(db, refs)
+
+    # Resolve reverse collisions across the entire generation before publishing
+    # anything. Batch boundaries and reference scan order cannot pick a winner.
+    stats['competing_titles'] = len(collisions)
+    bind_batch = [row for wid, row in proposals.items() if wid not in collisions]
+    bound_works.update(proposals.keys() - collisions)
+    for offset in range(0, len(bind_batch), bind_batch_size):
+        await _flush_bindings(sessions, bind_batch[offset:offset + bind_batch_size], stats)
+        if yield_seconds > 0:
+            await asyncio.sleep(yield_seconds)
+    stats['no_igdb'] = await _record_empty_searches(sessions, misses, refs)
+    stats['steam_only'] = await _exclude_steam_only_jobs(sessions)
     if parent_batch:
         await _flush_parent_participations(sessions, parent_batch, stats)
         parent_batch.clear()
@@ -1360,7 +1585,7 @@ async def run_imdb_first_pass(
         await on_progress({'stage': 'imdb_pass_done', **dict(stats), 'needs_live_works': len(needs_live_works)})
 
     # Queue only the corroboration/edge-case works for live workers
-    live_list = sorted(needs_live_works - bound_works)
+    live_list = [] if reconcile_only else sorted(needs_live_works - bound_works - collisions)
     for offset in range(0, len(live_list), 1000):
         await _flush_live_queue(sessions, live_list[offset:offset + 1000], priority=live_priority)
         if yield_seconds > 0:
@@ -1372,7 +1597,7 @@ async def run_imdb_first_pass(
     cursor = 0
     outcome_batch: list[dict] = []
     obs_updates: list[tuple[int, dict]] = []
-    exclude_works = bound_works | needs_live_works
+    exclude_works = bound_works | (needs_live_works - collisions)
 
     while True:
         async with sessions() as db:
@@ -1400,6 +1625,12 @@ async def run_imdb_first_pass(
                         JOIN catalogue_identities ci ON ci.entity_id = e.id AND ci.namespace = 'igdb.game'
                         WHERE e.kind = 'game'
                           AND e.id > :cursor
+                          AND (NOT :reconcile OR EXISTS (
+                              SELECT 1 FROM catalogue_metadata_snapshots j
+                              WHERE j.provider='imdb' AND j.kind='game_credit_job'
+                                AND j.external_id=e.id::text AND j.coverage->>'state'='unresolved'
+                                AND j.next_attempt_at IS NULL AND j.error_code IS NULL
+                          ))
                           AND NOT EXISTS (
                               SELECT 1 FROM catalogue_identities i2
                               WHERE i2.entity_id = e.id AND i2.namespace = 'imdb.title'
@@ -1409,7 +1640,7 @@ async def run_imdb_first_pass(
                         LIMIT 5000
                         """
                     ),
-                    {'cursor': cursor, 'stamp': stamp},
+                    {'cursor': cursor, 'stamp': stamp, 'reconcile': reconcile_only},
                 )
             ).all()
         if not rows:
@@ -1417,9 +1648,13 @@ async def run_imdb_first_pass(
         cursor = int(rows[-1][0])
 
         for work_id, attrs, updated_at, created_at, igdb_id, settled_gen, settled_wiki in rows:
-            if work_id in exclude_works:
+            if work_id in exclude_works or (reconcile_only and (
+                    work_id not in pending_review or work_id in unresolved_works or not refs.wiki_is_complete)):
                 continue
-            if settled_gen == refs.imdb_generation and (
+            if not igdb_id.isdigit() or int(igdb_id) not in mirror.games:
+                stats['outside_mirror'] += 1
+                continue
+            if work_id not in unresolved_works and settled_gen == refs.imdb_generation and (
                 not refs.wiki_is_complete or settled_wiki == refs.wiki_generation
             ):
                 stats['sweep_already_settled'] += 1
@@ -1516,13 +1751,7 @@ async def run_steam_corroboration_pass(
     ref_summary = await refs.load(sessions)
 
     async with sessions() as db:
-        claimed_titles = set(
-            await db.scalars(
-                select(CatalogueIdentity.external_id)
-                .join(CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id)
-                .where(CatalogueEntity.kind == 'game', CatalogueIdentity.namespace == 'imdb.title')
-            )
-        )
+        claimed_titles = await _claimed_titles(db)
         beta_rows = (
             await db.execute(
                 text(
@@ -1591,10 +1820,12 @@ async def run_steam_corroboration_pass(
         if proof['status'] != 'unresolved' or not corroboration_useful(proof):
             continue
         names = {spelling(current_title['title']), *[spelling(a) for a in current_title.get('aliases', [])]}
+        contenders = set(_contenders(proof))
         selected = [
             r for r in cands
             if spelling(r.get('name')) in names
             and not r.get('version_parent')
+            and r['id'] in contenders
             and r['id'] in igdb_to_work
             and not igdb_to_work[r['id']][2]
         ]
@@ -1603,10 +1834,12 @@ async def run_steam_corroboration_pass(
             if len([u for ns, u in products(r) if ns == 'steam.app']) == 1
         ]
         cand_works = [
-            igdb_to_work[row['id']][0]
-            for row in proof['evidence'].get('candidates', [])
-            if row['id'] in igdb_to_work and not igdb_to_work[row['id']][2]
+            igdb_to_work[gid][0]
+            for gid in sorted(contenders)
+            if gid in igdb_to_work and not igdb_to_work[gid][2]
         ]
+        if not cand_works:
+            continue
         if steam_selected and len(selected) <= 4:
             steam_queue.append((title_id, current_title, cands, cand_works))
             steam_works.update(cand_works)
@@ -1616,7 +1849,7 @@ async def run_steam_corroboration_pass(
             stats['non_steam_titles'] += 1
 
     # Immediately settle non-Steam pending works as on-demand unresolved (expires_at=now -> live check on visit)
-    immediate_on_demand = sorted((non_steam_works | pending_unbound_works) - steam_works - bound_works)
+    immediate_on_demand = sorted((non_steam_works & pending_unbound_works) - steam_works - bound_works)
     stamp = now()
     for offset in range(0, len(immediate_on_demand), outcome_batch_size):
         chunk = immediate_on_demand[offset:offset + outcome_batch_size]

@@ -45,10 +45,19 @@ async def main():
         action='store_true',
         help='Exit after completing the local mirror pass instead of continuing into live queue ticks',
     )
+    parser.add_argument('--reconcile-only', action='store_true',
+                        help='Repair existing gaps from local evidence without queueing live work')
+    parser.add_argument('--confirm-no-igdb', metavar='ttID', action='append', default=[],
+                        help='Reviewed IMDb ID with no IGDB release. Requires fresh complete empty searches')
     parser.add_argument('--bind-batch-size', type=int, default=250)
     parser.add_argument('--outcome-batch-size', type=int, default=2000)
     parser.add_argument('--concurrency', type=int, default=4)
     args = parser.parse_args()
+
+    if args.confirm_no_igdb and not args.reconcile_only:
+        parser.error('--confirm-no-igdb requires --reconcile-only')
+    if args.reconcile_only and (not args.igdb_mirror or args.direction != 'imdb' or args.corroborate_steam):
+        parser.error('--reconcile-only requires an IMDb-first local mirror pass')
 
     if args.reserved and hasattr(os, 'nice'):
         try:
@@ -85,6 +94,8 @@ async def main():
                     bind_batch_size=max(25, bind_size),
                     outcome_batch_size=max(100, outcome_size),
                     reserved=args.reserved,
+                    reconcile_only=args.reconcile_only,
+                    confirmed_missing=frozenset(args.confirm_no_igdb),
                     yield_seconds=0.15 if args.reserved else 0.0,
                     on_progress=report,
                 )
@@ -97,7 +108,7 @@ async def main():
                     on_progress=report,
                 )
             print(json.dumps({'phase': 'mirror_pass_complete', **summary}), flush=True)
-            if args.once:
+            if args.once or args.reconcile_only:
                 return
 
         service = GameIMDbEnrichment(
