@@ -2019,3 +2019,9 @@
 - Committed in `c1b10041` and pushed to `beta`. The first bounded admission queued 1,000 previously unmapped IGDB games. A second admission queued 10,000 more through the same durable job path.
 - The live dashboard now exposes an `IGDB → IMDb` row. At the latest check it reported 3,246 bound games, 9,919 pending mapping jobs, 161 unmapped outcomes and 15 identity conflicts. The worker continues processing concurrently with the provider acquisition lanes.
 - The dashboard status service was restarted after adding the mapping row. Its shared status directory now uses `/var/lib/anylist-mirror/worker-status`, with atomic reporter writes and read-only dashboard access.
+
+#### Parallel mirror workers
+
+- Commit `69596795` adds `scripts/run_game_imdb_mirror_worker.py` and makes the IMDb mapper concurrency configurable through `GAME_IMDB_WORKERS` and `GAME_IMDB_TICK_LIMIT`.
+- Two beta mirror worker processes are now active with four mapper slots each. They claim jobs through the existing database leases and provider budget, so completed receipts remain intact and concurrent workers cannot process the same lease.
+- The queue moved from 8,915 to 8,799 pending jobs while bound games rose from 3,626 to 3,684 during the first observed window. The mirror payloads, logs, status files, and VPS worker units remain outside Git. Only source code and this progress record were pushed.
