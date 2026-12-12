@@ -296,7 +296,7 @@ class GameIMDbEnrichment:
                     except ProviderError as error:
                         if error.code not in ('forbidden', 'not_entitled'):
                             raise
-                        if error.code == 'not_entitled':
+                        if error.code in ('forbidden', 'not_entitled'):
                             async with self.sessions.begin() as db:
                                 await db.execute(insert(MetadataSnapshot).values(provider='imdb', kind=ACCESS,
                                     external_id=access_key, error_code=error.code, fetched_at=now())

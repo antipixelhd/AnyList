@@ -1646,7 +1646,7 @@ async def run_steam_corroboration_pass(
 
     sources = GameBrowseSources(sessions)
     bind_batch: list[tuple[int, str, str, dict]] = []
-    steam_unresolved: list[dict] = []
+    steam_unresolved: dict[int, dict] = {}
     sem = asyncio.Semaphore(max(1, concurrency))
     chunk_size = max(20, max(1, concurrency) * 10)
 
@@ -1747,7 +1747,9 @@ async def run_steam_corroboration_pass(
                 now_stamp = now()
                 for wid in cand_works:
                     if wid not in bound_works:
-                        steam_unresolved.append({
+                        if wid not in steam_unresolved:
+                            stats['settled_on_demand_steam'] += 1
+                        steam_unresolved[wid] = {
                             'provider': 'imdb',
                             'kind': JOB,
                             'external_id': str(wid),
@@ -1761,14 +1763,13 @@ async def run_steam_corroboration_pass(
                             'attempts': 0,
                             'fetched_at': now_stamp,
                             'expires_at': now_stamp,
-                        })
-                        stats['settled_on_demand_steam'] += 1
+                        }
 
             if len(bind_batch) >= bind_batch_size:
                 await _flush_bindings(sessions, bind_batch, stats)
                 bind_batch.clear()
             if len(steam_unresolved) >= 100:
-                await _flush_outcomes(sessions, steam_unresolved, [])
+                await _flush_outcomes(sessions, list(steam_unresolved.values()), [])
                 steam_unresolved.clear()
 
         if on_progress:
@@ -1778,7 +1779,7 @@ async def run_steam_corroboration_pass(
         await _flush_bindings(sessions, bind_batch, stats)
         bind_batch.clear()
     if steam_unresolved:
-        await _flush_outcomes(sessions, steam_unresolved, [])
+        await _flush_outcomes(sessions, list(steam_unresolved.values()), [])
         steam_unresolved.clear()
 
     return {'mode': 'corroborate_steam', 'mirror_games': mirror_count, 'references': ref_summary, 'stats': dict(stats)}

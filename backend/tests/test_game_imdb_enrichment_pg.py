@@ -303,7 +303,9 @@ class IMDbEnrichmentTests(unittest.IsolatedAsyncioTestCase):
             job = await db.scalar(snapshot(JOB, self.work_id))
             self.assertIsNone(job.expires_at)
             self.assertIsNone(job.next_attempt_at)
-            self.assertIsNone(await db.scalar(snapshot(ACCESS, 'web-title-credits:v1')))
+            access = await db.scalar(snapshot(ACCESS, 'web-title-credits:v1'))
+            self.assertIsNotNone(access)
+            self.assertEqual(access.error_code, 'forbidden')
         from core.game_background import GameBackground
         background = GameBackground(self.Session)
         try:
