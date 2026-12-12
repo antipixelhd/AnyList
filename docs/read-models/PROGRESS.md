@@ -2007,3 +2007,9 @@
 
 - A ten-root beta probe used `GameIMDbBindings.resolve` against the active IMDb generation. It made no new binding, which is the expected safe result for the sampled Witcher DLC and expansion roots. Eight returned durable `unmapped` or `unresolved` outcomes, one was held by stale mapping support, and one provider-side result was a retryable stale-mapping error. Existing IMDb bindings were unchanged.
 - This probe confirms that the matcher protects against title-only joins and keeps unsupported versions, stale evidence and unresolved candidates separate. It also shows that a bulk pass needs fresh mapping-support observations and an eligibility partition before it can be widened. Do not treat the 2,843 existing IGDB→IMDb bindings as complete coverage.
+
+### 3.4.1 Resumable mapping admission and live dashboard
+
+- Added `scripts/backfill_game_imdb.py` to admit bounded, resumable IMDb mapping jobs for eligible IGDB games. It uses the existing demand and lease tables, so reviewed bindings stay protected and a repeated `--after` window is idempotent.
+- Added the beta scheduler status reporter for live IGDB→IMDb counters. It publishes total games, bound identities, pending jobs and identity conflicts through an atomic status file. The mirror dashboard can consume this alongside the TMDB, TheTVDB and IGDB acquisition rows.
+- The reverse IMDb lookup remains available inside `GameIMDbBindings.resolve` when the direct evidence path has no result. It searches the active IMDb generation and validates candidates through the existing title matcher before saving a binding.

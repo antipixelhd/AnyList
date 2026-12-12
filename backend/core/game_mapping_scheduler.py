@@ -41,8 +41,46 @@ async def scheduler():
     # per server is enough for the beta slots sharing this host.
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(refresh_wikidata_index())
+        tasks.create_task(mapping_status_reporter())
         if os.environ.get('PREVIEW_SLOT') == 'beta':
             tasks.create_task(imdb_scheduler())
+
+
+async def mapping_status_reporter():
+    """Keep the mirror dashboard informed about durable IMDb mapping work."""
+    if os.environ.get('PREVIEW_SLOT') != 'beta':
+        return
+    import json
+    from pathlib import Path
+    from sqlalchemy import func, select
+    from db import AsyncSessionLocal
+    from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
+    from core.game_imdb_enrichment import JOB, now
+    path = Path(os.environ.get('MIRROR_STATUS_PATH', '/tmp/anylist-game-imdb-status.json'))
+    while True:
+        try:
+            async with AsyncSessionLocal() as db:
+                target = await db.scalar(select(func.count()).select_from(CatalogueEntity).where(CatalogueEntity.kind == 'game'))
+                bound = await db.scalar(select(func.count()).select_from(CatalogueIdentity).where(CatalogueIdentity.namespace == 'imdb.title'))
+                pending = await db.scalar(select(func.count()).select_from(MetadataSnapshot).where(
+                    MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
+                    MetadataSnapshot.next_attempt_at.is_not(None)))
+                conflicts = await db.scalar(select(func.count()).select_from(MetadataSnapshot).where(
+                    MetadataSnapshot.provider == 'imdb', MetadataSnapshot.kind == JOB,
+                    MetadataSnapshot.error_code == 'identity_conflict'))
+            payload = {'phase': 'scanning' if pending else 'complete', 'reason': 'igdb_imdb_mapping',
+                'updated_at': now().isoformat() + '+00:00', 'read': int(target or 0),
+                'staged': int(bound or 0), 'target': int(target or 0), 'pending': int(pending or 0),
+                'available': int(bound or 0), 'conflicts': int(conflicts or 0)}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix('.tmp')
+            temporary.write_text(json.dumps(payload), encoding='utf-8')
+            temporary.replace(path)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.getLogger(__name__).warning('IMDb mapping status report failed')
+        await asyncio.sleep(15)
 
 
 async def refresh_wikidata_index():
