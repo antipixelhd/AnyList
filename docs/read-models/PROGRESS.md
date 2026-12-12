@@ -2013,3 +2013,9 @@
 - Added `scripts/backfill_game_imdb.py` to admit bounded, resumable IMDb mapping jobs for eligible IGDB games. It uses the existing demand and lease tables, so reviewed bindings stay protected and a repeated `--after` window is idempotent.
 - Added the beta scheduler status reporter for live IGDB→IMDb counters. It publishes total games, bound identities, pending jobs and identity conflicts through an atomic status file. The mirror dashboard can consume this alongside the TMDB, TheTVDB and IGDB acquisition rows.
 - The reverse IMDb lookup remains available inside `GameIMDbBindings.resolve` when the direct evidence path has no result. It searches the active IMDb generation and validates candidates through the existing title matcher before saving a binding.
+
+#### Live beta admission
+
+- Committed in `c1b10041` and pushed to `beta`. The first bounded admission queued 1,000 previously unmapped IGDB games. A second admission queued 10,000 more through the same durable job path.
+- The live dashboard now exposes an `IGDB → IMDb` row. At the latest check it reported 3,246 bound games, 9,919 pending mapping jobs, 161 unmapped outcomes and 15 identity conflicts. The worker continues processing concurrently with the provider acquisition lanes.
+- The dashboard status service was restarted after adding the mapping row. Its shared status directory now uses `/var/lib/anylist-mirror/worker-status`, with atomic reporter writes and read-only dashboard access.

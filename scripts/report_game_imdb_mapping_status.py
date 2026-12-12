@@ -54,7 +54,7 @@ async def read_status() -> dict:
 
 
 async def main() -> None:
-    path = Path(os.environ["MIRROR_STATUS_PATH"])
+    path = Path(os.environ.get("MIRROR_STATUS_PATH", "/var/lib/anylist-mirror/worker-status/imdb-mapping.json"))
     interval = max(5, int(os.environ.get("MIRROR_STATUS_INTERVAL", "15")))
     while True:
         path.parent.mkdir(parents=True, exist_ok=True)
