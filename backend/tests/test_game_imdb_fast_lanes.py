@@ -61,6 +61,13 @@ class FastLaneUnitTests(unittest.TestCase):
                  "name": "Arcade Collection: Arcade Heroes - The Return",
                  "parent_game": {"id": 20, "name": "Arcade Collection", "game_type": {"id": 0}}}
         self.assertTrue(_related_release(title, original, addon, source))
+        parent = {**addon["parent_game"], "slug": "collection", "first_release_date": 1609459200}
+        tmp, mirror = _make_mirror([{**original, "slug": "heroes"}, {**addon, "slug": "reissue"}, parent])
+        self.addCleanup(tmp.cleanup)
+        refs = _make_refs([title])
+        refs.wiki_by_imdb_id["tt1"] = [item("Q1", "Series", {"P345": [claim("tt1")], "P9043": [claim("11")]})]
+        action, info = _evaluate_imdb_title("tt1", title, mirror, refs, {}, rechecking=True)
+        self.assertEqual((action, info["igdb_id"]), ("bind", 10))
         for change in ({"parent_game": None}, {"name": addon["name"] + " Soundtrack"},
                        {"first_release_date": 1483228800}, {"name": "Other: Arcade Heroes - The Return"}):
             self.assertFalse(_related_release(title, original, {**addon, **change}, source))

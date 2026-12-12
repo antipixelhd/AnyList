@@ -1131,7 +1131,7 @@ def _evaluate_imdb_title(
                             if parent_raw:
                                 games_map[parent['id']] = parent_raw
                         projected = project_game(title_id, raw, games_map, mapped['evidence'])
-                        later_version = (rechecking and igdb_game_class(raw) in ('remake', 'remaster')
+                        later_version = (rechecking and igdb_game_class(raw) in ('remake', 'remaster', 'dlc')
                                          and t_val.get('year') and years(raw) and t_val['year'] < min(years(raw)))
                         if projected['status'] == 'verified' and not later_version:
                             native = str(raw['id'])
