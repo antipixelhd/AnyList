@@ -16,15 +16,18 @@ SEASONS_PER_PAGE = 6
 PARALLEL_SEASONS = 3
 
 
-def season_credits(data, season, person_id, expected_id=None):
+def season_credits(data, season, person_id, expected_id=None, series_id=None):
     if (data.get('season_number') != season or not isinstance(data.get('episodes'), list)
             or expected_id and positive_id(data.get('id')) != expected_id):
         raise ValueError('Incomplete season data')
     credits = []
     for episode in data['episodes']:
-        number = positive_id(episode.get('episode_number'))
+        if (series_id and episode.get('show_id', series_id) != series_id
+                or episode.get('season_number', season) != season):
+            continue
+        number = episode.get('episode_number')
         crew = episode.get('crew')
-        if not number or not isinstance(crew, list):
+        if type(number) is not int or number < 0 or not isinstance(crew, list):
             raise ValueError('Incomplete episode data')
         roles = {
             job.strip() for member in crew
@@ -86,7 +89,7 @@ async def episode_credits(db, viewer, *, key, series_id, after_season):
                     reads = {number: tasks.create_task(tmdb.get_season(series_id, number, api_key=api_key))
                              for number in batch}
                 for number, task in reads.items():
-                    for row in season_credits(task.result(), number, person_id, season_ids[number]):
+                    for row in season_credits(task.result(), number, person_id, season_ids[number], series_id):
                         credits[(row['season'], row['episode'])] = row
             return {'episodes': [credits[identity] for identity in sorted(credits)],
                     'next_season': window[-1] if len(seasons) > len(window) else None}

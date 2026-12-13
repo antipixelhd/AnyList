@@ -34,9 +34,12 @@ def season_record(series_id, number, native, data, day=None):
     by_person = defaultdict(list)
     seen = set()
     for episode in data['episodes']:
+        # Some TMDB seasons contain episodes from another series (e.g. both
+        # Top Gear series). Keep the source, never project those people's jobs.
+        if episode.get('show_id', series_id) != series_id or episode.get('season_number', number) != number:
+            continue
         ep = episode.get('episode_number')
-        if (type(ep) is not int or ep <= 0 or ep in seen or episode.get('season_number', number) != number
-                or episode.get('show_id', series_id) != series_id or not isinstance(episode.get('crew'), list)):
+        if type(ep) is not int or ep < 0 or ep in seen or not isinstance(episode.get('crew'), list):
             raise ValueError('Incomplete episode')
         seen.add(ep)
         jobs = defaultdict(set)
@@ -50,7 +53,9 @@ def season_record(series_id, number, native, data, day=None):
             by_person[person].append([ep, episode.get('name') or '', sorted(roles)])
     return dict(provider='tmdb', kind=SEASON, external_id=f'{series_id}:{number}',
                 payload={'season': data, 'by_person': dict(by_person)},
-                coverage={'id': native, 'episodes': len(seen), 'day': day}, fetched_at=datetime.now(timezone.utc).replace(tzinfo=None))
+                coverage={'id': native, 'episodes': len(seen), 'day': day,
+                          'foreign_episodes': len(data['episodes']) - len(seen)},
+                fetched_at=datetime.now(timezone.utc).replace(tzinfo=None))
 
 
 async def publish(db, records):

@@ -248,6 +248,15 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             fetch.assert_awaited_once_with(700, 0, 100, '2026-12-01')
         with self.assertRaises(ValueError):
             season_record(700, 0, 100, dict(id=100, season_number=0, episodes=[dict(episode_number=1)]))
+        from core.contributor_episodes import season_credits
+        mixed = dict(id=100, season_number=0, episodes=[
+            dict(show_id=700, episode_number=0, crew=[dict(id=400, job='Writer'), dict(id=None, job='Writer')]),
+            dict(show_id=701, episode_number=1, crew=[dict(id=400, job='Director')])])
+        record = season_record(700, 0, 100, mixed)
+        self.assertEqual(record['payload']['by_person'], {'400': [[0, '', ['Writer']]]})
+        self.assertEqual(record['coverage']['foreign_episodes'], 1)
+        self.assertEqual(season_credits(mixed, 0, 400, 100, 700),
+                         [dict(season=0, episode=0, title='', roles=['Writer'])])
         import json
         import tempfile
         from pathlib import Path
