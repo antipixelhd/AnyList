@@ -37,6 +37,9 @@ class SeasonProgress:
 
     async def reconcile(self, sessions):
         async with sessions() as db:
+            # JSON predicates severely underestimate membership on the mirror.
+            # Avoid a quadratic scan of archived seasons for each candidate.
+            await db.execute(text('SET LOCAL enable_nestloop = off'))
             self.target, self.saved, self.episodes = (await db.execute(TOTALS)).one()
         self.samples.clear()
         self.samples.append((time.monotonic(), self.saved))

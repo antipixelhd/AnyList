@@ -42,8 +42,9 @@ def season_record(series_id, number, native, data, day=None):
         jobs = defaultdict(set)
         for member in episode['crew']:
             person, job = member.get('id'), member.get('job')
+            # Keep anonymous credits in the source, as the live view does.
             if type(person) is not int or not isinstance(job, str):
-                raise ValueError('Incomplete crew')
+                continue
             jobs[str(person)].add(job)
         for person, roles in jobs.items():
             by_person[person].append([ep, episode.get('name') or '', sorted(roles)])
