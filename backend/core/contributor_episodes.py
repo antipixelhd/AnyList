@@ -4,7 +4,7 @@ import asyncio
 
 from fastapi import HTTPException
 
-from core import settings_store, tmdb
+from core import season_archive, settings_store, tmdb
 from core.browse import anime_visible
 from core.catalog_search import matches_result_filters, result_filters
 from core.contributor_details import positive_id, resolve_contributor
@@ -45,16 +45,17 @@ async def episode_credits(db, viewer, *, key, series_id, after_season):
         raise HTTPException(404, 'Person credits not found')
     _, person_id = resolved
     api_key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
-    if not api_key:
-        raise HTTPException(503, 'Episode credits are temporarily unavailable')
     settings = await db.get(GlobalSettings, 1)
     show_anime = settings is None or settings.show_anime
     filters = await result_filters(db, viewer)
-    # Release the read transaction before waiting on provider requests.
+    series = await season_archive.series_header(db, series_id)
     await db.rollback()
     try:
         async with asyncio.timeout(12):
-            series = await tmdb.get_show_light(series_id, api_key=api_key)
+            if series is None:
+                if not api_key:
+                    raise HTTPException(503, 'Episode credits are temporarily unavailable')
+                series = await tmdb.get_show_light(series_id, api_key=api_key)
             if positive_id(series.get('id')) != series_id or series.get('adult') or not anime_visible(series, show_anime):
                 raise HTTPException(404, 'Series not found')
             if not matches_result_filters(series, 'series', **filters):
@@ -67,8 +68,20 @@ async def episode_credits(db, viewer, *, key, series_id, after_season):
             seasons = sorted(season_ids)
             window = seasons[:SEASONS_PER_PAGE]
             credits = {}
-            for start in range(0, len(window), PARALLEL_SEASONS):
-                batch = window[start:start + PARALLEL_SEASONS]
+            local = await season_archive.person_rows(db, series_id,
+                {n: season_ids[n] for n in window}, person_id)
+            await db.rollback()
+            for number, rows in local.items():
+                for episode, title, jobs in rows:
+                    roles = [job for job in jobs if work_credit(job) and job.strip().casefold() not in ACTING]
+                    if roles:
+                        credits[number, episode] = dict(season=number, episode=episode, title=title,
+                            roles=sorted({job.strip() for job in roles}, key=lambda job: (role_order(job), job)))
+            missing = [n for n in window if n not in local]
+            if missing and not api_key:
+                raise HTTPException(503, 'Episode credits are temporarily unavailable')
+            for start in range(0, len(missing), PARALLEL_SEASONS):
+                batch = missing[start:start + PARALLEL_SEASONS]
                 async with asyncio.TaskGroup() as tasks:
                     reads = {number: tasks.create_task(tmdb.get_season(series_id, number, api_key=api_key))
                              for number in batch}

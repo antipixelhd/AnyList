@@ -200,6 +200,41 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             last = (await self.client.get(path, params={'after_season': 6})).json()
             self.assertEqual(last, {'episodes': [{'season': 7, 'episode': 1, 'title': 'Owned', 'roles': ['Director']}], 'next_season': None})
 
+    async def test_episode_archive_reads_only_missing_seasons(self):
+        from core.season_archive import publish, season_record
+        from scripts.sync_episode_seasons import changed_numbers, entry
+        seasons = [{'season_number': n, 'id': 100+n} for n in range(3)]
+        show = dict(id=700, adult=False, genres=[], seasons=seasons)
+        async with self.Session() as db:
+            db.add(CatalogueIdentity(entity_id=self.person_id, namespace='tmdb.person', external_id='400', source='tmdb'))
+            series = CatalogueEntity(kind='series', name='Archive')
+            db.add(series)
+            await db.flush()
+            await publish(db, [dict(entry('series', 700, show), entity_id=series.id)])
+            records = [season_record(700, n, 100+n, dict(id=100+n, season_number=n,
+                episodes=[dict(episode_number=1, name='Local', crew=[dict(id=400+n, job='Director')])]))
+                for n in range(3)]
+            await publish(db, records[:2])
+            await db.commit()
+        await self.login()
+        self.key_mock.return_value = 'fixture'
+        path = f'/tracking/contributors/person/catalogue:{self.person_id}/series/700/episode-credits'
+        with patch('core.tmdb.get_show_light', AsyncMock()) as header, patch('core.tmdb.get_season',
+                AsyncMock(return_value=dict(id=102, season_number=2, episodes=[]))) as season:
+            response = await self.client.get(path)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['episodes'], [dict(season=0, episode=1, title='Local', roles=['Director'])])
+            self.assertEqual(season.await_count, 1)
+            async with self.Session() as db:
+                await publish(db, records)
+                await db.commit()
+            self.key_mock.return_value = None
+            self.assertEqual((await self.client.get(path)).json(), response.json())
+            header.assert_not_awaited()
+            self.assertEqual(season.await_count, 1)
+        history = {'changes': [{'key': 'season', 'items': [{'value': {'season_id': 100}}]}]}
+        self.assertEqual(changed_numbers(history, {0: 100, 1: 101}, {0: 100, 1: 101, 2: 102}), {0, 2})
+
     async def test_studio_share_uses_known_public_works_from_a_parked_search_sample(self):
         from datetime import timedelta
         from core import contributor_evidence as evidence
