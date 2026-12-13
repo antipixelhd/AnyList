@@ -234,6 +234,20 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(season.await_count, 1)
         history = {'changes': [{'key': 'season', 'items': [{'value': {'season_id': 100}}]}]}
         self.assertEqual(changed_numbers(history, {0: 100, 1: 101}, {0: 100, 1: 101, 2: 102}), {0, 2})
+        from scripts import sync_episode_seasons as sync
+        worker = sync.Sync('fixture', 32)
+        with patch.object(sync, 'sessions', self.Session), patch.object(worker, 'season', AsyncMock(
+                return_value=season_record(700, 0, 100, dict(id=100, season_number=0, episodes=[]),
+                                           '2026-12-01'))) as fetch, patch.object(
+                worker, 'request', AsyncMock(side_effect=[history, show, history, show])):
+            await worker.backfill()
+            fetch.assert_not_awaited()
+            await worker.changed_series(700, '2026-12-01', '2026-12-02')
+            await worker.changed_series(700, '2026-12-01', '2026-12-02')
+            await worker.backfill()
+            fetch.assert_awaited_once_with(700, 0, 100, '2026-12-01')
+        with self.assertRaises(ValueError):
+            season_record(700, 0, 100, dict(id=100, season_number=0, episodes=[dict(episode_number=1)]))
 
     async def test_studio_share_uses_known_public_works_from_a_parked_search_sample(self):
         from datetime import timedelta

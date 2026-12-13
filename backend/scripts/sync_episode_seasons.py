@@ -65,17 +65,20 @@ class Sync:
         cursor = 0
         while True:
             async with sessions() as db:
-                page = (await db.execute(select(Snapshot.id, Snapshot.external_id, Snapshot.payload['seasons'])
+                page = (await db.execute(select(Snapshot.id, Snapshot.external_id, Snapshot.payload['seasons'],
+                                               Snapshot.fetched_at)
                     .where(Snapshot.provider == 'tmdb', Snapshot.kind == 'series', Snapshot.entity_id.is_not(None),
                            Snapshot.payload['adult'].as_boolean().is_(False), Snapshot.id > cursor)
                     .order_by(Snapshot.id).limit(200))).all()
                 if not page:
                     break
                 cursor = page[-1][0]
-                overrides = dict((await db.execute(select(Snapshot.external_id, Snapshot.payload)
-                    .where(*lookup(INDEX, [r[1] for r in page])))).all())
+                dates = {row[1]: row[3] for row in page}
+                overrides = {key: data for key, data, stamp in await db.execute(
+                    select(Snapshot.external_id, Snapshot.payload, Snapshot.fetched_at)
+                    .where(*lookup(INDEX, list(dates)))) if not dates[key] or stamp >= dates[key]}
                 targets = {}
-                for _, key, seasons in page:
+                for _, key, seasons, _ in page:
                     if not key.isdecimal() or not isinstance(seasons, list):
                         continue
                     header = overrides.get(key, {'seasons': seasons})

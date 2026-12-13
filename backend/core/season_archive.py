@@ -62,16 +62,20 @@ async def publish(db, records):
 async def series_header(db, native):
     data = Snapshot.payload
     fields = ('id', 'adult', 'genres', 'original_language', 'origin_country', 'production_countries', 'seasons')
-    row = (await db.execute(select(*(data[k] for k in fields)).where(
+    row = (await db.execute(select(*(data[k] for k in fields), Snapshot.fetched_at).where(
         *lookup('series', [str(native)]), Snapshot.entity_id.is_not(None)))).first()
     if not row:
         return None
     show = dict(zip(fields, row))
     if show['id'] != native or type(show['adult']) is not bool or not isinstance(show['genres'], list):
         return None
-    index = await db.scalar(select(Snapshot.payload).where(*lookup(INDEX, [str(native)])))
+    query = select(Snapshot.payload).where(*lookup(INDEX, [str(native)]))
+    if row[-1]:
+        query = query.where(Snapshot.fetched_at >= row[-1])
+    index = await db.scalar(query)
     if index is not None:
-        show.update(index)
+        show['adult'] = show['adult'] or index['adult']
+        show['seasons'] = index['seasons']
     try:
         manifest(show)
     except (ValueError, KeyError, TypeError):
