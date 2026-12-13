@@ -12,6 +12,7 @@ from core import settings_store, tmdb
 from core.season_archive import (CURSOR, INDEX, SEASON, Snapshot, lookup, manifest,
                                  publish, season_record)
 from db import AsyncSessionLocal as sessions, engine
+from core.season_progress import SeasonProgress
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +40,8 @@ def entry(kind, native, data):
 
 
 class Sync:
-    def __init__(self, key, rate):
+    def __init__(self, key, rate, progress=None):
+        self.progress = progress
         self.key = key
         self.interval = 1 / rate
         self.ready = 0
@@ -90,19 +92,32 @@ class Sync:
                     if targets[key][2] == identity:
                         del targets[key]
             pending = list(targets.values())
-            for offset in range(0, len(pending), 36):
-                chunk = pending[offset:offset+36]
-                results = await asyncio.gather(*(self.season(*args) for args in chunk), return_exceptions=True)
-                records = []
-                for args, result in zip(chunk, results):
-                    if isinstance(result, Exception):
+            # Keep slower responses from stalling the whole page. Flush a bounded
+            # batch of completed seasons at a time, independent of request order.
+            queue = iter(pending)
+            running = {}
+            records = []
+            while True:
+                while len(running) < 16 and (args := next(queue, None)):
+                    running[asyncio.create_task(self.season(*args))] = args
+                if not running:
+                    break
+                done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    args = running.pop(task)
+                    try:
+                        records.append(task.result())
+                    except Exception as result:
                         self.failed += 1
                         log.warning('Deferred %s (%s)', args, type(result).__name__)
-                    else:
-                        records.append(result)
+                if running and len(records) < 12:
+                    continue
                 async with sessions.begin() as db:
                     await publish(db, records)
                 self.saved += len(records)
+                if self.progress:
+                    self.progress.committed(records, self.failed)
+                records = []
             if pending:
                 log.info('Series cursor %d, saved %d, deferred %d', cursor, self.saved, self.failed)
 
@@ -160,11 +175,14 @@ class Sync:
                 page += 1
             async with sessions.begin() as db:
                 await publish(db, [entry(CURSOR, 'daily', {'day': first, 'page': page})])
+            if self.progress:
+                self.progress.emit('catching_up')
 
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--database', required=True)
+    parser.add_argument('--status-path')
     parser.add_argument('--rate', type=int, choices=range(1, 39), default=24)
     args = parser.parse_args()
     async with engine.connect() as lock:
@@ -177,10 +195,20 @@ async def main():
             key = settings_store.get_server_tmdb_key(await settings_store.get_global_settings(db))
         if not key:
             raise SystemExit('No server TMDB key')
-        worker = Sync(key, args.rate)
+        progress = SeasonProgress(args.status_path) if args.status_path else None
+        worker = Sync(key, args.rate, progress)
+        if progress:
+            await progress.reconcile(sessions)
+            progress.emit('catching_up', force=True)
         await worker.changes()
+        if progress:
+            await progress.reconcile(sessions)
+            progress.emit('scanning', force=True)
         await worker.backfill()
         await worker.changes()
+        if progress:
+            await progress.reconcile(sessions)
+            progress.emit('complete', worker.failed, force=True)
         log.info('Finished, saved %d, deferred %d', worker.saved, worker.failed)
 
 

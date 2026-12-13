@@ -248,6 +248,20 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             fetch.assert_awaited_once_with(700, 0, 100, '2026-12-01')
         with self.assertRaises(ValueError):
             season_record(700, 0, 100, dict(id=100, season_number=0, episodes=[dict(episode_number=1)]))
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            progress = sync.SeasonProgress(Path(folder) / 'status.json')
+            await progress.reconcile(self.Session)
+            self.assertEqual((progress.target, progress.saved, progress.episodes), (3, 3, 2))
+            progress.samples.clear()
+            progress.samples.append((0, 0))
+            with patch('core.season_progress.time', monotonic=lambda: 30):
+                progress.emit('scanning', force=True)
+            self.assertEqual(json.loads(progress.path.read_text())['rate_per_sec'], 0.1)
+            progress.emit('complete', force=True)
+            self.assertEqual(json.loads(progress.path.read_text())['rate_per_sec'], 0)
 
     async def test_studio_share_uses_known_public_works_from_a_parked_search_sample(self):
         from datetime import timedelta
