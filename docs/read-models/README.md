@@ -4,6 +4,8 @@ The owner approved the Phase 1 handoff. Implementation can begin on beta with th
 
 Resume from the latest checkpoint in the [progress log](PROGRESS.md).
 
+[3.1.4a provider-specific local authority](3.1-ingestion.md#ingestion-and-cutover) defines the opt-in local read path and preserves remote operation for installations without mirrors.
+
 Provider mirroring runs on beta ahead of the remaining Phase 2 checks. TMDB and TheTVDB records are admitted to AnyList's local catalogue and mapped through their verified typed identities. Resume [2.9.5 capacity qualification](2.9.5-concurrent-capacity.md) after the provider mirrors are populated and cut over. Run [2.10 visual verification](2.10-visual-verification.md) after 2.9 closes.
 
 Performance analysis returns measured request cost, database work, storage, queue lag and user-facing latency to the owner. Those results guide pacing and capacity work without deferring provider ingestion or identity mapping.
