@@ -38,6 +38,10 @@ Use each milestone file independently. The route inventory identifies the owning
 
 Apply the [shared delivery rules](1.1-routes.md#delivery-for-page-milestones) across page milestones. Every milestone requiring manual verification uses the [Sol loop and owner sign-off](1.3-acceptance.md#manual-verification) before it can close.
 
+## 3.5 Post-cutover provider budgets
+
+3.5.1 After main and beta are fully local and offline reads, parity, freshness and recovery have been proven, measure the remaining TMDB traffic from the updater, repair jobs, development slots and any authorized fallbacks. Compare peak starts, throttling and queue age with the operational cost of linking deployments. Decide then whether a shared limiter is warranted. Keep [independent TMDB pacing](3.1-ingestion.md#provider-request-budgets) during the migration.
+
 ## 5.1 Background artwork acquisition and caching
 
 5.1.1 Start Phase 5 by comparing the [provider mirror inventory](3.1.1-provider-mirror-inventory.md#311-provider-mirror-scope-and-operating-evidence) and its measured coverage with the [existing Games background mapper](../../backend/core/game_background.py). Identify mapper jobs made redundant by complete local data and healthy change feeds. Measure remaining work for mapping, missing fields and reconciliation separately. Keep each job until mirror coverage, outage recovery and foreground parity are verified.
