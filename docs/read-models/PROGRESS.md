@@ -2087,3 +2087,10 @@
 
 - The owner confirmed that shared rate limiting must not block local processing. Added [3.1.4a](3.1-ingestion.md#ingestion-and-cutover) for opt-in provider authority and aligned [3.2](3.2-changes.md) and [3.4](3.4-search.md). Keep remote-capable defaults for installations without mirrors. No runtime switch enabled yet. Checked plan links, scope and whitespace.
 - Next process the private IGDB batch outbox from `3.2.1-push-v2` against local mirror evidence. Verify changed and unresolved records, old and new dependencies and replay without provider calls or mapper jobs. Keep upstream-only gaps pending under the existing budgets. Preserve the 3.2.1a prerequisite for automatic publication of new games.
+
+### 3.1.3 Environment decision and 3.2.1 ownership handover
+
+**Status** Plan decision complete from `1cdd8bff`. Implementation in progress on beta. The owner selected full provider catalogues on main and beta, remote-capable development slots and unchanged development snapshot resets. [Handover plan](3.1-ingestion.md#environment-policy-and-updater-handover). No production deployment or routing change authorized here.
+
+- GPT-6.2-Sol approved after two rounds. S1 resolved by fencing the shared producer across scheduler jobs, stale workers and copied slots. No declined findings. Plan diff grew from +10/-1 to +11/-1. Usage unavailable. Checked preview reset code, link targets and whitespace.
+- Continue local 3.2.1 outbox reconciliation from the preceding checkpoint. Before main rollout rehearse peak disk use, independent replay and producer handover. Keep beta receiving until authorized cutover.
