@@ -2,7 +2,7 @@
 
 from alembic import op
 
-revision = 'mt139_catalogue_alias_search_index'
+revision = 'mt139_catalogue_alias_search'
 down_revision = 'mt138_catalogue_search_trgm'
 branch_labels = None
 depends_on = None
