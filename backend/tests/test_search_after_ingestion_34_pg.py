@@ -1,0 +1,226 @@
+"""PostgreSQL tests for 3.4 Search after ingestion (Announced games, 3.4.5 screen parity, mt138 indexes)."""
+import unittest
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, patch
+
+from sqlalchemy import select, text
+
+import test_games_pg as fixture
+from core.catalogue_providers import ProviderHTTP
+from core.config import settings
+from core.game_browse import GameBrowse, filters
+from core.game_browse_sources import GameBrowseSources
+from core.screen_local_search import project_screen_search_attributes, search_local_screen_catalogue
+from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
+from models.games import GameEntry
+
+
+@unittest.skipUnless(fixture.URL, 'Requires disposable PostgreSQL')
+class SearchAfterIngestion34Tests(unittest.IsolatedAsyncioTestCase):
+    cleanup = fixture.GamesDatabaseTests.cleanup
+
+    async def asyncSetUp(self):
+        await fixture.GamesDatabaseTests.asyncSetUp(self)
+
+    async def test_342_announced_games_exact_reveal_undated_typo_rename_and_removal(self):
+        async with self.Session() as db:
+            # 1. Established franchise title with high rating_count
+            franchise = CatalogueEntity(
+                kind='game',
+                name='Starlight Chronicles II',
+                attributes={
+                    'game_class': 'game',
+                    'igdb_id': '1001',
+                    'release_date': '2022-11-10',
+                    'rating_count': 5000,
+                    'hypes': 300,
+                },
+            )
+            # 2. Newly revealed showcase game: undated, 0 engagement, exact match
+            reveal_zero = CatalogueEntity(
+                kind='game',
+                name='Starlight',
+                attributes={
+                    'game_class': 'game',
+                    'igdb_id': '1002',
+                    'release_date': None,
+                    'rating_count': 0,
+                    'hypes': 0,
+                },
+            )
+            # 3. Distinct IGDB ID with same exact name but public reveal evidence (hypes>=2 + Steam)
+            reveal_corroborated = CatalogueEntity(
+                kind='game',
+                name='Starlight',
+                attributes={
+                    'game_class': 'game',
+                    'igdb_id': '1003',
+                    'release_date': None,
+                    'rating_count': 0,
+                    'hypes': 12,
+                    'companies': ['Studio Nova'],
+                },
+            )
+            # 4. Renamed game preserving verified former_name and Planning entry
+            renamed = CatalogueEntity(
+                kind='game',
+                name='Aetherbound',
+                attributes={
+                    'game_class': 'game',
+                    'igdb_id': '1004',
+                    'release_date': '2026-09-01',
+                    'rating_count': 0,
+                    'hypes': 5,
+                    'former_names': ['Project Skyfall'],
+                },
+            )
+            db.add_all([franchise, reveal_zero, reveal_corroborated, renamed])
+            await db.flush()
+            db.add_all([
+                CatalogueIdentity(entity_id=franchise.id, namespace='igdb.game', external_id='1001', source='igdb'),
+                CatalogueIdentity(entity_id=reveal_zero.id, namespace='igdb.game', external_id='1002', source='igdb'),
+                CatalogueIdentity(entity_id=reveal_corroborated.id, namespace='igdb.game', external_id='1003', source='igdb'),
+                CatalogueIdentity(entity_id=reveal_corroborated.id, namespace='steam.app', external_id='991003', source='igdb'),
+                CatalogueIdentity(entity_id=renamed.id, namespace='igdb.game', external_id='1004', source='igdb'),
+                GameEntry(user_id=self.user.id, work_id=renamed.id, status='planning'),
+            ])
+            await db.commit()
+            renamed_id = renamed.id
+            reveal_zero_id = reveal_zero.id
+
+        with patch.object(settings, 'local_igdb_available', True), \
+             patch.object(ProviderHTTP, 'request', AsyncMock(side_effect=AssertionError('Zero remote calls'))):
+            sources = GameBrowseSources(self.Session)
+            browse = GameBrowse(sources)
+
+            # Exact match finds both distinct IGDB IDs (never collapsed), corroborated reveal first,
+            # even when high-rating franchise title also matches!
+            q_exact = await filters(sources, category='popular', q='Starlight')
+            page_exact = await browse.page(q_exact, limit=12)
+            ids_exact = [r['igdb_id'] for r in page_exact['rows']]
+            self.assertEqual(ids_exact[:2], [1003, 1002])
+            self.assertIn(1001, ids_exact)
+
+            # Undated games stay out of date-filtered feeds
+            q_dated = await filters(sources, category='popular', q='Starlight', start='2022-01-01', end='2026-12-31')
+            page_dated = await browse.page(q_dated, limit=12)
+            self.assertEqual([r['igdb_id'] for r in page_dated['rows']], [1001])
+
+            # One bounded broader prefix pass recovers minor typo ("Aetherbounb" -> "Aetherbound")
+            q_typo = await filters(sources, category='popular', q='Aetherbounb')
+            page_typo = await browse.page(q_typo, limit=12)
+            self.assertEqual([r['igdb_id'] for r in page_typo['rows']], [1004])
+
+            # Verified former name remains searchable and Planning list state is intact
+            q_former = await filters(sources, category='popular', q='Project Skyfall')
+            page_former = await browse.page(q_former, limit=12)
+            self.assertEqual([r['igdb_id'] for r in page_former['rows']], [1004])
+
+            async with self.Session() as db:
+                entry = await db.scalar(select(GameEntry).where(GameEntry.work_id == renamed_id))
+                self.assertEqual(entry.status, 'planning')
+
+                # Live removal replay during search immediately hides removed game
+                ent = await db.get(CatalogueEntity, reveal_zero_id)
+                ent.attributes = {**(ent.attributes or {}), 'source_active': False}
+                await db.commit()
+
+            page_after = await browse.page(q_exact, limit=12)
+            self.assertNotIn(1002, [r['igdb_id'] for r in page_after['rows']])
+            self.assertIn(1003, [r['igdb_id'] for r in page_after['rows']])
+
+    async def test_345_screen_projection_original_titles_aliases_and_exclusions(self):
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        async with self.Session() as db:
+            # 1. Japanese anime movie with original_title and TVDB alias
+            spirited = CatalogueEntity(
+                kind='movie',
+                name='Spirited Away',
+                attributes={'genres': [{'id': 16, 'name': 'Animation'}], 'release_date': '2001-07-20'},
+            )
+            # 2. Low-popularity exact match movie
+            indie = CatalogueEntity(
+                kind='movie',
+                name='Quiet Harbour',
+                attributes={'genres': [{'id': 18, 'name': 'Drama'}], 'release_date': '2019-03-01'},
+            )
+            # 3. Excluded Awards Show series
+            oscars = CatalogueEntity(
+                kind='series',
+                name='The Oscars',
+                attributes={'genres': [{'id': 36, 'name': 'Awards Show', 'slug': 'awards-show'}]},
+            )
+            db.add_all([spirited, indie, oscars])
+            await db.flush()
+            db.add_all([
+                CatalogueIdentity(entity_id=spirited.id, namespace='tmdb.movie', external_id='129', source='tmdb'),
+                CatalogueIdentity(entity_id=spirited.id, namespace='tvdb.movie', external_id='229', source='tvdb'),
+                CatalogueIdentity(entity_id=indie.id, namespace='tmdb.movie', external_id='555129', source='tmdb'),
+                CatalogueIdentity(entity_id=oscars.id, namespace='tmdb.series', external_id='27023', source='tmdb'),
+                MetadataSnapshot(
+                    provider='tmdb',
+                    kind='movie',
+                    external_id='129',
+                    entity_id=spirited.id,
+                    payload={'id': 129, 'original_title': 'Sen to Chihiro no Kamikakushi', 'popularity': 85.4, 'vote_count': 16000},
+                    coverage={'complete': True},
+                    fetched_at=now_naive,
+                ),
+                MetadataSnapshot(
+                    provider='tvdb',
+                    kind='movie',
+                    external_id='229',
+                    entity_id=spirited.id,
+                    payload={'id': 229, 'aliases': [{'name': 'Chihiros Reise ins Zauberland', 'language': 'deu'}]},
+                    coverage={'complete': True},
+                    fetched_at=now_naive,
+                ),
+                MetadataSnapshot(
+                    provider='tmdb',
+                    kind='movie',
+                    external_id='555129',
+                    entity_id=indie.id,
+                    payload={'id': 555129, 'original_title': 'Quiet Harbour', 'popularity': 0.4, 'vote_count': 12},
+                    coverage={'complete': True},
+                    fetched_at=now_naive,
+                ),
+                MetadataSnapshot(
+                    provider='tmdb',
+                    kind='series',
+                    external_id='27023',
+                    entity_id=oscars.id,
+                    payload={'id': 27023, 'original_name': 'The Oscars', 'popularity': 42.0, 'vote_count': 400},
+                    coverage={'complete': True},
+                    fetched_at=now_naive,
+                ),
+            ])
+            await db.commit()
+
+        with patch.object(ProviderHTTP, 'request', AsyncMock(side_effect=AssertionError('Zero remote calls'))):
+            async with self.Session() as db:
+                updated = await project_screen_search_attributes(db, limit=100)
+                await db.commit()
+                self.assertEqual(updated, 3)
+
+                # Native original_title query matches Spirited Away
+                by_orig = await search_local_screen_catalogue(db, 'Sen to Chihiro', media_type='movie')
+                self.assertEqual([r['tmdb_id'] for r in by_orig], [129])
+                self.assertGreater(by_orig[0]['popularity'], 80.0)
+
+                # TVDB alias query matches Spirited Away
+                by_alias = await search_local_screen_catalogue(db, 'Zauberland', media_type='movie')
+                self.assertEqual([r['tmdb_id'] for r in by_alias], [129])
+
+                # Low-popularity exact match still found
+                by_exact = await search_local_screen_catalogue(db, 'Quiet Harbour', media_type='movie')
+                self.assertEqual([r['tmdb_id'] for r in by_exact], [555129])
+
+                # Default exclusions hide Awards Show; Show all (excluded_genres=[]) reveals it
+                oscars_default = await search_local_screen_catalogue(db, 'Oscars', media_type='series')
+                self.assertEqual(oscars_default, [])
+                oscars_all = await search_local_screen_catalogue(db, 'Oscars', media_type='series', excluded_genres=[])
+                self.assertEqual([r['tmdb_id'] for r in oscars_all], [27023])
+
+
+if __name__ == '__main__':
+    unittest.main()

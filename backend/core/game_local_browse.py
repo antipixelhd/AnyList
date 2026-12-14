@@ -201,6 +201,28 @@ def _best_rank(q, entity):
     return max((rank(q, name) for name in _searchable_names(entity)), default=0)
 
 
+def _is_exact_match(q, entity):
+    q_norm = normalized(q)
+    return bool(q_norm) and any(normalized(name) == q_norm for name in _searchable_names(entity))
+
+
+def _reveal_signal(entity, *, has_steam=False):
+    """3.4.2 Announced games: mild tie-break boost for >=2 hypes plus corroborating evidence."""
+    attrs = entity.attributes or {}
+    hypes = attrs.get('hypes') or 0
+    if not isinstance(hypes, (int, float)) or hypes < 2:
+        return 0
+    corroborated = bool(
+        has_steam
+        or attrs.get('companies')
+        or attrs.get('involved_companies')
+        or attrs.get('franchises')
+        or attrs.get('collections')
+        or attrs.get('steam_app_ids')
+    )
+    return 1 if corroborated else 0
+
+
 async def local_facets(sessions):
     """Read game browse facets from local cache or derive from local game entities."""
     async with sessions() as db:
@@ -414,18 +436,37 @@ async def local_catalogue_feed(
             CatalogueIdentity.namespace == 'igdb.game',
         )
     )
+    mode = search_mode
     if q:
         q_clean = q.strip()
         tokens = [tok for tok in normalized(q_clean).split() if len(tok) >= 2]
-        if tokens:
-            # Coarse SQL pre-filter; exact/alias/partial checks run in Python below.
-            token_clauses = [CatalogueEntity.name.ilike(f'%{tokens[0]}%')]
-            if broader := broader_query(q_clean):
-                token_clauses.append(CatalogueEntity.name.ilike(f'%{broader}%'))
-            token_clauses.append(cast(CatalogueEntity.attributes['former_names'], String).ilike(f'%{tokens[0]}%'))
-            token_clauses.append(cast(CatalogueEntity.attributes['alternative_names'], String).ilike(f'%{tokens[0]}%'))
-            stmt = stmt.where(or_(*token_clauses))
-        stmt = stmt.limit(1000)
+        async def _query_local_text(term, *, is_broader=False):
+            q_tokens = [tok for tok in normalized(term).split() if len(tok) >= 2]
+            sub = (
+                select(CatalogueEntity, CatalogueIdentity.external_id)
+                .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+                .where(
+                    CatalogueEntity.kind == 'game',
+                    CatalogueIdentity.namespace == 'igdb.game',
+                )
+            )
+            if q_tokens:
+                # Exact normalized title & verified aliases alongside ordinary trigram candidates.
+                clauses = [
+                    func.lower(CatalogueEntity.name) == term.casefold(),
+                    CatalogueEntity.name.ilike(f'%{q_tokens[0]}%'),
+                    cast(CatalogueEntity.attributes['former_names'], String).ilike(f'%{q_tokens[0]}%'),
+                    cast(CatalogueEntity.attributes['alternative_names'], String).ilike(f'%{q_tokens[0]}%'),
+                ]
+                if len(q_tokens) > 1 and not is_broader:
+                    clauses.append(CatalogueEntity.name.ilike(f'%{q_clean}%'))
+                sub = sub.where(or_(*clauses))
+            sub = sub.limit(1000)
+            async with sessions() as db:
+                return (await db.execute(sub)).all()
+
+        effective_q = broader_query(q_clean) if mode else q_clean
+        candidates = await _query_local_text(effective_q or q_clean, is_broader=bool(mode))
     else:
         rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
         hypes_expr = func.coalesce(cast(CatalogueEntity.attributes['hypes'].astext, Integer), 0)
@@ -437,36 +478,72 @@ async def local_catalogue_feed(
         else:
             stmt = stmt.order_by(rel_expr.desc().nullslast(), CatalogueEntity.id.asc())
         stmt = stmt.limit(min(offset + 500, 10500))
+        async with sessions() as db:
+            candidates = (await db.execute(stmt)).all()
 
-    async with sessions() as db:
-        candidates = (await db.execute(stmt)).all()
+    def _collect(raw_candidates, *, require_partial=False):
+        out = []
+        seen_ids = set()
+        for entity, ext_id in raw_candidates:
+            if not ext_id.isdigit():
+                continue
+            igdb_id = int(ext_id)
+            if igdb_id in seen_ids:
+                continue
+            value = entity_to_card(entity, igdb_id, expansions=bool(q))
+            if not value:
+                continue
+            if q:
+                if require_partial:
+                    if not any(matches_partial(q, name) for name in _searchable_names(entity)):
+                        continue
+                elif not _matches_query(q, entity):
+                    continue
+            else:
+                if not accepts(value, rule):
+                    continue
+            if genre_set and not genre_set.intersection(g['id'] for g in value['genres']):
+                continue
+            if platform_set and not platform_set.intersection(value['platform_ids']):
+                continue
+            if not in_range(value, start, end, released_before=cutoff):
+                continue
+            seen_ids.add(igdb_id)
+            out.append((entity, value))
+        return out
 
-    matched = []
-    seen = set()
-    for entity, ext_id in candidates:
-        if not ext_id.isdigit():
-            continue
-        igdb_id = int(ext_id)
-        if igdb_id in seen:
-            continue
-        value = entity_to_card(entity, igdb_id, expansions=bool(q))
-        if not value:
-            continue
-        if q and not _matches_query(q, entity):
-            continue
-        if not q and not accepts(value, rule):
-            continue
-        if genre_set and not genre_set.intersection(g['id'] for g in value['genres']):
-            continue
-        if platform_set and not platform_set.intersection(value['platform_ids']):
-            continue
-        if not in_range(value, start, end, released_before=cutoff):
-            continue
-        seen.add(igdb_id)
-        matched.append((entity, value))
+    matched = _collect(candidates, require_partial=bool(mode))
+    # One bounded broader prefix pass on exhausted Games search with 0 eligible results after filters.
+    if q and offset == 0 and not mode and not matched and (broader := broader_query(q.strip())):
+        mode = 1
+        broader_candidates = await _query_local_text(broader, is_broader=True)
+        matched = _collect(broader_candidates, require_partial=True)
 
     if q:
-        matched.sort(key=lambda pair: (-_best_rank(q, pair[0]), -(pair[1].get('rating_count') or 0), pair[1]['igdb_id']))
+        steam_entities = set()
+        if matched:
+            entity_ids = [entity.id for entity, _ in matched]
+            async with sessions() as db:
+                steam_entities = set(
+                    (
+                        await db.scalars(
+                            select(CatalogueIdentity.entity_id).where(
+                                CatalogueIdentity.namespace == 'steam.app',
+                                CatalogueIdentity.entity_id.in_(entity_ids),
+                            )
+                        )
+                    ).all()
+                )
+        matched.sort(
+            key=lambda pair: (
+                0 if _is_exact_match(q, pair[0]) else 1,
+                -_best_rank(q, pair[0]),
+                -_reveal_signal(pair[0], has_steam=pair[0].id in steam_entities),
+                -(pair[1].get('rating_count') or 0),
+                -(pair[1].get('hypes') or 0),
+                pair[1]['igdb_id'],
+            )
+        )
 
     page_slice = matched[offset:offset + 100]
     rows = [{**value, 'source_rank': offset + idx + 1} for idx, (_, value) in enumerate(page_slice)]
@@ -476,7 +553,7 @@ async def local_catalogue_feed(
             'rows': rows,
             'has_more': has_more,
             'next_offset': offset + len(page_slice),
-            'search_mode': search_mode,
+            'search_mode': mode,
             'source': 'Local IGDB search' if q else 'Local IGDB catalogue',
         },
         'stale': False,
