@@ -840,7 +840,7 @@ async def browse_page(
     if source == "remote" and not available:
         raise ValueError("The metadata key is no longer available")
     is_catalogue_continuation = (
-        cursor is not None and local_position == -1 and 1 <= remote_position <= 500
+        cursor is not None and feed_position > 0 and 1 <= remote_position <= 500
     )
     if (
         term
@@ -865,6 +865,15 @@ async def browse_page(
                 is_exact = exact_title_match(term, item) or bool(item.get('_exact_alias_match'))
                 return matches(item, media_type=media_type, **(exact_filters if is_exact else predicate))
 
+            sql_filters = {
+                'min_runtime': filters.get('min_runtime', 0),
+                'min_popularity': filters.get('min_popularity', 0),
+                'min_votes': filters.get('min_votes', 0),
+                'min_score': filters.get('min_score', 0),
+                'genres': filters.get('genres'),
+                'start': filters.get('start'),
+                'end': filters.get('end'),
+            }
             local_meta, local_items = await local_screen_candidates(
                 db,
                 term,
@@ -875,6 +884,8 @@ async def browse_page(
                 excluded_genres=filters.get('excluded_genres'),
                 tier1_only=True,
                 predicate=_local_visible,
+                sql_filters=sql_filters,
+                window_id=feed_position if is_catalogue_continuation else None,
             )
             if local_items or is_catalogue_continuation:
                 remote, items = local_meta, local_items
@@ -946,7 +957,7 @@ async def browse_page(
         # Each stream advances independently; provider scans cannot skip local
         # matches or force the entire cached catalogue into one response.
         local = []
-        if term and local_position >= 0 and not remote.get('_local_catalogue'):
+        if term and local_position >= 0:
             query = local_query(media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key, **filters)
             local = (await db.execute(query.offset(local_position).limit(PAGE_SIZE+1))).scalars().all()
         local_more = len(local) > PAGE_SIZE

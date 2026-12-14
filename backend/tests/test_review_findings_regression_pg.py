@@ -836,6 +836,272 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertGreater(by_id[96001]['search_rank'], 25.0)
                 self.assertEqual(ap['results'][0]['tmdb_id'], 96001)
 
+    async def test_round4_finding_1_conflicting_transferred_catalogue_link_refused(self):
+        """When only the duplicate Media has a CatalogueLegacyLink, its CatalogueEntity's
+        provider IDs MUST NOT conflict with the surviving Media row (e.g. 30002 vs 30003)."""
+        async with self.Session() as db:
+            wrong_ent = CatalogueEntity(kind='movie', name='Wrong Catalogue Movie', attributes={})
+            db.add(wrong_ent)
+            await db.flush()
+            db.add(CatalogueIdentity(entity_id=wrong_ent.id, namespace='tmdb.movie', external_id='30003', source='tmdb'))
+
+            # Surviving canonical has tmdb_id=30002; duplicate shares imdb_id but links to entity with tmdb_id=30003!
+            canon = Media(tmdb_id=30002, imdb_id='tt0030002', media_type=MediaType.movie, title='Surviving Movie')
+            dup = Media(tmdb_id=None, imdb_id='tt0030002', media_type=MediaType.movie, title='Surviving Movie')
+            db.add_all([canon, dup])
+            await db.flush()
+            db.add(CatalogueLegacyLink(media_id=dup.id, entity_id=wrong_ent.id))
+            await db.commit()
+            c_id, d_id = canon.id, dup.id
+
+        async with self.Session() as db:
+            res = await apply_relink(db, d_id, c_id, reason='conflicting_link_transfer')
+            await db.commit()
+
+        self.assertFalse(res['applied'])
+        self.assertIn('conflicting_transferred_catalogue_identity:tmdb.movie', res['reasons'])
+        async with self.Session() as db:
+            self.assertIsNone(await db.get(CatalogueLegacyLink, c_id))
+            self.assertIsNotNone(await db.get(CatalogueLegacyLink, d_id))
+
+    async def test_round4_finding_2_mixed_legacy_and_catalogue_preserves_exact_legacy_title(self):
+        """An exact legacy Media title MUST NOT disappear when a partial CatalogueEntity title matches."""
+        async with self.Session() as db:
+            # Exact match ONLY in legacy Media
+            db.add(
+                Media(
+                    tmdb_id=97001,
+                    media_type=MediaType.movie,
+                    title='Velvet Horizon',
+                    release_date='2022-04-01',
+                    runtime=110,
+                    tmdb_data={'popularity': 35.0, 'vote_count': 400, 'genres': [{'id': 18, 'name': 'Drama'}]},
+                )
+            )
+            # Partial match in CatalogueEntity
+            cat_ent = CatalogueEntity(
+                kind='movie',
+                name='Velvet Horizon Chronicles Part Two',
+                attributes={
+                    'popularity': 45.0,
+                    'vote_count': 500,
+                    'original_title': 'Velvet Horizon Chronicles Part Two',
+                    'genres': [{'id': 18, 'name': 'Drama'}],
+                    'genre_ids': [18],
+                    'release_date': '2023-06-01',
+                    'runtime': 105,
+                },
+            )
+            db.add(cat_ent)
+            await db.flush()
+            db.add(CatalogueIdentity(entity_id=cat_ent.id, namespace='tmdb.movie', external_id='97002', source='tmdb'))
+            await db.commit()
+
+        with patch.object(settings, 'local_screen_search_enabled', True), \
+             patch('core.title_search.candidates', AsyncMock(side_effect=AssertionError('Zero TMDB calls'))):
+            async with self.Session() as db:
+                res = await browse_page(
+                    db,
+                    self.user,
+                    term='Velvet Horizon',
+                    media_type='movie',
+                    page=1,
+                    source='',
+                    show_anime=True,
+                    key='fake-tmdb-key',
+                    genres=[],
+                    start=None,
+                    end=None,
+                    status='',
+                    provider=None,
+                    region='US',
+                    sort='popular',
+                    min_runtime=30,
+                    excluded_genres=[],
+                    min_score=0,
+                    min_votes=250,
+                    min_popularity=14,
+                    audience_curation=True,
+                )
+        ids = [r['tmdb_id'] for r in res['results']]
+        self.assertIn(97001, ids, 'Exact legacy Media title must be preserved alongside catalogue partial match')
+        self.assertIn(97002, ids)
+        self.assertEqual(ids[0], 97001, 'Exact legacy title should rank #1')
+
+    async def test_round4_finding_3_exact_alias_not_crowded_out_by_320_partial_aliases(self):
+        """With 320 partial aliases followed by 1 exact alias, exact alias MUST still be found."""
+        async with self.Session() as db:
+            partials = [
+                CatalogueEntity(
+                    kind='movie',
+                    name=f'Generic Movie {i:03d}',
+                    attributes={
+                        'popularity': 60.0 + (320 - i) * 0.1,
+                        'vote_count': 500,
+                        'aliases': [f'Emerald Dawn Extended Cut {i:03d}'],
+                        'genres': [{'id': 18, 'name': 'Drama'}],
+                        'genre_ids': [18],
+                        'release_date': '2020-01-01',
+                        'runtime': 100,
+                    },
+                )
+                for i in range(1, 321)
+            ]
+            exact_ent = CatalogueEntity(
+                kind='movie',
+                name='Unrelated Canonical Name',
+                attributes={
+                    'popularity': 0.3,
+                    'vote_count': 5,
+                    'aliases': ['Emerald Dawn'],
+                    'genres': [{'id': 18, 'name': 'Drama'}],
+                    'genre_ids': [18],
+                    'release_date': '2021-01-01',
+                    'runtime': 95,
+                },
+            )
+            db.add_all([*partials, exact_ent])
+            await db.flush()
+            db.add_all([
+                CatalogueIdentity(entity_id=e.id, namespace='tmdb.movie', external_id=str(98000 + idx), source='tmdb')
+                for idx, e in enumerate(partials, start=1)
+            ])
+            db.add(CatalogueIdentity(entity_id=exact_ent.id, namespace='tmdb.movie', external_id='98999', source='tmdb'))
+            await db.commit()
+
+        async with self.Session() as db:
+            hits = await search_local_screen_catalogue(db, 'Emerald Dawn', media_type='movie', tier1_only=True)
+            self.assertEqual(hits[0]['tmdb_id'], 98999)
+
+    async def test_round4_finding_4_mid_pagination_insert_and_510_filtered_to_11(self):
+        """(4a) Inserting a higher-ranked movie between page 1 and page 2 MUST NOT duplicate
+        a page-1 movie onto page 2 (tested across separate sessions).
+        (4b) Filtering 510 movies down to 11 eligible titles MUST return all 11 (not 1)."""
+        async with self.Session() as db:
+            # 30 movies for mid-pagination insert test
+            paged_movies = [
+                CatalogueEntity(
+                    kind='movie',
+                    name=f'Solar Echo {i:02d}',
+                    attributes={
+                        'popularity': 50.0 + (30 - i),
+                        'vote_count': 500,
+                        'original_title': f'Solar Echo {i:02d}',
+                        'genres': [{'id': 878, 'name': 'Science Fiction'}],
+                        'genre_ids': [878],
+                        'release_date': '2023-05-01',
+                        'runtime': 100,
+                    },
+                )
+                for i in range(1, 31)
+            ]
+            # 510 movies where 499 fail genre=27 (Horror) and 11 pass genre=27
+            filtered_movies = [
+                CatalogueEntity(
+                    kind='movie',
+                    name=f'Nightfall Vault {i:03d}',
+                    attributes={
+                        'popularity': 90.0 - i * 0.05 if i <= 499 else 20.0,
+                        'vote_count': 500,
+                        'original_title': f'Nightfall Vault {i:03d}',
+                        'genres': [{'id': 35, 'name': 'Comedy'}] if i <= 499 else [{'id': 27, 'name': 'Horror'}],
+                        'genre_ids': [35] if i <= 499 else [27],
+                        'release_date': '2023-05-01',
+                        'runtime': 100,
+                    },
+                )
+                for i in range(1, 511)
+            ]
+            db.add_all([*paged_movies, *filtered_movies])
+            await db.flush()
+            db.add_all([
+                CatalogueIdentity(entity_id=m.id, namespace='tmdb.movie', external_id=str(99000 + idx), source='tmdb')
+                for idx, m in enumerate(paged_movies, start=1)
+            ])
+            db.add_all([
+                CatalogueIdentity(entity_id=m.id, namespace='tmdb.movie', external_id=str(100000 + idx), source='tmdb')
+                for idx, m in enumerate(filtered_movies, start=1)
+            ])
+            await db.commit()
+
+        common_kwargs = dict(
+            media_type='movie',
+            show_anime=True,
+            key='fake-tmdb-key',
+            start=None,
+            end=None,
+            status='',
+            provider=None,
+            region='US',
+            sort='popular',
+            min_runtime=30,
+            excluded_genres=[],
+            min_score=0,
+            min_votes=250,
+            min_popularity=14,
+            audience_curation=True,
+        )
+
+        with patch.object(settings, 'local_screen_search_enabled', True), \
+             patch('core.title_search.candidates', AsyncMock(side_effect=AssertionError('Zero TMDB calls'))):
+            # (4a) Page 1 in session 1
+            async with self.Session() as s1:
+                p1 = await browse_page(s1, self.user, term='Solar Echo', page=1, source='', genres=[], **common_kwargs)
+            p1_ids = [r['tmdb_id'] for r in p1['results']]
+            self.assertEqual(len(p1_ids), 24)
+            self.assertTrue(p1['has_more'])
+
+            # Insert a brand-new HIGHER-RANKED movie between page 1 and page 2!
+            async with self.Session() as s_ins:
+                top_new = CatalogueEntity(
+                    kind='movie',
+                    name='Solar Echo',
+                    attributes={
+                        'popularity': 999.0,
+                        'vote_count': 50000,
+                        'original_title': 'Solar Echo',
+                        'genres': [{'id': 878, 'name': 'Science Fiction'}],
+                        'genre_ids': [878],
+                        'release_date': '2024-01-01',
+                        'runtime': 120,
+                    },
+                )
+                s_ins.add(top_new)
+                await s_ins.flush()
+                s_ins.add(CatalogueIdentity(entity_id=top_new.id, namespace='tmdb.movie', external_id='99999', source='tmdb'))
+                await s_ins.commit()
+
+            # Page 2 in session 2 MUST NOT duplicate any movie from page 1!
+            async with self.Session() as s2:
+                p2 = await browse_page(
+                    s2,
+                    self.user,
+                    term='Solar Echo',
+                    page=2,
+                    source=p1['source'],
+                    cursor=decode_search_cursor(p1['cursor']),
+                    genres=[],
+                    **common_kwargs,
+                )
+            p2_ids = [r['tmdb_id'] for r in p2['results']]
+            self.assertEqual(len(p2_ids), 6)
+            self.assertEqual(set(p1_ids) & set(p2_ids), set(), 'Mid-pagination insert must not duplicate page-1 movies')
+
+            # (4b) 510 movies filtered by genre=27 down to 11 eligible -> MUST return all 11!
+            async with self.Session() as s3:
+                flt_page = await browse_page(
+                    s3,
+                    self.user,
+                    term='Nightfall Vault',
+                    page=1,
+                    source='',
+                    genres=[27],
+                    **common_kwargs,
+                )
+            self.assertEqual(len(flt_page['results']), 11)
+            self.assertFalse(flt_page['partial'])
+            self.assertFalse(flt_page['has_more'])
+
 
 if __name__ == '__main__':
     unittest.main()

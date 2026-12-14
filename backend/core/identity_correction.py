@@ -296,6 +296,42 @@ async def evaluate_relink(db, duplicate_media_id: int, canonical_media_id: int) 
             if dup_ids[ns] != canon_ids[ns]:
                 reasons.append(f'split_entity_conflict:{ns}')
 
+    # Validate any CatalogueLegacyLink that will remain on canonical (including transferred dup_link)
+    # against BOTH surviving Media's provider IDs and backfilled dup provider IDs.
+    effective_link = canon_link or dup_link
+    if effective_link is not None:
+        from models.catalogue import CatalogueEntity as _CE
+        linked_ent = await db.scalar(
+            select(_CE).where(_CE.id == effective_link.entity_id).execution_options(populate_existing=True)
+        )
+        if linked_ent is None:
+            reasons.append('missing_catalogue_entity')
+        else:
+            if dup.media_type.value in ('movie', 'series') and linked_ent.kind != dup.media_type.value:
+                reasons.append('conflicting_catalogue_kind')
+            linked_ids = (
+                await db.execute(
+                    select(CatalogueIdentity.namespace, CatalogueIdentity.external_id).where(
+                        CatalogueIdentity.entity_id == linked_ent.id
+                    )
+                )
+            ).all()
+            expected_ns = {
+                f'tmdb.{dup.media_type.value}': (
+                    _valid_provider_id('tmdb_id', canon.tmdb_id) or _valid_provider_id('tmdb_id', dup.tmdb_id)
+                ),
+                f'tvdb.{dup.media_type.value}': (
+                    _valid_provider_id('tvdb_id', canon.tvdb_id) or _valid_provider_id('tvdb_id', dup.tvdb_id)
+                ),
+                'imdb.title': (
+                    _valid_provider_id('imdb_id', canon.imdb_id) or _valid_provider_id('imdb_id', dup.imdb_id)
+                ),
+            }
+            for ns, ext_id in linked_ids:
+                if ns in expected_ns and expected_ns[ns] is not None:
+                    if str(ext_id).strip() != str(expected_ns[ns]):
+                        reasons.append(f'conflicting_transferred_catalogue_identity:{ns}')
+
     # Positive verified identity equivalence is mandatory.
     if not reasons and not await _has_positive_equivalence(db, dup, canon, dup_link, canon_link):
         reasons.append('unverified_identity_equivalence')

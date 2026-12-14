@@ -4,19 +4,28 @@ Projects TMDB popularity, vote_count, runtime, original_language, origin/product
 countries, original_title/original_name, and TheTVDB aliases from already-stored
 MetadataSnapshot payloads onto CatalogueEntity so local screen search matches live
 provider search on native, localized, and alternate titles with zero provider calls,
-full anime-visibility parity, exact pagination, and zero sequential scans.
+full anime-visibility parity, stable finalized pagination, and zero sequential scans.
 """
-from sqlalchemy import Float, func, or_, select, text
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import Boolean, Float, Integer, delete, func, or_, select, text
 
 from core.catalog_search import matches_result_filters, search_rank
 from core.game_search import normalized
 from core.result_categories import default_excluded_categories
-from models.catalogue import CatalogueEntity, CatalogueIdentity
+from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
 
 TIER1_MIN_POPULARITY = 1.0
 TIER1_MIN_VOTES = 250
 # Fixed, page-independent candidate window guarantees deterministic ordering across pages.
 FIXED_CANDIDATE_WINDOW = 500
+WINDOW_KIND = 'screen_search_win'
+WINDOW_TTL = timedelta(minutes=15)
+
+
+def _now_naive():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def screen_searchable_names(entity) -> list[str]:
@@ -132,10 +141,73 @@ async def project_screen_search_attributes(db, *, limit: int = 5000) -> int:
     return res.rowcount or 0
 
 
-async def _fetch_screen_candidates_indexed(db, q: str, kinds: list[str], *, branch_limit: int = 200):
+def _sql_viewer_filter_clauses(
+    *,
+    kinds: list[str],
+    min_runtime: int = 0,
+    min_popularity: float = 0.0,
+    min_votes: int = 0,
+    min_score: float = 0.0,
+    genres: list | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    apply_popularity_floor: bool = False,
+):
+    """Build SQL WHERE clauses so ineligible rows are eliminated BEFORE branch LIMIT."""
+    clauses = [
+        func.coalesce(CatalogueEntity.attributes['adult'].astext.cast(Boolean), False).is_(False),
+        func.coalesce(CatalogueEntity.attributes['source_active'].astext.cast(Boolean), True).is_(True),
+    ]
+    if 'movie' in kinds and min_runtime:
+        rt_expr = CatalogueEntity.attributes['runtime'].astext.cast(Float)
+        clauses.append(or_(CatalogueEntity.kind != 'movie', rt_expr.is_(None), rt_expr == 0, rt_expr >= float(min_runtime)))
+    if apply_popularity_floor and (min_popularity > 0 or min_votes > 0):
+        pop_expr = func.coalesce(CatalogueEntity.attributes['popularity'].astext.cast(Float), 0.0)
+        votes_expr = func.coalesce(CatalogueEntity.attributes['vote_count'].astext.cast(Integer), 0)
+        eng = []
+        if min_popularity > 0:
+            eng.append(pop_expr >= float(min_popularity))
+        if min_votes > 0:
+            eng.append(votes_expr >= int(min_votes))
+        clauses.append(or_(*eng))
+    if min_score > 0:
+        score_expr = func.coalesce(CatalogueEntity.attributes['vote_average'].astext.cast(Float), 0.0)
+        clauses.append(score_expr >= float(min_score))
+    if start or end:
+        rel_expr = func.coalesce(
+            CatalogueEntity.attributes['release_date'].astext,
+            CatalogueEntity.attributes['first_air_date'].astext,
+        )
+        clauses.append(rel_expr.is_not(None))
+        if start:
+            clauses.append(func.left(rel_expr, 10) >= start[:10])
+        if end:
+            clauses.append(func.left(rel_expr, 10) <= end[:10])
+    int_genres = [int(g) for g in (genres or ()) if isinstance(g, int)]
+    if int_genres:
+        clauses.append(
+            text(
+                "(EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(catalogue_entities.attributes->'genre_ids', '[]'::jsonb)) gid "
+                "WHERE gid = ANY(:req_genre_strs)) "
+                "OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(catalogue_entities.attributes->'genres', '[]'::jsonb)) gobj "
+                "WHERE (gobj->>'id') = ANY(:req_genre_strs)))"
+            ).bindparams(req_genre_strs=[str(g) for g in int_genres])
+        )
+    return clauses
+
+
+async def _fetch_screen_candidates_indexed(
+    db,
+    q: str,
+    kinds: list[str],
+    *,
+    branch_limit: int = FIXED_CANDIDATE_WINDOW,
+    sql_filters: dict | None = None,
+):
     """Run separate indexed branches (exact lower name, exact lower original_title,
-    pg_trgm name, pg_trgm original_title, partial pg_trgm aliases) so PostgreSQL
-    never degrades to a sequential scan and exact matches/aliases are never crowded out."""
+    exact alias, pg_trgm name, pg_trgm original_title, partial pg_trgm aliases) with
+    SQL viewer filters pushed down BEFORE branch limits so ineligible rows never crowd
+    out eligible results and exact aliases are never crowded out by partial aliases."""
     q_lower = q.casefold()
     pat = f'%{q}%'
     orig_expr = func.coalesce(
@@ -146,6 +218,28 @@ async def _fetch_screen_candidates_indexed(db, q: str, kinds: list[str], *, bran
     entities_by_id = {}
     saturated = False
 
+    flt = sql_filters or {}
+    exact_clauses = _sql_viewer_filter_clauses(
+        kinds=kinds,
+        min_runtime=flt.get('min_runtime', 0),
+        min_score=flt.get('min_score', 0.0),
+        genres=flt.get('genres'),
+        start=flt.get('start'),
+        end=flt.get('end'),
+        apply_popularity_floor=False,
+    )
+    broad_clauses = _sql_viewer_filter_clauses(
+        kinds=kinds,
+        min_runtime=flt.get('min_runtime', 0),
+        min_popularity=flt.get('min_popularity', 0.0),
+        min_votes=flt.get('min_votes', 0),
+        min_score=flt.get('min_score', 0.0),
+        genres=flt.get('genres'),
+        start=flt.get('start'),
+        end=flt.get('end'),
+        apply_popularity_floor=True,
+    )
+
     def _collect(rows, limit_used):
         nonlocal saturated
         if len(rows) >= limit_used:
@@ -153,7 +247,7 @@ async def _fetch_screen_candidates_indexed(db, q: str, kinds: list[str], *, bran
         for ent in rows:
             entities_by_id.setdefault(ent.id, ent)
 
-    exact_limit = max(50, branch_limit // 2)
+    exact_limit = max(100, branch_limit // 2)
     orig_limit = max(100, branch_limit // 2)
     alias_limit = max(100, branch_limit // 2)
 
@@ -162,7 +256,7 @@ async def _fetch_screen_candidates_indexed(db, q: str, kinds: list[str], *, bran
         (
             await db.scalars(
                 select(CatalogueEntity)
-                .where(CatalogueEntity.kind.in_(kinds), func.lower(CatalogueEntity.name) == q_lower)
+                .where(CatalogueEntity.kind.in_(kinds), func.lower(CatalogueEntity.name) == q_lower, *exact_clauses)
                 .limit(exact_limit)
             )
         ).all(),
@@ -181,6 +275,7 @@ async def _fetch_screen_candidates_indexed(db, q: str, kinds: list[str], *, bran
                         CatalogueEntity.attributes.has_key('original_name'),
                     ),
                     func.lower(orig_expr) == q_lower,
+                    *exact_clauses,
                 )
                 .limit(exact_limit)
             )
@@ -188,12 +283,36 @@ async def _fetch_screen_candidates_indexed(db, q: str, kinds: list[str], *, bran
         exact_limit,
     )
 
-    # Branch 3: Indexed trigram title match (ix_catalogue_screen_name_trgm)
+    # Branch 3: Exact case-insensitive alias match (uses ix_catalogue_screen_aliases_trgm + SQL exact check)
+    # Guarantees exact aliases are NEVER crowded out by hundreds of partial alias matches.
     _collect(
         (
             await db.scalars(
                 select(CatalogueEntity)
-                .where(CatalogueEntity.kind.in_(kinds), CatalogueEntity.name.ilike(pat))
+                .where(
+                    CatalogueEntity.kind.in_(kinds),
+                    CatalogueEntity.attributes.has_key('aliases'),
+                    CatalogueEntity.attributes['aliases'].astext.ilike(pat),
+                    text(
+                        "EXISTS (SELECT 1 FROM jsonb_array_elements("
+                        "CASE WHEN jsonb_typeof(catalogue_entities.attributes->'aliases') = 'array' "
+                        "THEN catalogue_entities.attributes->'aliases' ELSE '[]'::jsonb END) a "
+                        "WHERE lower(COALESCE(a->>'name', trim(both '\"' from a::text))) = :q_exact_alias)"
+                    ).bindparams(q_exact_alias=q_lower),
+                    *exact_clauses,
+                )
+                .limit(exact_limit)
+            )
+        ).all(),
+        exact_limit,
+    )
+
+    # Branch 4: Indexed trigram title match (ix_catalogue_screen_name_trgm)
+    _collect(
+        (
+            await db.scalars(
+                select(CatalogueEntity)
+                .where(CatalogueEntity.kind.in_(kinds), CatalogueEntity.name.ilike(pat), *broad_clauses)
                 .order_by(pop_expr.desc(), CatalogueEntity.id.asc())
                 .limit(branch_limit)
             )
@@ -201,7 +320,7 @@ async def _fetch_screen_candidates_indexed(db, q: str, kinds: list[str], *, bran
         branch_limit,
     )
 
-    # Branch 4: Indexed trigram original title match (ix_catalogue_screen_orig_trgm)
+    # Branch 5: Indexed trigram original title match (ix_catalogue_screen_orig_trgm)
     _collect(
         (
             await db.scalars(
@@ -213,6 +332,7 @@ async def _fetch_screen_candidates_indexed(db, q: str, kinds: list[str], *, bran
                         CatalogueEntity.attributes.has_key('original_name'),
                     ),
                     orig_expr.ilike(pat),
+                    *broad_clauses,
                 )
                 .order_by(pop_expr.desc(), CatalogueEntity.id.asc())
                 .limit(orig_limit)
@@ -221,7 +341,7 @@ async def _fetch_screen_candidates_indexed(db, q: str, kinds: list[str], *, bran
         orig_limit,
     )
 
-    # Branch 5: Indexed partial trigram TVDB alias match (ix_catalogue_screen_aliases_trgm)
+    # Branch 6: Indexed partial trigram TVDB alias match (ix_catalogue_screen_aliases_trgm)
     _collect(
         (
             await db.scalars(
@@ -230,7 +350,9 @@ async def _fetch_screen_candidates_indexed(db, q: str, kinds: list[str], *, bran
                     CatalogueEntity.kind.in_(kinds),
                     CatalogueEntity.attributes.has_key('aliases'),
                     CatalogueEntity.attributes['aliases'].astext.ilike(pat),
+                    *broad_clauses,
                 )
+                .order_by(pop_expr.desc(), CatalogueEntity.id.asc())
                 .limit(alias_limit)
             )
         ).all(),
@@ -264,6 +386,7 @@ async def _ranked_screen_catalogue(
     min_runtime: int = 0,
     excluded_genres: list[int] | None = None,
     tier1_only: bool = True,
+    sql_filters: dict | None = None,
 ) -> tuple[list[dict], bool]:
     q = (query or '').strip()
     if len(q) < 2:
@@ -271,8 +394,16 @@ async def _ranked_screen_catalogue(
     kinds = [media_type] if media_type in ('movie', 'series') else ['movie', 'series']
     excluded = default_excluded_categories() if excluded_genres is None else excluded_genres
 
+    flt = dict(sql_filters or {})
+    flt.setdefault('min_runtime', min_runtime)
+    if tier1_only:
+        flt.setdefault('min_popularity', TIER1_MIN_POPULARITY)
+        flt.setdefault('min_votes', TIER1_MIN_VOTES)
+
     branch_limit = FIXED_CANDIDATE_WINDOW if limit == FIXED_CANDIDATE_WINDOW else min(max(200, limit + 100), 1000)
-    candidates, saturated = await _fetch_screen_candidates_indexed(db, q, kinds, branch_limit=branch_limit)
+    candidates, saturated = await _fetch_screen_candidates_indexed(
+        db, q, kinds, branch_limit=branch_limit, sql_filters=flt
+    )
 
     results = []
     q_norm = normalized(q)
@@ -284,7 +415,6 @@ async def _ranked_screen_catalogue(
         exact = any(normalized(n) == q_norm for n in names)
         pop = float(attrs.get('popularity') or 0.0)
         votes = int(attrs.get('vote_count') or 0)
-        # Exempt exact matches across canonical title, original_title, AND aliases from tier-1 floor.
         if tier1_only and not exact and pop < TIER1_MIN_POPULARITY and votes < TIER1_MIN_VOTES:
             continue
         item_meta = {
@@ -355,6 +485,80 @@ async def search_local_screen_catalogue(
     return rows
 
 
+async def _save_search_window(db, items: list[dict], *, partial: bool, media_type: str) -> int:
+    """Persist a finalized ordered search window in its own committed transaction so
+    cross-request continuations read the exact page-1 ordering without shifting on inserts."""
+    from core.game_source_cache import session_factory
+
+    stamp = _now_naive()
+    win_id = secrets.randbelow(9_000_000) + 1
+    async with session_factory(db.bind)() as wdb:
+        await wdb.execute(
+            delete(MetadataSnapshot).where(
+                MetadataSnapshot.provider == 'internal',
+                MetadataSnapshot.kind == WINDOW_KIND,
+                MetadataSnapshot.expires_at <= stamp,
+            )
+        )
+        wdb.add(
+            MetadataSnapshot(
+                provider='internal',
+                kind=WINDOW_KIND,
+                external_id=str(win_id),
+                payload={'items': items, 'partial': partial, 'media_type': media_type},
+                coverage={'count': len(items)},
+                fetched_at=stamp,
+                expires_at=stamp + WINDOW_TTL,
+            )
+        )
+        await wdb.commit()
+    return win_id
+
+
+async def _load_search_window(db, win_id: int, media_type: str) -> tuple[list[dict], bool] | None:
+    stamp = _now_naive()
+    row = await db.scalar(
+        select(MetadataSnapshot).where(
+            MetadataSnapshot.provider == 'internal',
+            MetadataSnapshot.kind == WINDOW_KIND,
+            MetadataSnapshot.external_id == str(win_id),
+            MetadataSnapshot.expires_at > stamp,
+        )
+    )
+    if not row or not isinstance(row.payload, dict) or row.payload.get('media_type') != media_type:
+        return None
+    return list(row.payload.get('items') or ()), bool(row.payload.get('partial'))
+
+
+async def _recheck_screen_visibility(db, items: list[dict], media_type: str) -> list[dict]:
+    """Enforce current local adult/source_active visibility at delivery on finalized pages."""
+    if not items:
+        return []
+    ns = f'tmdb.{media_type}'
+    ids = [str(item['id']) for item in items if item.get('id')]
+    rows = (
+        await db.execute(
+            select(CatalogueIdentity.external_id, CatalogueEntity.attributes)
+            .join(CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id)
+            .where(
+                CatalogueIdentity.namespace == ns,
+                CatalogueIdentity.external_id.in_(ids),
+                CatalogueEntity.kind == media_type,
+            )
+        )
+    ).all()
+    by_id = {ext_id: (attrs or {}) for ext_id, attrs in rows}
+    visible = []
+    for item in items:
+        attrs = by_id.get(str(item.get('id')))
+        if attrs is None:
+            continue
+        if attrs.get('adult') is True or attrs.get('source_active') is False:
+            continue
+        visible.append(item)
+    return visible
+
+
 async def local_screen_candidates(
     db,
     term: str,
@@ -366,69 +570,90 @@ async def local_screen_candidates(
     excluded_genres: list[int] | None = None,
     tier1_only: bool = True,
     predicate=None,
+    sql_filters: dict | None = None,
+    window_id: int | None = None,
 ) -> tuple[dict, list[dict]]:
     """Adapter returning TMDB-shaped search candidates from local CatalogueEntity for browse_page.
 
-    Uses a fixed, page-independent candidate window (FIXED_CANDIDATE_WINDOW) and applies
-    caller-supplied `predicate(item)` BEFORE slicing `page` so ordering never shifts
-    across pages and `has_more` / `partial` accurately reflect window coverage.
+    Pushes SQL viewer filters BEFORE the fixed candidate window, finalizes page 1's ordered
+    result list into a short-lived snapshot (`window_id`) when `has_more` is True so mid-pagination
+    catalogue inserts never shift pages or cause duplicates, and rechecks live visibility at delivery.
     """
-    rows, saturated = await _ranked_screen_catalogue(
-        db,
-        term,
-        media_type=media_type,
-        limit=FIXED_CANDIDATE_WINDOW,
-        min_runtime=min_runtime,
-        excluded_genres=excluded_genres,
-        tier1_only=tier1_only,
-    )
-    items = []
-    for row in rows:
-        if not row['tmdb_id']:
-            continue
-        genre_ids = list(row.get('genre_ids') or [])
-        if not genre_ids:
-            genre_ids = [
-                g['id'] for g in row.get('genres') or []
-                if isinstance(g, dict) and isinstance(g.get('id'), int) and g.get('slug') != 'awards-show'
-            ]
-        item = {
-            'id': row['tmdb_id'],
-            'poster_path': row['poster'],
-            'popularity': row['popularity'],
-            'vote_count': row['vote_count'],
-            'vote_average': row.get('vote_average'),
-            'genres': row.get('genres') or [],
-            'genre_ids': genre_ids,
-            'runtime': row.get('runtime'),
-            'original_language': row.get('original_language'),
-            'origin_country': row.get('origin_country') or [],
-            'production_countries': row.get('production_countries') or [],
-            'aliases': row.get('aliases') or [],
-            'adult': False,
-            '_local_catalogue': True,
-            '_exact_alias_match': bool(row.get('_exact')),
-        }
-        if media_type == 'series':
-            item['name'] = row['title']
-            item['original_name'] = row['original_title'] or row['title']
-            item['first_air_date'] = row['release_date']
+    items = None
+    saturated = False
+    active_win_id = window_id
+
+    if window_id and window_id > 0:
+        loaded = await _load_search_window(db, window_id, media_type)
+        if loaded is not None:
+            items, saturated = loaded
+
+    if items is None:
+        rows, saturated = await _ranked_screen_catalogue(
+            db,
+            term,
+            media_type=media_type,
+            limit=FIXED_CANDIDATE_WINDOW,
+            min_runtime=min_runtime,
+            excluded_genres=excluded_genres,
+            tier1_only=tier1_only,
+            sql_filters=sql_filters,
+        )
+        items = []
+        for row in rows:
+            if not row['tmdb_id']:
+                continue
+            genre_ids = list(row.get('genre_ids') or [])
+            if not genre_ids:
+                genre_ids = [
+                    g['id'] for g in row.get('genres') or []
+                    if isinstance(g, dict) and isinstance(g.get('id'), int) and g.get('slug') != 'awards-show'
+                ]
+            item = {
+                'id': row['tmdb_id'],
+                'poster_path': row['poster'],
+                'popularity': row['popularity'],
+                'vote_count': row['vote_count'],
+                'vote_average': row.get('vote_average'),
+                'genres': row.get('genres') or [],
+                'genre_ids': genre_ids,
+                'runtime': row.get('runtime'),
+                'original_language': row.get('original_language'),
+                'origin_country': row.get('origin_country') or [],
+                'production_countries': row.get('production_countries') or [],
+                'aliases': row.get('aliases') or [],
+                'adult': False,
+                '_local_catalogue': True,
+                '_exact_alias_match': bool(row.get('_exact')),
+            }
+            if media_type == 'series':
+                item['name'] = row['title']
+                item['original_name'] = row['original_title'] or row['title']
+                item['first_air_date'] = row['release_date']
+            else:
+                item['title'] = row['title']
+                item['original_title'] = row['original_title'] or row['title']
+                item['release_date'] = row['release_date']
+            if predicate is not None and not predicate(item):
+                continue
+            items.append(item)
+
+        if len(items) > page_size:
+            active_win_id = await _save_search_window(db, items, partial=saturated, media_type=media_type)
         else:
-            item['title'] = row['title']
-            item['original_title'] = row['original_title'] or row['title']
-            item['release_date'] = row['release_date']
-        if predicate is not None and not predicate(item):
-            continue
-        items.append(item)
+            active_win_id = -1
+
     start = (page - 1) * page_size
     sliced = items[start:start + page_size]
-    has_more = len(items) > start + len(sliced)
+    if window_id and window_id > 0:
+        sliced = await _recheck_screen_visibility(db, sliced, media_type)
+    has_more = len(items) > start + page_size
     meta = {
         'page': page,
         'total_pages': max(1, (len(items) + page_size - 1) // page_size),
         'provider_more': has_more,
         'has_more': has_more,
-        'feed_next': -1,
+        'feed_next': active_win_id if (has_more and active_win_id and active_win_id > 0) else -1,
         'partial': saturated,
         '_local_catalogue': True,
     }
