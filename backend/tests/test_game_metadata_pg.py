@@ -137,6 +137,9 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
             try:
                 await asyncio.wait_for(first.wait(),1)
                 async with self.Session() as db:
+                    db.add(CatalogueIdentity(entity_id=self.base,namespace='imdb.title',external_id='tt707',source='reviewed',
+                        evidence={'title_type':'videoGame','igdb_id':'119133'}))
+                    await db.flush()
                     await enrichment.request(db,self.base)
                     await asyncio.sleep(.05)
                     self.assertFalse(second.is_set(),'An uncommitted job must not wake the worker')
@@ -181,8 +184,10 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(opening,return_exceptions=True)
             await self.finish()
 
-    async def test_new_intent_defers_imdb_cast_until_a_detail_click(self):
+    async def test_new_game_intent_details_and_credits_wait_for_imdb_evidence(self):
         from core.game_imdb_enrichment import JOB
+        from core.game_work import job_key
+        from models.game_runner import GameWorkDemand
         response=await self.client.post('/tracking/games/warm/igdb/401')
         self.assertEqual(response.status_code,204,response.text)
         await asyncio.wait_for(self.provider.characters.wait(),5)
@@ -196,10 +201,15 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await db.scalar(select(GameEntry).where(GameEntry.work_id==identity.entity_id)))
         response = await self.client.get(f'/catalogue/entities/{identity.entity_id}/details')
         self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()['game_credit_status']['pending'])
+        response = await self.client.get(f'/tracking/games/works/{identity.entity_id}/credits')
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['game_credit_status']['coverage'],'unmapped')
         async with self.Session() as db:
             job = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.kind == JOB,
                 MetadataSnapshot.external_id == str(identity.entity_id)))
-            self.assertIsNotNone(job.next_attempt_at)
+            self.assertIsNone(job)
+            self.assertIsNone(await db.get(GameWorkDemand,job_key('imdb',JOB,identity.entity_id)))
         self.provider.release.set()
         await _flights[(id(self.engine),'401')].task
 
@@ -560,7 +570,7 @@ class GameMetadataTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             entry=await db.scalar(select(GameEntry).where(GameEntry.work_id==self.base));entry.score=8;entry.total_seconds=200000
             job=await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.kind=='game_credit_job'))
-            job.coverage={'state':'complete','complete':True};job.next_attempt_at=None;job.expires_at=now()+timedelta(days=1)
+            self.assertIsNone(job)
             await db.commit()
         credits=(await self.client.get(f'/tracking/games/works/{self.base}/credits')).json()
         self.assertFalse(credits['character_status']['pending']);self.assertFalse(credits['game_credit_status']['pending'])

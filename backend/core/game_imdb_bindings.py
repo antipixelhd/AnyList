@@ -156,7 +156,7 @@ class GameIMDbBindings:
         self.wiki=wiki or GameCreditSources(GameBrowseSources(sessions))
         self.cache=self.wiki.sources.cache
 
-    async def resolve(self,work_id, *, previous_miss=None):
+    async def resolve(self,work_id, *, previous_miss=None, imdb_first=False, candidate=None):
         async with self.sessions() as db:
             try:
                 work,native,binding,items=await context(db,work_id,participation=True)
@@ -188,6 +188,18 @@ class GameIMDbBindings:
             else:retained=None
             slug=(work.attributes or {}).get('slug') or (work.attributes or {}).get('igdb_slug')
         if retained:return await self.revalidate(work_id,native,retained)
+        if imdb_first:
+            # A pre-transition retry may have no IMDb evidence at all.
+            if not candidate or candidate.get('igdb_id') != native:
+                return {'status':'unmapped','imdb_id':None}
+            reference = await title_reference(self.sessions, candidate['id'])
+            if not reference or reference['generation'] != candidate['imdb_generation']:
+                return {'status':'unresolved','reason':'stale_mapping'}
+            from core.game_mapping_index import complete_wikidata_generation
+            wiki=await complete_wikidata_generation(self.sessions)
+            if not wiki or wiki['id']!=candidate['wiki_generation']:
+                return {'status':'unresolved','reason':'stale_mapping'}
+            return await self.revalidate(work_id,native,candidate,reference=reference)
         from core.game_mapping_index import complete_wikidata_generation, lookup as index_lookup, wikidata_generation
         complete_wiki = await complete_wikidata_generation(self.sessions)
         if complete_wiki:
@@ -386,19 +398,29 @@ class GameIMDbBindings:
             'matching':proof['evidence'],'imdb_identity':current,'identity_fetched_at':observed_at},
             expected_igdb=native,participation=True)
 
-    async def revalidate(self,work_id,native,previous):
+    async def revalidate(self,work_id,native,previous,*,reference=None):
         from core.game_imdb_discovery_source import GameIMDbDiscoverySource
-        header,observed_at=await self.observe_title(previous['id'])
+        if reference:
+            header=title_header(reference['value'])
+            observed_at=reference['observed_at'].isoformat()
+        else:
+            header,observed_at=await self.observe_title(previous['id'])
         title={'id':previous['id'],'title':header['titleText']['text'],'year':(header.get('releaseYear') or {}).get('year')}
         result=await GameIMDbDiscoverySource(self.sessions,sources=self.wiki.sources,wiki=self.wiki).page([previous['id']],titles={previous['id']:title})
         outcome=result['outcomes'][0]
-        if not result.get('stale') and outcome['status']=='verified' and str(outcome['igdb_id'])==native:
+        if (not result.get('stale') and outcome['status']=='verified' and not outcome.get('credit_parent')
+                and str(outcome['igdb_id'])==native):
             matched=outcome.get('binding_source')=='matched'
-            if matched and (previous.get('evidence',{}).get('matching') or {}).get('direction')=='igdb_to_imdb':
-                return await self.reverse_lookup(work_id,native,{'status':'unmapped'})
+            proof=outcome['evidence']
+            if reference:
+                proof={**proof,'support':{**proof.get('support',{}),'imdb_generation':reference['generation'],
+                    'check_wikidata_generation':True,'wikidata_generation':previous['wiki_generation']}}
             return await self.save(work_id,previous['id'],'matched' if matched else 'wikidata',{
-                'title_type':'videoGame','igdb_id':native,'matching' if matched else 'wikidata':outcome['evidence'],
-                'imdb_identity':header,'identity_fetched_at':observed_at},expected_igdb=native,participation=True)
+                'title_type':'videoGame','igdb_id':native,'matching' if matched else 'wikidata':proof,
+                'imdb_identity':header,'identity_fetched_at':observed_at},expected_igdb=native,participation=True,
+                candidate=reference is not None)
+        if reference:
+            return {'status':'unresolved','reason':'unverified_candidate'}
         if not result.get('stale') and outcome['status'] in ('verified','conflict','excluded'):
             async with self.sessions() as db:
                 await catalogue.write_lock(db)
@@ -421,7 +443,7 @@ class GameIMDbBindings:
             'title_type':'videoGame','igdb_id':native,'reviewer_id':reviewer_id,'reason':reason.strip(),
             'validated_at':now().isoformat(),'imdb_identity':header},expected_igdb=native)
 
-    async def save(self,work_id,title_id,source,evidence,*,expected_igdb,participation=False):
+    async def save(self,work_id,title_id,source,evidence,*,expected_igdb,participation=False,candidate=False):
         identifier(title_id)
         from core.game_title_match import VERSION
         dependencies=[f'imdb:{title_id}',f'igdb:{expected_igdb}']
@@ -441,6 +463,18 @@ class GameIMDbBindings:
             elif source=='wikidata':
                 await validate_support(db,evidence.get('wikidata') or {})
             _,native,old,_=await context(db,work_id,participation=participation)
+            if candidate:
+                from core.game_credit_parents import KIND as PARENT_KIND
+                job=await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.provider=='imdb',
+                    MetadataSnapshot.kind=='game_credit_job',MetadataSnapshot.external_id==str(work_id)).with_for_update())
+                if (not job or (job.payload.get('imdb_candidate') or {}).get('id')!=title_id
+                        or job.coverage.get('reviewed') or title_id in (job.coverage.get('reviewed_candidates') or [])
+                        or old or await db.scalar(shared_editions(work_id)) or await db.scalar(
+                        select(MetadataSnapshot.id).where(MetadataSnapshot.provider=='imdb',
+                            MetadataSnapshot.kind.in_((PARENT_KIND,'game_credit_alias')),MetadataSnapshot.external_id==title_id))
+                        or await db.scalar(select(CatalogueIdentity.id).where(CatalogueIdentity.namespace=='imdb.title',
+                            CatalogueIdentity.external_id==title_id))):
+                    raise catalogue.IdentityConflict('IMDb candidate is already claimed')
             if native!=expected_igdb:
                 raise catalogue.IdentityConflict('Game identity changed during verification')
             if old and old.external_id!=title_id and source!='reviewed':

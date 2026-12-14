@@ -9,12 +9,17 @@ import test_game_metadata_pg as fixture
 from core import game_credit_updates as updates
 from core.game_imdb_enrichment import now,JOB
 from models import User
-from models.catalogue import MetadataSnapshot,CatalogueEntity,CatalogueCredit
+from models.catalogue import MetadataSnapshot,CatalogueEntity,CatalogueCredit,CatalogueIdentity
 
 
 @unittest.skipUnless(fixture.fixture.URL,'Requires disposable Games PostgreSQL')
 class CreditRevisionTests(unittest.IsolatedAsyncioTestCase):
-    asyncSetUp=fixture.GameMetadataTests.asyncSetUp
+    async def asyncSetUp(self):
+        await fixture.GameMetadataTests.asyncSetUp(self)
+        async with self.Session.begin() as db:
+            db.add(CatalogueIdentity(entity_id=self.base,namespace='imdb.title',external_id='tt707',source='reviewed',
+                evidence={'title_type':'videoGame','igdb_id':'119133'}))
+
     asyncTearDown=fixture.GameMetadataTests.asyncTearDown
     cleanup=fixture.GameMetadataTests.cleanup
 

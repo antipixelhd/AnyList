@@ -370,8 +370,9 @@ class GameBackground:
             await request(db,native,kind=kind,provider=provider,entity_id=entity)
             row=(await db.execute(snapshot(kind,native,provider=provider).with_only_columns(
                 MetadataSnapshot.next_attempt_at,MetadataSnapshot.lease_until,MetadataSnapshot.expires_at,
-                MetadataSnapshot.error_code))).one()
+                MetadataSnapshot.error_code))).one_or_none()
             await db.commit()
+        if not row:return now()+timedelta(days=1)
         if row.lease_until and row.lease_until>now():return now()+timedelta(seconds=2)
         if row.next_attempt_at:
             if row.next_attempt_at>now():return row.next_attempt_at
@@ -424,22 +425,20 @@ class GameBackground:
                 item.entity_id=work.id
                 await db.commit()
         primary_due=now()+timedelta(minutes=1) if cached.get('stale') else datetime.fromisoformat(cached['fetched_at'])+timedelta(days=7)
-        if not accepts(evidence(rows[0]), policy({})):
-            from core.game_imdb_bindings import verified_bindings
-            bindings = verified_bindings().subquery()
-            async with self.sessions() as db:
-                verified = await db.scalar(select(select(bindings.c.work_id).where(
-                    bindings.c.work_id == item.entity_id).exists()))
-            if not verified:
-                # Direct detail admission owns demand for below-threshold titles.
-                return primary_due
-        deadline=await self.canonical_job('imdb',JOB,item.entity_id,item.entity_id,self.credits)
-        deadline=min(deadline,primary_due)
+        from core.game_imdb_bindings import verified_bindings
+        bindings = verified_bindings().subquery()
+        async with self.sessions() as db:
+            verified = await db.scalar(select(bindings.c.work_id).where(bindings.c.work_id == item.entity_id))
+        deadline=primary_due
+        if verified:
+            deadline=min(deadline,await self.canonical_job('imdb',JOB,item.entity_id,item.entity_id,self.credits))
+        elif not accepts(evidence(rows[0]), policy({})):
+            return primary_due
         async with self.sessions() as db:
             await feed_lock(db)
             job=(await db.execute(snapshot(JOB,item.entity_id).with_only_columns(
-                MetadataSnapshot.next_attempt_at,MetadataSnapshot.lease_until))).one()
-            if job.next_attempt_at or job.lease_until and job.lease_until>now():return deadline
+                MetadataSnapshot.next_attempt_at,MetadataSnapshot.lease_until))).one_or_none()
+            if job and (job.next_attempt_at or job.lease_until and job.lease_until>now()):return deadline
             from core.game_credit_projection import displayed_credits
             from core.game_principal_credits import select_credits, ACTING
             credits=await displayed_credits(db,item.entity_id)

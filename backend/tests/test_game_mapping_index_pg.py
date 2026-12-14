@@ -469,7 +469,10 @@ class MappingIndexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repeated['local_miss'], result['local_miss'])
         wiki.sources.igdb.assert_awaited_once()
         async with self.Session() as db:
-            await request(db, self.base)
+            # Only a pre-transition job may contain a reverse lookup miss.
+            self.assertFalse((await request(db, self.base))['pending'])
+            db.add(MetadataSnapshot(provider='imdb',kind=JOB,entity_id=self.base,
+                external_id=str(self.base),next_attempt_at=now()))
             await db.commit()
         with patch.object(service, 'resolve', AsyncMock(return_value=result)):
             self.assertEqual(await GameIMDbEnrichment(self.Session, bindings=service).run(self.base), 'unmapped')
@@ -489,7 +492,8 @@ class MappingIndexTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(job.expires_at, original_expiry)
                 else:
                     self.assertLessEqual(job.expires_at, now())
-                    self.assertTrue((await request(db, self.base))['pending'])
+                    self.assertFalse((await request(db, self.base))['pending'])
+                    self.assertIsNone(job.next_attempt_at)
 
     async def test_reverse_lookup_can_verify_a_game_when_direct_imdb_returns_forbidden(self):
         from core.catalogue_providers import ProviderError

@@ -102,9 +102,14 @@ class IMDbEnrichmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(actor_card('Exact namesake', details)['characters'], ['Local hero'])
         self.assertEqual(actor_card('Backup actor', details)['characters'], ['Ally'])
 
-        await self.due()
+        # A provider denial survives a due timestamp. Only a new access
+        # revision can authorize the live credits recovery.
+        from core.config import settings
         self.source.credits.side_effect = None
-        self.assertEqual(await self.service.run(self.work_id), 'ready')
+        with patch.object(settings,'imdb_title_credit_access_revision',settings.imdb_title_credit_access_revision+1):
+            async with self.Session.begin() as db:
+                self.assertTrue((await request(db,self.work_id))['pending'])
+            self.assertEqual(await self.service.run(self.work_id), 'ready')
         async with self.Session() as db:
             details = await work_details(db, await db.get(CatalogueEntity, self.work_id), extras=False)
             remote = actor_card('Exact namesake', details)
@@ -270,10 +275,14 @@ class IMDbEnrichmentTests(unittest.IsolatedAsyncioTestCase):
         self.source.credits.side_effect = ProviderError('not_entitled')
         self.assertEqual(await self.service.run(self.work_id), 'retry')
         async with self.Session.begin() as db:
-            other = CatalogueEntity(kind='game', name='Another game')
+            other = CatalogueEntity(kind='game', name='Another game',attributes={'game_class':'game','igdb_id':'11'})
             db.add(other)
             await db.flush()
             other_id = other.id
+            db.add_all([CatalogueIdentity(entity_id=other_id,namespace='igdb.game',external_id='11',source='igdb'),
+                CatalogueIdentity(entity_id=other_id,namespace='imdb.title',external_id='tt124',source='reviewed',
+                    evidence={'title_type':'videoGame','igdb_id':'11'})])
+            await db.flush()
             await request(db, other_id)
             self.assertIsNotNone(await db.scalar(snapshot(ACCESS, 'web-title-credits:v1')))
         self.assertEqual(await self.service.run(other_id), 'retry')
@@ -336,6 +345,20 @@ class IMDbEnrichmentTests(unittest.IsolatedAsyncioTestCase):
             await retry_unmapped(db,self.work_id);await db.commit()
         self.bindings.resolve.side_effect=None
         self.assertEqual(await self.service.run(self.work_id),'ready')
+
+    async def test_legacy_unbound_retry_cannot_search_or_restart_on_demand(self):
+        async with self.Session.begin() as db:
+            await db.delete(await db.scalar(select(CatalogueIdentity).where(CatalogueIdentity.namespace=='imdb.title')))
+        worker=GameIMDbEnrichment(self.Session)
+        worker.bindings.reverse_lookup=AsyncMock(side_effect=AssertionError('reverse lookup'))
+        worker.bindings.wiki.game_item=AsyncMock(side_effect=AssertionError('IGDB lookup'))
+        self.assertEqual(await worker.run(self.work_id),'unmapped')
+        async with self.Session.begin() as db:
+            job=await db.scalar(snapshot(JOB,self.work_id))
+            job.expires_at=now()-timedelta(days=1)
+            self.assertFalse((await request(db,self.work_id))['pending'])
+            self.assertIsNone(job.next_attempt_at)
+        self.assertEqual(await worker.run(self.work_id),'cached')
 
     async def test_unmapped_job_without_a_verified_root_keeps_its_cooldown(self):
         async with self.Session() as db:

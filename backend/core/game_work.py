@@ -306,7 +306,9 @@ class Dispatcher:
                 if rank[0] == Priority.AUTOMATIC:
                     from core.config import settings
                     state = await db.get(GameMapperState, 1)
-                    if not settings.game_background_mapper_enabled or state and not state.enabled:
+                    # The independent IMDb renewal lane shares budgets and yields
+                    # to viewers even when the broad IGDB feeder is stopped.
+                    if (not settings.game_background_mapper_enabled or state and not state.enabled) and 'imdb-renewal' not in work.scopes:
                         future.set_exception(PriorityYield())
                         return 0
                 budget = await db.get(MetadataProviderBudget, ticket.provider)

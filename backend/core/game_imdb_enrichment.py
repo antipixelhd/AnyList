@@ -18,7 +18,7 @@ from core.enrichment_retry import (CONTENT_FAILURES, content_recheck, schedule_f
 from core.game_imdb_bindings import GameIMDbBindings, context
 from core.game_imdb_projection import credit_document
 from core.game_imdb_snapshot import DATASET, FALLBACK_ERRORS, title_reference
-from models.catalogue import CatalogueCredit, CharacterPerformance, MetadataSnapshot
+from models.catalogue import CatalogueCredit, CatalogueIdentity, CharacterPerformance, MetadataSnapshot
 
 JOB='game_credit_job'
 COMPONENT='game_credits'
@@ -80,15 +80,27 @@ def prepared_overview_status(work, identities, active_dataset=None):
             'received': observed['received'], 'total': observed['total'], 'error': None, 'retry_after': 2}
 
 
+def unmapped_status():
+    return {'state':'ready','pending':False,'complete':False,'coverage':'unmapped',
+            'received':0,'total':None,'error':None,'retry_after':2}
+
+
+def has_title(work_id):
+    return select(CatalogueIdentity.id).where(CatalogueIdentity.entity_id==work_id,
+        CatalogueIdentity.namespace=='imdb.title').exists()
+
+
 async def request(db,work_id,*,kind=JOB,entity_id=None,provider='imdb'):
     """Cheap admission only; provider work stays off the request path."""
     stamp=now()
     row=await header(db,work_id,kind=kind,provider=provider)
-    if kind == JOB and provider == 'imdb' and row and row.coverage == 'shared':
+    if kind == JOB and provider == 'imdb' and not (row.has_title if row else await db.scalar(select(has_title(work_id)))):
         from core.game_imdb_bindings import shared_editions
         shared = (await db.execute(shared_editions(work_id))).one_or_none()
         if shared:
             return await request(db, shared.owner_id)
+        # A visit cannot create, promote or restart an identity search.
+        return unmapped_status()
     view=status_view(row)
     from core.game_work import demand, job_key
     if kind == JOB and provider == 'imdb' and row and row.access_revision and not view['pending']:
@@ -97,7 +109,8 @@ async def request(db,work_id,*,kind=JOB,entity_id=None,provider='imdb'):
         await demand(db, job_key(provider, kind, work_id), reset=True)
         await retry_unmapped(db, work_id)
         return await status(db, work_id)
-    if not row or view['pending'] or not row.expires_at or row.expires_at <= stamp:
+    mapped = kind == JOB and provider == 'imdb' and row and row.coverage == 'mapped'
+    if mapped or not row or view['pending'] or not row.expires_at or row.expires_at <= stamp:
         await demand(db, job_key(provider, kind, work_id),reset=not row or not view['pending'])
     if kind==JOB and provider=='imdb' and row and row.coverage=='unmapped' and not view['pending']:
         # A later automatic/person discovery may have supplied the missing
@@ -109,7 +122,7 @@ async def request(db,work_id,*,kind=JOB,entity_id=None,provider='imdb'):
             await retry_unmapped(db,work_id)
             return await status(db,work_id)
     if row and (row.next_attempt_at or row.lease_until and row.lease_until>stamp
-                or row.expires_at and row.expires_at>stamp):
+                or not mapped and row.expires_at and row.expires_at>stamp):
         if row.next_attempt_at and (not row.requested_at or row.requested_at< (stamp-timedelta(days=1)).isoformat()):
             await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.provider==provider,
                 MetadataSnapshot.kind==kind,MetadataSnapshot.external_id==str(work_id)).values(
@@ -121,7 +134,8 @@ async def request(db,work_id,*,kind=JOB,entity_id=None,provider='imdb'):
         constraint='uq_catalogue_snapshot',set_={'next_attempt_at':stamp,
             'coverage':MetadataSnapshot.coverage.op('||')(requested_coverage(stamp))},where=(
             MetadataSnapshot.next_attempt_at.is_(None)
-            & or_(MetadataSnapshot.expires_at.is_(None),MetadataSnapshot.expires_at<=stamp)
+            & or_(MetadataSnapshot.expires_at.is_(None),MetadataSnapshot.expires_at<=stamp,
+                  (MetadataSnapshot.coverage['state'].astext=='mapped') if mapped else False)
             & or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=stamp))))
     # Wake only after publication: a scan before commit can miss the new job
     # and otherwise put the idle worker straight back into its two-second sleep.
@@ -147,7 +161,8 @@ async def header(db,work_id,*,kind=JOB,provider='imdb'):
         dataset_status = (case((MetadataSnapshot.error_code.in_(FALLBACK_ERRORS)
             & MetadataSnapshot.coverage['principal_generation'].astext.is_not(None),
             active_principals(work_id)), else_=False).label('usable_principals'),
-            MetadataSnapshot.coverage['access_revision'].as_integer().label('access_revision'))
+            MetadataSnapshot.coverage['access_revision'].as_integer().label('access_revision'),
+            has_title(work_id).label('has_title'))
     projection_status = ((MetadataSnapshot.payload['projection_only'].as_boolean().label('projection_only'),)
         if kind == 'game_person_job' and provider == 'imdb' else ())
     return (await db.execute(snapshot(kind,work_id,provider=provider).with_only_columns(
@@ -192,6 +207,8 @@ async def status(db,work_id,*,kind=JOB,provider='imdb'):
         shared = (await db.execute(shared_editions(work_id))).one_or_none()
         if shared:
             row = await header(db, shared.owner_id)
+    if kind == JOB and provider == 'imdb' and not row and not await db.scalar(select(has_title(work_id))):
+        return unmapped_status()
     return usable_credit_status(row, status_view(row))
 
 
@@ -265,13 +282,16 @@ class GameIMDbEnrichment:
         token,state=claimed
         expected_request=state.get('_mapping_request')
         try:
-            miss = state.get('local_miss')
-            binding=await self.bindings.resolve(work_id, **({'previous_miss': miss} if miss else {}))
+            from core.game_work import work_context, Priority
+            from core.game_work import current
+            reserved=current.get().priority==Priority.AUTOMATIC and (expected_request or state.get('imdb_candidate'))
+            with work_context(scope='imdb-renewal' if reserved else None):
+                binding=await self.bindings.resolve(work_id, imdb_first=True, candidate=state.get('imdb_candidate'))
             if binding['status']!='bound':
                 await self.finish_unmatched(work_id,token,binding['status'],expected_request=expected_request,
                     checked_no_connection=binding.get('checked_no_connection', False), local_miss=binding.get('local_miss'))
                 return binding['status']
-            if self.mapping_only:
+            if self.mapping_only or state.get('imdb_candidate') or reserved:
                 await self.finish_mapping_only(work_id, token, binding)
                 return 'mapped'
             title_id=binding['binding']['id']
@@ -542,7 +562,8 @@ class GameIMDbEnrichment:
                     job.expires_at=None
                     await db.commit();return
                 job.payload={'state':state,'complete':False, **({'local_miss':local_miss} if local_miss else {})}
-                job.coverage=retain_demand(job,{'state':state,'complete':False,'retry_mode':'on_demand',
+                reviews={k:v for k,v in (job.coverage or {}).items() if k.startswith('reviewed')}
+                job.coverage=retain_demand(job,{**reviews,'state':state,'complete':False,'retry_mode':'on_demand',
                     **({'checked_no_connection': True} if checked_no_connection else {}),
                     **({'lookup_names':local_miss['names'], 'dataset_generation':local_miss['dataset_generation']}
                        if local_miss else {})})
@@ -626,13 +647,26 @@ class GameIMDbEnrichment:
                 ).exists(),
             ))
         async with self.sessions() as db:
-            ids=list(await db.scalars(select(MetadataSnapshot.entity_id).where(MetadataSnapshot.provider=='imdb',
-                MetadataSnapshot.kind==JOB,MetadataSnapshot.next_attempt_at<=now(),eligible_jobs(),
+            due=select(MetadataSnapshot.entity_id).where(MetadataSnapshot.provider=='imdb',
+                MetadataSnapshot.kind==JOB,MetadataSnapshot.next_attempt_at<=now(),
                 *lane_filters,
                 or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
+            ids=list(await db.scalars(due.where(eligible_jobs())
                 .order_by(job_order(),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(
                     max(1, int(os.environ.get('GAME_IMDB_TICK_LIMIT', '2'))))))
-        if ids:await asyncio.gather(*(self.run(work_id) for work_id in ids))
+            if not ids and not self.detail_only:
+                # The broad IGDB feeder may be disabled or have no viewer interest.
+                # Take one reserved IMDb proposal or retained-ID recheck at idle.
+                ids=list(await db.scalars(due.where(or_(
+                    MetadataSnapshot.payload['imdb_candidate']['id'].astext.is_not(None),
+                    MetadataSnapshot.coverage['mapping_revalidation'].astext.is_not(None)
+                        & has_title(MetadataSnapshot.entity_id)))
+                    .order_by(MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(1)))
+        if ids:
+            try:await asyncio.gather(*(self.run(work_id) for work_id in ids))
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():raise
+                return False  # Automatic provider admission yielded to a viewer.
         return bool(ids)
 
 

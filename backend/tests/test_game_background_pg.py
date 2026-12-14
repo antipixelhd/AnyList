@@ -19,13 +19,13 @@ from models.game_runner import GameMapperEdge, GameMapperItem, GameMapperInteres
 class BackgroundMappingTests(unittest.IsolatedAsyncioTestCase):
     cleanup=fixture.GamesDatabaseTests.cleanup
 
-    async def test_passive_below_threshold_titles_do_not_enqueue_imdb_matches(self):
+    async def test_unbound_games_never_enqueue_imdb_matches_at_any_popularity(self):
         from core.game_imdb_enrichment import JOB, request, snapshot
 
         service = GameBackground(self.Session)
         service.sources.cache.get = AsyncMock(side_effect=[
             {'data': {'rows': [{'id': native, 'name': f'Obscure {native}', 'game_type': {'id': 0},
-                'platforms': [{'id': 6, 'name': 'PC'}], 'rating_count': 1}]}, 'fetched_at': now().isoformat()}
+                'platforms': [{'id': 6, 'name': 'PC'}], 'rating_count': 500 if native%2 else 1}]}, 'fetched_at': now().isoformat()}
             for native in range(5130, 5136)
         ])
         service.canonical_job = AsyncMock(side_effect=AssertionError('Passive IMDb admission'))
@@ -42,7 +42,8 @@ class BackgroundMappingTests(unittest.IsolatedAsyncioTestCase):
             service.canonical_job.assert_not_awaited()
             async with self.Session() as db:
                 self.assertIsNone(await db.scalar(snapshot(JOB, active[0].entity_id)))
-                self.assertTrue((await request(db, active[0].entity_id))['pending'])
+                self.assertFalse((await request(db, active[0].entity_id))['pending'])
+                self.assertIsNone(await db.scalar(select(MetadataSnapshot.id).where(MetadataSnapshot.kind==JOB)))
         finally:
             await service.close()
 
@@ -546,6 +547,9 @@ class BackgroundMappingTests(unittest.IsolatedAsyncioTestCase):
     async def test_automatic_jobs_are_excluded_until_foreground_promotes_them(self):
         from core.game_imdb_enrichment import request
         async with self.Session() as db:
+            db.add(CatalogueIdentity(entity_id=self.base,namespace='imdb.title',external_id='tt707',source='reviewed',
+                evidence={'title_type':'videoGame','igdb_id':'10'}))
+            await db.flush()
             with work_context(Priority.AUTOMATIC,'automatic'):
                 await request(db,self.base)
             await db.commit()
@@ -681,6 +685,8 @@ class BackgroundMappingTests(unittest.IsolatedAsyncioTestCase):
     async def test_game_expands_eight_cast_eight_crew_two_companies_with_shared_people_once(self):
         from core.game_imdb_enrichment import JOB
         async with self.Session() as db:
+            db.add(CatalogueIdentity(entity_id=self.base,namespace='imdb.title',external_id='tt707',source='reviewed',
+                evidence={'title_type':'videoGame','igdb_id':'10'}))
             await observe(db,[('10',self.base)],category=1,source='list',user_id=self.user.id)
             for index in range(23):
                 company=index>=20
