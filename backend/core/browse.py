@@ -839,7 +839,38 @@ async def browse_page(
     available = bool(mdblist_key) if imdb_sort else bool(key)
     if source == "remote" and not available:
         raise ValueError("The metadata key is no longer available")
-    if source != "local" and available:
+    if (
+        term
+        and source != "remote"
+        and page == 1
+        and not cursor
+        and prefetched is None
+        and filters.get('audience_curation', True)
+        and not filters.get('provider')
+        and not filters.get('cinema')
+        and not filters.get('status')
+    ):
+        from core.config import settings as app_settings
+        if app_settings.local_screen_search_enabled:
+            from core.screen_local_search import local_screen_candidates
+            local_meta, local_items = await local_screen_candidates(
+                db,
+                term,
+                media_type,
+                page=page,
+                min_runtime=filters.get('min_runtime', 0),
+                excluded_genres=filters.get('excluded_genres'),
+                tier1_only=True,
+            )
+            predicate = {k: v for k, v in filters.items() if k != 'sort'}
+            exact_filters = {**predicate, 'min_votes': 0, 'min_popularity': 0}
+            filtered_local = [
+                item for item in local_items
+                if matches(item, media_type=media_type, **(exact_filters if exact_title_match(term, item) else predicate))
+            ]
+            if filtered_local:
+                remote, items = local_meta, filtered_local
+    if remote is None and source != "local" and available:
         if prefetched is None:
             await db.commit()
         try:
@@ -902,7 +933,7 @@ async def browse_page(
                 db, media_type, filters, show_anime, remote, items, fetch_ranked, ranked_limit)
             known_titles = {item['id']: known_titles[item['id']] for item in items if item['id'] in known_titles}
         notice = remote.get("notice")
-        source = "remote"
+        source = "local" if remote.get("_local_catalogue") else "remote"
         has_more = remote.get("has_more", page < min(remote.get("total_pages", 1), 500))
         # Each stream advances independently; provider scans cannot skip local
         # matches or force the entire cached catalogue into one response.
@@ -950,7 +981,7 @@ async def browse_page(
         known = list(known_titles.values())
         remote_metadata = {item['id']: item for item in items}
         from core.catalog_search import known_result_visible
-        if term and media_type == 'movie' and filters.get('min_runtime'):
+        if term and media_type == 'movie' and filters.get('min_runtime') and not remote.get('_local_catalogue'):
             from core.catalog_search import enrich_search_runtimes
             await enrich_search_runtimes(items, known_titles, key, min_runtime=filters['min_runtime'], db=db)
             rejected = {item['id'] for item in items if not matches_result_filters(item, media_type,

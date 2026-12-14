@@ -269,10 +269,42 @@ class GameBrowse:
             age = 86400 if query['category']=='most_played' else 3*86400
             if not time.time()-age<=observed<=time.time()+300:
                 raise ProviderError('unavailable')
-        return {name:public[name] for name in ('rows','has_more','partial','coverage_limited','stale','source','source_at','fetched_at')} | {
+        rows = public['rows']
+        if is_local('igdb') and rows:
+            # Always recheck current local visibility at delivery so games marked
+            # removed, adult, or mobile-only after page 1 never leak on page 2+.
+            ids = [str(row['igdb_id']) for row in rows]
+            async with self.sources.cache.sessions() as db:
+                current_rows = (
+                    await db.execute(
+                        select(CatalogueIdentity.external_id, CatalogueEntity.attributes)
+                        .join(CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id)
+                        .where(
+                            CatalogueIdentity.namespace == 'igdb.game',
+                            CatalogueIdentity.external_id.in_(ids),
+                            CatalogueEntity.kind == 'game',
+                        )
+                    )
+                ).all()
+            current_by_id = {ext_id: (attrs or {}) for ext_id, attrs in current_rows}
+            hide_erotic = query.get('hide_erotic_games', True)
+            from core.game_local_browse import _is_inactive, _is_mobile_only
+            filtered_rows = []
+            for row in rows:
+                attrs = current_by_id.get(str(row['igdb_id']))
+                if attrs is None:
+                    continue
+                if _is_inactive(attrs) or _is_mobile_only(attrs):
+                    continue
+                if hide_erotic and attrs.get('is_erotic') is True:
+                    continue
+                filtered_rows.append(row)
+            rows = filtered_rows
+        return ({name:public[name] for name in ('has_more','partial','coverage_limited','stale','source','source_at','fetched_at')} | {
+            'rows': rows,
             'cursor':encode_cursor(scope,key,public['expires']) if public['has_more'] else None,
             **({'verification_pending':True,'retry_after':2} if public.get('verification_pending') else {}),
-            **({'verification_error':public['verification_error']} if public.get('verification_error') else {})}
+            **({'verification_error':public['verification_error']} if public.get('verification_error') else {})})
 
 
 async def project(db, viewer_id, page):

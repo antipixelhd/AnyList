@@ -165,23 +165,29 @@ async def resolve_missing_stills(
         if key:
             from core import tvdb
             try:
-                rows = await tvdb.get_series_episodes(tvdb_id, None, key)
+                rows = await tvdb.get_series_episodes(tvdb_id, None, key, complete=True)
             except Exception as error:
                 new_cooldowns[tvdb_scope] = stamp + error_cooldown_seconds(error)
             else:
-                by_id = {row.get('id'): row for row in rows if row.get('id')}
-                by_position = {(row.get('seasonNumber'), row.get('number')): row for row in rows}
-                for episode in tvdb_candidates:
-                    row = by_id.get(episode.tvdb_id) if episode.tvdb_id else None
-                    if not row and catalogue_provider == 'tvdb':
-                        row = by_position.get((episode.season_number, episode.episode_number))
-                    image = tvdb.format_episode(row).get('image_url') if row else None
-                    if image:
-                        images[str(episode.id)] = image
-                        episode.poster_path = image
-                    else:
-                        ttl = absence_ttl(media, episode, current)
-                        new_absent.setdefault(str(episode.id), {})['tvdb'] = stamp + ttl
+                if not isinstance(rows, list):
+                    new_cooldowns[tvdb_scope] = stamp + DEFAULT_COOLDOWN
+                else:
+                    by_id = {row.get('id'): row for row in rows if isinstance(row, dict) and row.get('id')}
+                    by_position = {
+                        (row.get('seasonNumber'), row.get('number')): row
+                        for row in rows if isinstance(row, dict)
+                    }
+                    for episode in tvdb_candidates:
+                        row = by_id.get(episode.tvdb_id) if episode.tvdb_id else None
+                        if not row and catalogue_provider == 'tvdb':
+                            row = by_position.get((episode.season_number, episode.episode_number))
+                        image = tvdb.format_episode(row).get('image_url') if row else None
+                        if image:
+                            images[str(episode.id)] = image
+                            episode.poster_path = image
+                        else:
+                            ttl = absence_ttl(media, episode, current)
+                            new_absent.setdefault(str(episode.id), {})['tvdb'] = stamp + ttl
 
     if media.tmdb_id and catalogue_provider == 'tmdb':
         tmdb_candidates = [

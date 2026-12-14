@@ -1,14 +1,26 @@
 """Local PostgreSQL reads for game browse, search, and hydration when IGDB is local."""
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import Integer, String, cast, func, or_, select
+from sqlalchemy import Boolean, Float, Integer, String, cast, func, or_, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from core.catalogue_providers import ProviderError
 from core.game_browse_policy import accepts, evidence
 from core.game_release_dates import in_range
 from core.game_search import broader_query, matches_partial, normalized, rank
-from core.game_types import INDEPENDENT, capabilities, mobile_platform, platform_group
-from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
+from core.game_types import (
+    INDEPENDENT,
+    capabilities,
+    igdb_game_class,
+    mobile_only,
+    mobile_platform,
+    platform_group,
+)
+from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueRelationship, MetadataSnapshot
+
+# Ports fold into their canonical parent work (matching game_types.canonical_game)
+# and never appear as standalone browse/search cards.
+LOCAL_INDEPENDENT = INDEPENDENT - {'port'}
 
 _GAME_CLASS_TO_TYPE = {
     'game': 0,
@@ -51,6 +63,55 @@ def _is_inactive(attrs):
     )
 
 
+def _is_mobile_only(attrs):
+    if attrs.get('mobile_only') is True:
+        return True
+    if attrs.get('platform_evidence'):
+        if mobile_only({'platforms': attrs['platform_evidence'], 'game_type': attrs.get('game_type')}):
+            return True
+    return mobile_only(attrs)
+
+
+def _has_inline_verified_parent(attrs):
+    parent = attrs.get('parent_game')
+    if isinstance(parent, dict):
+        pid = parent.get('id')
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+            pclass = parent.get('game_class') or igdb_game_class(parent)
+            return pclass in LOCAL_INDEPENDENT
+    return False
+
+
+async def _verified_expansion_entity_ids(db, expansion_entities):
+    """Verify expansions have an independent, active parent work (matching search_candidate)."""
+    if not expansion_entities:
+        return set()
+    verified = {e.id for e in expansion_entities if _has_inline_verified_parent(e.attributes or {})}
+    remaining = [e.id for e in expansion_entities if e.id not in verified]
+    if not remaining:
+        return verified
+    parent_rows = (
+        await db.execute(
+            select(CatalogueRelationship.target_id, CatalogueEntity.attributes)
+            .join(CatalogueEntity, CatalogueEntity.id == CatalogueRelationship.source_id)
+            .where(
+                CatalogueRelationship.target_id.in_(remaining),
+                CatalogueRelationship.relation.in_(('expansion', 'dlc')),
+                CatalogueRelationship.attributes['source_active'].astext.is_distinct_from('false'),
+                CatalogueEntity.kind == 'game',
+            )
+        )
+    ).all()
+    for target_id, parent_attrs in parent_rows:
+        pattrs = parent_attrs or {}
+        if _is_inactive(pattrs) or _is_mobile_only(pattrs):
+            continue
+        pclass = pattrs.get('game_class') or 'game'
+        if pclass in LOCAL_INDEPENDENT:
+            verified.add(target_id)
+    return verified
+
+
 def _entity_genres(attrs):
     genre_filters = attrs.get('genre_filters') or {}
     raw_names = attrs.get('genres') or []
@@ -85,6 +146,8 @@ def _entity_platforms(attrs):
             pid = int(raw_id)
         else:
             continue
+        if mobile_platform({'id': pid, 'name': entry.get('name') or ''}):
+            continue
         platform_ids.append(f'igdb.platform:{pid}')
         group = entry.get('group') or platform_group({'id': pid, 'name': entry.get('name') or ''})
         identifier = 'pc' if group == 'PC' else f'igdb.platform:{pid}'
@@ -98,14 +161,24 @@ def _entity_platforms(attrs):
     return platforms, platform_ids
 
 
-def entity_to_card(entity, igdb_id, *, expansions=False):
+def entity_to_card(entity, igdb_id, *, expansions=False, verified_expansions=None):
     attrs = entity.attributes or {}
-    if _is_inactive(attrs) or attrs.get('mobile_only') is True:
+    if _is_inactive(attrs) or _is_mobile_only(attrs):
         return None
     game_class = attrs.get('game_class') or 'game'
-    if game_class not in INDEPENDENT and not (expansions and game_class == 'expansion'):
+    if game_class == 'port':
         return None
-    if not capabilities(attrs).searchable and not (expansions and game_class == 'expansion'):
+    if game_class == 'expansion':
+        if not expansions:
+            return None
+        if verified_expansions is not None:
+            if entity.id not in verified_expansions:
+                return None
+        elif not _has_inline_verified_parent(attrs):
+            return None
+    elif game_class not in LOCAL_INDEPENDENT:
+        return None
+    if not capabilities(attrs).searchable and game_class != 'expansion':
         return None
     platforms, platform_ids = _entity_platforms(attrs)
     release_date = attrs.get('release_date')
@@ -132,18 +205,22 @@ def entity_to_card(entity, igdb_id, *, expansions=False):
 def entity_to_raw(entity, igdb_id):
     """Build a minimal IGDB-shaped dict so existing card()/hydrate callers work."""
     attrs = entity.attributes or {}
-    if _is_inactive(attrs):
+    if _is_inactive(attrs) or _is_mobile_only(attrs):
+        return None
+    game_class = attrs.get('game_class') or 'game'
+    if game_class == 'port':
         return None
     game_type = attrs.get('game_type')
     if game_type is None:
-        game_type = _GAME_CLASS_TO_TYPE.get(attrs.get('game_class') or 'game', 0)
+        game_type = _GAME_CLASS_TO_TYPE.get(game_class, 0)
     genres = []
     for g in _entity_genres(attrs):
         gid_str = g['id'].split(':', 1)[-1]
         if gid_str.isdigit():
             genres.append({'id': int(gid_str), 'name': g['name']})
     platforms = []
-    for p in attrs.get('platforms') or []:
+    source_platforms = attrs.get('platform_evidence') or attrs.get('platforms') or []
+    for p in source_platforms:
         if not isinstance(p, dict):
             continue
         pid = p.get('id')
@@ -151,7 +228,9 @@ def entity_to_raw(entity, igdb_id):
             pid = int(pid)
         if isinstance(pid, int) and pid > 0:
             entry = {'id': pid, 'name': p.get('name') or ''}
-            if p.get('group') and p['group'] != 'Other':
+            if isinstance(p.get('platform_family'), dict):
+                entry['platform_family'] = p['platform_family']
+            elif p.get('group') and p['group'] != 'Other':
                 entry['platform_family'] = {'name': p['group']}
             platforms.append(entry)
     raw = {
@@ -223,89 +302,134 @@ def _reveal_signal(entity, *, has_steam=False):
     return 1 if corroborated else 0
 
 
+def _format_facets(genre_rows, platform_rows):
+    groups = {name: [] for name in ('PC', 'PlayStation', 'Xbox', 'Nintendo', 'Other devices')}
+    seen_platforms = set()
+    for row in platform_rows:
+        if mobile_platform(row):
+            continue
+        pid = row.get('id')
+        name = row.get('name')
+        if not _positive(pid) or not isinstance(name, str) or not name or pid in seen_platforms:
+            continue
+        seen_platforms.add(pid)
+        group = platform_group(row)
+        label = group if group in groups else 'Other devices'
+        if label != 'PC':
+            groups[label].append({'id': f'igdb.platform:{pid}', 'name': name})
+    genres = []
+    seen_genres = set()
+    for row in genre_rows:
+        gid = row.get('id')
+        name = row.get('name')
+        if _positive(gid) and isinstance(name, str) and name and gid not in seen_genres:
+            seen_genres.add(gid)
+            genres.append({'id': f'igdb.genre:{gid}', 'name': name})
+    return {
+        'genres': sorted(genres, key=lambda row: row['name'].casefold()),
+        'platform_groups': [
+            {
+                'id': {'PC': 'pc', 'PlayStation': 'playstation', 'Xbox': 'xbox', 'Nintendo': 'nintendo'}.get(name, 'other'),
+                'name': name,
+                'devices': sorted(devices, key=lambda row: row['name'].casefold()),
+            }
+            for name, devices in groups.items()
+        ],
+        'stale': False,
+    }
+
+
 async def local_facets(sessions):
-    """Read game browse facets from local cache or derive from local game entities."""
+    """Read game browse facets from cached v1: refs, or derive in SQL and cache once."""
     async with sessions() as db:
         cached = (
             await db.execute(
                 select(MetadataSnapshot.external_id, MetadataSnapshot.payload).where(
                     MetadataSnapshot.provider == 'igdb',
                     MetadataSnapshot.kind == 'game_browse_refs',
-                    MetadataSnapshot.external_id.in_(('genres', 'platforms')),
+                    MetadataSnapshot.external_id.in_(('v1:genres', 'v1:platforms', 'genres', 'platforms')),
                 )
             )
         ).all()
         by_key = {ext_id: payload for ext_id, payload in cached if isinstance(payload, dict)}
-        if 'genres' in by_key and 'platforms' in by_key:
-            genre_rows = by_key['genres'].get('rows') or []
-            platform_rows = by_key['platforms'].get('rows') or []
-            groups = {name: [] for name in ('PC', 'PlayStation', 'Xbox', 'Nintendo', 'Other devices')}
-            for row in platform_rows:
-                if mobile_platform(row):
-                    continue
-                group = platform_group(row)
-                label = group if group in groups else 'Other devices'
-                if label != 'PC':
-                    groups[label].append({'id': f'igdb.platform:{row["id"]}', 'name': row['name']})
-            return {
-                'genres': sorted(
-                    [{'id': f'igdb.genre:{row["id"]}', 'name': row['name']} for row in genre_rows],
-                    key=lambda row: row['name'].casefold(),
-                ),
-                'platform_groups': [
-                    {
-                        'id': {'PC': 'pc', 'PlayStation': 'playstation', 'Xbox': 'xbox', 'Nintendo': 'nintendo'}.get(name, 'other'),
-                        'name': name,
-                        'devices': sorted(devices, key=lambda row: row['name'].casefold()),
-                    }
-                    for name, devices in groups.items()
-                ],
-                'stale': False,
-            }
-        # Derive from local PostgreSQL game entities when ref cache is empty.
-        rows = (
-            await db.scalars(
-                select(CatalogueEntity.attributes).where(CatalogueEntity.kind == 'game')
+        genre_snap = by_key.get('v1:genres') or by_key.get('genres')
+        platform_snap = by_key.get('v1:platforms') or by_key.get('platforms')
+        if genre_snap is not None and platform_snap is not None:
+            return _format_facets(genre_snap.get('rows') or [], platform_snap.get('rows') or [])
+
+        # Cold fallback: aggregate distinct genres & platforms inside PostgreSQL
+        # instead of loading hundreds of thousands of JSONB rows into Python.
+        genre_sql_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT DISTINCT
+                           split_part(gf.value, ':', 2)::int AS id,
+                           COALESCE(
+                               (SELECT g_name FROM jsonb_array_elements_text(COALESCE(e.attributes->'genres', '[]'::jsonb)) g_name
+                                WHERE lower(g_name) = gf.key LIMIT 1),
+                               initcap(gf.key)
+                           ) AS name
+                    FROM catalogue_entities e,
+                         jsonb_each_text(COALESCE(e.attributes->'genre_filters', '{}'::jsonb)) gf
+                    WHERE e.kind = 'game'
+                      AND COALESCE((e.attributes->>'source_active')::boolean, true) IS TRUE
+                      AND gf.value ~ '^igdb\\.genre:[0-9]+$'
+                    """
+                )
             )
         ).all()
-    genres_map = {}
-    groups = {name: {} for name in ('PC', 'PlayStation', 'Xbox', 'Nintendo', 'Other devices')}
-    for attrs in rows:
-        if not isinstance(attrs, dict) or _is_inactive(attrs):
-            continue
-        for g in _entity_genres(attrs):
-            genres_map.setdefault(g['id'], g['name'])
-        for p in attrs.get('platforms') or []:
-            if not isinstance(p, dict):
-                continue
-            pid = p.get('id')
-            name = p.get('name')
-            if not pid or not isinstance(name, str) or not str(pid).isdigit():
-                continue
-            if mobile_platform({'id': int(pid), 'name': name}):
-                continue
-            group = p.get('group') or platform_group({'id': int(pid), 'name': name})
-            label = group if group in groups else 'Other devices'
-            if label != 'PC':
-                groups[label].setdefault(f'igdb.platform:{pid}', name)
-    return {
-        'genres': sorted(
-            [{'id': gid, 'name': name} for gid, name in genres_map.items()],
-            key=lambda row: row['name'].casefold(),
-        ),
-        'platform_groups': [
+        platform_sql_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT DISTINCT
+                           (pl->>'id')::int AS id,
+                           pl->>'name' AS name,
+                           pl->>'group' AS grp
+                    FROM catalogue_entities e,
+                         jsonb_array_elements(COALESCE(e.attributes->'platforms', '[]'::jsonb)) pl
+                    WHERE e.kind = 'game'
+                      AND COALESCE((e.attributes->>'source_active')::boolean, true) IS TRUE
+                      AND (pl->>'id') ~ '^[0-9]+$'
+                      AND NULLIF(pl->>'name', '') IS NOT NULL
+                    """
+                )
+            )
+        ).all()
+        genre_rows = [{'id': r.id, 'name': r.name} for r in genre_sql_rows if _positive(r.id) and r.name]
+        platform_rows = [
             {
-                'id': {'PC': 'pc', 'PlayStation': 'playstation', 'Xbox': 'xbox', 'Nintendo': 'nintendo'}.get(name, 'other'),
-                'name': name,
-                'devices': sorted(
-                    [{'id': pid, 'name': pname} for pid, pname in devices.items()],
-                    key=lambda row: row['name'].casefold(),
-                ),
+                'id': r.id,
+                'name': r.name,
+                **({'platform_family': {'name': r.grp}} if r.grp and r.grp != 'Other' else {}),
             }
-            for name, devices in groups.items()
-        ],
-        'stale': False,
-    }
+            for r in platform_sql_rows
+            if _positive(r.id) and r.name
+        ]
+        # Cache derived facets under GameSourceCache's v1: keys so repeat requests cost 1 row lookup.
+        if genre_rows or platform_rows:
+            stamp = datetime.now(timezone.utc).replace(tzinfo=None)
+            expires = stamp + timedelta(days=1)
+            for key, rows_payload in (('v1:genres', genre_rows), ('v1:platforms', platform_rows)):
+                await db.execute(
+                    pg_insert(MetadataSnapshot)
+                    .values(
+                        provider='igdb',
+                        kind='game_browse_refs',
+                        external_id=key,
+                        payload={'rows': rows_payload},
+                        coverage={'derived_local': True},
+                        fetched_at=stamp,
+                        expires_at=expires,
+                    )
+                    .on_conflict_do_update(
+                        index_elements=['provider', 'kind', 'external_id'],
+                        set_={'payload': {'rows': rows_payload}, 'fetched_at': stamp, 'expires_at': expires},
+                    )
+                )
+            await db.commit()
+    return _format_facets(genre_rows, platform_rows)
 
 
 async def local_games(sessions, identifiers=(), slugs=()):
@@ -316,23 +440,35 @@ async def local_games(sessions, identifiers=(), slugs=()):
         return []
     if len(identifiers) + len(slugs) > 100:
         raise ProviderError('invalid_request')
-    clauses = []
-    if identifiers:
-        clauses.append(CatalogueIdentity.external_id.in_([str(i) for i in set(identifiers)]))
-    if slugs:
-        clauses.append(CatalogueEntity.attributes['igdb_slug'].astext.in_(list(set(slugs))))
+    rows = []
     async with sessions() as db:
-        rows = (
-            await db.execute(
-                select(CatalogueEntity, CatalogueIdentity.external_id)
-                .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
-                .where(
-                    CatalogueEntity.kind == 'game',
-                    CatalogueIdentity.namespace == 'igdb.game',
-                    or_(*clauses),
+        if identifiers:
+            id_rows = (
+                await db.execute(
+                    select(CatalogueEntity, CatalogueIdentity.external_id)
+                    .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+                    .where(
+                        CatalogueEntity.kind == 'game',
+                        CatalogueIdentity.namespace == 'igdb.game',
+                        CatalogueIdentity.external_id.in_([str(i) for i in set(identifiers)]),
+                    )
                 )
-            )
-        ).all()
+            ).all()
+            rows.extend(id_rows)
+        if slugs:
+            slug_rows = (
+                await db.execute(
+                    select(CatalogueEntity, CatalogueIdentity.external_id)
+                    .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+                    .where(
+                        CatalogueEntity.kind == 'game',
+                        CatalogueIdentity.namespace == 'igdb.game',
+                        CatalogueEntity.attributes.has_key('igdb_slug'),
+                        CatalogueEntity.attributes['igdb_slug'].astext.in_(list(set(slugs))),
+                    )
+                )
+            ).all()
+            rows.extend(slug_rows)
     result = []
     seen = set()
     for entity, ext_id in rows:
@@ -391,6 +527,119 @@ async def local_steam_games(sessions, appids):
     ]
 
 
+def _base_active_game_clauses(*, include_expansions=False):
+    allowed_classes = sorted(LOCAL_INDEPENDENT | ({'expansion'} if include_expansions else set()))
+    return [
+        CatalogueEntity.kind == 'game',
+        CatalogueIdentity.namespace == 'igdb.game',
+        func.coalesce(cast(CatalogueEntity.attributes['source_active'].astext, Boolean), True).is_(True),
+        func.coalesce(cast(CatalogueEntity.attributes['igdb_deleted'].astext, Boolean), False).is_(False),
+        func.coalesce(cast(CatalogueEntity.attributes['mobile_only'].astext, Boolean), False).is_(False),
+        or_(
+            ~CatalogueEntity.attributes.has_key('version_parent'),
+            CatalogueEntity.attributes['version_parent'].astext.is_(None),
+        ),
+        func.coalesce(CatalogueEntity.attributes['game_class'].astext, 'game').in_(allowed_classes),
+    ]
+
+
+async def _query_local_text_indexed(sessions, term, *, is_broader=False):
+    """Run separate indexed branches (exact lower(name), pg_trgm name, partial alias pg_trgm)
+    so PostgreSQL never falls back to a sequential scan and exact matches are never crowded out."""
+    q_clean = term.strip()
+    q_tokens = [tok for tok in normalized(q_clean).split() if len(tok) >= 2]
+    results = []
+    seen_entities = set()
+
+    def _add(batch):
+        for entity, ext_id in batch:
+            if entity.id not in seen_entities:
+                seen_entities.add(entity.id)
+                results.append((entity, ext_id))
+
+    async with sessions() as db:
+        # Branch 1: Exact case-insensitive title match (uses ix_catalogue_game_lower_name).
+        if not is_broader:
+            exact_rows = (
+                await db.execute(
+                    select(CatalogueEntity, CatalogueIdentity.external_id)
+                    .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+                    .where(
+                        CatalogueEntity.kind == 'game',
+                        CatalogueIdentity.namespace == 'igdb.game',
+                        func.lower(CatalogueEntity.name) == q_clean.casefold(),
+                    )
+                    .limit(100)
+                )
+            ).all()
+            _add(exact_rows)
+
+        # Branch 2: Indexed trigram title match (uses ix_catalogue_game_name_trgm).
+        # Prefer full phrase first so common leading words ("Project") cannot evict "Project Nova".
+        trgm_patterns = []
+        if len(q_clean) >= 2:
+            trgm_patterns.append(f'%{q_clean}%')
+        if len(q_tokens) > 1:
+            longest = max(q_tokens, key=len)
+            if f'%{longest}%' not in trgm_patterns:
+                trgm_patterns.append(f'%{longest}%')
+            if f'%{q_tokens[0]}%' not in trgm_patterns:
+                trgm_patterns.append(f'%{q_tokens[0]}%')
+        elif q_tokens and f'%{q_tokens[0]}%' not in trgm_patterns:
+            trgm_patterns.append(f'%{q_tokens[0]}%')
+
+        rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
+        for pat in trgm_patterns[:2]:
+            name_rows = (
+                await db.execute(
+                    select(CatalogueEntity, CatalogueIdentity.external_id)
+                    .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+                    .where(
+                        CatalogueEntity.kind == 'game',
+                        CatalogueIdentity.namespace == 'igdb.game',
+                        CatalogueEntity.name.ilike(pat),
+                    )
+                    .order_by(rating_expr.desc(), CatalogueEntity.id.asc())
+                    .limit(400)
+                )
+            ).all()
+            _add(name_rows)
+            if len(results) >= 400:
+                break
+
+        # Branch 3: Indexed partial alias trigram match (uses ix_catalogue_game_aliases_trgm,
+        # scanning ONLY rows that actually carry former_names or alternative_names).
+        alias_pat = f'%{q_tokens[0]}%' if q_tokens else f'%{q_clean}%'
+        alias_expr = (
+            func.coalesce(CatalogueEntity.attributes['former_names'].astext, '')
+            + ' '
+            + func.coalesce(CatalogueEntity.attributes['alternative_names'].astext, '')
+        )
+        alias_rows = (
+            await db.execute(
+                select(CatalogueEntity, CatalogueIdentity.external_id)
+                .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+                .where(
+                    CatalogueEntity.kind == 'game',
+                    CatalogueIdentity.namespace == 'igdb.game',
+                    or_(
+                        CatalogueEntity.attributes.has_key('former_names'),
+                        CatalogueEntity.attributes.has_key('alternative_names'),
+                    ),
+                    alias_expr.ilike(alias_pat),
+                )
+                .limit(200)
+            )
+        ).all()
+        _add(alias_rows)
+
+        # Verify expansion parents in one batch query.
+        exp_entities = [e for e, _ in results if (e.attributes or {}).get('game_class') == 'expansion']
+        verified_expansions = await _verified_expansion_entity_ids(db, exp_entities)
+
+    return results, verified_expansions
+
+
 async def local_catalogue_feed(
     sessions,
     sort,
@@ -428,98 +677,47 @@ async def local_catalogue_feed(
     platform_set = {f'igdb.platform:{p}' for p in platforms}
     rule = policy or {}
 
-    stmt = (
-        select(CatalogueEntity, CatalogueIdentity.external_id)
-        .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
-        .where(
-            CatalogueEntity.kind == 'game',
-            CatalogueIdentity.namespace == 'igdb.game',
-        )
-    )
     mode = search_mode
     if q:
         q_clean = q.strip()
-        tokens = [tok for tok in normalized(q_clean).split() if len(tok) >= 2]
-        async def _query_local_text(term, *, is_broader=False):
-            q_tokens = [tok for tok in normalized(term).split() if len(tok) >= 2]
-            sub = (
-                select(CatalogueEntity, CatalogueIdentity.external_id)
-                .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
-                .where(
-                    CatalogueEntity.kind == 'game',
-                    CatalogueIdentity.namespace == 'igdb.game',
-                )
-            )
-            if q_tokens:
-                # Exact normalized title & verified aliases alongside ordinary trigram candidates.
-                clauses = [
-                    func.lower(CatalogueEntity.name) == term.casefold(),
-                    CatalogueEntity.name.ilike(f'%{q_tokens[0]}%'),
-                    cast(CatalogueEntity.attributes['former_names'], String).ilike(f'%{q_tokens[0]}%'),
-                    cast(CatalogueEntity.attributes['alternative_names'], String).ilike(f'%{q_tokens[0]}%'),
-                ]
-                if len(q_tokens) > 1 and not is_broader:
-                    clauses.append(CatalogueEntity.name.ilike(f'%{q_clean}%'))
-                sub = sub.where(or_(*clauses))
-            sub = sub.limit(1000)
-            async with sessions() as db:
-                return (await db.execute(sub)).all()
-
         effective_q = broader_query(q_clean) if mode else q_clean
-        candidates = await _query_local_text(effective_q or q_clean, is_broader=bool(mode))
-    else:
-        rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
-        hypes_expr = func.coalesce(cast(CatalogueEntity.attributes['hypes'].astext, Integer), 0)
-        rel_expr = CatalogueEntity.attributes['release_date'].astext
-        if sort == 'popular':
-            stmt = stmt.order_by(rating_expr.desc(), hypes_expr.desc(), CatalogueEntity.id.asc())
-        elif ascending:
-            stmt = stmt.order_by(rel_expr.asc().nullslast(), CatalogueEntity.id.asc())
-        else:
-            stmt = stmt.order_by(rel_expr.desc().nullslast(), CatalogueEntity.id.asc())
-        stmt = stmt.limit(min(offset + 500, 10500))
-        async with sessions() as db:
-            candidates = (await db.execute(stmt)).all()
+        candidates, verified_expansions = await _query_local_text_indexed(
+            sessions, effective_q or q_clean, is_broader=bool(mode)
+        )
 
-    def _collect(raw_candidates, *, require_partial=False):
-        out = []
-        seen_ids = set()
-        for entity, ext_id in raw_candidates:
-            if not ext_id.isdigit():
-                continue
-            igdb_id = int(ext_id)
-            if igdb_id in seen_ids:
-                continue
-            value = entity_to_card(entity, igdb_id, expansions=bool(q))
-            if not value:
-                continue
-            if q:
+        def _collect_text(raw_candidates, ver_exp, *, require_partial=False):
+            out = []
+            seen_ids = set()
+            for entity, ext_id in raw_candidates:
+                if not ext_id.isdigit():
+                    continue
+                igdb_id = int(ext_id)
+                if igdb_id in seen_ids:
+                    continue
+                value = entity_to_card(entity, igdb_id, expansions=True, verified_expansions=ver_exp)
+                if not value:
+                    continue
                 if require_partial:
-                    if not any(matches_partial(q, name) for name in _searchable_names(entity)):
+                    if not any(matches_partial(q_clean, name) for name in _searchable_names(entity)):
                         continue
-                elif not _matches_query(q, entity):
+                elif not _matches_query(q_clean, entity):
                     continue
-            else:
-                if not accepts(value, rule):
+                if genre_set and not genre_set.intersection(g['id'] for g in value['genres']):
                     continue
-            if genre_set and not genre_set.intersection(g['id'] for g in value['genres']):
-                continue
-            if platform_set and not platform_set.intersection(value['platform_ids']):
-                continue
-            if not in_range(value, start, end, released_before=cutoff):
-                continue
-            seen_ids.add(igdb_id)
-            out.append((entity, value))
-        return out
+                if platform_set and not platform_set.intersection(value['platform_ids']):
+                    continue
+                if not in_range(value, start, end, released_before=cutoff):
+                    continue
+                seen_ids.add(igdb_id)
+                out.append((entity, value))
+            return out
 
-    matched = _collect(candidates, require_partial=bool(mode))
-    # One bounded broader prefix pass on exhausted Games search with 0 eligible results after filters.
-    if q and offset == 0 and not mode and not matched and (broader := broader_query(q.strip())):
-        mode = 1
-        broader_candidates = await _query_local_text(broader, is_broader=True)
-        matched = _collect(broader_candidates, require_partial=True)
+        matched = _collect_text(candidates, verified_expansions, require_partial=bool(mode))
+        if offset == 0 and not mode and not matched and (broader := broader_query(q_clean)):
+            mode = 1
+            b_candidates, b_ver_exp = await _query_local_text_indexed(sessions, broader, is_broader=True)
+            matched = _collect_text(b_candidates, b_ver_exp, require_partial=True)
 
-    if q:
         steam_entities = set()
         if matched:
             entity_ids = [entity.id for entity, _ in matched]
@@ -536,25 +734,125 @@ async def local_catalogue_feed(
                 )
         matched.sort(
             key=lambda pair: (
-                0 if _is_exact_match(q, pair[0]) else 1,
-                -_best_rank(q, pair[0]),
+                0 if _is_exact_match(q_clean, pair[0]) else 1,
+                -_best_rank(q_clean, pair[0]),
                 -_reveal_signal(pair[0], has_steam=pair[0].id in steam_entities),
                 -(pair[1].get('rating_count') or 0),
                 -(pair[1].get('hypes') or 0),
                 pair[1]['igdb_id'],
             )
         )
+        page_slice = matched[offset:offset + 100]
+        rows = [{**value, 'source_rank': offset + idx + 1} for idx, (_, value) in enumerate(page_slice)]
+        has_more = len(matched) > offset + len(page_slice)
+        return {
+            'data': {
+                'rows': rows,
+                'has_more': has_more,
+                'next_offset': offset + len(page_slice),
+                'search_mode': mode,
+                'source': 'Local IGDB search',
+            },
+            'stale': False,
+            'error': None,
+            'fetched_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+        }
 
-    page_slice = matched[offset:offset + 100]
-    rows = [{**value, 'source_rank': offset + idx + 1} for idx, (_, value) in enumerate(page_slice)]
-    has_more = len(matched) > offset + len(page_slice)
+    # Non-search Browse: push ALL filters into SQL BEFORE ordering & pagination so
+    # future/other-genre/other-platform rows never crowd out eligible results.
+    rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
+    hypes_expr = func.coalesce(cast(CatalogueEntity.attributes['hypes'].astext, Integer), 0)
+    score_expr = func.coalesce(cast(CatalogueEntity.attributes['total_rating'].astext, Float), 0.0)
+    rel_expr = CatalogueEntity.attributes['release_date'].astext
+
+    clauses = _base_active_game_clauses(include_expansions=False)
+    if sort == 'popular':
+        clauses.append(rating_expr > 0)
+    if rule.get('ratings') or rule.get('follows'):
+        eng = []
+        if rule.get('ratings'):
+            eng.append(rating_expr >= int(rule['ratings']))
+        if rule.get('follows'):
+            eng.append(hypes_expr >= int(rule['follows']))
+        clauses.append(or_(*eng))
+    if rule.get('score'):
+        clauses.append(score_expr >= float(rule['score']))
+    if genres:
+        clauses.append(
+            text(
+                "EXISTS (SELECT 1 FROM jsonb_each_text(COALESCE(catalogue_entities.attributes->'genre_filters', '{}'::jsonb)) gf "
+                "WHERE gf.value = ANY(:genre_vals))"
+            ).bindparams(genre_vals=sorted(genre_set))
+        )
+    if platforms:
+        clauses.append(
+            text(
+                "EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(catalogue_entities.attributes->'platforms', '[]'::jsonb)) pl "
+                "WHERE (pl->>'id') = ANY(:plat_vals))"
+            ).bindparams(plat_vals=[str(p) for p in sorted(set(platforms))])
+        )
+    if cutoff:
+        clauses.append(rel_expr.is_not(None))
+        clauses.append(func.left(rel_expr, 10) <= cutoff)
+    if first:
+        clauses.append(rel_expr.is_not(None))
+        # Conservative year floor so year-precision dates overlapping `first` survive SQL,
+        # while earlier years are filtered out before LIMIT/OFFSET.
+        clauses.append(func.left(rel_expr, 4) >= f'{first.year:04d}')
+    if last:
+        clauses.append(rel_expr.is_not(None))
+        clauses.append(func.left(rel_expr, 4) <= f'{last.year:04d}')
+
+    stmt = (
+        select(CatalogueEntity, CatalogueIdentity.external_id)
+        .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+        .where(*clauses)
+    )
+    if sort == 'popular':
+        stmt = stmt.order_by(rating_expr.desc(), hypes_expr.desc(), CatalogueEntity.id.asc())
+    elif ascending:
+        stmt = stmt.order_by(rel_expr.asc().nullslast(), CatalogueEntity.id.asc())
+    else:
+        stmt = stmt.order_by(rel_expr.desc().nullslast(), CatalogueEntity.id.asc())
+
+    # Fetch bounded filtered window from SQL at `offset` (150 rows -> up to 100 returned + lookahead).
+    stmt = stmt.offset(offset).limit(150)
+    async with sessions() as db:
+        raw_rows = (await db.execute(stmt)).all()
+
+    rows, seen = [], set()
+    consumed = 0
+    for entity, ext_id in raw_rows:
+        consumed += 1
+        if not ext_id.isdigit():
+            continue
+        igdb_id = int(ext_id)
+        if igdb_id in seen:
+            continue
+        value = entity_to_card(entity, igdb_id, expansions=False)
+        if not value:
+            continue
+        if not accepts(value, rule):
+            continue
+        if genre_set and not genre_set.intersection(g['id'] for g in value['genres']):
+            continue
+        if platform_set and not platform_set.intersection(value['platform_ids']):
+            continue
+        if not in_range(value, start, end, released_before=cutoff):
+            continue
+        seen.add(igdb_id)
+        rows.append({**value, 'source_rank': offset + consumed})
+        if len(rows) == 100:
+            break
+
+    has_more = len(raw_rows) == 150 or consumed < len(raw_rows)
     return {
         'data': {
             'rows': rows,
             'has_more': has_more,
-            'next_offset': offset + len(page_slice),
-            'search_mode': mode,
-            'source': 'Local IGDB search' if q else 'Local IGDB catalogue',
+            'next_offset': offset + consumed,
+            'search_mode': 0,
+            'source': 'Local IGDB catalogue',
         },
         'stale': False,
         'error': None,
@@ -563,26 +861,104 @@ async def local_catalogue_feed(
 
 
 async def local_attention(sessions, *, sellers=False, offset=0):
-    """Serve Trending / Top sellers attention feed from local PostgreSQL without IGDB calls."""
+    """Serve Trending (local IGDB attention) or Top sellers (verified sales ranking only)."""
     if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 10000:
         raise ProviderError('invalid_request')
+
+    if sellers:
+        # Never mislabel hype-sorted unreleased games as Steam Top Sellers.
+        # Use cached Steam Global Top Sellers ranking if available, or explicit local sales ranks.
+        async with sessions() as db:
+            cached_rank = await db.scalar(
+                select(MetadataSnapshot)
+                .where(
+                    MetadataSnapshot.provider == 'igdb',
+                    MetadataSnapshot.kind == 'game_browse_ranks',
+                    MetadataSnapshot.payload['source'].astext == 'Steam Global Top Sellers',
+                    MetadataSnapshot.payload['offset'].as_integer() == offset,
+                )
+                .order_by(MetadataSnapshot.fetched_at.desc())
+                .limit(1)
+            )
+        if cached_rank and isinstance(cached_rank.payload, dict) and cached_rank.payload.get('rows'):
+            positions = cached_rank.payload['rows']
+            hydrated = await local_games(sessions, identifiers=[r['game_id'] for r in positions if _positive(r.get('game_id'))])
+            from core.game_browse_sources import card
+            by_id = {row['id']: card(row) for row in hydrated}
+            rows, seen = [], set()
+            for idx, pos in enumerate(positions, start=offset + 1):
+                val = by_id.get(pos.get('game_id'))
+                if val and val['igdb_id'] not in seen:
+                    seen.add(val['igdb_id'])
+                    rows.append({**val, 'source_rank': idx})
+            observed = cached_rank.payload.get('source_at') or int(datetime.now(timezone.utc).timestamp())
+            return {
+                'data': {
+                    'rows': rows,
+                    'source': 'Steam Global Top Sellers (cached)',
+                    'source_at': observed,
+                    'has_more': bool(cached_rank.payload.get('has_more')),
+                    'next_offset': offset + len(positions),
+                },
+                'stale': False,
+                'error': None,
+                'fetched_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+            }
+        # Check explicit local steam_top_seller_rank evidence if mirrored.
+        rank_expr = cast(CatalogueEntity.attributes['steam_top_seller_rank'].astext, Integer)
+        stmt = (
+            select(CatalogueEntity, CatalogueIdentity.external_id)
+            .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+            .where(
+                *_base_active_game_clauses(include_expansions=False),
+                CatalogueEntity.attributes.has_key('steam_top_seller_rank'),
+            )
+            .order_by(rank_expr.asc(), CatalogueEntity.id.asc())
+            .offset(offset)
+            .limit(101)
+        )
+        async with sessions() as db:
+            seller_rows = (await db.execute(stmt)).all()
+        if not seller_rows:
+            raise ProviderError('unavailable')
+        cards, seen = [], set()
+        for entity, ext_id in seller_rows[:100]:
+            if ext_id.isdigit() and int(ext_id) not in seen:
+                val = entity_to_card(entity, int(ext_id))
+                if val:
+                    seen.add(val['igdb_id'])
+                    cards.append({**val, 'source_rank': offset + len(cards) + 1})
+        observed = int(datetime.now(timezone.utc).timestamp())
+        return {
+            'data': {
+                'rows': cards,
+                'source': 'Local Steam Top Sellers',
+                'source_at': observed,
+                'has_more': len(seller_rows) > 100,
+                'next_offset': offset + len(cards),
+            },
+            'stale': False,
+            'error': None,
+            'fetched_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+        }
+
     hypes_expr = func.coalesce(cast(CatalogueEntity.attributes['hypes'].astext, Integer), 0)
     rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
     stmt = (
         select(CatalogueEntity, CatalogueIdentity.external_id)
         .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
-        .where(
-            CatalogueEntity.kind == 'game',
-            CatalogueIdentity.namespace == 'igdb.game',
-        )
+        .where(*_base_active_game_clauses(include_expansions=False))
         .order_by(hypes_expr.desc(), rating_expr.desc(), CatalogueEntity.id.asc())
-        .limit(min(offset + 200, 10200))
+        .offset(offset)
+        .limit(120)
     )
     async with sessions() as db:
         candidates = (await db.execute(stmt)).all()
     cards = []
     seen = set()
+    consumed = 0
     for entity, ext_id in candidates:
+        consumed += 1
         if not ext_id.isdigit():
             continue
         igdb_id = int(ext_id)
@@ -591,17 +967,17 @@ async def local_attention(sessions, *, sellers=False, offset=0):
         value = entity_to_card(entity, igdb_id)
         if value:
             seen.add(igdb_id)
-            cards.append(value)
-    page_slice = cards[offset:offset + 100]
-    rows = [{**value, 'source_rank': offset + idx + 1} for idx, value in enumerate(page_slice)]
+            cards.append({**value, 'source_rank': offset + consumed})
+            if len(cards) == 100:
+                break
     observed = int(datetime.now(timezone.utc).timestamp())
     return {
         'data': {
-            'rows': rows,
-            'source': 'Local IGDB catalogue' if not sellers else 'Local IGDB top sellers',
+            'rows': cards,
+            'source': 'Local IGDB attention',
             'source_at': observed,
-            'has_more': len(cards) > offset + len(page_slice),
-            'next_offset': offset + len(page_slice),
+            'has_more': len(candidates) == 120 or consumed < len(candidates),
+            'next_offset': offset + consumed,
         },
         'stale': False,
         'error': None,

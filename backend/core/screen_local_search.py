@@ -3,14 +3,14 @@
 Projects TMDB popularity, vote_count, original_title/original_name, and TheTVDB
 aliases from already-stored MetadataSnapshot payloads onto CatalogueEntity so
 local screen search matches live provider search on native, localized, and
-alternate titles with zero provider calls.
+alternate titles with zero provider calls and zero sequential scans.
 """
-from sqlalchemy import Float, Integer, String, cast, func, or_, select, text
+from sqlalchemy import Float, Integer, func, or_, select, text
 
 from core.catalog_search import matches_result_filters, search_rank
 from core.game_search import normalized
 from core.result_categories import default_excluded_categories
-from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
+from models.catalogue import CatalogueEntity, CatalogueIdentity
 
 TIER1_MIN_POPULARITY = 1.0
 TIER1_MIN_VOTES = 250
@@ -44,6 +44,7 @@ async def project_screen_search_attributes(db, *, limit: int = 5000) -> int:
                        ) AS orig_title,
                        (t.payload->>'popularity')::double precision AS pop,
                        (t.payload->>'vote_count')::integer AS votes,
+                       (t.payload->>'runtime')::integer AS runtime,
                        (
                            SELECT jsonb_agg(DISTINCT a->>'name')
                            FROM catalogue_metadata_snapshots v,
@@ -71,6 +72,7 @@ async def project_screen_search_attributes(db, *, limit: int = 5000) -> int:
             SET attributes = e.attributes
                 || CASE WHEN c.pop IS NOT NULL THEN jsonb_build_object('popularity', c.pop) ELSE '{}'::jsonb END
                 || CASE WHEN c.votes IS NOT NULL THEN jsonb_build_object('vote_count', c.votes) ELSE '{}'::jsonb END
+                || CASE WHEN c.runtime IS NOT NULL AND c.runtime > 0 THEN jsonb_build_object('runtime', c.runtime) ELSE '{}'::jsonb END
                 || CASE WHEN c.orig_title IS NOT NULL THEN jsonb_build_object('original_title', c.orig_title) ELSE '{}'::jsonb END
                 || CASE WHEN c.tvdb_aliases IS NOT NULL THEN jsonb_build_object('aliases', c.tvdb_aliases) ELSE '{}'::jsonb END
             FROM candidates c
@@ -80,6 +82,116 @@ async def project_screen_search_attributes(db, *, limit: int = 5000) -> int:
         {'limit': limit},
     )
     return res.rowcount or 0
+
+
+async def _fetch_screen_candidates_indexed(db, q: str, kinds: list[str]):
+    """Run separate indexed branches (exact lower name, exact lower original_title,
+    pg_trgm name, pg_trgm original_title, partial pg_trgm aliases) so PostgreSQL
+    never degrades to a sequential scan and exact matches/aliases are never crowded out."""
+    q_lower = q.casefold()
+    pat = f'%{q}%'
+    orig_expr = func.coalesce(
+        CatalogueEntity.attributes['original_title'].astext,
+        CatalogueEntity.attributes['original_name'].astext,
+    )
+    pop_expr = func.coalesce(CatalogueEntity.attributes['popularity'].astext.cast(Float), 0.0)
+    entities_by_id = {}
+
+    def _collect(rows):
+        for ent in rows:
+            entities_by_id.setdefault(ent.id, ent)
+
+    # Branch 1: Exact case-insensitive title (ix_catalogue_screen_lower_name)
+    _collect(
+        (
+            await db.scalars(
+                select(CatalogueEntity)
+                .where(CatalogueEntity.kind.in_(kinds), func.lower(CatalogueEntity.name) == q_lower)
+                .limit(50)
+            )
+        ).all()
+    )
+
+    # Branch 2: Exact case-insensitive original title (ix_catalogue_screen_lower_orig)
+    _collect(
+        (
+            await db.scalars(
+                select(CatalogueEntity)
+                .where(
+                    CatalogueEntity.kind.in_(kinds),
+                    or_(
+                        CatalogueEntity.attributes.has_key('original_title'),
+                        CatalogueEntity.attributes.has_key('original_name'),
+                    ),
+                    func.lower(orig_expr) == q_lower,
+                )
+                .limit(50)
+            )
+        ).all()
+    )
+
+    # Branch 3: Indexed trigram title match (ix_catalogue_screen_name_trgm)
+    _collect(
+        (
+            await db.scalars(
+                select(CatalogueEntity)
+                .where(CatalogueEntity.kind.in_(kinds), CatalogueEntity.name.ilike(pat))
+                .order_by(pop_expr.desc(), CatalogueEntity.id.asc())
+                .limit(200)
+            )
+        ).all()
+    )
+
+    # Branch 4: Indexed trigram original title match (ix_catalogue_screen_orig_trgm)
+    _collect(
+        (
+            await db.scalars(
+                select(CatalogueEntity)
+                .where(
+                    CatalogueEntity.kind.in_(kinds),
+                    or_(
+                        CatalogueEntity.attributes.has_key('original_title'),
+                        CatalogueEntity.attributes.has_key('original_name'),
+                    ),
+                    orig_expr.ilike(pat),
+                )
+                .order_by(pop_expr.desc(), CatalogueEntity.id.asc())
+                .limit(100)
+            )
+        ).all()
+    )
+
+    # Branch 5: Indexed partial trigram TVDB alias match (ix_catalogue_screen_aliases_trgm)
+    _collect(
+        (
+            await db.scalars(
+                select(CatalogueEntity)
+                .where(
+                    CatalogueEntity.kind.in_(kinds),
+                    CatalogueEntity.attributes.has_key('aliases'),
+                    CatalogueEntity.attributes['aliases'].astext.ilike(pat),
+                )
+                .limit(100)
+            )
+        ).all()
+    )
+
+    if not entities_by_id:
+        return []
+
+    id_rows = (
+        await db.execute(
+            select(CatalogueIdentity.entity_id, CatalogueIdentity.namespace, CatalogueIdentity.external_id).where(
+                CatalogueIdentity.entity_id.in_(list(entities_by_id)),
+                CatalogueIdentity.namespace.in_(('tmdb.movie', 'tmdb.series', 'tvdb.movie', 'tvdb.series')),
+            )
+        )
+    ).all()
+    ids_by_entity = {}
+    for eid, ns, ext_id in id_rows:
+        ids_by_entity.setdefault(eid, {})[ns] = ext_id
+
+    return [(ent, ids_by_entity.get(eid, {})) for eid, ent in entities_by_id.items() if eid in ids_by_entity]
 
 
 async def search_local_screen_catalogue(
@@ -98,51 +210,21 @@ async def search_local_screen_catalogue(
         return []
     kinds = [media_type] if media_type in ('movie', 'series') else ['movie', 'series']
     excluded = default_excluded_categories() if excluded_genres is None else excluded_genres
-    orig_expr = func.coalesce(
-        CatalogueEntity.attributes['original_title'].astext,
-        CatalogueEntity.attributes['original_name'].astext,
-    )
-    alias_expr = cast(CatalogueEntity.attributes['aliases'], String)
-    pop_expr = func.coalesce(cast(CatalogueEntity.attributes['popularity'].astext, Float), 0.0)
-    votes_expr = func.coalesce(cast(CatalogueEntity.attributes['vote_count'].astext, Integer), 0)
 
-    stmt = (
-        select(CatalogueEntity, CatalogueIdentity.namespace, CatalogueIdentity.external_id)
-        .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
-        .where(
-            CatalogueEntity.kind.in_(kinds),
-            CatalogueIdentity.namespace.in_(('tmdb.movie', 'tmdb.series', 'tvdb.movie', 'tvdb.series')),
-            or_(
-                CatalogueEntity.name.ilike(f'%{q}%'),
-                orig_expr.ilike(f'%{q}%'),
-                alias_expr.ilike(f'%{q}%'),
-            ),
-        )
-    )
-    if tier1_only:
-        stmt = stmt.where(
-            or_(
-                pop_expr >= TIER1_MIN_POPULARITY,
-                votes_expr >= TIER1_MIN_VOTES,
-                # Keep exact title/alias matches even below tier-1 threshold.
-                func.lower(CatalogueEntity.name) == q.casefold(),
-                func.lower(orig_expr) == q.casefold(),
-            )
-        )
-    stmt = stmt.order_by(pop_expr.desc(), votes_expr.desc(), CatalogueEntity.id.asc()).limit(250)
-    rows = (await db.execute(stmt)).all()
-
-    by_entity = {}
-    for entity, ns, ext_id in rows:
-        entry = by_entity.setdefault(entity.id, {'entity': entity, 'ids': {}})
-        entry['ids'][ns] = ext_id
+    candidates = await _fetch_screen_candidates_indexed(db, q, kinds)
 
     results = []
     q_norm = normalized(q)
-    for entry in by_entity.values():
-        entity = entry['entity']
+    for entity, ids in candidates:
         attrs = entity.attributes or {}
         if attrs.get('adult') is True or attrs.get('source_active') is False:
+            continue
+        names = screen_searchable_names(entity)
+        exact = any(normalized(n) == q_norm for n in names)
+        pop = float(attrs.get('popularity') or 0.0)
+        votes = int(attrs.get('vote_count') or 0)
+        # Exempt exact matches across canonical title, original_title, AND aliases from tier-1 floor.
+        if tier1_only and not exact and pop < TIER1_MIN_POPULARITY and votes < TIER1_MIN_VOTES:
             continue
         item_meta = {
             'genres': attrs.get('genres') or [],
@@ -151,9 +233,7 @@ async def search_local_screen_catalogue(
         }
         if not matches_result_filters(item_meta, entity.kind, min_runtime=min_runtime, excluded_genres=excluded):
             continue
-        names = screen_searchable_names(entity)
         best_rank = max((search_rank(q_norm, {'name': normalized(n)}) for n in names), default=0)
-        exact = any(normalized(n) == q_norm for n in names)
         tmdb_ns = f'tmdb.{entity.kind}'
         tvdb_ns = f'tvdb.{entity.kind}'
         results.append({
@@ -161,12 +241,17 @@ async def search_local_screen_catalogue(
             'media_type': entity.kind,
             'title': entity.name,
             'original_title': attrs.get('original_title') or attrs.get('original_name'),
-            'tmdb_id': int(entry['ids'][tmdb_ns]) if tmdb_ns in entry['ids'] and entry['ids'][tmdb_ns].isdigit() else None,
-            'tvdb_id': int(entry['ids'][tvdb_ns]) if tvdb_ns in entry['ids'] and entry['ids'][tvdb_ns].isdigit() else None,
+            'tmdb_id': int(ids[tmdb_ns]) if tmdb_ns in ids and ids[tmdb_ns].isdigit() else None,
+            'tvdb_id': int(ids[tvdb_ns]) if tvdb_ns in ids and ids[tvdb_ns].isdigit() else None,
             'poster': entity.image_url,
             'release_date': attrs.get('release_date') or attrs.get('first_air_date'),
-            'popularity': float(attrs.get('popularity') or 0.0),
-            'vote_count': int(attrs.get('vote_count') or 0),
+            'popularity': pop,
+            'vote_count': votes,
+            'genres': attrs.get('genres') or [],
+            'genre_ids': attrs.get('genre_ids') or [],
+            'runtime': attrs.get('runtime'),
+            'vote_average': attrs.get('vote_average'),
+            'original_language': attrs.get('original_language'),
             '_exact': exact,
             '_rank': best_rank,
         })
@@ -176,3 +261,71 @@ async def search_local_screen_catalogue(
         r.pop('_exact', None)
         r.pop('_rank', None)
     return results[:limit]
+
+
+async def local_screen_candidates(
+    db,
+    term: str,
+    media_type: str,
+    *,
+    page: int = 1,
+    min_runtime: int = 0,
+    excluded_genres: list[int] | None = None,
+    tier1_only: bool = True,
+) -> tuple[dict, list[dict]]:
+    """Adapter returning TMDB-shaped search candidates from local CatalogueEntity for browse_page."""
+    rows = await search_local_screen_catalogue(
+        db,
+        term,
+        media_type=media_type,
+        limit=48,
+        min_runtime=min_runtime,
+        excluded_genres=excluded_genres,
+        tier1_only=tier1_only,
+    )
+    items = []
+    for row in rows:
+        if not row['tmdb_id']:
+            continue
+        genre_ids = list(row.get('genre_ids') or [])
+        if not genre_ids:
+            genre_ids = [
+                g['id'] for g in row.get('genres') or []
+                if isinstance(g, dict) and isinstance(g.get('id'), int) and g.get('slug') != 'awards-show'
+            ]
+        item = {
+            'id': row['tmdb_id'],
+            'poster_path': row['poster'],
+            'popularity': row['popularity'],
+            'vote_count': row['vote_count'],
+            'vote_average': row.get('vote_average'),
+            'genres': row.get('genres') or [],
+            'genre_ids': genre_ids,
+            'runtime': row.get('runtime'),
+            'original_language': row.get('original_language'),
+            'adult': False,
+            '_local_catalogue': True,
+        }
+        if media_type == 'series':
+            item['name'] = row['title']
+            item['original_name'] = row['original_title'] or row['title']
+            item['first_air_date'] = row['release_date']
+        else:
+            item['title'] = row['title']
+            item['original_title'] = row['original_title'] or row['title']
+            item['release_date'] = row['release_date']
+        items.append(item)
+    page_size = 24
+    start = (page - 1) * page_size
+    sliced = items[start:start + page_size]
+    has_more = len(items) > start + len(sliced)
+    meta = {
+        'page': page,
+        'total_pages': max(1, (len(items) + page_size - 1) // page_size),
+        'provider_more': has_more,
+        'has_more': has_more,
+        'feed_next': -1,
+        'partial': False,
+        '_local_catalogue': True,
+    }
+    return meta, sliced
