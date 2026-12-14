@@ -1,16 +1,24 @@
 """Adversarial PostgreSQL regression tests proving all 12 + 7 follow-up review findings are fixed
 through real ingestion paths, multi-session concurrency, full browse_page pagination, and compiled SQL EXPLAIN."""
+import time
 import unittest
 from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import select, text
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import test_games_pg as fixture
 from core import catalogue
 from core.browse import browse_page
-from core.browse_cursor import decode_search_cursor
+from core.browse_cursor import (
+    ExpiredSearchCursor,
+    InvalidSearchCursor,
+    decode_search_cursor,
+    encode_keyset_cursor,
+    screen_search_scope,
+)
 from core.catalogue_normalize import normalize_igdb, normalize_tmdb
 from core.catalogue_providers import ProviderError, ProviderHTTP
 from core.config import settings
@@ -1101,6 +1109,447 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(flt_page['results']), 11)
             self.assertFalse(flt_page['partial'])
             self.assertFalse(flt_page['has_more'])
+
+    async def test_round5_finding_1_live_visibility_anime_reclass_and_catalogue_adult_override(self):
+        """(1a) A movie reclassified as anime after page 1 MUST be excluded on page 2 with show_anime=False.
+        (1b) A CatalogueEntity marked adult=True MUST block its stale unrestricted legacy Media record."""
+        async with self.Session() as db:
+            # 30 non-anime movies matching 'Nebula Drift'
+            drift_movies = [
+                CatalogueEntity(
+                    kind='movie',
+                    name=f'Nebula Drift {i:02d}',
+                    attributes={
+                        'popularity': 60.0 - i,
+                        'vote_count': 500,
+                        'original_title': f'Nebula Drift {i:02d}',
+                        'original_language': 'en',
+                        'origin_countries': ['US'],
+                        'genres': [{'id': 878, 'name': 'Science Fiction'}],
+                        'genre_ids': [878],
+                        'release_date': '2023-06-01',
+                        'runtime': 100,
+                    },
+                )
+                for i in range(1, 31)
+            ]
+            # Catalogue adult=True paired with stale legacy Media(adult=False) — unified path
+            adult_cat = CatalogueEntity(
+                kind='movie',
+                name='Shadow Harbor',
+                attributes={
+                    'adult': True,
+                    'popularity': 80.0,
+                    'vote_count': 600,
+                    'genres': [{'id': 18, 'name': 'Drama'}],
+                    'genre_ids': [18],
+                    'release_date': '2023-06-01',
+                    'runtime': 100,
+                },
+            )
+            clean_cat = CatalogueEntity(
+                kind='movie',
+                name='Shadow Harbor Dawn',
+                attributes={
+                    'adult': False,
+                    'popularity': 40.0,
+                    'vote_count': 500,
+                    'genres': [{'id': 18, 'name': 'Drama'}],
+                    'genre_ids': [18],
+                    'release_date': '2023-06-01',
+                    'runtime': 100,
+                },
+            )
+            # Catalogue adult=True paired with stale legacy Media(adult=False) — legacy-only fallback path
+            adult_only_cat = CatalogueEntity(
+                kind='movie',
+                name='Velvet Mirage',
+                attributes={
+                    'adult': True,
+                    'popularity': 80.0,
+                    'vote_count': 600,
+                    'genres': [{'id': 18, 'name': 'Drama'}],
+                    'genre_ids': [18],
+                    'release_date': '2023-06-01',
+                    'runtime': 100,
+                },
+            )
+            stale_media_unified = Media(
+                tmdb_id=101999,
+                media_type=MediaType.movie,
+                title='Shadow Harbor',
+                adult=False,
+                release_date='2023-06-01',
+                runtime=100,
+                tmdb_data={'popularity': 80.0, 'vote_count': 600, 'adult': False, 'genres': [{'id': 18, 'name': 'Drama'}]},
+            )
+            stale_media_legacy = Media(
+                tmdb_id=101997,
+                media_type=MediaType.movie,
+                title='Velvet Mirage',
+                adult=False,
+                release_date='2023-06-01',
+                runtime=100,
+                tmdb_data={'popularity': 80.0, 'vote_count': 600, 'adult': False, 'genres': [{'id': 18, 'name': 'Drama'}]},
+            )
+            db.add_all([*drift_movies, adult_cat, clean_cat, adult_only_cat, stale_media_unified, stale_media_legacy])
+            await db.flush()
+            db.add_all([
+                CatalogueIdentity(entity_id=m.id, namespace='tmdb.movie', external_id=str(101000 + idx), source='tmdb')
+                for idx, m in enumerate(drift_movies, start=1)
+            ])
+            db.add_all([
+                CatalogueIdentity(entity_id=adult_cat.id, namespace='tmdb.movie', external_id='101999', source='tmdb'),
+                CatalogueIdentity(entity_id=clean_cat.id, namespace='tmdb.movie', external_id='101998', source='tmdb'),
+                CatalogueIdentity(entity_id=adult_only_cat.id, namespace='tmdb.movie', external_id='101997', source='tmdb'),
+            ])
+            reclass_entity_id = drift_movies[24].id  # #25 -> lands on page 2
+            await db.commit()
+
+        common_kwargs = dict(
+            media_type='movie',
+            show_anime=False,
+            key='fake-tmdb-key',
+            genres=[],
+            start=None,
+            end=None,
+            status='',
+            provider=None,
+            region='US',
+            sort='popular',
+            min_runtime=30,
+            excluded_genres=[],
+            min_score=0,
+            min_votes=250,
+            min_popularity=14,
+            audience_curation=True,
+        )
+
+        with patch.object(settings, 'local_screen_search_enabled', True), \
+             patch('core.title_search.candidates', AsyncMock(side_effect=AssertionError('Zero TMDB calls'))):
+            # (1a) Page 1 before reclassification
+            async with self.Session() as s1:
+                p1 = await browse_page(s1, self.user, term='Nebula Drift', page=1, source='', **common_kwargs)
+            self.assertEqual(len(p1['results']), 24)
+            self.assertTrue(p1['has_more'])
+
+            # Reclassify movie #25 (tmdb_id=101025) as Japanese anime between page 1 and page 2
+            async with self.Session() as s_upd:
+                ent = await s_upd.get(CatalogueEntity, reclass_entity_id)
+                ent.attributes = {
+                    **ent.attributes,
+                    'original_language': 'ja',
+                    'origin_countries': ['JP'],
+                    'genres': [{'id': 16, 'name': 'Animation'}],
+                    'genre_ids': [16],
+                }
+                await s_upd.commit()
+
+            # Page 2 with show_anime=False MUST exclude tmdb_id=101025!
+            async with self.Session() as s2:
+                p2 = await browse_page(
+                    s2,
+                    self.user,
+                    term='Nebula Drift',
+                    page=2,
+                    source=p1['source'],
+                    cursor=decode_search_cursor(p1['cursor']),
+                    **common_kwargs,
+                )
+            p2_ids = {r['tmdb_id'] for r in p2['results']}
+            self.assertNotIn(101025, p2_ids, 'Reclassified anime must be excluded on page 2')
+            self.assertEqual(len(p2_ids), 5)
+
+            # (1b) Adult CatalogueEntity overrides stale non-adult legacy Media in unified search
+            async with self.Session() as s3:
+                sh = await browse_page(s3, self.user, term='Shadow Harbor', page=1, source='', **common_kwargs)
+            sh_ids = {r['tmdb_id'] for r in sh['results']}
+            self.assertNotIn(101999, sh_ids, 'Adult catalogue title must not leak through stale legacy Media')
+            self.assertIn(101998, sh_ids)
+
+            # (1b-legacy) Adult CatalogueEntity overrides stale non-adult legacy Media in legacy-only fallback
+            async with self.Session() as s4:
+                vm = await browse_page(
+                    s4, self.user, term='Velvet Mirage', page=1, source='local',
+                    **{**common_kwargs, 'key': None},
+                )
+            self.assertEqual(vm['results'], [], 'Adult catalogue title must not leak via legacy fallback')
+
+    async def test_round5_finding_2_cursor_scoped_to_query_filters_visibility_and_viewer(self):
+        """A search cursor from one query/filter/visibility/viewer MUST be rejected for any other."""
+        async with self.Session() as db:
+            movies = [
+                CatalogueEntity(
+                    kind='movie',
+                    name=f'Universe Pulse {i:02d}',
+                    attributes={
+                        'popularity': 60.0 - i,
+                        'vote_count': 500,
+                        'genres': [{'id': 878, 'name': 'Science Fiction'}],
+                        'genre_ids': [878],
+                        'release_date': '2023-05-01',
+                        'runtime': 100,
+                    },
+                )
+                for i in range(1, 31)
+            ]
+            db.add_all(movies)
+            await db.flush()
+            db.add_all([
+                CatalogueIdentity(entity_id=m.id, namespace='tmdb.movie', external_id=str(102000 + idx), source='tmdb')
+                for idx, m in enumerate(movies, start=1)
+            ])
+            await db.commit()
+
+        base_kwargs = dict(
+            term='Universe Pulse',
+            media_type='movie',
+            show_anime=True,
+            key='fake-tmdb-key',
+            genres=[],
+            start=None,
+            end=None,
+            status='',
+            provider=None,
+            region='US',
+            sort='popular',
+            min_runtime=30,
+            excluded_genres=[],
+            min_score=0,
+            min_votes=250,
+            min_popularity=14,
+            audience_curation=True,
+        )
+
+        with patch.object(settings, 'local_screen_search_enabled', True):
+            async with self.Session() as db:
+                p1 = await browse_page(db, self.user, page=1, source='', **base_kwargs)
+                raw_cursor = p1['cursor']
+                self.assertIsNotNone(raw_cursor)
+                self.assertLessEqual(len(raw_cursor), 160)
+                decoded = decode_search_cursor(raw_cursor)
+
+                # Different query
+                with self.assertRaises(InvalidSearchCursor):
+                    await browse_page(db, self.user, page=2, source='local', cursor=decoded, **{**base_kwargs, 'term': 'Different Title'})
+                # Different genre filter
+                with self.assertRaises(InvalidSearchCursor):
+                    await browse_page(db, self.user, page=2, source='local', cursor=decoded, **{**base_kwargs, 'genres': [28]})
+                # Different visibility policy
+                with self.assertRaises(InvalidSearchCursor):
+                    await browse_page(db, self.user, page=2, source='local', cursor=decoded, **{**base_kwargs, 'show_anime': False})
+                # Different viewer
+                with self.assertRaises(InvalidSearchCursor):
+                    await browse_page(db, self.other, page=2, source='local', cursor=decoded, **base_kwargs)
+                # Different media_type
+                with self.assertRaises(InvalidSearchCursor):
+                    await browse_page(db, self.user, page=2, source='local', cursor=decoded, **{**base_kwargs, 'media_type': 'series'})
+                # Tampered signature
+                tampered = raw_cursor[:-1] + ('0' if raw_cursor[-1] != '0' else '1')
+                with self.assertRaises(InvalidSearchCursor):
+                    await browse_page(db, self.user, page=2, source='local', cursor=decode_search_cursor(tampered), **base_kwargs)
+
+    async def test_round5_finding_3_single_connection_pool_and_zero_db_writes(self):
+        """Multi-page local search MUST run on a single-connection pool (pool_size=1, max_overflow=0)
+        with zero extra sessions, zero timeouts, and zero screen_search_win snapshot writes."""
+        async with self.Session() as db:
+            movies = [
+                CatalogueEntity(
+                    kind='movie',
+                    name=f'Pool Check {i:02d}',
+                    attributes={
+                        'popularity': 60.0 - i,
+                        'vote_count': 500,
+                        'genres': [{'id': 18, 'name': 'Drama'}],
+                        'genre_ids': [18],
+                        'release_date': '2023-05-01',
+                        'runtime': 100,
+                    },
+                )
+                for i in range(1, 31)
+            ]
+            db.add_all(movies)
+            await db.flush()
+            db.add_all([
+                CatalogueIdentity(entity_id=m.id, namespace='tmdb.movie', external_id=str(102500 + idx), source='tmdb')
+                for idx, m in enumerate(movies, start=1)
+            ])
+            await db.commit()
+
+        single_engine = create_async_engine(
+            fixture.URL,
+            pool_size=1,
+            max_overflow=0,
+            pool_timeout=2,
+            connect_args={'server_settings': {'search_path': f'{self.schema},public'}},
+        )
+        SingleSession = async_sessionmaker(single_engine, expire_on_commit=False)
+        common_kwargs = dict(
+            term='Pool Check',
+            media_type='movie',
+            show_anime=True,
+            key='fake-tmdb-key',
+            genres=[],
+            start=None,
+            end=None,
+            status='',
+            provider=None,
+            region='US',
+            sort='popular',
+            min_runtime=30,
+            excluded_genres=[],
+            min_score=0,
+            min_votes=250,
+            min_popularity=14,
+            audience_curation=True,
+        )
+        try:
+            with patch.object(settings, 'local_screen_search_enabled', True):
+                async with SingleSession() as db:
+                    p1 = await browse_page(db, self.user, page=1, source='', **common_kwargs)
+                    self.assertEqual(len(p1['results']), 24)
+                    self.assertTrue(p1['has_more'])
+                    p2 = await browse_page(
+                        db,
+                        self.user,
+                        page=2,
+                        source=p1['source'],
+                        cursor=decode_search_cursor(p1['cursor']),
+                        **common_kwargs,
+                    )
+                    self.assertEqual(len(p2['results']), 6)
+                    self.assertFalse(p2['has_more'])
+                    win_count = await db.scalar(
+                        select(text('count(*)')).select_from(MetadataSnapshot).where(
+                            MetadataSnapshot.kind == 'screen_search_win'
+                        )
+                    )
+                    self.assertEqual(win_count, 0, 'Stateless keyset pagination must not write snapshot windows')
+        finally:
+            await single_engine.dispose()
+
+    async def test_round5_finding_4_mixed_legacy_and_catalogue_zero_cross_page_duplicates(self):
+        """A TMDB movie present in BOTH legacy Media and CatalogueEntity MUST appear exactly once
+        across page 1 and page 2 (never duplicated across pages)."""
+        async with self.Session() as db:
+            movies = [
+                CatalogueEntity(
+                    kind='movie',
+                    name=f'Prism Gate {i:02d}',
+                    attributes={
+                        'popularity': 60.0 - i,
+                        'vote_count': 500,
+                        'genres': [{'id': 878, 'name': 'Science Fiction'}],
+                        'genre_ids': [878],
+                        'release_date': '2023-05-01',
+                        'runtime': 100,
+                    },
+                )
+                for i in range(1, 31)
+            ]
+            # Duplicate TMDB movie #30 (lowest popularity -> lands on page 2) also exists in legacy Media!
+            dup_legacy = Media(
+                tmdb_id=103030,
+                media_type=MediaType.movie,
+                title='Prism Gate 30',
+                release_date='2023-05-01',
+                runtime=100,
+                tmdb_data={'popularity': 30.0, 'vote_count': 500, 'genres': [{'id': 878, 'name': 'Science Fiction'}]},
+            )
+            db.add_all([*movies, dup_legacy])
+            await db.flush()
+            db.add_all([
+                CatalogueIdentity(entity_id=m.id, namespace='tmdb.movie', external_id=str(103000 + idx), source='tmdb')
+                for idx, m in enumerate(movies, start=1)
+            ])
+            dup_media_id = dup_legacy.id
+            await db.commit()
+
+        common_kwargs = dict(
+            term='Prism Gate',
+            media_type='movie',
+            show_anime=True,
+            key='fake-tmdb-key',
+            genres=[],
+            start=None,
+            end=None,
+            status='',
+            provider=None,
+            region='US',
+            sort='popular',
+            min_runtime=30,
+            excluded_genres=[],
+            min_score=0,
+            min_votes=250,
+            min_popularity=14,
+            audience_curation=True,
+        )
+
+        with patch.object(settings, 'local_screen_search_enabled', True):
+            async with self.Session() as db:
+                p1 = await browse_page(db, self.user, page=1, source='', **common_kwargs)
+                p2 = await browse_page(
+                    db,
+                    self.user,
+                    page=2,
+                    source=p1['source'],
+                    cursor=decode_search_cursor(p1['cursor']),
+                    **common_kwargs,
+                )
+
+        all_rows = p1['results'] + p2['results']
+        all_ids = [r['tmdb_id'] for r in all_rows]
+        self.assertEqual(len(all_ids), 30)
+        self.assertEqual(len(set(all_ids)), 30, 'Same TMDB movie must not appear on both page 1 and page 2')
+        self.assertEqual(all_ids.count(103030), 1)
+        matched = next(r for r in all_rows if r['tmdb_id'] == 103030)
+        self.assertEqual(matched['id'], dup_media_id)
+
+    async def test_round5_finding_5_expired_cursor_explicitly_rejected_no_silent_rebuild(self):
+        """An expired keyset cursor MUST raise ExpiredSearchCursor rather than silently rebuilding."""
+        past = time.time() - 3600
+        scope = screen_search_scope(
+            term='Expired Check',
+            media_type='movie',
+            filters={'sort': 'popular', 'genres': [], 'audience_curation': True},
+            show_anime=True,
+            viewer_id=self.user.id,
+        )
+        expired_token = encode_keyset_cursor(scope, (50000, 40000, 500, 104001), ttl_seconds=900, now=past)
+
+        # Decode at current wall-clock time rejects immediately
+        with self.assertRaises(ExpiredSearchCursor):
+            decode_search_cursor(expired_token)
+
+        # Even if decoded before expiry, passing into browse_page after expiry raises ExpiredSearchCursor
+        decoded_earlier = decode_search_cursor(expired_token, now=past + 10)
+        with patch.object(settings, 'local_screen_search_enabled', True):
+            async with self.Session() as db:
+                with self.assertRaises(ExpiredSearchCursor):
+                    await browse_page(
+                        db,
+                        self.user,
+                        term='Expired Check',
+                        media_type='movie',
+                        page=2,
+                        source='local',
+                        cursor=decoded_earlier,
+                        show_anime=True,
+                        key='fake-tmdb-key',
+                        genres=[],
+                        start=None,
+                        end=None,
+                        status='',
+                        provider=None,
+                        region='US',
+                        sort='popular',
+                        min_runtime=30,
+                        excluded_genres=[],
+                        min_score=0,
+                        min_votes=250,
+                        min_popularity=14,
+                        audience_curation=True,
+                    )
 
 
 if __name__ == '__main__':

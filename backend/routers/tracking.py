@@ -1694,9 +1694,11 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
                  db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from core.browse import browse_page, browse_window, MOVIE_GENRES, TV_GENRES
     from core.chronological_discovery import upcoming_request
-    from core.browse_cursor import decode_search_cursor
+    from core.browse_cursor import ExpiredSearchCursor, InvalidSearchCursor, decode_search_cursor
     try:
         positions=decode_search_cursor(cursor)
+    except ExpiredSearchCursor:
+        raise HTTPException(422,'Search cursor expired') from None
     except ValueError:
         raise HTTPException(422,'Invalid search cursor') from None
     settings = await settings_store.screen_discovery_settings(db, viewer, membership_revision=membership_revision)
@@ -1730,6 +1732,8 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
             result = await browse_window(db, viewer, target=window_target, disconnected=request.is_disconnected, **options)
             return result if result is not None else Response(status_code=499)
         return await browse_page(db, viewer, **options)
+    except InvalidSearchCursor as error:
+        raise HTTPException(422, str(error)) from None
     except Exception:
         raise HTTPException(502, 'Unable to load more titles. Try again.')
 
