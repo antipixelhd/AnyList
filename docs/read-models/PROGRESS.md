@@ -2294,3 +2294,11 @@
 - Same 256 membership receipts, logical SQLite changes 24,905 to 11,869 including intake 1,311 and staging 1,086 each. Worker alone 22,508 to 9,472. No PostgreSQL or physical write inference. Reassess retention with representative use and full write accounting in [3.2.4](3.2-changes.md#323-correctness) before adopting permanent retention or discard.
 - Private VPS evidence `~/.local/share/anylist-mirror/3.2.3-local-v1/` includes README.md with rollback, repair.log, replay.log, verified.log, snapshot.log, reasons.log, live-final.log, after-tests.log, pg-busy.log, baseline-child.log, bench.log and cost.log. Manifest SHA-256 `2da118cc2250f6174c62ff9d69682be533929e6a731145667fa98830394765d2`.
 - Next [3.2.3](3.2-changes.md#323-correctness) trace materialized dependency publication from the local impact set through child edits, moves and removals. Check overlay-only games reach future daily IMDb-first generations without reverse dispatch. Then verify first/warm visits, expiry, outage, personal keys and stills. Keep IGDB reconciliation off.
+
+### 3.2.3 Announced-game search policy
+
+**Status** In progress from `f5a87f20`. Owner approved broad targeted search with selective discovery, prioritizing public reveals over early working titles. Design only. No runtime change or manual gate. [Updater and replay](3.2-changes.md#323-correctness) and [search acceptance](3.4-search.md#announced-games) updated.
+
+- Read-only review of the 724-game snapshot found 23, seven and three games at one, two and five hypes respectively. Two plus company, franchise, collection or Steam evidence matched four. Missing baseline engagement limits this sample. Use these as ranking experiments. Private evidence on the beta VPS at /var/lib/anylist-igdb-inbox/before-local-323.db and the 3.2.3-local-v1 handoff above.
+- Two Sol design rounds approved the revised exact-match and fallback rules, read-only speculative loading and local exclusion checks. Documentation diff and cross-links checked. No provider requests or runtime tests for this decision.
+- Next in 3.2.3 verify local evidence changes for an undated reveal and a renamed game alongside child edits, moves and removals. Continue the preceding publication and freshness checklist. Keep IGDB reconciliation off.
