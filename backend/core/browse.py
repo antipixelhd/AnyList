@@ -842,8 +842,6 @@ async def browse_page(
     if (
         term
         and source != "remote"
-        and page == 1
-        and not cursor
         and prefetched is None
         and filters.get('audience_curation', True)
         and not filters.get('provider')
@@ -853,23 +851,29 @@ async def browse_page(
         from core.config import settings as app_settings
         if app_settings.local_screen_search_enabled:
             from core.screen_local_search import local_screen_candidates
+            local_page_num = remote_position if (cursor and 1 <= remote_position <= 500) else page
+            predicate = {k: v for k, v in filters.items() if k != 'sort'}
+            exact_filters = {**predicate, 'min_votes': 0, 'min_popularity': 0}
+
+            def _local_visible(item):
+                if not anime_visible(item, show_anime):
+                    return False
+                is_exact = exact_title_match(term, item) or bool(item.get('_exact_alias_match'))
+                return matches(item, media_type=media_type, **(exact_filters if is_exact else predicate))
+
             local_meta, local_items = await local_screen_candidates(
                 db,
                 term,
                 media_type,
-                page=page,
+                page=local_page_num,
+                page_size=PAGE_SIZE,
                 min_runtime=filters.get('min_runtime', 0),
                 excluded_genres=filters.get('excluded_genres'),
                 tier1_only=True,
+                predicate=_local_visible,
             )
-            predicate = {k: v for k, v in filters.items() if k != 'sort'}
-            exact_filters = {**predicate, 'min_votes': 0, 'min_popularity': 0}
-            filtered_local = [
-                item for item in local_items
-                if matches(item, media_type=media_type, **(exact_filters if exact_title_match(term, item) else predicate))
-            ]
-            if filtered_local:
-                remote, items = local_meta, filtered_local
+            if local_items or (source == "local" and local_page_num > 1):
+                remote, items = local_meta, local_items
     if remote is None and source != "local" and available:
         if prefetched is None:
             await db.commit()
@@ -938,7 +942,7 @@ async def browse_page(
         # Each stream advances independently; provider scans cannot skip local
         # matches or force the entire cached catalogue into one response.
         local = []
-        if term and local_position >= 0:
+        if term and local_position >= 0 and not remote.get('_local_catalogue'):
             query = local_query(media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key, **filters)
             local = (await db.execute(query.offset(local_position).limit(PAGE_SIZE+1))).scalars().all()
         local_more = len(local) > PAGE_SIZE

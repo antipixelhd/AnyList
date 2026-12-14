@@ -1,17 +1,15 @@
 """High-confidence internal identity corrections with atomic audit records (3.1.6).
 
 Only merges duplicate Media rows or relinks watch/tracking records when:
-1. Positive verified identity equivalence is established (never merely absence
-   of conflicting IDs),
-2. Both Media rows are row-locked in deterministic order before validation and
-   mutation, and
-3. Every dependent row and user-visible field is demonstrably equivalent and
-   preserved without silent CASCADE data loss.
-
-Conflicting provider identities, unverified pairs, split series, active sync
-jobs, or conflicting user histories are refused and recorded for review without
-mutating user data.
+1. Both Media rows AND their dependent rows are row-locked in deterministic
+   order and reloaded fresh from the database before validation,
+2. Positive verified identity equivalence is established using valid, nonempty
+   provider identifiers (never empty strings or mere absence of conflicts), and
+3. Every dependent row and user-visible field (including ListItem notes/order
+   and in-flight delivery jobs) is demonstrably equivalent and preserved without
+   silent CASCADE data loss.
 """
+import re
 from datetime import datetime, timezone
 
 from sqlalchemy import delete, func, select, update
@@ -46,6 +44,8 @@ from models.watch_intent import WatchIntent
 
 AUDIT_KIND = 'identity_relink_audit'
 REVIEW_KIND = 'identity_relink_review'
+
+_IMDB_TITLE_RE = re.compile(r'tt[0-9]{1,12}\Z')
 
 _ENTRY_CONFLICT_FIELDS = (
     'status',
@@ -122,10 +122,25 @@ def _is_populated(value) -> bool:
     return True
 
 
+def _valid_provider_id(field: str, value):
+    """Return canonical non-empty provider ID or None for empty/malformed values."""
+    if field in ('tmdb_id', 'tvdb_id'):
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+        return None
+    if field == 'imdb_id':
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if _IMDB_TITLE_RE.fullmatch(cleaned):
+                return cleaned
+        return None
+    return None
+
+
 def _provider_conflict(dup, canon) -> str | None:
     for field in ('tmdb_id', 'tvdb_id', 'imdb_id'):
-        a = getattr(dup, field, None)
-        b = getattr(canon, field, None)
+        a = _valid_provider_id(field, getattr(dup, field, None))
+        b = _valid_provider_id(field, getattr(canon, field, None))
         if a is not None and b is not None and a != b:
             return f'conflicting_{field}'
     return None
@@ -133,11 +148,23 @@ def _provider_conflict(dup, canon) -> str | None:
 
 def _has_shared_provider_id(dup, canon) -> bool:
     for field in ('tmdb_id', 'tvdb_id', 'imdb_id'):
-        a = getattr(dup, field, None)
-        b = getattr(canon, field, None)
+        a = _valid_provider_id(field, getattr(dup, field, None))
+        b = _valid_provider_id(field, getattr(canon, field, None))
         if a is not None and b is not None and a == b:
             return True
     return False
+
+
+async def _load_fresh_media(db, media_id: int) -> Media | None:
+    return await db.scalar(
+        select(Media).where(Media.id == media_id).execution_options(populate_existing=True)
+    )
+
+
+async def _load_fresh_show(db, show_id: int) -> Show | None:
+    return await db.scalar(
+        select(Show).where(Show.id == show_id).execution_options(populate_existing=True)
+    )
 
 
 async def _has_positive_equivalence(db, dup: Media, canon: Media, dup_link, canon_link) -> bool:
@@ -158,13 +185,11 @@ async def _has_positive_equivalence(db, dup: Media, canon: Media, dup_link, cano
                 if dup.show_id == canon.show_id:
                     same_show = True
                 else:
-                    dup_show = await db.get(Show, dup.show_id)
-                    canon_show = await db.get(Show, canon.show_id)
+                    dup_show = await _load_fresh_show(db, dup.show_id)
+                    canon_show = await _load_fresh_show(db, canon.show_id)
                     if dup_show and canon_show and not _provider_conflict(dup_show, canon_show):
                         same_show = _has_shared_provider_id(dup_show, canon_show)
             if same_show:
-                # Same canonical show + identical (season, episode) position is positive
-                # episode equivalence as long as neither title nor air date contradicts.
                 if dup.release_date and canon.release_date and dup.release_date != canon.release_date:
                     return False
                 if dup.title and canon.title and _norm_text(dup.title) != _norm_text(canon.title):
@@ -173,14 +198,51 @@ async def _has_positive_equivalence(db, dup: Media, canon: Media, dup_link, cano
     return False
 
 
+async def _lock_pair_and_dependents(db, duplicate_media_id: int, canonical_media_id: int) -> None:
+    """Lock both Media rows and their mutable dependent rows in deterministic order."""
+    pair = sorted({duplicate_media_id, canonical_media_id})
+    await db.execute(
+        select(Media.id)
+        .where(Media.id.in_(pair))
+        .order_by(Media.id.asc())
+        .with_for_update()
+    )
+    for model, order_col in (
+        (TrackedEntry, TrackedEntry.id),
+        (Rating, Rating.id),
+        (ListItem, ListItem.id),
+        (TrackingDeliveryJob, TrackingDeliveryJob.id),
+        (ProviderMatch, ProviderMatch.id),
+        (WatchEvent, WatchEvent.id),
+    ):
+        await db.execute(
+            select(order_col)
+            .where(model.media_id.in_(pair))
+            .order_by(order_col.asc())
+            .with_for_update()
+        )
+    await db.execute(
+        select(MediaFavorite.user_id, MediaFavorite.media_id)
+        .where(MediaFavorite.media_id.in_(pair))
+        .order_by(MediaFavorite.media_id.asc(), MediaFavorite.user_id.asc())
+        .with_for_update()
+    )
+    await db.execute(
+        select(CatalogueLegacyLink.media_id)
+        .where(CatalogueLegacyLink.media_id.in_(pair))
+        .order_by(CatalogueLegacyLink.media_id.asc())
+        .with_for_update()
+    )
+
+
 async def evaluate_relink(db, duplicate_media_id: int, canonical_media_id: int) -> dict:
     """Verify whether relinking duplicate_media_id -> canonical_media_id is UX-equivalent."""
     reasons = []
     if duplicate_media_id == canonical_media_id:
         return {'safe': False, 'reasons': ['same_media_id'], 'summary': {}}
 
-    dup = await db.get(Media, duplicate_media_id)
-    canon = await db.get(Media, canonical_media_id)
+    dup = await _load_fresh_media(db, duplicate_media_id)
+    canon = await _load_fresh_media(db, canonical_media_id)
     if not dup or not canon:
         return {'safe': False, 'reasons': ['missing_media'], 'summary': {}}
     if dup.media_type != canon.media_type:
@@ -194,14 +256,22 @@ async def evaluate_relink(db, duplicate_media_id: int, canonical_media_id: int) 
         if dup.season_number != canon.season_number or dup.episode_number != canon.episode_number:
             reasons.append('episode_order_mismatch')
         if dup.show_id and canon.show_id and dup.show_id != canon.show_id:
-            dup_show = await db.get(Show, dup.show_id)
-            canon_show = await db.get(Show, canon.show_id)
+            dup_show = await _load_fresh_show(db, dup.show_id)
+            canon_show = await _load_fresh_show(db, canon.show_id)
             if dup_show and canon_show and _provider_conflict(dup_show, canon_show):
                 reasons.append('split_series_conflict')
 
     # Catalogue root conflict check (protects distinct split-series entities).
-    dup_link = await db.get(CatalogueLegacyLink, duplicate_media_id)
-    canon_link = await db.get(CatalogueLegacyLink, canonical_media_id)
+    dup_link = await db.scalar(
+        select(CatalogueLegacyLink)
+        .where(CatalogueLegacyLink.media_id == duplicate_media_id)
+        .execution_options(populate_existing=True)
+    )
+    canon_link = await db.scalar(
+        select(CatalogueLegacyLink)
+        .where(CatalogueLegacyLink.media_id == canonical_media_id)
+        .execution_options(populate_existing=True)
+    )
     if dup_link and canon_link and dup_link.entity_id != canon_link.entity_id:
         dup_ids = dict(
             (
@@ -229,14 +299,26 @@ async def evaluate_relink(db, duplicate_media_id: int, canonical_media_id: int) 
     if not reasons and not await _has_positive_equivalence(db, dup, canon, dup_link, canon_link):
         reasons.append('unverified_identity_equivalence')
 
-    # Per-user TrackedEntry history equivalence across ALL user-visible fields.
+    # Per-user TrackedEntry history equivalence across ALL user-visible fields (fresh reads).
     dup_entries = {
         row.user_id: row
-        for row in (await db.scalars(select(TrackedEntry).where(TrackedEntry.media_id == duplicate_media_id))).all()
+        for row in (
+            await db.scalars(
+                select(TrackedEntry)
+                .where(TrackedEntry.media_id == duplicate_media_id)
+                .execution_options(populate_existing=True)
+            )
+        ).all()
     }
     canon_entries = {
         row.user_id: row
-        for row in (await db.scalars(select(TrackedEntry).where(TrackedEntry.media_id == canonical_media_id))).all()
+        for row in (
+            await db.scalars(
+                select(TrackedEntry)
+                .where(TrackedEntry.media_id == canonical_media_id)
+                .execution_options(populate_existing=True)
+            )
+        ).all()
     }
     for uid in set(dup_entries) & set(canon_entries):
         d_ent, c_ent = dup_entries[uid], canon_entries[uid]
@@ -263,16 +345,57 @@ async def evaluate_relink(db, duplicate_media_id: int, canonical_media_id: int) 
     rating_key = lambda r: (r.user_id, r.season_number, r.episode_order)
     dup_ratings = {
         rating_key(row): row
-        for row in (await db.scalars(select(Rating).where(Rating.media_id == duplicate_media_id))).all()
+        for row in (
+            await db.scalars(
+                select(Rating)
+                .where(Rating.media_id == duplicate_media_id)
+                .execution_options(populate_existing=True)
+            )
+        ).all()
     }
     canon_ratings = {
         rating_key(row): row
-        for row in (await db.scalars(select(Rating).where(Rating.media_id == canonical_media_id))).all()
+        for row in (
+            await db.scalars(
+                select(Rating)
+                .where(Rating.media_id == canonical_media_id)
+                .execution_options(populate_existing=True)
+            )
+        ).all()
     }
     for key in set(dup_ratings) & set(canon_ratings):
         d_rat, c_rat = dup_ratings[key], canon_ratings[key]
         if d_rat.rating != c_rat.rating or (d_rat.review and c_rat.review and d_rat.review.strip() != c_rat.review.strip()):
             reasons.append('conflicting_user_ratings')
+
+    # ListItem collision equivalence: check notes and displayed sort_order in same list.
+    list_key = lambda item: (item.list_id, item.season_number)
+    dup_list_items = {
+        list_key(row): row
+        for row in (
+            await db.scalars(
+                select(ListItem)
+                .where(ListItem.media_id == duplicate_media_id)
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    }
+    canon_list_items = {
+        list_key(row): row
+        for row in (
+            await db.scalars(
+                select(ListItem)
+                .where(ListItem.media_id == canonical_media_id)
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    }
+    for key in set(dup_list_items) & set(canon_list_items):
+        d_item, c_item = dup_list_items[key], canon_list_items[key]
+        if d_item.notes and c_item.notes and d_item.notes.strip() != c_item.notes.strip():
+            reasons.append('conflicting_list_item:notes')
+        if d_item.sort_order != c_item.sort_order:
+            reasons.append('conflicting_list_item:sort_order')
 
     # Active in-flight sync delivery jobs must not be mutated mid-dispatch.
     dispatching_jobs = await db.scalar(
@@ -295,9 +418,6 @@ async def evaluate_relink(db, duplicate_media_id: int, canonical_media_id: int) 
     watch_count = await db.scalar(
         select(func.count()).select_from(WatchEvent).where(WatchEvent.media_id == duplicate_media_id)
     )
-    list_count = await db.scalar(
-        select(func.count()).select_from(ListItem).where(ListItem.media_id == duplicate_media_id)
-    )
     fav_count = await db.scalar(
         select(func.count()).select_from(MediaFavorite).where(MediaFavorite.media_id == duplicate_media_id)
     )
@@ -319,7 +439,7 @@ async def evaluate_relink(db, duplicate_media_id: int, canonical_media_id: int) 
             'watch_events': watch_count or 0,
             'tracked_entries': len(dup_entries),
             'ratings': len(dup_ratings),
-            'list_items': list_count or 0,
+            'list_items': len(dup_list_items),
             'favorites': fav_count or 0,
             'delivery_jobs': delivery_job_count or 0,
             'provider_matches': provider_match_count or 0,
@@ -363,19 +483,17 @@ async def apply_relink(
     reason: str = 'duplicate_identity',
     evidence: dict | None = None,
 ) -> dict:
-    """Atomically lock, validate, and relink a verified duplicate Media row or record a review hold."""
-    # Lock both Media rows in deterministic ID order BEFORE validation to prevent TOCTOU races.
+    """Atomically lock Media + dependents, validate fresh state, and relink or record review hold."""
     if duplicate_media_id != canonical_media_id:
-        await db.execute(
-            select(Media.id)
-            .where(Media.id.in_((duplicate_media_id, canonical_media_id)))
-            .order_by(Media.id.asc())
-            .with_for_update()
-        )
+        await _lock_pair_and_dependents(db, duplicate_media_id, canonical_media_id)
 
     check = await evaluate_relink(db, duplicate_media_id, canonical_media_id)
     audit_key = f'{duplicate_media_id}->{canonical_media_id}'
-    canon_link = await db.get(CatalogueLegacyLink, canonical_media_id)
+    canon_link = await db.scalar(
+        select(CatalogueLegacyLink)
+        .where(CatalogueLegacyLink.media_id == canonical_media_id)
+        .execution_options(populate_existing=True)
+    )
     canon_entity_id = canon_link.entity_id if canon_link else None
 
     if not check['safe']:
@@ -402,13 +520,15 @@ async def apply_relink(
             'audit_key': audit_key,
         }
 
-    dup = await db.get(Media, duplicate_media_id)
-    canon = await db.get(Media, canonical_media_id)
+    dup = await _load_fresh_media(db, duplicate_media_id)
+    canon = await _load_fresh_media(db, canonical_media_id)
 
-    # Backfill missing provider IDs on canonical without overwriting existing ones.
+    # Backfill missing valid provider IDs on canonical without overwriting existing valid ones.
     for field in ('tmdb_id', 'tvdb_id', 'imdb_id'):
-        if getattr(canon, field, None) is None and getattr(dup, field, None) is not None:
-            setattr(canon, field, getattr(dup, field))
+        if _valid_provider_id(field, getattr(canon, field, None)) is None:
+            valid_dup = _valid_provider_id(field, getattr(dup, field, None))
+            if valid_dup is not None:
+                setattr(canon, field, valid_dup)
 
     # 1. Relink WatchEvent rows preserving every watch timestamp & repeat watch.
     watch_res = await db.execute(
@@ -416,10 +536,22 @@ async def apply_relink(
     )
 
     # 2. Relink or merge non-conflicting TrackedEntry rows preserving EVERY populated field.
-    dup_entries = (await db.scalars(select(TrackedEntry).where(TrackedEntry.media_id == duplicate_media_id))).all()
+    dup_entries = (
+        await db.scalars(
+            select(TrackedEntry)
+            .where(TrackedEntry.media_id == duplicate_media_id)
+            .execution_options(populate_existing=True)
+        )
+    ).all()
     canon_by_user = {
         row.user_id: row
-        for row in (await db.scalars(select(TrackedEntry).where(TrackedEntry.media_id == canonical_media_id))).all()
+        for row in (
+            await db.scalars(
+                select(TrackedEntry)
+                .where(TrackedEntry.media_id == canonical_media_id)
+                .execution_options(populate_existing=True)
+            )
+        ).all()
     }
     relinked_entries = 0
     for d_ent in dup_entries:
@@ -441,10 +573,22 @@ async def apply_relink(
 
     # 3. Relink Rating rows on full (user_id, season_number, episode_order) key.
     rating_key = lambda r: (r.user_id, r.season_number, r.episode_order)
-    dup_ratings = (await db.scalars(select(Rating).where(Rating.media_id == duplicate_media_id))).all()
+    dup_ratings = (
+        await db.scalars(
+            select(Rating)
+            .where(Rating.media_id == duplicate_media_id)
+            .execution_options(populate_existing=True)
+        )
+    ).all()
     canon_ratings_map = {
         rating_key(row): row
-        for row in (await db.scalars(select(Rating).where(Rating.media_id == canonical_media_id))).all()
+        for row in (
+            await db.scalars(
+                select(Rating)
+                .where(Rating.media_id == canonical_media_id)
+                .execution_options(populate_existing=True)
+            )
+        ).all()
     }
     for d_rat in dup_ratings:
         c_rat = canon_ratings_map.get(rating_key(d_rat))
@@ -455,23 +599,42 @@ async def apply_relink(
         else:
             d_rat.media_id = canonical_media_id
 
-    # 4. Relink ListItem rows (preserving order; deduping same (list_id, season_number)).
-    dup_items = (await db.scalars(select(ListItem).where(ListItem.media_id == duplicate_media_id))).all()
-    canon_items = set(
-        (
-            await db.execute(
-                select(ListItem.list_id, ListItem.season_number).where(ListItem.media_id == canonical_media_id)
+    # 4. Relink ListItem rows, preserving notes when merging identical (list_id, season_number).
+    list_key = lambda item: (item.list_id, item.season_number)
+    dup_items = (
+        await db.scalars(
+            select(ListItem)
+            .where(ListItem.media_id == duplicate_media_id)
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    canon_items_map = {
+        list_key(row): row
+        for row in (
+            await db.scalars(
+                select(ListItem)
+                .where(ListItem.media_id == canonical_media_id)
+                .execution_options(populate_existing=True)
             )
         ).all()
-    )
+    }
     for item in dup_items:
-        if (item.list_id, item.season_number) in canon_items:
+        c_item = canon_items_map.get(list_key(item))
+        if c_item is not None:
+            if not _is_populated(c_item.notes) and _is_populated(item.notes):
+                c_item.notes = item.notes
             await db.delete(item)
         else:
             item.media_id = canonical_media_id
 
     # 5. Relink MediaFavorite rows.
-    dup_favs = (await db.scalars(select(MediaFavorite).where(MediaFavorite.media_id == duplicate_media_id))).all()
+    dup_favs = (
+        await db.scalars(
+            select(MediaFavorite)
+            .where(MediaFavorite.media_id == duplicate_media_id)
+            .execution_options(populate_existing=True)
+        )
+    ).all()
     canon_fav_users = set(
         (await db.scalars(select(MediaFavorite.user_id).where(MediaFavorite.media_id == canonical_media_id))).all()
     )
@@ -481,7 +644,7 @@ async def apply_relink(
         else:
             fav.media_id = canonical_media_id
 
-    # 6. Relink TrackingActivity, TrackingDeliveryJob, ProviderMatch, and missing MediaTranslation rows.
+    # 6. Relink TrackingActivity, non-dispatching TrackingDeliveryJob, ProviderMatch, MediaTranslation.
     await db.execute(
         update(TrackingActivity)
         .where(TrackingActivity.media_id == duplicate_media_id)
@@ -489,7 +652,10 @@ async def apply_relink(
     )
     jobs_res = await db.execute(
         update(TrackingDeliveryJob)
-        .where(TrackingDeliveryJob.media_id == duplicate_media_id)
+        .where(
+            TrackingDeliveryJob.media_id == duplicate_media_id,
+            TrackingDeliveryJob.state != 'dispatching',
+        )
         .values(media_id=canonical_media_id)
     )
     matches_res = await db.execute(

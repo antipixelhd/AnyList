@@ -66,10 +66,10 @@ def _is_inactive(attrs):
 def _is_mobile_only(attrs):
     if attrs.get('mobile_only') is True:
         return True
-    if attrs.get('platform_evidence'):
-        if mobile_only({'platforms': attrs['platform_evidence'], 'game_type': attrs.get('game_type')}):
-            return True
-    return mobile_only(attrs)
+    if attrs.get('mobile_only') is False:
+        return False
+    combined = [*(attrs.get('platforms') or ()), *(attrs.get('platform_evidence') or ())]
+    return bool(combined) and all(mobile_platform(p) for p in combined)
 
 
 def _has_inline_verified_parent(attrs):
@@ -83,7 +83,11 @@ def _has_inline_verified_parent(attrs):
 
 
 async def _verified_expansion_entity_ids(db, expansion_entities):
-    """Verify expansions have an independent, active parent work (matching search_candidate)."""
+    """Verify expansions have an independent, active parent work (matching search_candidate).
+
+    In catalogue ingestion (normalize_igdb), expansion relationships store:
+      source_id = expansion entity, target_id = base game entity.
+    """
     if not expansion_entities:
         return set()
     verified = {e.id for e in expansion_entities if _has_inline_verified_parent(e.attributes or {})}
@@ -92,23 +96,23 @@ async def _verified_expansion_entity_ids(db, expansion_entities):
         return verified
     parent_rows = (
         await db.execute(
-            select(CatalogueRelationship.target_id, CatalogueEntity.attributes)
-            .join(CatalogueEntity, CatalogueEntity.id == CatalogueRelationship.source_id)
+            select(CatalogueRelationship.source_id, CatalogueEntity.attributes)
+            .join(CatalogueEntity, CatalogueEntity.id == CatalogueRelationship.target_id)
             .where(
-                CatalogueRelationship.target_id.in_(remaining),
+                CatalogueRelationship.source_id.in_(remaining),
                 CatalogueRelationship.relation.in_(('expansion', 'dlc')),
                 CatalogueRelationship.attributes['source_active'].astext.is_distinct_from('false'),
                 CatalogueEntity.kind == 'game',
             )
         )
     ).all()
-    for target_id, parent_attrs in parent_rows:
+    for expansion_id, parent_attrs in parent_rows:
         pattrs = parent_attrs or {}
         if _is_inactive(pattrs) or _is_mobile_only(pattrs):
             continue
         pclass = pattrs.get('game_class') or 'game'
         if pclass in LOCAL_INDEPENDENT:
-            verified.add(target_id)
+            verified.add(expansion_id)
     return verified
 
 
@@ -219,7 +223,9 @@ def entity_to_raw(entity, igdb_id):
         if gid_str.isdigit():
             genres.append({'id': int(gid_str), 'name': g['name']})
     platforms = []
-    source_platforms = attrs.get('platform_evidence') or attrs.get('platforms') or []
+    # Prefer normalized attrs['platforms'] (which includes qualifying PC/console ports);
+    # fall back to platform_evidence only when normalized platforms are absent.
+    source_platforms = attrs.get('platforms') or attrs.get('platform_evidence') or []
     for p in source_platforms:
         if not isinstance(p, dict):
             continue
@@ -543,11 +549,83 @@ def _base_active_game_clauses(*, include_expansions=False):
     ]
 
 
+def build_game_text_branch_queries(term, *, is_broader=False):
+    """Build the exact indexed SQLAlchemy branch queries used by local game text search."""
+    q_clean = term.strip()
+    q_tokens = [tok for tok in normalized(q_clean).split() if len(tok) >= 2]
+    branches = []
+
+    # Branch 1: Exact case-insensitive title match (uses ix_catalogue_game_lower_name).
+    if not is_broader:
+        branches.append((
+            'exact',
+            select(CatalogueEntity, CatalogueIdentity.external_id)
+            .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+            .where(
+                CatalogueEntity.kind == 'game',
+                CatalogueIdentity.namespace == 'igdb.game',
+                func.lower(CatalogueEntity.name) == q_clean.casefold(),
+            )
+            .limit(100),
+        ))
+
+    # Branch 2: Indexed trigram title match (uses ix_catalogue_game_name_trgm).
+    trgm_patterns = []
+    if len(q_clean) >= 2:
+        trgm_patterns.append(f'%{q_clean}%')
+    if len(q_tokens) > 1:
+        longest = max(q_tokens, key=len)
+        if f'%{longest}%' not in trgm_patterns:
+            trgm_patterns.append(f'%{longest}%')
+        if f'%{q_tokens[0]}%' not in trgm_patterns:
+            trgm_patterns.append(f'%{q_tokens[0]}%')
+    elif q_tokens and f'%{q_tokens[0]}%' not in trgm_patterns:
+        trgm_patterns.append(f'%{q_tokens[0]}%')
+
+    rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
+    for idx, pat in enumerate(trgm_patterns[:2]):
+        branches.append((
+            f'trgm_{idx}',
+            select(CatalogueEntity, CatalogueIdentity.external_id)
+            .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+            .where(
+                CatalogueEntity.kind == 'game',
+                CatalogueIdentity.namespace == 'igdb.game',
+                CatalogueEntity.name.ilike(pat),
+            )
+            .order_by(rating_expr.desc(), CatalogueEntity.id.asc())
+            .limit(400),
+        ))
+
+    # Branch 3: Indexed partial alias trigram match (uses ix_catalogue_game_aliases_trgm).
+    alias_pat = f'%{q_tokens[0]}%' if q_tokens else f'%{q_clean}%'
+    alias_expr = (
+        func.coalesce(CatalogueEntity.attributes['former_names'].astext, '')
+        + ' '
+        + func.coalesce(CatalogueEntity.attributes['alternative_names'].astext, '')
+    )
+    branches.append((
+        'alias',
+        select(CatalogueEntity, CatalogueIdentity.external_id)
+        .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+        .where(
+            CatalogueEntity.kind == 'game',
+            CatalogueIdentity.namespace == 'igdb.game',
+            or_(
+                CatalogueEntity.attributes.has_key('former_names'),
+                CatalogueEntity.attributes.has_key('alternative_names'),
+            ),
+            alias_expr.ilike(alias_pat),
+        )
+        .limit(200),
+    ))
+    return branches
+
+
 async def _query_local_text_indexed(sessions, term, *, is_broader=False):
     """Run separate indexed branches (exact lower(name), pg_trgm name, partial alias pg_trgm)
     so PostgreSQL never falls back to a sequential scan and exact matches are never crowded out."""
-    q_clean = term.strip()
-    q_tokens = [tok for tok in normalized(q_clean).split() if len(tok) >= 2]
+    branches = build_game_text_branch_queries(term, is_broader=is_broader)
     results = []
     seen_entities = set()
 
@@ -558,80 +636,10 @@ async def _query_local_text_indexed(sessions, term, *, is_broader=False):
                 results.append((entity, ext_id))
 
     async with sessions() as db:
-        # Branch 1: Exact case-insensitive title match (uses ix_catalogue_game_lower_name).
-        if not is_broader:
-            exact_rows = (
-                await db.execute(
-                    select(CatalogueEntity, CatalogueIdentity.external_id)
-                    .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
-                    .where(
-                        CatalogueEntity.kind == 'game',
-                        CatalogueIdentity.namespace == 'igdb.game',
-                        func.lower(CatalogueEntity.name) == q_clean.casefold(),
-                    )
-                    .limit(100)
-                )
-            ).all()
-            _add(exact_rows)
-
-        # Branch 2: Indexed trigram title match (uses ix_catalogue_game_name_trgm).
-        # Prefer full phrase first so common leading words ("Project") cannot evict "Project Nova".
-        trgm_patterns = []
-        if len(q_clean) >= 2:
-            trgm_patterns.append(f'%{q_clean}%')
-        if len(q_tokens) > 1:
-            longest = max(q_tokens, key=len)
-            if f'%{longest}%' not in trgm_patterns:
-                trgm_patterns.append(f'%{longest}%')
-            if f'%{q_tokens[0]}%' not in trgm_patterns:
-                trgm_patterns.append(f'%{q_tokens[0]}%')
-        elif q_tokens and f'%{q_tokens[0]}%' not in trgm_patterns:
-            trgm_patterns.append(f'%{q_tokens[0]}%')
-
-        rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
-        for pat in trgm_patterns[:2]:
-            name_rows = (
-                await db.execute(
-                    select(CatalogueEntity, CatalogueIdentity.external_id)
-                    .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
-                    .where(
-                        CatalogueEntity.kind == 'game',
-                        CatalogueIdentity.namespace == 'igdb.game',
-                        CatalogueEntity.name.ilike(pat),
-                    )
-                    .order_by(rating_expr.desc(), CatalogueEntity.id.asc())
-                    .limit(400)
-                )
-            ).all()
-            _add(name_rows)
-            if len(results) >= 400:
-                break
-
-        # Branch 3: Indexed partial alias trigram match (uses ix_catalogue_game_aliases_trgm,
-        # scanning ONLY rows that actually carry former_names or alternative_names).
-        alias_pat = f'%{q_tokens[0]}%' if q_tokens else f'%{q_clean}%'
-        alias_expr = (
-            func.coalesce(CatalogueEntity.attributes['former_names'].astext, '')
-            + ' '
-            + func.coalesce(CatalogueEntity.attributes['alternative_names'].astext, '')
-        )
-        alias_rows = (
-            await db.execute(
-                select(CatalogueEntity, CatalogueIdentity.external_id)
-                .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
-                .where(
-                    CatalogueEntity.kind == 'game',
-                    CatalogueIdentity.namespace == 'igdb.game',
-                    or_(
-                        CatalogueEntity.attributes.has_key('former_names'),
-                        CatalogueEntity.attributes.has_key('alternative_names'),
-                    ),
-                    alias_expr.ilike(alias_pat),
-                )
-                .limit(200)
-            )
-        ).all()
-        _add(alias_rows)
+        for name, stmt in branches:
+            if name.startswith('trgm_') and name != 'trgm_0' and len(results) >= 400:
+                continue
+            _add((await db.execute(stmt)).all())
 
         # Verify expansion parents in one batch query.
         exp_entities = [e for e, _ in results if (e.attributes or {}).get('game_class') == 'expansion']

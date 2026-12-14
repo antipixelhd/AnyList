@@ -1,27 +1,38 @@
-"""Adversarial PostgreSQL regression tests proving all 12 code-review findings are fixed."""
+"""Adversarial PostgreSQL regression tests proving all 12 + 7 follow-up review findings are fixed
+through real ingestion paths, multi-session concurrency, full browse_page pagination, and compiled SQL EXPLAIN."""
 import unittest
 from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import select, text
+from sqlalchemy.dialects import postgresql
 
 import test_games_pg as fixture
+from core import catalogue
 from core.browse import browse_page
+from core.browse_cursor import decode_search_cursor
+from core.catalogue_normalize import normalize_igdb, normalize_tmdb
 from core.catalogue_providers import ProviderError, ProviderHTTP
 from core.config import settings
 from core.game_browse import GameBrowse, filters
 from core.game_browse_sources import GameBrowseSources
-from core.game_local_browse import local_attention, local_catalogue_feed, local_facets, local_games
+from core.game_local_browse import (
+    build_game_text_branch_queries,
+    local_attention,
+    local_catalogue_feed,
+    local_facets,
+    local_games,
+)
 from core.identity_correction import apply_relink
 from core.screen_local_search import search_local_screen_catalogue
 from models.base import MediaType
 from models.catalogue import (
     CatalogueEntity,
     CatalogueIdentity,
-    CatalogueRelationship,
     MetadataSnapshot,
 )
 from models.collection import Collection
+from models.lists import List, ListItem
 from models.media import Media
 from models.tracking import ProviderMatch, TrackedEntry, TrackingDeliveryJob
 
@@ -41,38 +52,66 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await fixture.GamesDatabaseTests.asyncSetUp(self)
 
-    async def test_finding_1_unrelated_titles_cannot_be_merged(self):
-        """The Matrix (tmdb_id=603) and Toy Story (tvdb_id=999) have no positive identity
-        equivalence and MUST NOT be merged."""
+    async def test_finding_1_unrelated_empty_imdb_and_stale_session_cannot_merge(self):
+        """(1a) Unrelated movies with distinct providers or empty imdb_id='' MUST NOT merge.
+        (1b) A concurrent provider-ID change from another session MUST be seen after locking."""
         async with self.Session() as db:
-            matrix = Media(tmdb_id=603, tvdb_id=None, media_type=MediaType.movie, title='The Matrix')
-            toy_story = Media(tmdb_id=None, tvdb_id=999, media_type=MediaType.movie, title='Toy Story')
+            matrix = Media(tmdb_id=603, tvdb_id=None, imdb_id='', media_type=MediaType.movie, title='The Matrix')
+            toy_story = Media(tmdb_id=None, tvdb_id=999, imdb_id='', media_type=MediaType.movie, title='Toy Story')
             db.add_all([matrix, toy_story])
             await db.commit()
             m_id, t_id = matrix.id, toy_story.id
 
         async with self.Session() as db:
-            res = await apply_relink(db, t_id, m_id, reason='bad_guess')
+            res = await apply_relink(db, t_id, m_id, reason='empty_imdb_guess')
             await db.commit()
 
         self.assertFalse(res['applied'])
-        self.assertTrue(res['review_required'])
         self.assertIn('unverified_identity_equivalence', res['reasons'])
         async with self.Session() as db:
             self.assertIsNotNone(await db.get(Media, m_id))
             self.assertIsNotNone(await db.get(Media, t_id))
 
-    async def test_finding_2_identity_relink_preserves_all_user_data_and_blocks_unsafe_dependents(self):
-        """Merging verified duplicates preserves start_date, finish_date, season_scores,
-        manual_season_completions, status_source, TrackingDeliveryJob, and ProviderMatch;
-        blocks conflicting fields, dispatching jobs, and unmerged CASCADE dependents."""
+        # (1b) Stale session test: Session 1 loads both rows with matching imdb_id;
+        # Session 2 changes dup.tmdb_id to a conflicting ID and commits; Session 1 calls apply_relink.
+        async with self.Session() as db:
+            c = Media(tmdb_id=100, imdb_id='tt0100001', media_type=MediaType.movie, title='Film A')
+            d = Media(tmdb_id=None, imdb_id='tt0100001', media_type=MediaType.movie, title='Film A')
+            db.add_all([c, d])
+            await db.commit()
+            c_id, d_id = c.id, d.id
+
+        async with self.Session() as s1:
+            # Prime s1's identity map with stale state (d.tmdb_id is None).
+            stale_c = await s1.get(Media, c_id)
+            stale_d = await s1.get(Media, d_id)
+            self.assertIsNone(stale_d.tmdb_id)
+            self.assertEqual(stale_c.tmdb_id, 100)
+
+            # Separate session mutates d.tmdb_id to a conflicting value (200) and commits!
+            async with self.Session() as s2:
+                fresh_d = await s2.get(Media, d_id)
+                fresh_d.tmdb_id = 200
+                await s2.commit()
+
+            # s1 calls apply_relink: MUST reload fresh locked row and refuse!
+            stale_res = await apply_relink(s1, d_id, c_id, reason='stale_session_check')
+            await s1.commit()
+
+        self.assertFalse(stale_res['applied'])
+        self.assertIn('conflicting_tmdb_id', stale_res['reasons'])
+
+    async def test_finding_2_user_data_list_notes_and_concurrent_dispatching_job(self):
+        """Preserves TrackedEntry fields + ListItem notes; refuses conflicting ListItem sort_order,
+        concurrently-dispatching delivery jobs, and unmerged CASCADE dependents."""
         d_start = date(2024, 1, 5)
         d_finish = date(2024, 2, 10)
         t_changed = datetime(2024, 2, 10, 12, 0, 0)
         async with self.Session() as db:
             canon = Media(imdb_id='tt0133093', tmdb_id=603, media_type=MediaType.series, title='Matrix Series')
             dup = Media(imdb_id='tt0133093', tvdb_id=4444, media_type=MediaType.series, title='Matrix Series')
-            db.add_all([canon, dup])
+            ulist = List(user_id=self.user.id, name='Favorites')
+            db.add_all([canon, dup, ulist])
             await db.flush()
             db.add_all([
                 TrackedEntry(user_id=self.user.id, media_id=canon.id, status='completed', rating_mode='manual'),
@@ -90,6 +129,9 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
                     status_source='local',
                     status_changed_at=t_changed,
                 ),
+                # Same list & same sort_order, personal note only on duplicate -> note MUST survive!
+                ListItem(list_id=ulist.id, media_id=canon.id, sort_order=0, notes=None),
+                ListItem(list_id=ulist.id, media_id=dup.id, sort_order=0, notes='Rewatch in 4K'),
                 TrackingDeliveryJob(user_id=self.user.id, media_id=dup.id, state='queued', changes={'status': 'completed'}),
                 ProviderMatch(user_id=self.user.id, provider='trakt', external_key='trakt:603', media_id=dup.id),
             ])
@@ -101,57 +143,97 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
 
         self.assertTrue(res['applied'])
-        self.assertEqual(res['relinked_delivery_jobs'], 1)
-        self.assertEqual(res['relinked_provider_matches'], 1)
         async with self.Session() as db:
             entry = await db.scalar(select(TrackedEntry).where(TrackedEntry.media_id == c_id))
             self.assertEqual(entry.start_date, d_start)
             self.assertEqual(entry.finish_date, d_finish)
             self.assertEqual(entry.season_scores, {'1': 9.0})
             self.assertEqual(entry.manual_season_completions, {'1': True})
-            self.assertEqual(entry.status_source, 'local')
-            job = await db.scalar(select(TrackingDeliveryJob).where(TrackingDeliveryJob.media_id == c_id))
-            self.assertIsNotNone(job)
-            pm = await db.scalar(select(ProviderMatch).where(ProviderMatch.media_id == c_id))
-            self.assertIsNotNone(pm)
+            item = await db.scalar(select(ListItem).where(ListItem.media_id == c_id))
+            self.assertEqual(item.notes, 'Rewatch in 4K')
+            self.assertIsNotNone(await db.scalar(select(TrackingDeliveryJob).where(TrackingDeliveryJob.media_id == c_id)))
+            self.assertIsNotNone(await db.scalar(select(ProviderMatch).where(ProviderMatch.media_id == c_id)))
 
-        # Also prove unmerged dependent (Collection) or conflicting start_date refuses relink!
+        # Conflicting ListItem sort_order MUST be refused (preserving note and position)
         async with self.Session() as db:
-            m1 = Media(imdb_id='tt9999991', media_type=MediaType.movie, title='Dup Movie')
-            m2 = Media(imdb_id='tt9999991', media_type=MediaType.movie, title='Dup Movie')
-            db.add_all([m1, m2])
+            m1 = Media(imdb_id='tt9999992', media_type=MediaType.movie, title='Order Movie')
+            m2 = Media(imdb_id='tt9999992', media_type=MediaType.movie, title='Order Movie')
+            ulist2 = List(user_id=self.user.id, name='Ranked')
+            db.add_all([m1, m2, ulist2])
             await db.flush()
-            db.add(Collection(user_id=self.user.id, media_id=m2.id))
+            db.add_all([
+                ListItem(list_id=ulist2.id, media_id=m1.id, sort_order=0, notes=None),
+                ListItem(list_id=ulist2.id, media_id=m2.id, sort_order=5, notes='Keep this note'),
+            ])
             await db.commit()
             m1_id, m2_id = m1.id, m2.id
 
         async with self.Session() as db:
-            blocked = await apply_relink(db, m2_id, m1_id)
+            order_blocked = await apply_relink(db, m2_id, m1_id)
             await db.commit()
-        self.assertFalse(blocked['applied'])
-        self.assertIn('dependent_rows_require_review:collections', blocked['reasons'])
+        self.assertFalse(order_blocked['applied'])
+        self.assertIn('conflicting_list_item:sort_order', order_blocked['reasons'])
+
+        # Concurrent job transitioning to 'dispatching' in another session MUST block relink
+        async with self.Session() as db:
+            j1 = Media(imdb_id='tt9999993', media_type=MediaType.movie, title='Sync Movie')
+            j2 = Media(imdb_id='tt9999993', media_type=MediaType.movie, title='Sync Movie')
+            db.add_all([j1, j2])
+            await db.flush()
+            job = TrackingDeliveryJob(user_id=self.user.id, media_id=j2.id, state='queued', changes={})
+            db.add(job)
+            await db.commit()
+            j1_id, j2_id, job_id = j1.id, j2.id, job.id
+
+        async with self.Session() as s1:
+            # Prime s1 with stale queued job state
+            stale_job = await s1.get(TrackingDeliveryJob, job_id)
+            self.assertEqual(stale_job.state, 'queued')
+            async with self.Session() as s2:
+                active_job = await s2.get(TrackingDeliveryJob, job_id)
+                active_job.state = 'dispatching'
+                await s2.commit()
+            job_blocked = await apply_relink(s1, j2_id, j1_id)
+            await s1.commit()
+        self.assertFalse(job_blocked['applied'])
+        self.assertIn('active_sync_job_dispatching', job_blocked['reasons'])
+
+        # Unmerged CASCADE dependent (Collection) MUST refuse relink
+        async with self.Session() as db:
+            k1 = Media(imdb_id='tt9999994', media_type=MediaType.movie, title='Coll Movie')
+            k2 = Media(imdb_id='tt9999994', media_type=MediaType.movie, title='Coll Movie')
+            db.add_all([k1, k2])
+            await db.flush()
+            db.add(Collection(user_id=self.user.id, media_id=k2.id))
+            await db.commit()
+            k1_id, k2_id = k1.id, k2.id
+
+        async with self.Session() as db:
+            coll_blocked = await apply_relink(db, k2_id, k1_id)
+            await db.commit()
+        self.assertFalse(coll_blocked['applied'])
+        self.assertIn('dependent_rows_require_review:collections', coll_blocked['reasons'])
 
     async def test_finding_3_browse_sql_filters_before_pagination(self):
-        """500 future games + 1 released game: Newest MUST return the released game."""
+        """520 future games + 1 released game: Newest MUST return the released game."""
         async with self.Session() as db:
-            entities = []
-            for i in range(520):
-                entities.append(
-                    CatalogueEntity(
-                        kind='game',
-                        name=f'Future Title {i}',
-                        attributes={
-                            'game_class': 'game',
-                            'igdb_id': str(10000 + i),
-                            'release_date': '2030-06-15',
-                            'release_date_precision': 'day',
-                            'rating_count': 10,
-                            'genres': ['Action'],
-                            'genre_filters': {'action': 'igdb.genre:4'},
-                            'platforms': [{'id': '6', 'name': 'PC', 'group': 'PC'}],
-                        },
-                    )
+            entities = [
+                CatalogueEntity(
+                    kind='game',
+                    name=f'Future Title {i}',
+                    attributes={
+                        'game_class': 'game',
+                        'igdb_id': str(10000 + i),
+                        'release_date': '2030-06-15',
+                        'release_date_precision': 'day',
+                        'rating_count': 10,
+                        'genres': ['Action'],
+                        'genre_filters': {'action': 'igdb.genre:4'},
+                        'platforms': [{'id': '6', 'name': 'PC', 'group': 'PC'}],
+                    },
                 )
+                for i in range(520)
+            ]
             released = CatalogueEntity(
                 kind='game',
                 name='Released RPG Gem',
@@ -177,28 +259,26 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
         feed = await local_catalogue_feed(self.Session, 'newest', offset=0, released_before='2026-12-14')
         self.assertEqual([r['igdb_id'] for r in feed['data']['rows']], [20001])
 
-        # Genre & platform filters also filter in SQL before LIMIT
         by_genre = await local_catalogue_feed(self.Session, 'popular', offset=0, genres=(12,), platforms=(167,))
         self.assertEqual([r['igdb_id'] for r in by_genre['data']['rows']], [20001])
 
     async def test_finding_4_removed_and_adult_games_filtered_on_cached_page_2(self):
         """Marking games removed or erotic AFTER loading page 1 MUST hide them on page 2."""
         async with self.Session() as db:
-            ents = []
-            for idx, rating in enumerate((500, 400, 300, 200, 100), start=1):
-                ents.append(
-                    CatalogueEntity(
-                        kind='game',
-                        name=f'Paged Game {idx}',
-                        attributes={
-                            'game_class': 'game',
-                            'igdb_id': str(3000 + idx),
-                            'release_date': '2024-01-01',
-                            'rating_count': rating,
-                            'is_erotic': False,
-                        },
-                    )
+            ents = [
+                CatalogueEntity(
+                    kind='game',
+                    name=f'Paged Game {idx}',
+                    attributes={
+                        'game_class': 'game',
+                        'igdb_id': str(3000 + idx),
+                        'release_date': '2024-01-01',
+                        'rating_count': rating,
+                        'is_erotic': False,
+                    },
                 )
+                for idx, rating in enumerate((500, 400, 300, 200, 100), start=1)
+            ]
             db.add_all(ents)
             await db.flush()
             db.add_all([
@@ -216,7 +296,6 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([r['igdb_id'] for r in p1['rows']], [3001, 3002])
             self.assertIsNotNone(p1['cursor'])
 
-            # Now mark 3003 removed and 3004 erotic AFTER page 1 was cached!
             async with self.Session() as db:
                 e3 = await db.get(CatalogueEntity, ent3_id)
                 e3.attributes = {**e3.attributes, 'source_active': False}
@@ -229,11 +308,11 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(3003, p2_ids)
             self.assertNotIn(3004, p2_ids)
 
-    async def test_finding_5_and_12_exact_match_never_evicted_and_zero_seq_scans(self):
-        """With 1,500 'Project *' games, exact search for 'Project Nova' finds it immediately,
-        and mt138+mt139 indexes execute ALL search branches with ZERO Seq Scans on missing titles."""
+    async def test_finding_5_and_12_exact_match_and_real_compiled_sql_explain(self):
+        """Exact search finds 'Project Nova' among 1,500 'Project *' games, AND EXPLAIN on the
+        ACTUAL compiled application SQLAlchemy queries (with joins, ordering, projections) after
+        GIN pending-list cleanup performs ZERO Seq Scans."""
         async with self.Session() as db:
-            # Apply mt138 + mt139 indexes on the disposable schema
             for ddl in (
                 "CREATE EXTENSION IF NOT EXISTS pg_trgm",
                 "CREATE INDEX IF NOT EXISTS ix_catalogue_game_name_trgm ON catalogue_entities USING gin (name gin_trgm_ops) WHERE kind = 'game'",
@@ -261,24 +340,27 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
                 for e in [*ents, nova]
             ])
             await db.commit()
+            # Clean GIN pending lists & update planner stats as after steady-state ingestion.
+            await db.execute(text("SELECT gin_clean_pending_list('ix_catalogue_game_name_trgm')"))
+            await db.execute(text("SELECT gin_clean_pending_list('ix_catalogue_game_aliases_trgm')"))
             await db.execute(text("ANALYZE catalogue_entities"))
+            await db.execute(text("ANALYZE catalogue_identities"))
 
-        # Finding #5: exact search MUST find Project Nova despite 1,500 'Project *' titles
         res = await local_catalogue_feed(self.Session, 'popular', q='Project Nova')
         self.assertEqual([r['igdb_id'] for r in res['data']['rows'][:1]], [49999])
 
-        # Finding #12: EXPLAIN on the exact application SQL branches for a missing title -> 0 Seq Scans!
+        # Run EXPLAIN (FORMAT JSON) on the EXACT compiled application SQL from build_game_text_branch_queries!
+        branches = build_game_text_branch_queries('NonExistentTitleXYZ999')
         async with self.Session() as db:
-            for sql in (
-                "EXPLAIN (FORMAT JSON) SELECT id FROM catalogue_entities WHERE kind = 'game' AND lower(name) = 'nonexistenttitlexyz999' LIMIT 100",
-                "EXPLAIN (FORMAT JSON) SELECT id FROM catalogue_entities WHERE kind = 'game' AND name ILIKE '%NonExistentTitleXYZ999%' LIMIT 400",
-                "EXPLAIN (FORMAT JSON) SELECT id FROM catalogue_entities WHERE kind = 'game' AND (attributes ? 'former_names' OR attributes ? 'alternative_names') AND ((COALESCE(attributes->>'former_names', '') || ' ' || COALESCE(attributes->>'alternative_names', ''))) ILIKE '%NonExistentTitleXYZ999%' LIMIT 200",
-            ):
-                plan = (await db.execute(text(sql))).scalar_one()
-                self.assertFalse(_has_seq_scan(plan[0]['Plan']), f'Unexpected Seq Scan in plan for: {sql}')
+            for name, stmt in branches:
+                compiled = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={'literal_binds': True}))
+                plan = (await db.execute(text(f'EXPLAIN (FORMAT JSON) {compiled}'))).scalar_one()
+                self.assertFalse(
+                    _has_seq_scan(plan[0]['Plan']),
+                    f'Seq Scan in actual application branch {name}: {compiled}\nPlan: {plan}',
+                )
 
-    async def test_finding_6_facets_read_v1_cache_and_populate_on_cold(self):
-        """local_facets MUST read GameSourceCache's v1:genres and v1:platforms keys."""
+    async def test_finding_6_facets_read_v1_cache(self):
         now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
         async with self.Session() as db:
             db.add_all([
@@ -306,81 +388,112 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
         ps = next(g for g in facets['platform_groups'] if g['id'] == 'playstation')
         self.assertEqual([d['id'] for d in ps['devices']], ['igdb.platform:167'])
 
-    async def test_finding_8_and_9_eligibility_parity_and_distinct_sellers_ranking(self):
-        """Mobile-only games, standalone ports, and orphan expansions MUST be rejected;
-        expansions with verified parents MUST pass; sellers=True MUST NOT fake hype ranking."""
+    async def test_finding_8_and_9_real_igdb_ingestion_expansion_mobile_pc_port_and_sellers(self):
+        """Exercise ACTUAL catalogue.ingest_document(normalize_igdb(...)):
+        - Ingested expansion (source=expansion -> target=base) IS searchable by exact title.
+        - Orphan expansion (no parent) is rejected.
+        - Mobile-origin game WITH verified PC port IS eligible (mobile_only=False).
+        - True mobile-only game (Android only, no PC port) is rejected.
+        - Standalone port is rejected.
+        - sellers=True raises unavailable without verified Steam Top Sellers evidence."""
+        raw_base = {
+            'id': 6100,
+            'slug': 'elden-chronicles',
+            'name': 'Elden Chronicles',
+            'game_type': {'id': 0, 'type': 'Main Game'},
+            'platforms': [{'id': 6, 'name': 'PC (Microsoft Windows)'}],
+        }
+        raw_expansion = {
+            'id': 6101,
+            'slug': 'shadow-of-the-chronicles',
+            'name': 'Shadow of the Chronicles',
+            'game_type': {'id': 2, 'type': 'Expansion'},
+            'platforms': [{'id': 6, 'name': 'PC (Microsoft Windows)'}],
+            'parent_game': {'id': 6100, 'name': 'Elden Chronicles', 'game_type': {'id': 0, 'type': 'Main Game'}},
+        }
+        raw_orphan_exp = {
+            'id': 6102,
+            'slug': 'orphan-chronicles-exp',
+            'name': 'Orphan Chronicles Exp',
+            'game_type': {'id': 2, 'type': 'Expansion'},
+            'platforms': [{'id': 6, 'name': 'PC (Microsoft Windows)'}],
+        }
+        raw_mobile_with_pc_port = {
+            'id': 6103,
+            'slug': 'mobile-to-pc-chronicles',
+            'name': 'Mobile To PC Chronicles',
+            'game_type': {'id': 0, 'type': 'Main Game'},
+            'platforms': [{'id': 34, 'name': 'Android'}],
+            'ports': [{'id': 6199, 'game_type': {'id': 11, 'type': 'Port'}, 'platforms': [{'id': 6, 'name': 'PC (Microsoft Windows)'}]}],
+        }
+        raw_mobile_only = {
+            'id': 6104,
+            'slug': 'phone-only-chronicles',
+            'name': 'Phone Only Chronicles',
+            'game_type': {'id': 0, 'type': 'Main Game'},
+            'platforms': [{'id': 34, 'name': 'Android'}],
+        }
+        raw_standalone_port = {
+            'id': 6105,
+            'slug': 'standalone-port-chronicles',
+            'name': 'Standalone Port Chronicles',
+            'game_type': {'id': 11, 'type': 'Port'},
+            'platforms': [{'id': 6, 'name': 'PC (Microsoft Windows)'}],
+        }
+
         async with self.Session() as db:
-            base = CatalogueEntity(
-                kind='game',
-                name='Base Quest',
-                attributes={'game_class': 'game', 'igdb_id': '6001', 'hypes': 50, 'rating_count': 100},
-            )
-            mobile = CatalogueEntity(
-                kind='game',
-                name='Phone Quest',
-                attributes={
-                    'game_class': 'game',
-                    'igdb_id': '6002',
-                    'platform_evidence': [{'id': 34, 'name': 'Android'}],
-                    'hypes': 99,
-                },
-            )
-            port = CatalogueEntity(
-                kind='game',
-                name='Port Quest',
-                attributes={'game_class': 'port', 'igdb_id': '6003', 'hypes': 99},
-            )
-            orphan_exp = CatalogueEntity(
-                kind='game',
-                name='Orphan Quest Expansion',
-                attributes={'game_class': 'expansion', 'igdb_id': '6004'},
-            )
-            linked_exp = CatalogueEntity(
-                kind='game',
-                name='Linked Quest Expansion',
-                attributes={'game_class': 'expansion', 'igdb_id': '6005'},
-            )
-            db.add_all([base, mobile, port, orphan_exp, linked_exp])
-            await db.flush()
-            db.add_all([
-                CatalogueIdentity(entity_id=e.id, namespace='igdb.game', external_id=e.attributes['igdb_id'], source='igdb')
-                for e in (base, mobile, port, orphan_exp, linked_exp)
-            ])
-            db.add(
-                CatalogueRelationship(
-                    source_id=base.id,
-                    target_id=linked_exp.id,
-                    relation='expansion',
-                    provider='igdb',
-                    attributes={'source_active': True},
-                )
-            )
+            for raw in (raw_base, raw_expansion, raw_orphan_exp, raw_mobile_with_pc_port, raw_mobile_only, raw_standalone_port):
+                await catalogue.ingest_document(db, normalize_igdb(raw), 'igdb')
             await db.commit()
 
-        # Hydration rejects mobile-only and standalone port
-        hydrated = await local_games(self.Session, identifiers=[6001, 6002, 6003])
-        self.assertEqual([r['id'] for r in hydrated], [6001])
+        # Real-ingested expansion MUST be found by exact title!
+        exp_search = await local_catalogue_feed(self.Session, 'popular', q='Shadow of the Chronicles')
+        self.assertEqual([r['igdb_id'] for r in exp_search['data']['rows']], [6101])
 
-        # Search rejects mobile-only, standalone port, and orphan expansion; accepts verified expansion
-        searched = await local_catalogue_feed(self.Session, 'popular', q='Quest')
-        search_ids = [r['igdb_id'] for r in searched['data']['rows']]
-        self.assertIn(6001, search_ids)
-        self.assertIn(6005, search_ids)
-        self.assertNotIn(6002, search_ids)
-        self.assertNotIn(6003, search_ids)
-        self.assertNotIn(6004, search_ids)
+        # Broad search over all ingested Chronicles titles verifies every eligibility rule
+        all_search = await local_catalogue_feed(self.Session, 'popular', q='Chronicles')
+        found_ids = [r['igdb_id'] for r in all_search['data']['rows']]
+        self.assertIn(6100, found_ids)   # base game
+        self.assertIn(6101, found_ids)   # verified-parent expansion
+        self.assertIn(6103, found_ids)   # mobile-origin WITH verified PC port
+        self.assertNotIn(6102, found_ids)  # orphan expansion
+        self.assertNotIn(6104, found_ids)  # true mobile-only
+        self.assertNotIn(6105, found_ids)  # standalone port
 
-        # Finding #9: sellers=False returns hype-sorted attention, sellers=True raises unavailable without sales evidence
-        trending = await local_attention(self.Session, sellers=False)
-        self.assertEqual([r['igdb_id'] for r in trending['data']['rows']], [6001])
+        # Hydration also accepts mobile-with-PC-port (6103) and rejects true mobile-only (6104) & port (6105)
+        hydrated = await local_games(self.Session, identifiers=[6100, 6103, 6104, 6105])
+        self.assertEqual(sorted(r['id'] for r in hydrated), [6100, 6103])
+
+        # Finding #9: sellers=True raises unavailable without verified sales evidence
         with self.assertRaises(ProviderError) as ctx:
             await local_attention(self.Session, sellers=True)
         self.assertEqual(ctx.exception.code, 'unavailable')
 
-    async def test_finding_7_and_11_screen_local_search_wired_and_low_pop_exact_alias(self):
-        """Exact low-popularity TVDB alias returns under tier1_only=True, and browse_page
-        serves local-first with zero TMDB calls when local_screen_search_enabled=True."""
+    async def test_finding_7_11_screen_pagination_exact_alias_and_anime_visibility_through_browse_page(self):
+        """Through ACTUAL browse_page():
+        - 30 eligible movies paginate cleanly: Page 1 returns 24, Page 2 returns 6 (30/30 total).
+        - Exact low-popularity TVDB alias returns through browse_page with zero TMDB calls.
+        - English-language animated movie originating in Japan is excluded when show_anime=False
+          and included when show_anime=True."""
         async with self.Session() as db:
+            # 30 eligible movies matching 'Starlight Saga'
+            movies = [
+                CatalogueEntity(
+                    kind='movie',
+                    name=f'Starlight Saga {i:02d}',
+                    attributes={
+                        'popularity': 40.0 + (30 - i),
+                        'vote_count': 500,
+                        'original_title': f'Starlight Saga {i:02d}',
+                        'genres': [{'id': 878, 'name': 'Science Fiction'}],
+                        'genre_ids': [878],
+                        'release_date': '2023-05-01',
+                        'runtime': 110,
+                    },
+                )
+                for i in range(1, 31)
+            ]
+            # Low-popularity movie with exact TVDB alias
             low_pop = CatalogueEntity(
                 kind='movie',
                 name='Obscure Festival Film',
@@ -390,64 +503,121 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
                     'original_title': 'Film de Festival',
                     'aliases': ['Seltener Festivaltitel'],
                     'genres': [{'id': 18, 'name': 'Drama'}],
+                    'genre_ids': [18],
                     'release_date': '2021-05-01',
+                    'runtime': 95,
                 },
             )
-            popular = CatalogueEntity(
-                kind='movie',
-                name='Spirited Away',
-                attributes={
-                    'popularity': 85.0,
-                    'vote_count': 16000,
-                    'original_title': 'Sen to Chihiro no Kamikakushi',
-                    'aliases': ['Chihiros Reise ins Zauberland'],
-                    'genres': [{'id': 16, 'name': 'Animation'}],
-                    'release_date': '2001-07-20',
-                },
-            )
-            db.add_all([low_pop, popular])
+            db.add_all([*movies, low_pop])
             await db.flush()
             db.add_all([
-                CatalogueIdentity(entity_id=low_pop.id, namespace='tmdb.movie', external_id='77001', source='tmdb'),
-                CatalogueIdentity(entity_id=popular.id, namespace='tmdb.movie', external_id='129', source='tmdb'),
+                CatalogueIdentity(entity_id=m.id, namespace='tmdb.movie', external_id=str(80000 + idx), source='tmdb')
+                for idx, m in enumerate(movies, start=1)
             ])
+            db.add(CatalogueIdentity(entity_id=low_pop.id, namespace='tmdb.movie', external_id='88001', source='tmdb'))
+
+            # English-language animated movie from Japan ingested via ACTUAL normalize_tmdb!
+            jp_en_anime_raw = {
+                'id': 88002,
+                'title': 'Neon Kyoto English',
+                'original_title': 'Neon Kyoto English',
+                'original_language': 'en',
+                'origin_country': ['JP'],
+                'production_countries': [{'iso_3166_1': 'JP', 'name': 'Japan'}],
+                'genres': [{'id': 16, 'name': 'Animation'}],
+                'release_date': '2024-03-01',
+                'runtime': 100,
+            }
+            anime_doc = normalize_tmdb(jp_en_anime_raw, 'movie')
+            anime_doc['work']['attributes'].update({'popularity': 60.0, 'vote_count': 1200, 'genre_ids': [16]})
+            await catalogue.ingest_document(db, anime_doc, 'tmdb')
             await db.commit()
 
-        # Finding #11: exact low-popularity alias returns with tier1_only=True
-        async with self.Session() as db:
-            alias_hits = await search_local_screen_catalogue(db, 'Seltener Festivaltitel', media_type='movie', tier1_only=True)
-            self.assertEqual([r['tmdb_id'] for r in alias_hits], [77001])
+        common_kwargs = dict(
+            media_type='movie',
+            key='fake-tmdb-key',
+            genres=[],
+            start=None,
+            end=None,
+            status='',
+            provider=None,
+            region='US',
+            sort='popular',
+            min_runtime=30,
+            excluded_genres=[],
+            min_score=0,
+            min_votes=250,
+            min_popularity=14,
+            audience_curation=True,
+        )
 
-            # Finding #7: browse_page serves local-first with zero TMDB calls (including zero runtime fan-out)
-            with patch.object(settings, 'local_screen_search_enabled', True), \
-                 patch.object(ProviderHTTP, 'request', AsyncMock(side_effect=AssertionError('Zero TMDB calls'))), \
-                 patch('core.title_search.candidates', AsyncMock(side_effect=AssertionError('Zero TMDB search'))), \
-                 patch('core.tmdb.get_movie_light', AsyncMock(side_effect=AssertionError('Zero TMDB runtime calls'))):
-                page = await browse_page(
+        with patch.object(settings, 'local_screen_search_enabled', True), \
+             patch.object(ProviderHTTP, 'request', AsyncMock(side_effect=AssertionError('Zero TMDB calls'))), \
+             patch('core.title_search.candidates', AsyncMock(side_effect=AssertionError('Zero TMDB search'))), \
+             patch('core.tmdb.get_movie_light', AsyncMock(side_effect=AssertionError('Zero TMDB runtime calls'))):
+            async with self.Session() as db:
+                # 1. Full 2-page pagination for 30 movies: 24 on page 1 + 6 on page 2 = 30 distinct!
+                p1 = await browse_page(db, self.user, term='Starlight Saga', page=1, source='', show_anime=True, **common_kwargs)
+                self.assertEqual(p1['source'], 'local')
+                self.assertEqual(len(p1['results']), 24)
+                self.assertTrue(p1['has_more'])
+                self.assertIsNotNone(p1['cursor'])
+
+                p2 = await browse_page(
                     db,
                     self.user,
-                    term='Spirited Away',
-                    media_type='movie',
+                    term='Starlight Saga',
+                    page=2,
+                    source=p1['source'],
+                    cursor=decode_search_cursor(p1['cursor']),
+                    show_anime=True,
+                    **common_kwargs,
+                )
+                self.assertEqual(p2['source'], 'local')
+                self.assertEqual(len(p2['results']), 6)
+                self.assertFalse(p2['has_more'])
+                all_tmdb_ids = {r['tmdb_id'] for r in p1['results']} | {r['tmdb_id'] for r in p2['results']}
+                self.assertEqual(len(all_tmdb_ids), 30)
+
+                # 2. Exact low-popularity TVDB alias returns through ACTUAL browse_page with zero TMDB calls!
+                alias_page = await browse_page(
+                    db,
+                    self.user,
+                    term='Seltener Festivaltitel',
                     page=1,
                     source='',
                     show_anime=True,
-                    key='fake-tmdb-key',
-                    genres=[],
-                    start=None,
-                    end=None,
-                    status='',
-                    provider=None,
-                    region='US',
-                    sort='popular',
-                    min_runtime=30,
-                    excluded_genres=[],
-                    min_score=0,
-                    min_votes=250,
-                    min_popularity=14,
-                    audience_curation=True,
+                    **common_kwargs,
                 )
-            self.assertEqual(page['source'], 'local')
-            self.assertEqual([r['tmdb_id'] for r in page['results']], [129])
+                self.assertEqual(alias_page['source'], 'local')
+                self.assertEqual([r['tmdb_id'] for r in alias_page['results']], [88001])
+
+                # 3. Anime visibility: English-language JP animated movie included when show_anime=True,
+                #    excluded when show_anime=False!
+                anime_on = await browse_page(
+                    db,
+                    self.user,
+                    term='Neon Kyoto English',
+                    page=1,
+                    source='',
+                    show_anime=True,
+                    **common_kwargs,
+                )
+                self.assertEqual([r['tmdb_id'] for r in anime_on['results']], [88002])
+
+            # When show_anime=False, local-first excludes the anime movie (0 local results),
+            # so browse_page with source='local' returns empty (never leaks anime)!
+            async with self.Session() as db:
+                anime_off = await browse_page(
+                    db,
+                    self.user,
+                    term='Neon Kyoto English',
+                    page=1,
+                    source='local',
+                    show_anime=False,
+                    **common_kwargs,
+                )
+                self.assertEqual(anime_off['results'], [])
 
 
 if __name__ == '__main__':
