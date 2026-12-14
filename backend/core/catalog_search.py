@@ -296,6 +296,10 @@ def search_rank(term: str, item: dict, *, streaming_available: bool = False,
     normalize = lambda value: ' '.join(re.findall(r'\w+', str(value or '').casefold()))
     query = normalize(term)
     names = [normalize(item.get(field)) for field in ('title', 'name', 'original_title', 'original_name')]
+    for alias in item.get('aliases') or ():
+        alias_name = alias.get('name') if isinstance(alias, dict) else alias
+        if alias_name:
+            names.append(normalize(alias_name))
     names = [name for name in names if name]
     if not query or not names:
         return 0.0

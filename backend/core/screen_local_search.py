@@ -15,6 +15,8 @@ from models.catalogue import CatalogueEntity, CatalogueIdentity
 
 TIER1_MIN_POPULARITY = 1.0
 TIER1_MIN_VOTES = 250
+# Fixed, page-independent candidate window guarantees deterministic ordering across pages.
+FIXED_CANDIDATE_WINDOW = 500
 
 
 def screen_searchable_names(entity) -> list[str]:
@@ -269,7 +271,7 @@ async def _ranked_screen_catalogue(
     kinds = [media_type] if media_type in ('movie', 'series') else ['movie', 'series']
     excluded = default_excluded_categories() if excluded_genres is None else excluded_genres
 
-    branch_limit = min(max(200, limit + 100), 1000)
+    branch_limit = FIXED_CANDIDATE_WINDOW if limit == FIXED_CANDIDATE_WINDOW else min(max(200, limit + 100), 1000)
     candidates, saturated = await _fetch_screen_candidates_indexed(db, q, kinds, branch_limit=branch_limit)
 
     results = []
@@ -367,16 +369,15 @@ async def local_screen_candidates(
 ) -> tuple[dict, list[dict]]:
     """Adapter returning TMDB-shaped search candidates from local CatalogueEntity for browse_page.
 
-    Applies caller-supplied `predicate(item)` BEFORE slicing `page` so every page fills
-    accurately across continuations and `has_more` / `partial` reflect complete coverage.
+    Uses a fixed, page-independent candidate window (FIXED_CANDIDATE_WINDOW) and applies
+    caller-supplied `predicate(item)` BEFORE slicing `page` so ordering never shifts
+    across pages and `has_more` / `partial` accurately reflect window coverage.
     """
-    needed = page * page_size + 1
-    fetch_cap = min(max(200, needed + 100), 1000)
     rows, saturated = await _ranked_screen_catalogue(
         db,
         term,
         media_type=media_type,
-        limit=fetch_cap,
+        limit=FIXED_CANDIDATE_WINDOW,
         min_runtime=min_runtime,
         excluded_genres=excluded_genres,
         tier1_only=tier1_only,

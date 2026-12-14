@@ -839,6 +839,9 @@ async def browse_page(
     available = bool(mdblist_key) if imdb_sort else bool(key)
     if source == "remote" and not available:
         raise ValueError("The metadata key is no longer available")
+    is_catalogue_continuation = (
+        cursor is not None and local_position == -1 and 1 <= remote_position <= 500
+    )
     if (
         term
         and source != "remote"
@@ -847,11 +850,12 @@ async def browse_page(
         and not filters.get('provider')
         and not filters.get('cinema')
         and not filters.get('status')
+        and (page == 1 and cursor is None or is_catalogue_continuation)
     ):
         from core.config import settings as app_settings
         if app_settings.local_screen_search_enabled:
             from core.screen_local_search import local_screen_candidates
-            local_page_num = remote_position if (cursor and 1 <= remote_position <= 500) else page
+            local_page_num = remote_position if is_catalogue_continuation else 1
             predicate = {k: v for k, v in filters.items() if k != 'sort'}
             exact_filters = {**predicate, 'min_votes': 0, 'min_popularity': 0}
 
@@ -872,7 +876,7 @@ async def browse_page(
                 tier1_only=True,
                 predicate=_local_visible,
             )
-            if local_items or (source == "local" and local_page_num > 1):
+            if local_items or is_catalogue_continuation:
                 remote, items = local_meta, local_items
     if remote is None and source != "local" and available:
         if prefetched is None:

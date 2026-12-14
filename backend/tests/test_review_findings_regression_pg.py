@@ -29,6 +29,7 @@ from models.base import MediaType
 from models.catalogue import (
     CatalogueEntity,
     CatalogueIdentity,
+    CatalogueLegacyLink,
     MetadataSnapshot,
 )
 from models.collection import Collection
@@ -618,6 +619,222 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
                     **common_kwargs,
                 )
                 self.assertEqual(anime_off['results'], [])
+
+    async def test_round3_finding_1_catalogue_legacy_link_transferred_and_conflicts_refused(self):
+        """When only the duplicate Media has a CatalogueLegacyLink, relinking transfers it to
+        the surviving Media instead of orphaning the catalogue association."""
+        async with self.Session() as db:
+            ent = CatalogueEntity(kind='movie', name='Linked Movie', attributes={})
+            db.add(ent)
+            await db.flush()
+            canon = Media(tmdb_id=91001, media_type=MediaType.movie, title='Linked Movie')
+            dup = Media(tmdb_id=91001, media_type=MediaType.movie, title='Linked Movie')
+            db.add_all([canon, dup])
+            await db.flush()
+            db.add(CatalogueLegacyLink(media_id=dup.id, entity_id=ent.id))
+            await db.commit()
+            c_id, d_id, ent_id = canon.id, dup.id, ent.id
+
+        async with self.Session() as db:
+            res = await apply_relink(db, d_id, c_id, reason='same_tmdb_transfer_link')
+            await db.commit()
+
+        self.assertTrue(res['applied'])
+        async with self.Session() as db:
+            survived_link = await db.get(CatalogueLegacyLink, c_id)
+            self.assertIsNotNone(survived_link)
+            self.assertEqual(survived_link.entity_id, ent_id)
+            self.assertIsNone(await db.get(CatalogueLegacyLink, d_id))
+
+        # Distinct CatalogueEntity links on canon vs dup MUST refuse relink
+        async with self.Session() as db:
+            e1 = CatalogueEntity(kind='movie', name='Split A', attributes={})
+            e2 = CatalogueEntity(kind='movie', name='Split B', attributes={})
+            m1 = Media(tmdb_id=91002, media_type=MediaType.movie, title='Split A')
+            m2 = Media(tmdb_id=91002, media_type=MediaType.movie, title='Split B')
+            db.add_all([e1, e2, m1, m2])
+            await db.flush()
+            db.add_all([
+                CatalogueLegacyLink(media_id=m1.id, entity_id=e1.id),
+                CatalogueLegacyLink(media_id=m2.id, entity_id=e2.id),
+            ])
+            await db.commit()
+            m1_id, m2_id = m1.id, m2.id
+
+        async with self.Session() as db:
+            blocked = await apply_relink(db, m2_id, m1_id)
+            await db.commit()
+        self.assertFalse(blocked['applied'])
+        self.assertIn('conflicting_catalogue_link', blocked['reasons'])
+
+    async def test_round3_finding_2_320_movie_pagination_zero_duplicates_zero_missing(self):
+        """With 320 eligible movies (varying popularity vs title-match rank), paginating through
+        browse_page returns all 320 unique movies with 0 duplicates and 0 missing."""
+        async with self.Session() as db:
+            movies = [
+                CatalogueEntity(
+                    kind='movie',
+                    name=f'Cosmic Drift Part {i:03d}' if i <= 300 else f'Cosmic Drift {i:03d}',
+                    attributes={
+                        'popularity': 350.0 - i,
+                        'vote_count': 400,
+                        'original_title': f'Cosmic Drift {i:03d}',
+                        'genres': [{'id': 878, 'name': 'Science Fiction'}],
+                        'genre_ids': [878],
+                        'release_date': '2023-05-01',
+                        'runtime': 105,
+                    },
+                )
+                for i in range(1, 321)
+            ]
+            db.add_all(movies)
+            await db.flush()
+            db.add_all([
+                CatalogueIdentity(entity_id=m.id, namespace='tmdb.movie', external_id=str(92000 + idx), source='tmdb')
+                for idx, m in enumerate(movies, start=1)
+            ])
+            await db.commit()
+
+        common_kwargs = dict(
+            term='Cosmic Drift',
+            media_type='movie',
+            show_anime=True,
+            key='fake-tmdb-key',
+            genres=[],
+            start=None,
+            end=None,
+            status='',
+            provider=None,
+            region='US',
+            sort='popular',
+            min_runtime=30,
+            excluded_genres=[],
+            min_score=0,
+            min_votes=250,
+            min_popularity=14,
+            audience_curation=True,
+        )
+
+        seen_ids = []
+        with patch.object(settings, 'local_screen_search_enabled', True), \
+             patch('core.title_search.candidates', AsyncMock(side_effect=AssertionError('Zero TMDB search'))):
+            async with self.Session() as db:
+                page_num = 1
+                source = ''
+                cursor = None
+                while True:
+                    res = await browse_page(db, self.user, page=page_num, source=source, cursor=cursor, **common_kwargs)
+                    seen_ids.extend(r['tmdb_id'] for r in res['results'])
+                    if not res['has_more']:
+                        break
+                    page_num += 1
+                    source = res['source']
+                    cursor = decode_search_cursor(res['cursor'])
+                    self.assertLessEqual(page_num, 20)
+
+        self.assertEqual(len(seen_ids), 320, 'Must return all 320 movies')
+        self.assertEqual(len(set(seen_ids)), 320, 'Must contain 0 duplicates and 0 missing')
+
+    async def test_round3_finding_3_and_4_legacy_pagination_and_exact_alias_search_rank(self):
+        """(3) 30 legacy-only Media movies paginate cleanly across page 1 (24) and page 2 (6)
+        even with local_screen_search_enabled=True.
+        (4) An exact TVDB alias retains a high search_rank (> 25.0, not 0.000) in browse_page."""
+        async with self.Session() as db:
+            # 30 legacy-only Media movies (NOT in CatalogueEntity)
+            legacy_movies = [
+                Media(
+                    tmdb_id=95000 + i,
+                    media_type=MediaType.movie,
+                    title=f'Legacy Classic {i:02d}',
+                    release_date='2020-01-01',
+                    runtime=100,
+                    tmdb_data={'popularity': 30.0, 'vote_count': 400, 'genres': [{'id': 18, 'name': 'Drama'}]},
+                )
+                for i in range(1, 31)
+            ]
+            db.add_all(legacy_movies)
+
+            # Exact alias movie + partial title match movie in CatalogueEntity
+            exact_alias_ent = CatalogueEntity(
+                kind='movie',
+                name='Spirited Away',
+                attributes={
+                    'popularity': 40.0,
+                    'vote_count': 1000,
+                    'original_title': 'Sen to Chihiro',
+                    'aliases': ['Chihiros Reise ins Zauberland'],
+                    'genres': [{'id': 16, 'name': 'Animation'}],
+                    'genre_ids': [16],
+                    'release_date': '2001-07-20',
+                    'runtime': 125,
+                },
+            )
+            partial_ent = CatalogueEntity(
+                kind='movie',
+                name='Chihiros Reise ins Zauberland Making Of Documentary',
+                attributes={
+                    'popularity': 20.0,
+                    'vote_count': 300,
+                    'original_title': 'Chihiros Reise ins Zauberland Making Of Documentary',
+                    'genres': [{'id': 18, 'name': 'Drama'}],
+                    'genre_ids': [18],
+                    'release_date': '2002-01-01',
+                    'runtime': 60,
+                },
+            )
+            db.add_all([exact_alias_ent, partial_ent])
+            await db.flush()
+            db.add_all([
+                CatalogueIdentity(entity_id=exact_alias_ent.id, namespace='tmdb.movie', external_id='96001', source='tmdb'),
+                CatalogueIdentity(entity_id=partial_ent.id, namespace='tmdb.movie', external_id='96002', source='tmdb'),
+            ])
+            await db.commit()
+
+        common_kwargs = dict(
+            media_type='movie',
+            show_anime=True,
+            key=None,
+            genres=[],
+            start=None,
+            end=None,
+            status='',
+            provider=None,
+            region='US',
+            sort='popular',
+            min_runtime=30,
+            excluded_genres=[],
+            min_score=0,
+            min_votes=250,
+            min_popularity=14,
+            audience_curation=True,
+        )
+
+        with patch.object(settings, 'local_screen_search_enabled', True):
+            async with self.Session() as db:
+                # (3) Legacy Media pagination: 24 on page 1 + 6 on page 2 = 30
+                lp1 = await browse_page(db, self.user, term='Legacy Classic', page=1, source='local', **common_kwargs)
+                self.assertEqual(len(lp1['results']), 24)
+                self.assertTrue(lp1['has_more'])
+                self.assertIsNone(lp1['cursor'])
+
+                lp2 = await browse_page(db, self.user, term='Legacy Classic', page=2, source='local', **common_kwargs)
+                self.assertEqual(len(lp2['results']), 6)
+                self.assertFalse(lp2['has_more'])
+                self.assertEqual(len({r['tmdb_id'] for r in lp1['results']} | {r['tmdb_id'] for r in lp2['results']}), 30)
+
+                # (4) Exact alias keeps full exact search_rank (> 25.0) and beats partial match!
+                ap = await browse_page(
+                    db,
+                    self.user,
+                    term='Chihiros Reise ins Zauberland',
+                    page=1,
+                    source='',
+                    **{**common_kwargs, 'key': 'fake-tmdb-key'},
+                )
+                by_id = {r['tmdb_id']: r for r in ap['results']}
+                self.assertIn(96001, by_id)
+                self.assertGreater(by_id[96001]['search_rank'], 25.0)
+                self.assertEqual(ap['results'][0]['tmdb_id'], 96001)
 
 
 if __name__ == '__main__':

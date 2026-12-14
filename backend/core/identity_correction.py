@@ -273,6 +273,7 @@ async def evaluate_relink(db, duplicate_media_id: int, canonical_media_id: int) 
         .execution_options(populate_existing=True)
     )
     if dup_link and canon_link and dup_link.entity_id != canon_link.entity_id:
+        reasons.append('conflicting_catalogue_link')
         dup_ids = dict(
             (
                 await db.execute(
@@ -675,8 +676,21 @@ async def apply_relink(
         else:
             tr.media_id = canonical_media_id
 
-    # 7. Clean duplicate legacy link and duplicate Media row.
-    await db.execute(delete(CatalogueLegacyLink).where(CatalogueLegacyLink.media_id == duplicate_media_id))
+    # 7. Preserve CatalogueLegacyLink (transfer if only duplicate had one) and delete duplicate Media.
+    dup_link = await db.scalar(
+        select(CatalogueLegacyLink)
+        .where(CatalogueLegacyLink.media_id == duplicate_media_id)
+        .execution_options(populate_existing=True)
+    )
+    if dup_link is not None and canon_link is None:
+        await db.execute(
+            update(CatalogueLegacyLink)
+            .where(CatalogueLegacyLink.media_id == duplicate_media_id)
+            .values(media_id=canonical_media_id)
+        )
+        canon_entity_id = dup_link.entity_id
+    elif dup_link is not None:
+        await db.execute(delete(CatalogueLegacyLink).where(CatalogueLegacyLink.media_id == duplicate_media_id))
     await db.flush()
     await db.delete(dup)
 
