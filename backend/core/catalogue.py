@@ -750,6 +750,14 @@ async def refresh_metadata(
         external_id,
         "edition" if namespace == "openlibrary.edition" else kind,
     )
+    from core.local_authority import is_local
+    if is_local(provider):
+        identity = await resolve_identity(db, namespace, external_id)
+        entity_id = identity.entity_id if identity else None
+        if expected_entity_id and entity_id and entity_id != expected_entity_id:
+            return {"status": "conflict", "entity_id": None, "error": "identity_conflict", "retry_after": 0}
+        return {"status": "local" if entity_id else "unavailable", "entity_id": entity_id,
+                "error": None if entity_id else "local_missing", "retry_after": 0}
     if edition_page is not None and (
         provider not in ("hardcover", "openlibrary")
         or kind != "book"

@@ -57,6 +57,11 @@ async def status(db,entity_id,*,enqueue=False):
         CatalogueEntity.id==CatalogueIdentity.entity_id).where(CatalogueIdentity.namespace=='igdb.company',
         or_(CatalogueEntity.id==company.id,CatalogueEntity.canonical_company_id==company.id))))
     if not ids or len(ids)>32:return None
+    from core.local_authority import is_local
+    if is_local('igdb'):
+        return {'id': str(company.id), 'source': 'igdb-company', 'complete': True, 'pending': False,
+                'works_pending': False, 'coverage': 'complete', 'received': len(ids), 'retry_after': 0,
+                'error': None, 'fetched_at': None, 'revision': f'local:{company.id}'}
     if enqueue:
         for native in ids:await admit(db,native,kind=JOB,provider='igdb',entity_id=company.id)
     rows=(await db.execute(select(MetadataSnapshot.external_id,
@@ -97,6 +102,9 @@ class GameCompanyWorks:
         async with _slots:return await self._run(native)
 
     async def claim(self,native=None):
+        from core.local_authority import is_local
+        if is_local('igdb'):
+            return None
         from core.game_work import eligible_jobs, job_order
         token=uuid.uuid4().hex
         async with self.sessions() as db:

@@ -17,6 +17,7 @@ from sqlalchemy.orm import aliased
 
 from core.config import settings
 from core.game_work import Priority, now, work_context, wake, _lock_key
+from core.local_authority import is_local
 from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
 from models.game_runner import GameMapperEdge, GameMapperInterest, GameMapperItem, GameMapperState
 from models.games import GameChildState, GameEntry, GameFavorite
@@ -275,6 +276,12 @@ class GameBackground:
                 changes={'catalogue_offset':data['next_offset'] if data['has_more'] else 10001}
                 advance=True
             else:
+                if is_local('igdb'):
+                    async with self.sessions() as db:
+                        stored=await db.get(GameMapperState,1)
+                        stored.payload={**stored.payload,'browse_due':(now()+timedelta(hours=1)).isoformat()}
+                        await db.commit()
+                    return
                 # Ranked feeds have finite windows. Keyset traversal eventually
                 # reaches the rest without deep offsets or expiring UI cursors.
                 from core.game_browse_sources import CARD_FIELDS, card
@@ -300,6 +307,12 @@ class GameBackground:
 
     async def seed_releases(self,runner):
         """Scan one bounded page of qualifying first-week releases each turn."""
+        if is_local('igdb'):
+            async with self.sessions() as db:
+                stored=await db.get(GameMapperState,1)
+                stored.payload={**stored.payload,'releases_due':(now()+timedelta(days=1)).isoformat()}
+                await db.commit()
+            return
         from core.game_browse_policy import accepts
         from core.game_browse_sources import DISCOVERY_CARD_FIELDS, card, positive
         stamp=now()
@@ -396,35 +409,67 @@ class GameBackground:
         from core.game_browse_policy import accepts, evidence, policy
         from core.game_types import capabilities, mobile_only
         from core.game_imdb_enrichment import JOB, snapshot
-        async def load():
-            return {'rows':await self.sources.igdb('games',f'fields {FIELDS},rating_count,hypes,involved_companies.publisher,involved_companies.company.name,involved_companies.company.logo.url; where id={int(item.native)}; limit 1;'), 'engagement_version': 1}
-        cached=await self.sources.cache.get('igdb','game_mapper_primary',item.native,load,ttl=timedelta(days=7),
-            max_stale=timedelta(days=30),accept=lambda data: data.get('engagement_version') == 1)
-        rows=cached['data']['rows']
-        if not rows:return now()+timedelta(days=7)
-        doc=normalize_igdb(rows[0])
-        if mobile_only(rows[0]) or rows[0].get('version_parent') or not capabilities(doc['work']['attributes']).searchable:
+        if is_local('igdb'):
             async with self.sessions() as db:
-                await feed_lock(db)
-                old=list(await db.scalars(select(GameMapperEdge.target).where(GameMapperEdge.game==item.native)))
-                await db.execute(delete(GameMapperEdge).where(GameMapperEdge.game==item.native))
-                await refresh_weights(db,[item.native],extra_targets=old)
-                await db.commit()
-            return now()+timedelta(days=30)
-        if item.entity_id is None or item.checked_at is None or cached['fetched_at']>item.checked_at.isoformat():
-            async with self.sessions() as db:
-                await catalogue.write_lock(db)
-                doc['work']=await prepare_primary_game(db,doc['work'])
-                work=await catalogue.ingest_document(db,doc,'igdb')
-                await db.commit()
-            # The canonical root publishes before its scheduling hint. Holding
-            # its row lock while updating this FK can invert an observer's locks.
-            async with self.sessions() as db:
-                await feed_lock(db)
-                stored=await db.get(GameMapperItem,item.key);stored.entity_id=work.id
-                item.entity_id=work.id
-                await db.commit()
-        primary_due=now()+timedelta(minutes=1) if cached.get('stale') else datetime.fromisoformat(cached['fetched_at'])+timedelta(days=7)
+                entity = await db.scalar(
+                    select(CatalogueEntity)
+                    .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+                    .where(
+                        CatalogueIdentity.namespace == 'igdb.game',
+                        CatalogueIdentity.external_id == str(item.native),
+                    )
+                    .limit(1)
+                )
+            if not entity:
+                return now() + timedelta(days=7)
+            attrs = entity.attributes or {}
+            if mobile_only(attrs) or attrs.get('version_parent') or not capabilities(attrs).searchable:
+                async with self.sessions() as db:
+                    await feed_lock(db)
+                    old=list(await db.scalars(select(GameMapperEdge.target).where(GameMapperEdge.game==item.native)))
+                    await db.execute(delete(GameMapperEdge).where(GameMapperEdge.game==item.native))
+                    await refresh_weights(db,[item.native],extra_targets=old)
+                    await db.commit()
+                return now()+timedelta(days=30)
+            if item.entity_id != entity.id:
+                async with self.sessions() as db:
+                    await feed_lock(db)
+                    stored=await db.get(GameMapperItem,item.key);stored.entity_id=entity.id
+                    item.entity_id=entity.id
+                    await db.commit()
+            primary_due=now()+timedelta(days=7)
+            engagement=evidence(attrs)
+        else:
+            async def load():
+                return {'rows':await self.sources.igdb('games',f'fields {FIELDS},rating_count,hypes,involved_companies.publisher,involved_companies.company.name,involved_companies.company.logo.url; where id={int(item.native)}; limit 1;'), 'engagement_version': 1}
+            cached=await self.sources.cache.get('igdb','game_mapper_primary',item.native,load,ttl=timedelta(days=7),
+                max_stale=timedelta(days=30),accept=lambda data: data.get('engagement_version') == 1)
+            rows=cached['data']['rows']
+            if not rows:return now()+timedelta(days=7)
+            doc=normalize_igdb(rows[0])
+            if mobile_only(rows[0]) or rows[0].get('version_parent') or not capabilities(doc['work']['attributes']).searchable:
+                async with self.sessions() as db:
+                    await feed_lock(db)
+                    old=list(await db.scalars(select(GameMapperEdge.target).where(GameMapperEdge.game==item.native)))
+                    await db.execute(delete(GameMapperEdge).where(GameMapperEdge.game==item.native))
+                    await refresh_weights(db,[item.native],extra_targets=old)
+                    await db.commit()
+                return now()+timedelta(days=30)
+            if item.entity_id is None or item.checked_at is None or cached['fetched_at']>item.checked_at.isoformat():
+                async with self.sessions() as db:
+                    await catalogue.write_lock(db)
+                    doc['work']=await prepare_primary_game(db,doc['work'])
+                    work=await catalogue.ingest_document(db,doc,'igdb')
+                    await db.commit()
+                # The canonical root publishes before its scheduling hint. Holding
+                # its row lock while updating this FK can invert an observer's locks.
+                async with self.sessions() as db:
+                    await feed_lock(db)
+                    stored=await db.get(GameMapperItem,item.key);stored.entity_id=work.id
+                    item.entity_id=work.id
+                    await db.commit()
+            primary_due=now()+timedelta(minutes=1) if cached.get('stale') else datetime.fromisoformat(cached['fetched_at'])+timedelta(days=7)
+            engagement=evidence(rows[0])
         from core.game_imdb_bindings import verified_bindings
         bindings = verified_bindings().subquery()
         async with self.sessions() as db:
@@ -432,7 +477,7 @@ class GameBackground:
         deadline=primary_due
         if verified:
             deadline=min(deadline,await self.canonical_job('imdb',JOB,item.entity_id,item.entity_id,self.credits))
-        elif not accepts(evidence(rows[0]), policy({})):
+        elif not accepts(engagement, policy({})):
             return primary_due
         async with self.sessions() as db:
             await feed_lock(db)
@@ -475,6 +520,8 @@ class GameBackground:
 
     async def contributor(self,item):
         if item.kind=='studio':
+            if is_local('igdb'):
+                return now()+timedelta(days=7)
             from core.game_company_works import JOB
             return await self.canonical_job('igdb',JOB,item.native,item.entity_id,self.companies)
         from core.game_imdb_person import JOB, COMPONENT

@@ -74,6 +74,12 @@ def estimate_inputs(work, native):
 
 
 async def estimate_status(db, work, native, enqueue, observed):
+    from core.local_authority import is_local
+    if is_local('igdb'):
+        has_values = bool(projection(work, native))
+        return {'state': 'ready' if has_values else 'unavailable', 'pending': False, 'complete': has_values,
+                'coverage': 'complete' if has_values else 'unknown', 'received': 1 if has_values else 0,
+                'total': 1 if has_values else 0, 'error': None, 'retry_after': 0}
     if observed and now().replace(tzinfo=timezone.utc).timestamp() < observed['expires_at']:
         return {'state': 'ready', 'pending': False, 'complete': True, 'coverage': 'complete',
                 'received': observed['received'], 'total': observed['received'], 'error': None, 'retry_after': 2}
@@ -221,6 +227,9 @@ class GameTimeToBeat:
                 job.lease_token=job.lease_until=None;job.next_attempt_at=now();await db.commit()
 
     async def tick(self):
+        from core.local_authority import is_local
+        if is_local('igdb'):
+            return
         async with self.sessions() as db:
             ids=list(await db.scalars(select(MetadataSnapshot.entity_id).where(MetadataSnapshot.provider=='igdb',
                 MetadataSnapshot.kind==JOB,MetadataSnapshot.next_attempt_at<=now(),

@@ -72,6 +72,22 @@ class GameCompanyDiscovery:
         return {'ids': [str(raw['id']) for raw in rows]}
 
     async def search(self, term, *, progressive=False):
+        from core.local_authority import is_local
+        if is_local('igdb'):
+            needle = term.strip()
+            if not needle:
+                return {'ids': [], 'pending': False, 'partial': False}
+            async with self.sessions() as db:
+                rows = (await db.execute(
+                    select(func.coalesce(CatalogueEntity.canonical_company_id, CatalogueEntity.id))
+                    .select_from(CatalogueEntity)
+                    .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+                    .where(CatalogueEntity.kind == 'organization',
+                           CatalogueIdentity.namespace == 'igdb.company',
+                           CatalogueEntity.name.ilike(f'%{needle}%'))
+                    .distinct().limit(LIMIT)
+                )).scalars().all()
+            return {'ids': list(rows), 'pending': False, 'partial': False}
         try:
             self.sources.api.validate('igdb', 'game')
         except ProviderError:

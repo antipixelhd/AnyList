@@ -154,6 +154,11 @@ async def request(db,work,*,identities=None):
     native=await native_id(db,work,identities)
     if not native:return None,{'state':'unavailable','primary_ready':False,'pending':False,'complete':False,
         'error':'identity_unavailable','retry_after':0}
+    from core.local_authority import is_local
+    if is_local('igdb'):
+        stamp = work.updated_at.isoformat() if getattr(work, 'updated_at', None) else '0'
+        return native, {'primary_ready': True, 'entity_id': work.id, 'primary_revision': f'local:{stamp}',
+                        'complete': True, 'state': 'ready', 'pending': False, 'error': None, 'retry_after': 0}
     stamp = now()
     if ready := prepared_status(work, native, stamp):
         return native, ready
@@ -194,6 +199,9 @@ class GameMetadata:
 
     async def warm(self,db,native):
         """Speculative intent warms IGDB. The detail request admits IMDb credits."""
+        from core.local_authority import is_local
+        if is_local('igdb'):
+            return
         identity=await catalogue.resolve_identity(db,'igdb.game',native)
         if identity:
             from models.catalogue import CatalogueEntity
@@ -285,7 +293,16 @@ class GameMetadata:
         return state,identity_changed or state['primary_ready'] and not initial
 
     async def resolve(self,db,native,*,wait_seconds=15,prepare_cast=True):
+        from core.local_authority import is_local
         identity=await catalogue.resolve_identity(db,'igdb.game',native)
+        if is_local('igdb'):
+            if not identity:
+                return None
+            if prepare_cast:
+                from core.game_imdb_enrichment import request as request_credits
+                await request_credits(db, identity.entity_id)
+                await db.commit()
+            return identity.entity_id
         if identity:
             from models.catalogue import CatalogueEntity
             work=await db.get(CatalogueEntity,identity.entity_id)
@@ -316,6 +333,9 @@ class GameMetadata:
         return None
 
     async def tick(self):
+        from core.local_authority import is_local
+        if is_local('igdb'):
+            return False
         from core.game_work import eligible_jobs, job_order
         async with self.factory() as db:
             jobs=(await db.execute(select(MetadataSnapshot.external_id,MetadataSnapshot.entity_id,MetadataSnapshot.coverage['priority'].astext,

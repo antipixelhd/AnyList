@@ -190,6 +190,8 @@ class ProviderHTTP:
             _local_next[provider] = max(_local_next.get(provider, 0), time.monotonic() + delay)
 
     async def request(self, provider, method, url, *, cache=True, attempts=3, steam_result=False, **kwargs):
+        from core.local_authority import forbid_remote
+        forbid_remote(provider)
         if type(attempts) is not int or not 1 <= attempts <= 3:
             raise ProviderError('invalid_request')
         # WDQS and the Action API are separate services. A query-service 429
@@ -326,6 +328,9 @@ class CatalogueProviders:
     def validate(self, provider, kind):
         if kind not in SUPPORT.get(provider, set()):
             raise ProviderError("unsupported")
+        from core.local_authority import is_local
+        if is_local(provider):
+            return
         required = {
             "tmdb": [self.tmdb_key],
             "tvdb": [self.tvdb_key],
@@ -348,6 +353,8 @@ class CatalogueProviders:
         )
 
     async def igdb(self, endpoint, query):
+        from core.local_authority import forbid_remote
+        forbid_remote("igdb")
         token_key = hashlib.sha256(
             (
                 (settings.igdb_client_id or "")
@@ -450,6 +457,18 @@ class CatalogueProviders:
 
             return await search(self.http, query, page, limit)
         if provider == "igdb":
+            from core.local_authority import is_local
+
+            if is_local("igdb"):
+                from core.game_local_browse import local_search
+                from db import AsyncSessionLocal
+
+                return await local_search(
+                    self.http.session_factory or AsyncSessionLocal,
+                    query,
+                    page=page,
+                    limit=limit,
+                )
             from core.game_types import search_candidate, candidate_fields
             from core.game_search import broader_query, matches_partial, rank
             fields=candidate_fields('id,name,cover.url,first_release_date,game_type.type')

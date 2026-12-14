@@ -12,6 +12,7 @@ from core.config import settings
 from core.game_source_cache import GameSourceCache
 from core.game_browse_policy import evidence, provider_predicate
 from core.game_search import broader_query, matches_partial
+from core.local_authority import is_local
 from core.game_release_dates import FIELDS as RELEASE_FIELDS, bounds, in_range, game_release, release, timeline_order
 from core.game_types import INDEPENDENT, platform_group, search_candidate, canonical_game, candidate_fields, game_platforms, igdb_game_class, mobile_platform
 from db import AsyncSessionLocal
@@ -188,6 +189,9 @@ class GameBrowseSources:
             ttl=timedelta(days=1), max_stale=timedelta(days=30))
 
     async def facets(self):
+        if is_local('igdb'):
+            from core.game_local_browse import local_facets
+            return await local_facets(self.cache.sessions)
         genres, platforms = await asyncio.gather(self.reference('genres', 'id,name'),
             self.reference('platforms', 'id,name,platform_family.name'))
         groups = {name: [] for name in ('PC', 'PlayStation', 'Xbox', 'Nintendo', 'Other devices')}
@@ -245,6 +249,9 @@ class GameBrowseSources:
         return True
 
     async def games(self, identifiers=(), slugs=()):
+        if is_local('igdb'):
+            from core.game_local_browse import local_games
+            return await local_games(self.cache.sessions, identifiers=identifiers, slugs=slugs)
         clauses = []
         if identifiers:
             if any(not positive(identifier) for identifier in identifiers):
@@ -262,6 +269,13 @@ class GameBrowseSources:
 
     async def catalogue_feed(self, sort, *, offset=0, genres=(), platforms=(), start=None, end=None, q='',
             search_mode=0, ascending=False, released_before=None, policy=None):
+        if is_local('igdb'):
+            from core.game_local_browse import local_catalogue_feed
+            return await local_catalogue_feed(
+                self.cache.sessions, sort, offset=offset, genres=genres, platforms=platforms,
+                start=start, end=end, q=q, search_mode=search_mode, ascending=ascending,
+                released_before=released_before, policy=policy,
+            )
         if sort not in {'newest','popular'} or isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 10000:
             raise ProviderError('invalid_request')
         if len(genres)+len(platforms) > 250 or any(not positive(identifier) for identifier in [*genres,*platforms]) or len(q) > 100:
@@ -435,6 +449,9 @@ class GameBrowseSources:
             'stale':False,'fetched_at':data['observed_at']}
 
     async def steam_games(self, appids):
+        if is_local('igdb'):
+            from core.game_local_browse import local_steam_games
+            return await local_steam_games(self.cache.sessions, appids)
         sources = await self.reference('external_game_sources', 'id,name')
         ids = [row['id'] for row in sources['data']['rows'] if row.get('name') == 'Steam']
         if len(ids) != 1 or len(appids) > 100 or any(not positive(appid) for appid in appids):
@@ -630,6 +647,9 @@ class GameBrowseSources:
         return result
 
     async def attention(self, *, sellers=False, offset=0):
+        if is_local('igdb'):
+            from core.game_local_browse import local_attention
+            return await local_attention(self.cache.sessions, sellers=sellers, offset=offset)
         ranking = await self.primitive('Global Top Sellers' if sellers else 'Visits', 'Steam' if sellers else 'IGDB', offset)
         observed = ranking['data']['source_at']
         async def load():

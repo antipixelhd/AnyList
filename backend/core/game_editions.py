@@ -64,9 +64,36 @@ class GameEditions:
 
     async def read(self,work_id):
         from core.game_metadata import native_id
+        from core.local_authority import is_local
         async with self.sessions() as db:
             work=await db.get(CatalogueEntity,work_id)
             native=await native_id(db,work) if work else None
+            if is_local('igdb'):
+                if not work or not native:
+                    return {'editions':[],'status':{'state':'ready'}}
+                base_date = str((work.attributes or {}).get('release_date') or '')[:10]
+                rows = (await db.execute(
+                    select(CatalogueEntity.id, CatalogueEntity.name, CatalogueEntity.image_url, CatalogueEntity.attributes)
+                    .join(CatalogueRelationship, CatalogueRelationship.source_id == CatalogueEntity.id)
+                    .where(CatalogueRelationship.target_id == work_id,
+                           CatalogueRelationship.provider == 'igdb',
+                           CatalogueRelationship.relation == 'version',
+                           CatalogueRelationship.attributes['source_active'].astext.is_distinct_from('false'),
+                           CatalogueEntity.kind == 'game',
+                           CatalogueEntity.id != work_id)
+                )).all()
+                editions = []
+                for cid, title, poster, attrs in rows:
+                    attrs = attrs or {}
+                    if attrs.get('game_class') not in ('expanded_game', 'remaster', 'remake') or mobile_only(attrs):
+                        continue
+                    rel_date = str(attrs.get('release_date') or '')[:10]
+                    if base_date and rel_date and rel_date <= base_date:
+                        continue
+                    year = int(rel_date[:4]) if len(rel_date) >= 4 and rel_date[:4].isdigit() else None
+                    editions.append({'id': cid, 'title': title, 'poster': poster, 'year': year})
+                editions.sort(key=lambda r: (-(r['year'] or 0), r['id']))
+                return {'editions': editions, 'status': {'state': 'ready'}}
         if not native:return {'editions':[],'status':{'state':'ready'}}
         async def load():
             rows=await self.providers.igdb('games',f'fields {QUERY_FIELDS}; where id={int(native)}; limit 1;')
