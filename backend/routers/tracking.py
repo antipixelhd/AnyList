@@ -2130,59 +2130,23 @@ async def title_episode_images(media_id: Annotated[int, Path(gt=0)],
         raise HTTPException(404, 'Series not found')
     if tracking_projection.is_anime(media) and not await anime_is_visible(db):
         raise HTTPException(404, 'Series not found')
+    from core.episode_stills import resolve_missing_stills
     from core.tracking_metadata import episodes_missing_stills
     missing = await episodes_missing_stills(db, media)
     if not missing:
         return {'images': {}}
-    catalogue_provider = (media.tmdb_data or {}).get('tracking_catalogue_provider', 'tmdb')
     tvdb_id = media.tvdb_id
     if not tvdb_id and media.tmdb_id:
         tvdb_id = (await db.execute(select(Show.tvdb_id).where(Show.tmdb_id == media.tmdb_id))).scalars().first()
-    key = await settings_store.get_user_tvdb_key(db, viewer.id if viewer else -1) if tvdb_id else None
-    images = {}
-    if tvdb_id and key and (catalogue_provider == 'tvdb' or any(episode.tvdb_id for episode in missing)):
-        from core import tvdb
-        try:
-            rows = await tvdb.get_series_episodes(tvdb_id, None, key)
-        except Exception:
-            rows = []
-        by_id = {row.get('id'): row for row in rows if row.get('id')}
-        by_position = {(row.get('seasonNumber'), row.get('number')): row for row in rows}
-        for episode in missing:
-            row = by_id.get(episode.tvdb_id) if episode.tvdb_id else None
-            if not row and catalogue_provider == 'tvdb':
-                row = by_position.get((episode.season_number, episode.episode_number))
-            image = tvdb.format_episode(row).get('image_url') if row else None
-            if image:
-                images[str(episode.id)] = image
-                episode.poster_path = image
-    # TMDB catalogues may have no TVDB identity. Fetch each season as a batch,
-    # never an individual request for every episode.
-    if media.tmdb_id and catalogue_provider == 'tmdb':
-        remaining = [episode for episode in missing if str(episode.id) not in images]
-        if remaining:
-            from core import tmdb
-            tmdb_key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
-            if tmdb_key:
-                semaphore = asyncio.Semaphore(3)
-                async def season_artwork(number: int) -> tuple[int, dict]:
-                    async with semaphore:
-                        try:
-                            data = await tmdb.get_season(media.tmdb_id, number, api_key=tmdb_key)
-                            return number, {row.get('episode_number'): row.get('still_path')
-                                for row in data.get('episodes', []) if row.get('still_path')}
-                        except Exception:
-                            return number, {}
-                season_images = dict(await asyncio.gather(*(
-                    season_artwork(number) for number in {episode.season_number for episode in remaining}
-                )))
-                for episode in remaining:
-                    image = season_images.get(episode.season_number, {}).get(episode.episode_number)
-                    if image:
-                        images[str(episode.id)] = image
-                        episode.poster_path = image
-    if images:
-        await db.commit()
+    images = await resolve_missing_stills(
+        db,
+        media,
+        missing,
+        viewer=viewer,
+        tvdb_id=tvdb_id,
+        get_tvdb_key=settings_store.get_user_tvdb_key,
+        get_tmdb_key=settings_store.get_user_tmdb_key,
+    )
     return {'images': images}
 
 

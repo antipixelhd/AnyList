@@ -153,7 +153,8 @@ async def episodes_missing_stills(db, media):
     still = Media.tmdb_data['still_path'].astext
     return (await db.scalars(query.where(
         or_(Media.poster_path.is_(None), Media.poster_path == ''), or_(still.is_(None), still == ''),
-    ).options(load_only(Media.id, Media.tvdb_id, Media.season_number, Media.episode_number, Media.poster_path)))).all()
+    ).options(load_only(Media.id, Media.tvdb_id, Media.season_number, Media.episode_number,
+                        Media.poster_path, Media.release_date)))).all()
 
 
 async def refresh_air_schedule(previous, tmdb_details, tvdb_api_key):

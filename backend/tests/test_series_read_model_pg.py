@@ -437,3 +437,78 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
             job = await db.scalar(series_changes._snapshot(series_changes._QUEUE, 'tracking', self.series_id))
             self.assertEqual(job.coverage, {'native': True})
             self.assertEqual(job.error_code, 'TimeoutError')
+
+    async def test_episode_stills_reuse_verified_absence_and_update_season_when_available(self):
+        from core import episode_stills
+
+        # Materialize season read models before still resolution.
+        initial_seasons = await self.get('/seasons')
+        season1 = next(s for s in initial_seasons['seasons'] if s['season_number'] == 1)
+        self.assertIsNone(season1['episodes'][0]['image'])
+        with (patch('core.settings_store.get_user_tvdb_key', AsyncMock(return_value='test-key')),
+              patch('core.tvdb.get_series_episodes', AsyncMock(return_value=[
+                  {'id': 7521, 'image': None},
+                  {'id': 7522, 'image': 'https://artworks.thetvdb.com/s2e1.jpg'},
+              ])) as provider):
+            first = (await self.get('/episode-images'))['images']
+            self.assertEqual(list(first.values()), ['https://artworks.thetvdb.com/s2e1.jpg'])
+            # Repeat visit reuses verified absence for episode 1 with zero provider calls.
+            self.assertEqual(await self.get('/episode-images'), {'images': {}})
+            provider.assert_awaited_once()
+        # Expire episode 1's verified absence and supply a newly available still.
+        async with self.Session.begin() as db:
+            snap = await db.scalar(select(MetadataSnapshot).where(
+                MetadataSnapshot.provider == episode_stills.PROVIDER,
+                MetadataSnapshot.kind == episode_stills.KIND,
+                MetadataSnapshot.external_id == str(self.series_id),
+            ))
+            self.assertIn(str(self.first_id), snap.coverage['absent'])
+            snap.coverage = {**snap.coverage, 'absent': {str(self.first_id): {'tvdb': 1}}}
+        with (patch('core.settings_store.get_user_tvdb_key', AsyncMock(return_value='test-key')),
+              patch('core.tvdb.get_series_episodes', AsyncMock(return_value=[
+                  {'id': 7521, 'image': 'https://artworks.thetvdb.com/s1e1-new.jpg'},
+              ])) as provider):
+            recovered = (await self.get('/episode-images'))['images']
+            self.assertEqual(recovered, {str(self.first_id): 'https://artworks.thetvdb.com/s1e1-new.jpg'})
+            provider.assert_awaited_once()
+        # Season 1 read model became stale immediately upon episode.poster_path update.
+        self.assertTrue((await self.season_document(1)).stale)
+        updated_seasons = await self.get('/seasons')
+        updated_s1 = next(s for s in updated_seasons['seasons'] if s['season_number'] == 1)
+        self.assertEqual(updated_s1['episodes'][0]['image'],
+                         'https://artworks.thetvdb.com/s1e1-new.jpg')
+        self.assertFalse((await self.season_document(1)).stale)
+
+    async def test_episode_stills_cooldown_and_personal_key_isolation(self):
+        import httpx
+        from core import episode_stills
+        from models import UserSettings
+
+        req = httpx.Request('GET', 'https://api4.thetvdb.com/v4/series/44321/episodes/official')
+        rate_limit = httpx.HTTPStatusError('429', request=req,
+            response=httpx.Response(429, headers={'Retry-After': '180'}, request=req))
+        # Shared server key hits 429 -> records shared cooldown, not verified absence.
+        with (patch('core.settings_store.get_user_tvdb_key', AsyncMock(return_value='server-key')),
+              patch('core.tvdb.get_series_episodes', AsyncMock(side_effect=rate_limit)) as provider):
+            self.assertEqual(await self.get('/episode-images'), {'images': {}})
+            # Repeat visit skips provider during cooldown.
+            self.assertEqual(await self.get('/episode-images'), {'images': {}})
+            provider.assert_awaited_once()
+        async with self.Session() as db:
+            snap = await db.scalar(select(MetadataSnapshot).where(
+                MetadataSnapshot.provider == episode_stills.PROVIDER,
+                MetadataSnapshot.kind == episode_stills.KIND,
+                MetadataSnapshot.external_id == str(self.series_id),
+            ))
+            self.assertIn('tvdb', snap.coverage['cooldown'])
+            self.assertEqual(snap.coverage['absent'], {})
+        # A viewer with a personal TVDB key is isolated from the shared server cooldown.
+        async with self.Session.begin() as db:
+            db.add(UserSettings(user_id=self.user_id, tvdb_api_key='personal-key'))
+        with (patch('core.settings_store.get_user_tvdb_key', AsyncMock(return_value='personal-key')),
+              patch('core.tvdb.get_series_episodes', AsyncMock(return_value=[
+                  {'id': 7521, 'image': 'https://artworks.thetvdb.com/personal.jpg'},
+              ])) as provider):
+            found = (await self.get('/episode-images'))['images']
+            self.assertEqual(found, {str(self.first_id): 'https://artworks.thetvdb.com/personal.jpg'})
+            provider.assert_awaited_once()
