@@ -14,7 +14,7 @@ from core.contributor_evidence import verification_policy
 from core.discovery_policy import screen_thresholds
 from core.game_access import allowed
 from core.game_discovery import mapped_results
-from core.game_local_browse import entity_to_card, _verified_expansion_entity_ids
+from core.game_local_browse import ranked_preview_cards
 from core.game_search import matches_partial, normalized
 from core.local_contributor_search import local_results, prefix_bounds
 from core.screen_local_search import _normalize_origin_countries, _normalize_production_countries
@@ -110,27 +110,21 @@ def screen_cards(term, kind, rows, policy, saved):
 async def game_cards(db, term, rows, hide):
     if not rows:
         return []
-    verified = await _verified_expansion_entity_ids(db, [
-        r for r in rows if (r.attributes or {}).get('game_class') == 'expansion'])
-    cards = []
-    for r in rows:
-        card = entity_to_card(r, r.native, expansions=True, verified_expansions=verified)
-        if card:
-            cards.append(dict(external_id=r.native, name=r.name, image_url=r.image_url,
-                              release_date=card['release_date'], game_class=card['game_class'],
-                              is_erotic=card['is_erotic'], ratings=card.get('rating_count') or 0))
-    cards.sort(key=lambda c: (normalized(c['name']) != normalized(term), -c['ratings'], c['external_id']))
+    cards = [dict(external_id=str(card['igdb_id']), name=card['title'], image_url=card['poster'],
+                  release_date=card['release_date'], game_class=card['game_class'],
+                  is_erotic=card['is_erotic'])
+             for card in await ranked_preview_cards(db, term, rows)]
     return (await mapped_results(db, cards, 4, hide))['results']
 
 
-async def title_candidates(db, term, kinds):
+async def title_candidates(db, term, kinds, *, typo_only=False):
     """Share prefix, exact and token-checked typo retrieval across both search surfaces."""
     async def lookup(value):
         value, upper = prefix_bounds(value)
         return (await db.execute(title_query(kinds, min(5, len(value))),
                                  {'term': value, 'upper': upper})).all()
 
-    rows = await lookup(term)
+    rows = [] if typo_only else await lookup(term)
     if not rows and len(term) >= 5:
         rows = [r for r in await lookup(term[:3]) if matches_partial(term, r.name)]
     return [r for r in rows if r.native and r.native.isdecimal() and 0 < int(r.native) <= 2147483647]

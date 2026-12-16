@@ -448,6 +448,7 @@ async def _ranked_screen_catalogue(
     tier1_only: bool = True,
     sql_filters: dict | None = None,
     preview: bool = False,
+    typo_only: bool = False,
 ) -> tuple[list[dict], bool]:
     q = (query or '').strip()
     if len(q) < 2:
@@ -462,9 +463,9 @@ async def _ranked_screen_catalogue(
         flt.setdefault('min_votes', TIER1_MIN_VOTES)
 
     branch_limit = FIXED_CANDIDATE_WINDOW if limit == FIXED_CANDIDATE_WINDOW else min(max(200, limit + 100), 1000)
-    if preview:
+    if preview or typo_only:
         from core.quick_local import title_candidates
-        rows = await title_candidates(db, q, tuple(kinds))
+        rows = await title_candidates(db, q, tuple(kinds), typo_only=typo_only)
         candidates = [(row, {f'tmdb.{row.kind}':row.native}) for row in rows]
         saturated = False
     else:
@@ -566,16 +567,14 @@ async def local_screen_candidates(
 ) -> tuple[list[dict], bool]:
     """Return the complete filtered, live-visibility-checked list of TMDB-shaped local
     CatalogueEntity candidates (stateless, single-session, zero DB writes) plus `partial`."""
-    rows, saturated = await _ranked_screen_catalogue(
-        db,
-        term,
-        media_type=media_type,
-        limit=FIXED_CANDIDATE_WINDOW,
-        min_runtime=min_runtime,
-        excluded_genres=excluded_genres,
-        tier1_only=tier1_only,
-        sql_filters=sql_filters, preview=preview,
-    )
+    options = dict(media_type=media_type, limit=FIXED_CANDIDATE_WINDOW,
+                   min_runtime=min_runtime, excluded_genres=excluded_genres,
+                   tier1_only=tier1_only, sql_filters=sql_filters)
+    rows, saturated = await _ranked_screen_catalogue(db, term, preview=preview, **options)
+    if not preview and not rows and len(term.strip()) >= 5:
+        # A miss on literal names/aliases can still have a typo hit in the
+        # indexed first response. Reuse its bounded token check before expanding.
+        rows, _ = await _ranked_screen_catalogue(db, term, typo_only=True, **options)
     items = []
     for row in rows:
         if not row['tmdb_id']:

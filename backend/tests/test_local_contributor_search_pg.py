@@ -223,6 +223,63 @@ class LocalContributorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.json()['series'][0]['title'], 'Fixture series')
             self.assertIsNone(res.json()['series'][0]['id'])
 
+    async def test_pre_cutover_title_eligibility_and_local_typo_recovery(self):
+        from core.browse import browse_page
+        from core.catalog_search import browse_result_filters
+        from core.game_local_browse import local_search
+        from core.quick_local import game_cards, title_candidates
+        from models.base import MediaType
+
+        async with self.Session.begin() as db:
+            async def add(kind, native, name, **attrs):
+                work = CatalogueEntity(kind=kind, name=name, attributes=attrs)
+                db.add(work)
+                await db.flush()
+                namespace = 'igdb.game' if kind == 'game' else 'tmdb.movie'
+                db.add(CatalogueIdentity(entity_id=work.id, namespace=namespace,
+                    external_id=str(native), source=namespace.split('.')[0]))
+
+            await add('movie', 438631, 'Dune', popularity=87, vote_count=16289)
+            await add('movie', 627150, 'Dune', popularity=.88, vote_count=3, runtime=81)
+            await add('movie', 697620, 'Dune', popularity=1.18, vote_count=37, runtime=4)
+            await add('movie', 881460, 'Planet Dune', popularity=2.3, vote_count=74)
+            await add('movie', 32100, 'Fixture Odyssey', popularity=30)
+            db.add(Media(title='Woman in the Dunes', media_type=MediaType.movie, tmdb_id=16672,
+                         runtime=147, tmdb_data={'vote_count':571, 'popularity':4.8}))
+            await add('game', 119133, 'Elden Ring', game_class='game', rating_count=2381)
+            await add('game', 408334, 'Elden Ring Demake', game_class='game')
+            await add('game', 206519, 'Elden Ring GB', game_class='game')
+            await add('game', 381683, 'Elden Ring Seamless Co-op', game_class='mod')
+            await add('game', 325591, 'Elden Ring Nightreign', game_class='game', rating_count=109)
+            # The preview previously sorted native IDs as strings, so 100 beat 99.
+            await add('game', 100, 'Arcade Racer II', game_class='game')
+            await add('game', 99, 'Arcade Racer I', game_class='game')
+
+        with patch.object(search.app_settings, 'local_screen_search_enabled', True), \
+             patch('core.browse.remote_page', AsyncMock(side_effect=AssertionError('unexpected provider'))):
+            async with self.Session() as db:
+                async def titles(term, preview=False):
+                    page = await browse_page(db, None, term=term, media_type='movie', page=1,
+                        source='', show_anime=False, key='unused', genres=[], start=None, end=None,
+                        status='', provider=None, region='US', sort='popular', preview=preview,
+                        **browse_result_filters(None, None, surface='search'))
+                    self.assertEqual(page['source'], 'local')
+                    return [row['tmdb_id'] for row in page['results']]
+
+                self.assertEqual(await titles('dune'), [438631, 16672, 627150])
+                for preview in (True, False):
+                    self.assertEqual(await titles('Fixtuer Odyssey', preview), [32100])
+                rows = await title_candidates(db, 'elden ring', ('game',))
+                quick = await game_cards(db, 'elden ring', rows, True)
+                tied = await title_candidates(db, 'arcade racer', ('game',))
+                tied_quick = await game_cards(db, 'arcade racer', tied, True)
+                self.assertEqual([row['igdb_id'] for row in tied_quick], [99, 100])
+            tied_full = await local_search(self.Session, 'arcade racer')
+            self.assertEqual([row['external_id'] for row in tied_full], ['99', '100'])
+            full = await local_search(self.Session, 'elden ring')
+            self.assertEqual([int(row['external_id']) for row in full], [119133, 325591, 206519, 408334])
+            self.assertEqual([row['igdb_id'] for row in quick], [119133, 325591, 206519, 408334])
+
     async def test_dirty_and_expired_studio_refresh_without_a_search(self):
         async with self.Session.begin() as db:
             title = await db.scalar(select(CatalogueEntity).where(CatalogueEntity.kind=='movie'))

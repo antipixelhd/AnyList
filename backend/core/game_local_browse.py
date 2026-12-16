@@ -650,9 +650,13 @@ async def _query_local_text_indexed(sessions, term, *, is_broader=False):
 
 
 async def rank_text_matches(db, matched, q_clean):
+    # Steam can change the reveal tie-break only for sufficiently followed
+    # titles without corroboration already in the local document.
+    needs_steam = [entity.id for entity, _ in matched
+                   if _reveal_signal(entity, has_steam=True) and not _reveal_signal(entity)]
     steam_entities = set(await db.scalars(select(CatalogueIdentity.entity_id).where(
         CatalogueIdentity.namespace == 'steam.app',
-        CatalogueIdentity.entity_id.in_([entity.id for entity, _ in matched]))))
+        CatalogueIdentity.entity_id.in_(needs_steam)))) if needs_steam else set()
     matched.sort(
         key=lambda pair: (
             0 if _is_exact_match(q_clean, pair[0]) else 1,
@@ -665,21 +669,25 @@ async def rank_text_matches(db, matched, q_clean):
     )
 
 
-async def browse_preview(db, query, limit):
+async def ranked_preview_cards(db, term, rows, *, query=None):
     from core.game_browse import matches
-    from core.quick_local import title_candidates
-
-    rows = await title_candidates(db, query['q'], ('game',))
     expansions = [row for row in rows if (row.attributes or {}).get('game_class') == 'expansion']
     verified = await _verified_expansion_entity_ids(db, expansions)
     matched = []
     for row in rows:
         card = entity_to_card(row, row.native, expansions=True, verified_expansions=verified)
-        if card and matches(card, query):
+        if card and (query is None or matches(card, query)):
             matched.append((row, card))
-    if matched:
-        await rank_text_matches(db, matched, query['q'])
-    return {'rows': [card for _, card in matched[:limit]]}
+    await rank_text_matches(db, matched, term)
+    return [card for _, card in matched]
+
+
+async def browse_preview(db, query, limit):
+    from core.quick_local import title_candidates
+
+    rows = await title_candidates(db, query['q'], ('game',))
+    cards = await ranked_preview_cards(db, query['q'], rows, query=query)
+    return {'rows': cards[:limit]}
 
 
 async def local_catalogue_feed(
