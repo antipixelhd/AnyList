@@ -8,11 +8,12 @@ zero DB writes on read, zero extra DB connections, full anime & adult visibility
 enforcement across both CatalogueEntity and legacy Media, and zero sequential scans.
 """
 from sqlalchemy import Boolean, Float, Integer, func, or_, select, text
+from sqlalchemy.orm import load_only
 
-from core.catalog_search import matches_result_filters, search_rank
+from core.catalog_search import matches_result_filters, search_rank, title_substring
 from core.game_search import normalized
 from core.result_categories import default_excluded_categories
-from models.catalogue import CatalogueEntity, CatalogueIdentity
+from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
 
 TIER1_MIN_POPULARITY = 1.0
 TIER1_MIN_VOTES = 250
@@ -61,75 +62,113 @@ def _normalize_production_countries(attrs: dict) -> list[dict]:
     return result
 
 
-async def project_screen_search_attributes(db, *, limit: int = 5000) -> int:
-    """Project popularity, vote_count, runtime, language, countries, original_title, and TVDB aliases."""
-    res = await db.execute(
-        text(
-            """
-            WITH candidates AS (
-                SELECT e.id,
-                       COALESCE(
-                           NULLIF(t.payload->>'original_title', ''),
-                           NULLIF(t.payload->>'original_name', '')
-                       ) AS orig_title,
-                       (t.payload->>'popularity')::double precision AS pop,
-                       (t.payload->>'vote_count')::integer AS votes,
-                       (t.payload->>'runtime')::integer AS runtime,
-                       NULLIF(t.payload->>'original_language', '') AS orig_lang,
-                       CASE WHEN jsonb_typeof(t.payload->'origin_country') = 'array'
-                            THEN t.payload->'origin_country'
-                            ELSE NULL
-                       END AS origin_countries,
-                       (
-                           SELECT jsonb_agg(DISTINCT upper(c->>'iso_3166_1'))
-                           FROM jsonb_array_elements(
-                               CASE WHEN jsonb_typeof(t.payload->'production_countries') = 'array'
-                                    THEN t.payload->'production_countries'
-                                    ELSE '[]'::jsonb
-                               END
-                           ) c
-                           WHERE NULLIF(c->>'iso_3166_1', '') IS NOT NULL
-                       ) AS prod_countries,
-                       (
-                           SELECT jsonb_agg(DISTINCT a->>'name')
-                           FROM catalogue_metadata_snapshots v,
-                                jsonb_array_elements(
-                                    CASE WHEN jsonb_typeof(v.payload->'aliases') = 'array'
-                                         THEN v.payload->'aliases'
-                                         ELSE '[]'::jsonb
-                                    END
-                                ) a
-                           WHERE v.entity_id = e.id
-                             AND v.provider = 'tvdb'
-                             AND v.kind = e.kind
-                             AND NULLIF(a->>'name', '') IS NOT NULL
-                       ) AS tvdb_aliases
-                FROM catalogue_entities e
-                JOIN catalogue_metadata_snapshots t
-                  ON t.entity_id = e.id
-                 AND t.provider = 'tmdb'
-                 AND t.kind = e.kind
-                WHERE e.kind IN ('movie', 'series')
-                  AND (NOT (e.attributes ? 'popularity') OR NOT (e.attributes ? 'original_title'))
-                LIMIT :limit
-            )
+async def project_screen_batch(db, *, after_id: int = 0, limit: int = 1000) -> tuple[int | None, int]:
+    """Advance by inspected IDs even if a batch contains no publishable fields."""
+    if not 1 <= limit <= 5000 or after_id < 0:
+        raise ValueError('Invalid projection window')
+    row = (await db.execute(text("""
+        WITH batch AS MATERIALIZED (
+            SELECT id, kind FROM catalogue_entities
+            WHERE kind IN ('movie', 'series') AND id > :after_id
+            ORDER BY id LIMIT :limit
+        ), sources AS MATERIALIZED (
+            SELECT DISTINCT ON (b.id, s.provider) b.id, s.provider, s.payload
+            FROM batch b
+            JOIN catalogue_metadata_snapshots s ON s.entity_id=b.id AND s.kind=b.kind
+            JOIN catalogue_identities i ON i.entity_id=b.id AND i.external_id=s.external_id
+                AND i.namespace=s.provider || '.' || b.kind
+            WHERE s.provider IN ('tmdb','tvdb') AND s.payload IS NOT NULL
+              AND (s.expires_at IS NULL OR s.expires_at > now() AT TIME ZONE 'UTC')
+              AND s.payload->>'id'=s.external_id
+            ORDER BY b.id, s.provider, s.fetched_at DESC NULLS LAST, s.id DESC
+        ), fields AS (
+            SELECT s.id, s.provider, f.key, f.value
+            FROM sources s CROSS JOIN LATERAL jsonb_each(
+                CASE WHEN s.provider='tmdb' THEN jsonb_build_object(
+                    'original_title', coalesce(nullif(s.payload->>'original_title',''),
+                                               nullif(s.payload->>'original_name','')),
+                    'popularity', s.payload->'popularity',
+                    'vote_count', s.payload->'vote_count',
+                    'runtime', nullif(s.payload->'runtime','0'::jsonb),
+                    'original_language', nullif(s.payload->>'original_language',''),
+                    'origin_countries', s.payload->'origin_country',
+                    'production_countries', (
+                        SELECT jsonb_agg(DISTINCT upper(c->>'iso_3166_1'))
+                        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->'production_countries')='array'
+                            THEN s.payload->'production_countries' ELSE '[]' END) c
+                        WHERE nullif(c->>'iso_3166_1','') IS NOT NULL)
+                ) ELSE jsonb_build_object('aliases', (
+                    SELECT jsonb_agg(DISTINCT a->>'name' ORDER BY a->>'name')
+                    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->'aliases')='array'
+                        THEN s.payload->'aliases' ELSE '[]' END) a
+                    WHERE nullif(trim(a->>'name'),'') IS NOT NULL
+                )) END
+            ) f
+            WHERE f.value NOT IN ('null'::jsonb, '[]'::jsonb)
+              AND (f.key NOT IN ('popularity','vote_count','runtime') OR jsonb_typeof(f.value)='number')
+        ), patches AS (
+            SELECT e.id, jsonb_object_agg(f.key,f.value) attrs,
+                   jsonb_object_agg('attributes.' || f.key,f.provider) provenance
+            FROM fields f JOIN catalogue_entities e ON e.id=f.id
+            WHERE NOT (e.protected_fields ? ('attributes.' || f.key))
+              AND e.attributes->f.key IS NULL
+            GROUP BY e.id
+        ), changed AS (
             UPDATE catalogue_entities e
-            SET attributes = e.attributes
-                || CASE WHEN c.pop IS NOT NULL THEN jsonb_build_object('popularity', c.pop) ELSE '{}'::jsonb END
-                || CASE WHEN c.votes IS NOT NULL THEN jsonb_build_object('vote_count', c.votes) ELSE '{}'::jsonb END
-                || CASE WHEN c.runtime IS NOT NULL AND c.runtime > 0 THEN jsonb_build_object('runtime', c.runtime) ELSE '{}'::jsonb END
-                || CASE WHEN c.orig_lang IS NOT NULL THEN jsonb_build_object('original_language', c.orig_lang) ELSE '{}'::jsonb END
-                || CASE WHEN c.origin_countries IS NOT NULL THEN jsonb_build_object('origin_countries', c.origin_countries) ELSE '{}'::jsonb END
-                || CASE WHEN c.prod_countries IS NOT NULL THEN jsonb_build_object('production_countries', c.prod_countries) ELSE '{}'::jsonb END
-                || CASE WHEN c.orig_title IS NOT NULL THEN jsonb_build_object('original_title', c.orig_title) ELSE '{}'::jsonb END
-                || CASE WHEN c.tvdb_aliases IS NOT NULL THEN jsonb_build_object('aliases', c.tvdb_aliases) ELSE '{}'::jsonb END
-            FROM candidates c
-            WHERE e.id = c.id
-            """
-        ),
-        {'limit': limit},
-    )
-    return res.rowcount or 0
+            SET attributes=p.attrs || e.attributes, field_sources=p.provenance || e.field_sources
+            FROM patches p WHERE p.id=e.id AND NOT EXISTS (
+                SELECT FROM jsonb_object_keys(p.provenance) k WHERE e.protected_fields ? k
+            )
+            RETURNING e.id
+        )
+        SELECT max(id), (SELECT count(*) FROM changed) FROM batch
+    """), {'limit': limit, 'after_id': after_id})).one()
+    return row[0], row[1]
+
+
+async def project_screen_search_attributes(db, *, limit: int = 5000) -> int:
+    """Single-window compatibility helper. Use project_screen_batch for full passes."""
+    _, updated = await project_screen_batch(db, limit=limit)
+    return updated
+
+
+async def mirrored_title(db, kind: str, native: int, *, preview=False):
+    """Reuse a typed, current mirror observation without loading credits for previews."""
+    from core.config import settings
+    from fastapi import HTTPException
+
+    if not settings.local_screen_search_enabled:
+        return None
+    s, i, e = MetadataSnapshot, CatalogueIdentity, CatalogueEntity
+    fields = ('id', 'title', 'name', 'original_language', 'origin_country', 'production_countries',
+              'overview', 'genres', 'poster_path', 'backdrop_path', 'release_date', 'first_air_date',
+              'adult', 'runtime', 'vote_average')
+    payload = (func.jsonb_strip_nulls(func.jsonb_build_object(
+        *(arg for key in fields for arg in (text(f"'{key}'"), s.payload[key]))
+    )) if preview else s.payload)
+    row = (await db.execute(
+        select(e.attributes, payload).select_from(i)
+        .join(e, e.id == i.entity_id)
+        .outerjoin(s, (s.entity_id == i.entity_id) & (s.provider == 'tmdb') &
+                   (s.kind == kind) & (s.external_id == i.external_id) &
+                   (s.expires_at > func.timezone('UTC', func.now())))
+        .where(i.namespace == f'tmdb.{kind}', i.external_id == str(native), e.kind == kind)
+    )).one_or_none()
+    if not row:
+        return None
+    attrs, data = row
+    if attrs.get('adult') or attrs.get('source_active') is False:
+        raise HTTPException(404, 'Title not found')
+    if not isinstance(data, dict) or data.get('id') != native:
+        return None
+    if data.get('adult'):
+        raise HTTPException(404, 'Title not found')
+    if not data.get('title' if kind == 'movie' else 'name') or not isinstance(data.get('genres'), list):
+        return None
+    if not preview and (not isinstance(data.get('external_ids'), dict)
+                        or (kind == 'series' and not isinstance(data.get('seasons'), list))):
+        return None
+    return data
 
 
 async def authoritative_catalogue_visibility(db, media_type: str, tmdb_ids: set[int]) -> dict[int, dict]:
@@ -232,14 +271,17 @@ async def _fetch_screen_candidates_indexed(
     """Run separate indexed branches (exact lower name, exact lower original_title,
     exact alias, pg_trgm name, pg_trgm original_title, partial pg_trgm aliases) with
     SQL viewer filters pushed down BEFORE branch limits."""
-    q_lower = q.casefold()
-    pat = f'%{q}%'
+    q_lower = q.lower()
     orig_expr = func.coalesce(
         CatalogueEntity.attributes['original_title'].astext,
         CatalogueEntity.attributes['original_name'].astext,
     )
     pop_expr = func.coalesce(CatalogueEntity.attributes['popularity'].astext.cast(Float), 0.0)
     entities_by_id = {}
+    candidates = select(CatalogueEntity).options(load_only(
+        CatalogueEntity.id, CatalogueEntity.name, CatalogueEntity.kind,
+        CatalogueEntity.image_url, CatalogueEntity.attributes,
+    ))
     saturated = False
 
     flt = sql_filters or {}
@@ -279,8 +321,7 @@ async def _fetch_screen_candidates_indexed(
     _collect(
         (
             await db.scalars(
-                select(CatalogueEntity)
-                .where(CatalogueEntity.kind.in_(kinds), func.lower(CatalogueEntity.name) == q_lower, *exact_clauses)
+                candidates.where(CatalogueEntity.kind.in_(kinds), func.lower(CatalogueEntity.name) == q_lower, *exact_clauses)
                 .limit(exact_limit)
             )
         ).all(),
@@ -291,8 +332,7 @@ async def _fetch_screen_candidates_indexed(
     _collect(
         (
             await db.scalars(
-                select(CatalogueEntity)
-                .where(
+                candidates.where(
                     CatalogueEntity.kind.in_(kinds),
                     or_(
                         CatalogueEntity.attributes.has_key('original_title'),
@@ -311,11 +351,10 @@ async def _fetch_screen_candidates_indexed(
     _collect(
         (
             await db.scalars(
-                select(CatalogueEntity)
-                .where(
+                candidates.where(
                     CatalogueEntity.kind.in_(kinds),
                     CatalogueEntity.attributes.has_key('aliases'),
-                    CatalogueEntity.attributes['aliases'].astext.ilike(pat),
+                    title_substring(CatalogueEntity.attributes['aliases'].astext, q),
                     text(
                         "EXISTS (SELECT 1 FROM jsonb_array_elements("
                         "CASE WHEN jsonb_typeof(catalogue_entities.attributes->'aliases') = 'array' "
@@ -334,8 +373,7 @@ async def _fetch_screen_candidates_indexed(
     _collect(
         (
             await db.scalars(
-                select(CatalogueEntity)
-                .where(CatalogueEntity.kind.in_(kinds), CatalogueEntity.name.ilike(pat), *broad_clauses)
+                candidates.where(CatalogueEntity.kind.in_(kinds), title_substring(CatalogueEntity.name, q), *broad_clauses)
                 .order_by(pop_expr.desc(), CatalogueEntity.id.asc())
                 .limit(branch_limit)
             )
@@ -347,14 +385,13 @@ async def _fetch_screen_candidates_indexed(
     _collect(
         (
             await db.scalars(
-                select(CatalogueEntity)
-                .where(
+                candidates.where(
                     CatalogueEntity.kind.in_(kinds),
                     or_(
                         CatalogueEntity.attributes.has_key('original_title'),
                         CatalogueEntity.attributes.has_key('original_name'),
                     ),
-                    orig_expr.ilike(pat),
+                    title_substring(orig_expr, q),
                     *broad_clauses,
                 )
                 .order_by(pop_expr.desc(), CatalogueEntity.id.asc())
@@ -368,11 +405,10 @@ async def _fetch_screen_candidates_indexed(
     _collect(
         (
             await db.scalars(
-                select(CatalogueEntity)
-                .where(
+                candidates.where(
                     CatalogueEntity.kind.in_(kinds),
                     CatalogueEntity.attributes.has_key('aliases'),
-                    CatalogueEntity.attributes['aliases'].astext.ilike(pat),
+                    title_substring(CatalogueEntity.attributes['aliases'].astext, q),
                     *broad_clauses,
                 )
                 .order_by(pop_expr.desc(), CatalogueEntity.id.asc())
@@ -390,9 +426,10 @@ async def _fetch_screen_candidates_indexed(
             select(CatalogueIdentity.entity_id, CatalogueIdentity.namespace, CatalogueIdentity.external_id).where(
                 CatalogueIdentity.entity_id.in_(list(entities_by_id)),
                 CatalogueIdentity.namespace.in_(('tmdb.movie', 'tmdb.series', 'tvdb.movie', 'tvdb.series')),
-            )
+            ).order_by(CatalogueIdentity.id.desc())
         )
     ).all()
+    # Prefer the earliest bound identity when a series also owns season IDs.
     ids_by_entity = {}
     for eid, ns, ext_id in id_rows:
         ids_by_entity.setdefault(eid, {})[ns] = ext_id

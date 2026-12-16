@@ -157,7 +157,8 @@ def normalize_tmdb(raw, kind):
                 "runtime": raw.get("runtime"),
                 **({'adult': raw['adult']} if isinstance(raw.get('adult'), bool) else {}),
                 **(movie_financials(raw) if kind == 'movie' else {}),
-                **{k: raw[k] for k in ('vote_count', 'vote_average') if raw.get(k) is not None},
+                **{k: raw[k] for k in ('vote_count', 'vote_average', 'popularity') if raw.get(k) is not None},
+                "original_title": raw.get("original_title") or raw.get("original_name"),
                 "origin_countries": raw.get("origin_country"),
                 "production_countries": [
                     c.get("iso_3166_1") for c in raw.get("production_countries", [])
@@ -292,6 +293,10 @@ def normalize_tvdb(raw, kind="series"):
             artwork=raw.get("image"),
             attributes={
                 "release_date": release,
+                **({"aliases": sorted({
+                    a["name"] for a in raw["aliases"]
+                    if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"].strip()
+                })} if isinstance(raw.get("aliases"), list) else {}),
                 "origin_countries": country_codes(raw.get("originalCountry")),
                 **screen_countries({"origin_country": country_codes(raw.get("originalCountry"))}),
                 "original_language": raw.get("originalLanguage"),
@@ -419,6 +424,15 @@ def normalize_igdb(raw):
             artwork=raw.get("cover"),
             attributes={
                 "game_class": igdb_game_class(raw),
+                **{k: raw[k] for k in ('rating_count', 'hypes')
+                   if type(raw.get(k)) is int and 0 <= raw[k] < 2**31},
+                **({'total_rating': raw['total_rating']} if type(raw.get('total_rating')) in (int, float)
+                   and 0 <= raw['total_rating'] <= 100 else {}),
+                "alternative_names": sorted({
+                    a['name'].strip() for key in ('alternative_names', 'game_localizations')
+                    for a in raw.get(key) or () if isinstance(a, dict)
+                    and isinstance(a.get('name'), str) and a['name'].strip() and a['name'] != raw.get('name')
+                }),
                 **({'is_erotic': erotic_game(raw)} if 'themes' in raw else {}),
                 **({'mobile_only':mobile_only(raw),'platform_evidence':raw['platforms']}
                    if raw.get('platforms') else {}),

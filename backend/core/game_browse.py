@@ -147,6 +147,9 @@ class GameBrowse:
         policy = RELEASE_POLICY + ('-steam-segments-v2' if query['category']=='most_played' and not query['q'] else '')
         if query['q']:
             policy += '-release-bundles-v1'
+        from core.local_authority import is_local
+        if is_local('igdb'):
+            policy += '-local-igdb'
         scope = digest([policy,query,limit])
         previous = None
         if cursor:
@@ -244,7 +247,6 @@ class GameBrowse:
             return dict(projection=2,scope=scope,expires=expires,rows=rows,continuation=state,
                 has_more=bool(state['buffer']) or not state['exhausted'],partial=state['partial'] or state['limited'],
                 coverage_limited=state['limited'],stale=state['stale'],source=state['source'],source_at=state['source_at'],fetched_at=state['fetched_at'])
-        from core.local_authority import is_local
         if wait_seconds is not None and query['min_metacritic']:
             cached=await self.sources.cache.progressive('igdb','game_browse_pages',key,load,
                 ttl=PAGE_AGE,max_stale=PAGE_AGE,wait_seconds=wait_seconds)

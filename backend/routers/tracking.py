@@ -1776,13 +1776,15 @@ async def catalog_preview(
 ):
     from core import tmdb
     from core.browse import GENRES
+    from core.screen_local_search import mirrored_title
     await catalog_access(db, viewer)
     key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else None)
-    if not key:
+    raw = await mirrored_title(db, media_type, tmdb_id, preview=True)
+    if not key and raw is None:
         raise HTTPException(409, 'A TMDB key is required to load this title')
     response.headers['Cache-Control'] = 'private, no-store'
     try:
-        raw = await (tmdb.get_movie_light if media_type == 'movie' else tmdb.get_show_light)(tmdb_id, api_key=key)
+        raw = raw or await (tmdb.get_movie_light if media_type == 'movie' else tmdb.get_show_light)(tmdb_id, api_key=key)
     except Exception:
         raise HTTPException(502, 'Title metadata is temporarily unavailable') from None
     if raw.get('id') != tmdb_id or raw.get('adult') or (
@@ -1800,15 +1802,18 @@ async def catalog_preview(
 @router.post("/catalog/{media_type}/{tmdb_id}")
 async def import_catalog_title(media_type: Literal['movie','series'], tmdb_id: Annotated[int, Path(gt=0, le=2147483647)], db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from core.enrichment import create_media_safely, enrich_media
+    from core.screen_local_search import mirrored_title
     await catalog_access(db, viewer)
     key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else None)
-    if not key:
-        raise HTTPException(409, 'A TMDB key is required to load this title')
     media = (await db.execute(select(Media).where(Media.tmdb_id == tmdb_id, Media.media_type == MediaType(media_type)))).scalar_one_or_none()
     if media is None:
+        raw = await mirrored_title(db, media_type, tmdb_id)
+        if raw is None and not key:
+            raise HTTPException(409, 'A TMDB key is required to load this title')
         try:
-            media, _ = await create_media_safely(db, tmdb_id, MediaType(media_type), title='')
-            await enrich_media(media, api_key=key)
+            media, created = await create_media_safely(db, tmdb_id, MediaType(media_type), title='')
+            if created:
+                await enrich_media(media, api_key=key, **({'mirrored_data': raw} if raw else {}))
             if not media.title:
                 raise ValueError('No title returned')
             await db.commit()

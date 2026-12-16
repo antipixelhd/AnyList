@@ -202,6 +202,7 @@ async def enrich_media(
     tvdb_api_key: str | None = None,
     tvdb_lang: str | None = None,
     bypass_cache: bool = False,
+    *, mirrored_data: dict | None = None,
 ) -> None:
     """Fetch TMDB metadata and update the media record in place.
 
@@ -225,7 +226,7 @@ async def enrich_media(
 
     try:
         if media.media_type == MediaType.movie:
-            data = await tmdb.get_movie(media.tmdb_id, api_key=api_key, cache_ttl=cache_ttl)
+            data = mirrored_data or await tmdb.get_movie(media.tmdb_id, api_key=api_key, cache_ttl=cache_ttl)
             media.title = data.get("title") or media.title
             media.original_title = data.get("original_title")
             media.overview = data.get("overview")
@@ -261,7 +262,7 @@ async def enrich_media(
         elif media.media_type == MediaType.series:
             if not media.tmdb_id:
                 return
-            data = await tmdb.get_show(media.tmdb_id, api_key=api_key, cache_ttl=cache_ttl)
+            data = mirrored_data or await tmdb.get_show(media.tmdb_id, api_key=api_key, cache_ttl=cache_ttl)
             media.title = data.get("name") or media.title
             media.original_title = data.get("original_name")
             media.overview = data.get("overview")

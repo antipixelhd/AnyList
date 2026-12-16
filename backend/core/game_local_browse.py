@@ -5,6 +5,7 @@ from sqlalchemy import Boolean, Float, Integer, String, cast, func, or_, select,
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from core.catalogue_providers import ProviderError
+from core.catalog_search import title_substring
 from core.game_browse_policy import accepts, evidence
 from core.game_release_dates import in_range
 from core.game_search import broader_query, matches_partial, normalized, rank
@@ -572,15 +573,15 @@ def build_game_text_branch_queries(term, *, is_broader=False):
     # Branch 2: Indexed trigram title match (uses ix_catalogue_game_name_trgm).
     trgm_patterns = []
     if len(q_clean) >= 2:
-        trgm_patterns.append(f'%{q_clean}%')
+        trgm_patterns.append(q_clean)
     if len(q_tokens) > 1:
         longest = max(q_tokens, key=len)
-        if f'%{longest}%' not in trgm_patterns:
-            trgm_patterns.append(f'%{longest}%')
-        if f'%{q_tokens[0]}%' not in trgm_patterns:
-            trgm_patterns.append(f'%{q_tokens[0]}%')
-    elif q_tokens and f'%{q_tokens[0]}%' not in trgm_patterns:
-        trgm_patterns.append(f'%{q_tokens[0]}%')
+        if longest not in trgm_patterns:
+            trgm_patterns.append(longest)
+        if q_tokens[0] not in trgm_patterns:
+            trgm_patterns.append(q_tokens[0])
+    elif q_tokens and q_tokens[0] not in trgm_patterns:
+        trgm_patterns.append(q_tokens[0])
 
     rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
     for idx, pat in enumerate(trgm_patterns[:2]):
@@ -591,14 +592,13 @@ def build_game_text_branch_queries(term, *, is_broader=False):
             .where(
                 CatalogueEntity.kind == 'game',
                 CatalogueIdentity.namespace == 'igdb.game',
-                CatalogueEntity.name.ilike(pat),
+                title_substring(CatalogueEntity.name, pat),
             )
             .order_by(rating_expr.desc(), CatalogueEntity.id.asc())
             .limit(400),
         ))
 
     # Branch 3: Indexed partial alias trigram match (uses ix_catalogue_game_aliases_trgm).
-    alias_pat = f'%{q_tokens[0]}%' if q_tokens else f'%{q_clean}%'
     alias_expr = (
         func.coalesce(CatalogueEntity.attributes['former_names'].astext, '')
         + ' '
@@ -615,8 +615,9 @@ def build_game_text_branch_queries(term, *, is_broader=False):
                 CatalogueEntity.attributes.has_key('former_names'),
                 CatalogueEntity.attributes.has_key('alternative_names'),
             ),
-            alias_expr.ilike(alias_pat),
+            title_substring(alias_expr, q_clean),
         )
+        .order_by(rating_expr.desc(), CatalogueEntity.id.asc())
         .limit(200),
     ))
     return branches

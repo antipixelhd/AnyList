@@ -1,6 +1,6 @@
 """PostgreSQL tests for 3.4 Search after ingestion (Announced games, 3.4.5 screen parity, mt138 indexes)."""
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import select, text
@@ -10,7 +10,8 @@ from core.catalogue_providers import ProviderHTTP
 from core.config import settings
 from core.game_browse import GameBrowse, filters
 from core.game_browse_sources import GameBrowseSources
-from core.screen_local_search import project_screen_search_attributes, search_local_screen_catalogue
+from core.screen_local_search import (mirrored_title, project_screen_batch,
+                                       project_screen_search_attributes, search_local_screen_catalogue)
 from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
 from models.games import GameEntry
 
@@ -129,6 +130,96 @@ class SearchAfterIngestion34Tests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(1002, [r['igdb_id'] for r in page_after['rows']])
             self.assertIn(1003, [r['igdb_id'] for r in page_after['rows']])
 
+    async def test_short_literal_titles_and_ingested_game_aliases(self):
+        from core.catalogue import ingest_document
+        from core.catalogue_normalize import normalize_igdb, normalize_tmdb
+        from core.game_local_browse import local_search
+
+        async with self.Session() as db:
+            await ingest_document(db, normalize_tmdb({
+                'id': 11999, 'title': 'It', 'original_title': 'Es', 'popularity': 55,
+            }, 'movie'), 'tmdb')
+            await ingest_document(db, normalize_igdb({
+                'id': 92899, 'name': 'Long Name', 'game_type': {'id': 0},
+                'alternative_names': [{'name': 'XY'}], 'rating_count': 123,
+            }), 'igdb')
+            await db.commit()
+            for query in ('It', 'es'):
+                rows = await search_local_screen_catalogue(db, query, media_type='movie')
+                self.assertEqual([row['tmdb_id'] for row in rows], [11999])
+            self.assertEqual(await search_local_screen_catalogue(db, 'I%'), [])
+            self.assertEqual(await search_local_screen_catalogue(db, 'I__'), [])
+        games = await local_search(self.Session, 'xy')
+        self.assertEqual([row['external_id'] for row in games], ['92899'])
+
+    async def test_projection_skips_gaps_preserves_edits_and_tracks_new_ingestion(self):
+        from core.catalogue import ingest_document
+        from core.catalogue_normalize import normalize_tmdb, normalize_tvdb
+        async with self.Session() as db:
+            empty = CatalogueEntity(kind='movie', name='Missing')
+            db.add(empty)
+            await db.flush()
+            title = CatalogueEntity(kind='series', name='Local', protected_fields=['attributes.original_title'])
+            db.add(title)
+            await db.flush()
+            db.add_all([
+                CatalogueIdentity(entity_id=title.id, namespace='tmdb.series', external_id='44', source='tmdb'),
+                MetadataSnapshot(provider='tmdb', kind='series', external_id='44', entity_id=title.id,
+                                 payload={'id': 44, 'original_name': 'Protected', 'popularity': 24}),
+            ])
+            await db.commit()
+            self.assertEqual(await project_screen_batch(db, after_id=empty.id - 1, limit=1), (empty.id, 0))
+            self.assertEqual(await project_screen_batch(db, after_id=empty.id, limit=1), (title.id, 1))
+            await db.refresh(title)
+            self.assertEqual(title.attributes, {'popularity': 24})
+            raw = {'id':44, 'name':'Local', 'original_name':'Protected', 'popularity':32}
+            await ingest_document(db, normalize_tmdb(raw, 'series'), 'tmdb')
+            self.assertEqual(title.attributes['popularity'], 32)
+            self.assertNotIn('original_title', title.attributes)
+            tv = {'id':88, 'name':'Local', 'remoteIds':[{'sourceName':'TheMovieDB.com', 'id':'44'}],
+                  'aliases':[{'name':'Localized'}, {'name':'Localized'}]}
+            await ingest_document(db, normalize_tvdb(tv), 'tvdb')
+            self.assertEqual(title.attributes['aliases'], ['Localized'])
+            await ingest_document(db, normalize_tvdb(dict(tv, aliases=[])), 'tvdb')
+            self.assertEqual(title.attributes['aliases'], [])
+
+    async def test_mirrored_preview_and_first_open_without_a_provider(self):
+        from core import settings_store
+        from routers.tracking import catalog_preview, import_catalog_title
+        from fastapi import Response, HTTPException
+        from models import Media
+
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        with patch.object(settings, 'local_screen_search_enabled', True), patch.object(
+            settings_store, 'get_user_tmdb_key', AsyncMock(return_value=None)
+        ), patch('core.tmdb._get', AsyncMock(side_effect=AssertionError('unexpected network'))) as remote:
+            async with self.Session() as db:
+                for kind, native in [('movie', 20043), ('series', 20044)]:
+                    item = CatalogueEntity(kind=kind, name='Cold')
+                    db.add(item)
+                    await db.flush()
+                    snap = MetadataSnapshot(provider='tmdb', kind=kind, external_id=str(native), entity_id=item.id,
+                        fetched_at=now, expires_at=now + timedelta(days=1),
+                        payload={'id':native, 'title' if kind == 'movie' else 'name':'Cold', 'genres':[],
+                                 'adult':False, 'external_ids':{}, 'seasons':[], 'credits':{'cast':[]}})
+                    db.add_all([snap, CatalogueIdentity(entity_id=item.id, namespace='tmdb.'+kind,
+                                                        external_id=str(native), source='tmdb')])
+                    await db.commit()
+                    preview = await catalog_preview(kind, native, Response(), db, self.user)
+                    self.assertEqual(preview['title'], 'Cold')
+                    result = await import_catalog_title(kind, native, db, self.user)
+                    self.assertEqual((await db.get(Media, result['id'])).title, 'Cold')
+                    self.assertEqual(await import_catalog_title(kind, native, db, self.user), result)
+                    snap.expires_at = now - timedelta(seconds=1)
+                    await db.commit()
+                    self.assertIsNone(await mirrored_title(db, kind, native))
+                    item.attributes = {'source_active': False}
+                    await db.commit()
+                    with self.assertRaises(HTTPException) as unavailable:
+                        await mirrored_title(db, kind, native)
+                    self.assertEqual(unavailable.exception.status_code, 404)
+                remote.assert_not_awaited()
+
     async def test_345_screen_projection_original_titles_aliases_and_exclusions(self):
         now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
         async with self.Session() as db:
@@ -201,6 +292,7 @@ class SearchAfterIngestion34Tests(unittest.IsolatedAsyncioTestCase):
                 updated = await project_screen_search_attributes(db, limit=100)
                 await db.commit()
                 self.assertEqual(updated, 3)
+                self.assertEqual(await project_screen_search_attributes(db, limit=100), 0)
 
                 # Native original_title query matches Spirited Away
                 by_orig = await search_local_screen_catalogue(db, 'Sen to Chihiro', media_type='movie')

@@ -429,3 +429,13 @@ async def enrich_search_evidence(items: list[dict], term: str, media_type: str,
         await asyncio.wait_for(asyncio.gather(*(load(item) for item in candidates)), timeout)
     except TimeoutError:
         pass
+
+
+def title_substring(column, term):
+    """Match literal text. Trigrams cannot narrow a two-character infix."""
+    from sqlalchemy import func
+    from sqlalchemy.dialects.postgresql import array
+    if len(term) == 2:
+        return func.anylist_title_pairs(column).bool_op('@>')(array([func.lower(term)]))
+    escaped = term.replace('!', '!!').replace('%', '!%').replace('_', '!_')
+    return column.ilike(f'%{escaped}%', escape='!')

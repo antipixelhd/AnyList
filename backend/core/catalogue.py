@@ -233,7 +233,8 @@ def merge_fields(row, values, source):
                               and 'artwork_policy_version' in incoming_attrs)
         if (
             value is None
-            or (value == [] and not clear_igdb_artwork)
+            or (value == [] and not clear_igdb_artwork and not (
+                key == 'aliases' and row.kind in ('movie', 'series') and source == old_source == 'tvdb'))
             or value == {}
             or value == ""
             or field in protected
