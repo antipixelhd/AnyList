@@ -65,6 +65,10 @@ async def drain(factory=AsyncSessionLocal):
     async with factory.begin() as db:
         ids = list(await db.scalars(text("""SELECT entity_id FROM contributor_rank_dirty
             ORDER BY changed_at,entity_id LIMIT 250 FOR UPDATE SKIP LOCKED""")))
+        if not ids:
+            ids = list(await db.scalars(text("""SELECT entity_id FROM contributor_rank
+                WHERE valid_until<=:today ORDER BY valid_until,entity_id LIMIT 250"""),
+                {'today':date.today().isoformat()}))
         await refresh(db, ids)
         return len(ids)
 
