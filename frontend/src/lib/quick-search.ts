@@ -69,6 +69,7 @@ export function mountQuickSearch() {
   // Discard restoration requests from older builds; saved edits now end search.
   try { sessionStorage.removeItem('anylist.quick-search.restore'); } catch { /* Storage may be unavailable. */ }
   let controller: AbortController | null = null;
+  let preview: AbortController | null = null;
   let timer = 0;
   let revealTimer = 0;
   let progressTimer = 0;
@@ -292,6 +293,8 @@ export function mountQuickSearch() {
     clearTimeout(revealTimer);
     clearTimeout(progressTimer);
     controller?.abort();
+    preview?.abort();
+    preview = null;
     controller = null;
     revealed = false;
     pending.clear();
@@ -328,6 +331,8 @@ export function mountQuickSearch() {
     return query;
   }
   async function search() {
+    preview?.abort();
+    preview = null;
     const query = input?.value.trim() || '';
     if (query.length < 2) return;
     const current = new AbortController();
@@ -341,7 +346,7 @@ export function mountQuickSearch() {
       revealed = true;
       render();
     };
-    revealTimer = window.setTimeout(reveal, SKELETON_DELAY_MS);
+    if (!revealed) revealTimer = window.setTimeout(reveal, SKELETON_DELAY_MS);
     progressTimer = window.setTimeout(() => {
       if (isCurrent()) progress.classList.add('visible');
     }, PROGRESS_DELAY_MS);
@@ -362,7 +367,8 @@ export function mountQuickSearch() {
       } finally {
         if (isCurrent()) {
           titleSections.forEach(kind => pending.delete(kind));
-          render();
+          if (!revealed && latest.all.length) reveal();
+          else render();
         }
       }
     })();
@@ -392,7 +398,8 @@ export function mountQuickSearch() {
           failed ||= unavailable;
           partialCoverage ||= incomplete;
           sections.forEach(kind => pending.delete(kind));
-          render();
+          if (!revealed && sections.some(kind => resultCounts()[kind])) reveal();
+          else render();
         }
       }
     })]);
@@ -469,7 +476,27 @@ export function mountQuickSearch() {
   }, {signal: pageListeners.signal});
   dialog.addEventListener('close', () => { if (!dialog.open) stopSearch(); }, {signal:pageListeners.signal});
   input?.addEventListener('input', () => {
-    if (prepareSearch().length >= 2) timer = window.setTimeout(search, SEARCH_DEBOUNCE_MS);
+    const query = prepareSearch();
+    if (query.length < 2) return;
+    // Only the complete search (including possible provider misses) waits for typing to settle.
+    timer = window.setTimeout(search, SEARCH_DEBOUNCE_MS);
+    const current = preview = new AbortController();
+    for (const area of ['titles','contributors'] as const) {
+      void searchReader.preview(query, showMoviesSeries(), showGames(), current.signal, area).then(data => {
+        if (!data || current !== preview || current.signal.aborted) return;
+        if (area === 'titles') {
+          latest.movie = unique<MediaSearchResult>(data.movie || []);
+          latest.series = unique<MediaSearchResult>(data.series || []);
+          latest.all = rankCombinedMedia(latest.movie, latest.series);
+          latest.game = unique<GameSearchResult>(data.game || []);
+        } else {
+          contributors = mergeContributorResults(contributors, data);
+        }
+        panelOrder().forEach(kind => pending.add(kind));
+        revealed = true;
+        render();
+      }).catch(() => { /* The complete search handles errors and retries. */ });
+    }
   },{signal:pageListeners.signal});
   function refreshPolicy() {
     if (dialog.open && prepareSearch(false).length >= 2) void search();

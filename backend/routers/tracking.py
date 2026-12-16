@@ -806,6 +806,16 @@ async def reorder_favorites(body: FavoriteOrderBody, db: AsyncSession = Depends(
     return {"media_ids": body.media_ids}
 
 
+@router.get('/quick-search/local')
+@reader
+async def quick_search_local(db: CategoryDB, viewer: CategoryViewer, response: Response,
+                             q: Annotated[str, Query(max_length=100)], screen: bool = True,
+                             games: bool = True, area: Literal['titles','contributors'] = 'titles') -> dict:
+    from core.quick_local import suggestions
+    response.headers['Cache-Control'] = 'private, no-store'
+    return await suggestions(db, viewer, q.strip(), screen, games, area)
+
+
 @router.get('/quick-search/contributors')
 @reader
 async def quick_search_contributors(
@@ -815,6 +825,7 @@ async def quick_search_contributors(
     kind: Literal['all', 'people', 'actor', 'staff', 'studio'] = 'all',
     work_domain: Literal['all', 'movies_series', 'game'] = 'all',
     group_people: bool = False,
+    unfiltered: bool = False,
     search_id: Annotated[str | None, Query(pattern=r'^[a-zA-Z0-9-]{16,64}$')] = None,
     search_generation: Annotated[int, Query(ge=0, le=9007199254740991)] = 0,
 ) -> dict:
@@ -822,11 +833,13 @@ async def quick_search_contributors(
     grouping = {'group_people': True} if kind == 'people' and group_people else {}
     if len(term) < 2:
         return {'results': {'people': []} if grouping else {'actor': [], 'staff': [], 'studio': []}}
+    if unfiltered:
+        grouping['expand'] = True
     from core.contributor_search import search_contributors
-    from core import search_demand
     from core.game_work import work_context, Priority
-    value = await search_demand.begin(db, viewer.id, search_id, search_generation, term, work_domain) if search_id else None
-    with search_demand.context(value), work_context(Priority.FINISH, f'search-user:{viewer.id}', replace=True):
+    if search_id:
+        grouping.update(search_id=search_id, search_generation=search_generation)
+    with work_context(Priority.FINISH, f'search-user:{viewer.id}', replace=True):
         return await search_contributors(db, viewer, term, kind, work_domain, **grouping)
 
 

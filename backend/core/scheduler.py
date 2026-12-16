@@ -845,6 +845,7 @@ async def _watchlist_poller():
 async def catalogue_jobs():
     from core.game_background import scheduler as game_background
     from core.contributor_evidence import scheduler as contributor_verification
+    from core.contributor_ranks import scheduler as contributor_ranks
     from core.game_imdb_enrichment import scheduler as game_credit_enrichment
     from core.game_imdb_person import scheduler as game_person_enrichment
     from core.game_imdb_discovery import scheduler as game_person_discovery
@@ -862,6 +863,7 @@ async def catalogue_jobs():
 
     async with running_jobs(
         contributor_verification,
+        contributor_ranks,
         game_credit_enrichment,
         game_bulk,
         game_person_enrichment,

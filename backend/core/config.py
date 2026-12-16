@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     activity_cards_read_model: Optional[bool] = None
     local_igdb_available: bool = False
     local_screen_search_enabled: bool = False
+    local_contributor_search_enabled: bool = False
     imdb_title_credit_access_revision: int = Field(default=1, ge=1)
     sync_concurrency: int = Field(default=1, ge=1, le=8)
     registration_max_allowed_users: int = 0

@@ -2,6 +2,34 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {quickSearchRequests,rankCombinedMedia,createQuickTitleBatch,createQuickSearchReader,quickSearchTabOrder,availableQuickSearchTabs,resolvedQuickSearchTab,steppedQuickSearchTab,mergeContributorResults,readQuickSearch} from '../src/lib/quick-search-data.ts';
 
+test('local preview is immediate, scoped to enabled domains and discarded after cancellation or invalidation',async()=>{
+  const calls = [];
+  const lifetime = new AbortController();
+  const reader = createQuickSearchReader(lifetime.signal, async url => {
+    calls.push(new URL(url, 'https://example.test'));
+    return {ok:true, json:async()=>({people:[{name:'Tom Hanks'}]})};
+  });
+  const current = new AbortController();
+  const read = (games=false) => reader.preview('Tom & Co', true, games, current.signal);
+  const first = read();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].searchParams.get('q'), 'Tom & Co');
+  assert.equal(calls[0].searchParams.get('games'), 'false');
+  assert.deepEqual(await first, await read());
+  assert.equal(calls.length, 1);
+  await reader.preview('Tom & Co', true, false, current.signal, 'contributors');
+  assert.equal(calls[1].searchParams.get('area'), 'contributors');
+  const late = read(true);
+  reader.clear();
+  assert.equal(await late, undefined);
+  const cancelled = read();
+  current.abort();
+  assert.equal(await cancelled, undefined);
+  assert.equal(calls.length, 4);
+  lifetime.abort();
+  assert.equal(await reader.preview('Tom', true, true, new AbortController().signal), undefined);
+});
+
 test('active search generations are shared by sections and isolated between windows',async()=>{
   const calls=[];
   const fetcher=async(url,options)=>{calls.push([new URL(url,'https://example.test'),options]);return {ok:true,json:async()=>({results:[],partial:true})};};

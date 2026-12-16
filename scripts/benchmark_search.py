@@ -135,6 +135,34 @@ async def main(args):
         return
     fixture = StatisticsDatabaseTests()
     await fixture.asyncSetUp()
+    from core.config import settings as search_settings
+    preview_cases = {'quick_local_titles', 'quick_local_names', 'quick_local_studio'}
+    preview = bool(preview_cases.intersection(args.case or ()))
+    if preview and not (search_settings.local_contributor_search_enabled and search_settings.local_screen_search_enabled):
+        raise ValueError('Quick local benchmarks require local screen and contributor search enabled')
+    if search_settings.local_contributor_search_enabled:
+        from core.contributor_search_backfill import backfill
+        from core.contributor_ranks import drain
+        async with fixture.engine.begin() as conn:
+            def contributor_setup(sync):
+                with Operations.context(MigrationContext.configure(sync)):
+                    for version in ('mt141_contributor_discovery', 'mt142_contributor_ranks', 'mt143_contributor_names'):
+                        importlib.import_module('migrations.versions.' + version).upgrade()
+                    if preview:
+                        importlib.import_module('migrations.versions.mt144_quick_title_prefixes').upgrade()
+            await conn.run_sync(contributor_setup)
+        async with fixture.Session() as db:
+            if preview:
+                work = await db.scalar(select(CatalogueEntity).where(CatalogueEntity.name == 'Fixture movie'))
+                work.attributes = {'popularity':80, 'release_date':'2020-01-01', 'vote_count':500}
+                db.add(CatalogueIdentity(entity_id=work.id, namespace='tmdb.movie', external_id='900005', source='tmdb'))
+                await db.commit()
+            for label in ('work', 'credit'):
+                last = 0
+                while last is not None:
+                    last, _ = await backfill(db, label, last)
+        while await drain(fixture.Session):
+            pass
     game_models = not args.case or {'game_details_cold', 'game_credits'}.intersection(args.case)
     contributor_models = not args.case or {'screen_actor_works', 'screen_crew_works', 'screen_studio_works'}.intersection(args.case)
     if game_models or contributor_models:
@@ -662,6 +690,10 @@ async def main(args):
                 result = {'results': result}
             if isinstance(result, dict):
                 items = result.get('results', result.get('items', result.get('entries', [])))
+                if label in preview_cases:
+                    items = result
+                    if not any(result.values()) or counters['provider_requests'] or counters['db_writes']:
+                        raise AssertionError(f'{label} must return a local hit without providers or writes')
                 if label == 'series_resolve':
                     items = [{'season': season['season_number'], **{key: episode[key] for key in
                         ('episode_number', 'title', 'air_date', 'runtime', 'watched', 'released')}}
@@ -1007,6 +1039,12 @@ async def main(args):
             ('auto_separate_empty', None, {}),
             ('auto_browse_empty', None, {}),
         ]
+        if preview:
+            cases.extend([
+                ('quick_local_titles', 'quick-search/local', {'q':'Fixture movie', 'area':'titles'}),
+                ('quick_local_names', 'quick-search/local', {'q':'Fixture Actro', 'area':'contributors'}),
+                ('quick_local_studio', 'quick-search/local', {'q':'Fixture Studio', 'area':'contributors'}),
+            ])
         if args.edge_cases_only:
             cases = [case for case in cases if case[0] in ('actor', 'crew', 'studio', 'negative_studio', 'empty_query', 'runtime_timeout', 'provider_failure', 'page_two', 'people_combined', 'all_contributors')]
         elif args.filters_only:

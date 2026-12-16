@@ -48,14 +48,32 @@ export async function readQuickSearch(request:SearchRequest,signal:AbortSignal,o
 /** Construct per mounted dialog/viewer; private editor state never crosses mounts. */
 export function createQuickSearchReader(lifetime: AbortSignal, fetcher: typeof fetch = fetch, now = () => Date.now()) {
   const cache = createBrowseCache<any>(now, 60_000, 40);
+  const previews = createBrowseCache<any>(now, 15_000, 20);
   let generation=0;
   const searchId = crypto.randomUUID();
   let searchGeneration = 0, searchQuery = '';
   const subscribed = new WeakSet<AbortSignal>();
-  const clear=()=>{generation++;cache.clear();};
+  const clear=()=>{generation++;cache.clear();previews.clear();};
   lifetime.addEventListener('abort', clear, {once:true});
   return {
     clear,
+    async preview(q:string, screen:boolean, games:boolean, signal:AbortSignal, area:'titles'|'contributors'='titles') {
+      if (signal.aborted || lifetime.aborted || (!screen && !games)) return;
+      const epoch = generation;
+      const url = '/api/proxy/tracking/quick-search/local?' + new URLSearchParams({
+        q, area, screen:String(screen), games:String(games),
+      });
+      const cached = previews.get(url);
+      if (cached) return cached;
+      const response = await fetcher(url, {signal});
+      if (!response.ok) return;
+      const data = await response.json();
+      if (signal.aborted || lifetime.aborted || generation !== epoch) return;
+      if (Object.values(data).some(rows => Array.isArray(rows) && rows.length)) {
+        previews.set(url, data);
+        return data;
+      }
+    },
     async read(request: SearchRequest, signal: AbortSignal, onResult: (data:any)=>void) {
       if (signal.aborted || lifetime.aborted) return;
       const epoch=generation;

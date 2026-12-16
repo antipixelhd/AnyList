@@ -1,5 +1,6 @@
 """Group reviewed studios and read work evidence without provider fan-out."""
 from core.catalog_search import result_filters
+from core.config import settings as app_settings
 from core.discovery_policy import DEFAULT_MIN_POPULARITY
 from core.studio_groups import studio_root, studio_companies, studio_display_name, studio_members
 from core.contributor_evidence import cached_evidence, evidence_key, local_evidence, work_summary
@@ -29,7 +30,8 @@ async def verified_studios(db, viewer, rows, api_key, *, policy=None):
             groups[root] = {**row, '_local_keys': []}
         # Presentation may use the reviewed group's TMDB URL. Keep its actual
         # catalogue members separate for the filtered local-work existence read.
-        if row['key'].startswith('catalogue:') and row['key'] not in groups[root]['_local_keys']:
+        if (not app_settings.local_contributor_search_enabled and row['key'].startswith('catalogue:')
+                and row['key'] not in groups[root]['_local_keys']):
             groups[root]['_local_keys'].append(row['key'])
         if row.get('_local'):
             old = groups[root].get('_local') or {}

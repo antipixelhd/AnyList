@@ -56,10 +56,15 @@ async def candidates(query):
 
 
 async def search(db, query, limit=8,*,hide_erotic_games=True):
+    source_rows = await candidates(query)
+    return await mapped_results(db, source_rows, limit, hide_erotic_games)
+
+
+async def mapped_results(db, source_rows, limit, hide_erotic_games):
+    """Apply the same bundle identities and viewer restrictions to both quick-search stages."""
     from core.game_edition_sources import BUNDLE_ALIAS
     from core.game_release_bundles import active_edge
 
-    source_rows = await candidates(query)
     excluded = {row['external_id'] for row in source_rows if hide_erotic_games and row.get('is_erotic')}
     rows = [row for row in source_rows if row['external_id'] not in excluded]
     by_native = {row['external_id']:row for row in rows}

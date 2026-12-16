@@ -10,6 +10,7 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import load_only
 
 from core import settings_store, tmdb
+from core.config import settings as app_settings
 from core.contributor_details import is_actor, positive_id
 from core.contributor_roles import preferred_role, primary_profession
 from core.credit_roles import work_credit
@@ -105,6 +106,10 @@ async def _local_matches(db, term, kind):
     matches = await name_candidates(db, statement,
         or_(summary.search_text.ilike(pattern, escape='\\'), summary.entity_id.in_(branded_ids) if members else False),
         ordering, term, recover_typos=kind in ('people', 'actor', 'staff'))
+    return screen_groups(matches, kind)
+
+
+def screen_groups(matches, kind):
     groups = {k: [] for k in KINDS}
     for row in matches:
         person = SimpleNamespace(id=row.entity_id, kind=row.kind, name=row.name, image_url=row.image_url)
@@ -117,14 +122,13 @@ async def _local_matches(db, term, kind):
         for section, labels in roles.items():
             groups[section].append({**result(person, section, labels), '_works': row.work_count,
                 '_native': positive_id(row.tmdb_id), **({'_department': row.department,
-                    '_role_works': row.actor_count if section == 'actor' else row.staff_count} if person_fields else {}),
+                    '_role_works': row.actor_count if section == 'actor' else row.staff_count} if kind == 'people' else {}),
                 **({'_typo_similarity': row.typo_similarity} if hasattr(row, 'typo_similarity') else {})})
     return groups
 
 
 async def game_matches(db, term, kind, *, candidate_ids=(), recover_typos=True):
     """Read fresh verified game summaries; never scan careers per keystroke."""
-    from core.game_contributor_works import ACTING, COMPANIES
     summary = ContributorSearch
     pattern = '%' + term.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
     count = summary.game_actor_count if kind == 'actor' else summary.game_staff_count if kind == 'staff' else summary.game_work_count
@@ -142,6 +146,11 @@ async def game_matches(db, term, kind, *, candidate_ids=(), recover_typos=True):
         rows = await name_candidates(db, statement, or_(summary.search_text.ilike(pattern, escape='\\'),
             summary.entity_id.in_(candidate_ids) if candidate_ids else False), ordering, term,
             recover_typos=recover_typos and kind in ('people', 'actor', 'staff'))
+    return game_groups(rows, kind)
+
+
+def game_groups(rows, kind):
+    from core.game_contributor_works import ACTING, COMPANIES
     groups = {section: [] for section in KINDS}
     for row in rows:
         person = SimpleNamespace(id=row.entity_id, kind=row.kind, name=row.name, image_url=row.image_url)
@@ -154,7 +163,7 @@ async def game_matches(db, term, kind, *, candidate_ids=(), recover_typos=True):
             works = row.game_actor_count if section == 'actor' else row.game_staff_count if section == 'staff' else row.game_work_count
             item = result(person, section, labels)
             groups[section].append({**item, 'url': item['url'] + '?media_type=game', '_works': works,
-                '_native':positive_id(row.tmdb_id), **({'_department': row.department, '_role_works': works} if person_fields else {}),
+                '_native':positive_id(row.tmdb_id), **({'_department': row.department, '_role_works': works} if kind == 'people' else {}),
                 **({'_typo_similarity': row.typo_similarity} if hasattr(row, 'typo_similarity') else {})})
     return groups
 
@@ -195,12 +204,14 @@ def ranked_results(groups, term, *, people=False, people_pending=False):
     def rank(item, section):
         name = item.get('name', '').casefold()
         similarity = item.get('_typo_similarity', 0)
-        match = 0 if name == query or exact_person(item) else 1 if name.startswith(query) else 3 if similarity else 2
-        recognition = number(item.get('_popularity'))
+        full_token = '_recognition' in item and query in name.split()
+        match = 0 if name == query or exact_person(item) else 1 if name.startswith(query) or full_token else 3 if similarity else 2
+        recognition = number(item.get('_recognition', item.get('_popularity')))
         works = item.get('_works', 0)
         if section == 'studio':
-            recent = int((item.get('_latest') or '0').replace('-', ''))
-            return (match, -recognition, -works, -recent, not bool(item.get('image')), name, item['key'])
+            recent = (item.get('_latest') or '').replace('-', '')
+            recent = int(recent) if recent.isdecimal() else 0
+            return (match, -similarity, -recognition, -works, -recent, not bool(item.get('image')), name, item['key'])
         return (match, -similarity, -recognition, -works, not bool(item.get('image')), name, item['key'])
     if people:
         candidates = [(section, row) for section in ('actor', 'staff') for row in groups[section]]
@@ -292,7 +303,7 @@ async def verified_people(db, viewer, groups, api_key, section_pending=None, *, 
                 if not (saved and saved.get('_fresh') and saved.get('complete')):
                     local_candidates.append(row)
                 needs_witness.append((key, row['key']))
-            if local_candidates:
+            if local_candidates and not app_settings.local_contributor_search_enabled:
                 local_by_section[section] = await local_evidence(db, local_candidates, section, filters, show_anime)
             settled.difference_update(key for key, identity in needs_witness if identity not in local_by_section[section])
         return settled
@@ -315,7 +326,8 @@ async def verified_people(db, viewer, groups, api_key, section_pending=None, *, 
 
 
 async def _discover_candidates(db, viewer, term, kind, key):
-    groups = await local_matches(db, term, kind)
+    groups = ({section: [] for section in KINDS} if app_settings.local_contributor_search_enabled
+              else await local_matches(db, term, kind))
     if not key:
         return groups, False
 
@@ -385,7 +397,7 @@ _candidate_cache = tmdb._TTLCache(maxsize=128)
 
 async def screen_matches(db, viewer, term, kind, section_pending=None):
     key = await settings_store.get_user_tmdb_key(db, viewer.id)
-    identity = (viewer.id, term.strip().casefold(), kind, hashlib.sha256(str(key).encode()).digest())
+    identity = (app_settings.local_contributor_search_enabled, viewer.id, term.strip().casefold(), kind, hashlib.sha256(str(key).encode()).digest())
     cached = _candidate_cache.get(identity)
     if cached is None:
         groups, failed = await _discover_candidates(db, viewer, term, kind, key)
@@ -435,12 +447,28 @@ def game_people_unavailable(discovery, results):
     return discovery.get('unavailable', discovery['partial'])
 
 
-async def search_contributors(db, viewer, term, kind='all', work_domain='all', *, group_people=False):
+async def search_contributors(db, viewer, term, kind='all', work_domain='all', *, group_people=False,
+                              expand=False, search_id=None, search_generation=0):
     from core.game_access import allowed, require
+    from core import search_demand
+    if work_domain == 'game':
+        require(viewer)
+    if not allowed(viewer):
+        work_domain = 'movies_series'
+    if app_settings.local_contributor_search_enabled and not expand:
+        from core.local_contributor_search import local_results
+        local = await local_results(db, viewer, term, kind, work_domain, group_people)
+        if local is not None:
+            return local
+    demand = await search_demand.begin(db, viewer.id, search_id, search_generation, term, work_domain) if search_id else None
+    with search_demand.context(demand):
+        return await provider_results(db, viewer, term, kind, work_domain, group_people)
+
+
+async def provider_results(db, viewer, term, kind, work_domain, group_people):
     from core.game_search_samples import sample_matches
     sections = {section:False for section in KINDS}
     if work_domain == 'game':
-        require(viewer)
         companies, people = await asyncio.gather(discover_companies(db, term, kind), discover_people(db, term, kind))
         groups = await game_matches(db, term, kind, candidate_ids=companies['ids'] + people['ids'])
         groups = merge_game_matches(groups, await sample_matches(db, people.get('samples'), kind, groups))
@@ -455,8 +483,6 @@ async def search_contributors(db, viewer, term, kind='all', work_domain='all', *
             'verification_pending': companies['pending'] or people['pending'], 'game_coverage': 'saved_credits',
             'section_pending': pending_sections,
             **({'retry_after': 2 if companies['pending'] else people.get('retry_after', 2)} if companies['pending'] or people['pending'] else {})}
-    if not allowed(viewer):
-        work_domain = 'movies_series'
     companies = {'ids': [], 'pending': False, 'partial': False}
     people = {'ids': [], 'pending': False, 'partial': False}
     if work_domain == 'all':

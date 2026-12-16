@@ -1,5 +1,15 @@
 # Benchmark selection and interpretation
 
+For the first local quick-search response, enable `LOCAL_SCREEN_SEARCH_ENABLED`,
+`LOCAL_IGDB_AVAILABLE` and `LOCAL_CONTRIBUTOR_SEARCH_ENABLED` in the disposable
+benchmark environment. Run `scripts/benchmark_search.py` with
+`--case quick_local_titles --case quick_local_names --case quick_local_studio`.
+These cases exercise the authenticated route with synthetic title, typo and
+studio hits. Each must return results without providers or writes. Compare cold
+and repeated timings separately. The existing contributor cases include
+provider misses and verification work. The small fixture does not establish
+latency on a full catalogue or include browser and network time.
+
 Season activity presentation uses `--case screen_activity_profile`, which reads
 the real screen profile activity projection with twelve season milestones. Pair
 it with `screen_list_complete_series` and `screen_list_window_series` when the

@@ -57,6 +57,11 @@ async def refresh(db, ids):
         return
     await db.execute(text('DELETE FROM contributor_rank_dirty WHERE entity_id=ANY(CAST(:ids AS integer[]))'),
                      {'ids': ids})
+    # A studio can lose its final credit while waiting for a future release.
+    # Retire its old expiry so it cannot be selected forever by the worker.
+    await db.execute(text("""DELETE FROM contributor_rank r USING catalogue_contributor_search s
+        WHERE r.entity_id=s.entity_id AND s.work_count=0 AND r.entity_id=ANY(CAST(:ids AS integer[]))"""),
+        {'ids':ids})
     await db.execute(_REFRESH, {'ids':ids, 'today':date.today().isoformat(),
                                 'minimum':DEFAULT_MIN_POPULARITY, 'excluded':default_excluded_categories()})
 

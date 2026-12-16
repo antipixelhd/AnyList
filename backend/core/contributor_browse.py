@@ -60,13 +60,13 @@ def directory_works(domains, show_anime, hide_erotic):
     # Check visibility once per title before joining the credit graph.
     return select(work.id, work.kind).where(or_(*(and_(
         work.kind == domain, visible_work(work, domain, show_anime, hide_erotic))
-        for domain in domains))).cte().prefix_with('MATERIALIZED', dialect='postgresql')
+        for domain in domains))).cte('directory_works').prefix_with('MATERIALIZED', dialect='postgresql')
 
 
 def birthday_people(day):
     birthday = Entity.attributes['birthday'].astext
     return select(Entity.id).where(Entity.kind == 'person', Entity.canonical_person_id.is_(None),
-        birthday.op('~')(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$'), func.right(birthday, 5) == day).cte()
+        birthday.op('~')(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$'), func.right(birthday, 5) == day).cte('birthday_people')
 
 
 def eligible_staff(domains, job, birthdays, show_anime, hide_erotic):
@@ -88,7 +88,7 @@ def eligible_staff(domains, job, birthdays, show_anime, hide_erotic):
         if job == 'acting':
             statement = statement.where(~func.coalesce(Credit.character_label, '').op('~*')(
                 r'\y(uncredited|archive footage|archive sound)\y'))
-    return statement.distinct().cte()
+    return statement.distinct().cte('eligible_staff')
 
 
 def observed_person_popularity(eligible):
