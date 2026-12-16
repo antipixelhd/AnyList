@@ -272,6 +272,9 @@ class LocalContributorTests(unittest.IsolatedAsyncioTestCase):
              patch('core.game_browse.GameBrowse.page',AsyncMock(side_effect=AssertionError())):
             movie_card, = await preview(genres='18', min_score=7, window_target=24)
             self.assertEqual((movie_card['id'],movie_card['list_status']), (media.id,'completed'))
+            self.assertTrue(movie_card['editorDeferred'])
+            self.assertNotIn('entry',movie_card)
+            self.assertNotIn('editor_library',movie_card)
             self.assertEqual((await preview(True))[0]['id'],game.id)
             self.assertEqual((await preview(True, q='Fixtuer Racer'))[0]['title'],'Fixture Racer')
             for params in ({'q':'Nonexistent'}, {'genres':'28'}, {'min_score':9}, {'start':'2022-01-01'},

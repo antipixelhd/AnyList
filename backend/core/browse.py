@@ -876,7 +876,23 @@ async def _unified_local_screen_search(
 
     media_by_tmdb = {m.tmdb_id: m for m in legacy_rows if m.tmdb_id}
     missing_cat_tmdb = {item['id'] for item in cat_items} - set(media_by_tmdb)
-    if missing_cat_tmdb:
+    preview_entries = {}
+    if preview and missing_cat_tmdb:
+        # Use the same deferred editor contract as browser membership snapshots.
+        # Keep visibility, artwork and viewer status in a single bounded read.
+        from models.tracking import TrackedEntry
+        statement = select(Media.id, Media.media_type, Media.tmdb_id, Media.adult, Media.runtime,
+            Media.release_date, Media.tmdb_data, Media.original_title, Media.poster_path).where(
+            Media.media_type == MediaType(media_type), Media.tmdb_id.in_(missing_cat_tmdb))
+        if viewer and not membership_current:
+            statement = statement.outerjoin(TrackedEntry, and_(TrackedEntry.media_id == Media.id,
+                TrackedEntry.user_id == viewer.id)).add_columns(TrackedEntry.status,
+                TrackedEntry.rating_mode, TrackedEntry.manual_score, TrackedEntry.season_scores)
+        for saved in await db.execute(statement):
+            media_by_tmdb[saved.tmdb_id] = saved
+            if viewer and not membership_current and saved.status:
+                preview_entries[saved.id] = saved
+    elif missing_cat_tmdb:
         media_by_tmdb.update(await known_screen_titles(db, media_type, missing_cat_tmdb))
 
     min_rt = filters.get('min_runtime', 0)
@@ -992,9 +1008,22 @@ async def _unified_local_screen_search(
 
     if context_media is not None:
         context_media.update((media.id, media) for media in context_rows)
-    membership_reused = attach_context and await attach_browse_editor(
-        db, viewer, results, context_rows, membership_current=membership_current
-    )
+    if preview:
+        from core.tracking_rules import effective_score
+        membership_reused = bool(viewer and membership_current)
+        for row in results:
+            saved = media_by_id.get(row['id'])
+            if saved is not None:
+                row['poster'] = row['poster'] or saved.poster_path
+                row['editorDeferred'] = True
+            entry = preview_entries.get(row['id'])
+            if entry is not None:
+                row.update(list_status=entry.status, rating_mode=entry.rating_mode,
+                    score=effective_score(entry.rating_mode, entry.manual_score, entry.season_scores))
+    else:
+        membership_reused = attach_context and await attach_browse_editor(
+            db, viewer, results, context_rows, membership_current=membership_current
+        )
     if show_season:
         await attach_ranked_seasons(db, results[:season_context_size], media_by_id, remote_by_id, None)
 

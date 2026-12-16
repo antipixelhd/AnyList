@@ -137,7 +137,8 @@ async def main(args):
     await fixture.asyncSetUp()
     from core.config import settings as search_settings
     preview_cases = {'quick_local_titles', 'quick_local_names', 'quick_local_studio'}
-    preview = bool(preview_cases.intersection(args.case or ()))
+    browse_previews = {'browse_local_movie', 'browse_local_series', 'game_browse_local'}
+    preview = bool((preview_cases | browse_previews).intersection(args.case or ()))
     if preview and not (search_settings.local_contributor_search_enabled and search_settings.local_screen_search_enabled):
         raise ValueError('Quick local benchmarks require local screen and contributor search enabled')
     if search_settings.local_contributor_search_enabled:
@@ -156,6 +157,12 @@ async def main(args):
                 work = await db.scalar(select(CatalogueEntity).where(CatalogueEntity.name == 'Fixture movie'))
                 work.attributes = {'popularity':80, 'release_date':'2020-01-01', 'vote_count':500}
                 db.add(CatalogueIdentity(entity_id=work.id, namespace='tmdb.movie', external_id='900005', source='tmdb'))
+                if 'browse_local_series' in args.case:
+                    series = CatalogueEntity(kind='series', name='Fixture series',
+                        attributes={'popularity':80, 'first_air_date':'2020-01-01', 'vote_count':500})
+                    db.add(series)
+                    await db.flush()
+                    db.add(CatalogueIdentity(entity_id=series.id, namespace='tmdb.series', external_id='900006', source='tmdb'))
                 await db.commit()
             for label in ('work', 'credit'):
                 last = 0
@@ -690,6 +697,9 @@ async def main(args):
                 result = {'results': result}
             if isinstance(result, dict):
                 items = result.get('results', result.get('items', result.get('entries', [])))
+                if label in browse_previews:
+                    if bool(items) != (mode != 'show_all') or counters['provider_requests'] or counters['db_writes'] or result.get('cursor'):
+                        raise AssertionError(f'{label} requires curated local hits only, without providers, writes or cursors')
                 if label in preview_cases:
                     items = result
                     if not any(result.values()) or counters['provider_requests'] or counters['db_writes']:
@@ -1042,6 +1052,9 @@ async def main(args):
         if preview:
             cases.extend([
                 ('quick_local_titles', 'quick-search/local', {'q':'Fixture movie', 'area':'titles'}),
+                ('browse_local_movie', 'browse', {'q':'Fixture movie', 'preview':'true'}),
+                ('browse_local_series', 'browse', {'q':'Fixture series', 'media_type':'series', 'preview':'true'}),
+                ('game_browse_local', 'games/browse', {'q':'Benchmark game', 'preview':'true'}),
                 ('quick_local_names', 'quick-search/local', {'q':'Fixture Actro', 'area':'contributors'}),
                 ('quick_local_studio', 'quick-search/local', {'q':'Fixture Studio', 'area':'contributors'}),
             ])

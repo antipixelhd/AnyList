@@ -10,6 +10,14 @@ and repeated timings separately. The existing contributor cases include
 provider misses and verification work. The small fixture does not establish
 latency on a full catalogue or include browser and network time.
 
+With the same three flags, measure the first curated Browse grid response using
+`--case browse_local_movie --case browse_local_series --case game_browse_local`.
+These exercise the existing Browse routes with `preview=true`. Curated and
+floor-disabled runs require hits, while Show all must skip the preview. All
+three modes must avoid providers, writes and continuation cursors. Compare
+full-page `movie_genre_score` and `game_browse_partial_search` separately with
+local flags off because the latter exercises a controlled provider continuation.
+
 Season activity presentation uses `--case screen_activity_profile`, which reads
 the real screen profile activity projection with twelve season milestones. Pair
 it with `screen_list_complete_series` and `screen_list_window_series` when the

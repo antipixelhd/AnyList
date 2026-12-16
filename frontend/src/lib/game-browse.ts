@@ -288,6 +288,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   async function load(append=false,delay=0,typing=false){
     if(signal.aborted||append&&(loading||presentedCategories||!payload.has_more))return;
     const config=updateControls(),current=config.current,path=gameBrowseRequest(current,24,append?payload.cursor:null);
+    const cachedSearch=typing&&current.has('q')&&!!cache.get(path);
     if(append&&activeValues!==current.toString())return;
     request?.abort();request=new AbortController();const currentRequest=request,epoch=++generation;
     loading=true;retryAppend=append;error.hidden=true;empty.hidden=true;demand.reset(scrollY);
@@ -295,12 +296,13 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       setBrowsePanelUrl(root,gameBrowseHref(current));
       grid.hidden=!(payload.verification_pending&&activeValues===current.toString());sections.hidden=true;
       if(config.category){sections.hidden=false;loadingView.finish();}
+      else if(cachedSearch) loadingView.finish();
       else if(grid.hidden) loadingView.show("replace",false,config.timeline);
     }
     region.setAttribute('aria-busy',String(!config.category));footer();
     let previewed=false;
     try{
-      if(typing && !cache.get(path)){
+      if(typing && !cachedSearch){
         await waitWithBrowsePreview<BrowseItem>(delay,currentRequest.signal,path,
           (url,signal)=>json(url,signal,true), rows=>{
             if(signal.aborted||epoch!==generation)return;
@@ -313,7 +315,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
             presentedCategories=false;paintedTimeline=false;grid.hidden=false;
             previewed=true;
           });
-      }else if(delay)await waitForBrowseRequest(delay,currentRequest.signal);
+      }else if(delay&&!cachedSearch)await waitForBrowseRequest(delay,currentRequest.signal);
       if(signal.aborted||currentRequest.signal.aborted||epoch!==generation)return;
       if(config.category){
         presentedCategories=true;activeValues=current.toString();notice.textContent='';

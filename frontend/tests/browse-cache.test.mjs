@@ -1,6 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {BROWSE_FACET_TTL, browseResultTtl, createBrowseCache, createBrowseSharedRequests, clearStoredBrowseCache, waitForBrowseRequest} from '../src/lib/browse-cache.ts';
+import {BROWSE_FACET_TTL, browseResultTtl, createBrowseCache, createBrowseSharedRequests, clearStoredBrowseCache, waitForBrowseRequest, waitWithBrowsePreview} from '../src/lib/browse-cache.ts';
+
+test('local grid results publish during debounce and obsolete replies are ignored', async () => {
+  for (const path of ['browse?q=Alien', 'games/browse?q=Alien']) {
+    const owner = new AbortController(), rows = [];
+    const pending = waitWithBrowsePreview(300, owner.signal, path, async url => {
+      rows.push(url);
+      return {results:['Alien']};
+    }, results => rows.push(...results));
+    await Promise.resolve();
+    assert.deepEqual(rows,[path+'&preview=true','Alien']);
+    owner.abort();
+    await assert.rejects(pending,{name:'AbortError'});
+    const next = new AbortController();
+    const stale = waitWithBrowsePreview(300, next.signal, path, async () => ({results:['old']}), () => rows.push('old'));
+    next.abort();
+    await assert.rejects(stale,{name:'AbortError'});
+    assert.equal(rows.includes('old'),false);
+  }
+});
+
+test('expanded searches, pagination and unsupported filters skip speculative reads', async () => {
+  const reads = [];
+  for (const suffix of ['unfiltered=true','cursor=abc','timeline=true','provider=8','status=released','cinema=1','min_metacritic=70']) {
+    await waitWithBrowsePreview(1,new AbortController().signal,'browse?q=Alien&'+suffix,
+      async url => {reads.push(url);return {results:[]};},()=>{});
+  }
+  assert.deepEqual(reads,[]);
+});
 
 test('stable browse selections outlive release-sensitive views without crossing a UTC date boundary', () => {
   const midday = Date.UTC(2026, 9, 27, 12);

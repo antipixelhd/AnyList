@@ -418,7 +418,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     more.hidden = !payload.has_more || (!!payload.window_incomplete && !error.hidden);
     more.disabled = loading;
     more.textContent = payload.window_incomplete ? 'Try again' : 'Load more';
-    end.hidden = payload.has_more || !grid.childElementCount;
+    end.hidden = loading || !error.hidden || payload.has_more || !grid.childElementCount;
     end.textContent = payload.partial ? 'End of curated results' : "You're all caught up";
     empty.hidden =
       displayedCategories ||
@@ -482,7 +482,8 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       root.dataset.browseView = view;
       grid.className = view === 'timeline' ? 'browse-timeline' : 'browse-grid';
       notice.textContent = "";
-      loadingView.show("replace", categoryView, field('view').value==='timeline');
+      if (typing && cached && values.has('q')) loadingView.finish();
+      else loadingView.show("replace", categoryView, field('view').value==='timeline');
     } else {
       loadingView.show("append", false, field('view').value==='timeline');
     }
@@ -498,6 +499,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
               sections.replaceChildren();
               items.clear(); seen.clear();
               displayedCategories = false;
+              payload = { results: rows, has_more: false, page: 1, source: "local" };
               const cards = render(rows);
               loadingView.handoff(cards.map(card => card.querySelector<HTMLElement>('.browse-card-body')!));
               loadingView.finish();
@@ -579,6 +581,11 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       if (request !== current || epoch !== generation || signal.aborted) return;
       if (expanded) automaticExpansion.activate(values);
       const retained = previewed && 'results' in response && retainBrowsePrefix(grid,items,response.results);
+      if (retained) {
+        for (const item of items.values()) {
+          if (!item.editorDeferred && 'entry' in item) editorStore.seed(item as EditorTitle);
+        }
+      }
       if (!append && !streamed && !retained) {
         cancelUiMotion(region);
         grid.replaceChildren();
