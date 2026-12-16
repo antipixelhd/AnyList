@@ -1,20 +1,24 @@
 """Bounded first paint. Complete search handles aliases, broader matches and providers."""
+import asyncio
+import logging
 from functools import lru_cache
+from types import SimpleNamespace
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
-from core.browse import anime_visible, known_screen_titles, matches
-from core.catalog_search import known_result_visible, media_search_rank
+from core.browse import anime_visible, matches
+from core.catalog_search import known_result_visible, media_search_rank, result_filter_values
 from core.config import settings
 from core.contributor_evidence import verification_policy
 from core.discovery_policy import screen_thresholds
 from core.game_access import allowed
-from core.game_content import hide_erotic_games
 from core.game_discovery import mapped_results
 from core.game_local_browse import entity_to_card, _verified_expansion_entity_ids
 from core.game_search import matches_partial, normalized
 from core.local_contributor_search import local_results, prefix_bounds
 from core.screen_local_search import _normalize_origin_countries, _normalize_production_countries
+from models.base import MediaType
 
 
 @lru_cache(maxsize=24)
@@ -37,10 +41,47 @@ def title_query(kinds, size):
     """)
 
 
-async def screen_cards(db, term, kind, rows, policy):
-    if not rows:
-        return []
-    saved = await known_screen_titles(db, kind, {int(r.native) for r in rows})
+# One read for this viewer and both kinds of legacy visibility evidence.
+# Keep TMDB ids scoped by type. The same number can identify a movie and a series.
+_VISIBILITY = text("""
+    WITH saved AS (
+        SELECT id,CAST(media_type AS text) AS media_type,tmdb_id,adult,runtime,release_date,tmdb_data
+        FROM media
+        WHERE (media_type='movie' AND tmdb_id=ANY(CAST(:movies AS integer[])))
+           OR (media_type='series' AND tmdb_id=ANY(CAST(:series AS integer[])))
+    )
+    SELECT s.*,p.minimum_movie_runtime,p.excluded_categories,
+        (SELECT show_anime FROM global_settings WHERE id=1) AS show_anime,
+        (SELECT preferences->'hide_erotic_games' FROM user_settings WHERE user_id=:viewer) AS hide_erotic
+    FROM (SELECT CAST(:viewer AS integer) AS id) v
+    LEFT JOIN user_profiles p ON p.user_id=v.id LEFT JOIN saved s ON true
+""")
+
+
+async def prepare_search(factory):
+    """Prepare policy queries on one pool connection without reading any account or titles."""
+    try:
+        async with asyncio.timeout(1), factory() as db:
+            await verification_policy(db, None)
+            await db.execute(_VISIBILITY, {'viewer':None, 'movies':[], 'series':[]})
+    except (TimeoutError, SQLAlchemyError, OSError):
+        logging.getLogger(__name__).warning('Local search will initialize on first use', exc_info=True)
+
+
+async def visibility(db, viewer, rows):
+    ids = {kind: [int(r.native) for r in rows if r.kind == kind] for kind in ('movie', 'series')}
+    evidence = (await db.execute(_VISIBILITY, {'viewer':viewer.id, 'movies':ids['movie'],
+                                               'series':ids['series']})).all()
+    prefs = evidence[0]
+    policy = {'show_anime':prefs.show_anime is not False,
+              'filters':result_filter_values(prefs.minimum_movie_runtime, prefs.excluded_categories)}
+    saved = {(r.media_type, r.tmdb_id): SimpleNamespace(
+        id=r.id, media_type=MediaType(r.media_type), adult=r.adult, runtime=r.runtime,
+        release_date=r.release_date, tmdb_data=r.tmdb_data) for r in evidence if r.id is not None}
+    return policy, saved, not allowed(viewer) or prefs.hide_erotic is not False
+
+
+def screen_cards(term, kind, rows, policy, saved):
     visible = []
     for r in rows:
         attrs = r.attributes or {}
@@ -55,7 +96,7 @@ async def screen_cards(db, term, kind, rows, policy):
             region='US', **policy['filters'], **screen_thresholds('search', unfiltered=exact)):
             continue
         native = int(r.native)
-        media = saved.get(native)
+        media = saved.get((kind, native))
         if media and not known_result_visible(item, media, kind, show_anime=policy['show_anime'],
                                              **policy['filters']):
             continue
@@ -66,10 +107,9 @@ async def screen_cards(db, term, kind, rows, policy):
     return sorted(visible, key=lambda row: (-row['search_rank'], row['tmdb_id']))[:4]
 
 
-async def game_cards(db, viewer, term, rows):
+async def game_cards(db, term, rows, hide):
     if not rows:
         return []
-    hide = await hide_erotic_games(db, viewer.id) if allowed(viewer) else True
     verified = await _verified_expansion_entity_ids(db, [
         r for r in rows if (r.attributes or {}).get('game_class') == 'expansion'])
     cards = []
@@ -109,11 +149,14 @@ async def suggestions(db, viewer, term, screen, games, area):
     if not rows and len(term) >= 5:
         rows = [r for r in await lookup(term[:3]) if matches_partial(term, r.name)]
     results = {}
-    policy = await verification_policy(db, viewer) if any(r.kind != 'game' for r in rows) else None
+    rows = [r for r in rows if r.native and r.native.isdecimal() and 0 < int(r.native) <= 2147483647]
+    if not rows:
+        return {}
+    policy, saved, hide = await visibility(db, viewer, rows)
     for kind in kinds:
-        candidates = [r for r in rows if r.kind == kind and r.native and r.native.isdecimal()]
+        candidates = [r for r in rows if r.kind == kind]
         if kind == 'game':
-            results[kind] = await game_cards(db, viewer, term, candidates)
+            results[kind] = await game_cards(db, term, candidates, hide)
         else:
-            results[kind] = await screen_cards(db, term, kind, candidates, policy)
+            results[kind] = screen_cards(term, kind, candidates, policy, saved)
     return results

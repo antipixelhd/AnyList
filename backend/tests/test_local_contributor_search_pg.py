@@ -200,6 +200,29 @@ class LocalContributorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data['results']['people'][0]['name'],'Fixture Actor')
             self.assertNotIn('game_coverage',data)
 
+    async def test_first_response_keeps_movie_and_series_ids_separate(self):
+        from core.quick_local import prepare_search
+        with self.assertNoLogs('core.quick_local', level='WARNING'):
+            await prepare_search(self.Session)
+        async with self.Session.begin() as db:
+            movie = await db.scalar(select(CatalogueEntity).where(CatalogueEntity.kind=='movie'))
+            series = CatalogueEntity(kind='series', name='Fixture series',
+                                     attributes={'popularity':80, 'first_air_date':'2020-12-01'})
+            db.add(series)
+            await db.flush()
+            movie.attributes = {'popularity':80}
+            media = await db.get(Media, self.media_id)
+            media.tmdb_id, media.adult = 109, True
+            for work in (movie, series):
+                db.add(CatalogueIdentity(entity_id=work.id, namespace='tmdb.'+work.kind,
+                                         external_id='109', source='tmdb'))
+        with patch.object(search.app_settings, 'local_screen_search_enabled', True):
+            res = await self.client.get('/tracking/quick-search/local', params={'q':'Fixture','games':False})
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertEqual(res.json()['movie'], [])
+            self.assertEqual(res.json()['series'][0]['title'], 'Fixture series')
+            self.assertIsNone(res.json()['series'][0]['id'])
+
     async def test_dirty_and_expired_studio_refresh_without_a_search(self):
         async with self.Session.begin() as db:
             title = await db.scalar(select(CatalogueEntity).where(CatalogueEntity.kind=='movie'))

@@ -94,6 +94,11 @@ async def lifespan(app: FastAPI):
     try:
         if app.state.role == ApiRole.PRIMARY:
             await initialize_primary()
+        if settings.local_screen_search_enabled or settings.local_contributor_search_enabled:
+            from core.quick_local import prepare_search
+            from db import AsyncSessionLocal
+            await prepare_search(AsyncSessionLocal)
+        if app.state.role == ApiRole.PRIMARY:
             async with (
                 scheduler.background_jobs(),
                 read_workers(app, settings.api_read_workers),
