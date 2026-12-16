@@ -447,6 +447,7 @@ async def _ranked_screen_catalogue(
     excluded_genres: list[int] | None = None,
     tier1_only: bool = True,
     sql_filters: dict | None = None,
+    preview: bool = False,
 ) -> tuple[list[dict], bool]:
     q = (query or '').strip()
     if len(q) < 2:
@@ -461,9 +462,15 @@ async def _ranked_screen_catalogue(
         flt.setdefault('min_votes', TIER1_MIN_VOTES)
 
     branch_limit = FIXED_CANDIDATE_WINDOW if limit == FIXED_CANDIDATE_WINDOW else min(max(200, limit + 100), 1000)
-    candidates, saturated = await _fetch_screen_candidates_indexed(
-        db, q, kinds, branch_limit=branch_limit, sql_filters=flt
-    )
+    if preview:
+        from core.quick_local import title_candidates
+        rows = await title_candidates(db, q, tuple(kinds))
+        candidates = [(row, {f'tmdb.{row.kind}':row.native}) for row in rows]
+        saturated = False
+    else:
+        candidates, saturated = await _fetch_screen_candidates_indexed(
+            db, q, kinds, branch_limit=branch_limit, sql_filters=flt
+        )
 
     results = []
     q_norm = normalized(q)
@@ -555,6 +562,7 @@ async def local_screen_candidates(
     tier1_only: bool = True,
     predicate=None,
     sql_filters: dict | None = None,
+    preview: bool = False,
 ) -> tuple[list[dict], bool]:
     """Return the complete filtered, live-visibility-checked list of TMDB-shaped local
     CatalogueEntity candidates (stateless, single-session, zero DB writes) plus `partial`."""
@@ -566,7 +574,7 @@ async def local_screen_candidates(
         min_runtime=min_runtime,
         excluded_genres=excluded_genres,
         tier1_only=tier1_only,
-        sql_filters=sql_filters,
+        sql_filters=sql_filters, preview=preview,
     )
     items = []
     for row in rows:

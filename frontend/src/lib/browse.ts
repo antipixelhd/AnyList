@@ -10,12 +10,12 @@ import {
   browseRequestParams,
   sectionHref,
 } from "./browse-view";
-import {createBrowseCard} from "./browse-card-render";
+import {createBrowseCard,retainBrowsePrefix} from "./browse-card-render";
 import { createBrowseLoading, handoffBrowseSkeletons, prepareBrowsePoster, trackBrowseSkeleton } from "./browse-loading";
 import { initializeBrowseRanges } from "./browse-ranges";
 import { createBrowsePaginationDemand } from "./browse-pagination";
 import { initializeMobileBrowseFilters } from "./browse-mobile-filters";
-import { BROWSE_FACET_TTL, browseResultTtl, createBrowseCache, waitForBrowseRequest } from "./browse-cache";
+import { BROWSE_FACET_TTL, browseResultTtl, createBrowseCache, waitForBrowseRequest, waitWithBrowsePreview } from "./browse-cache";
 import { refreshBrowseContextBatches } from './browse-context';
 import {createPrediction, paginationPosition} from "./predictive-loading";
 import { initializeBrowseSort } from "./browse-sort";
@@ -427,7 +427,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       !!grid.childElementCount ||
       !error.hidden;
   };
-  async function load(append = false, debounce = 0) {
+  async function load(append = false, debounce = 0, typing = false) {
     if (
       signal.aborted ||
       (append &&
@@ -465,6 +465,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     const cached = responseCache.get(path);
     let expanded = false;
     let streamed = false;
+    let previewed = false;
     const sectionPublications: Promise<void>[] = [];
     let sectionTimings: ReturnType<typeof trackBrowseSkeleton>[] = [];
     empty.hidden = true;
@@ -489,7 +490,21 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     try {
       let response = cached;
       if (!response) {
-        await waitForBrowseRequest(debounce, current.signal);
+        if (typing && !prediction.has(path)) {
+          await waitWithBrowsePreview<Item>(debounce, current.signal, path,
+            (url,signal) => json(url,{signal}), rows => {
+              if (signal.aborted || request !== current || epoch !== generation) return;
+              grid.replaceChildren();
+              sections.replaceChildren();
+              items.clear(); seen.clear();
+              displayedCategories = false;
+              const cards = render(rows);
+              loadingView.handoff(cards.map(card => card.querySelector<HTMLElement>('.browse-card-body')!));
+              loadingView.finish();
+              grid.hidden = false;
+              previewed = true;
+            });
+        } else await waitForBrowseRequest(debounce, current.signal);
         const predicted=categoryView?prediction.peek(path):await prediction.consume(path,current.signal);
         if(predicted)response=predicted;
         else if(categoryView){
@@ -563,7 +578,8 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       if (wait) await wait;
       if (request !== current || epoch !== generation || signal.aborted) return;
       if (expanded) automaticExpansion.activate(values);
-      if (!append && !streamed) {
+      const retained = previewed && 'results' in response && retainBrowsePrefix(grid,items,response.results);
+      if (!append && !streamed && !retained) {
         cancelUiMotion(region);
         grid.replaceChildren();
         sections.replaceChildren();
@@ -603,7 +619,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         message.textContent='Unable to load titles.';
         slot.querySelector('.browse-grid')?.replaceChildren(message);
       });
-      if (!append && !streamed && !retryingWindow) {
+      if (!append && !streamed && !retryingWindow && !previewed) {
         cancelUiMotion(region);
         grid.replaceChildren();
         sections.replaceChildren();
@@ -635,9 +651,9 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       }
     }
     searchClear.hidden = !field("q").value;
-    // Update immediately; only network requests from typing/dragging are debounced.
+    // Only text input can use the local first response while filters settle.
     const debounce = event?.type === 'input' ? 300 : 0;
-    void load(false, debounce);
+    void load(false, debounce, event?.target === field('q'));
   }
   function clear() {
     (field('cinema') as HTMLInputElement).checked=false;

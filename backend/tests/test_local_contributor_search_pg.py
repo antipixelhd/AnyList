@@ -241,3 +241,46 @@ class LocalContributorTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             self.assertIsNone(await db.scalar(text('SELECT facts FROM contributor_rank WHERE entity_id=:id'),
                 {'id':self.studio_id}))
+
+    async def test_browse_preview_uses_grid_filters_and_never_expands_a_miss(self):
+        from dependencies import get_optional_user_or_api_key
+        from routers.games import router
+        self.app.include_router(router)
+        self.app.dependency_overrides[get_optional_user_or_api_key] = lambda: self.viewer
+        self.viewer.games_access = True
+        async with self.Session.begin() as db:
+            movie = await db.scalar(select(CatalogueEntity).where(CatalogueEntity.kind=='movie'))
+            movie.attributes = {'popularity':80, 'vote_average':8, 'genre_ids':[18], 'release_date':'2020-05-01'}
+            media = await db.get(Media, self.media_id)
+            media.tmdb_id = 42
+            game = CatalogueEntity(kind='game', name='Fixture Racer',
+                attributes={'game_class':'game','release_date':'2021-06-01', 'release_date_precision':'day'})
+            db.add(game)
+            await db.flush()
+            db.add_all([CatalogueIdentity(entity_id=movie.id, namespace='tmdb.movie', external_id='42', source='tmdb'),
+                        CatalogueIdentity(entity_id=game.id, namespace='igdb.game', external_id='60', source='igdb')])
+        async def preview(games=False, **params):
+            path = '/tracking/games/browse' if games else '/tracking/browse'
+            res = await self.client.get(path, params={'q':'Fixture','preview':'true',**params})
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertIn('no-store',res.headers['cache-control'])
+            self.assertFalse(res.json().get('cursor'))
+            return res.json()['results']
+        with patch.object(search.app_settings,'local_screen_search_enabled',True), \
+             patch.object(search.app_settings,'local_igdb_available',True), \
+             patch('core.browse.remote_page',AsyncMock(side_effect=AssertionError())), \
+             patch('core.game_browse.GameBrowse.page',AsyncMock(side_effect=AssertionError())):
+            movie_card, = await preview(genres='18', min_score=7, window_target=24)
+            self.assertEqual((movie_card['id'],movie_card['list_status']), (media.id,'completed'))
+            self.assertEqual((await preview(True))[0]['id'],game.id)
+            self.assertEqual((await preview(True, q='Fixtuer Racer'))[0]['title'],'Fixture Racer')
+            for params in ({'q':'Nonexistent'}, {'genres':'28'}, {'min_score':9}, {'start':'2022-01-01'},
+                           {'unfiltered':True}, {'timeline':True}, {'provider':8}, {'page':2}):
+                self.assertEqual(await preview(**params),[])
+            for params in ({'q':'Nonexistent'},{'min_metacritic':75},{'timeline':True},{'start':'2022-01-01'}):
+                self.assertEqual(await preview(True,**params),[])
+            async with self.Session.begin() as db:
+                (await db.get(Media,media.id)).adult = True
+                (await db.get(CatalogueEntity,game.id)).attributes = {'game_class':'game','is_erotic':True}
+            self.assertEqual(await preview(),[])
+            self.assertEqual(await preview(True),[])

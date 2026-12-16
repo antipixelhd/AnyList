@@ -575,7 +575,7 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
         unfiltered: bool = False,
         min_metacritic: Annotated[int, Query(ge=0,le=100)] = 0,
         limit: Annotated[int, Query(ge=1,le=48)] = 24,
-        cursor: Annotated[str | None, Query(max_length=512)] = None) -> dict:
+        preview: bool = False, cursor: Annotated[str | None, Query(max_length=512)] = None) -> dict:
     from core import game_browse
     from core import game_browse_policy
     from core.catalogue_providers import ProviderError
@@ -593,9 +593,25 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
     await db.close()
     service = game_browse.GameBrowse()
     try:
+        options = {}
+        if preview:
+            from core.local_authority import is_local
+            from core.game_local_browse import browse_preview, local_facets
+            if (not is_local('igdb') or len(q.strip()) < 2 or timeline or cursor
+                    or min_metacritic or unfiltered):
+                return {'results': []}
+            # Never initiate a cold reference rebuild while the user is typing.
+            facet = (await local_facets(service.sources.cache.sessions, cached_only=True)
+                     if genres or platforms else {'genres': [], 'platform_groups': []})
+            if facet is None:
+                return {'results': []}
+            options['facet'] = facet
         query = await game_browse.filters(service.sources, category=category,genres=genres,platforms=platforms,
             start=start,end=end,q=q,min_metacritic=min_metacritic,timeline=timeline,
-            hide_erotic_games=hide_erotic,status=status,today=today,policy=policy)
+            hide_erotic_games=hide_erotic,status=status,today=today,policy=policy,**options)
+        if preview:
+            return await game_browse.project(db, viewer_id if approved else None,
+                                            await browse_preview(db, query, limit))
         page = await service.page(query,limit=limit,cursor=cursor,
             wait_seconds=.15 if min_metacritic else None)
         result=await game_browse.project(db,viewer_id if approved else None,page)

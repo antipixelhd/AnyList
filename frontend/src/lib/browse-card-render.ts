@@ -56,3 +56,21 @@ export function createBrowseCard(item:BrowseItem,template:HTMLTemplateElement,si
 
   return card;
 }
+
+/** Keep decoded posters and focused controls when the full page starts with the preview. */
+export function retainBrowsePrefix<T extends BrowseItem>(
+  grid:HTMLElement, items:Map<HTMLElement,T>, results:T[],
+) {
+  const existing = [...grid.querySelectorAll<HTMLElement>('[data-browse-card]')];
+  if (!existing.length || !existing.every((card, i) => {
+    const old = items.get(card), next = results[i];
+    return old && next && browseCardKey(old)===browseCardKey(next) &&
+      browseCardHref(old)===browseCardHref(next) && old.title===next.title &&
+      old.poster===next.poster && old.year===next.year && !next.series_season;
+  })) return false;
+  existing.forEach((card,i) => {
+    items.set(card,results[i]);
+    paintBrowseCardState(card,results[i]);
+  });
+  return true;
+}

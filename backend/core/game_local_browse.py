@@ -346,7 +346,7 @@ def _format_facets(genre_rows, platform_rows):
     }
 
 
-async def local_facets(sessions):
+async def local_facets(sessions, *, cached_only=False):
     """Read game browse facets from cached v1: refs, or derive in SQL and cache once."""
     async with sessions() as db:
         cached = (
@@ -364,6 +364,8 @@ async def local_facets(sessions):
         if genre_snap is not None and platform_snap is not None:
             return _format_facets(genre_snap.get('rows') or [], platform_snap.get('rows') or [])
 
+        if cached_only:
+            return None
         # Cold fallback: aggregate distinct genres & platforms inside PostgreSQL
         # instead of loading hundreds of thousands of JSONB rows into Python.
         genre_sql_rows = (
@@ -647,6 +649,39 @@ async def _query_local_text_indexed(sessions, term, *, is_broader=False):
     return results, verified_expansions
 
 
+async def rank_text_matches(db, matched, q_clean):
+    steam_entities = set(await db.scalars(select(CatalogueIdentity.entity_id).where(
+        CatalogueIdentity.namespace == 'steam.app',
+        CatalogueIdentity.entity_id.in_([entity.id for entity, _ in matched]))))
+    matched.sort(
+        key=lambda pair: (
+            0 if _is_exact_match(q_clean, pair[0]) else 1,
+            -_best_rank(q_clean, pair[0]),
+            -_reveal_signal(pair[0], has_steam=pair[0].id in steam_entities),
+            -(pair[1].get('rating_count') or 0),
+            -(pair[1].get('hypes') or 0),
+            pair[1]['igdb_id'],
+        )
+    )
+
+
+async def browse_preview(db, query, limit):
+    from core.game_browse import matches
+    from core.quick_local import title_candidates
+
+    rows = await title_candidates(db, query['q'], ('game',))
+    expansions = [row for row in rows if (row.attributes or {}).get('game_class') == 'expansion']
+    verified = await _verified_expansion_entity_ids(db, expansions)
+    matched = []
+    for row in rows:
+        card = entity_to_card(row, row.native, expansions=True, verified_expansions=verified)
+        if card and matches(card, query):
+            matched.append((row, card))
+    if matched:
+        await rank_text_matches(db, matched, query['q'])
+    return {'rows': [card for _, card in matched[:limit]]}
+
+
 async def local_catalogue_feed(
     sessions,
     sort,
@@ -725,30 +760,9 @@ async def local_catalogue_feed(
             b_candidates, b_ver_exp = await _query_local_text_indexed(sessions, broader, is_broader=True)
             matched = _collect_text(b_candidates, b_ver_exp, require_partial=True)
 
-        steam_entities = set()
         if matched:
-            entity_ids = [entity.id for entity, _ in matched]
             async with sessions() as db:
-                steam_entities = set(
-                    (
-                        await db.scalars(
-                            select(CatalogueIdentity.entity_id).where(
-                                CatalogueIdentity.namespace == 'steam.app',
-                                CatalogueIdentity.entity_id.in_(entity_ids),
-                            )
-                        )
-                    ).all()
-                )
-        matched.sort(
-            key=lambda pair: (
-                0 if _is_exact_match(q_clean, pair[0]) else 1,
-                -_best_rank(q_clean, pair[0]),
-                -_reveal_signal(pair[0], has_steam=pair[0].id in steam_entities),
-                -(pair[1].get('rating_count') or 0),
-                -(pair[1].get('hypes') or 0),
-                pair[1]['igdb_id'],
-            )
-        )
+                await rank_text_matches(db, matched, q_clean)
         page_slice = matched[offset:offset + 100]
         rows = [{**value, 'source_rank': offset + idx + 1} for idx, (_, value) in enumerate(page_slice)]
         has_more = len(matched) > offset + len(page_slice)

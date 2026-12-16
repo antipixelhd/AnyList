@@ -819,6 +819,7 @@ async def _unified_local_screen_search(
     membership_current,
     show_season,
     season_context_size,
+    preview=False,
 ):
     """Single-session, zero-write, deduplicated CatalogueEntity + legacy Media search
     with live authoritative visibility checks and HMAC-signed keyset pagination."""
@@ -856,13 +857,17 @@ async def _unified_local_screen_search(
         excluded_genres=filters.get('excluded_genres'),
         tier1_only=True,
         predicate=_local_visible,
-        sql_filters=sql_filters,
+        sql_filters=sql_filters, preview=preview,
     )
     if not cat_items and keyset_bound is None:
         return None
 
-    legacy_q = local_query(media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key, **filters)
-    legacy_all = (await db.execute(legacy_q.limit(FIXED_CANDIDATE_WINDOW + 1))).scalars().all()
+    # The first response only needs legacy visibility for the indexed candidates.
+    # The complete page also searches legacy-only titles and owns pagination.
+    legacy_all = []
+    if not preview:
+        legacy_q = local_query(media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key, **filters)
+        legacy_all = (await db.execute(legacy_q.limit(FIXED_CANDIDATE_WINDOW + 1))).scalars().all()
     legacy_partial = len(legacy_all) > FIXED_CANDIDATE_WINDOW
     legacy_rows = legacy_all[:FIXED_CANDIDATE_WINDOW]
 
@@ -1024,6 +1029,7 @@ async def browse_page(
     membership_current=False,
     season_context_size=0,
     ranked_limit=PAGE_SIZE,
+    preview=False,
     **filters,
 ):
     """Compose one discovery response using a request-owned metadata session.
@@ -1042,6 +1048,19 @@ async def browse_page(
         filters = {**filters, 'status': 'upcoming'}
     if term:
         filters = {**filters, 'require_release': False, 'require_poster': False}
+
+    if preview:
+        from core.config import settings as app_settings
+        if (not app_settings.local_screen_search_enabled or len(term) < 2 or page != 1
+                or cursor or source or event_view or not filters.get('audience_curation', True)
+                or filters.get('status') or filters.get('provider') or filters.get('cinema')):
+            return {'results': []}
+        # No continuation or provider calls from the speculative read.
+        result = await _unified_local_screen_search(db, viewer, term=term, media_type=media_type,
+            page=1, filters=filters, show_anime=show_anime, mdblist_key=None, keyset_bound=None,
+            scope_digest=None, attach_context=attach_context, context_media=None,
+            membership_current=membership_current, show_season=False, season_context_size=0, preview=True)
+        return result or {'results': []}
 
     is_keyset_cursor = isinstance(cursor, tuple) and len(cursor) == 5 and cursor[0] == 'keyset'
     scope_digest = None

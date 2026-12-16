@@ -123,6 +123,19 @@ async def game_cards(db, term, rows, hide):
     return (await mapped_results(db, cards, 4, hide))['results']
 
 
+async def title_candidates(db, term, kinds):
+    """Share prefix, exact and token-checked typo retrieval across both search surfaces."""
+    async def lookup(value):
+        value, upper = prefix_bounds(value)
+        return (await db.execute(title_query(kinds, min(5, len(value))),
+                                 {'term': value, 'upper': upper})).all()
+
+    rows = await lookup(term)
+    if not rows and len(term) >= 5:
+        rows = [r for r in await lookup(term[:3]) if matches_partial(term, r.name)]
+    return [r for r in rows if r.native and r.native.isdecimal() and 0 < int(r.native) <= 2147483647]
+
+
 async def suggestions(db, viewer, term, screen, games, area):
     if len(term) < 2 or not (screen or games):
         return {}
@@ -140,16 +153,8 @@ async def suggestions(db, viewer, term, screen, games, area):
     if not kinds:
         return {}
 
-    async def lookup(value):
-        value, upper = prefix_bounds(value)
-        return (await db.execute(title_query(kinds, min(5, len(value))),
-                                 {'term': value, 'upper': upper})).all()
-
-    rows = await lookup(term)
-    if not rows and len(term) >= 5:
-        rows = [r for r in await lookup(term[:3]) if matches_partial(term, r.name)]
+    rows = await title_candidates(db, term, kinds)
     results = {}
-    rows = [r for r in rows if r.native and r.native.isdecimal() and 0 < int(r.native) <= 2147483647]
     if not rows:
         return {}
     policy, saved, hide = await visibility(db, viewer, rows)

@@ -1703,6 +1703,7 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
                  timeline: Annotated[bool, Query()] = False,
                  cursor: Annotated[str | None, Query(max_length=160)] = None,
                  window_target: Annotated[int | None, Query(ge=24, le=96)] = None,
+                 preview: bool = False,
                  membership_revision: Annotated[str | None, Query(pattern=r'^[0-9]{1,19}:[0-9]{1,19}:[0-9]{1,19}:[01]$')] = None,
                  db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from core.browse import browse_page, browse_window, MOVIE_GENRES, TV_GENRES
@@ -1741,6 +1742,8 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
             min_score=min_score, cinema=cinema and media_type=='movie', audience_curation=not unfiltered,
             include_returning=include_returning, include_rereleases=include_rereleases,
             cinema_country=country if cinema and media_type=='movie' else None)
+        if preview:
+            return await browse_page(db, viewer, **options, preview=True)
         if window_target is not None and options['term'] and page == 1 and not cursor:
             result = await browse_window(db, viewer, target=window_target, disconnected=request.is_disconnected, **options)
             return result if result is not None else Response(status_code=499)

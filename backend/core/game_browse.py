@@ -55,7 +55,7 @@ def decode_cursor(value, scope):
 
 
 async def filters(sources, *, category, genres='', platforms='', start=None, end=None, q='',
-        min_metacritic=0, timeline=False, hide_erotic_games=True, status=None, today=None, policy=None):
+        min_metacritic=0, timeline=False, hide_erotic_games=True, status=None, today=None, policy=None, facet=None):
     if category not in CATEGORIES or not 0<=min_metacritic<=100 or min_metacritic and category!='trending':
         raise ProviderError('invalid_request')
     if timeline and category!='newest' or status not in (None, 'released', 'upcoming'):
@@ -70,7 +70,8 @@ async def filters(sources, *, category, genres='', platforms='', start=None, end
         raise ProviderError('invalid_request') from None
     if len(genres)>1000 or len(platforms)>5000 or len(q)>100:
         raise ProviderError('invalid_request')
-    facet = await sources.facets()
+    if facet is None:
+        facet = await sources.facets()
     genre_keys = {row['id'] for row in facet['genres']}
     chosen_genres = sorted({value for value in genres.split(',') if value})
     if not set(chosen_genres)<=genre_keys:

@@ -142,3 +142,30 @@ export function waitForBrowseRequest(delay: number, signal: AbortSignal) {
     signal.addEventListener('abort', abort, {once: true});
   });
 }
+
+/** The full request always owns pagination, empty states and expansion. */
+export async function waitWithBrowsePreview<T>(
+  delay:number, signal:AbortSignal, path:string,
+  read:(path:string, signal:AbortSignal)=>Promise<{results:T[]}>, publish:(rows:T[])=>void,
+) {
+  const params = new URLSearchParams(path.split('?')[1]);
+  if (!delay || signal.aborted || (params.get('q')?.trim().length ?? 0)<2 ||
+      params.has('cursor') || params.has('unfiltered') || params.has('timeline') ||
+      params.has('provider') || params.has('cinema') || Number(params.get('min_metacritic'))>0 ||
+      (path.startsWith('browse?') && (params.has('status') || params.get('sort')==='upcoming'))) {
+    return waitForBrowseRequest(delay, signal);
+  }
+  const preview = new AbortController();
+  const cancel = () => preview.abort();
+  signal.addEventListener('abort',cancel,{once:true});
+  // Superseded input, a slow index or an unavailable preview must not delay the grid.
+  void read(path+'&preview=true', preview.signal).then(page => {
+    if (!preview.signal.aborted && page.results?.length) publish(page.results);
+  }).catch(() => { /* The full request provides error handling. */ });
+  try {
+    await waitForBrowseRequest(delay, signal);
+  } finally {
+    signal.removeEventListener('abort',cancel);
+    cancel();
+  }
+}
