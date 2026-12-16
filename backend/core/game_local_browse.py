@@ -584,19 +584,28 @@ def build_game_text_branch_queries(term, *, is_broader=False):
         trgm_patterns.append(q_tokens[0])
 
     rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
-    for idx, pat in enumerate(trgm_patterns[:2]):
-        branches.append((
-            f'trgm_{idx}',
-            select(CatalogueEntity, CatalogueIdentity.external_id)
-            .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
-            .where(
-                CatalogueEntity.kind == 'game',
-                CatalogueIdentity.namespace == 'igdb.game',
-                title_substring(CatalogueEntity.name, pat),
-            )
-            .order_by(rating_expr.desc(), CatalogueEntity.id.asc())
-            .limit(400),
-        ))
+    # Original and folded spellings frequently differ only by case. ILIKE and
+    # the pair index already fold case, so those branches were identical.
+    patterns = list(dict.fromkeys(value.lower() for value in trgm_patterns))
+
+    def ranked_matches(condition, limit):
+        # Sort narrow rows for common pairs. Only bound games count toward
+        # the candidate budget, and only those games need full metadata.
+        ranked = (select(CatalogueEntity.id, rating_expr.label('ratings'))
+                  .where(CatalogueEntity.kind == 'game', condition)
+                  .order_by(rating_expr.desc(), CatalogueEntity.id)
+                  .subquery())
+        selected = (select(ranked, CatalogueIdentity.external_id)
+                    .join(CatalogueIdentity, CatalogueIdentity.entity_id == ranked.c.id)
+                    .where(CatalogueIdentity.namespace == 'igdb.game')
+                    .order_by(ranked.c.ratings.desc(), ranked.c.id, CatalogueIdentity.id)
+                    .limit(limit).subquery())
+        return (select(CatalogueEntity, selected.c.external_id)
+                .join(selected, selected.c.id == CatalogueEntity.id)
+                .order_by(selected.c.ratings.desc(), selected.c.id, selected.c.external_id))
+
+    for idx, pat in enumerate(patterns[:2]):
+        branches.append((f'trgm_{idx}', ranked_matches(title_substring(CatalogueEntity.name, pat), 400)))
 
     # Branch 3: Indexed partial alias trigram match (uses ix_catalogue_game_aliases_trgm).
     alias_expr = (
@@ -604,22 +613,11 @@ def build_game_text_branch_queries(term, *, is_broader=False):
         + ' '
         + func.coalesce(CatalogueEntity.attributes['alternative_names'].astext, '')
     )
-    branches.append((
-        'alias',
-        select(CatalogueEntity, CatalogueIdentity.external_id)
-        .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
-        .where(
-            CatalogueEntity.kind == 'game',
-            CatalogueIdentity.namespace == 'igdb.game',
-            or_(
-                CatalogueEntity.attributes.has_key('former_names'),
-                CatalogueEntity.attributes.has_key('alternative_names'),
-            ),
-            title_substring(alias_expr, q_clean),
-        )
-        .order_by(rating_expr.desc(), CatalogueEntity.id.asc())
-        .limit(200),
-    ))
+    has_alias = or_(
+        CatalogueEntity.attributes.has_key('former_names'),
+        CatalogueEntity.attributes.has_key('alternative_names'),
+    )
+    branches.append(('alias', ranked_matches(has_alias & title_substring(alias_expr, q_clean), 200)))
     return branches
 
 
@@ -877,22 +875,29 @@ async def local_attention(sessions, *, sellers=False, offset=0):
     if sellers:
         # Never mislabel hype-sorted unreleased games as Steam Top Sellers.
         # Use cached Steam Global Top Sellers ranking if available, or explicit local sales ranks.
+        from core.game_browse_sources import GameBrowseSources, card
+        chart = select(MetadataSnapshot.payload).where(
+            MetadataSnapshot.provider == 'igdb',
+            MetadataSnapshot.kind == 'game_browse_ranks',
+            MetadataSnapshot.payload['source'].astext == 'Steam Global Top Sellers',
+        ).order_by(MetadataSnapshot.fetched_at.desc()).limit(1)
+        segment = MetadataSnapshot.payload['offset'].as_integer()
         async with sessions() as db:
-            cached_rank = await db.scalar(
-                select(MetadataSnapshot)
-                .where(
-                    MetadataSnapshot.provider == 'igdb',
-                    MetadataSnapshot.kind == 'game_browse_ranks',
-                    MetadataSnapshot.payload['source'].astext == 'Steam Global Top Sellers',
-                    MetadataSnapshot.payload['offset'].as_integer() == offset,
-                )
-                .order_by(MetadataSnapshot.fetched_at.desc())
-                .limit(1)
-            )
-        if cached_rank and isinstance(cached_rank.payload, dict) and cached_rank.payload.get('rows'):
-            positions = cached_rank.payload['rows']
+            cached = await db.scalar(chart.where(segment == offset))
+            positions = cached.get('rows') if isinstance(cached, dict) else None
+            if positions:
+                observed = cached.get('source_at')
+                GameBrowseSources.require_source_time(observed, 3 * 86400)
+                following = offset + len(positions)
+                # The mirror publishes a bounded chart. Never promise a page
+                # beyond the last verified segment from this observation.
+                more = False
+                if cached.get('has_more'):
+                    next_segment = await db.scalar(chart.where(segment == following))
+                    more = bool(next_segment and next_segment.get('rows')
+                                and next_segment.get('source_at') == observed)
+        if positions:
             hydrated = await local_games(sessions, identifiers=[r['game_id'] for r in positions if _positive(r.get('game_id'))])
-            from core.game_browse_sources import card
             by_id = {row['id']: card(row) for row in hydrated}
             rows, seen = [], set()
             for idx, pos in enumerate(positions, start=offset + 1):
@@ -900,14 +905,14 @@ async def local_attention(sessions, *, sellers=False, offset=0):
                 if val and val['igdb_id'] not in seen:
                     seen.add(val['igdb_id'])
                     rows.append({**val, 'source_rank': idx})
-            observed = cached_rank.payload.get('source_at') or int(datetime.now(timezone.utc).timestamp())
             return {
                 'data': {
                     'rows': rows,
                     'source': 'Steam Global Top Sellers (cached)',
                     'source_at': observed,
-                    'has_more': bool(cached_rank.payload.get('has_more')),
-                    'next_offset': offset + len(positions),
+                    'has_more': more,
+                    'coverage_limited': bool(cached.get('has_more')) and not more,
+                    'next_offset': following,
                 },
                 'stale': False,
                 'error': None,

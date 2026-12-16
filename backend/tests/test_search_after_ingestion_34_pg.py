@@ -130,6 +130,41 @@ class SearchAfterIngestion34Tests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(1002, [r['igdb_id'] for r in page_after['rows']])
             self.assertIn(1003, [r['igdb_id'] for r in page_after['rows']])
 
+    async def test_local_sales_chart_expiry_recovery_and_bounded_continuation(self):
+        from core.catalogue_providers import ProviderError
+        from core.game_local_browse import local_attention, build_game_text_branch_queries
+        self.assertEqual(len([name for name, _ in build_game_text_branch_queries('It')
+                              if name.startswith('trgm_')]), 1)
+        now = datetime.now(timezone.utc)
+        async with self.Session() as db:
+            game = CatalogueEntity(kind='game', name='Ranked', attributes={'game_class':'game', 'igdb_id':'9801'})
+            db.add(game)
+            await db.flush()
+            chart = MetadataSnapshot(provider='igdb', kind='game_browse_ranks', external_id='v1:9:0',
+                payload={'source':'Steam Global Top Sellers', 'source_at':int(now.timestamp()) - 4*86400,
+                         'offset':0, 'has_more':True, 'rows':[{'game_id':9801}]})
+            db.add_all([chart, CatalogueIdentity(entity_id=game.id, namespace='igdb.game',
+                                                  external_id='9801', source='igdb')])
+            await db.commit()
+            with self.assertRaises(ProviderError):
+                await local_attention(self.Session, sellers=True)
+            chart.payload = dict(chart.payload, source_at=int(now.timestamp()))
+            await db.commit()
+            data = (await local_attention(self.Session, sellers=True))['data']
+            self.assertFalse(data['has_more'])
+            self.assertTrue(data['coverage_limited'])
+            self.assertEqual([r['igdb_id'] for r in data['rows']], [9801])
+            with patch.object(settings, 'local_igdb_available', True):
+                sources = GameBrowseSources(self.Session)
+                service = GameBrowse(sources)
+                query = await filters(sources, category='sellers')
+                await service.page(query, limit=6)
+                page = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.kind=='game_browse_pages'))
+                page.payload = dict(page.payload, source_at=int(now.timestamp()) - 4*86400)
+                await db.commit()
+                fresh = await service.page(query, limit=6)
+                self.assertEqual(fresh['source_at'], int(now.timestamp()))
+
     async def test_short_literal_titles_and_ingested_game_aliases(self):
         from core.catalogue import ingest_document
         from core.catalogue_normalize import normalize_igdb, normalize_tmdb

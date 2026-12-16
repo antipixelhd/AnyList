@@ -247,9 +247,15 @@ class GameBrowse:
             return dict(projection=2,scope=scope,expires=expires,rows=rows,continuation=state,
                 has_more=bool(state['buffer']) or not state['exhausted'],partial=state['partial'] or state['limited'],
                 coverage_limited=state['limited'],stale=state['stale'],source=state['source'],source_at=state['source_at'],fetched_at=state['fetched_at'])
+        # A recently cached page can contain a ranking that already aged out.
+        # Retry from the current published chart rather than replaying a 503.
+        freshness = {}
+        if not cursor and not query['q'] and query['category'] in {'trending','sellers','most_played'}:
+            maximum = 86400 if query['category'] == 'most_played' else 3 * 86400
+            freshness['accept'] = lambda page: GameBrowseSources.current_source(page, maximum)
         if wait_seconds is not None and query['min_metacritic']:
             cached=await self.sources.cache.progressive('igdb','game_browse_pages',key,load,
-                ttl=PAGE_AGE,max_stale=PAGE_AGE,wait_seconds=wait_seconds)
+                ttl=PAGE_AGE,max_stale=PAGE_AGE,wait_seconds=wait_seconds,**freshness)
             public=cached['data'] or draft([],{})
             if public.get('verification_pending') and cached.get('error'):
                 public={**public,'verification_pending':False,'verification_error':cached['error']}
@@ -263,7 +269,7 @@ class GameBrowse:
                     return public
                 await self.sources.cache.get('igdb', 'game_browse_pages', key, _keep, ttl=PAGE_AGE, max_stale=PAGE_AGE)
         else:
-            public=(await self.sources.cache.get('igdb','game_browse_pages',key,load,ttl=PAGE_AGE,max_stale=PAGE_AGE))['data']
+            public=(await self.sources.cache.get('igdb','game_browse_pages',key,load,ttl=PAGE_AGE,max_stale=PAGE_AGE,**freshness))['data']
         if public['expires']<=time.time():
             raise ProviderError('cursor_expired')
         observed = public.get('source_at')
