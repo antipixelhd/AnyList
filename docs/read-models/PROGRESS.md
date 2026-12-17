@@ -2414,3 +2414,41 @@
 - Quick search starts title and contributor requests independently while typing. The complete search follows after typing settles. Local ranking combines exact, prefix, surname and bounded typo matches with observed person popularity, qualifying credits, work popularity and votes. No private result list is shared between viewers.
 - The disposable PostgreSQL benchmarks preserved result identities in 96 contributor samples and 36 title samples. Two cold game-credit hits went from 113 and 112 ms to 13 and 4 ms with one read and no provider calls. Existing remote misses still include provider time. The three dedicated local first-response cases also assert zero writes and provider requests. The browser check used an isolated rendering of the real dialog with synthetic responses. Authenticated route behavior was checked on the disposable database.
 - Consolidated title preferences and legacy restrictions into one read. API processes prepare the two policy statements using empty ID lists and no account. A fresh process on the beta server took 255 ms for initialization including connection setup. The read-only check on beta data used the default policy, a synthetic viewer with game access and a single session. It included retrieval, eligibility and ranking. Of 23 first lookups, 22 finished below 20 ms, with Marvel Studios at 22.61 ms. The 230 repeats had a 5.07 ms median, 9.80 ms p95 and 19.38 ms maximum. All 15 complete contributor hits succeeded with provider discovery blocked. These samples exclude HTTP, authentication, browser rendering and broader search. They do not establish an upper bound under load or for every custom policy.
+
+## 3.3 Read-only comparison on 2026-12-17
+
+Compared the December 16 TMDB public export with the December 11 TVDB base inventory and December 17 beta evidence. Both TVDB cursors completed and counts matched estimates. Later journal events remain separate. No provider requests or catalogue writes. The December 16 TMDB vote scan had drift in the 500–999 movie bucket after two attempts. Other buckets verified. Missing votes without a positive threshold hit remain unknown.
+
+| Outcome | Movies | Series |
+| --- | ---: | ---: |
+| TMDB inventory | 1,288,734 | 239,215 |
+| Verified one-to-one | 17,301 | 63,675 |
+| Competing IDs | 9 | 1,570 |
+| Linked outside TVDB base | 0 | 1,153 |
+| Represented within another series | 0 | 1 |
+| Unresolved with details | 63,758 | 42,612 |
+| Incomplete evidence without links | 1,207,666 | 130,204 |
+| Confirmed absent | 0 | 0 |
+| TVDB inventory | 359,957 | 175,893 |
+| TVDB without verified TMDB counterpart | 342,656 | 112,218 |
+
+Verification requires a unique typed provider reference or shared IMDb ID without competing links in either direction, including beta bindings. Every verified pair shared a beta entity. The previously documented revival is counted separately. No systematic nested-title coverage is available. Name and year produced candidates for 43,347 unverified movies and 11,346 series. Manual samples included German and Austrian productions, co-productions, low popularity and low votes. One movie's TVDB TMDB reference and IMDb reference point to different works. Do not merge on these signals alone.
+
+| Overlapping groups, verified / total | Movies | Series |
+| --- | ---: | ---: |
+| Ingestion threshold | 16,535 / 74,598 | 62,036 / 110,799 |
+| Search threshold | 11,204 / 13,313 | 7,063 / 8,110 |
+| Browse threshold | 11,199 / 13,257 | 4,048 / 4,402 |
+| German origin | 308 / 1,939 | 2,357 / 4,899 |
+| German language | 219 / 1,585 | 2,449 / 5,263 |
+| Multiple production countries | 4,950 / 15,089 | 4,844 / 5,840 |
+| Popularity below 1 | 927 / 1,214,527 | 1,642 / 128,420 |
+| Votes below 250 | 6,022 / 67,775 | 61,439 / 106,307 |
+| Unknown origin | 126 / 1,207,912 | 1,038 / 133,119 |
+| Unknown language or vote count (each) | 91 / 1,207,757 | 35 / 130,686 |
+
+Thresholds use popularity 1, 14 and 25 respectively or at least 250 votes from details or the dated scan. These are discovery proxies before visibility and viewer filters. Eight movies and two series above the Search threshold lacked both retained details and beta TMDB identities. None had a recorded screen outcome. Investigate these ten before claiming full local coverage. Of 3,156 unverified Search titles, 2,150 have name/year candidates and 64 have conflicting IDs. Keep TMDB in local discovery, preserve both mappings and prioritize reviewing those conflicts. TVDB extended coverage is selective at 17,352 movies and 64,152 series.
+
+Among 63,042 paired series with season lists, 6,457 differed in regular season numbers and 53,821 differed in presence of season zero. A season header does not establish episode availability. Only two TVDB extended snapshots contained nonempty episode arrays. No catalogue-wide episode parity conclusion is possible.
+
+Private evidence in `~/.local/share/anylist-mirror/3.3-catalogue-comparison-v2-20261217/` includes frozen projections, capture log, comparison and verification scripts, and private samples. Replay compare.py then verify.py against copies of the projections. Readback checked strictly increasing IDs and reconciled all outcome counts. The 1,446,973-row `tmdb-unmatched.ndjson.gz` SHA-256 is `772e2349a834bbdad5098880e7dab153de17d2fd1c771853fac92b2598c015f8`. Verified `SHA256SUMS` SHA-256 is `3f7792800068cf490023d42fb6a332a142ed1e01d1c164d60d6efc3e1f17fa01`.
