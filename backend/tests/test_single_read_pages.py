@@ -173,14 +173,22 @@ class SingleReadCompilationTests(unittest.TestCase):
         self.assertIn('viewer_overlay', c1.params.values())
         self.assertIn('user_tmdb_key', names1)
 
-        sq, _ = contributor_career.attach_contributor_read(
-            _viewer_base_query(), 'studio', 'catalogue:2712', 7,
-            role=None, studio_pages=['movie:1', 'series:1'], include_tab_snapshot=True, check_screen_pref=True,
-        )
-        ssql = _compile_pg(sq)
+        import warnings
+        from sqlalchemy.exc import SAWarning
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always', SAWarning)
+            sq, _ = contributor_career.attach_contributor_read(
+                _viewer_base_query(), 'studio', 'catalogue:2712', 7,
+                role=None, studio_pages=['movie:1', 'series:1'], include_tab_snapshot=True, check_screen_pref=True,
+            )
+            ssql = _compile_pg(sq)
+        self.assertEqual([w for w in caught if 'cartesian' in str(w.message).lower()], [])
         self.assertNotIn('read_model_source_revisions', ssql)
         self.assertNotIn('title_credits', ssql)
         self.assertIn('career_timeline_pages', ssql)
+        self.assertIn('OFFSET 0', ssql)
+        self.assertIn('id_sets', ssql)
 
     def test_game_detail_single_read_includes_job_headers(self):
         query, names = game_read_model.attach_overview_read(

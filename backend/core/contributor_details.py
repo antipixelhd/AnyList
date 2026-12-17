@@ -41,6 +41,7 @@ SAVED_INFORMATION = 'Online metadata is temporarily unavailable. Showing saved i
 STUDIO_DISCOVERY_BUDGET = 8
 STUDIO_PAGE_TTL = 24 * 60 * 60
 _studio_refreshes = {}
+_UNSET = object()
 log = logging.getLogger(__name__)
 WORK_MEDIA = (Media.id, Media.title, Media.media_type, Media.tmdb_id, Media.tvdb_id, Media.imdb_id, Media.adult,
               Media.release_date, Media.poster_path, Media.backdrop_path, Media.runtime, Media.tmdb_data)
@@ -421,22 +422,26 @@ async def observed_studio_page(native, media, page, provider_key):
                      for row in rows], 'more': page < min(total, 500), 'observed': time()}
 
 
-def refresh_studio_pages(factory, key, native, owner, due):
+def refresh_studio_pages(factory, key, native, owner, due, *, token=_UNSET):
     if not due or key in _studio_refreshes or len(_studio_refreshes) >= 4:
+        return
+    if token is None:
         return
 
     async def refresh():
         try:
-            async with factory() as conn:
-                token = await settings_store.get_user_tmdb_key(conn, owner)
-            if not token:
+            resolved_token = token
+            if resolved_token is _UNSET:
+                async with factory() as conn:
+                    resolved_token = await settings_store.get_user_tmdb_key(conn, owner)
+            if not resolved_token:
                 return
             pages = {}
             for slot, previous in due.items():
                 media, page = slot.split(':')
                 try:
                     async with asyncio.timeout(12):
-                        pages[slot] = await observed_studio_page(native, media, int(page), token)
+                        pages[slot] = await observed_studio_page(native, media, int(page), resolved_token)
                 except Exception:
                     pages[slot] = {**previous, 'retry_after': time() + 15 * 60}
             await contributor_career.save_studio_pages(factory, key, pages)
@@ -548,7 +553,7 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
         if acquired:
             await db.commit()
             await contributor_career.save_studio_pages(factory, document, acquired)
-        refresh_studio_pages(factory, document, native, owner, due)
+        refresh_studio_pages(factory, document, native, owner, due, token=provider_key if key_checked else _UNSET)
     return output, more, json.dumps({"scope": scope, "positions": positions}, separators=(",", ":")) if more else None
 
 
@@ -605,9 +610,6 @@ async def resolve_contributor(db, kind, key, *, include_identities=False):
         return None
     entity, native, identities = row
     return (entity, native, [SimpleNamespace(**identity) for identity in identities or ()]) if include_identities else (entity, native)
-
-
-_UNSET = object()
 
 
 async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scope="all", status="", page=1, cursor=None,

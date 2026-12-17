@@ -238,11 +238,44 @@ def _career_document_lateral(namespace: str, identity_sql: str, *, include_timel
           AND NOT document.deleted
           AND NOT document.stale
           AND document.variant = 'credits'
+        OFFSET 0
     """
     cols = {'career': JSONB}
     if include_timeline:
         cols['timeline'] = JSONB
     return text(query).bindparams(namespace=namespace, schema_version=1).unique_params().columns(**cols).lateral('career_doc')
+
+
+def _timeline_awards_subquery():
+    """Find cached studio timeline works flagged as Awards Show without triggering cartesian joins."""
+    return text("""
+        WITH candidates AS (
+            SELECT DISTINCT ci.entity_id,
+                   split_part(tp.key, ':', 1) || ':' || ci.external_id AS work_key
+            FROM jsonb_each(career_timeline_pages.pages) AS tp(key, val)
+            CROSS JOIN LATERAL jsonb_array_elements(
+                CASE WHEN jsonb_typeof(tp.val -> 'rows') = 'array' THEN tp.val -> 'rows' ELSE '[]'::jsonb END
+            ) AS row_el
+            JOIN catalogue_identities ci
+              ON ci.namespace = 'tmdb.' || split_part(tp.key, ':', 1)
+             AND ci.external_id = row_el ->> 'id'
+            WHERE career_timeline_pages.pages IS NOT NULL
+        )
+        SELECT jsonb_agg(c.work_key) AS awards
+        FROM candidates c
+        WHERE EXISTS (
+            SELECT 1
+            FROM catalogue_metadata_snapshots cms
+            WHERE cms.entity_id = c.entity_id
+              AND cms.provider IN ('tmdb', 'tvdb')
+              AND cms.kind IN ('movie', 'series')
+              AND (
+                  (cms.payload -> 'genres') @> '[{"slug": "awards-show"}]'::jsonb
+                  OR (cms.payload -> 'genres') @> '["Awards Show"]'::jsonb
+                  OR (cms.payload -> 'genres') @> '[{"name": "Awards Show"}]'::jsonb
+              )
+        )
+    """).columns(column('awards', JSONB)).scalar_subquery()
 
 
 def _viewer_overlay_subquery(viewer_id_sql: str, *, include_timeline: bool):
@@ -268,16 +301,27 @@ def _viewer_overlay_subquery(viewer_id_sql: str, *, include_timeline: bool):
                 CASE WHEN jsonb_typeof(view_obj -> 'works') = 'array' THEN view_obj -> 'works' ELSE '[]'::jsonb END
             ) AS w
             {timeline_union}
+        ), id_sets AS (
+            SELECT
+                coalesce(array_agg(DISTINCT id) FILTER (WHERE id IS NOT NULL), ARRAY[]::integer[]) AS media_ids,
+                coalesce(array_agg(DISTINCT tmdb_id) FILTER (WHERE tmdb_id IS NOT NULL AND kind = 'movie'), ARRAY[]::integer[]) AS movie_tmdbs,
+                coalesce(array_agg(DISTINCT tmdb_id) FILTER (WHERE tmdb_id IS NOT NULL AND kind = 'series'), ARRAY[]::integer[]) AS series_tmdbs
+            FROM raw_works
         ), matched_ids AS (
-            SELECT DISTINCT m.id
-            FROM raw_works rw
-            JOIN media m ON m.id = rw.id
-            WHERE rw.id IS NOT NULL
+            SELECT m.id
+            FROM id_sets s
+            JOIN media m ON m.id = ANY(s.media_ids)
+            WHERE cardinality(s.media_ids) > 0
             UNION
-            SELECT DISTINCT m.id
-            FROM raw_works rw
-            JOIN media m ON m.tmdb_id = rw.tmdb_id AND m.media_type = rw.kind::mediatype
-            WHERE rw.tmdb_id IS NOT NULL AND rw.kind IN ('movie', 'series')
+            SELECT m.id
+            FROM id_sets s
+            JOIN media m ON m.media_type = 'movie'::mediatype AND m.tmdb_id = ANY(s.movie_tmdbs)
+            WHERE cardinality(s.movie_tmdbs) > 0
+            UNION
+            SELECT m.id
+            FROM id_sets s
+            JOIN media m ON m.media_type = 'series'::mediatype AND m.tmdb_id = ANY(s.series_tmdbs)
+            WHERE cardinality(s.series_tmdbs) > 0
         ), lib AS (
             SELECT EXISTS (
                 SELECT 1 FROM media_server_connections msc
@@ -414,30 +458,12 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
         slot_value = current.c.timeline[slots]
         timeline_pages = select(
             func.jsonb_object_agg(slots, slot_value).label('pages')
-        ).where(current.c.timeline.is_not(None), slot_value.is_not(None)).correlate(current).lateral('career_timeline_pages')
-        page = func.jsonb_each(timeline_pages.c.pages).table_valued('key', 'value')
-        row = func.jsonb_array_elements(func.jsonb_extract_path(page.c.value, 'rows')).table_valued(
-            'value').render_derived()
-        media = func.split_part(page.c.key, ':', 1)
-        identity = CatalogueIdentity
-        binding_for_title = select(identity.entity_id, identity.external_id).where(
-            identity.namespace == literal('tmdb.') + media,
-            identity.external_id == func.jsonb_extract_path_text(row.c.value, 'id')).limit(1).lateral()
-        candidates = select(binding_for_title.c.entity_id,
-            (media + literal(':') + binding_for_title.c.external_id).label('work_key')
-            ).select_from(page.join(row, true()).join(binding_for_title, true())).where(
-                timeline_pages.c.pages.is_not(None)).distinct().subquery()
-        snapshot = MetadataSnapshot
-        award_match = select(literal(1)).where(
-            snapshot.entity_id == candidates.c.entity_id, snapshot.provider.in_(('tmdb', 'tvdb')),
-            snapshot.kind.in_(('movie', 'series')), category_exclusion(snapshot.payload, (AWARDS_SHOW,))
-        ).limit(1).lateral()
-        awards = select(func.jsonb_agg(candidates.c.work_key)).select_from(candidates.join(award_match, true()))
+        ).where(current.c.timeline.is_not(None), slot_value.is_not(None)).offset(0).correlate(current).lateral('career_timeline_pages')
         excludes_awards = func.coalesce(prefs.excluded_categories, literal(default_excluded_categories(), JSONB)
                                         ).op('@>', return_type=Boolean)(literal([AWARDS_SHOW], JSONB))
         result = result.op('||', return_type=JSONB)(func.jsonb_build_object(
             'timeline', timeline_pages.c.pages,
-            'timeline_awards', case((excludes_awards & timeline_pages.c.pages.is_not(None), awards.scalar_subquery()))))
+            'timeline_awards', case((excludes_awards & timeline_pages.c.pages.is_not(None), _timeline_awards_subquery()))))
     if signed_in and include_viewer_overlay:
         overlay_sub = _viewer_overlay_subquery(':viewer_id', include_timeline=include_studio_pages)
         result = result.op('||', return_type=JSONB)(func.jsonb_build_object('viewer_overlay', overlay_sub))
@@ -568,30 +594,12 @@ def attach_contributor_read(query, kind: str, route_key: str, viewer_id: int, *,
         slot_value = current.c.timeline[slots]
         timeline_pages = select(
             func.jsonb_object_agg(slots, slot_value).label('pages')
-        ).where(current.c.timeline.is_not(None), slot_value.is_not(None)).correlate(current).lateral('career_timeline_pages')
-        page = func.jsonb_each(timeline_pages.c.pages).table_valued('key', 'value')
-        row = func.jsonb_array_elements(func.jsonb_extract_path(page.c.value, 'rows')).table_valued(
-            'value').render_derived()
-        media = func.split_part(page.c.key, ':', 1)
-        identity_tbl = CatalogueIdentity
-        binding_for_title = select(identity_tbl.entity_id, identity_tbl.external_id).where(
-            identity_tbl.namespace == literal('tmdb.') + media,
-            identity_tbl.external_id == func.jsonb_extract_path_text(row.c.value, 'id')).limit(1).lateral()
-        candidates = select(binding_for_title.c.entity_id,
-            (media + literal(':') + binding_for_title.c.external_id).label('work_key')
-            ).select_from(page.join(row, true()).join(binding_for_title, true())).where(
-                timeline_pages.c.pages.is_not(None)).distinct().subquery()
-        snapshot = MetadataSnapshot
-        award_match = select(literal(1)).where(
-            snapshot.entity_id == candidates.c.entity_id, snapshot.provider.in_(('tmdb', 'tvdb')),
-            snapshot.kind.in_(('movie', 'series')), category_exclusion(snapshot.payload, (AWARDS_SHOW,))
-        ).limit(1).lateral()
-        awards = select(func.jsonb_agg(candidates.c.work_key)).select_from(candidates.join(award_match, true()))
+        ).where(current.c.timeline.is_not(None), slot_value.is_not(None)).offset(0).correlate(current).lateral('career_timeline_pages')
         excludes_awards = func.coalesce(UserProfileData.excluded_categories, literal(default_excluded_categories(), JSONB)
                                         ).op('@>', return_type=Boolean)(literal([AWARDS_SHOW], JSONB))
         result = result.op('||', return_type=JSONB)(func.jsonb_build_object(
             'timeline', timeline_pages.c.pages,
-            'timeline_awards', case((excludes_awards & timeline_pages.c.pages.is_not(None), awards.scalar_subquery()))))
+            'timeline_awards', case((excludes_awards & timeline_pages.c.pages.is_not(None), _timeline_awards_subquery()))))
     overlay_sub = _viewer_overlay_subquery('users.id', include_timeline=include_studio_pages)
     result = result.op('||', return_type=JSONB)(func.jsonb_build_object('viewer_overlay', overlay_sub))
     result = case((

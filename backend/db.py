@@ -12,7 +12,8 @@ engine = create_async_engine(
     pool_pre_ping=True,
     # Keep SQL defaults consistent with Python's UTC timestamps. Naive
     # columns must store UTC even if the database server uses a local timezone.
-    connect_args={"server_settings": {"timezone": "UTC"}},
+    # Disable LLVM JIT on OLTP web connections so wide JSONB queries never pay 300-500ms JIT stalls.
+    connect_args={"server_settings": {"timezone": "UTC", "jit": "off"}},
 )
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
