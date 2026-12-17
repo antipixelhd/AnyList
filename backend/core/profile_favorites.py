@@ -34,13 +34,10 @@ async def screen_cards(db: AsyncSession, user_id: int, show_anime: bool, *, prep
     ).subquery()
     data = Media.tmdb_data
     gallery = data['_anylist_images']
-    visibility = ('genres', 'origin_country', 'production_countries', 'original_language')
     projection = [
-        Media.id, Media.title, Media.media_type, Media.poster_path,
+        Media.id, Media.title, Media.media_type, Media.poster_path, Media.is_anime,
         gallery['version'].label('poster_version'), gallery['primary_poster'].as_string().label('primary_poster'),
     ]
-    if not show_anime or prepare:
-        projection.extend(data[key].label(key) for key in visibility)
     query = select(*projection).join(ids, ids.c.media_id == Media.id)
     rows = (await db.execute(query.limit(CAP + 1) if prepare else query)).mappings().all()
     if prepare and len(rows) > CAP:
@@ -49,7 +46,7 @@ async def screen_cards(db: AsyncSession, user_id: int, show_anime: bool, *, prep
     positions = {media_id: index for index, media_id in enumerate(stored_order or [])}
     cards = []
     for row in sorted(rows, key=lambda row: (positions.get(row['id'], len(positions)), row['id'])):
-        anime = (not show_anime or prepare) and is_anime_data({key: row[key] for key in visibility})
+        anime = bool(row['is_anime'])
         if not show_anime and anime:
             continue
         poster = row['primary_poster'] if row['poster_version'] == IMAGE_POLICY_VERSION else None

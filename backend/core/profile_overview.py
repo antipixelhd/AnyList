@@ -32,15 +32,13 @@ async def optional(db, warm, load):
 
 
 async def legacy_counts(db, row):
-    data = Media.tmdb_data
-    fields = ('genres', 'origin_country', 'production_countries', 'original_language')
-    query = select(Media.media_type, *(data[key].label(key) for key in fields)).join(
+    query = select(Media.media_type, Media.is_anime).join(
         TrackedEntry, TrackedEntry.media_id == Media.id,
     ).where(TrackedEntry.user_id == row.id, Media.media_type.in_([MediaType.movie, MediaType.series]))
     counts = {'movies': 0, 'series': 0}
-    for item in (await db.execute(query)).mappings():
-        if row.show_anime or not is_anime_data(item):
-            counts['movies' if item['media_type'] == MediaType.movie else 'series'] += 1
+    for media_type, anime in (await db.execute(query)).all():
+        if row.show_anime or not anime:
+            counts['movies' if media_type == MediaType.movie else 'series'] += 1
     return counts
 
 

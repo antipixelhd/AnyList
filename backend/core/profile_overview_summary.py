@@ -75,9 +75,9 @@ async def build(engine, owner_id):
 async def inputs(db, owner_id):
     data = Media.tmdb_data
     entries = (await db.execute(select(
-        Media.id, Media.media_type, Media.tmdb_id, Media.tvdb_id,
+        Media.id, Media.media_type, Media.tmdb_id, Media.tvdb_id, Media.is_anime,
         TrackedEntry.status, TrackedEntry.rating_mode, TrackedEntry.manual_score, TrackedEntry.season_scores,
-        *(data[key].label(key) for key in ('genres', 'origin_country', 'production_countries', 'original_language')),
+        data['genres'].label('genres'),
     ).join(Media, Media.id == TrackedEntry.media_id).where(TrackedEntry.user_id == owner_id))).all()
     events = (await db.execute(select(
         Media.id, Media.media_type, Media.show_id, Media.runtime, WatchEvent.play_count,
@@ -98,7 +98,7 @@ async def inputs(db, owner_id):
 
 def project(entries, events, shows, *, show_anime):
     if not show_anime:
-        entries = [row for row in entries if not is_anime_data(row._mapping)]
+        entries = [row for row in entries if not row.is_anime]
     result = {}
     for kind, watched_kind in ((MediaType.movie, MediaType.movie), (MediaType.series, MediaType.episode)):
         listed = [row for row in entries if row.media_type == kind and row.status != 'planning']

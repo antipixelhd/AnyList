@@ -449,7 +449,8 @@ def refresh_studio_pages(factory, key, native, owner, due):
 
 
 async def studio_timeline(db, viewer, known, native, provider_key, *, media_type, list_scope, show_anime, cursor, scope,
-                          min_runtime=0, excluded_genres=(), saved_pages=None, saved_awards=(), document=None):
+                          min_runtime=0, excluded_genres=(), saved_pages=None, saved_awards=(), document=None,
+                          key_checked=False):
     positions = studio_positions(cursor)
     if cursor and json.loads(cursor).get('scope') != scope:
         raise ValueError('Invalid timeline cursor')
@@ -493,7 +494,9 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
                         saved = saved_pages.get(slot)
                         was_saved = saved is not None
                         if saved is None:
-                            provider_key = provider_key or await settings_store.get_user_tmdb_key(db, owner)
+                            if provider_key is None and not key_checked:
+                                provider_key = await settings_store.get_user_tmdb_key(db, owner)
+                                key_checked = True
                             if not provider_key:
                                 raise RuntimeError('Studio discovery is unavailable')
                             saved = acquired[slot] = await observed_studio_page(native, media, provider_page, provider_key)
@@ -604,9 +607,12 @@ async def resolve_contributor(db, kind, key, *, include_identities=False):
     return (entity, native, [SimpleNamespace(**identity) for identity in identities or ()]) if include_identities else (entity, native)
 
 
+_UNSET = object()
+
+
 async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scope="all", status="", page=1, cursor=None,
                            source="", sharing=False, role=None, include_tab_snapshot=False, category_candidates=False,
-                           membership_revision=None):
+                           membership_revision=None, prefetched_career=None, prefetched_tmdb_key=_UNSET):
     from core.game_access import allowed, require
     from core.screen_membership import bounded_work_ids
     if media_type == 'game':
@@ -629,8 +635,14 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     use_career = not games and not sharing and contributor_read_model.enabled()
     prepared = None
     if use_career:
-        resolved, prepared, observed = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
-            include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision)
+        if prefetched_career is not None:
+            resolved, prepared, observed = prefetched_career
+        else:
+            resolved, prepared, observed = await contributor_career.read(
+                db, kind, key, viewer, role=role, studio_pages=studio_pages,
+                include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision,
+                include_viewer_overlay=bool(viewer and membership_revision is None),
+            )
     else:
         resolved = await resolve_contributor(db, kind, key, include_identities=True)
     if resolved is None:
@@ -647,11 +659,13 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         # This avoids publishing twice and returning a stale first page.
         if not prepared and not cursor and native and entity and not observed:
             checked_key = True
-            initial_key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
+            initial_key = (prefetched_tmdb_key if prefetched_tmdb_key is not _UNSET
+                           else await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1))
         can_build = not native or observed or entity is not None and not initial_key
         if prepared is None and not cursor and can_build and await contributor_career.build(db, kind, identity, native):
             resolved, prepared, _ = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
-                include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision)
+                include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision,
+                include_viewer_overlay=bool(viewer and membership_revision is None))
             if resolved is None:
                 return None
             entity, native, identities = resolved
@@ -734,9 +748,14 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     saved_pages = (career.get('timeline') or {}) if career is not None and studio_pages else None
     provider_cursor = kind == 'studio' and not games and cursor and source != 'local'
     needs_profile = not prepared_profile and not profile_pending
-    provider_key = initial_key if checked_key else (await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
-                    if native and not saved_game_identity and (needs_profile or (provider_timeline or provider_cursor)
-                                                               and not saved_pages) else None)
+    if checked_key:
+        provider_key = initial_key
+    elif prefetched_tmdb_key is not _UNSET:
+        provider_key = prefetched_tmdb_key
+    elif native and not saved_game_identity and (needs_profile or (provider_timeline or provider_cursor) and not saved_pages):
+        provider_key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
+    else:
+        provider_key = None
     if provider_key and needs_profile:
         try:
             async with asyncio.timeout(12):
@@ -960,11 +979,18 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 appearance_revision = await apply_appearances(db, native, filtered, appearance_revision)
         if career is None:
             filtered.sort(key=contributor_career.work_order, reverse=True)
+        viewer_overlay = career.get('viewer_overlay') if career is not None else None
         if combined_window:
             ordered = filtered if media_type == 'all' else filtered + [r for r in all_known if r['type'] != media_type]
-            works, list_count, total, has_more, has_series = await read_window(
-                db, viewer, ordered, media_type=media_type, list_scope=list_scope, status=status, page=page,
-                page_size=PAGE_SIZE, local_only=unbound and list_scope == 'in')
+            if viewer_overlay is not None:
+                from core.contributor_screen_window import apply_window_overlay
+                works, list_count, total, has_more, has_series = apply_window_overlay(
+                    viewer_overlay, ordered, media_type=media_type, list_scope=list_scope, status=status, page=page,
+                    page_size=PAGE_SIZE, local_only=unbound and list_scope == 'in')
+            else:
+                works, list_count, total, has_more, has_series = await read_window(
+                    db, viewer, ordered, media_type=media_type, list_scope=list_scope, status=status, page=page,
+                    page_size=PAGE_SIZE, local_only=unbound and list_scope == 'in')
             if not has_series:
                 appearance_revision = requested_appearance_revision
         else:
@@ -983,7 +1009,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                         scope=f"{key}:{studio_companies(native)}:{media_type}:{list_scope}:{json.dumps(filters, sort_keys=True)}",
                         saved_pages=saved_pages, saved_awards=(career or {}).get('timeline_awards') or (),
                         document=contributor_career.document_key(kind, entity.id if entity else None, native),
-                        **filters)
+                        key_checked=prefetched_tmdb_key is not _UNSET, **filters)
                 result_source = "provider"
                 total = None  # Local and provider pages overlap; never invent a combined total.
             except (ValueError, json.JSONDecodeError):
@@ -999,7 +1025,12 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 apply_editor_context(work, None, None, False, available=library_available, desired=False,
                                      include_background=False)
         elif compact_window or deferred_membership:
-            list_count = await read_timeline_editor(db, viewer, all_known, works, local_only=compact_window)
+            # Reuse prefetched viewer overlay when studio timeline served cached pages (all timeline works included).
+            if viewer_overlay is not None and (not streams_provider or saved_pages):
+                from core.contributor_screen_window import apply_timeline_overlay
+                list_count = apply_timeline_overlay(viewer_overlay, all_known, works, local_only=compact_window)
+            else:
+                list_count = await read_timeline_editor(db, viewer, all_known, works, local_only=compact_window)
         elif not combined_window:
             await attach_contributor_editor_context(db, viewer, works)
         if category_candidates and runtime_eligible and exclusions and result_source == 'local' and list_scope == 'all' and not status:

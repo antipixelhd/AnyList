@@ -30,7 +30,8 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
             with Operations.context(MigrationContext.configure(conn)):
                 for revision in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation',
                                  'mt116_movie_list_read_model', 'mt117_profile_list_inputs',
-                                 'mt118_profile_placement_sources', 'mt134_movie_list_facts', 'mt135_game_list_facts'):
+                                 'mt118_profile_placement_sources', 'mt148_read_model_push_all',
+                                 'mt134_movie_list_facts', 'mt135_game_list_facts'):
                     importlib.import_module(f'migrations.versions.{revision}').upgrade()
                 self.assertEqual(conn.scalar(text("""SELECT count(*) FROM pg_trigger t JOIN pg_class c
                     ON c.oid=t.tgrelid WHERE c.relnamespace = to_regnamespace(current_schema())

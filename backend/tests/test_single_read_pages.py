@@ -13,9 +13,20 @@ from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import contains_eager
 
-from core import activity_feed, contributor_career, game_metadata, game_read_model, profile_overview, read_models
+from core import (
+    activity_feed,
+    contributor_career,
+    contributor_screen_window,
+    game_imdb_enrichment,
+    game_metadata,
+    game_read_model,
+    indexed_profile_placements,
+    profile_overview,
+    read_models,
+)
 from core.activity_ratings import AIRED, series_rating_breakdown
-from models import GlobalSettings, TrackingPreferences, User, UserSettings
+from models import GlobalSettings, Media, MediaType, TrackingPreferences, User, UserSettings
+from models.media import _sync_media_is_anime
 from routers import tracking
 
 
@@ -128,6 +139,160 @@ class SingleReadCompilationTests(unittest.TestCase):
         sql = _compile_pg(select(expr))
         self.assertEqual(sql.count('next_attempt_at >'), 1)
         self.assertIn('FROM catalogue_identities JOIN catalogue_metadata_snapshots', sql)
+
+    def test_activity_feed_uses_media_is_anime_without_jsonb_path_exists(self):
+        self.assertIn('m.is_anime', activity_feed._SCREEN_ELIGIBLE)
+        self.assertNotIn('jsonb_path_exists', activity_feed._SCREEN_ELIGIBLE)
+        self.assertNotIn('tmdb_data', activity_feed._SCREEN_ELIGIBLE)
+
+    def test_profile_placements_use_push_invalidation_without_source_revisions_join(self):
+        self.assertNotIn('read_model_source_revisions', str(indexed_profile_placements._STALE_TITLES))
+        self.assertNotIn('jsonb_to_recordset', str(indexed_profile_placements._STALE_TITLES))
+        self.assertIn('stale', str(indexed_profile_placements._STALE_TITLES))
+        self.assertNotIn('read_model_source_revisions', indexed_profile_placements._INDEXED_PAGE)
+        self.assertNotIn('jsonb_to_recordset', indexed_profile_placements._INDEXED_PAGE)
+        self.assertIn('OR stale OR deleted', indexed_profile_placements._INDEXED_PAGE)
+
+    def test_contributor_single_read_uses_push_invalidation_and_stable_sql_across_users(self):
+        q1, names1 = contributor_career.attach_contributor_read(
+            _viewer_base_query(), 'person', 'catalogue:8523', 7,
+            role=None, studio_pages=[], include_tab_snapshot=True, check_screen_pref=True,
+        )
+        q2, _ = contributor_career.attach_contributor_read(
+            _viewer_base_query(), 'person', 'catalogue:9999', 42,
+            role=None, studio_pages=[], include_tab_snapshot=True, check_screen_pref=True,
+        )
+        c1 = q1.compile(dialect=postgresql.dialect())
+        c2 = q2.compile(dialect=postgresql.dialect())
+        sql1, sql2 = str(c1), str(c2)
+        self.assertEqual(sql1, sql2)
+        self.assertNotIn('read_model_source_revisions', sql1)
+        self.assertNotIn('title_credits', sql1)
+        self.assertIn('^[1-9][0-9]{0,9}$', sql1)
+        self.assertIn('push_version', c1.params.values())
+        self.assertIn('viewer_overlay', c1.params.values())
+        self.assertIn('user_tmdb_key', names1)
+
+        sq, _ = contributor_career.attach_contributor_read(
+            _viewer_base_query(), 'studio', 'catalogue:2712', 7,
+            role=None, studio_pages=['movie:1', 'series:1'], include_tab_snapshot=True, check_screen_pref=True,
+        )
+        ssql = _compile_pg(sq)
+        self.assertNotIn('read_model_source_revisions', ssql)
+        self.assertNotIn('title_credits', ssql)
+        self.assertIn('career_timeline_pages', ssql)
+
+    def test_game_detail_single_read_includes_job_headers(self):
+        query, names = game_read_model.attach_overview_read(
+            _viewer_base_query(), 138284, 7, 'US', include_related=True,
+        )
+        compiled = query.compile(dialect=postgresql.dialect())
+        sql = str(compiled)
+        self.assertIn('overview_job_headers', names)
+        self.assertIn('overview_has_shared_credit', names)
+        self.assertNotIn('FROM catalogue_credits, catalogue_entities', sql)
+        param_vals = list(compiled.params.values())
+        self.assertIn('game_credit_job', param_vals)
+        self.assertTrue(any(isinstance(v, (list, tuple)) and 'game_ratings_job' in v for v in param_vals))
+
+
+class MediaAnimeAndOverlayTests(unittest.TestCase):
+    def test_media_sync_is_anime_matches_projection_rules(self):
+        anime_movie = Media(media_type=MediaType.movie, title='Spirited Away',
+                            tmdb_data={'genres': [{'name': 'Animation'}], 'original_language': 'ja'})
+        _sync_media_is_anime(None, None, anime_movie)
+        self.assertTrue(anime_movie.is_anime)
+
+        western_movie = Media(media_type=MediaType.movie, title='Toy Story',
+                              tmdb_data={'genres': ['Animation'], 'original_language': 'en', 'origin_country': ['US']})
+        _sync_media_is_anime(None, None, western_movie)
+        self.assertFalse(western_movie.is_anime)
+
+        episode = Media(media_type=MediaType.episode, title='Ep 1',
+                        tmdb_data={'genres': ['Animation'], 'original_language': 'ja'})
+        _sync_media_is_anime(None, None, episode)
+        self.assertFalse(episode.is_anime)
+
+    def test_contributor_window_and_timeline_overlays_match_editor_contract(self):
+        overlay = {
+            'available': True,
+            'rows': [
+                {
+                    'id': 10,
+                    'media_type': 'movie',
+                    'tmdb_id': 550,
+                    'imdb_id': 'tt0137523',
+                    'release_date': '1999-10-15',
+                    'poster_path': '/poster.jpg',
+                    'backdrop_path': '/bg.jpg',
+                    'tmdb_data': {},
+                    'favorite': True,
+                    'desired': True,
+                    'entry': {
+                        'status': 'completed',
+                        'progress': 1,
+                        'manual_score': 9.0,
+                        'rating_mode': 'manual',
+                        'season_scores': None,
+                        'favorite': False,
+                        'start_date': '2026-01-02',
+                        'finish_date': '2026-01-03',
+                        'rewatch_count': 1,
+                        'notes': 'Great',
+                    },
+                }
+            ],
+        }
+        works = [
+            {'key': 'movie:550', 'id': None, 'tmdb_id': 550, 'type': 'movie', 'title': 'Fight Club'},
+            {'key': 'series:999', 'id': None, 'tmdb_id': 999, 'type': 'series', 'title': 'Other Show'},
+        ]
+        selected, list_count, total, has_more, has_series = contributor_screen_window.apply_window_overlay(
+            overlay, works, media_type='all', list_scope='all', status='', page=1, page_size=40,
+        )
+        self.assertEqual(list_count, 1)
+        self.assertEqual(total, 2)
+        self.assertFalse(has_more)
+        self.assertTrue(has_series)
+        self.assertEqual(selected[0]['id'], 10)
+        self.assertEqual(selected[0]['list_status'], 'completed')
+        self.assertEqual(selected[0]['score'], 9.0)
+        self.assertTrue(selected[0]['favorite'])
+        self.assertEqual(selected[0]['editor_library'], {'available': True, 'desired': True})
+        self.assertIsNone(selected[1]['entry'])
+
+        timeline_count = contributor_screen_window.apply_timeline_overlay(overlay, works, works)
+        self.assertEqual(timeline_count, 1)
+
+    def test_game_defer_or_status_computes_status_and_queues_off_path_admission(self):
+        pending = []
+        unmapped = game_imdb_enrichment.defer_or_status(
+            None, kind='game_credit_job', provider='imdb', work_id=100,
+            has_imdb_title=False, has_shared_credit=False, pending_admissions=pending,
+        )
+        self.assertEqual(unmapped['coverage'], 'unmapped')
+        self.assertEqual(pending, [])
+
+        missing_steam = game_imdb_enrichment.defer_or_status(
+            None, kind='game_ratings_job', provider='steam', work_id=100,
+            pending_admissions=pending,
+        )
+        self.assertEqual(missing_steam['state'], 'pending')
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0][:3], ('steam', 'game_ratings_job', 100))
+
+        fresh = game_imdb_enrichment.defer_or_status(
+            {
+                'coverage': 'complete', 'complete': True, 'received': 10, 'total': 10,
+                'requested_at': None, 'access_revision': None, 'usable_principals': False,
+                'lease_until': None, 'next_attempt_at': None, 'error_code': None,
+                'expires_at': '2099-01-01T00:00:00',
+            },
+            kind='game_ratings_job', provider='steam', work_id=100, pending_admissions=pending,
+        )
+        self.assertEqual(fresh['state'], 'ready')
+        self.assertTrue(fresh['complete'])
+        self.assertEqual(len(pending), 1)  # Did not queue admission for fresh snapshot!
 
 
 class InlineActivityRatingsAndLocalGameStatusTests(unittest.IsolatedAsyncioTestCase):

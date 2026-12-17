@@ -547,17 +547,46 @@ async def contributor_page_context(
     source: Literal['', 'local', 'provider'] = '',
     role: PersonCreditRole | None = None,
 ) -> ContributorPageContext:
+    from core import contributor_career, contributor_read_model
+    from core.contributor_details import studio_page_slots
     from core.game_access import allowed
     from routers.tracking import read_contributor_details
 
     response.headers['Cache-Control'] = 'private, no-store'
-    context, viewer, prefs, _ = await _page_context(db, strict_session_claims(token), True, False, None, True, viewer_revision)
+    session = strict_session_claims(token)
+    user_id = session[0]
+    valid_id = int(contributor_key.split(':', 1)[1]) <= 2147483647
+    can_attach = valid_id and media_type != 'game' and contributor_read_model.enabled()
+    attach = None
+    if can_attach:
+        effective_scope = media_type or 'all'
+        provider_timeline = kind == 'studio' and source != 'local' and list_scope != 'in'
+        try:
+            studio_pages = studio_page_slots(effective_scope, cursor) if provider_timeline else []
+        except (ValueError, TypeError):
+            can_attach = False
+        else:
+            attach = lambda q: contributor_career.attach_contributor_read(
+                q, kind, contributor_key, user_id, role=role, studio_pages=studio_pages,
+                include_tab_snapshot=True, check_screen_pref=media_type is None,
+            )
+    context_result = await _page_context(db, session, True, False, None, True, viewer_revision, attach=attach)
+    if attach is not None:
+        context, viewer, prefs, _, extra_values, extra_names = context_result
+    else:
+        context, viewer, prefs, _ = context_result
+        extra_values = extra_names = None
     if media_type is None:
         media_type = 'game' if allowed(viewer) and prefs and not prefs.show_movies_series and prefs.show_games else 'all'
+    extra_opts = {}
+    if can_attach and media_type != 'game' and extra_values is not None:
+        prefetched_career, prefetched_tmdb_key = contributor_career.unpack_attached_contributor(extra_values, extra_names)
+        db.info[f'tmdb_key_{viewer.id}'] = prefetched_tmdb_key
+        extra_opts = {'prefetched_career': prefetched_career, 'prefetched_tmdb_key': prefetched_tmdb_key}
     try:
         data = await read_contributor_details(db, viewer, kind, contributor_key, media_type=media_type,
             list_scope=list_scope, page=page, cursor=cursor, source=source, role=role,
-            include_tab_snapshot=True, category_candidates=media_type != 'game')
+            include_tab_snapshot=True, category_candidates=media_type != 'game', **extra_opts)
         contributor = ContributorPageData(status_code=200, data=data)
     except HTTPException as error:
         contributor = ContributorPageData(status_code=error.status_code, data=None)

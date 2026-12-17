@@ -24,13 +24,31 @@ _logger = logging.getLogger(__name__)
 _LOCK = text("SELECT pg_try_advisory_xact_lock(:namespace, :number)")
 _UPSERT = text("""
 INSERT INTO screen_profile_placements
-    (user_id, media_id, base_title, anime, valid_until, dependencies, episode_ids, watched_ids, placement)
-VALUES (:owner, :media, :title, :anime, :valid_until, :dependencies, :episode_ids, :watched_ids, :placement)
+    (user_id, media_id, base_title, anime, valid_until, dependencies, episode_ids, watched_ids, placement, stale, deleted)
+VALUES (:owner, :media, :title, :anime, :valid_until, :dependencies, :episode_ids, :watched_ids, :placement, false, false)
 ON CONFLICT (user_id, media_id) DO UPDATE SET
     base_title = EXCLUDED.base_title, anime = EXCLUDED.anime,
     valid_until = EXCLUDED.valid_until, dependencies = EXCLUDED.dependencies,
-    episode_ids = EXCLUDED.episode_ids, watched_ids = EXCLUDED.watched_ids, placement = EXCLUDED.placement
+    episode_ids = EXCLUDED.episode_ids, watched_ids = EXCLUDED.watched_ids, placement = EXCLUDED.placement,
+    stale = false, deleted = false
 """).bindparams(bindparam('dependencies', type_=JSONB), bindparam('placement', type_=JSONB))
+_SYNC_PLACEMENT_DEPS = text("""
+    WITH desired AS (
+        SELECT media_id, scope, source_id
+        FROM jsonb_to_recordset(:deps) AS keys(media_id integer, scope text, source_id bigint)
+    ), removed AS (
+        DELETE FROM screen_profile_placement_dependencies AS dep
+        WHERE dep.user_id = :owner AND dep.media_id = ANY(:ids)
+          AND NOT EXISTS (
+              SELECT 1 FROM desired d
+              WHERE d.media_id = dep.media_id AND d.scope = dep.scope AND d.source_id = dep.source_id
+          )
+    )
+    INSERT INTO screen_profile_placement_dependencies (scope, source_id, user_id, media_id)
+    SELECT d.scope, d.source_id, :owner, d.media_id
+    FROM desired d
+    ON CONFLICT (scope, source_id, user_id, media_id) DO NOTHING
+""").bindparams(bindparam('deps', type_=JSONB), bindparam('ids', type_=ARRAY(Integer)))
 _DELETE_ROWS = text('DELETE FROM screen_profile_placement_rows WHERE user_id = :owner AND media_id = ANY(:ids)').bindparams(
     bindparam('ids', type_=ARRAY(Integer)))
 _DELETE_TITLES = text('DELETE FROM screen_profile_placements WHERE user_id = :owner AND media_id = ANY(:ids)').bindparams(
@@ -47,7 +65,7 @@ WITH tracked AS (
     SELECT e.media_id FROM tracked_entries e JOIN media m ON m.id = e.media_id
     WHERE e.user_id = :owner AND e.media_id > :after AND m.media_type = 'series'
 ), candidates AS MATERIALIZED (
-    SELECT coalesce(t.media_id, p.media_id) AS media_id, p.dependencies, p.valid_until,
+    SELECT coalesce(t.media_id, p.media_id) AS media_id, p.valid_until, p.stale, p.deleted,
            p.episode_ids, p.watched_ids, t.media_id IS NULL OR p.media_id IS NULL AS missing
     FROM tracked t FULL JOIN (
         SELECT p.* FROM screen_profile_placements p JOIN media m ON m.id = p.media_id
@@ -59,12 +77,7 @@ WITH tracked AS (
 ), watched AS MATERIALIZED (
     SELECT DISTINCT media_id FROM watch_events WHERE user_id = :owner AND completed
 )
-SELECT media_id FROM candidates WHERE missing OR valid_until <= :now
-UNION
-SELECT c.media_id FROM candidates c
-CROSS JOIN LATERAL jsonb_to_recordset(c.dependencies) d(scope text, source_id bigint, revision bigint)
-LEFT JOIN read_model_source_revisions s USING (scope, source_id)
-WHERE coalesce(s.revision, 0) <> d.revision OR s.deleted
+SELECT media_id FROM candidates WHERE missing OR stale OR deleted OR valid_until <= :now
 UNION
 SELECT e.media_id FROM episode_evidence e LEFT JOIN watched w ON w.media_id = e.id
 WHERE (w.media_id IS NOT NULL) IS DISTINCT FROM e.completed
@@ -117,23 +130,17 @@ async def refresh_requested_owner(engine, owner):
 
 _INDEXED_PAGE = SCREEN_WINDOW_AUTHORITY + """
 covered AS MATERIALIZED (
-    SELECT t.media_id, p.user_id, p.base_title, p.anime, p.valid_until, p.dependencies, p.episode_ids, p.watched_ids
+    SELECT t.media_id, p.user_id, p.base_title, p.anime, p.valid_until, p.stale, p.deleted, p.episode_ids, p.watched_ids
     FROM allowed a JOIN tracked_entries t ON t.user_id = a.id
     JOIN media m ON m.id = t.media_id AND m.media_type = 'series'
     LEFT JOIN screen_profile_placements p ON p.user_id = a.id AND p.media_id = t.media_id
-), dependencies AS MATERIALIZED (
-    SELECT DISTINCT d.* FROM covered p
-    CROSS JOIN LATERAL jsonb_to_recordset(p.dependencies) d(scope text, source_id bigint, revision bigint)
 ), episode_evidence AS MATERIALIZED (
     SELECT e.id, e.id = ANY(p.watched_ids) AS completed
     FROM covered p CROSS JOIN LATERAL unnest(p.episode_ids) AS e(id)
 ), readiness AS MATERIALIZED (
     SELECT EXISTS (SELECT FROM screen_profile_placement_activation)
-        AND NOT EXISTS (SELECT FROM covered WHERE user_id IS NULL OR valid_until <= statement_timestamp())
+        AND NOT EXISTS (SELECT FROM covered WHERE user_id IS NULL OR stale OR deleted OR valid_until <= statement_timestamp())
         AND NOT EXISTS (
-            SELECT FROM dependencies d LEFT JOIN read_model_source_revisions s USING (scope, source_id)
-            WHERE coalesce(s.revision, 0) <> d.revision OR s.deleted
-        ) AND NOT EXISTS (
             SELECT FROM episode_evidence e WHERE EXISTS (
                 SELECT FROM watch_events w WHERE w.user_id = (SELECT id FROM allowed)
                     AND w.media_id = e.id AND w.completed
@@ -313,6 +320,12 @@ async def publish_titles(db, owner, media_ids, *, now=None):
     await db.execute(_DELETE_ROWS, dict(owner=owner, ids=ids))
     if title_rows:
         await db.execute(_UPSERT, title_rows)
+        dep_rows = [
+            {'media_id': row.id, 'scope': source.scope, 'source_id': source.source_id}
+            for row, _ in inputs
+            for source in sorted(facts[row.id][0])
+        ]
+        await db.execute(_SYNC_PLACEMENT_DEPS, dict(owner=owner, ids=[row.id for row, _ in inputs], deps=dep_rows))
     if member_rows:
         await db.execute(_INSERT, member_rows)
     return True

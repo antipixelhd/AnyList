@@ -2,7 +2,7 @@ from typing import TYPE_CHECKING
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text, func, Index
+from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text, event, func, Index
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -55,6 +55,7 @@ class Media(Base):
     tvdb_air_schedule : Mapped[Optional[dict]] = mapped_column(JSONB(none_as_null=True))
     screen_character_observation: Mapped[Optional[dict]] = mapped_column(JSONB(none_as_null=True), deferred=True)
     adult          : Mapped[bool]            = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    is_anime       : Mapped[bool]            = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # Episodes only ↓
     show_id        : Mapped[Optional[int]]   = mapped_column(ForeignKey("shows.id", ondelete="SET NULL"))
     season_number  : Mapped[Optional[int]]   = mapped_column(Integer)
@@ -76,3 +77,15 @@ Index('idx_media_imdb_votes', Media.media_type, ImdbVotes(Media.tmdb_data).desc(
     Media.id, postgresql_where=Media.adult.is_(False)).ddl_if(dialect='postgresql')
 Index('idx_media_imdb_rank', Media.media_type, ImdbRank(Media.tmdb_data).asc().nulls_last(),
     Media.id, postgresql_where=Media.adult.is_(False)).ddl_if(dialect='postgresql')
+
+
+def _sync_media_is_anime(_mapper, _connection, target: Media) -> None:
+    if target.media_type not in (MediaType.movie, MediaType.series) or not target.tmdb_data:
+        target.is_anime = False
+        return
+    from core.tracking_projection import is_anime_data
+    target.is_anime = is_anime_data(target.tmdb_data)
+
+
+event.listen(Media, 'before_insert', _sync_media_is_anime)
+event.listen(Media, 'before_update', _sync_media_is_anime)

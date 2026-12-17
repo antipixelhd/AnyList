@@ -45,6 +45,49 @@ class OverviewInputs(NamedTuple):
     show_anime: bool | None = None
     editions: dict | None = None
     imdb_dataset: str | None = None
+    job_headers: dict | None = None
+    has_shared_credit: bool = False
+
+
+def _job_headers_columns(doc_ready):
+    from core.game_imdb_enrichment import active_principals
+    from core.game_imdb_snapshot import FALLBACK_ERRORS
+    from models.catalogue import MetadataSnapshot
+
+    ms = MetadataSnapshot
+    usable_principals = case((
+        (ms.provider == 'imdb') & (ms.kind == 'game_credit_job')
+        & ms.error_code.in_(FALLBACK_ERRORS)
+        & ms.coverage['principal_generation'].astext.is_not(None),
+        active_principals(CatalogueEntity.id).correlate(CatalogueEntity),
+    ), else_=False)
+    headers_sub = select(func.jsonb_object_agg(
+        func.concat(ms.provider, ':', ms.kind),
+        func.jsonb_build_object(
+            'coverage', ms.coverage['state'].astext,
+            'complete', ms.coverage['complete'].as_boolean(),
+            'received', ms.coverage['received'].as_integer(),
+            'total', ms.coverage['total'].as_integer(),
+            'requested_at', ms.coverage['requested_at'].astext,
+            'access_revision', ms.coverage['access_revision'].as_integer(),
+            'usable_principals', usable_principals,
+            'lease_until', ms.lease_until,
+            'next_attempt_at', ms.next_attempt_at,
+            'error_code', ms.error_code,
+            'expires_at', ms.expires_at,
+        ),
+    )).where(
+        ms.external_id == func.cast(CatalogueEntity.id, String),
+        ((ms.provider == 'imdb') & (ms.kind == 'game_credit_job'))
+        | ((ms.provider == 'steam') & ms.kind.in_(('game_achievement_job', 'game_ratings_job', 'game_info_job'))),
+    ).correlate(CatalogueEntity).scalar_subquery()
+    shared_credit = select(literal(1)).where(
+        ms.provider == 'imdb', ms.kind == 'game_credit_shared', ms.entity_id == CatalogueEntity.id,
+    ).correlate(CatalogueEntity).exists()
+    return (
+        case((doc_ready, headers_sub)).label('overview_job_headers'),
+        case((doc_ready, shared_credit), else_=False).label('overview_has_shared_credit'),
+    )
 
 
 def with_overview_quote(query, document, region, *, correlate=()):
@@ -136,7 +179,10 @@ def overview_query(include_viewer, include_quote, include_related):
         GameMappingGeneration.source == 'imdb', GameMappingGeneration.active.is_(True),
         GameMappingGeneration.observed_at >= bindparam('overview_dataset_fresh_since', type_=DateTime())
     ).correlate(CatalogueEntity).scalar_subquery()
-    query = query.add_columns(case((and_(document.c.revision.is_not(None), observed_dataset.is_not(None)), dataset)).label('overview_imdb_dataset'))
+    query = query.add_columns(
+        case((and_(document.c.revision.is_not(None), observed_dataset.is_not(None)), dataset)).label('overview_imdb_dataset'),
+        *_job_headers_columns(document.c.revision.is_not(None)),
+    )
     if include_related:
         from core import related_read_model
         from models import GlobalSettings
@@ -206,8 +252,11 @@ def attach_overview_read(query, work_id: int, viewer_id: int, country: str | Non
         GameMappingGeneration.source == 'imdb', GameMappingGeneration.active.is_(True),
         GameMappingGeneration.observed_at >= literal(clock - timedelta(days=2), type_=DateTime()),
     ).correlate(CatalogueEntity).scalar_subquery()
-    query = query.add_columns(case((and_(doc_ready, observed_dataset.is_not(None)), dataset)).label('overview_imdb_dataset'))
-    names.append('overview_imdb_dataset')
+    query = query.add_columns(
+        case((and_(doc_ready, observed_dataset.is_not(None)), dataset)).label('overview_imdb_dataset'),
+        *_job_headers_columns(doc_ready),
+    )
+    names.extend(('overview_imdb_dataset', 'overview_job_headers', 'overview_has_shared_credit'))
     if include_related:
         from core import related_read_model
 
@@ -255,6 +304,8 @@ async def unpack_attached_overview(db, values, names, viewer_id: int, *, include
         mapping.get('overview_related') if include_related else None,
         bool(mapping.get('overview_show_anime')) if include_related else None,
         editions, mapping.get('overview_imdb_dataset'),
+        mapping.get('overview_job_headers') if payload is not None else None,
+        bool(mapping.get('overview_has_shared_credit')) if payload is not None else False,
     )
 
 
@@ -288,7 +339,9 @@ async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include
     return OverviewInputs(work, identities, (
         Document(payload, revision, False) if payload is not None else None), viewer_state, quote, friends,
         row.overview_related if include_related else None, bool(row.overview_show_anime) if include_related else None,
-        editions, row.overview_imdb_dataset)
+        editions, row.overview_imdb_dataset,
+        row.overview_job_headers if payload is not None else None,
+        bool(row.overview_has_shared_credit) if payload is not None else False)
 
 
 async def check_with_related_edges(db, work_id, document):

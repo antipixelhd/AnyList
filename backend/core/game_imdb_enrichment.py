@@ -208,6 +208,96 @@ def usable_credit_status(row, view):
     return view
 
 
+def _parse_naive_dt(value):
+    if value is None or isinstance(value, datetime):
+        return value
+    parsed = datetime.fromisoformat(value)
+    return parsed.astimezone(timezone.utc).replace(tzinfo=None) if parsed.tzinfo else parsed
+
+
+def defer_or_status(
+    header_dict: dict | None,
+    *,
+    kind: str,
+    provider: str,
+    work_id: int,
+    entity_id: int | None = None,
+    has_imdb_title: bool = True,
+    has_shared_credit: bool = False,
+    pending_admissions: list | None = None,
+    reset_snapshot_kinds: tuple[str, ...] = (),
+):
+    """Compute job status from a prefetched snapshot header and queue any admission off-path."""
+    from types import SimpleNamespace
+
+    if kind == JOB and provider == 'imdb' and not has_imdb_title and not has_shared_credit:
+        return unmapped_status()
+    stamp = now()
+    row = None
+    if header_dict is not None:
+        row = SimpleNamespace(
+            coverage=header_dict.get('coverage'),
+            complete=header_dict.get('complete'),
+            received=header_dict.get('received'),
+            total=header_dict.get('total'),
+            requested_at=header_dict.get('requested_at'),
+            access_revision=header_dict.get('access_revision'),
+            usable_principals=bool(header_dict.get('usable_principals')),
+            lease_until=_parse_naive_dt(header_dict.get('lease_until')),
+            next_attempt_at=_parse_naive_dt(header_dict.get('next_attempt_at')),
+            error_code=header_dict.get('error_code'),
+            expires_at=_parse_naive_dt(header_dict.get('expires_at')),
+        )
+    view = status_view(row)
+    target_entity = entity_id if entity_id is not None else work_id
+    if kind == JOB and provider == 'imdb' and row and row.access_revision and not view['pending']:
+        if row.access_revision == settings.imdb_title_credit_access_revision:
+            return usable_credit_status(row, view)
+        if pending_admissions is not None:
+            pending_admissions.append((provider, kind, work_id, target_entity, reset_snapshot_kinds))
+        return {**view, 'state': 'pending', 'pending': True, 'complete': False, 'error': None, 'retry_after': 2}
+    mapped = kind == JOB and provider == 'imdb' and row is not None and row.coverage == 'mapped'
+    needs_demand = mapped or not row or view['pending'] or not row.expires_at or row.expires_at <= stamp
+    needs_unmapped_check = (kind == JOB and provider == 'imdb' and row is not None
+                            and row.coverage == 'unmapped' and not view['pending'] and has_imdb_title)
+    if needs_unmapped_check:
+        if pending_admissions is not None:
+            pending_admissions.append((provider, kind, work_id, target_entity, reset_snapshot_kinds))
+        return {**view, 'state': 'pending', 'pending': True, 'complete': False, 'error': None, 'retry_after': 2}
+    if row and (row.next_attempt_at or (row.lease_until and row.lease_until > stamp)
+                or (not mapped and row.expires_at and row.expires_at > stamp)):
+        if (needs_demand or reset_snapshot_kinds
+                or (row.next_attempt_at and (not row.requested_at or row.requested_at < (stamp - timedelta(days=1)).isoformat()))):
+            if pending_admissions is not None:
+                pending_admissions.append((provider, kind, work_id, target_entity, reset_snapshot_kinds))
+        return usable_credit_status(row, view)
+    if pending_admissions is not None:
+        pending_admissions.append((provider, kind, work_id, target_entity, reset_snapshot_kinds))
+    return {**view, 'state': 'pending', 'pending': True, 'complete': False, 'error': None, 'retry_after': 2}
+
+
+async def admit_batch(engine, jobs: list[tuple[str, str, int, int, tuple[str, ...]]]):
+    """Run deferred enrichment admissions in one background transaction off the GET path."""
+    if not jobs:
+        return
+    from core.game_source_cache import session_factory
+
+    try:
+        async with session_factory(engine).begin() as db:
+            for provider, kind, work_id, entity_id, reset_kinds in jobs:
+                if reset_kinds:
+                    await db.execute(update(MetadataSnapshot).where(
+                        MetadataSnapshot.provider == provider,
+                        MetadataSnapshot.entity_id == entity_id,
+                        MetadataSnapshot.kind.in_(reset_kinds),
+                        MetadataSnapshot.lease_until.is_(None),
+                        MetadataSnapshot.next_attempt_at.is_(None),
+                    ).values(expires_at=None).execution_options(synchronize_session=False))
+                await request(db, work_id, kind=kind, entity_id=entity_id, provider=provider)
+    except Exception:
+        log.warning('Deferred game enrichment admission failed', exc_info=True)
+
+
 async def status(db,work_id,*,kind=JOB,provider='imdb'):
     row = await header(db,work_id,kind=kind,provider=provider)
     if kind == JOB and provider == 'imdb' and row and row.coverage == 'shared':

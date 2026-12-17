@@ -16,18 +16,11 @@ from models import User, UserProfileData
 from models.tracking import TrackingActivity
 
 
-_ANIME = """
-    jsonb_path_exists(m.tmdb_data, '$.genres[*] ? (@ like_regex "^animation$" flag "i"
-        || @.name like_regex "^animation$" flag "i")')
-    AND (m.tmdb_data ->> 'original_language' = 'ja'
-        OR jsonb_path_exists(m.tmdb_data, '$.origin_country[*] ? (@ like_regex "^jp$" flag "i")')
-        OR jsonb_path_exists(m.tmdb_data, '$.production_countries[*].iso_3166_1 ? (@ like_regex "^jp$" flag "i")'))
-"""
 _GAME_EVENT = ' OR '.join(f"c.payload -> '{flag}' = 'true'::jsonb" for flag in PUBLIC_FLAGS)
-_SCREEN_ELIGIBLE = f"""
+_SCREEN_ELIGIBLE = """
     ctx.screen AND EXISTS (
         SELECT FROM media m WHERE m.id = c.subject_id AND m.media_type::text = c.kind
-            AND (ctx.show_anime OR NOT coalesce(({_ANIME}), false))
+            AND (ctx.show_anime OR NOT m.is_anime)
     )
 """
 _GAME_ELIGIBLE = f"""

@@ -40,7 +40,8 @@ def summarize_requirements(data):
                 for part in ('minimum', 'recommended') for row in requirements.get(part) or ()))
 
 
-async def view(db,work,*,enqueue=False,identities=None,store=None,include_requirements=True):
+async def view(db,work,*,enqueue=False,identities=None,store=None,include_requirements=True,
+               prefetched_jobs=None,pending_admissions=None):
     if not capabilities(work.attributes).searchable:return {'info':None,'status':{'state':'unavailable','pending':False,'complete':False}}
     if identities is None:
         from sqlalchemy import select
@@ -71,6 +72,15 @@ async def view(db,work,*,enqueue=False,identities=None,store=None,include_requir
             # update adds requirements. Keep its existing due discovery path.
     if fresh:
         return {'info': data, 'release': release, 'status': READY.copy()}
+    if prefetched_jobs is not None and owner.id == work.id and enqueue:
+        from core.game_imdb_enrichment import defer_or_status
+        reset_kinds = (JOB,) if isinstance(previous, dict) and previous.get('steam_app_id') and previous['steam_app_id'] != app else ()
+        state = defer_or_status(
+            prefetched_jobs.get(f'steam:{JOB}'),
+            kind=JOB, provider='steam', work_id=owner.id, entity_id=owner.id,
+            pending_admissions=pending_admissions, reset_snapshot_kinds=reset_kinds,
+        )
+        return {'info': data, 'status': state, 'release': release}
     if enqueue and isinstance(previous,dict) and previous.get('steam_app_id') and previous['steam_app_id']!=app:
         await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.provider=='steam',MetadataSnapshot.kind==JOB,
             MetadataSnapshot.external_id==str(owner.id),MetadataSnapshot.coverage['steam_app_id'].astext.is_distinct_from(app),

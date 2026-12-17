@@ -53,7 +53,8 @@ def stored_catalogue(work, owner, app):
                                        'complete':valid and (definitions or total==0)}}
 
 
-async def view(db,work,*,enqueue=False,include_store=False,store=None,summary=False):
+async def view(db,work,*,enqueue=False,include_store=False,store=None,summary=False,
+               prefetched_jobs=None,pending_admissions=None):
     owner,app=work,None
     if capabilities(work.attributes).independent:
         if store is not None:
@@ -70,6 +71,19 @@ async def view(db,work,*,enqueue=False,include_store=False,store=None,summary=Fa
     if not app:return stored
     if summary and valid and summary_is_fresh(previous,total):
         return stored
+    if prefetched_jobs is not None and owner.id == work.id and enqueue:
+        from core.game_imdb_enrichment import defer_or_status
+        reset_kinds = ()
+        if previous.get('steam_app_id') and previous['steam_app_id'] != app:
+            reset_kinds = (JOB, PREFIX + 'globals', PREFIX + 'schema')
+        elif settings.steam_web_api_key and (not previous.get('schema_enabled') or previous.get('definitions_stale')):
+            reset_kinds = (JOB, PREFIX + 'schema')
+        state = defer_or_status(
+            prefetched_jobs.get(f'steam:{JOB}'),
+            kind=JOB, provider='steam', work_id=owner.id, entity_id=owner.id,
+            pending_admissions=pending_admissions, reset_snapshot_kinds=reset_kinds,
+        )
+        return {'catalogue': data, 'status': state}
     # Installing a key enables schema enrichment immediately, without waiting
     # for a previous keyless capability observation to expire.
     if enqueue and settings.steam_web_api_key and (not previous.get('schema_enabled') or previous.get('definitions_stale')):

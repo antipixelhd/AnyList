@@ -76,7 +76,7 @@ async def critic_fallback(db,work,identities=None):
     return {'score':value,'url':None,'source':'rawg','platform':None}
 
 
-async def view(db,work,*,enqueue=False,identities=None,store=None):
+async def view(db,work,*,enqueue=False,identities=None,store=None,prefetched_jobs=None,pending_admissions=None):
     owner,app=store if store is not None else await steam_store(db,work,identities)
     values, fresh = rating_inputs(owner, app)
     if not values or (values.get('critic') or {}).get('score') is None:
@@ -88,6 +88,15 @@ async def view(db,work,*,enqueue=False,identities=None,store=None):
     if fresh:
         state = {'state': 'ready', 'pending': False, 'complete': True, 'coverage': 'complete',
                  'received': 0, 'total': None, 'error': None, 'retry_after': 2}
+    elif prefetched_jobs is not None and owner.id == work.id and enqueue:
+        from core.game_imdb_enrichment import defer_or_status
+        previous = (owner.attributes or {}).get(ATTRIBUTE) or {}
+        reset_kinds = (JOB,) if isinstance(previous, dict) and previous.get('steam_app_id') and previous['steam_app_id'] != app else ()
+        state = defer_or_status(
+            prefetched_jobs.get(f'steam:{JOB}'),
+            kind=JOB, provider='steam', work_id=owner.id, entity_id=owner.id,
+            pending_admissions=pending_admissions, reset_snapshot_kinds=reset_kinds,
+        )
     else:
         previous=(owner.attributes or {}).get(ATTRIBUTE) or {}
         if enqueue and isinstance(previous,dict) and previous.get('steam_app_id') and previous['steam_app_id']!=app:
