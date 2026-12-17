@@ -2,7 +2,7 @@
 
 from alembic import op
 
-revision = "mt147_read_model_push_invalidation"
+revision = "mt147_read_model_push_invalid"
 down_revision = "mt146_worker_queue_signals"
 branch_labels = None
 depends_on = None
