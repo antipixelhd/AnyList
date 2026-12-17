@@ -287,6 +287,9 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         artwork_id = 'igdb.image:selected'
         async with self.Session.begin() as db:
             work = await db.get(CatalogueEntity, work_id)
+            # The fixture initially has an unowned summary. Seed the Steam-owned
+            # observation so merge_fields can refresh it with current timestamps.
+            work.field_sources = {**(work.field_sources or {}), 'attributes.achievement_catalogue': 'steam'}
             catalogue.merge_fields(work, {'attributes': {'achievement_catalogue': {
                 'steam_app_id': '1245620', 'status': 'complete', 'total': 3, 'definitions_complete': True,
                 'schema_enabled': True, 'schema_fetched_at': now().isoformat(), 'global_fetched_at': now().isoformat(),
@@ -366,7 +369,9 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
                           'game_achievement_unlocks', 'catalogue_steam_prices', 'follows.follower_id'):
                 self.assertEqual([s for s in counts[True] if field in s], inputs, field)
             self.assertFalse(any('characters_complete' in s or '!~*' in s for s in counts[True]))
-            self.assertFalse(any('SELECT catalogue_identities.external_id' in s for s in counts[True]))
+            # Reviewed shared editions join a verified IMDb binding subquery.
+            # Only a standalone identity lookup would repeat the overview read.
+            self.assertFalse(any(s.lstrip().startswith('SELECT catalogue_identities.external_id') for s in counts[True]))
             print(f'Warm game detail statements: live={len(counts[False])}, prepared={len(counts[True])}')
             print(f'Warm game detail and on-demand DLC statements: overview={len(counts[True])}, section={len(child_statements)}')
             statements = []

@@ -1,0 +1,53 @@
+--- a/opt/anylist-local-igdb-v1/staging.py
++++ b/opt/anylist-local-igdb-v1/staging.py
+@@ -135,6 +135,8 @@
+-        task=asyncio.create_task(worker(path,wake))
+-        try:
+-            yield
+-        finally:
+-            task.cancel()
+-            await asyncio.gather(task,return_exceptions=True)
++            # Keep WAL sidecars available for strictly read-only generation workers.
++            # No transaction or cursor is retained, so checkpoints can still advance.
++            task=asyncio.create_task(worker(path,wake))
++            try:
++                yield
++            finally:
++                task.cancel()
++                await asyncio.gather(task,return_exceptions=True)
+--- a/opt/anylist-igdb-local-323/impact_publish.py
++++ b/opt/anylist-igdb-local-323/impact_publish.py
+@@ -31 +31 @@
+-    WHERE namespace = 'game_detail' AND identity = ANY(:ids)
++    WHERE namespace IN ('game_detail', 'game_related') AND identity = ANY(:ids)
+@@ -461,0 +462,8 @@
++    # Reserve part of each batch for fresh direct changes even during a large fan-out.
++    # The rest still drains oldest-first. Receipts are checked again at publication.
++    fresh=c.execute("""select i.game,i.epoch from impact i
++        join observation o on o.endpoint='games' and o.native=i.game
++        left join impact_receipt r on r.game=i.game
++        where (r.epoch is null or r.epoch<i.epoch) and o.revision>coalesce(r.obs_rev,0)
++        order by o.revision desc limit ?""",(min(limit,pg_limit//4),)).fetchall()
++    rows=list(dict.fromkeys(fresh+rows))[:limit]
+--- a/opt/anylist-imdb-generation-v2/generation.py
++++ b/opt/anylist-imdb-generation-v2/generation.py
+@@ -199 +199,18 @@
+-    return set(gids) & pending_overlay_ids(overlay_path)
++    if len(gids)!=1:
++        return set(gids) & pending_overlay_ids(overlay_path)
++    # Recheck the candidate immediately before publication without scanning
++    # every outstanding dependency for each individual game.
++    gid=next(iter(gids))
++    if not overlay_path or not Path(overlay_path).exists():
++        raise RuntimeError('missing live IGDB inbox')
++    with closing(sqlite3.connect(Path(overlay_path).resolve().as_uri()+'?mode=ro',uri=True)) as db:
++        placeholders=','.join('?' for _ in OVERLAY_NON_BLOCKING)
++        pending=db.execute(f"""select
++            exists(select 1 from work where endpoint='games' and native=?)
++            or exists(select 1 from source_change where endpoint='games' and native=?)
++            or exists(select 1 from observation where endpoint='games' and native=? and blocked=1)
++            or exists(select 1 from unresolved where endpoint='games' and native=? and reason not in ({placeholders}))
++            or exists(select 1 from impact i left join impact_receipt r on r.game=i.game
++                      where i.game=? and (r.epoch is null or r.epoch<i.epoch))""",
++            (gid,gid,gid,gid,*OVERLAY_NON_BLOCKING,gid)).fetchone()[0]
++        return {gid} if pending else set()

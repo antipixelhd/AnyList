@@ -1,0 +1,53 @@
+# Incremental provider worker handoff
+
+The beta workers are installed outside the application checkout. `workers.patch`
+records the deployed changes, and the systemd drop-ins keep their boundaries
+explicit.
+
+- IGDB subscription health runs with remote access only for the audit process.
+  Application requests still use local authority.
+- IGDB impact publication reserves a fresh-change slice in each batch, checks
+  prepared game and related documents, and runs every minute after inactivity.
+- IMDb generation reads the inbox through the receiver-owned SQLite sidecars.
+  Its indexed candidate check uses positional SQLite parameters.
+
+`replay.py` delivers duplicate IGDB updates into a disposable PostgreSQL
+database. It verifies one catalogue update, old-name lookup, prepared original,
+public and related documents, and a drained receipt.
+
+## Reproduce the verification
+
+Use the project Python environment with the backend test dependencies. Set
+`GAMES_TEST_DATABASE_URL` to a disposable PostgreSQL database named
+`anylist_test`. Add `backend`, `backend/tests` and an isolated copy of the
+following private modules to `PYTHONPATH`, then run
+`python ops/preview/incremental/replay.py` from the repository root.
+
+- Use `receive.py` and `staging.py` from `/opt/anylist-local-igdb-v1`.
+- Use `edges.py`, `projection.py`, `local.py`, `publish.py` and
+  `impact_publish.py` from `/opt/anylist-igdb-local-323`.
+
+The replay creates its own SQLite files and schema. On Windows it skips the
+Linux-only file sync on a read-only test index descriptor. The runtime lock
+and filesystem permissions are verified separately on beta.
+
+## Restore on a replacement beta host
+
+Use the original private workers. Check the SHA-256 digests below before
+applying the zero-context patch. For a different revision, port the changes
+against that revision. Run `patch --dry-run --fuzz=0 -p1 -d /` with
+`workers.patch` on standard input, then repeat without `--dry-run`.
+Install the four drop-in files under the matching directories in
+`/etc/systemd/system`. Keep the audit override out of the application env.
+
+| Original source | SHA-256 |
+|---|---|
+| staging.py | 03c01dfa3192a1ceba94ad67c113932f563efde38a32e3786e3207b0f6a17fed |
+| impact_publish.py | cb9c0a521e73c675373f05cc2b7759fd6801e1f56fa48c8547c75376c83d6334 |
+| generation.py | 73aeef2c59861e852113f9dec4c6345d6f85c2f7f998f8a7236fe708b022bb7b |
+
+Reload systemd, restart the socket-backed inbox service and impact timer,
+then run the health and generation services. Verify active subscription
+counts, successful checkpoint reuse and declining impact backlog. Keep
+review holds separate from queued work. The generation worker needs only
+its own state directory writable. Never read a live WAL database as immutable.
