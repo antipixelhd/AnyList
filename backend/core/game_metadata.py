@@ -189,6 +189,8 @@ async def request(db,work,*,identities=None):
             & MetadataSnapshot.next_attempt_at.is_(None)
             & or_(MetadataSnapshot.expires_at.is_(None),MetadataSnapshot.expires_at<=stamp)
             & or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=stamp))))
+    from core import worker_signals
+    await worker_signals.notify(db, worker_signals.snapshot_topic('igdb', 'game'))
     return native,{**status(row,work.id),'state':'pending','pending':True,'retry_after':2}
 
 
@@ -385,14 +387,19 @@ async def close(scope):
 
 async def scheduler():
     from db import AsyncSessionLocal,engine
+    from core.local_authority import is_local
+    from core.worker_signals import TopicWaiter, snapshot_topic
     service=GameMetadata(AsyncSessionLocal,scope=engine)
+    waiter=TopicWaiter(snapshot_topic('igdb', 'game'))
     try:
         while True:
-            delay=5
+            waiter.clear()
+            delay=300 if is_local('igdb') else 30
             try:
                 if await service.tick():delay=0
             except asyncio.CancelledError:raise
             except Exception:delay=30
-            await asyncio.sleep(delay)
+            if delay:
+                await waiter.wait(delay)
     finally:
         await close(service.scope)

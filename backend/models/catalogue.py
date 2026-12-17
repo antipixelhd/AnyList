@@ -20,6 +20,7 @@ from sqlalchemy import (
     event,
     func,
     inspect,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -367,6 +368,14 @@ class MetadataSnapshot(Base):
             "provider", "kind", "external_id", name="uq_catalogue_snapshot"
         ),
         Index("ix_catalogue_snapshot_due", "next_attempt_at"),
+        Index(
+            "ix_catalogue_snapshot_provider_kind_due",
+            "provider",
+            "kind",
+            "next_attempt_at",
+            "id",
+            postgresql_where=text("next_attempt_at IS NOT NULL"),
+        ),
         Index("ix_catalogue_snapshot_entity", "entity_id"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

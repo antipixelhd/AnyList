@@ -239,17 +239,26 @@ class GameCompanyWorks:
             await self._run(claimed[0],claimed=claimed)
             return True
 
-    async def worker(self):
+    async def worker(self, index=0):
+        from core.worker_signals import TopicWaiter, snapshot_topic, wake
+        topic = snapshot_topic('igdb', JOB)
+        waiter = TopicWaiter(topic)
+        idle_timeout = 30 if index == 0 else 300
         while True:
+            waiter.clear()
             try:
                 if await self.tick():
+                    if index == 0 and WORKERS > 1:
+                        wake(topic)
                     await asyncio.sleep(0);continue
             except asyncio.CancelledError:raise
-            except Exception:await asyncio.sleep(30)
-            await asyncio.sleep(2)
+            except Exception:
+                await asyncio.sleep(30)
+                continue
+            await waiter.wait(idle_timeout)
 
     async def serve(self):
-        tasks=[asyncio.create_task(self.worker()) for _ in range(WORKERS)]
+        tasks=[asyncio.create_task(self.worker(index)) for index in range(WORKERS)]
         try:await asyncio.gather(*tasks)
         finally:
             for task in tasks:task.cancel()

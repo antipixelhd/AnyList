@@ -220,4 +220,4 @@ async def scheduler():
                 raise
         except Exception:
             logger.exception('Metacritic refresh scan deferred')
-        await asyncio.sleep(300)
+        await asyncio.sleep(1800)

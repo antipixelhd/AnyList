@@ -471,20 +471,24 @@ class GameIMDbPersonEnrichment:
 async def scheduler():
     from db import AsyncSessionLocal
     from time import monotonic
-    from core.game_person_identity import backfill
+    from core.game_person_identity import JOB as IDENTITY_JOB, backfill
+    from core.worker_signals import TopicWaiter, snapshot_topic
     service=GameIMDbPersonEnrichment(AsyncSessionLocal,page_budget=1)
+    waiter=TopicWaiter(snapshot_topic('imdb', JOB), snapshot_topic('imdb', IDENTITY_JOB))
     next_backfill=0
     try:
         while True:
-            delay=2
+            waiter.clear()
+            delay=30
             try:
                 if monotonic()>=next_backfill:
-                    async with AsyncSessionLocal() as db:await backfill(db)
-                    next_backfill=monotonic()+60
+                    async with AsyncSessionLocal() as db:found=await backfill(db)
+                    next_backfill=monotonic()+(60 if found else 3600)
                 if await service.tick():delay=0
             except asyncio.CancelledError:raise
             except Exception:delay=30
-            await asyncio.sleep(delay)
+            if delay:
+                await waiter.wait(delay)
     finally:
         tasks=[task for (scope,_),task in list(_flights.items()) if scope==id(AsyncSessionLocal)]
         for task in tasks:task.cancel()

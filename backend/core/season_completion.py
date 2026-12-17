@@ -521,6 +521,8 @@ async def clear_unavailable_jobs(factory, limit):
     # let normal reconciliation make progress when the prefix is ineligible.
     prefix = select(*keys).order_by(*keys).limit(limit).cte('receipt_prefix').prefix_with('MATERIALIZED')
     async with factory() as db:
+        if await db.scalar(select(SeasonReconcileJob.user_id).limit(1)) is None:
+            return 0
         pairs = (await db.execute(select(*keys)
             .join(prefix, (prefix.c.user_id == SeasonReconcileJob.user_id)
                   & (prefix.c.media_id == SeasonReconcileJob.media_id))
@@ -580,11 +582,25 @@ async def check_release_boundaries(factory, limit=20):
 
 async def scheduler():
     from db import AsyncSessionLocal
+    from time import monotonic
+    from core.worker_signals import TopicWaiter
+    waiter = TopicWaiter('season_completion')
+    last_boundary_day = None
+    next_boundary_check = 0.0
     while True:
+        waiter.clear()
+        today = date.today()
+        now_mono = monotonic()
         try:
             count = await run_batch(AsyncSessionLocal)
-            await check_release_boundaries(AsyncSessionLocal)
+            if today != last_boundary_day or now_mono >= next_boundary_check:
+                await check_release_boundaries(AsyncSessionLocal)
+                last_boundary_day = today
+                next_boundary_check = now_mono + 1800
         except Exception:
             log.exception('Season completion reconciliation failed; receipts retained')
             count = 0
-        await asyncio.sleep(1 if count else 10)
+        if count:
+            await asyncio.sleep(1)
+        else:
+            await waiter.wait(30)

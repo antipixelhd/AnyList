@@ -19,7 +19,7 @@ from models.catalogue import CatalogueIdentity, CatalogueLegacyLink, MetadataSna
 from models.tracking import TrackedEntry
 
 HIGHLIGHT_COUNT = 10
-INTERVAL = 15 * 60
+INTERVAL = 60 * 60
 log = logging.getLogger(__name__)
 
 

@@ -210,7 +210,8 @@ async def _drain_one(db, api_key, tvdb_key, now):
     from core.series_tmdb_fields import refresh_tmdb_fields
 
     stamp = now.replace(tzinfo=None)
-    job = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.kind == _QUEUE,
+    job = await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.provider == 'tracking',
+        MetadataSnapshot.kind == _QUEUE,
         or_(MetadataSnapshot.next_attempt_at.is_(None), MetadataSnapshot.next_attempt_at <= stamp)
         ).order_by(MetadataSnapshot.next_attempt_at.nulls_first(), MetadataSnapshot.id).limit(1)
         .with_for_update(skip_locked=True))

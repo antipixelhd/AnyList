@@ -235,6 +235,8 @@ async def cached_evidence(db, jobs, viewer_id, *, enqueue=True, summaries=None, 
                             table.next_attempt_at.is_(None))) &
                           (table.lease_until.is_(None) | (table.lease_until <= current)) &
                           (unscheduled if recent_failure else unscheduled | (table.next_attempt_at <= current))))
+                from core import worker_signals
+                await worker_signals.notify(db, 'contributor_evidence')
             await db.commit()
             _wake.set()
     if established:
@@ -488,14 +490,19 @@ async def run_batch(factory=AsyncSessionLocal):
 
 
 async def scheduler():
+    from core.worker_signals import TopicWaiter
+    waiter = TopicWaiter('contributor_evidence')
     while True:
+        waiter.clear()
         _wake.clear()
         try:
             count = await run_batch()
         except Exception:
             log.warning('Contributor verification tick failed')
             count = 0
-        try:
-            await asyncio.wait_for(_wake.wait(), timeout=.05 if count else 3)
-        except TimeoutError:
-            pass
+        if _wake.is_set():
+            continue
+        if count:
+            await waiter.wait(.05)
+        else:
+            await waiter.wait(30)

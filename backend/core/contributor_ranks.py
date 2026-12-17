@@ -66,11 +66,11 @@ async def refresh(db, ids):
                                 'minimum':DEFAULT_MIN_POPULARITY, 'excluded':default_excluded_categories()})
 
 
-async def drain(factory=AsyncSessionLocal):
+async def drain(factory=AsyncSessionLocal, *, check_expiry=True):
     async with factory.begin() as db:
         ids = list(await db.scalars(text("""SELECT entity_id FROM contributor_rank_dirty
             ORDER BY changed_at,entity_id LIMIT 250 FOR UPDATE SKIP LOCKED""")))
-        if not ids:
+        if not ids and check_expiry:
             ids = list(await db.scalars(text("""SELECT entity_id FROM contributor_rank
                 WHERE valid_until<=:today ORDER BY valid_until,entity_id LIMIT 250"""),
                 {'today':date.today().isoformat()}))
@@ -80,15 +80,26 @@ async def drain(factory=AsyncSessionLocal):
 
 async def scheduler():
     from core.config import settings
+    from core.worker_signals import TopicWaiter
     if not settings.local_contributor_search_enabled:
         return
+    waiter = TopicWaiter('contributor_ranks')
+    last_expiry_day = None
     while True:
+        waiter.clear()
+        today = date.today()
+        check_expiry = today != last_expiry_day
         try:
-            count = await drain()
+            count = await drain(check_expiry=check_expiry)
+            if count == 0 and check_expiry:
+                last_expiry_day = today
         except Exception:
             log.exception('Could not refresh contributor search ranks')
             count = 0
-        await asyncio.sleep(.2 if count else 4)
+        if count:
+            await asyncio.sleep(.2)
+        else:
+            await waiter.wait(30)
 
 
 async def backfill():

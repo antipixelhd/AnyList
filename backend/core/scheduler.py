@@ -886,7 +886,7 @@ async def catalogue_jobs():
 @asynccontextmanager
 async def background_jobs():
     """Run HTTP service maintenance and optionally host the catalogue worker."""
-    from core import activity_cards
+    from core import activity_cards, worker_signals
     from core.catalogue_worker import run_catalogue_worker
     from core.config import settings
     from core.season_completion import scheduler as season_completion
@@ -894,7 +894,7 @@ async def background_jobs():
     from core.screen_highlights import scheduler as screen_highlights
     from core.series_changes import scheduler as series_changes
 
-    catalogue = (run_catalogue_worker,) if settings.catalogue_worker_mode == "embedded" else ()
+    catalogue = (run_catalogue_worker,) if settings.catalogue_worker_mode == "embedded" else (worker_signals.listen_loop,)
     activity = (activity_cards.scheduler,) if activity_cards.enabled() else ()
     async with running_jobs(
         *catalogue,

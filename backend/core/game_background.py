@@ -35,7 +35,9 @@ async def release_week(db,native,stamp):
 
 
 def wake_runner():
+    from core import worker_signals
     if _wake is not None:_wake.set()
+    worker_signals.wake('game_background')
 
 
 async def feed_lock(db):
@@ -709,20 +711,31 @@ async def summary(db):
 async def scheduler():
     global _wake
     from db import AsyncSessionLocal
+    from core.worker_signals import TopicWaiter, event_for
     service=GameBackground(AsyncSessionLocal)
-    _wake=asyncio.Event()
+    waiter=TopicWaiter('game_background')
+    _wake=event_for('game_background')
     try:
         while True:
-            _wake.clear()
-            try:worked=await service.tick()
+            waiter.clear()
+            if not settings.game_background_mapper_enabled:
+                await waiter.wait(300)
+                continue
+            try:
+                async with AsyncSessionLocal() as db:
+                    runner=await state(db)
+                    enabled=bool(runner.enabled)
+                if not enabled:
+                    await waiter.wait(60)
+                    continue
+                worked=await service.tick()
             except asyncio.CancelledError:raise
             except Exception:
                 log.exception('Automatic game runner will retry')
                 worked=False
             if worked:await asyncio.sleep(0)
             else:
-                try:await asyncio.wait_for(_wake.wait(),2)
-                except TimeoutError:pass
+                await waiter.wait(30)
     finally:
         _wake=None
         await service.close()

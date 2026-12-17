@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -196,6 +197,27 @@ async def publish_local_principals_batch(service: GameIMDbEnrichment, *, limit: 
     return processed
 
 
+async def principals_watermark() -> tuple[str | None, int]:
+    """Cheap index-only check for active IMDb generation and imdb.title binding count."""
+    async with AsyncSessionLocal() as db:
+        generation = await db.scalar(
+            select(GameMappingGeneration.id).where(
+                GameMappingGeneration.source == 'imdb',
+                GameMappingGeneration.active.is_(True),
+                GameMappingGeneration.coverage['principal_credits'].as_boolean().is_(True),
+            )
+        )
+        if not generation:
+            return None, 0
+        # Uses index-only scan on uq_catalogue_identity (namespace, external_id).
+        bound_count = await db.scalar(
+            select(func.count())
+            .select_from(CatalogueIdentity)
+            .where(CatalogueIdentity.namespace == 'imdb.title')
+        )
+        return generation, int(bound_count or 0)
+
+
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -217,22 +239,34 @@ async def main():
     try:
         if args.principals_only:
             total = 0
+            drained_mark = None
+            next_full_check = 0.0
+            idle_sleep = max(30.0, float(os.environ.get('GAME_IMDB_IDLE_SLEEP', '300')))
             while True:
-                count = await publish_local_principals_batch(service, limit=max(10, args.batch_size))
+                mark = await principals_watermark()
+                if mark[0] is None:
+                    count = 0
+                elif drained_mark == mark and time.monotonic() < next_full_check:
+                    count = 0
+                else:
+                    count = await publish_local_principals_batch(service, limit=max(10, args.batch_size))
                 total += count
                 if count:
+                    drained_mark = None
                     print(json.dumps({'phase': 'principals_batch', 'batch': count, 'total': total}), flush=True)
                     continue
                 if args.once:
                     print(json.dumps({'phase': 'principals_complete', 'total': total}), flush=True)
                     return
-                await asyncio.sleep(float(os.environ.get('GAME_IMDB_IDLE_SLEEP', '15')))
+                drained_mark = mark
+                next_full_check = time.monotonic() + 3600.0
+                await asyncio.sleep(idle_sleep)
 
         while True:
             await promote(max(1, int(os.environ.get('GAME_IMDB_PROMOTE_LIMIT', '100'))))
             worked = await service.tick()
             if not worked:
-                await asyncio.sleep(float(os.environ.get('GAME_IMDB_IDLE_SLEEP', '2')))
+                await asyncio.sleep(float(os.environ.get('GAME_IMDB_IDLE_SLEEP', '30')))
     finally:
         await engine.dispose()
 

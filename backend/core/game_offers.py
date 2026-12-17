@@ -37,7 +37,10 @@ class OverviewQuote(NamedTuple):
 def notify_refresh(result):
     """Wake only after the caller committed admission; the durable queue owns work."""
     state=result.get('status') or {}
-    if state.get('pending') and state.get('state')=='pending' and not state.get('error'):_wake.set()
+    if state.get('pending') and state.get('state')=='pending' and not state.get('error'):
+        from core import worker_signals
+        _wake.set()
+        worker_signals.wake(worker_signals.snapshot_topic('itad', 'price'))
 
 
 def now():return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -72,6 +75,8 @@ async def admit(db,key,work_id):
             or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=stamp)
             & or_(MetadataSnapshot.entity_id.is_distinct_from(work_id),
                 MetadataSnapshot.next_attempt_at.is_(None)&or_(MetadataSnapshot.expires_at.is_(None),MetadataSnapshot.expires_at<=stamp)))))
+    from core import worker_signals
+    await worker_signals.notify(db, worker_signals.snapshot_topic('itad', 'price'))
     return {'state':'pending','pending':True,'retry_after':1,'error':None,'complete':False}
 
 
@@ -196,12 +201,14 @@ async def run_due(factory,*,client=None,limit=2):
 
 async def scheduler():
     from db import AsyncSessionLocal
+    from core.worker_signals import TopicWaiter, snapshot_topic
+    waiter=TopicWaiter(snapshot_topic('itad', 'price'))
     while True:
+        waiter.clear()
         _wake.clear()
         completed=0
         try:completed=await run_due(AsyncSessionLocal)
         except asyncio.CancelledError:raise
         except Exception:log.warning('Steam offer refresh is temporarily unavailable')
-        if completed>=2:continue
-        try:await asyncio.wait_for(_wake.wait(),timeout=5)
-        except TimeoutError:pass
+        if completed>=2 or _wake.is_set():continue
+        await waiter.wait(30)

@@ -23,6 +23,8 @@ async def request(db,entity_id,kind,native):
         await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.provider==PROVIDER,
             MetadataSnapshot.kind==JOB,MetadataSnapshot.external_id==key).values(
                 coverage=MetadataSnapshot.coverage.op('||')({'native':str(native),'kind':kind})))
+        from core import worker_signals
+        await worker_signals.notify(db, worker_signals.snapshot_topic(PROVIDER, JOB))
         _wake.set()
 
 
@@ -263,9 +265,12 @@ class GameBulk:
 
 async def scheduler():
     from db import AsyncSessionLocal
+    from core.worker_signals import TopicWaiter, snapshot_topic
     service=GameBulk(AsyncSessionLocal)
+    waiter=TopicWaiter(snapshot_topic(PROVIDER, JOB))
     while True:
-        if await service.tick():continue
+        waiter.clear()
         _wake.clear()
-        try:await asyncio.wait_for(_wake.wait(),.5)
-        except TimeoutError:pass
+        if await service.tick():continue
+        if _wake.is_set():continue
+        await waiter.wait(30)

@@ -296,12 +296,18 @@ async def run_batch(factory, history, *, limit=50, history_limit=100):
 
 async def scheduler():
     from db import AsyncSessionLocal
+    from core.worker_signals import TopicWaiter
 
     history = set(_SOURCES)
+    waiter = TopicWaiter('activity_cards')
     while True:
+        waiter.clear()
         try:
             count = await run_batch(AsyncSessionLocal, history)
         except SQLAlchemyError:
             log.exception('Activity card worker could not read progress; projection jobs retained')
             count = 0
-        await asyncio.sleep(1 if count else 5)
+        if count:
+            await asyncio.sleep(1)
+        else:
+            await waiter.wait(30)

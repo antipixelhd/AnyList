@@ -1,4 +1,5 @@
-"""Publish live IGDB to IMDb mapping counters for the mirror dashboard."""
+"""Publish IGDB to IMDb mapping counters on demand or on a daily schedule."""
+import argparse
 import asyncio
 import json
 import os
@@ -82,15 +83,39 @@ async def read_status() -> dict:
     }
 
 
+async def write_status(path: Path) -> dict:
+    payload = await read_status()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload), encoding="utf-8")
+    temporary.replace(path)
+    return payload
+
+
 async def main() -> None:
-    path = Path(os.environ.get("MIRROR_STATUS_PATH", "/var/lib/anylist-mirror/worker-status/imdb-mapping.json"))
-    interval = max(5, int(os.environ.get("MIRROR_STATUS_INTERVAL", "15")))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--once", action="store_true", help="Compute and publish status once, then exit")
+    parser.add_argument(
+        "--path",
+        default=os.environ.get("MIRROR_STATUS_PATH", "/var/lib/anylist-mirror/worker-status/imdb-mapping.json"),
+        help="Destination JSON path",
+    )
+    parser.add_argument(
+        "--interval",
+        type=int,
+        default=int(os.environ.get("MIRROR_STATUS_INTERVAL", "86400")),
+        help="Loop sleep interval in seconds when not using --once (default: 86400 = daily)",
+    )
+    args = parser.parse_args()
+    path = Path(args.path)
+    interval = max(60, args.interval)
     try:
+        if args.once:
+            payload = await write_status(path)
+            print(json.dumps(payload), flush=True)
+            return
         while True:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(await read_status()), encoding="utf-8")
-            temporary.replace(path)
+            await write_status(path)
             await asyncio.sleep(interval)
     finally:
         await engine.dispose()

@@ -279,6 +279,8 @@ async def movie_domains(db,viewer,kind,native,kinds):
                 & or_(table.lease_until.is_(None),table.lease_until<=stamp)
                 & or_(table.expires_at.is_(None),table.expires_at<=stamp,
                     *(table.payload['domain_availability'][mode].astext.is_(None) & (table.attempts==0) for mode in missing))))
+            from core import worker_signals
+            await worker_signals.notify(db, 'contributor_evidence')
             pending=True;evidence._wake.set()
     return states,pending,min(60,delay)
 

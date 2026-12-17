@@ -12,7 +12,8 @@ from core.config import settings
 
 log = logging.getLogger(__name__)
 LOCK_KEY = 825128413059316541
-CHECK_INTERVAL = 2
+CHECK_INTERVAL = 10
+ACQUIRE_INTERVAL = 2
 DATABASE_TIMEOUT = 5
 _CLAIM = text("SELECT pg_try_advisory_lock(:key)")
 _PING = text("SELECT 1")
@@ -20,6 +21,7 @@ _PING = text("SELECT 1")
 
 async def run_catalogue_worker():
     from core.scheduler import catalogue_jobs
+    from core.worker_signals import attach_listener
 
     # A physical connection owns the lock. A disconnected owner cannot leave
     # an advisory lock behind in the application's pool.
@@ -37,14 +39,14 @@ async def run_catalogue_worker():
                         acquired = await lease.scalar(_CLAIM, {"key": LOCK_KEY})
                     if acquired:
                         log.info("Catalogue worker acquired scheduler ownership")
-                        async with catalogue_jobs():
+                        async with attach_listener(lease), catalogue_jobs():
                             while True:
                                 await asyncio.sleep(CHECK_INTERVAL)
                                 async with asyncio.timeout(DATABASE_TIMEOUT):
                                     await lease.scalar(_PING)
             except (DBAPIError, OSError, TimeoutError):
                 log.warning("Catalogue worker lost its PostgreSQL connection; retrying")
-            await asyncio.sleep(CHECK_INTERVAL)
+            await asyncio.sleep(ACQUIRE_INTERVAL)
     finally:
         await coordinator.dispose()
 

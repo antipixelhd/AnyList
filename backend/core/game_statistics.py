@@ -89,15 +89,19 @@ async def read(db,username,viewer,section='overview',*,sort='count',page=1,gener
         and row.source_revision==row.computed_source_revision and row.metadata_revision==row.current_metadata)
     if ready and generation is not None and generation!=row.generation:raise GameStatisticsChanged()
     if row.stats_user_id is None:
+        from core import worker_signals
         await db.execute(insert(table).values(user_id=row.id).on_conflict_do_nothing())
+        await worker_signals.notify(db, 'game_statistics')
         await db.commit()
     elif not ready and not row.error_code and row.next_due_at>now() and not (row.lease_until and row.lease_until>now()):
         # Source mutations already invalidate and queue their affected state.
         # A newly incompatible contract can expedite its next scheduled check.
+        from core import worker_signals
         due=now()
         await db.execute(update(table).where(table.user_id==row.id,table.generation==row.generation,
             table.source_revision==row.source_revision,table.next_due_at>due,table.error_code.is_(None),
             or_(table.lease_until.is_(None),table.lease_until<=due)).values(next_due_at=due))
+        await worker_signals.notify(db, 'game_statistics')
         await db.commit()
     return {'profile':header,'owner':header['owner'],'following':header['following'],
         'follows_you':header['follows_you'],'combine_lists':header['combine_lists'],
@@ -185,8 +189,15 @@ async def run_due(factory,limit=2):
 
 async def scheduler():
     from db import AsyncSessionLocal
+    from core.worker_signals import TopicWaiter
+    waiter=TopicWaiter('game_statistics')
     while True:
-        try:await run_due(AsyncSessionLocal)
+        waiter.clear()
+        completed=0
+        try:completed=await run_due(AsyncSessionLocal)
         except asyncio.CancelledError:raise
         except Exception:log.warning('Game statistics queue is temporarily unavailable')
-        await asyncio.sleep(3)
+        if completed>=2:
+            await asyncio.sleep(0)
+            continue
+        await waiter.wait(30)

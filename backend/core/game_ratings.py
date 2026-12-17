@@ -265,6 +265,7 @@ class GameRatings:
                 or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
                 .order_by(MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(2)))
         if ids:await asyncio.gather(*(self.run(work_id) for work_id in ids))
+        return bool(ids)
 
 
 async def scheduler():
@@ -273,13 +274,18 @@ async def scheduler():
 
 
 async def run_scheduler(service):
+    from core.worker_signals import TopicWaiter, snapshot_topic
+    waiter=TopicWaiter(snapshot_topic('steam', service.job))
     try:
         while True:
-            delay=5
-            try:await service.tick()
+            waiter.clear()
+            delay=30
+            try:
+                if await service.tick():delay=0
             except asyncio.CancelledError:raise
             except Exception:delay=30
-            await asyncio.sleep(delay)
+            if delay:
+                await waiter.wait(delay)
     finally:
         tasks=[task for (scope,job,_),task in list(_flights.items()) if scope==id(service.factory) and job==service.job]
         for task in tasks:task.cancel()

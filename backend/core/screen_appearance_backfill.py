@@ -176,7 +176,7 @@ async def acquire(db, providers, series_id, counts):
     if not pending and not previous:
         hint = await db.scalar(select(MetadataSnapshot.payload['seasons']).where(
             MetadataSnapshot.provider == 'tmdb', MetadataSnapshot.kind == 'series', MetadataSnapshot.external_id == native))
-        if not hint:
+        if not hint and isinstance(series_id, int) and 1 <= series_id <= 2147483647:
             hint = await db.scalar(select(Media.tmdb_data['seasons']).where(Media.media_type == 'series',
                 Media.tmdb_id == series_id).order_by(Media.id).limit(1))
     await db.commit()

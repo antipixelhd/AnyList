@@ -138,7 +138,9 @@ async def request(db,work_id,*,kind=JOB,entity_id=None,provider='imdb'):
                   (MetadataSnapshot.coverage['state'].astext=='mapped') if mapped else False)
             & or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=stamp))))
     # Wake only after publication: a scan before commit can miss the new job
-    # and otherwise put the idle worker straight back into its two-second sleep.
+    # and otherwise put the idle worker straight back into its sleep.
+    from core import worker_signals
+    await worker_signals.notify(db, worker_signals.snapshot_topic(provider, kind))
     if kind==JOB and provider=='imdb':
         event.listen(db.sync_session,'after_commit',_wake_committed,once=True)
     return {**view,'state':'pending','pending':True,'complete':False,'error':None,'retry_after':2}
@@ -153,6 +155,8 @@ async def retry_unmapped(db,work_id):
         .values(payload={},coverage={},expires_at=None,next_attempt_at=now(),error_code=None,attempts=0,
             lease_token=None,lease_until=None)
         .execution_options(synchronize_session=False))
+    from core import worker_signals
+    await worker_signals.notify(db, worker_signals.snapshot_topic('imdb', JOB))
 
 
 async def header(db,work_id,*,kind=JOB,provider='imdb'):
@@ -672,23 +676,23 @@ class GameIMDbEnrichment:
 
 async def scheduler():
     from db import AsyncSessionLocal
+    from core.worker_signals import TopicWaiter, event_for, snapshot_topic
     service=GameIMDbEnrichment(AsyncSessionLocal,page_budget=1)
-    loop=asyncio.get_running_loop();wake=asyncio.Event();_wakeups[loop]=wake
+    topic=snapshot_topic('imdb', JOB)
+    loop=asyncio.get_running_loop();wake=event_for(topic);_wakeups[loop]=wake
+    waiter=TopicWaiter(topic)
     try:
         while True:
-            wake.clear()
-            delay=2
+            waiter.clear()
+            delay=30
             try:
                 if await service.tick():delay=0
             except asyncio.CancelledError:raise
             except Exception:
                 log.warning('Game credit queue is temporarily unavailable')
                 delay=30
-            if delay==30:
-                await asyncio.sleep(delay)
-            elif delay:
-                try:await asyncio.wait_for(wake.wait(),delay)
-                except TimeoutError:pass
+            if delay:
+                await waiter.wait(delay)
     finally:
         if _wakeups.get(loop) is wake:_wakeups.pop(loop,None)
         tasks=[task for (scope,_),task in list(_flights.items()) if scope==id(AsyncSessionLocal)]

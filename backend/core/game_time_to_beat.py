@@ -236,18 +236,25 @@ class GameTimeToBeat:
                 or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
                 .order_by(MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(2)))
         if ids:await asyncio.gather(*(self.run(work_id) for work_id in ids))
+        return bool(ids)
 
 
 async def scheduler():
     from db import AsyncSessionLocal
+    from core.local_authority import is_local
+    from core.worker_signals import TopicWaiter, snapshot_topic
     service=GameTimeToBeat(AsyncSessionLocal)
+    waiter=TopicWaiter(snapshot_topic('igdb', JOB))
     try:
         while True:
-            delay=3
-            try:await service.tick()
+            waiter.clear()
+            delay=300 if is_local('igdb') else 30
+            try:
+                if await service.tick():delay=0
             except asyncio.CancelledError:raise
             except Exception:delay=30
-            await asyncio.sleep(delay)
+            if delay:
+                await waiter.wait(delay)
     finally:
         tasks=[task for (scope,_),task in list(_flights.items()) if scope==id(AsyncSessionLocal)]
         for task in tasks:task.cancel()
