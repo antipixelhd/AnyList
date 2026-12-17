@@ -423,7 +423,6 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
         fields.extend((
             'membership_unbound', content['membership_unbound'], 'membership_empty', empty_lists,
             'unbound_library_available', case((empty & has_works, library_available))))
-    result = func.jsonb_build_object(*fields, type_=JSONB)
     if include_tab_snapshot and kind in ('studio', 'person'):
         from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT
         schema = STUDIO_TAB_SNAPSHOT if kind == 'studio' else TAB_SNAPSHOT
@@ -433,7 +432,6 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
                                else_=func.concat('tmdb:', native))
         tabs = select(MetadataSnapshot.payload).where(MetadataSnapshot.provider == 'anylist',
             MetadataSnapshot.kind == schema, MetadataSnapshot.external_id == external_id).correlate(binding).scalar_subquery()
-        extras = ['tabs', tabs]
         now = bindparam('observed_at', type_=DateTime)
         provider = aliased(ContributorEvidence)
         if kind == 'studio':
@@ -448,10 +446,9 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
             provider.expires_at > now, provider.attempts == 0,
             provider.next_attempt_at.is_(None), or_(provider.lease_until.is_(None), provider.lease_until <= now)
         ).correlate(binding).scalar_subquery()
-        extras.extend(('local_tabs', content['local_tabs'], 'provider_tabs', domains))
+        fields.extend(('tabs', tabs, 'local_tabs', content['local_tabs'], 'provider_tabs', domains))
         if include_games:
-            extras.extend(('game_tabs', game_tab_evidence(kind, entity_id, now)))
-        result = result.op('||', return_type=JSONB)(func.jsonb_build_object(*extras))
+            fields.extend(('game_tabs', game_tab_evidence(kind, entity_id, now)))
     timeline_pages = None
     if include_studio_pages:
         slots = func.unnest(bindparam('timeline_slots', type_=ARRAY(String))).column_valued('timeline_slot')
@@ -461,12 +458,13 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
         ).where(current.c.timeline.is_not(None), slot_value.is_not(None)).offset(0).correlate(current).lateral('career_timeline_pages')
         excludes_awards = func.coalesce(prefs.excluded_categories, literal(default_excluded_categories(), JSONB)
                                         ).op('@>', return_type=Boolean)(literal([AWARDS_SHOW], JSONB))
-        result = result.op('||', return_type=JSONB)(func.jsonb_build_object(
+        fields.extend((
             'timeline', timeline_pages.c.pages,
             'timeline_awards', case((excludes_awards & timeline_pages.c.pages.is_not(None), _timeline_awards_subquery()))))
     if signed_in and include_viewer_overlay:
         overlay_sub = _viewer_overlay_subquery(':viewer_id', include_timeline=include_studio_pages)
-        result = result.op('||', return_type=JSONB)(func.jsonb_build_object('viewer_overlay', overlay_sub))
+        fields.extend(('viewer_overlay', overlay_sub))
+    result = func.jsonb_build_object(*fields, type_=JSONB)
     counts = ContributorSearch
     result = case((
         content['push_version'].as_integer() == 1,
@@ -556,7 +554,6 @@ def attach_contributor_read(query, kind: str, route_key: str, viewer_id: int, *,
         fields.extend((
             'membership_unbound', content['membership_unbound'], 'membership_empty', empty_lists,
             'unbound_library_available', case((empty & has_works, library_available))))
-    result = func.jsonb_build_object(*fields, type_=JSONB)
     now_lit = literal(evidence.now(), type_=DateTime)
     games_allowed = func.coalesce(User.is_admin, false()) | func.coalesce(User.games_access, false())
     if include_tab_snapshot and kind in ('studio', 'person'):
@@ -585,9 +582,7 @@ def attach_contributor_read(query, kind: str, route_key: str, viewer_id: int, *,
             provider.next_attempt_at.is_(None), or_(provider.lease_until.is_(None), provider.lease_until <= now_lit),
         ).correlate(binding).scalar_subquery()
         game_tabs = case((games_allowed, game_tab_evidence(kind, entity_id, now_lit)))
-        result = result.op('||', return_type=JSONB)(func.jsonb_build_object(
-            'tabs', tabs, 'local_tabs', content['local_tabs'], 'provider_tabs', domains, 'game_tabs', game_tabs,
-        ))
+        fields.extend(('tabs', tabs, 'local_tabs', content['local_tabs'], 'provider_tabs', domains, 'game_tabs', game_tabs))
     timeline_pages = None
     if include_studio_pages:
         slots = func.unnest(literal(list(studio_pages), type_=ARRAY(String))).column_valued('timeline_slot')
@@ -597,11 +592,12 @@ def attach_contributor_read(query, kind: str, route_key: str, viewer_id: int, *,
         ).where(current.c.timeline.is_not(None), slot_value.is_not(None)).offset(0).correlate(current).lateral('career_timeline_pages')
         excludes_awards = func.coalesce(UserProfileData.excluded_categories, literal(default_excluded_categories(), JSONB)
                                         ).op('@>', return_type=Boolean)(literal([AWARDS_SHOW], JSONB))
-        result = result.op('||', return_type=JSONB)(func.jsonb_build_object(
+        fields.extend((
             'timeline', timeline_pages.c.pages,
             'timeline_awards', case((excludes_awards & timeline_pages.c.pages.is_not(None), _timeline_awards_subquery()))))
     overlay_sub = _viewer_overlay_subquery('users.id', include_timeline=include_studio_pages)
-    result = result.op('||', return_type=JSONB)(func.jsonb_build_object('viewer_overlay', overlay_sub))
+    fields.extend(('viewer_overlay', overlay_sub))
+    result = func.jsonb_build_object(*fields, type_=JSONB)
     result = case((
         content['push_version'].as_integer() == 1,
         case((content['local_tabs'].is_not(None) & (content['show_anime'].as_boolean() == func.coalesce(GlobalSettings.show_anime, True)),
