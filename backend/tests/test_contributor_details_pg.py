@@ -200,6 +200,74 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             last = (await self.client.get(path, params={'after_season': 6})).json()
             self.assertEqual(last, {'episodes': [{'season': 7, 'episode': 1, 'title': 'Owned', 'roles': ['Director']}], 'next_season': None})
 
+    async def test_prepared_staff_episode_visibility_tracks_exact_archived_jobs(self):
+        from core.season_archive import publish, season_record
+        from scripts.sync_episode_seasons import entry
+        show = dict(id=700, adult=False, genres=[], seasons=[
+            dict(season_number=n, id=100+n) for n in range(1, 9)])
+
+        def record(job):
+            return season_record(700, 8, 108, dict(id=108, season_number=8, episodes=[
+                dict(episode_number=1, name='Late', crew=[dict(id=400, job=job),
+                    dict(id=400, job='Actor'), dict(id=401, job='Writer')])]))
+
+        async with self.Session.begin() as db:
+            series = CatalogueEntity(kind='series', name='Archive')
+            db.add(series)
+            await db.flush()
+            db.add_all([CatalogueIdentity(entity_id=self.person_id, namespace='tmdb.person', external_id='400', source='tmdb'),
+                CatalogueIdentity(entity_id=series.id, namespace='tmdb.series', external_id='700', source='tmdb'),
+                CatalogueCredit(work_id=series.id, contributor_id=self.person_id, provider='tmdb',
+                                source_key='direct', role='director')])
+            await publish(db, [dict(entry('series', 700, show), entity_id=series.id)])
+        self.key_mock.return_value = None
+
+        async def visible():
+            response = await self.request('person', role='staff', media_type='series')
+            self.assertEqual(response.status_code, 200, response.text)
+            return next(row for row in response.json()['works'] if row['tmdb_id'] == 700).get('has_episode_credits', False)
+
+        self.assertFalse(await visible())
+        async with self.Session.begin() as db:
+            await publish(db, [record('Writer')])
+        self.assertTrue(await visible())
+        with patch('core.season_archive.apply_episode_credits', side_effect=AssertionError('Rebuilt warm page')):
+            self.assertTrue(await visible())
+        path = f'/tracking/contributors/person/catalogue:{self.person_id}/series/700/episode-credits'
+        with patch('core.tmdb.get_season', AsyncMock()) as fetch:
+            result = await self.client.get(path, params={'local_only': True})
+            self.assertEqual(result.json(), {'episodes': [dict(season=8, episode=1, title='Late', roles=['Writer'])],
+                                             'next_season': None})
+            fetch.assert_not_awaited()
+        async with self.Session.begin() as db:
+            await publish(db, [record('Thanks')])
+        self.assertFalse(await visible())
+
+    async def test_archive_404_requires_parent_confirmation_and_recovers(self):
+        from core.season_archive import publish, series_header
+        from scripts import sync_episode_seasons as sync
+        show = dict(id=700, adult=False, genres=[], seasons=[dict(season_number=1, id=101)])
+        async with self.Session.begin() as db:
+            series = CatalogueEntity(kind='series', name='Archive')
+            db.add(series)
+            await db.flush()
+            await publish(db, [dict(sync.entry('series', 700, show), entity_id=series.id)])
+        worker = sync.Sync('fixture', 32)
+        missing = HTTPStatusError('gone', request=Request('GET','https://example.test'), response=Response(404))
+        with patch.object(sync, 'sessions', self.Session), patch.object(worker, 'season', AsyncMock(side_effect=missing)) as fetch, \
+                patch.object(worker, 'request', AsyncMock(side_effect=[show, missing, show])):
+            await worker.backfill()
+            self.assertEqual(worker.failed, 1)
+            await worker.backfill()
+            await worker.backfill()
+            self.assertEqual(fetch.await_count, 2)
+            self.assertEqual(worker.failed, 1)
+            async with self.Session() as db:
+                self.assertEqual((await series_header(db, 700))['seasons'], [])
+            await worker.reconcile_missing(700, [])
+            async with self.Session() as db:
+                self.assertEqual((await series_header(db, 700))['seasons'], show['seasons'])
+
     async def test_episode_archive_reads_only_missing_seasons(self):
         from core.season_archive import publish, season_record
         from scripts.sync_episode_seasons import changed_numbers, entry

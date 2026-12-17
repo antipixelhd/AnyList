@@ -4,7 +4,7 @@ import {viewerMediaPreferences} from '../lib/viewer-media-preferences';
 import {categoryName,defaultGameCategories} from '../lib/list-categories.ts';
 import { responsiveArtwork } from "../lib/responsive-artwork";
 import LocalDateTime from './LocalDateTime.astro';
-import { appearanceSeasonText, contributorMediaLabel, contributorCreditScope, contributorWorkTitle, type ContributorWork } from '../lib/contributor-page-data';
+import { hasEpisodeCredits, appearanceSeasonText, contributorMediaLabel, contributorCreditScope, contributorWorkTitle, type ContributorWork } from '../lib/contributor-page-data';
 import {browseCardHref,browseCardKey,browseStatusLabel,browseActionLabel,browseCardCanEdit,browseCardQuickActions,browseSeasonCaption} from '../lib/browse-card-data';
 const {
   item = { title: "", type: "movie" },
@@ -145,7 +145,7 @@ const seasonTitle = season ? `${title}, ${season.label}` : undefined;
     </span>
   </div>
   {credits && <p class="browse-credit" data-work-credit data-character-pending={item.characters_pending&&!item.characters?.length?true:undefined} title={[...(item.characters || []), ...(item.roles || []).filter((role: string) => role !== 'Actor' && role !== 'Production')].join(' / ')}>{[...(item.characters || []), ...(item.roles || []).filter((role: string) => role !== 'Actor' && role !== 'Production')].join(' / ')}</p>}
-  {episodeCredits && (template || item.type === 'series' && item.tmdb_id) &&
+  {episodeCredits && (template || hasEpisodeCredits(item)) &&
     <details class="contributor-episodes" data-contributor-episodes hidden={template} data-series={item.tmdb_id}>
       <summary>Episode credits</summary>
       <ul data-contributor-episode-list></ul>

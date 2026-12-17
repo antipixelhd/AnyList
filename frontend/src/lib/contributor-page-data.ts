@@ -5,10 +5,15 @@ export interface ContributorWork extends BrowseItem {
   entry: Record<string, any> | null;
   key: string; href: string | null; release_date: string | null; roles: string[]; characters: string[];
   characters_pending?:boolean;
+  has_episode_credits?: boolean;
   category_ids?: number[];
   credit_sources?:{kind:string;title:string}[];
   appearance?:{label:string;poster?:string;seasons:AppearanceSeason[]};
 }
+export function hasEpisodeCredits(work: Pick<ContributorWork, 'type'|'tmdb_id'|'has_episode_credits'>) {
+  return work.type === 'series' && !!work.tmdb_id && work.has_episode_credits === true;
+}
+
 interface AppearanceSeason {label:string;year:string;roles:string[]}
 
 export function contributorWorkTitle(work: Pick<ContributorWork, 'title'|'appearance'>) {

@@ -1012,6 +1012,9 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                          and oldest <= order(row) <= newest and not hidden.isdisjoint(row['category_ids'])]
                 works = works + extra[:PAGE_SIZE]
                 client_categories = {'category_exclusions': exclusions}
+        if kind == 'staff' and native and career is None and not sharing:
+            from core.season_archive import apply_episode_credits
+            await apply_episode_credits(db, native, works)
         if not client_categories:
             for work in works:
                 work.pop('category_ids', None)

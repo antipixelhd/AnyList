@@ -21,6 +21,7 @@ export function mountContributorEpisodeCredits(region: HTMLElement, personKey: s
     const status = details.querySelector<HTMLElement>('[data-contributor-episode-status]')!;
     const more = details.querySelector<HTMLButtonElement>('[data-contributor-episodes-more]')!;
     const path = new URL(`/api/proxy/tracking/contributors/person/${encodeURIComponent(personKey)}/series/${details.dataset.series}/episode-credits`, location.origin);
+    path.searchParams.set('local_only', 'true');
     if (details.dataset.nextSeason) path.searchParams.set('after_season', details.dataset.nextSeason);
     more.disabled = true;
     status.textContent = 'Loading episode credits…';
@@ -40,8 +41,8 @@ export function mountContributorEpisodeCredits(region: HTMLElement, personKey: s
       details.dataset.nextSeason = result.next_season === null ? '' : String(result.next_season);
       more.hidden = result.next_season === null;
       more.textContent = 'More seasons';
-      status.textContent = list.childElementCount ? '' : more.hidden ?
-        'No episode-level credits found.' : 'No episode-level credits in these seasons.';
+      status.textContent = '';
+      if (!list.childElementCount && more.hidden) details.hidden = true;
       if (more.hidden && document.activeElement === more) details.querySelector('summary')?.focus();
     } catch {
       if (request.signal.aborted) return;

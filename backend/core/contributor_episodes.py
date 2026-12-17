@@ -8,8 +8,7 @@ from core import season_archive, settings_store, tmdb
 from core.browse import anime_visible
 from core.catalog_search import matches_result_filters, result_filters
 from core.contributor_details import positive_id, resolve_contributor
-from core.credit_roles import work_credit
-from core.statistics_staff import ACTING, role_order
+from core.statistics_staff import role_order
 from models import GlobalSettings
 
 SEASONS_PER_PAGE = 6
@@ -33,8 +32,7 @@ def season_credits(data, season, person_id, expected_id=None, series_id=None):
             job.strip() for member in crew
             if positive_id(member.get('id')) == person_id
             and isinstance(job := member.get('job'), str)
-            and work_credit(job)
-            and job.strip().casefold() not in ACTING
+            and season_archive.staff_job(job)
         }
         if roles:
             credits.append({'season': season, 'episode': number, 'title': episode.get('name') or '',
@@ -42,12 +40,12 @@ def season_credits(data, season, person_id, expected_id=None, series_id=None):
     return credits
 
 
-async def episode_credits(db, viewer, *, key, series_id, after_season):
+async def episode_credits(db, viewer, *, key, series_id, after_season, local_only=False):
     resolved = await resolve_contributor(db, 'person', key)
     if not resolved or not resolved[1]:
         raise HTTPException(404, 'Person credits not found')
     _, person_id = resolved
-    api_key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
+    api_key = None if local_only else await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
     settings = await db.get(GlobalSettings, 1)
     show_anime = settings is None or settings.show_anime
     filters = await result_filters(db, viewer)
@@ -69,17 +67,21 @@ async def episode_credits(db, viewer, *, key, series_id, after_season):
                           if type(number := item.get('season_number')) is int and number >= 0
                           and (after_season is None or number > after_season)}
             seasons = sorted(season_ids)
-            window = seasons[:SEASONS_PER_PAGE]
+            window = seasons if local_only else seasons[:SEASONS_PER_PAGE]
             credits = {}
             local = await season_archive.person_rows(db, series_id,
                 {n: season_ids[n] for n in window}, person_id)
             await db.rollback()
             for number, rows in local.items():
                 for episode, title, jobs in rows:
-                    roles = [job for job in jobs if work_credit(job) and job.strip().casefold() not in ACTING]
+                    roles = [job for job in jobs if season_archive.staff_job(job)]
                     if roles:
                         credits[number, episode] = dict(season=number, episode=episode, title=title,
                             roles=sorted({job.strip() for job in roles}, key=lambda job: (role_order(job), job)))
+            if local_only:
+                seasons = sorted({n for n, _ in credits})
+                window = seasons[:SEASONS_PER_PAGE]
+                credits = {key: row for key, row in credits.items() if key[0] in window}
             missing = [n for n in window if n not in local]
             if missing and not api_key:
                 raise HTTPException(503, 'Episode credits are temporarily unavailable')

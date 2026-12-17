@@ -1,6 +1,6 @@
 import {mountWorkProgress,workProgress} from './contributor-work-progress';
 import { bindBrowseCardActions, bindBrowseCardTouch, paintBrowseCardState, sameBrowseTitle } from './browse-card-actions';
-import { contributorParams, contributorRequestPath, contributorYear, contributorMediaLabel, contributorCreditScope, filterContributorCategories, projectCompleteScreenSelection, workHref, type ContributorPage, type ContributorWork } from './contributor-page-data';
+import { hasEpisodeCredits, contributorParams, contributorRequestPath, contributorYear, contributorMediaLabel, contributorCreditScope, filterContributorCategories, projectCompleteScreenSelection, workHref, type ContributorPage, type ContributorWork } from './contributor-page-data';
 import { editorStore } from './editor-store';
 import { applyScreenMembership, viewerMembership } from './viewer-membership';
 import { applyResponsiveArtwork } from './responsive-artwork';
@@ -211,13 +211,25 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
     });
     paintBrowseCardState(card, item); card.hidden = !visible(item);
   };
+  const updateEpisodes = (card: HTMLElement, item: ContributorWork) => {
+    const selector = '[data-contributor-episodes]';
+    const episodes = card.querySelector<HTMLDetailsElement>(selector);
+    if (data.kind !== 'staff' || !hasEpisodeCredits(item)) {
+      episodes?.remove();
+      return;
+    }
+    if (episodes?.dataset.series === String(item.tmdb_id)) return;
+    episodes?.remove();
+    const source = template.content.querySelector<HTMLDetailsElement>(selector);
+    if (!source) return;
+    const details = source.cloneNode(true) as HTMLDetailsElement;
+    details.dataset.series = String(item.tmdb_id);
+    details.hidden = false;
+    card.querySelector('[data-work-credit]')?.after(details);
+  };
   const mount = (card: HTMLElement, item: ContributorWork) => {
     items.set(card, item);
-    const episodes=card.querySelector<HTMLDetailsElement>('[data-contributor-episodes]');
-    if(episodes){
-      episodes.hidden=data.kind!=='staff'||item.type!=='series'||!item.tmdb_id;
-      if(!episodes.hidden)episodes.dataset.series=String(item.tmdb_id);
-    }
+    updateEpisodes(card, item);
     if (item.type !== 'game' && !item.editorDeferred && data.list_count !== null && (item.id || item.tmdb_id)) editorStore.seed(item);
     paint(card, item);
     const image = card.querySelector<HTMLImageElement>('[data-poster]')!;
@@ -541,6 +553,7 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
       for(const work of works){
         const existing=[...items].find(([,item])=>item.key===work.key);
         if(existing){
+          updateEpisodes(existing[0], work);
           Object.assign(existing[1],work);paint(existing[0],existing[1]);
           const caption=existing[0].querySelector<HTMLElement>('[data-work-credit]');
           if(caption)paintCaption(caption,work);

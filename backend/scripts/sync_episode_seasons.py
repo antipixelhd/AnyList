@@ -63,6 +63,25 @@ class Sync:
         data = await self.request(tmdb.get_season, native, number, cache_ttl=None)
         return season_record(native, number, identity, data, day)
 
+    async def reconcile_missing(self, native, missing):
+        """Confirm season 404s against a fresh parent before overriding the archive manifest."""
+        try:
+            show = await self.request(tmdb.get_show_light, native, cache_ttl=None)
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code != 404:
+                raise
+            header = {'seasons': [], 'adult': False, 'unavailable': True}
+        else:
+            if show.get('id') != native or type(show.get('adult')) is not bool:
+                raise ValueError('Invalid series')
+            current = manifest(show)
+            header = {'seasons': [{'season_number': n, 'id': v} for n, v in current.items()],
+                      'adult': show['adult']}
+        async with sessions.begin() as db:
+            await publish(db, [entry(INDEX, native, header)])
+        active = manifest(header)
+        return sum(active.get(n) == identity for n, identity in missing) if not header['adult'] else 0
+
     async def backfill(self):
         cursor = 0
         while True:
@@ -94,6 +113,7 @@ class Sync:
             pending = list(targets.values())
             # Keep slower responses from stalling the whole page. Flush a bounded
             # batch of completed seasons at a time, independent of request order.
+            missing = {}
             queue = iter(pending)
             running = {}
             records = []
@@ -108,8 +128,11 @@ class Sync:
                     try:
                         records.append(task.result())
                     except Exception as result:
-                        self.failed += 1
-                        log.warning('Deferred %s (%s)', args, type(result).__name__)
+                        if isinstance(result, httpx.HTTPStatusError) and result.response.status_code == 404:
+                            missing.setdefault(args[0], []).append(args[1:])
+                        else:
+                            self.failed += 1
+                            log.warning('Deferred %s (%s)', args, type(result).__name__)
                 if running and len(records) < 12:
                     continue
                 async with sessions.begin() as db:
@@ -118,6 +141,14 @@ class Sync:
                 if self.progress:
                     self.progress.committed(records, self.failed)
                 records = []
+            for native, pairs in missing.items():
+                try:
+                    deferred = await self.reconcile_missing(native, pairs)
+                except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+                    log.warning('Parent check failed for %s (%s)', native, type(error).__name__)
+                    deferred = len(pairs)
+                self.failed += deferred
+                log.info('Series %s: retired %d, deferred %d', native, len(pairs) - deferred, deferred)
             if pending:
                 log.info('Series cursor %d, saved %d, deferred %d', cursor, self.saved, self.failed)
 
@@ -130,8 +161,8 @@ class Sync:
                 return
             old = await db.scalar(select(Snapshot.payload).where(*lookup(INDEX, [key])))
         history = await self.request(tmdb.series_change_history, native, first, last)
-        if not any(c['key'] in ('season', 'episode', 'episode_still', 'season_regular', 'adult')
-                   for c in history['changes']):
+        relevant = ('season', 'episode', 'episode_still', 'season_regular', 'adult')
+        if not (old or {}).get('unavailable') and not any(c['key'] in relevant for c in history['changes']):
             return
         show = await self.request(tmdb.get_show_light, native, cache_ttl=None)
         if show.get('id') != native or type(show.get('adult')) is not bool:
@@ -169,6 +200,7 @@ class Sync:
                 except httpx.HTTPStatusError as exc:
                     if exc.response.status_code != 404:
                         raise
+                    await self.reconcile_missing(item['id'], [])
             if page >= result['total_pages']:
                 first, page = last, 1
             else:

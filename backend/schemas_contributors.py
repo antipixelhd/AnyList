@@ -83,6 +83,7 @@ class ContributorWork(BaseModel):
     characters: list[str] = Field(default_factory=list)
     characters_pending: bool = Field(default=False,exclude_if=lambda value:not value)
     credit_sources: list[ContributorCreditSource] = Field(default_factory=list,exclude_if=lambda value:not value)
+    has_episode_credits: bool = Field(default=False, exclude_if=lambda value: not value)
     appearance: ContributorAppearance | None = Field(default=None, exclude_if=lambda value: value is None)
     list_status: str | None = None
     score: float | None = None

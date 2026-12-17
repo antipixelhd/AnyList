@@ -3,14 +3,51 @@
 from collections import defaultdict
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
+from core.credit_roles import work_credit
+from core.statistics_staff import ACTING
 from models.catalogue import MetadataSnapshot as Snapshot
 
 SEASON = 'episode_season'
 INDEX = 'episode_season_index'
 CURSOR = 'episode_season_cursor'
+REVISION = 'episode_revision'
+
+
+def staff_job(job):
+    return isinstance(job, str) and work_credit(job) and job.strip().casefold() not in ACTING
+
+
+async def apply_episode_credits(db, person, works):
+    """Project only a positive witness. No archive or incomplete coverage stays unknown."""
+    ids = {str(w['tmdb_id']) for w in works if w['type'] == 'series' and w.get('tmdb_id')}
+    if not ids:
+        return
+    # Match the same effective season identities as series_header and person_rows.
+    query = text("""
+        SELECT s.external_id, a.payload->'by_person'->CAST(:person AS text)
+        FROM catalogue_metadata_snapshots s
+        LEFT JOIN catalogue_metadata_snapshots i ON i.provider='tmdb'
+          AND i.kind='episode_season_index' AND i.external_id=s.external_id
+          AND (s.fetched_at IS NULL OR i.fetched_at >= s.fetched_at)
+        CROSS JOIN LATERAL jsonb_array_elements(CASE
+          WHEN jsonb_typeof(coalesce(i.payload->'seasons',s.payload->'seasons'))='array'
+          THEN coalesce(i.payload->'seasons',s.payload->'seasons') ELSE '[]'::jsonb END) item
+        JOIN catalogue_metadata_snapshots a ON a.provider='tmdb' AND a.kind='episode_season'
+          AND a.external_id=s.external_id || ':' || (item->>'season_number')
+          AND a.coverage->>'id'=item->>'id'
+        WHERE s.provider='tmdb' AND s.kind='series' AND s.entity_id IS NOT NULL
+          AND s.external_id=ANY(CAST(:ids AS text[])) AND s.payload->>'id'=s.external_id
+          AND jsonb_typeof(s.payload->'genres')='array'
+          AND s.payload->>'adult'='false' AND coalesce(i.payload->>'adult','false')='false'
+    """)
+    credited = {key for key, rows in await db.execute(query, {'ids': list(ids), 'person': str(person)})
+                if any(staff_job(job) for _, _, jobs in rows or () for job in jobs)}
+    for work in works:
+        if work['type'] == 'series' and str(work.get('tmdb_id')) in credited:
+            work['has_episode_credits'] = True
 
 
 def lookup(kind, keys):
@@ -63,6 +100,11 @@ async def publish(db, records):
         statement = insert(Snapshot).values(records)
         await db.execute(statement.on_conflict_do_update(constraint='uq_catalogue_snapshot',
             set_={field: getattr(statement.excluded, field) for field in ('payload', 'coverage', 'fetched_at')}))
+        # Invalidate prepared careers without reading every season on each visit.
+        changed = {r['external_id'].split(':')[0] for r in records if r['kind'] in (SEASON, INDEX)}
+        if changed:
+            await publish(db, [dict(provider='tmdb', kind=REVISION, external_id=key, payload={},
+                coverage={}, fetched_at=datetime.now(timezone.utc).replace(tzinfo=None)) for key in sorted(changed)])
 
 
 async def series_header(db, native):

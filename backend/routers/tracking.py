@@ -1088,6 +1088,7 @@ async def contributor_episode_credits(
     db: Annotated[AsyncSession, Depends(get_db, scope="function")],
     viewer: Annotated[User | None, Depends(get_optional_user)],
     after_season: Annotated[int | None, Query(ge=0)] = None,
+    local_only: bool = False,
 ) -> ContributorEpisodeCredits:
     from core.contributor_episodes import episode_credits
     await catalog_access(db, viewer)
@@ -1095,7 +1096,7 @@ async def contributor_episode_credits(
         raise HTTPException(422, 'Invalid contributor identifier')
     response.headers['Cache-Control'] = 'private, no-store'
     return ContributorEpisodeCredits.model_validate(await episode_credits(
-        db, viewer, key=contributor_key, series_id=series_id, after_season=after_season))
+        db, viewer, key=contributor_key, series_id=series_id, after_season=after_season, local_only=local_only))
 
 
 @router.get('/contributors/{kind}/{contributor_key}')

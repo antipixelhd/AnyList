@@ -26,7 +26,7 @@ from models.title_credits import TitleCredits
 log = logging.getLogger(__name__)
 PROFILE_FIELDS = (*evidence.PERSON_PROFILE_FIELDS, 'logo_path', 'description', 'headquarters', 'image_url')
 CARD_FIELDS = ('key', 'id', 'tmdb_id', 'type', 'title', 'poster', 'backdrop', 'href', 'release_date', 'year',
-               'roles', 'characters', 'appearance', '_credit_role')
+               'roles', 'characters', 'appearance', 'has_episode_credits', '_credit_role')
 SCREEN_TYPES = (MediaType.movie, MediaType.series)
 _TIMELINE = text("""
     SELECT payload->'timeline' FROM read_model_documents
@@ -160,9 +160,15 @@ def source_signature(kind, entity_id, native, references, *, include_local_keys=
             .filter(Media.media_type.in_(SCREEN_TYPES), Media.tmdb_id.is_not(None)).label('local_keys')
         ).cte('career_media_facts')
         media_versions = select(facts.c[0]).scalar_subquery()
+    episode_versions = []
+    if not studio:
+        from core.season_archive import REVISION
+        series = select(titles.c.external_id).where(titles.c.namespace == 'tmdb.series')
+        episode_versions.append(row_versions(snapshot, (snapshot.provider == 'tmdb') &
+            (snapshot.kind == REVISION) & snapshot.external_id.in_(series)))
     stamp = func.md5(cast(func.jsonb_build_array(current_members, row_versions(identities, identities.id.in_(identity_ids)),
         row_versions(links, links.media_id.in_(work_links), key=links.media_id), media_versions,
-        credit_versions, snapshots, profile_version, appearances), String))
+        credit_versions, snapshots, profile_version, appearances, *episode_versions), String))
     if include_local_keys:
         return stamp, select(facts.c.local_keys).scalar_subquery()
     return stamp
@@ -439,6 +445,9 @@ async def build(db, kind, entity_id, native):
                 rows = merge_works(hard_visible)
                 flags = await provider_category_flags(conn, rows, studio=studio)
                 revision = await apply_appearances(conn, native, rows) if role == 'actor' and native else None
+                if role == 'staff' and native:
+                    from core.season_archive import apply_episode_credits
+                    await apply_episode_credits(conn, native, rows)
                 rows.sort(key=work_order, reverse=True)
                 views[role] = {'revision': revision, 'works': [public_work(row, flags.get(row['key'], [])) for row in rows]}
                 # The existing revision detects a new or rebound typed Media alias.

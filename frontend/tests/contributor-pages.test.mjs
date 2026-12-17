@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { contributorParams, contributorRequestPath, contributorYear, contributorCreditScope, filterContributorCategories, matchesScreenSelection, projectCompleteScreenSelection, workHref } from '../src/lib/contributor-page-data.ts';
+import { hasEpisodeCredits, contributorParams, contributorRequestPath, contributorYear, contributorCreditScope, filterContributorCategories, matchesScreenSelection, projectCompleteScreenSelection, workHref } from '../src/lib/contributor-page-data.ts';
+
+test('only series with explicit episode staff evidence expose the dropdown', () => {
+  const work = {type:'series', tmdb_id:7, has_episode_credits:true};
+  assert.equal(hasEpisodeCredits(work), true);
+  for (const change of [{type:'movie'}, {type:'game'}, {tmdb_id:null}, {has_episode_credits:false}, {has_episode_credits:undefined}])
+    assert.equal(hasEpisodeCredits({...work, ...change}), false);
+});
 
 test('only finalizes a Screen filter locally when the requested works are already complete', () => {
   const film = {type:'movie', list_status:'completed'}, series = {type:'series', list_status:null};
