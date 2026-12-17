@@ -5,6 +5,10 @@ from sqlalchemy import text
 
 
 async def backfill(db, label, after=0, batch=10000):
+    if label == 'availability':
+        from core.contributor_availability_backfill import backfill as availability_backfill
+        async with db.begin():
+            return await availability_backfill(db, after=after, limit=batch)
     if label == 'tabs':
         async with db.begin():
             last = await db.scalar(text('SELECT backfill_contributor_tabs(:after,:batch)'),
@@ -49,7 +53,7 @@ async def run(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--only', choices=('credit', 'work', 'tabs'))
+    parser.add_argument('--only', choices=('credit', 'work', 'tabs', 'availability'))
     parser.add_argument('--after', type=int, default=0)
     parser.add_argument('--batch', type=int, default=10000)
     args = parser.parse_args()
