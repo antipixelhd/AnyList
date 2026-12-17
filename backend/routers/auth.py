@@ -529,7 +529,11 @@ async def detail_page_context(
     except HTTPException as error:
         # A detail failure does not invalidate the already authorized shell.
         detail = DetailPageData(status_code=error.status_code, data=None)
-    return DetailPageContext(**dict(context), detail=detail)
+    # `data` is already a projected read model, especially for Games. Return
+    # the validated envelope directly so FastAPI does not recursively
+    # validate and re-serialize the full pre-projected detail payload again.
+    payload = DetailPageContext(**dict(context), detail=detail)
+    return JSONResponse(content=payload.model_dump(mode='json'))
 
 
 @router.get('/page-context/contributor/{kind}/{contributor_key}', response_model=ContributorPageContext)

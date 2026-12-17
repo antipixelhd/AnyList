@@ -10,5 +10,12 @@ beta.anylist.win {
         X-AnyList-Public-Beta "@MODE@"
         -Server
     }
+    # Keep immutable build assets and public icons cacheable on beta while the
+    # HTML and API responses remain private. Cloudflare policy is unchanged.
+    @static_assets path /_astro/* /fonts/* /font/* /favicon* /apple-touch-icon* /site.webmanifest
+    header @static_assets Cache-Control "public, max-age=604800, s-maxage=2592000"
+    header @static_assets X-Robots-Tag "noindex, nofollow, noarchive"
+    @immutable_assets path /_astro/*
+    header @immutable_assets Cache-Control "public, max-age=31536000, immutable"
     @ROUTE@
 }
