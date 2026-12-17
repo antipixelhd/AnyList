@@ -722,6 +722,26 @@ class CatalogueDatabaseTests(unittest.IsolatedAsyncioTestCase):
                     )
                 await savepoint.rollback()
 
+    async def test_tmdb_cross_kind_imdb_claim_keeps_native_work_separate(self):
+        from core.catalogue_additive import fill_document
+        async with self.Session.begin() as db:
+            series = await catalogue.ingest_document(db, normalize_tmdb(
+                dict(id=42, name='Series', imdb_id='tt1234567'), 'series'), 'tmdb')
+            doc = normalize_tmdb(dict(id=42, title='Movie', imdb_id='tt1234567'), 'movie')
+            original = deepcopy(doc)
+            movie = await catalogue.ingest_document(db, doc, 'tmdb')
+            self.assertNotEqual(series.id, movie.id)
+            self.assertEqual((await fill_document(db, doc, 'tmdb')).id, movie.id)
+            self.assertEqual(doc['work'], original['work'])
+            for ns, key, owner in [('imdb.title', 'tt1234567', series), ('tmdb.movie', '42', movie),
+                                   ('tmdb.series', '42', series)]:
+                self.assertEqual((await catalogue.resolve_identity(db, ns, key)).entity_id, owner.id)
+            other = normalize_tmdb(dict(id=43, title='Other', imdb_id='tt1234568'), 'movie')
+            await catalogue.ingest_document(db, other, 'tmdb')
+            with self.assertRaises(catalogue.IdentityConflict):
+                await catalogue.ingest_document(db, normalize_tmdb(
+                    dict(id=42, title='Movie', imdb_id='tt1234568'), 'movie'), 'tmdb')
+
     async def test_conflicting_mapping_rolls_back_and_manual_fields_survive(self):
         async with self.Session() as db:
             work = await catalogue.ingest_document(

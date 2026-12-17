@@ -345,8 +345,32 @@ async def upsert(db, model, values, keys, preserve_missing=False):
     ).scalar_one()
 
 
+async def screen_work_identities(db, work, provider):
+    """Keep the typed TMDB work when IMDb groups different media kinds together.
+
+    Called under the catalogue write lock. Preserve the raw snapshot and the
+    existing IMDb owner. Same-kind disputes still require reconciliation.
+    """
+    kind = work['kind']
+    ids = work.get('identities') or []
+    if provider != 'tmdb' or kind not in ('movie', 'series'):
+        return work
+    claims = [i for i in ids if i['namespace'] == 'imdb.title']
+    if len(claims) != 1 or sum(i['namespace'] == f'tmdb.{kind}' for i in ids) != 1:
+        return work
+    native = validate_identity('imdb.title', claims[0]['external_id'], kind)
+    owner = await db.scalar(select(CatalogueEntity.kind).join(
+        CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id
+    ).where(CatalogueIdentity.namespace == 'imdb.title', CatalogueIdentity.external_id == native))
+    if owner in ('game', 'movie', 'series') and owner != kind:
+        return {**work, 'identities': [i for i in ids if i['namespace'] != 'imdb.title']}
+    return work
+
+
 async def ingest_document(db, doc, provider, *, entities=None, project_screen_roles=True):
     await write_lock(db)
+    if provider == 'tmdb':
+        doc = {**doc, 'work': await screen_work_identities(db, doc['work'], provider)}
     if doc["work"]["kind"] == "book":
         # A verified ISBN identifies an edition, whose existing parent identifies
         # the work. Disagreeing native work/edition mappings require review.
