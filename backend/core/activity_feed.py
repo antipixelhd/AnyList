@@ -24,17 +24,21 @@ _ANIME = """
         OR jsonb_path_exists(m.tmdb_data, '$.production_countries[*].iso_3166_1 ? (@ like_regex "^jp$" flag "i")'))
 """
 _GAME_EVENT = ' OR '.join(f"c.payload -> '{flag}' = 'true'::jsonb" for flag in PUBLIC_FLAGS)
-_ELIGIBLE = f"""
-    ((c.kind <> 'game' AND ctx.screen AND EXISTS (
+_SCREEN_ELIGIBLE = f"""
+    ctx.screen AND EXISTS (
         SELECT FROM media m WHERE m.id = c.subject_id AND m.media_type::text = c.kind
             AND (ctx.show_anime OR NOT coalesce(({_ANIME}), false))
-    )) OR (c.kind = 'game' AND ctx.games AND EXISTS (
+    )
+"""
+_GAME_ELIGIBLE = f"""
+    ctx.games AND EXISTS (
         SELECT FROM catalogue_entities g WHERE g.id = c.subject_id AND g.kind = 'game'
     ) AND ({_GAME_EVENT})
       AND (EXISTS (SELECT FROM game_entries e WHERE e.user_id = c.author_id AND e.work_id = c.subject_id)
         OR EXISTS (SELECT FROM game_child_states e WHERE e.user_id = c.author_id AND e.work_id = c.subject_id
-                   AND e.base_entry_id IS NOT NULL))))
+                   AND e.base_entry_id IS NOT NULL))
 """
+_ELIGIBLE = f"((c.kind <> 'game' AND {_SCREEN_ELIGIBLE}) OR (c.kind = 'game' AND {_GAME_ELIGIBLE}))"
 _FOLLOWED = """SELECT f.following_id AS author_id FROM follows f
     JOIN user_profiles p ON p.user_id = f.following_id AND p.privacy_level = 'public'
     WHERE f.follower_id = :viewer"""
@@ -228,11 +232,11 @@ def profile_projection(*, viewer_id, screen, games, games_allowed,
                 )
         ), picked AS (
             (SELECT c.card_id FROM activity_cards c CROSS JOIN ready ctx
-             WHERE c.author_id = {owner_id_sql} AND c.kind <> 'game' AND {_ELIGIBLE}
+             WHERE c.author_id = {owner_id_sql} AND c.kind <> 'game' AND {_SCREEN_ELIGIBLE}
              ORDER BY c.sort_at DESC, c.card_id DESC LIMIT 12)
             UNION ALL
             (SELECT c.card_id FROM activity_cards c CROSS JOIN ready ctx
-             WHERE c.author_id = {owner_id_sql} AND c.kind = 'game' AND {_ELIGIBLE}
+             WHERE c.author_id = {owner_id_sql} AND c.kind = 'game' AND {_GAME_ELIGIBLE}
              ORDER BY c.sort_at DESC, c.card_id DESC LIMIT 12)
         )
         SELECT CASE WHEN EXISTS (SELECT FROM ready) THEN coalesce(

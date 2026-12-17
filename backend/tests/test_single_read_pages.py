@@ -87,11 +87,10 @@ class SingleReadCompilationTests(unittest.TestCase):
             query, names = tracking.attach_title_read(_viewer_base_query(), 10525, 7, episodes=False)
         sql = _compile_pg(query)
         self.assertIn('title_friends', names)
-        self.assertIn('movie_doc_payload', names)
-        self.assertIn('series_doc_payload', names)
-        self.assertIn('related_cards', names)
-        self.assertIn('series_release_payload', names)
+        self.assertIn('title_docs', names)
+        self.assertIn('read_model_documents', sql)
         self.assertNotIn('read_model_source_revisions', sql)
+        self.assertEqual(sql.count('FROM read_model_documents'), 1)
         self.assertIsNone(tracking.unpack_attached_title([None] * len(names), names))
 
     def test_profile_overview_page_context_query_compiles_with_inline_series_ratings(self):
@@ -106,7 +105,9 @@ class SingleReadCompilationTests(unittest.TestCase):
         self.assertIn('overview_profile', sql)
         self.assertIn('series_ratings', sql)
         self.assertIn('has_tracked_entry', sql)
+        self.assertEqual(sql.count('FROM read_model_documents'), 1)
         self.assertNotIn('read_model_source_revisions', sql)
+        self.assertIn('overview_docs', names)
         self.assertIn('shared_activity', names)
         self.assertIsNone(profile_overview.unpack_attached_overview([None] * len(names), names))
 

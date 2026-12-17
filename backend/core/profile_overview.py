@@ -46,19 +46,14 @@ async def legacy_counts(db, row):
 
 def attach_overview_read(query, username: str, viewer_id: int):
     """Attach a warm Profile Overview read onto an outer viewer-context query."""
+    from sqlalchemy import column, text as sql_text
+    from sqlalchemy.dialects.postgresql import JSONB
+    from core.media_images import IMAGE_POLICY_VERSION
+
     target_user = aliased(User, name='overview_user')
     target_profile = aliased(UserProfileData, name='overview_profile')
     target_settings = aliased(UserSettings, name='overview_settings')
     target_prefs = aliased(TrackingPreferences, name='overview_prefs')
-
-    is_owner = target_user.id == User.id
-    can_view = is_owner | (target_profile.privacy_level == PrivacyLevel.public)
-    viewer_show_screen = func.coalesce(TrackingPreferences.show_movies_series, true())
-    viewer_show_games = func.coalesce(TrackingPreferences.show_games, true())
-    viewer_games_allowed = func.coalesce(User.is_admin, false()) | func.coalesce(User.games_access, false())
-    screen_join = target_user.id.is_not(None) & can_view & (viewer_show_screen | (target_user.id != User.id))
-    game_join = target_user.id.is_not(None) & can_view & viewer_games_allowed & (viewer_show_games | (target_user.id != User.id))
-    identity_sql = 'CAST(overview_user.id AS text)'
 
     following = select(Follow.id).where(
         Follow.follower_id == viewer_id, Follow.following_id == target_user.id,
@@ -102,27 +97,42 @@ def attach_overview_read(query, username: str, viewer_id: int):
     prepared = summary.enabled()
     favorites_prepared = profile_favorites.enabled()
     shared_enabled = activity_cards.enabled()
+
+    screen_sql = '(coalesce(tracking_preferences.show_movies_series, true) OR overview_user.id <> users.id)'
+    games_sql = '((coalesce(users.is_admin, false) OR coalesce(users.games_access, false)) AND (coalesce(tracking_preferences.show_games, true) OR overview_user.id <> users.id))'
+    allowed_sql = "(overview_user.id = users.id OR overview_profile.privacy_level = 'public')"
+
+    doc_clauses = []
     if prepared:
-        query = summary.with_summary(query, screen_join, identity_sql=identity_sql)
-        names.extend(('summary', 'summary_prepared'))
+        doc_clauses.append(f"({screen_sql} AND d.namespace = 'profile_overview' AND d.variant = 'summary' AND d.schema_version = {summary.VERSION})")
+        if not shared_enabled:
+            doc_clauses.append(f"({screen_sql} AND d.namespace = 'profile_overview' AND d.variant = 'screen_activity' AND d.schema_version = {activity.VERSION})")
+            doc_clauses.append(f"({games_sql} AND d.namespace = 'profile_overview' AND d.variant = 'game_activity' AND d.schema_version = {activity.VERSION})")
+    if favorites_prepared:
+        doc_clauses.append(f"({screen_sql} AND d.namespace = 'profile_favorites' AND d.variant = 'screen' AND d.schema_version = {IMAGE_POLICY_VERSION})")
+        doc_clauses.append(f"({games_sql} AND d.namespace = 'profile_favorites' AND d.variant = 'game' AND d.schema_version = {IMAGE_POLICY_VERSION})")
+    if doc_clauses:
+        docs_sub = sql_text(f"""
+            SELECT jsonb_object_agg(d.namespace || ':' || d.variant, d.payload) AS docs
+            FROM read_model_documents d
+            WHERE overview_user.id IS NOT NULL
+              AND {allowed_sql}
+              AND d.identity = CAST(overview_user.id AS text)
+              AND NOT d.deleted AND NOT d.stale
+              AND ({' OR '.join(doc_clauses)})
+        """).columns(column('docs', JSONB)).scalar_subquery()
+        query = query.add_columns(docs_sub.label('overview_docs'))
+        names.append('overview_docs')
+
     if shared_enabled:
         query = query.add_columns(activity_feed.profile_projection(
             viewer_id=viewer_id, screen=True, games=True, games_allowed=True,
             owner_id_sql='overview_user.id',
-            screen_sql='(coalesce(tracking_preferences.show_movies_series, true) OR overview_user.id <> users.id)',
-            games_sql='((coalesce(users.is_admin, false) OR coalesce(users.games_access, false)) AND (coalesce(tracking_preferences.show_games, true) OR overview_user.id <> users.id))',
-            allowed_sql="(overview_user.id = users.id OR overview_profile.privacy_level = 'public')",
+            screen_sql=screen_sql,
+            games_sql=games_sql,
+            allowed_sql=allowed_sql,
         ))
         names.append('shared_activity')
-    elif prepared:
-        query = activity.with_activity(query, 'screen', screen_join, identity_sql=identity_sql)
-        query = activity.with_activity(query, 'game', game_join, identity_sql=identity_sql)
-        names.extend(('screen_activity', 'game_activity'))
-    if favorites_prepared:
-        query = profile_favorites.with_cards(query, 'screen', screen_join, identity_sql=identity_sql)
-        names.append('screen')
-        query = profile_favorites.with_cards(query, 'game', game_join, limit=8, identity_sql=identity_sql)
-        names.extend(('game_prepared', 'game'))
     return query, names
 
 
@@ -130,6 +140,22 @@ def unpack_attached_overview(values, names):
     mapping = dict(zip(names, values))
     if mapping.get('id') is None:
         return None
+    docs = mapping.pop('overview_docs', None) or {}
+    show_anime = bool(mapping.get('show_anime'))
+    summary_doc = docs.get('profile_overview:summary')
+    mapping['summary_prepared'] = summary_doc is not None
+    mapping['summary'] = summary_doc['visible' if show_anime else 'filtered'] if summary_doc is not None else None
+    screen_act = docs.get('profile_overview:screen_activity')
+    mapping['screen_activity'] = (
+        {'cards': screen_act['cards' if show_anime else 'filtered'], 'due': screen_act['due']}
+        if screen_act is not None else None
+    )
+    mapping['game_activity'] = docs.get('profile_overview:game_activity')
+    mapping['screen'] = docs.get('profile_favorites:screen')
+    game_fav = docs.get('profile_favorites:game')
+    mapping['game_prepared'] = game_fav is not None
+    cards = game_fav.get('cards') if isinstance(game_fav, dict) else None
+    mapping['game'] = {'total': len(cards), 'items': cards[:8]} if isinstance(cards, list) else None
     return SimpleNamespace(**mapping)
 
 

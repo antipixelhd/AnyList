@@ -2001,9 +2001,10 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
 
 
 def _attach_title_detail_joins(query, media_id: int, viewer_id: int | None, *, episodes: bool):
+    from sqlalchemy import column, text as sql_text
+    from sqlalchemy.dialects.postgresql import JSONB
     from sqlalchemy.orm import aliased
     from core import movie_read_model, related_read_model, series_read_model, series_release_index
-    from core.read_models import current_document
 
     names = []
     if viewer_id is not None:
@@ -2035,29 +2036,36 @@ def _attach_title_detail_joins(query, media_id: int, viewer_id: int | None, *, e
         )
         query = query.add_columns(case((Media.id.is_not(None), friends)).label('title_friends'))
         names.append('title_friends')
+
+    clauses = []
+    params = {'title_doc_identity': str(media_id)}
     if not episodes and series_release_index.enabled():
-        release_doc = current_document(series_release_index.key(media_id)).subquery('title_series_release')
-        query = query.outerjoin(release_doc, Media.media_type == MediaType.series).add_columns(
-            release_doc.c.payload.label('series_release_payload'))
-        names.append('series_release_payload')
+        rkey = series_release_index.key(media_id)
+        clauses.append("(media.media_type = 'series' AND d.namespace = :sr_ns AND d.variant = :sr_var AND d.schema_version = :sr_ver)")
+        params.update(sr_ns=rkey.namespace, sr_var=rkey.variant, sr_ver=rkey.schema_version)
     if related_read_model.enabled():
-        related_sub = related_read_model.current(False, media_id).scalar_subquery()
-        query = query.add_columns(case((Media.id.is_not(None), related_sub)).label('related_cards'))
-        names.append('related_cards')
+        rel_key = related_read_model.document_key(False, media_id)
+        clauses.append("(d.namespace = :rel_ns AND d.variant = :rel_var AND d.schema_version = :rel_ver)")
+        params.update(rel_ns=rel_key.namespace, rel_var=rel_key.variant, rel_ver=rel_key.schema_version)
     if movie_read_model.enabled():
-        movie_doc = current_document(movie_read_model.screen_key(media_id, MediaType.movie)).subquery('title_movie_doc')
-        query = query.outerjoin(movie_doc, Media.media_type == MediaType.movie).add_columns(
-            movie_doc.c.payload.label('movie_doc_payload'),
-            movie_doc.c.revision.label('movie_doc_revision'),
-        )
-        names.extend(('movie_doc_payload', 'movie_doc_revision'))
+        mkey = movie_read_model.screen_key(media_id, MediaType.movie)
+        clauses.append("(media.media_type = 'movie' AND d.namespace = :md_ns AND d.variant = :md_var AND d.schema_version = :md_ver)")
+        params.update(md_ns=mkey.namespace, md_var=mkey.variant, md_ver=mkey.schema_version)
     if series_read_model.enabled():
-        series_doc = current_document(movie_read_model.screen_key(media_id, MediaType.series)).subquery('title_series_doc')
-        query = query.outerjoin(series_doc, Media.media_type == MediaType.series).add_columns(
-            series_doc.c.payload.label('series_doc_payload'),
-            series_doc.c.revision.label('series_doc_revision'),
-        )
-        names.extend(('series_doc_payload', 'series_doc_revision'))
+        skey = movie_read_model.screen_key(media_id, MediaType.series)
+        clauses.append("(media.media_type = 'series' AND d.namespace = :sd_ns AND d.variant = :sd_var AND d.schema_version = :sd_ver)")
+        params.update(sd_ns=skey.namespace, sd_var=skey.variant, sd_ver=skey.schema_version)
+    if clauses:
+        docs_sub = sql_text(f"""
+            SELECT jsonb_object_agg(d.namespace, jsonb_build_object('payload', d.payload, 'revision', d.revision)) AS docs
+            FROM read_model_documents d
+            WHERE media.id IS NOT NULL
+              AND d.identity = :title_doc_identity
+              AND NOT d.deleted AND NOT d.stale
+              AND ({' OR '.join(clauses)})
+        """).bindparams(**params).columns(column('docs', JSONB)).scalar_subquery()
+        query = query.add_columns(docs_sub.label('title_docs'))
+        names.append('title_docs')
     return query, names
 
 
@@ -2148,11 +2156,13 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
     from core.countries import screen_countries
     from core.screen_primary import screen_primary, snapshot_status
     from core.tracking_metadata import SeriesReleaseRows
+    title_docs = getattr(row, 'title_docs', None) or {}
     model = movie_read_model if media.media_type == MediaType.movie else series_read_model
     release_rows = SeriesReleaseRows(media) if model is series_read_model and not episodes else None
     if use_release_index and release_rows is not None and (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at'):
-        if row.series_release_payload is not None:
-            release_rows = series_release_index.PreparedReleaseRows(media, row.series_release_payload)
+        release_entry = title_docs.get('series_release')
+        if release_entry is not None:
+            release_rows = series_release_index.PreparedReleaseRows(media, release_entry['payload'])
         else:
             series_release_index.schedule(background_tasks, db.bind, media.id)
     use_prepared = model.enabled()
@@ -2160,9 +2170,8 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
         if model.read is not model._DEFAULT_READ:
             document = await model.read(db, media.id, lambda: catalog_access(db, viewer))
         else:
-            doc_payload = row.movie_doc_payload if model is movie_read_model else row.series_doc_payload
-            doc_revision = row.movie_doc_revision if model is movie_read_model else row.series_doc_revision
-            document = Document(doc_payload, doc_revision, False) if doc_payload is not None else None
+            doc_entry = title_docs.get('movie_detail' if model is movie_read_model else 'series_detail')
+            document = Document(doc_entry['payload'], doc_entry['revision'], False) if doc_entry is not None else None
     else:
         document = None
     artwork = {}
@@ -2188,7 +2197,8 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
         snapshot_status(datetime.fromisoformat(extension_cutoff) if extension_cutoff else None)['pending'])
     details['countries'] = details.get('countries') or screen_countries(media.tmdb_data or {})['countries']
     result_policy = result_filter_values(minimum_runtime, excluded_categories)
-    cards = row.related_cards if use_related else None
+    related_entry = title_docs.get('screen_related') if use_related else None
+    cards = related_entry['payload'] if related_entry is not None else None
     if cards is None:
         graph = await catalogue_related(db, details.get('catalogue_id'), media.media_type.value, all_candidates=True)
         cards = await screen_related_candidates(db, media, graph)

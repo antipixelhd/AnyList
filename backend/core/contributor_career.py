@@ -106,7 +106,8 @@ def source_signature(kind, entity_id, native, references, *, include_local_keys=
     def contains_credit(field):
         if not dynamic_native:
             return or_(*(field.contains([{'id': native_id}]) for native_id in native_ids))
-        primary = native.is_not(None) & field.contains(func.jsonb_build_array(func.jsonb_build_object('id', native)))
+        # Avoid VOLATILE jsonb_build_array/jsonb_build_object so PostgreSQL can use GIN indexes.
+        primary = native.is_not(None) & field.contains(cast(func.concat('[{"id":', cast(native, String), '}]'), JSONB))
         return or_(primary, *(and_(native == root, field.contains([{'id': member}]))
                               for root, group in (GROUPS.items() if studio else ())
                               for member in group['members'] if member != root))
