@@ -375,7 +375,10 @@ function setup(){
         if(statistics&&(!cached?.ready||!fromTab)&&panel.root.dataset.profileUrl!==url)statistics.dispatchEvent(new CustomEvent('anylist:statistics-open',{detail:{url}}));
         nav.removeAttribute('aria-busy');update();
         if(!loading)land();
-        if (changedPanel&&!warm&&(fromTab||loading)&&!statistics) {
+        // A ready panel still needs the short handoff when reached through a
+        // profile tab. Direct visits stay quiet because they never pass
+        // `fromTab` here.
+        if (changedPanel&&(fromTab||loading)&&!statistics) {
           const rows = Array.from(panel.root.querySelectorAll<HTMLElement>('.entry-table [data-list-window]'));
           if (rows.length) rows.forEach(row => settleNavigationContent(row,'tab',signal,4));
           else settleNavigationContent(panel.root,'tab',signal,fromTab?4:0);

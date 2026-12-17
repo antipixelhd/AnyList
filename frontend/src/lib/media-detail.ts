@@ -173,7 +173,15 @@ export function mountMediaDetail() {
     reduced.addEventListener('change',settle,{signal});signal.addEventListener('abort',settle,{once:true});
   });
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (!signal.aborted) initializeScrollMotion(root,signal,'.lab-module','media-scroll-reveal', {
+    if (signal.aborted) return;
+    // Let the primary identity and the first content row settle as a page
+    // entrance. The module observer below keeps ownership of scroll reveals.
+    const entranceTargets = [
+      root.querySelector<HTMLElement>('.lab-hero'),
+      root.querySelector<HTMLElement>('.lab-layout'),
+    ].filter((element): element is HTMLElement => !!element);
+    entranceTargets.forEach((element,index) => revealReadyContent(element,signal,index ? 8 : 0));
+    initializeScrollMotion(root,signal,'.lab-module','media-scroll-reveal', {
       animateInitial:false,animateVisibleArrivals:false,downwardOnly:true,once:true,
     });
   }));

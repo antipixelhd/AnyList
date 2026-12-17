@@ -24,6 +24,7 @@ import {mountContributorBanner} from './contributor-banner';
 import {replaceContributorSelection} from './contributor-selection';
 import {mountContributorAppearances, paintWorkAppearance} from './contributor-appearances';
 import {mountContributorEpisodeCredits} from './contributor-episode-credits';
+import {revealReadyContent} from './loading-reveal';
 
 export function initializeContributorPage(root: HTMLElement, signal: AbortSignal) {
   if(root.dataset.mediaType==='game')mountGamePersonImages(root,signal);
@@ -40,7 +41,16 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
   const aliases = root.querySelector<HTMLDetailsElement>('.contributor-aliases');
   if (aliases) mountDetailsMotion(aliases, signal);
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (!signal.aborted && root.isConnected) initializeScrollMotion(root, signal, '.browse-card-body', 'contributor-scroll-reveal', {
+    if (signal.aborted || !root.isConnected) return;
+    // Keep the page entrance focused on the identity block. Work cards retain
+    // their independent scroll-triggered reveal behavior below.
+    const entranceTargets = [
+      root.querySelector<HTMLElement>('.contributor-banner'),
+      root.querySelector<HTMLElement>('.contributor-sidebar'),
+      root.querySelector<HTMLElement>('.contributor-heading'),
+    ].filter((element): element is HTMLElement => !!element);
+    entranceTargets.forEach((element,index) => revealReadyContent(element, signal, index ? 8 : 0));
+    initializeScrollMotion(root, signal, '.browse-card-body', 'contributor-scroll-reveal', {
       // SSR content is already painted, including restored scroll positions.
       // Animate only cards that arrive later or enter from below the viewport.
       animateInitial:false, downwardOnly:true, once:true,

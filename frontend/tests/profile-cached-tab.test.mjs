@@ -42,7 +42,7 @@ for(const tab of tabs)test(`a ready visitor ${tab} tab opens immediately without
   assert.deepEqual(f.changes,[f.context.panels.get(tab).root]);
   assert.equal(f.events.includes('anylist:route-progress-start'),false);
   assert.equal(f.requests.length,0);
-  assert.deepEqual(f.motions,[]);
+  assert.deepEqual(f.motions,[[f.context.panels.get(tab).root,'tab',4]]);
   assert.deepEqual(f.waiting,[[f.outgoing.root,true],[f.outgoing.root,false]]);
 });
 
@@ -50,8 +50,14 @@ test('a cached list keeps its artwork at full opacity on first return and resele
   const f=fixture(true),rows=[{},{}];
   f.context.panels.get('series').root.querySelectorAll=()=>rows;
   f.switchTab('series');f.switchTab('series');
-  assert.deepEqual(f.motions,[]);
+  assert.deepEqual(f.motions,[[rows[0],'tab',4],[rows[1],'tab',4]]);
   assert.equal(f.changes.length,1);
+});
+
+test('a direct profile visit leaves ready content settled',()=>{
+  const f=fixture();
+  f.context.select('movies','https://example.test/user/other/movies',false,false);
+  assert.deepEqual(f.motions,[]);
 });
 
 for(const [status,redirected] of [[401,false],[403,false],[404,false],[200,true]])test(`fresh tab reads still reject access response ${status}, redirected=${redirected}`,async()=>{

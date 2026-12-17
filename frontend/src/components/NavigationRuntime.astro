@@ -524,7 +524,7 @@
           if(content)settleNavigationContent(content,'tab',pageEntrance);
         }else{
           const content=document.querySelector<HTMLElement>('#content, #settings-content');
-          if(content&&!content.querySelector('[data-media-detail], #resolve-title, [data-resolve-game]')){
+          if(content&&!content.querySelector('[data-media-detail], [data-contributor-page], #resolve-title, [data-resolve-game]')){
             settleNavigationContent(content,'page',pageEntrance,listLanding?undefined:0);
           }
         }
