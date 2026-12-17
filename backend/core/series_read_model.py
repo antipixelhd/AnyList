@@ -36,6 +36,9 @@ async def read(db, media_id, authorize):
     return await available_document(db, key, authorize=authorize, enabled=True, allow_stale=False)
 
 
+_DEFAULT_READ = read
+
+
 async def unpack(db, media, document, *, release_rows=None):
     details, primary, status, artwork = movie_read_model.unpack(document)
     primary = {**primary, 'series_airing': await series_airing(db, media, primary['release_status'],

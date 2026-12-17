@@ -204,21 +204,26 @@ def game_tab_evidence(kind, entity_id, now):
         revision.provider == 'imdb', revision.kind == BINDING_REVISION, revision.external_id == 'current'
     ).scalar_subquery()
     coverage = component.coverage
-    roles = select(coverage['role_coverage']).select_from(snapshot).join(identity, and_(
-        identity.entity_id == entity_id, identity.namespace == 'imdb.person', identity.external_id == snapshot.external_id)
-    ).join(component, and_(component.provider == 'imdb', component.kind == COMPONENT,
-        component.external_id == snapshot.external_id)).where(
-            snapshot.provider == 'imdb', snapshot.kind == JOB, ready,
-            coverage['person_version'].as_integer() == VERSION, coverage['source_complete'].as_boolean().is_(True),
-            coverage['credit_policy_version'].as_integer() == CREDIT_POLICY_VERSION,
-            coverage['binding_revision'].astext.is_not_distinct_from(binding)
-        ).order_by(snapshot.id).limit(1).scalar_subquery()
-    retry = select(func.max(snapshot.next_attempt_at)).join(identity, and_(
-        identity.entity_id == entity_id, identity.namespace == 'imdb.person', identity.external_id == snapshot.external_id)
-    ).where(snapshot.provider == 'imdb', snapshot.kind == JOB, snapshot.error_code.is_not(None),
-        snapshot.next_attempt_at > now).scalar_subquery()
-    delay = func.greatest(60, func.ceil(func.extract('epoch', retry - now)))
-    return func.jsonb_build_object('roles', roles, 'retry_after', case((retry.is_not(None), delay)))
+    roles = select(coverage['role_coverage']).select_from(identity).join(snapshot, and_(
+        snapshot.provider == 'imdb', snapshot.kind == JOB, snapshot.external_id == identity.external_id,
+    )).join(component, and_(
+        component.provider == 'imdb', component.kind == COMPONENT, component.external_id == identity.external_id,
+    )).where(
+        identity.entity_id == entity_id, identity.namespace == 'imdb.person', ready,
+        coverage['person_version'].as_integer() == VERSION, coverage['source_complete'].as_boolean().is_(True),
+        coverage['credit_policy_version'].as_integer() == CREDIT_POLICY_VERSION,
+        coverage['binding_revision'].astext.is_not_distinct_from(binding),
+    ).order_by(snapshot.id).limit(1).scalar_subquery()
+    retry_after = select(case((
+        func.max(snapshot.next_attempt_at).is_not(None),
+        func.greatest(60, func.ceil(func.extract('epoch', func.max(snapshot.next_attempt_at) - now))),
+    ))).select_from(identity).join(snapshot, and_(
+        snapshot.provider == 'imdb', snapshot.kind == JOB, snapshot.external_id == identity.external_id,
+    )).where(
+        identity.entity_id == entity_id, identity.namespace == 'imdb.person',
+        snapshot.error_code.is_not(None), snapshot.next_attempt_at > now,
+    ).scalar_subquery()
+    return func.jsonb_build_object('roles', roles, 'retry_after', retry_after)
 
 
 @lru_cache(maxsize=64)

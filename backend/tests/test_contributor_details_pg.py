@@ -639,8 +639,9 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
                 mt108_read_model_foundation.upgrade()
+                from migrations.versions import mt145_contributor_tabs, mt147_read_model_push_invalidation
+                mt147_read_model_push_invalidation.upgrade()
                 mt132_screen_contributor_credits.upgrade()
-                from migrations.versions import mt145_contributor_tabs
                 mt145_contributor_tabs.upgrade()
         async with self.engine.begin() as conn:
             await conn.run_sync(migrate)

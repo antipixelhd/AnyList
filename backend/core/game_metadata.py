@@ -100,6 +100,11 @@ def policy_refresh_needed(work, coverage):
 
 
 def prepared_status(work, native, stamp):
+    from core.local_authority import is_local
+    if native and is_local('igdb'):
+        stamp_text = work.updated_at.isoformat() if getattr(work, 'updated_at', None) else '0'
+        return {'primary_ready': True, 'entity_id': work.id, 'primary_revision': f'local:{stamp_text}',
+                'complete': True, 'state': 'ready', 'pending': False, 'error': None, 'retry_after': 0}
     observed = (work.game_refresh_observations or {}).get(PRIMARY_OBSERVATION)
     if (native and observed and observed['igdb_id'] == native
             and observed['expires_at'] > stamp.replace(tzinfo=timezone.utc).timestamp()
@@ -274,6 +279,9 @@ class GameMetadata:
         native,state=await request(db,work,identities=identities)
         if not native:
             return state, False  # Legacy orphan repair is an explicit admin operation.
+        from core.local_authority import is_local
+        if is_local('igdb'):
+            return state, False
         if native and state['pending']:
             await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.provider=='igdb',
                 MetadataSnapshot.kind=='game',MetadataSnapshot.external_id==native,

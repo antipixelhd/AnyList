@@ -30,8 +30,10 @@ class ReadModelTests(unittest.IsolatedAsyncioTestCase):
     async def migrate(self, direction):
         def run(conn):
             with Operations.context(MigrationContext.configure(conn)):
-                migration = importlib.import_module('migrations.versions.mt108_read_model_foundation')
-                getattr(migration, direction)()
+                names = ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation')
+                for name in (names if direction == 'upgrade' else reversed(names)):
+                    migration = importlib.import_module('migrations.versions.' + name)
+                    getattr(migration, direction)()
 
         async with self.engine.begin() as conn:
             await conn.run_sync(run)

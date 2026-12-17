@@ -80,8 +80,8 @@ async def game_cards(db: AsyncSession, user_id: int, offset: int, limit: int = 5
     }
 
 
-def with_cards(query, variant, include, offset=0, limit=50):
-    document = read_models.current_profile_document(NAMESPACE, variant, IMAGE_POLICY_VERSION)
+def with_cards(query, variant, include, offset=0, limit=50, *, identity_sql='CAST(users.id AS text)'):
+    document = read_models.current_profile_document(NAMESPACE, variant, IMAGE_POLICY_VERSION, identity_sql=identity_sql)
     payload = document.c.payload
     if variant == 'game':
         offset = min(offset, CAP)

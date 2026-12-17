@@ -27,7 +27,7 @@ class ProfileSocialTests(unittest.IsolatedAsyncioTestCase):
     async def install_projection(self, minimum=None):
         def setup(conn):
             with Operations.context(MigrationContext.configure(conn)):
-                for version in ('mt108_read_model_foundation', 'mt122_profile_social_sources'):
+                for version in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation', 'mt122_profile_social_sources'):
                     importlib.import_module(f'migrations.versions.{version}').upgrade()
 
         async with self.engine.begin() as conn:

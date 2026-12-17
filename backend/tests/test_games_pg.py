@@ -39,7 +39,8 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def install_public_game_read_models(self):
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
-                for version in ('mt108_read_model_foundation', 'mt109_movie_detail_sources',
+                for version in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation',
+                                'mt109_movie_detail_sources',
                                 'mt110_series_detail_sources', 'mt111_game_detail_sources'):
                     importlib.import_module(f'migrations.versions.{version}').upgrade()
 

@@ -279,8 +279,8 @@ async def deliver_game_related(db, prepared, *, edition_ids=(), show_anime=None)
     return {'relations': relations, 'similar': unique(similar, excluded)[:12]}
 
 
-async def deliver_screen_related(db, media, details, prepared, *, min_runtime=0, excluded_genres=()):
-    relations, candidates = await visible_related_cards(db, prepared)
+async def deliver_screen_related(db, media, details, prepared, *, min_runtime=0, excluded_genres=(), show_anime=None):
+    relations, candidates = await visible_related_cards(db, prepared, show_anime=show_anime)
     excluded = {(row['type'], row['url']) for row in relations}
     similar = unique([row for row in candidates if matches_result_filters(row, row['type'], min_runtime=min_runtime, excluded_genres=excluded_genres)], excluded)[:12]
     cache = (media.tmdb_data or {}).get('_anylist_related') or {}

@@ -149,7 +149,7 @@ def present(entity, row=None, *, owner=True, favorite=False, exact_count=0, pinn
         achievements=achievement_summary(entity, row, exact_count))
 
 
-def with_overview_state(query, viewer_id, ready):
+def with_overview_state(query, viewer_id, ready, *, join_profile=True):
     from core.game_artwork import banner_artwork_column
     work_id = CatalogueEntity.id
     favorite = select(GameFavorite.work_id).where(
@@ -158,12 +158,17 @@ def with_overview_state(query, viewer_id, ready):
         GameAchievement, GameAchievement.id == GameAchievementUnlock.achievement_id).where(
         GameAchievement.active.is_(True), GameAchievementUnlock.user_id == viewer_id,
         GameAchievementUnlock.work_id == work_id).correlate(CatalogueEntity).scalar_subquery()
-    return query.add_columns(GameEntry, GameChildState, UserProfileData.game_banners[cast(work_id, String)].astext,
-                             banner_artwork_column(UserProfileData.game_banners, cast(work_id, String)),
-                             case((ready, favorite), else_=False), case((ready, exact_count), else_=0)).outerjoin(
+    query = query.add_columns(
+        GameEntry, GameChildState,
+        case((ready, UserProfileData.game_banners[cast(work_id, String)].astext)),
+        case((ready, banner_artwork_column(UserProfileData.game_banners, cast(work_id, String)))),
+        case((ready, favorite), else_=False), case((ready, exact_count), else_=0),
+    ).outerjoin(
         GameEntry, and_(ready, GameEntry.user_id == viewer_id, GameEntry.work_id == work_id)).outerjoin(
-        GameChildState, and_(ready, GameChildState.user_id == viewer_id, GameChildState.work_id == work_id)).outerjoin(
-        UserProfileData, and_(ready, UserProfileData.user_id == viewer_id))
+        GameChildState, and_(ready, GameChildState.user_id == viewer_id, GameChildState.work_id == work_id))
+    if join_profile:
+        query = query.outerjoin(UserProfileData, and_(ready, UserProfileData.user_id == viewer_id))
+    return query
 
 
 async def states(db, user_id, work_ids, *, owner=True):

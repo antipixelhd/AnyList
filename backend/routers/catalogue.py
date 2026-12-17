@@ -312,7 +312,7 @@ async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_us
 
 
 async def read_media_detail(db, entity_id, current_user, background, *, country=None, compact_redirect=False,
-                            include_requirements=True) -> dict:
+                            include_requirements=True, prefetched=None) -> dict:
     from core.media_details import catalogue_title
     from core.tracking_access import catalog_access
     from core import game_offers, game_read_model, related_read_model
@@ -323,7 +323,8 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
     use_related = prepared and related_read_model.enabled()
     if prepared:
         quote_region = game_offers.overview_region(current_user, country)
-        inputs = await game_read_model.read_inputs(db, entity_id, viewer_id, quote_region, include_related=use_related)
+        inputs = (prefetched[0] if prefetched is not None else
+                  await game_read_model.read_inputs(db, entity_id, viewer_id, quote_region, include_related=use_related))
         work, identities, game_document = inputs[:3]
     else:
         work, identities, game_document = await db.get(CatalogueEntity, entity_id), None, None
@@ -402,8 +403,9 @@ async def read_media_detail(db, entity_id, current_user, background, *, country=
         if not settled:
             background.add_task(observe_work, work.id, db.bind, viewer_id)
         if game_document is not None:
+            from core.local_authority import is_local
             if use_related:
-                if settled:
+                if settled or (is_local('igdb') and work.id == loaded_id):
                     current, related_cards, show_related_anime = True, inputs.related, inputs.show_anime
                 else:
                     current, related_cards = await game_read_model.check_with_related_cards(db, work.id, game_document)

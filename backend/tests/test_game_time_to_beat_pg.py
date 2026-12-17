@@ -103,6 +103,8 @@ class TimeToBeatTests(unittest.IsolatedAsyncioTestCase):
         def install_revisions(conn):
             with Operations.context(MigrationContext.configure(conn)):
                 mt108_read_model_foundation.upgrade()
+                from migrations.versions import mt147_read_model_push_invalidation
+                mt147_read_model_push_invalidation.upgrade()
 
         async with self.engine.begin() as conn:
             await conn.run_sync(install_revisions)

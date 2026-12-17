@@ -36,8 +36,8 @@ async def read(db, background, username, viewer):
     return await resolve(db, background, row, prepared)
 
 
-def with_summary(query, include):
-    document = current_profile_document(NAMESPACE, 'summary', VERSION)
+def with_summary(query, include, *, identity_sql='CAST(users.id AS text)'):
+    document = current_profile_document(NAMESPACE, 'summary', VERSION, identity_sql=identity_sql)
     metrics = case((GlobalSettings.show_anime.is_(True), document.c.payload['visible']),
                    else_=document.c.payload['filtered'])
     return query.outerjoin(document, include).add_columns(

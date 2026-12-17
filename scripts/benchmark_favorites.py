@@ -267,11 +267,12 @@ def install_favorite_capture(connection):
     from alembic.operations import Operations
     from migrations.versions import (
         mt108_read_model_foundation, mt119_profile_favorite_sources, mt120_profile_summary_sources,
-        mt121_profile_activity_sources,
+        mt121_profile_activity_sources, mt147_read_model_push_invalidation,
     )
 
     with Operations.context(MigrationContext.configure(connection)):
         mt108_read_model_foundation.upgrade()
+        mt147_read_model_push_invalidation.upgrade()
         mt119_profile_favorite_sources.upgrade()
         mt120_profile_summary_sources.upgrade()
         mt121_profile_activity_sources.upgrade()

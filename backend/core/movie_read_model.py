@@ -54,6 +54,9 @@ async def read(db, media_id, authorize):
     return await available_document(db, movie_key(media_id), authorize=authorize, enabled=True, allow_stale=False)
 
 
+_DEFAULT_READ = read
+
+
 def schedule(background_tasks, engine, media_id, kind=MediaType.movie):
     task = (engine, media_id)
     if task in _scheduled or len(_scheduled) >= _LIMIT:

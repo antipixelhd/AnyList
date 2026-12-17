@@ -54,31 +54,52 @@ _REGISTER_SOURCES = text("""
     ON CONFLICT (scope, source_id) DO NOTHING
 """).bindparams(bindparam('sources', type_=JSONB))
 _PUBLISH = text("""
-    INSERT INTO read_model_documents (namespace, identity, variant, schema_version, payload, dependencies)
-    VALUES (:namespace, :identity, :variant, :schema_version, :payload, :dependencies)
+    INSERT INTO read_model_documents (
+        namespace, identity, variant, schema_version, payload, dependencies, stale, deleted
+    )
+    VALUES (:namespace, :identity, :variant, :schema_version, :payload, :dependencies, false, false)
     ON CONFLICT (namespace, identity, variant, schema_version) DO UPDATE SET
         revision = read_model_documents.revision + 1,
         payload = EXCLUDED.payload,
-        dependencies = EXCLUDED.dependencies
+        dependencies = EXCLUDED.dependencies,
+        stale = false,
+        deleted = false
     WHERE (read_model_documents.payload, read_model_documents.dependencies)
        IS DISTINCT FROM (EXCLUDED.payload, EXCLUDED.dependencies)
+       OR read_model_documents.stale
+       OR read_model_documents.deleted
+    RETURNING 1
 """).bindparams(bindparam('payload', type_=JSONB), bindparam('dependencies', type_=JSONB))
+_SYNC_DEPENDENCIES = text("""
+    WITH desired AS (
+        SELECT scope, source_id
+        FROM jsonb_to_recordset(:sources) AS keys(scope text, source_id bigint)
+    ), removed AS (
+        DELETE FROM read_model_document_dependencies AS dep
+        WHERE (dep.namespace, dep.identity, dep.variant, dep.schema_version)
+            = (:namespace, :identity, :variant, :schema_version)
+          AND NOT EXISTS (
+              SELECT 1 FROM desired d
+              WHERE d.scope = dep.scope AND d.source_id = dep.source_id
+          )
+    )
+    INSERT INTO read_model_document_dependencies (
+        scope, source_id, namespace, identity, variant, schema_version
+    )
+    SELECT d.scope, d.source_id, :namespace, :identity, :variant, :schema_version
+    FROM desired d
+    ON CONFLICT (scope, source_id, namespace, identity, variant, schema_version) DO NOTHING
+""").bindparams(bindparam('sources', type_=JSONB))
 _READ_QUERY = """
-    SELECT document.payload, document.revision, validity.stale, document.variant{extra}
+    SELECT document.payload, document.revision, document.stale, document.variant{extra}
     FROM read_model_documents AS document
-    CROSS JOIN LATERAL (
-        SELECT bool_or(coalesce(source.revision, 0) <> dep.revision) AS stale,
-               bool_or(coalesce(source.deleted, false)) AS deleted
-        FROM jsonb_to_recordset(document.dependencies) AS dep(scope text, source_id bigint, revision bigint)
-        LEFT JOIN read_model_source_revisions AS source USING (scope, source_id)
-    ) AS validity
     WHERE (document.namespace, document.identity, document.schema_version)
         = (:namespace, {identity}, :schema_version)
-      AND NOT validity.deleted
+      AND NOT document.deleted
 """
 _READ = text(_READ_QUERY.format(identity=':identity', extra='') + ' AND document.variant = :variant')
 _READ_WITH_DEPENDENCIES = text(_READ_QUERY.format(identity=':identity', extra=', document.dependencies') + ' AND document.variant = :variant')
-_READ_VARIANTS = text(_READ_QUERY.format(identity=':identity', extra='') + ' AND NOT validity.stale AND document.variant IN :variants').bindparams(
+_READ_VARIANTS = text(_READ_QUERY.format(identity=':identity', extra='') + ' AND NOT document.stale AND document.variant IN :variants').bindparams(
     bindparam('variants', expanding=True))
 
 
@@ -117,7 +138,11 @@ async def publish(
     if not await lock_sources(db, expected):
         return False
     dependencies = encode_dependencies(expected)
-    await db.execute(_PUBLISH, {**asdict(key), 'payload': payload, 'dependencies': dependencies})
+    params = asdict(key)
+    written = (await db.execute(_PUBLISH, {**params, 'payload': payload, 'dependencies': dependencies})).scalar_one_or_none()
+    if written is not None:
+        sources = [asdict(source) for source in sorted(expected)]
+        await db.execute(_SYNC_DEPENDENCIES, {**params, 'sources': sources})
     return True
 
 
@@ -152,10 +177,11 @@ def current_document(key: DocumentKey, *, include_dependencies: bool = False):
     return select(*columns).where(document.c.stale.is_(False))
 
 
-def current_profile_document(namespace: str, variant: str, schema_version: int):
-    """Join a revision-checked document to a query whose owner is users.id."""
-    query = _READ_QUERY.format(identity='CAST(users.id AS text)', extra='')
-    return text(query + ' AND NOT validity.stale AND document.variant = :variant').bindparams(
+def current_profile_document(namespace: str, variant: str, schema_version: int, *,
+                             identity_sql: str = 'CAST(users.id AS text)'):
+    """Join a revision-checked document to a query whose owner is identified by identity_sql."""
+    query = _READ_QUERY.format(identity=identity_sql, extra='')
+    return text(query + ' AND NOT document.stale AND document.variant = :variant').bindparams(
         namespace=namespace, variant=variant, schema_version=schema_version,
     ).unique_params().columns(payload=JSONB, revision=BigInteger, stale=Boolean).lateral()
 
@@ -171,6 +197,6 @@ async def read_current_variants(db: AsyncSession, namespace: str, identity: str,
 def current_variants_lateral(namespace: str, identity_sql: str, schema_version: int, variants: Iterable[str]):
     """Co-load current variants using a trusted SQL expression from the outer query."""
     query = _READ_QUERY.format(identity=identity_sql, extra='')
-    return text(query + ' AND NOT validity.stale AND document.variant IN :variants').bindparams(
+    return text(query + ' AND NOT document.stale AND document.variant IN :variants').bindparams(
         bindparam('variants', expanding=True, value=tuple(variants)), namespace=namespace, schema_version=schema_version,
     ).unique_params().columns(payload=JSONB, revision=BigInteger, stale=Boolean, variant=String).lateral()

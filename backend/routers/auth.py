@@ -483,20 +483,41 @@ async def detail_page_context(
     country: Annotated[str | None, Query(pattern=r'^[A-Za-z]{2}$')] = None,
     include_requirements: bool = True,
 ) -> DetailPageContext:
-    from core import game_access, game_public_detail
+    from core import game_access, game_public_detail, game_read_model, related_read_model
     from routers import catalogue, tracking
 
     response.headers['Cache-Control'] = 'private, no-store'
-    context, viewer, _, scores_configured = await _page_context(
-        db, strict_session_claims(token), True, kind == 'title', None, True, viewer_revision,
-        screen_scores=kind == 'title')
+    session = strict_session_claims(token)
+    user_id = session[0]
+    use_game_attach = kind == 'game' and game_read_model.enabled()
+    use_game_related = use_game_attach and related_read_model.enabled()
+    if kind == 'title':
+        attach = lambda q: tracking.attach_title_read(q, media_id, user_id, episodes=False)
+    elif use_game_attach:
+        attach = lambda q: game_read_model.attach_overview_read(
+            q, media_id, user_id, country, include_related=use_game_related)
+    else:
+        attach = None
+    context_result = await _page_context(
+        db, session, True, kind == 'title', None, True, viewer_revision,
+        screen_scores=kind == 'title', attach=attach)
+    if attach is not None:
+        context, viewer, _, scores_configured, extra_values, extra_names = context_result
+    else:
+        context, viewer, _, scores_configured = context_result
+        extra_values = extra_names = None
     try:
         if kind == 'title':
+            prefetched = ((tracking.unpack_attached_title(extra_values, extra_names),)
+                          if extra_values is not None else None)
             data = await tracking.read_title(db, media_id, viewer, background, episodes=False, profile_loaded=True,
-                                             scores_configured=scores_configured)
+                                             scores_configured=scores_configured, prefetched=prefetched)
         elif game_access.allowed(viewer):
+            prefetched = ((await game_read_model.unpack_attached_overview(
+                db, extra_values, extra_names, viewer.id, include_related=use_game_related),)
+                if use_game_attach and extra_values is not None else None)
             data = await catalogue.read_media_detail(db, media_id, viewer, background, country=country, compact_redirect=True,
-                                                    include_requirements=include_requirements)
+                                                    include_requirements=include_requirements, prefetched=prefetched)
         else:
             # A public document miss needs its own repeatable-read transaction for publication.
             await db.commit()
@@ -557,16 +578,22 @@ async def profile_overview_page_context(
     from core import profile_overview
 
     response.headers['Cache-Control'] = 'private, no-store'
-    context, viewer, preferences, _ = await _page_context(
-        db, strict_session_claims(token), include_notifications, False,
+    session = strict_session_claims(token)
+    user_id = session[0]
+    context, viewer, preferences, _, extra_values, extra_names = await _page_context(
+        db, session, include_notifications, False,
         username if include_library_availability else None, True, viewer_revision,
+        attach=lambda q: profile_overview.attach_overview_read(q, username, user_id),
     )
     overview_tasks = BackgroundTasks()
     try:
+        prefetched = ((profile_overview.unpack_attached_overview(extra_values, extra_names),)
+                      if extra_values is not None else None)
         data = await profile_overview.read(
             db, overview_tasks, username, viewer,
             preferences is None or preferences.show_movies_series is not False,
             preferences is None or preferences.show_games is not False,
+            prefetched,
         )
         overview = DetailPageData(status_code=200, data=data)
     except HTTPException as error:
@@ -621,7 +648,8 @@ async def _page_context(
     db: AsyncSession, session: tuple[int, int], include_notifications: bool,
     include_library_availability: bool, library_profile: str | None,
     reuse_viewer: bool, known_revision: str | None, *, screen_scores: bool = False,
-) -> tuple[PageContext, User, TrackingPreferences | None, bool | None]:
+    attach=None,
+):
     from core.notification_feed import NotificationSources, notification_feed, notification_source_columns
     from core.profile_images import configured_background_url
     from core.viewer_preferences import preference_data
@@ -644,7 +672,8 @@ async def _page_context(
             load_only(UserSettings.user_id, UserSettings.preferences, UserSettings.blur_explicit,
                       UserSettings.time_format_24h, UserSettings.rpdb_api_key,
                       UserSettings.radarr_customize_on_add, UserSettings.sonarr_customize_on_add),
-            load_only(GlobalSettings.image_cache_enabled),
+            load_only(GlobalSettings.image_cache_enabled, GlobalSettings.show_anime,
+                      GlobalSettings.enable_logged_out_navigation),
         )
     if screen_scores:
         query = query.add_columns(or_(func.nullif(UserSettings.mdblist_api_key, '').is_not(None),
@@ -659,6 +688,12 @@ async def _page_context(
     else:
         availability = literal_column('NULL')
     query = query.add_columns(availability)
+    base_query = query
+    extra_names = None
+    extra_count = 0
+    if attach is not None:
+        query, extra_names = attach(query)
+        extra_count = len(extra_names)
     sources = None
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     if include_notifications:
@@ -676,6 +711,10 @@ async def _page_context(
         row = (await db.execute(query)).one_or_none()
     if row is None:
         raise invalid_session()
+    extra_values = None
+    if extra_count:
+        extra_values = tuple(row[-extra_count:])
+        row = row[:-extra_count]
     current_user, settings, prefs, global_settings, *optional, has_library = row
     revision = optional[0] if reuse_viewer and settings else None
     _work_user(current_user)
@@ -710,10 +749,13 @@ async def _page_context(
         except Exception:
             logger.exception('Optional page notifications unavailable')
             await db.rollback()
-            current_user = (await db.execute(query)).one_or_none()
+            extra_values = None
+            current_user = (await db.execute(base_query)).one_or_none()
             if current_user is None:
                 raise invalid_session()
             current_user, _, prefs, *_ = current_user
+    if attach is not None:
+        return result, current_user, prefs, scores_configured, extra_values, extra_names
     return result, current_user, prefs, scores_configured
 
 @router.delete("/me")

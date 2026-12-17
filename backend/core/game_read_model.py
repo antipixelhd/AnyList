@@ -7,7 +7,7 @@ from datetime import timedelta
 from functools import lru_cache
 from typing import NamedTuple
 
-from sqlalchemy import DateTime, Integer, String, and_, bindparam, case, column, func, literal, select, text, true
+from sqlalchemy import DateTime, Integer, String, and_, bindparam, case, column, false, func, literal, select, text, true
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
@@ -47,7 +47,7 @@ class OverviewInputs(NamedTuple):
     imdb_dataset: str | None = None
 
 
-def with_overview_quote(query, document, region):
+def with_overview_quote(query, document, region, *, correlate=()):
     from core.game_offers import selected_quote
 
     steam = aliased(CatalogueIdentity)
@@ -60,11 +60,11 @@ def with_overview_quote(query, document, region):
         steam.external_id.op('~')(r'^[1-9][0-9]{0,18}$'), document.c.revision.is_not(None)
     ).correlate(CatalogueEntity, document).lateral('overview_app')
     quote = selected_quote(CatalogueEntity.id, direct.c.app, region).correlate(
-        CatalogueEntity, direct).lateral('overview_quote')
+        CatalogueEntity, direct, *correlate).lateral('overview_quote')
     return query.add_columns(direct.c.app, *quote.c).outerjoin(direct, true()).outerjoin(quote, true())
 
 
-def with_overview_editions(query, document):
+def with_overview_editions(query, document, *, clock=None):
     from core.game_editions import observed_edition_rows
 
     root = aliased(CatalogueIdentity)
@@ -73,7 +73,7 @@ def with_overview_editions(query, document):
                            case((and_(preferred.is_(None), func.count() == 1), func.min(root.external_id))))
     binding = select(native.label('native')).where(root.entity_id == CatalogueEntity.id, root.namespace == 'igdb.game',
         document.c.revision.is_not(None)).correlate(CatalogueEntity, document).lateral('overview_native')
-    stamp = bindparam('overview_edition_clock', type_=DateTime())
+    stamp = literal(clock, type_=DateTime()) if clock is not None else bindparam('overview_edition_clock', type_=DateTime())
     observed = observed_edition_rows(binding.c.native, stamp).correlate(binding).lateral('overview_edition_rows')
     empty = literal([], type_=JSONB)
     observed_array = func.jsonb_typeof(observed.c.rows) == 'array'
@@ -149,6 +149,113 @@ def overview_query(include_viewer, include_quote, include_related):
             case((related.c.payload.is_not(None), show_anime)).label('overview_show_anime')).outerjoin(
             related, document.c.revision.is_not(None))
     return query
+
+
+def attach_overview_read(query, work_id: int, viewer_id: int, country: str | None, *, include_related: bool):
+    """Attach a warm game detail read onto an outer viewer-context query."""
+    from core import game_activity, game_offers, game_tracking
+    from core.game_imdb_enrichment import CREDIT_OBSERVATION
+    from core.game_imdb_bindings import DISPLAY_BINDING_FIELDS
+    from models import GlobalSettings, User, UserProfileData
+    from models.game_mapping import GameMappingGeneration
+
+    detected_country = game_offers.country_code(country) if isinstance(country, str) else None
+    include_quote = country is None or detected_country is not None
+    games_allowed = func.coalesce(User.is_admin, false()) | func.coalesce(User.games_access, false())
+    saved_country = case((UserProfileData.country.op('~')(r'^\s*[A-Za-z]{2}\s*$'),
+                          func.upper(func.btrim(UserProfileData.country))))
+    region_expr = func.coalesce(saved_country, literal(detected_country or 'US'))
+
+    title = CatalogueIdentity.namespace == 'imdb.title'
+    proof = func.jsonb_build_object(*(item for field in DISPLAY_BINDING_FIELDS
+                                     for item in (field, CatalogueIdentity.evidence[field])))
+    bindings = select(func.jsonb_agg(func.jsonb_build_array(
+        CatalogueIdentity.namespace, CatalogueIdentity.external_id,
+        case((title, CatalogueIdentity.source)), case((title, proof))))).where(
+        CatalogueIdentity.entity_id == CatalogueEntity.id).correlate(CatalogueEntity).scalar_subquery()
+    key_ = key(0)
+    document = current_variants_lateral(key_.namespace, 'CAST(catalogue_entities.id AS text)', key_.schema_version, (key_.variant,))
+    query = (
+        query.outerjoin(CatalogueEntity, and_(CatalogueEntity.id == work_id, games_allowed))
+        .outerjoin(document, CatalogueEntity.kind == 'game')
+        .add_columns(
+            CatalogueEntity,
+            case((CatalogueEntity.id.is_not(None), bindings)).label('game_bindings'),
+            document.c.payload.label('game_doc_payload'),
+            document.c.revision.label('game_doc_revision'),
+        )
+    )
+    names = ['work', 'bindings', 'payload', 'revision']
+    doc_ready = document.c.revision.is_not(None)
+    query = game_tracking.with_overview_state(query, viewer_id, doc_ready, join_profile=False)
+    names.extend(('entry', 'child', 'pin', 'artwork_id', 'favorite', 'exact_count'))
+    scores = game_activity.social_people_query(viewer_id, work_id, rated_following=True).subquery()
+    summary = select(func.jsonb_agg(func.to_jsonb(scores.table_valued()))).scalar_subquery()
+    query = query.add_columns(case((doc_ready, summary)).label('overview_friends'))
+    names.append('overview_friends')
+    if include_quote:
+        query = with_overview_quote(query, document, region_expr, correlate=(UserProfileData,))
+        query = query.add_columns(region_expr.label('overview_quote_region_resolved'))
+        names.extend(('app', *(col.key for col in game_offers.QUOTE_COLUMNS), 'quote_region'))
+    clock = utcnow()
+    query = with_overview_editions(query, document, clock=clock)
+    names.extend(('overview_native', 'overview_editions'))
+    observed_dataset = CatalogueEntity.game_refresh_observations[CREDIT_OBSERVATION]['dataset_generation'].astext
+    dataset = select(GameMappingGeneration.id).where(
+        GameMappingGeneration.id == observed_dataset,
+        GameMappingGeneration.source == 'imdb', GameMappingGeneration.active.is_(True),
+        GameMappingGeneration.observed_at >= literal(clock - timedelta(days=2), type_=DateTime()),
+    ).correlate(CatalogueEntity).scalar_subquery()
+    query = query.add_columns(case((and_(doc_ready, observed_dataset.is_not(None)), dataset)).label('overview_imdb_dataset'))
+    names.append('overview_imdb_dataset')
+    if include_related:
+        from core import related_read_model
+
+        related_key = related_read_model.document_key(True, 0)
+        related = current_variants_lateral(related_key.namespace, 'CAST(catalogue_entities.id AS text)',
+                                           related_key.schema_version, (related_key.variant,))
+        query = query.outerjoin(related, doc_ready).add_columns(
+            related.c.payload.label('overview_related'),
+            case((related.c.payload.is_not(None), GlobalSettings.show_anime)).label('overview_show_anime'),
+        )
+        names.extend(('overview_related', 'overview_show_anime'))
+    return query, names
+
+
+async def unpack_attached_overview(db, values, names, viewer_id: int, *, include_related: bool) -> OverviewInputs:
+    from core import game_activity, game_offers, game_tracking
+    from core.game_metadata import native_id
+
+    mapping = dict(zip(names, values))
+    work = mapping.get('work')
+    if work is None:
+        return OverviewInputs()
+    identities = [ProviderIdentity(*identity) for identity in mapping.get('bindings') or ()]
+    payload, revision = mapping.get('payload'), mapping.get('revision')
+    viewer_state = None
+    friends = None
+    if payload is not None and viewer_id is not None:
+        viewer_state = game_tracking.present(
+            work, mapping['entry'] or mapping['child'],
+            pinned_banner=mapping['pin'], pinned_artwork_id=mapping['artwork_id'],
+            favorite=mapping['favorite'], exact_count=mapping['exact_count'],
+        )
+        friends = game_activity.present_social_people(mapping.get('overview_friends') or (), viewer_id)
+    quote = None
+    quote_region = mapping.get('quote_region')
+    if quote_region is not None and mapping.get('app') is not None:
+        offer = {col.key: mapping[col.key] for col in game_offers.QUOTE_COLUMNS}
+        quote = game_offers.OverviewQuote(mapping['app'], quote_region, offer if offer['steam_app_id'] is not None else None)
+    editions = None
+    if mapping.get('overview_editions') is not None and mapping.get('overview_native') == await native_id(db, work, identities):
+        editions = {'editions': mapping['overview_editions'], 'status': {'state': 'ready'}}
+    return OverviewInputs(
+        work, identities, (Document(payload, revision, False) if payload is not None else None),
+        viewer_state, quote, friends,
+        mapping.get('overview_related') if include_related else None,
+        bool(mapping.get('overview_show_anime')) if include_related else None,
+        editions, mapping.get('overview_imdb_dataset'),
+    )
 
 
 async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include_related=False):

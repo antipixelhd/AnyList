@@ -686,7 +686,7 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await work_details(db,book))['relations'][0]['reverse'])
 
     async def install_related_read_model(self, *, game=False):
-        names = ['mt108_read_model_foundation']
+        names = ['mt108_read_model_foundation', 'mt147_read_model_push_invalidation']
         if game:
             names += ['mt111_game_detail_sources', 'mt112_game_detail_dlc', 'mt113_game_dlc_cards']
         names += ['mt114_related_detail_sources', 'mt115_related_vote_sources']

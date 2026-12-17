@@ -2000,34 +2000,124 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     return await read_title(db, media_id, viewer, background_tasks, episodes)
 
 
-async def read_title(db, media_id, viewer, background_tasks, episodes, *, profile_loaded=False,
-                     scores_configured: bool | None = None):
-    await catalog_access(db, viewer)
-    from core import related_read_model, series_release_index
+def _attach_title_detail_joins(query, media_id: int, viewer_id: int | None, *, episodes: bool):
+    from sqlalchemy.orm import aliased
+    from core import movie_read_model, related_read_model, series_read_model, series_release_index
     from core.read_models import current_document
+
+    names = []
+    if viewer_id is not None:
+        friend_entry = aliased(TrackedEntry)
+        friend_user = aliased(User)
+        friend_profile = aliased(UserProfileData)
+        friends = (
+            select(func.jsonb_agg(func.jsonb_build_object(
+                'id', friend_user.id,
+                'username', friend_user.username,
+                'display_name', friend_profile.display_name,
+                'has_avatar', friend_profile.avatar_path.is_not(None),
+                'status', friend_entry.status,
+                'rating_mode', friend_entry.rating_mode,
+                'manual_score', friend_entry.manual_score,
+                'season_scores', friend_entry.season_scores,
+            )))
+            .select_from(friend_entry)
+            .join(friend_user, friend_user.id == friend_entry.user_id)
+            .join(friend_profile, friend_profile.user_id == friend_user.id)
+            .join(Follow, Follow.following_id == friend_user.id)
+            .where(
+                Follow.follower_id == viewer_id,
+                friend_profile.privacy_level == PrivacyLevel.public,
+                friend_entry.media_id == Media.id,
+            )
+            .correlate(Media)
+            .scalar_subquery()
+        )
+        query = query.add_columns(case((Media.id.is_not(None), friends)).label('title_friends'))
+        names.append('title_friends')
+    if not episodes and series_release_index.enabled():
+        release_doc = current_document(series_release_index.key(media_id)).subquery('title_series_release')
+        query = query.outerjoin(release_doc, Media.media_type == MediaType.series).add_columns(
+            release_doc.c.payload.label('series_release_payload'))
+        names.append('series_release_payload')
+    if related_read_model.enabled():
+        related_sub = related_read_model.current(False, media_id).scalar_subquery()
+        query = query.add_columns(case((Media.id.is_not(None), related_sub)).label('related_cards'))
+        names.append('related_cards')
+    if movie_read_model.enabled():
+        movie_doc = current_document(movie_read_model.screen_key(media_id, MediaType.movie)).subquery('title_movie_doc')
+        query = query.outerjoin(movie_doc, Media.media_type == MediaType.movie).add_columns(
+            movie_doc.c.payload.label('movie_doc_payload'),
+            movie_doc.c.revision.label('movie_doc_revision'),
+        )
+        names.extend(('movie_doc_payload', 'movie_doc_revision'))
+    if series_read_model.enabled():
+        series_doc = current_document(movie_read_model.screen_key(media_id, MediaType.series)).subquery('title_series_doc')
+        query = query.outerjoin(series_doc, Media.media_type == MediaType.series).add_columns(
+            series_doc.c.payload.label('series_doc_payload'),
+            series_doc.c.revision.label('series_doc_revision'),
+        )
+        names.extend(('series_doc_payload', 'series_doc_revision'))
+    return query, names
+
+
+def attach_title_read(query, media_id: int, viewer_id: int, *, episodes: bool = False):
+    """Attach a warm movie/series detail read onto an outer viewer-context query."""
+    from models import GlobalSettings
+
+    query = (
+        query.outerjoin(Media, (Media.id == media_id) & Media.media_type.in_((MediaType.movie, MediaType.series)))
+        .options(undefer(Media.screen_character_observation))
+        .outerjoin(TrackedEntry, (TrackedEntry.media_id == Media.id) & (TrackedEntry.user_id == viewer_id))
+        .outerjoin(MediaFavorite, (MediaFavorite.media_id == Media.id) & (MediaFavorite.user_id == viewer_id))
+        .add_columns(Media, TrackedEntry, MediaFavorite.media_id.label('favorite_media_id'),
+                     GlobalSettings.show_anime.label('show_anime'))
+    )
+    names = ['Media', 'TrackedEntry', 'favorite_media_id', 'show_anime']
+    query, detail_names = _attach_title_detail_joins(query, media_id, viewer_id, episodes=episodes)
+    return query, [*names, *detail_names]
+
+
+def unpack_attached_title(values, names):
+    from types import SimpleNamespace
+
+    mapping = dict(zip(names, values))
+    if mapping.get('Media') is None:
+        return None
+    return SimpleNamespace(**mapping)
+
+
+async def read_title(db, media_id, viewer, background_tasks, episodes, *, profile_loaded=False,
+                     scores_configured: bool | None = None, prefetched=None):
+    await catalog_access(db, viewer)
+    from core import movie_read_model, related_read_model, series_read_model, series_release_index
+    from core.read_models import Document
     from core.screen_character_art import character_readiness
-    query = select(Media).where(Media.id == media_id, Media.media_type.in_((MediaType.movie, MediaType.series))).options(
-        undefer(Media.screen_character_observation))
-    if viewer:
-        query = query.add_columns(TrackedEntry, MediaFavorite.media_id).outerjoin(TrackedEntry,
-            (TrackedEntry.media_id == Media.id) & (TrackedEntry.user_id == viewer.id)).outerjoin(MediaFavorite,
-            (MediaFavorite.media_id == Media.id) & (MediaFavorite.user_id == viewer.id))
-        if not profile_loaded:
-            query = query.add_columns(UserProfileData.minimum_movie_runtime, UserProfileData.excluded_categories).outerjoin(
-                UserProfileData, UserProfileData.user_id == viewer.id)
+    from models import GlobalSettings
+
     use_release_index = not episodes and series_release_index.enabled()
-    if use_release_index:
-        release_payload = current_document(series_release_index.key(media_id)).subquery()
-        query = query.add_columns(case((Media.media_type == MediaType.series,
-            select(release_payload.c.payload).scalar_subquery())).label('series_release_payload'))
     use_related = related_read_model.enabled()
-    if use_related:
-        query = query.add_columns(related_read_model.current(False, media_id).scalar_subquery())
-    row = (await db.execute(query)).one_or_none()
+    if prefetched is not None:
+        row = prefetched[0]
+    else:
+        query = (select(Media)
+            .where(Media.id == media_id, Media.media_type.in_((MediaType.movie, MediaType.series)))
+            .options(undefer(Media.screen_character_observation))
+            .add_columns(select(GlobalSettings.show_anime).where(GlobalSettings.id == 1).scalar_subquery().label('show_anime')))
+        if viewer:
+            query = query.add_columns(TrackedEntry, MediaFavorite.media_id.label('favorite_media_id')).outerjoin(
+                TrackedEntry, (TrackedEntry.media_id == Media.id) & (TrackedEntry.user_id == viewer.id)
+            ).outerjoin(MediaFavorite, (MediaFavorite.media_id == Media.id) & (MediaFavorite.user_id == viewer.id))
+            if not profile_loaded:
+                query = query.add_columns(UserProfileData.minimum_movie_runtime, UserProfileData.excluded_categories).outerjoin(
+                    UserProfileData, UserProfileData.user_id == viewer.id)
+        query, _ = _attach_title_detail_joins(query, media_id, viewer.id if viewer else None, episodes=episodes)
+        row = (await db.execute(query)).one_or_none()
     if row is None:
         raise HTTPException(404, "Title not found")
     media = row.Media
-    if tracking_projection.is_anime(media) and not await anime_is_visible(db):
+    show_anime = bool(row.show_anime)
+    if tracking_projection.is_anime(media) and not show_anime:
         raise HTTPException(404,"Title not found")
     # First render reads local metadata only. Optional provider enrichment is
     # requested separately after the page becomes interactive.
@@ -2036,25 +2126,22 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
     minimum_runtime, excluded_categories = None, None
     friends = []
     if viewer:
-        entry, favorite_id = row[1:3]
+        entry, favorite_id = row.TrackedEntry, row.favorite_media_id
         if not profile_loaded:
-            minimum_runtime, excluded_categories = row[3:5]
+            minimum_runtime, excluded_categories = row.minimum_movie_runtime, row.excluded_categories
         elif viewer.profile:
             minimum_runtime = viewer.profile.minimum_movie_runtime
             excluded_categories = viewer.profile.excluded_categories
         favorite = bool(entry and entry.favorite) or favorite_id is not None
-        rows = (await db.execute(select(TrackedEntry, User, UserProfileData).join(User, User.id == TrackedEntry.user_id)
-            .join(UserProfileData, UserProfileData.user_id == User.id)
-            .join(Follow, Follow.following_id == User.id)
-            .where(Follow.follower_id == viewer.id, UserProfileData.privacy_level == PrivacyLevel.public, TrackedEntry.media_id == media.id))).all()
-        for e, user, profile in rows:
-            score = effective_score(e.rating_mode, e.manual_score, e.season_scores)
+        for friend in row.title_friends or ():
+            score = effective_score(friend['rating_mode'], friend['manual_score'], friend['season_scores'])
             if score is not None:
-                friends.append({"id": user.id, "username": user.username, "display_name": profile.display_name,
-                    "has_avatar": bool(profile.avatar_path), "score": score, "status": e.status})
+                friends.append({
+                    "id": friend['id'], "username": friend['username'], "display_name": friend['display_name'],
+                    "has_avatar": bool(friend['has_avatar']), "score": score, "status": friend['status'],
+                })
         friends.sort(key=lambda person: (-person['score'], (person['display_name'] or person['username']).casefold()))
     seasons = await detail_seasons(db, media, viewer, include_episodes=episodes, background_tasks=background_tasks)
-    from core import movie_read_model, series_read_model
     from core.media_details import screen_work, work_details
     from core.media_credits import credit_delivery
     from core.media_related import catalogue_related, deliver_screen_related, screen_related_candidates
@@ -2069,7 +2156,15 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
         else:
             series_release_index.schedule(background_tasks, db.bind, media.id)
     use_prepared = model.enabled()
-    document = await model.read(db, media.id, lambda: catalog_access(db, viewer)) if use_prepared else None
+    if use_prepared:
+        if model.read is not model._DEFAULT_READ:
+            document = await model.read(db, media.id, lambda: catalog_access(db, viewer))
+        else:
+            doc_payload = row.movie_doc_payload if model is movie_read_model else row.series_doc_payload
+            doc_revision = row.movie_doc_revision if model is movie_read_model else row.series_doc_revision
+            document = Document(doc_payload, doc_revision, False) if doc_payload is not None else None
+    else:
+        document = None
     artwork = {}
     if document:
         credit_readiness = document.payload['credit_readiness']
@@ -2093,13 +2188,13 @@ async def read_title(db, media_id, viewer, background_tasks, episodes, *, profil
         snapshot_status(datetime.fromisoformat(extension_cutoff) if extension_cutoff else None)['pending'])
     details['countries'] = details.get('countries') or screen_countries(media.tmdb_data or {})['countries']
     result_policy = result_filter_values(minimum_runtime, excluded_categories)
-    cards = row[-1] if use_related else None
+    cards = row.related_cards if use_related else None
     if cards is None:
         graph = await catalogue_related(db, details.get('catalogue_id'), media.media_type.value, all_candidates=True)
         cards = await screen_related_candidates(db, media, graph)
         if use_related:
             related_read_model.schedule(background_tasks, db.bind, media_id)
-    details = await deliver_screen_related(db, media, details, cards, **result_policy)
+    details = await deliver_screen_related(db, media, details, cards, show_anime=show_anime, **result_policy)
     from core.media_images import screen_images
     details.update(screen_images(media, details))
     # Keep backdrop URLs and readiness from the same observation on the media row.

@@ -7,7 +7,7 @@ from sqlalchemy import Boolean, Integer, column, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 
 from core import list_categories, tracking_projection
-from core.activity_ratings import attach_series_ratings
+from core.activity_ratings import AIRED, attach_series_ratings, series_rating_breakdown
 from core.catalogue_normalize import image
 from core.game_activity import PUBLIC_FLAGS
 from core.media_images import IMAGE_POLICY_VERSION
@@ -199,46 +199,111 @@ def present(row, *, home=False):
     return card
 
 
-def profile_projection(*, viewer_id, screen, games, games_allowed):
-    """Include both bounded activity sections in the authorized Overview read."""
+def profile_projection(*, viewer_id, screen, games, games_allowed,
+                       owner_id_sql='users.id', screen_sql=None, games_sql=None, allowed_sql=None):
+    """Include both bounded activity sections and series rating breakdowns in the authorized Overview read."""
+    screen_cond = screen_sql if screen_sql is not None else f'(:shows_screen OR {owner_id_sql} <> :viewer)'
+    games_cond = games_sql if games_sql is not None else f'(:can_play AND (:shows_games OR {owner_id_sql} <> :viewer))'
+    gate_cond = f' AND ({allowed_sql})' if allowed_sql is not None else ''
+    rating_card = """
+        c.kind = 'series'
+        AND coalesce(c.score, 0) > 0
+        AND (c.payload -> 'rating_changed' = 'true'::jsonb OR c.payload -> 'rating_snapshot' = 'true'::jsonb)
+    """
     statement = text(f"""
         WITH ctx AS (
-            SELECT (:shows_screen OR users.id <> :viewer) AS screen,
-                   (:can_play AND (:shows_games OR users.id <> :viewer)) AS games,
+            SELECT ({screen_cond}) AS screen,
+                   ({games_cond}) AS games,
                    coalesce(global_settings.show_anime, false) AS show_anime
         ), ready AS (
-            SELECT ctx.* FROM ctx WHERE
-                (NOT ctx.screen OR EXISTS (SELECT FROM activity_card_backfill
+            SELECT ctx.* FROM ctx WHERE {owner_id_sql} IS NOT NULL{gate_cond}
+                AND (NOT ctx.screen OR EXISTS (SELECT FROM activity_card_backfill
                     WHERE domain = 'screen' AND scanned_id = stop_id))
                 AND (NOT ctx.games OR EXISTS (SELECT FROM activity_card_backfill
                     WHERE domain = 'game' AND scanned_id = stop_id))
                 AND NOT EXISTS (
                     SELECT FROM activity_card_jobs j
-                    WHERE j.author_id = users.id AND (j.due_on IS NULL OR j.due_on <= :today)
+                    WHERE j.author_id = {owner_id_sql} AND (j.due_on IS NULL OR j.due_on <= :today)
                         AND CASE WHEN j.domain = 'game' THEN ctx.games ELSE ctx.screen END
                 )
         ), picked AS (
             (SELECT c.card_id FROM activity_cards c CROSS JOIN ready ctx
-             WHERE c.author_id = users.id AND c.kind <> 'game' AND {_ELIGIBLE}
+             WHERE c.author_id = {owner_id_sql} AND c.kind <> 'game' AND {_ELIGIBLE}
              ORDER BY c.sort_at DESC, c.card_id DESC LIMIT 12)
             UNION ALL
             (SELECT c.card_id FROM activity_cards c CROSS JOIN ready ctx
-             WHERE c.author_id = users.id AND c.kind = 'game' AND {_ELIGIBLE}
+             WHERE c.author_id = {owner_id_sql} AND c.kind = 'game' AND {_ELIGIBLE}
              ORDER BY c.sort_at DESC, c.card_id DESC LIMIT 12)
         )
         SELECT CASE WHEN EXISTS (SELECT FROM ready) THEN coalesce(
           (SELECT jsonb_agg(card ORDER BY card.sort_at DESC, card.card_id COLLATE "C" DESC) FROM (
-            SELECT {_CARD_FIELDS}, s.preferences FROM picked JOIN activity_cards c USING (card_id)
+            SELECT {_CARD_FIELDS}, s.preferences,
+                   te.id IS NOT NULL AS has_tracked_entry,
+                   te.rating_mode AS tracked_rating_mode,
+                   te.manual_score AS tracked_manual_score,
+                   te.season_scores AS tracked_season_scores,
+                   CASE WHEN {rating_card} THEN (
+                       SELECT jsonb_agg(jsonb_build_object(
+                           'order', coalesce(r.episode_order, 'tmdb:aired'),
+                           'season', r.season_number,
+                           'rating', r.rating
+                       ))
+                       FROM ratings r
+                       WHERE r.user_id = c.author_id
+                         AND r.media_id = c.subject_id
+                         AND (
+                             (r.season_number > 0 AND coalesce(r.episode_order, 'tmdb:aired')
+                                 = coalesce(nullif(c.payload ->> 'episode_order', ''), 'tmdb:aired'))
+                             OR (te.id IS NULL AND r.season_number IS NULL AND r.episode_order IS NULL)
+                         )
+                   ) END AS series_ratings
+            FROM picked JOIN activity_cards c USING (card_id)
             {_CARD_JOINS} {_CATEGORY_JOIN}
+            LEFT JOIN tracked_entries te
+              ON {rating_card} AND te.user_id = c.author_id AND te.media_id = c.subject_id
           ) card), '[]'::jsonb) END AS activity
-    """).bindparams(viewer=viewer_id if viewer_id is not None else -1, shows_screen=screen,
-                    shows_games=games, can_play=games_allowed, today=date.today())
-    return statement.columns(column('activity', JSONB)).scalar_subquery().label('shared_activity')
+    """)
+    params = {'today': date.today()}
+    if screen_sql is None or games_sql is None:
+        params['viewer'] = viewer_id if viewer_id is not None else -1
+    if screen_sql is None:
+        params['shows_screen'] = screen
+    if games_sql is None:
+        params['shows_games'] = games
+        params['can_play'] = games_allowed
+    return statement.bindparams(**params).unique_params().columns(column('activity', JSONB)).scalar_subquery().label('shared_activity')
 
 
 async def present_profile(db, payload):
-    cards = [present(SimpleNamespace(**row)) for row in payload]
-    await attach_series_ratings(db, cards)
+    cards = []
+    needs_query = False
+    for row in payload:
+        card = present(SimpleNamespace(**row))
+        if 'has_tracked_entry' in row:
+            details = card['payload']
+            if (card['media']['type'] == 'series' and (card['score'] or 0) > 0
+                    and (details.get('rating_changed') or details.get('rating_snapshot'))):
+                order = details.get('episode_order') or AIRED
+                entry = (SimpleNamespace(
+                    rating_mode=row['tracked_rating_mode'],
+                    manual_score=row['tracked_manual_score'],
+                    season_scores=row['tracked_season_scores'],
+                ) if row['has_tracked_entry'] else None)
+                standalone = None
+                season_rows = []
+                for item in row.get('series_ratings') or ():
+                    if item['season'] is None:
+                        standalone = item['rating']
+                    else:
+                        season_rows.append((item['order'], item['season'], item['rating']))
+                card['rating_breakdown'] = series_rating_breakdown(
+                    order, entry=entry, standalone=standalone, season_rows=season_rows,
+                )
+        else:
+            needs_query = True
+        cards.append(card)
+    if needs_query:
+        await attach_series_ratings(db, cards)
     return cards
 
 

@@ -43,9 +43,9 @@ def usable(payload):
     return current(payload, date.today()) and payload['cards'] is not None
 
 
-def with_activity(query, variant, include):
+def with_activity(query, variant, include, *, identity_sql='CAST(users.id AS text)'):
     label = f'{variant}_activity'
-    document = current_profile_document('profile_overview', label, VERSION)
+    document = current_profile_document('profile_overview', label, VERSION, identity_sql=identity_sql)
     payload = document.c.payload
     if variant == 'screen':
         visible = case((GlobalSettings.show_anime.is_(True), payload['cards']), else_=payload['filtered'])

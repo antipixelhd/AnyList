@@ -8,8 +8,30 @@ from models.ratings import Rating
 from models.tracking import TrackedEntry
 
 
+AIRED = 'tmdb:aired'
+
+
+def series_rating_breakdown(order, *, entry=None, standalone=None, season_rows=()):
+    aired_scores = dict(entry.season_scores or {}) if entry is not None else {}
+    series_score = (effective_score(entry.rating_mode, entry.manual_score, aired_scores) if entry is not None
+                    else standalone)
+    seasons = {}
+    for row_order, number, score in season_rows:
+        if number is not None and (row_order or AIRED) == order:
+            seasons[str(number)] = score
+    if order == AIRED:
+        aired_scores.update(seasons)
+        scores = aired_scores
+    else:
+        scores = seasons
+    return {'series_score': series_score, 'season_scores': {
+        number: score for number, score in scores.items()
+        if number.isdecimal() and int(number) > 0 and score and score > 0
+    }}
+
+
 async def attach_series_ratings(db, cards, *, entries=None, owner_id=None):
-    aired = 'tmdb:aired'
+    aired = AIRED
     grouped = defaultdict(list)
     for card in cards:
         details = card['payload']
