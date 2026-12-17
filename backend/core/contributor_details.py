@@ -654,7 +654,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     # not block first paint on the provider profile or career document build.
     # Those enrichments can be picked up by the normal evidence worker while
     # this request renders the saved projection.
-    local_first = bool(entity and kind != 'studio' and not games and not sharing and not prepared and not cursor)
+    local_first = bool(entity and not games and not sharing and not prepared and not cursor)
     career, prepared_filters, prepared_anime = None, None, None
     prepared_game_counts = {}
     initial_key = None
