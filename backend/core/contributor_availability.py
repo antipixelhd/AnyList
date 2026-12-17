@@ -2,7 +2,7 @@
 import hashlib
 import json
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import Boolean, Integer, column, func, or_, select, table
 from sqlalchemy.dialects.postgresql import insert
 
 from core import contributor_evidence as evidence
@@ -13,13 +13,56 @@ from core.game_contributor_works import game_credits
 from core.statistics_staff import ACTING
 from core.studio_groups import studio_companies, studio_root, studio_members, studio_entity_ids
 from models import Media
-from models.catalogue import ContributorEvidence, CatalogueEntity, CatalogueCredit, CatalogueIdentity, MetadataSnapshot
+from models.catalogue import ContributorSearch, ContributorEvidence, CatalogueEntity, CatalogueCredit, CatalogueIdentity, MetadataSnapshot
 from models.title_credits import TitleCredits
 
 TAB_SNAPSHOT='person_tab_availability'
 STUDIO_TAB_SNAPSHOT='studio_tab_availability'
 PERSON_ROLES=('actor','staff')
 DOMAINS=('movie','series','game')
+
+
+TAB_INDEX = table('contributor_tab_index', column('entity_id', Integer),
+    *(column(field, Boolean) for field in ('movie', 'series', 'staff_movie', 'staff_series')))
+
+
+async def indexed_tabs(db, entity_id, kind, native, key, include_games):
+    """Games-first and compatibility paths need no Screen document or full credit reads."""
+    studio = kind == 'studio'
+    schema = STUDIO_TAB_SNAPSHOT if studio else TAB_SNAPSHOT
+    snapshot_key = studio_tab_key(key) if studio else str(entity_id)
+    keys = [f'{role}.{domain}' for role in (('studio',) if studio else PERSON_ROLES)
+            for domain in (DOMAINS if include_games else DOMAINS[:2])]
+    fields = [value for key in keys for value in (key,MetadataSnapshot.payload[key])]
+    saved = select(func.jsonb_build_object(*fields)).where(MetadataSnapshot.provider=='anylist',
+        MetadataSnapshot.kind==schema, MetadataSnapshot.external_id==snapshot_key).scalar_subquery()
+    summary = ContributorSearch
+    index = TAB_INDEX.c
+    ids = studio_entity_ids(native, entity_id) if studio else [entity_id]
+    fields = [func.bool_or(field) for field in (index.movie,index.series,index.staff_movie,index.staff_series)]
+    if include_games:
+        fields.extend(func.max(field) for field in (summary.game_actor_count,summary.game_staff_count,summary.game_work_count))
+    provider = None
+    if native:
+        job,_ = movie_job(kind,native)
+        provider = select(ContributorEvidence.payload['domain_availability']).where(
+            ContributorEvidence.kind==job[0], ContributorEvidence.native_id==job[1], ContributorEvidence.variant==job[2],
+            ContributorEvidence.expires_at>evidence.now(), ContributorEvidence.attempts==0,
+            ContributorEvidence.next_attempt_at.is_(None), or_(ContributorEvidence.lease_until.is_(None),
+                ContributorEvidence.lease_until<=evidence.now())).scalar_subquery()
+    saved, upstream, movie, series, staff_movie, staff_series, *counts = (await db.execute(
+        select(saved, provider, *fields).select_from(summary).outerjoin(TAB_INDEX,index.entity_id==summary.entity_id)
+        .where(summary.entity_id.in_(ids)))).one()
+    local = {'studio' if studio else 'actor': dict(movie=movie,series=series)}
+    if not studio:
+        local['staff'] = dict(movie=staff_movie,series=staff_series)
+    games = {role for role,count in zip(('actor','staff','studio'),counts) if count and (role=='studio')==studio}
+    return saved or {}, local if movie is not None else None, upstream or {}, games
+
+
+def screen_flags(views):
+    return {role:{media:any(row['type']==media for row in view['works']) for media in ('movie','series')}
+            for role,view in views.items()}
 
 
 async def saved_tabs(db,kind,key,roles,*,include_games):
@@ -86,7 +129,7 @@ async def stored_game_modes(db,entity_id,modes):
 
 
 def prepared_screen_tabs(career):
-    if not career or 'local_tabs' not in career:
+    if not career or not career.get('local_tabs'):
         return None
     upstream = career['provider_tabs'] or {}
     return {mode:{media:'available' if present else upstream.get(mode,{}).get(media,'unknown')
@@ -94,8 +137,17 @@ def prepared_screen_tabs(career):
 
 
 async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,include_games,game_roles=(),prepared_tabs=None,
-                                   prepared_screen=None,screen_current=False,game_evidence=None):
+                                   prepared_screen=None,screen_current=False,game_evidence=None,first_screen=None):
     modes=('studio',) if kind=='studio' else PERSON_ROLES
+    indexed_ready = False
+    if entity and prepared_tabs is None:
+        prepared_tabs,local,upstream,indexed_games = await indexed_tabs(db,entity.id,kind,native,key,include_games)
+        game_roles = set(game_roles) | indexed_games
+        indexed_ready = local is not None
+        local = first_screen or local
+        if local is not None:
+            prepared_screen = prepared_screen_tabs(dict(local_tabs=local,provider_tabs=upstream))
+            screen_current = True
     if prepared_tabs is not None:
         states=tab_states(prepared_tabs,modes,include_games=include_games) or {}
     elif kind=='studio':
@@ -104,7 +156,11 @@ async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,includ
     else:
         states=(await saved_person_tabs(db,entity.id,include_games=include_games) or {}) if entity else {}
     if entity and not native:
-        prepared_screen=await unlinked_screen_domains(db,entity.id,kind)
+        if prepared_screen is None:
+            prepared_screen=await unlinked_screen_domains(db,entity.id,kind)
+        else:
+            prepared_screen={mode:{media:'available' if state=='available' else 'unavailable'
+                for media,state in domains.items()} for mode,domains in prepared_screen.items()}
         screen_current=True
     if prepared_screen is not None:
         states={mode:{**{media:'available' if state=='unknown' and states.get(mode,{}).get(media)=='available' else state
@@ -116,7 +172,7 @@ async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,includ
         linked=game_evidence.get('linked')
         if linked is None:
             linked=await has_game_source(db,kind,entity,identities)
-        if not linked and entity and 'studio' not in game_evidence:
+        if not linked and entity and 'studio' not in game_evidence and not indexed_ready:
             game_roles=set(game_roles)|await stored_game_modes(db,entity.id,[mode for mode in modes if mode not in game_roles])
         confirmed={}
         for mode in modes:
@@ -129,7 +185,14 @@ async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,includ
             if not states:states={mode:dict.fromkeys(DOMAINS,'unknown') for mode in modes}
             for mode,state in confirmed.items():states[mode]['game']=state
         game_source_current=game_evidence.get('ready') if kind=='studio' else game_evidence.get('roles') is not None
-        games_current=len(confirmed)==len(modes) and (not linked or game_source_current)
+        if game_evidence.get('retry_after'):
+            # Mirror the availability endpoint during a failed source's cooldown.
+            # Do not record an empty career or override a known positive.
+            for mode in modes:
+                if mode not in confirmed and states.get(mode,{}).get('game')!='available':
+                    states.setdefault(mode,dict.fromkeys(DOMAINS,'unknown'))['game']='unavailable'
+        games_current=len(confirmed)==len(modes) and (not linked or game_source_current
+            or all(mode in game_roles for mode in modes))
     if not states:return {}
     result={'tab_domains':states['studio']} if kind=='studio' else {'tab_roles':states}
     if screen_current and prepared_screen and all(

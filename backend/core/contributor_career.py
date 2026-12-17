@@ -176,7 +176,6 @@ def game_tab_evidence(kind, entity_id, now):
                  snapshot.coverage['complete'].as_boolean().is_(True))
     if kind == 'studio':
         from core.game_company_works import JOB
-        from core.game_contributor_works import game_credits
 
         companies = select(CatalogueIdentity.external_id).join(CatalogueEntity).where(
             CatalogueIdentity.namespace == 'igdb.company',
@@ -185,7 +184,7 @@ def game_tab_evidence(kind, entity_id, now):
             snapshot.coverage['state'].astext == 'complete', ready)
         linked = companies.exists()
         complete = linked & ~companies.where(CatalogueIdentity.external_id.not_in(verified)).exists()
-        games = select(game_credits(entity_id, kind).c.id).exists()
+        games = ContributorSearch.game_work_count > 0
         return func.jsonb_build_object('linked', linked, 'ready', complete,
                                        'studio', case((games, 'available'), (complete, 'empty')))
 
@@ -210,7 +209,8 @@ def game_tab_evidence(kind, entity_id, now):
         ).order_by(snapshot.id).limit(1).scalar_subquery()
     retry = select(func.max(snapshot.next_attempt_at)).join(identity, and_(
         identity.entity_id == entity_id, identity.namespace == 'imdb.person', identity.external_id == snapshot.external_id)
-    ).where(snapshot.provider == 'imdb', snapshot.kind == JOB, snapshot.error_code.is_not(None)).scalar_subquery()
+    ).where(snapshot.provider == 'imdb', snapshot.kind == JOB, snapshot.error_code.is_not(None),
+        snapshot.next_attempt_at > now).scalar_subquery()
     delay = func.greatest(60, func.ceil(func.extract('epoch', retry - now)))
     return func.jsonb_build_object('roles', roles, 'retry_after', case((retry.is_not(None), delay)))
 
@@ -273,7 +273,6 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
             MetadataSnapshot.kind == schema, MetadataSnapshot.external_id == external_id).correlate(binding).scalar_subquery()
         extras = ['tabs', tabs]
         now = bindparam('observed_at', type_=DateTime)
-        scope = ('studio',) if kind == 'studio' else ('actor', 'staff')
         provider = aliased(ContributorEvidence)
         if kind == 'studio':
             company_filter = case((native.in_(tuple(GROUPS)), func.to_jsonb(studio_companies_expression(native))),
@@ -287,12 +286,7 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
             provider.expires_at > now, provider.attempts == 0,
             provider.next_attempt_at.is_(None), or_(provider.lease_until.is_(None), provider.lease_until <= now)
         ).correlate(binding).scalar_subquery()
-        local = []
-        for mode in scope:
-            works = content['views'][mode]['works']
-            local.extend((mode, func.jsonb_build_object('movie', works.contains([{'type': 'movie'}]),
-                                                       'series', works.contains([{'type': 'series'}]))))
-        extras.extend(('local_tabs', func.jsonb_build_object(*local), 'provider_tabs', domains))
+        extras.extend(('local_tabs', content['local_tabs'], 'provider_tabs', domains))
         if include_games:
             extras.extend(('game_tabs', game_tab_evidence(kind, entity_id, now)))
         result = result.op('||', return_type=JSONB)(func.jsonb_build_object(*extras))
@@ -323,7 +317,7 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
         result = result.op('||', return_type=JSONB)(func.jsonb_build_object(
             'timeline', pages, 'timeline_awards', case((excludes_awards, awards.scalar_subquery()))))
     counts = ContributorSearch
-    result = case((content['show_anime'].as_boolean() == func.coalesce(settings.show_anime, True),
+    result = case((content['local_tabs'].is_not(None) & (content['show_anime'].as_boolean() == func.coalesce(settings.show_anime, True)),
                    case((content['stamp'].astext == stamp, result))))
     return select(*contributor_binding_columns(binding), result, ContributorEvidence.expires_at, ContributorEvidence.next_attempt_at,
         ContributorEvidence.attempts, ContributorEvidence.requested_by,
@@ -334,7 +328,7 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
         ).outerjoin(ContributorEvidence, observation(kind, native)
         ).outerjoin(settings, settings.id == 1
         ).outerjoin(prefs, prefs.user_id == bindparam('viewer_id', type_=BigInteger) if signed_in else false()
-        ).outerjoin(counts, counts.entity_id == entity_id if kind == 'person' else false())
+        ).outerjoin(counts, counts.entity_id == entity_id if kind == 'person' or include_tab_snapshot and include_games else false())
 
 
 async def read(db, kind, route_key, viewer, *, role, studio_pages=(), include_tab_snapshot=False, membership_revision=None):
@@ -460,7 +454,8 @@ async def build(db, kind, entity_id, native):
                 if person:
                     legacy = {'title': person.title, 'overview': person.overview, 'poster_path': person.poster_path,
                               'tmdb_data': {field: person[field] for field in PROFILE_FIELDS if person[field] is not None}}
-            career = {'views': views, 'counts': {role: len(view['works']) for role, view in views.items()},
+            from core.contributor_availability import screen_flags
+            career = {'local_tabs': screen_flags(views), 'views': views, 'counts': {role: len(view['works']) for role, view in views.items()},
                       'references': references, 'stamp': stamp, 'legacy': legacy, 'show_anime': show_anime,
                       'membership_unbound': membership_unbound, 'membership_empty': membership_empty,
                       'profile': {field: profile[field] for field in PROFILE_FIELDS if field in (profile or {})}}

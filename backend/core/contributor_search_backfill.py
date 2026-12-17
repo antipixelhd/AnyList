@@ -5,6 +5,11 @@ from sqlalchemy import text
 
 
 async def backfill(db, label, after=0, batch=10000):
+    if label == 'tabs':
+        async with db.begin():
+            last = await db.scalar(text('SELECT backfill_contributor_tabs(:after,:batch)'),
+                                   {'after':after,'batch':batch})
+            return last, None
     source = {'work': 'catalogue_entities', 'credit': 'catalogue_credits'}[label]
     key = label + '_id'
     predicate = "AND kind IN ('movie','series')" if label == 'work' else ''
@@ -33,18 +38,18 @@ async def run(args):
                     last, count = await backfill(db, label, after, args.batch)
                     if last is None:
                         break
-                    after, total, steps = last, total + count, steps + 1
+                    after, total, steps = last, total + (count or 0), steps + 1
                     if steps % 20 == 0:
-                        print(label, 'after', after, 'inserted', total, flush=True)
+                        print(label, 'after', after, *(['inserted', total] if label!='tabs' else []), flush=True)
                     await asyncio.sleep(.02)
-                print(label, 'complete', after, 'inserted', total, flush=True)
+                print(label, 'complete', after, *(['inserted', total] if label!='tabs' else []), flush=True)
     finally:
         await engine.dispose()
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--only', choices=('credit', 'work'))
+    parser.add_argument('--only', choices=('credit', 'work', 'tabs'))
     parser.add_argument('--after', type=int, default=0)
     parser.add_argument('--batch', type=int, default=10000)
     args = parser.parse_args()

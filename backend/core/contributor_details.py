@@ -638,13 +638,17 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     entity, native, identities = resolved
     career, prepared_filters, prepared_anime = None, None, None
     prepared_game_counts = {}
+    initial_key = None
+    checked_key = False
     if use_career and (entity or native):
         identity = entity.id if entity else None
-        # Canonical catalogue entities have enough local identity and credit
-        # evidence to publish their career without waiting for a provider
-        # profile. Provider-only routes still require the observed profile
-        # before the read-model builder can publish a durable document.
-        can_build = (not native or observed or entity is not None)
+        # Provider-only URLs need identity evidence before publication.
+        # Skip the local-only build when this visit will acquire a profile.
+        # This avoids publishing twice and returning a stale first page.
+        if not prepared and not cursor and native and entity and not observed:
+            checked_key = True
+            initial_key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
+        can_build = not native or observed or entity is not None and not initial_key
         if prepared is None and not cursor and can_build and await contributor_career.build(db, kind, identity, native):
             resolved, prepared, _ = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
                 include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision)
@@ -730,7 +734,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     saved_pages = (career.get('timeline') or {}) if career is not None and studio_pages else None
     provider_cursor = kind == 'studio' and not games and cursor and source != 'local'
     needs_profile = not prepared_profile and not profile_pending
-    provider_key = (await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
+    provider_key = initial_key if checked_key else (await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
                     if native and not saved_game_identity and (needs_profile or (provider_timeline or provider_cursor)
                                                                and not saved_pages) else None)
     if provider_key and needs_profile:
@@ -770,12 +774,16 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         await contributor_read_model.remember_person_profile(db, native, profile)
     if prepare_studio and profile and not prepared_profile and not sharing:
         await contributor_read_model.remember_company_profile(db, native, profile)
-    # A provider-only first visit now has the verified profile needed by the
-    # career builder. Publish its durable projection before returning so the
-    # next visit can use the narrow read-model query immediately.
-    if use_career and career is None and profile and not sharing and not cursor and (entity or native):
+    if use_career and not cursor and native and not prepared_profile and (profile or entity and career is None):
         if await contributor_career.build(db, kind, entity.id if entity else None, native) and studio_pages:
-            saved_pages = {}
+            saved_pages = saved_pages or {}
+        if profile and career is not None:
+            # Merge the just-fetched credits even if publication lost a race.
+            # The prior document may only contain the requested role.
+            career = None
+            facts = await contributor_read_model.credit_facts(db, contributor_career.members(kind,
+                entity.id if entity else None, native), studio=kind=='studio', key=None, revisions=None)
+            local = await known_works(db, entity, native, kind, viewer, canonical_facts=facts)
     remote = []
     if kind != 'studio' and not games and career is None:
         sections = profile.get('screen_works')
@@ -832,6 +840,11 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             show_anime = True if settings is None else settings.show_anime
         local = [r for r in local if not r.get("_metadata", {}).get("adult") and anime_visible(r.get("_metadata", {}), show_anime)]
         remote = [r for r in remote if not r.get("_metadata", {}).get("adult") and anime_visible(r.get("_metadata", {}), show_anime)]
+    first_screen = None
+    if include_tab_snapshot and not games and career is None and (unified or kind=='studio'):
+        from core.contributor_availability import screen_flags
+        first_screen = screen_flags({mode:{'works':[row for row in local + remote
+            if mode=='studio' or row['_credit_role']==mode]} for mode in (PERSON_ROLES if unified else ('studio',))})
     if unified:
         screen_counts, game_counts = {}, {}
         if career is not None:
@@ -1034,15 +1047,27 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         if include_games:
             if game_backed_studio or game_result and game_result['known_works']:
                 game_roles.add(kind)
-            if unified and (not native or career is not None):
+            if unified:
                 game_roles.update(mode for mode,count in game_counts.items() if count)
         prepared_screen=prepared_screen_tabs(career)
-        provider_tabs=career.get('provider_tabs') or {} if career is not None else {}
+        if kind=='studio' and not games:
+            for work in works:
+                if first_screen:
+                    first_screen['studio'][work['type']] = True
+                elif prepared_screen:
+                    prepared_screen['studio'][work['type']] = 'available'
+        game_evidence = career.get('game_tabs') if career else None
+        if imdb_state:
+            mapping = imdb_state.get('mapping') or {}
+            if imdb_state.get('error'):
+                game_evidence = {'retry_after':imdb_state.get('retry_after') or 60}
+            elif imdb_state.get('complete') and not imdb_state.get('pending') and mapping.get('source_complete'):
+                game_evidence = {'roles':mapping.get('role_coverage')}
         tabs=await contributor_tab_snapshot(db,'person' if unified else kind,resolved_key,entity,native,identities,
-            include_games=include_games,game_roles=game_roles,
+            include_games=include_games,game_roles=game_roles,first_screen=first_screen,
             prepared_tabs=(career['tabs'] or {}) if career is not None and 'tabs' in career else None,
-            prepared_screen=prepared_screen,screen_current=bool(prepared_screen and provider_tabs.keys()>=prepared_screen.keys()),
-            game_evidence=career.get('game_tabs') if career is not None else None)
+            prepared_screen=prepared_screen,screen_current=bool(prepared_screen),
+            game_evidence=game_evidence)
     return {"kind": kind, "key": resolved_key, "name": name, **tabs, **client_categories, **reused_membership,
         **({'role_options': role_options, 'primary_label': primary_label} if unified else {}),
         "banner": banner,

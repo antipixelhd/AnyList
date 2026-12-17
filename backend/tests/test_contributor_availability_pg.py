@@ -327,3 +327,51 @@ class AvailabilityDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 await db.commit()
             response=await self.client.get(f'{path}?include_tab_snapshot=true')
             self.assertEqual(response.json()['tab_roles']['actor']['game'],'available')
+
+
+    async def test_first_game_page_uses_full_screen_roles_and_archive_is_acting(self):
+        from sqlalchemy import text
+        self.app.dependency_overrides[get_optional_user_or_api_key]=lambda:self.viewer
+        entity=await self.person()
+        async with self.Session.begin() as db:
+            movie=CatalogueEntity(kind='movie',name='Small part')
+            series=CatalogueEntity(kind='series',name='Crew')
+            game=CatalogueEntity(kind='game',name='Stored',attributes={'game_class':'game'})
+            db.add_all([movie,series,game])
+            await db.flush()
+            db.add_all([CatalogueCredit(work_id=w.id,contributor_id=entity,provider='imdb',source_key=role,
+                role=role,attributes={'principal':False}) for w,role in
+                [(movie,'actor'),(series,'producer'),(game,'archive_footage')]])
+        path=f'/tracking/contributors/person/catalogue:{entity}'
+        page=(await self.client.get(path,params={'media_type':'game','include_tab_snapshot':True})).json()
+        self.assertEqual(page['tab_roles']['actor'],dict(movie='available',series='unknown',game='available'))
+        self.assertEqual(page['tab_roles']['staff'],dict(movie='unknown',series='available',game='unknown'))
+        self.assertFalse(page.get('tab_availability_current'))
+        async with self.Session.begin() as db:
+            await db.execute(text('DELETE FROM contributor_tab_index WHERE entity_id=:id'),{'id':entity})
+            await db.execute(text('SELECT backfill_contributor_tabs(0,10000)'))
+            await db.execute(text('SELECT backfill_contributor_tabs(0,10000)'))
+            self.assertEqual(tuple((await db.execute(text('SELECT movie,staff_series FROM contributor_tab_index WHERE entity_id=:id'),
+                {'id':entity})).one()),(True,True))
+            (await db.get(CatalogueEntity,movie.id)).attributes={'adult':True}
+            await db.flush()
+            self.assertFalse(await db.scalar(text('SELECT movie FROM contributor_tab_index WHERE entity_id=:id'),{'id':entity}))
+
+    async def test_first_screen_response_includes_new_provider_works_and_tabs(self):
+        self.app.dependency_overrides[get_optional_user_or_api_key]=lambda:self.viewer
+        entity=await self.person(imdb=False)
+        self.key_mock.return_value='fixture'
+        profile={'id':777,'name':'Availability person','combined_credits':{'cast':[
+            {'id':121,'media_type':'movie','title':'Acting'}],'crew':[
+            {'id':122,'media_type':'tv','name':'Staff','job':'Writer'}]}}
+        path=f'/tracking/contributors/person/catalogue:{entity}?include_tab_snapshot=true'
+        with patch('core.tmdb.get_person',AsyncMock(return_value=profile)) as fetch:
+            first=(await self.client.get(path)).json()
+            warm=(await self.client.get(path)).json()
+            fetch.assert_awaited_once()
+        self.assertEqual(first['tab_roles'],warm['tab_roles'])
+        self.assertEqual(first['tab_roles']['staff']['series'],'available')
+        self.assertEqual(first['tab_roles']['staff']['movie'],'empty')
+        self.assertTrue(first['tab_availability_current'])
+        self.assertEqual(first['total'],1)
+        self.assertEqual(first['total'],warm['total'])

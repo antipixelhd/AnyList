@@ -572,6 +572,8 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             with Operations.context(MigrationContext.configure(conn)):
                 mt108_read_model_foundation.upgrade()
                 mt132_screen_contributor_credits.upgrade()
+                from migrations.versions import mt145_contributor_tabs
+                mt145_contributor_tabs.upgrade()
         async with self.engine.begin() as conn:
             await conn.run_sync(migrate)
         self.result_policy = patch('core.contributor_details.result_filters', AsyncMock(return_value={'min_runtime':0,'excluded_genres':[]}))

@@ -172,10 +172,10 @@ async def main(args):
             pass
     game_models = not args.case or {'game_details_cold', 'game_credits'}.intersection(args.case)
     contributor_models = not args.case or {'screen_actor_works', 'screen_crew_works', 'screen_studio_works'}.intersection(args.case)
-    if game_models or contributor_models:
+    if game_models or contributor_models or 'game_company_cached' in args.case:
         async with fixture.engine.begin() as conn:
             def read_model_setup(sync):
-                versions = ['mt108_read_model_foundation']
+                versions = ['mt108_read_model_foundation', 'mt145_contributor_tabs']
                 if game_models:
                     versions.extend(('mt111_game_detail_sources', 'mt112_game_detail_dlc', 'mt113_game_dlc_cards'))
                 if contributor_models:
