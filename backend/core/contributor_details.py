@@ -650,6 +650,11 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     if resolved is None:
         return None
     entity, native, identities = resolved
+    # A catalogue entity already has a usable local identity and credits. Do
+    # not block first paint on the provider profile or career document build.
+    # Those enrichments can be picked up by the normal evidence worker while
+    # this request renders the saved projection.
+    local_first = bool(entity and kind != 'studio' and not games and not sharing and not prepared and not cursor)
     career, prepared_filters, prepared_anime = None, None, None
     prepared_game_counts = {}
     initial_key = None
@@ -663,7 +668,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             checked_key = True
             initial_key = (prefetched_tmdb_key if prefetched_tmdb_key is not _UNSET
                            else await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1))
-        can_build = not native or observed or entity is not None and not initial_key
+        can_build = not local_first and (not native or observed or entity is not None and not initial_key)
         if prepared is None and not cursor and can_build and await contributor_career.build(db, kind, identity, native):
             resolved, prepared, _ = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
                 include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision,
@@ -758,7 +763,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         provider_key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1)
     else:
         provider_key = None
-    if provider_key and needs_profile:
+    if provider_key and needs_profile and not local_first:
         try:
             async with asyncio.timeout(12):
                 profile = await (tmdb.get_company(native, api_key=provider_key) if kind == "studio" else (tmdb.get_person_profile if games else tmdb.get_person)(native, api_key=provider_key))
@@ -795,7 +800,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         await contributor_read_model.remember_person_profile(db, native, profile)
     if prepare_studio and profile and not prepared_profile and not sharing:
         await contributor_read_model.remember_company_profile(db, native, profile)
-    if use_career and not cursor and native and not prepared_profile and (profile or entity and career is None):
+    if use_career and not local_first and not cursor and native and not prepared_profile and (profile or entity and career is None):
         if await contributor_career.build(db, kind, entity.id if entity else None, native) and studio_pages:
             saved_pages = saved_pages or {}
         if profile and career is not None:
