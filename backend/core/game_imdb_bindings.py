@@ -532,6 +532,8 @@ class GameIMDbBindings:
                     .values(payload={},coverage={},expires_at=None,next_attempt_at=now(),lease_token=None,lease_until=None,
                         error_code=None,attempts=0).execution_options(synchronize_session=False))
             if mapping_changed:
+                from core.game_principal_queue import enqueue
+                await enqueue(db, [work_id])
                 from core.game_imdb_enrichment import retry_unmapped
                 await retry_unmapped(db,work_id)
                 stamp=now();version={'revision':uuid.uuid4().hex}

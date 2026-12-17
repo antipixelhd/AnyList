@@ -8,6 +8,7 @@ from sqlalchemy import DateTime, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from core.game_imdb_enrichment import now
+from core.game_imdb_snapshot import principal_fingerprint
 from core.game_search import normalized
 from core.game_title_match import spelling
 from models.game_mapping import GameMappingGeneration as Generation, GameMappingReference as Reference
@@ -36,6 +37,8 @@ async def write(factory, generation, records):
                 for size in range(1, min(100, len(word)) + 1)})
         fingerprint = hashlib.sha256(json.dumps(support, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
         stored = {'value': data, 'fingerprint': fingerprint}
+        if record['id'].startswith('tt'):
+            stored['principal_digest'] = principal_fingerprint(data)
         if (observed_at := record.get('observed_at')) is not None:
             stored['observed_at'] = observed_at.isoformat()
         rows.append(dict(generation=generation, native=record['id'], title=record['title'],

@@ -29,15 +29,12 @@ async def _run_script(script: Path, *args: str, timeout: float = 3600) -> bool:
 async def imdb_scheduler():
     scripts_dir = Path(__file__).resolve().parents[2] / 'scripts'
     import_script = scripts_dir / 'import_game_mapping_index.py'
-    principals_script = scripts_dir / 'run_game_imdb_detail_worker.py'
     await asyncio.sleep(60)
     while True:
         delay = 3600
         if not await _run_script(import_script, '--refresh-imdb', timeout=3600):
             logging.getLogger(__name__).warning('IMDb dataset refresh failed; previous snapshot retained')
         else:
-            if not await _run_script(principals_script, '--principals-only', '--once', timeout=1800):
-                logging.getLogger(__name__).warning('IMDb local principals refresh after dataset update failed')
             stamp = datetime.now(timezone.utc)
             tomorrow = (stamp + timedelta(days=1)).replace(hour=3, minute=0, second=0, microsecond=0)
             delay = (tomorrow - stamp).total_seconds()
@@ -48,6 +45,8 @@ async def scheduler():
     # Development preview databases are cloned from beta. One bulk download
     # per server is enough for the beta slots sharing this host.
     async with asyncio.TaskGroup() as tasks:
+        from core.game_principal_queue import scheduler as principal_scheduler
+        tasks.create_task(principal_scheduler())
         tasks.create_task(refresh_wikidata_index())
         if os.environ.get('PREVIEW_SLOT') == 'beta':
             tasks.create_task(imdb_scheduler())

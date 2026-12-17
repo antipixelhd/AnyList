@@ -1,7 +1,7 @@
 """Targeted evidence invalidation without rewriting reviewed or private state."""
 import uuid
 
-from sqlalchemy import String, and_, cast, func, or_, select, update
+from sqlalchemy import String, and_, cast, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import array, insert
 
 from core.game_imdb_enrichment import now
@@ -64,6 +64,8 @@ async def invalidate(db,keys=(),*,outdated=False,identity_ids=None):
     await db.execute(statement.on_conflict_do_update(constraint='uq_catalogue_snapshot',set_={
         'expires_at':None,'next_attempt_at':now(),
         'coverage':MetadataSnapshot.coverage.op('||')({'mapping_revalidation':marker})}))
+    from core import worker_signals
+    await worker_signals.notify(db, worker_signals.snapshot_topic('imdb', 'game_credit_job'), pg=True)
 
 
 async def invalidate_parents(db,keys=(),*,outdated=False,snapshot_ids=None,title_ids=()):
@@ -99,26 +101,53 @@ async def invalidate_deferred(db,keys):
 
 
 async def changed_generation(db, generation):
-    previous = await db.scalar(select(Generation.id).where(Generation.source == generation.source,
-        Generation.id != generation.id, Generation.published_at.is_not(None))
-        .order_by(Generation.published_at.desc()).limit(1))
-    # Read only identity claims, never the potentially large credit graph.
+    prior = (await db.execute(select(Generation.id, Generation.coverage).where(
+        Generation.source == generation.source, Generation.id != generation.id,
+        Generation.published_at.is_not(None)).order_by(Generation.published_at.desc()).limit(1))).first()
+    previous = prior.id if prior else None
+    credits = generation.source == 'imdb' and generation.coverage.get('principal_credits')
+    principals = literal(None, type_=String)
+    if credits:
+        # Legacy imports have no digest. Compare the ordered arrays in SQL on
+        # the transition, without transferring them or reprocessing every game.
+        principals = (Reference.data['principal_digest'].astext
+            if prior and prior.coverage.get('principal_digest') and generation.coverage.get('principal_digest')
+            else Reference.data['value']['principals'])
+
     claims=func.jsonb_build_object(*[part for prop in ('P345','P5794','P9043')
         for part in (prop,Reference.data['value']['claims'][prop])])
     mapping_record = Reference.native.startswith('tt') if generation.source == 'imdb' else True
-    new = select(Reference.native,Reference.names,Reference.imdb_ids,claims.label('claims'), Reference.data['fingerprint'].astext.label('fingerprint')).where(
+    new = select(Reference.native,Reference.names,Reference.imdb_ids,claims.label('claims'), Reference.data['fingerprint'].astext.label('fingerprint'),
+        principals.label('principals')).where(
         Reference.generation == generation.id, mapping_record).subquery()
-    old = select(Reference.native,Reference.names,Reference.imdb_ids, Reference.data['fingerprint'].astext.label('fingerprint')).where(
+    old = select(Reference.native,Reference.names,Reference.imdb_ids, Reference.data['fingerprint'].astext.label('fingerprint'),
+        principals.label('principals')).where(
         Reference.generation == previous, mapping_record).subquery()
     # A bounded cache rebuild is complete only for its retrieved scope. Eviction
     # or expiry is unknown evidence, not a provider deleting an identity claim.
     cached_scope=generation.source=='wikidata' and (generation.coverage or {}).get('scope')=='retrieved_game_evidence'
-    stream = await db.stream(select(func.coalesce(new.c.native, old.c.native),new.c.names,old.c.names,
+    mapping_changed = new.c.fingerprint.is_distinct_from(old.c.fingerprint)
+    credit_changed = literal(False)
+    if credits:
+        credit_changed = new.c.native.is_not(None) & (old.c.native.is_(None)
+            | new.c.principals.is_distinct_from(old.c.principals)
+            | literal(not prior or not prior.coverage.get('principal_credits')))
+    stream = await db.stream(select(mapping_changed, credit_changed,
+        func.coalesce(new.c.native, old.c.native),new.c.names,old.c.names,
         new.c.imdb_ids,old.c.imdb_ids,new.c.claims,old.c.native).select_from(
         new.join(old, new.c.native == old.c.native, full=True)).where(
-            new.c.fingerprint.is_distinct_from(old.c.fingerprint),
+            or_(mapping_changed, credit_changed),
             new.c.native.is_not(None) if cached_scope else True))
     async for batch in stream.partitions(500):
+        titles = [row[2] for row in batch if row[1]]
+        if titles:
+            from core.game_principal_queue import enqueue
+            await enqueue(db, await db.scalars(select(CatalogueIdentity.entity_id).where(
+                CatalogueIdentity.namespace == 'imdb.title', CatalogueIdentity.external_id.in_(titles),
+                func.coalesce(CatalogueIdentity.evidence['mapping_state'].astext, 'active') == 'active')))
+        batch = [row[2:] for row in batch if row[0]]
+        if not batch:
+            continue
         conditions=[]
         parent_keys=[];parent_titles=[]
         changed_names=set()
@@ -127,6 +156,8 @@ async def changed_generation(db, generation):
             keys=[f'{generation.source}:{native}']
             keys.extend(f'{generation.source}-name:{name}' for name in [*(new_names or []),*(old_names or [])])
             parent_keys.extend(keys)
+            if generation.source == 'imdb':
+                continue
             affected=CatalogueIdentity.evidence['dependencies'].op('?|')(array(sorted(set(keys))))
             if generation.source=='wikidata':
                 imdb_ids=sorted(set([*(new_imdb or []),*(old_imdb or [])]))
@@ -145,9 +176,13 @@ async def changed_generation(db, generation):
                     # proof. Other items/changed claims still invalidate it.
                     affected=affected & ~func.coalesce(unchanged,False)
             conditions.append(affected)
-        await invalidate(db,identity_ids=select(CatalogueIdentity.id).where(or_(*conditions)))
-        await invalidate_parents(db,parent_keys,title_ids=parent_titles)
-        await invalidate_deferred(db,parent_keys)
+        if generation.source == 'imdb':
+            # All changed title/name dependencies can share one index probe.
+            await invalidate(db, keys=parent_keys)
+        else:
+            await invalidate(db,identity_ids=select(CatalogueIdentity.id).where(or_(*conditions)))
+            await invalidate_parents(db,parent_keys,title_ids=parent_titles)
+            await invalidate_deferred(db,parent_keys)
         if generation.source == 'imdb' and changed_names:
             await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.provider == 'imdb',
                 MetadataSnapshot.kind == 'game_credit_job', MetadataSnapshot.coverage['state'].astext == 'unmapped',

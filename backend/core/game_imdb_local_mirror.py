@@ -685,7 +685,10 @@ async def _flush_bindings(sessions, batch: list[tuple[int, str, str, dict]], sta
             })
             stats[f'bound_{source}'] += 1
         if ident_rows:
-            await db.execute(insert(CatalogueIdentity).values(ident_rows).on_conflict_do_nothing())
+            from core.game_principal_queue import enqueue
+            inserted = await db.scalars(insert(CatalogueIdentity).values(ident_rows)
+                .on_conflict_do_nothing().returning(CatalogueIdentity.entity_id))
+            await enqueue(db, inserted)
             version = {'revision': uuid.uuid4().hex}
             await db.execute(
                 insert(MetadataSnapshot)
@@ -1470,7 +1473,10 @@ async def _recheck_binding(sessions, wid, title, mirror, refs, slugs, stats):
             stats['revalidated'] += 1
         coverage = dict(job.coverage)
         if not active:
-            coverage.pop('principal_generation', None)
+            from core.game_principal_queue import enqueue
+            await enqueue(db, [wid])
+            for key in ('principal_generation', 'principal_title', 'principal_fingerprint'):
+                coverage.pop(key, None)
         for key in ('mapping_revalidation', 'retry_mode', 'same_failure_count'):
             coverage.pop(key, None)
         job.coverage = {**coverage, 'state': 'mapped', 'mapping_complete': True, 'detail_pending': True}

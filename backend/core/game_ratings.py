@@ -264,8 +264,9 @@ class GameRatings:
                 MetadataSnapshot.kind==self.job,MetadataSnapshot.next_attempt_at<=now(),
                 or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
                 .order_by(MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(2)))
-        if ids:await asyncio.gather(*(self.run(work_id) for work_id in ids))
-        return bool(ids)
+        if not ids:return False
+        results = await asyncio.gather(*(self.run(work_id) for work_id in ids))
+        return any(result in ('ready', 'partial', 'unavailable') for result in results)
 
 
 async def scheduler():

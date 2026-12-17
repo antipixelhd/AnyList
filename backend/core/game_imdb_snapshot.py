@@ -1,4 +1,6 @@
 """Fresh, positive-only game evidence from the IMDb principal-credit dataset."""
+import hashlib
+import json
 from datetime import timedelta
 
 from sqlalchemy import Text, cast, func, select
@@ -11,6 +13,11 @@ from models.game_mapping import GameMappingGeneration
 DATASET = 'imdb_dataset'
 FALLBACK_ERRORS = frozenset({'forbidden', 'unavailable', 'timeout', 'rate_limited',
     'retry_pending', 'graphql_error', 'not_entitled'})
+
+
+def principal_fingerprint(value):
+    rows = json.dumps(value.get('principals', []), sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(rows.encode()).hexdigest()
 
 
 def credit_rows(credits, people):

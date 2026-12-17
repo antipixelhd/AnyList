@@ -183,7 +183,7 @@ async def import_jsonl(factory, source, path, *, observed_at=None, scope=None):
             row.observed_at=feed_stamp;await db.commit()
         await publish(factory, generation, {'complete': True, 'rows': count, 'aliases_complete': source == 'imdb',
             **({'scope': scope} if scope else {}),
-            **({'principal_credits': True} if principal_credits else {})})
+            **({'principal_credits': True, 'principal_digest': True} if principal_credits else {})})
         return {'generation': generation, 'rows': count}
     except BaseException:
         await discard(factory, generation)

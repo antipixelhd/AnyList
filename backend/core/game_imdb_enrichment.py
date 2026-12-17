@@ -33,6 +33,10 @@ _wakeups=WeakKeyDictionary()
 log=logging.getLogger(__name__)
 
 
+def principal_coverage(job):
+    return {k: v for k, v in (job.coverage or {}).items() if k.startswith('principal_')}
+
+
 def _wake_committed(_session):
     wake=_wakeups.get(asyncio.get_running_loop())
     if wake is not None:wake.set()
@@ -387,35 +391,48 @@ class GameIMDbEnrichment:
         async with self.sessions() as db:
             await catalogue.write_lock(db)
             job = await db.scalar(snapshot(JOB, work_id).with_for_update())
-            if not job or job.lease_token != token or (job.coverage or {}).get('principal_generation') == reference['generation']:
+            if not job or job.lease_token != token:
                 return
-            _, native, binding, _ = await context(db, work_id, participation=True)
-            if not binding or binding.external_id != title_id or (
-                    binding.evidence or {}).get('evidence_revision') != binding_revision:
-                if release_lease:
-                    job.lease_token = None
-                    job.lease_until = None
-                    await db.commit()
-                return
-            rows = reference['value'].get('principals', [])
-            doc, _ = credit_document(native, title_id, rows, generation=reference['generation'])
-            if doc['credits']:
-                from core.game_imdb_people import bridge_people
-                await bridge_people(db, doc['credits'])
-                await catalogue.ingest_document(db, doc, DATASET, project_screen_roles=False)
-            await db.execute(update(CatalogueCredit).where(
-                CatalogueCredit.work_id == work_id, CatalogueCredit.provider == DATASET,
-                CatalogueCredit.source_key.not_in([credit['source_key'] for credit in doc['credits']]),
-                CatalogueCredit.attributes['source_active'].as_boolean().is_distinct_from(False))
-                .values(attributes=CatalogueCredit.attributes.op('||')({'source_active': False}))
-                .execution_options(synchronize_session=False))
-            job.coverage = {**(job.coverage or {}), 'principal_generation': reference['generation']}
+            changed = await self.apply_principals(db, job, title_id, binding_revision, reference)
             if release_lease:
-                job.lease_token = None
-                job.lease_until = None
-            await db.commit()
-            from core.game_credit_updates import published
-            published(db.bind, work_id)
+                job.lease_token = job.lease_until = None
+            if changed or release_lease:
+                await db.commit()
+            if changed:
+                from core.game_credit_updates import published
+                published(db.bind, work_id)
+
+    async def apply_principals(self, db, job, title_id, binding_revision, reference):
+        # The catalogue lock serializes publication with generation swaps and remaps.
+        from core.game_imdb_snapshot import fresh_principal_generation, principal_fingerprint
+        if await db.scalar(fresh_principal_generation()) != reference['generation']:
+            return None
+        work_id = job.entity_id
+        _, native, binding, _ = await context(db, work_id, participation=True)
+        if not binding or binding.external_id != title_id or (
+                binding.evidence or {}).get('evidence_revision') != binding_revision or (
+                binding.evidence or {}).get('mapping_state', 'active') != 'active':
+            return None
+        fingerprint = principal_fingerprint(reference['value'])
+        coverage = job.coverage or {}
+        if (coverage.get('principal_title') == title_id
+                and coverage.get('principal_fingerprint') == fingerprint):
+            return False
+        rows = reference['value'].get('principals', [])
+        doc, _ = credit_document(native, title_id, rows, generation=reference['generation'])
+        if doc['credits']:
+            from core.game_imdb_people import bridge_people
+            await bridge_people(db, doc['credits'])
+            await catalogue.ingest_document(db, doc, DATASET, project_screen_roles=False)
+        await db.execute(update(CatalogueCredit).where(
+            CatalogueCredit.work_id == work_id, CatalogueCredit.provider == DATASET,
+            CatalogueCredit.source_key.not_in([credit['source_key'] for credit in doc['credits']]),
+            CatalogueCredit.attributes['source_active'].as_boolean().is_distinct_from(False))
+            .values(attributes=CatalogueCredit.attributes.op('||')({'source_active': False}))
+            .execution_options(synchronize_session=False))
+        job.coverage = {**(job.coverage or {}), 'principal_generation': reference['generation'],
+                        'principal_fingerprint': fingerprint, 'principal_title': title_id}
+        return True
 
     async def publish(self,work_id,token,state,page):
         async with self.sessions() as db:
@@ -518,8 +535,7 @@ class GameIMDbEnrichment:
             job.payload=dict(state)
             job.coverage=retain_demand(job,{**{key:state.get(key) for key in ('state','complete','received','total')},
                 'mapping_revalidation':state.get('_mapping_request'),
-                **({'principal_generation': job.coverage['principal_generation']}
-                    if (job.coverage or {}).get('principal_generation') else {}),
+                **principal_coverage(job),
                 **({'release_watch':True} if state.get('release_watch') else {})})
             job.fetched_at=now()
             job.error_code=None
@@ -546,8 +562,7 @@ class GameIMDbEnrichment:
                 job.payload=dict(state)
                 job.coverage=retain_demand(job,{**{key:state.get(key) for key in ('state','complete','received','total')},
                     'mapping_revalidation':state.get('_mapping_request'),
-                    **({'principal_generation': job.coverage['principal_generation']}
-                        if (job.coverage or {}).get('principal_generation') else {})})
+                    **principal_coverage(job)})
                 job.lease_token=job.lease_until=None
                 job.next_attempt_at=now()
                 await db.commit()
@@ -667,11 +682,12 @@ class GameIMDbEnrichment:
                         & has_title(MetadataSnapshot.entity_id)))
                     .order_by(MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(1)))
         if ids:
-            try:await asyncio.gather(*(self.run(work_id) for work_id in ids))
+            try:results = await asyncio.gather(*(self.run(work_id) for work_id in ids))
             except asyncio.CancelledError:
                 if asyncio.current_task().cancelling():raise
                 return False  # Automatic provider admission yielded to a viewer.
-        return bool(ids)
+            return any(result not in ('busy', 'cached', 'superseded', 'retry') for result in results)
+        return False
 
 
 async def scheduler():

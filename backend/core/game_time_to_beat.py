@@ -229,14 +229,15 @@ class GameTimeToBeat:
     async def tick(self):
         from core.local_authority import is_local
         if is_local('igdb'):
-            return
+            return False
         async with self.sessions() as db:
             ids=list(await db.scalars(select(MetadataSnapshot.entity_id).where(MetadataSnapshot.provider=='igdb',
                 MetadataSnapshot.kind==JOB,MetadataSnapshot.next_attempt_at<=now(),
                 or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
                 .order_by(MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(2)))
-        if ids:await asyncio.gather(*(self.run(work_id) for work_id in ids))
-        return bool(ids)
+        if not ids:return False
+        results = await asyncio.gather(*(self.run(work_id) for work_id in ids))
+        return any(result in ('ready', 'partial', 'unavailable') for result in results)
 
 
 async def scheduler():

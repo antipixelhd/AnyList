@@ -33,6 +33,71 @@ def page(rows,total,more=False,cursor=None):
 
 @unittest.skipUnless(fixture.URL,'Requires explicit disposable catalogue PostgreSQL')
 class IMDbEnrichmentTests(unittest.IsolatedAsyncioTestCase):
+    async def publish_dataset(self, rows, title='Local title', native='tt123'):
+        from core import game_mapping_index as index
+        generation = await index.begin(self.Session, 'imdb')
+        data = dict(id=native, title=title, principals=rows)
+        await index.write(self.Session, generation, [dict(**data, data=data, imdb_ids=[native])])
+        await index.publish(self.Session, generation, {'complete': True, 'principal_credits': True, 'principal_digest': True, 'rows': 1})
+        return generation
+
+    async def test_principal_queue_only_updates_changed_cast(self):
+        from core import game_principal_queue as queue
+        from core.game_imdb_snapshot import DATASET
+
+        async def active():
+            async with self.Session() as db:
+                return list(await db.scalars(select(CatalogueCredit.source_key).where(
+                    CatalogueCredit.provider == DATASET,
+                    CatalogueCredit.attributes['source_active'].as_boolean().is_distinct_from(False))))
+
+        await self.publish_dataset([actor('nm1')])
+        self.assertEqual(await queue.drain(self.service), 1)
+        first = await active()
+        self.assertEqual(len(first), 1)
+        await self.publish_dataset([actor('nm1')], 'Renamed')
+        statements = []
+        def record(conn, cursor, statement, *args):
+            statements.append(statement)
+        event.listen(self.engine.sync_engine, 'before_cursor_execute', record)
+        try:
+            self.assertEqual(await queue.drain(self.service), 0)
+        finally:
+            event.remove(self.engine.sync_engine, 'before_cursor_execute', record)
+        self.assertEqual(len(statements), 1)
+        self.assertNotIn('catalogue_identities', statements[0])
+        self.assertEqual(await queue.recover(self.Session), 0)
+        await self.publish_dataset([actor('nm2')], 'Renamed')
+        self.assertEqual(await queue.drain(self.service), 1)
+        self.assertNotEqual(first, await active())
+        await self.publish_dataset([], 'Renamed')
+        self.assertEqual(await queue.drain(self.service), 1)
+        self.assertEqual(await active(), [])
+        self.source.credits.assert_not_awaited()
+
+    async def test_principal_queue_recovers_lease_and_remap(self):
+        from core import game_principal_queue as queue
+        await self.publish_dataset([actor('nm1')], native='tt456')
+        async with self.Session.begin() as db:
+            binding = await db.scalar(select(CatalogueIdentity).where(CatalogueIdentity.namespace=='imdb.title'))
+            binding.external_id = 'tt456'
+            job = await db.scalar(snapshot(JOB, self.work_id))
+            job.lease_until = now() + timedelta(minutes=2)
+            job.lease_token = 'foreground'
+        self.assertEqual(await queue.recover(self.Session), 1)
+        self.assertEqual(await queue.recover(self.Session), 0)
+        self.assertEqual(await queue.drain(self.service), 0)
+        async with self.Session.begin() as db:
+            job = await db.scalar(snapshot(JOB, self.work_id))
+            self.assertEqual(job.lease_token, 'foreground')
+            job.lease_token = job.lease_until = None
+            await queue.enqueue(db, [self.work_id, self.work_id])
+        self.assertEqual(await queue.drain(self.service), 1)
+        async with self.Session() as db:
+            job = await db.scalar(snapshot(JOB, self.work_id))
+            self.assertEqual(job.coverage['principal_title'], 'tt456')
+        self.assertEqual(await queue.drain(self.service), 0)
+
     async def test_dataset_import_recovers_forbidden_game_credits_and_prefers_live_credits(self):
         from core.game_imdb_snapshot import people_samples, title_reference, title_with_fallback
         from core.game_imdb_source import IMDbGameSource

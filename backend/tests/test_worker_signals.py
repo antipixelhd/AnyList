@@ -66,6 +66,21 @@ class WorkerSignalsTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SchedulerOptimizationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_blocked_batches_do_not_immediately_rescan(self):
+        from core.game_ratings import GameRatings
+        from core.game_time_to_beat import GameTimeToBeat
+        from unittest.mock import MagicMock
+        factory = MagicMock()
+        db = factory.return_value.__aenter__.return_value
+        db.scalars = AsyncMock(return_value=[1, 2])
+        with patch('core.local_authority.is_local', return_value=False):
+            for service in (GameRatings(factory), GameTimeToBeat(factory)):
+                for pair in [('busy', 'cached'), ('superseded', 'retry'), ('busy', 'busy')]:
+                    service.run = AsyncMock(side_effect=pair)
+                    self.assertFalse(await service.tick())
+                service.run = AsyncMock(side_effect=['busy', 'ready'])
+                self.assertTrue(await service.tick())
+
     async def test_game_mapping_scheduler_has_no_polling_status_reporter(self):
         self.assertFalse(hasattr(game_mapping_scheduler, "mapping_status_reporter"))
 
