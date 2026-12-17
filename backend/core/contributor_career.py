@@ -382,8 +382,9 @@ async def build(db, kind, entity_id, native):
                              .label(field) for field in ('cast', 'crew'))]
             saved = (await conn.execute(select(*columns).where(observation(kind, native)))).one_or_none() if native else None
             profile = saved.profile if saved else None
-            if native and not profile and (not saved or entity_id is None):
-                # First verification uses the existing foreground fallback and worker.
+            if native and not profile and entity_id is None:
+                # Provider-only routes still need a verified profile. A
+                # canonical catalogue entity can publish from local credits.
                 return False
             entity = await conn.get(CatalogueEntity, entity_id) if entity_id is not None else None
             if entity_id is not None and not entity:

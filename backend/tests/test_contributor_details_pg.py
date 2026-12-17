@@ -652,16 +652,17 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                    'biography': 'Saved biography', 'profile_path': None, 'combined_credits': {
                        'cast': [{'id': 1711, 'title': 'First film', 'media_type': 'movie'}], 'crew': []}}
         self.key_mock.return_value = 'fixture-provider'
-        with (
-            patch('core.contributor_details.tmdb.get_person', AsyncMock(return_value=profile)) as fetch,
-            patch('core.contributor_career.build', AsyncMock(side_effect=AssertionError('Cold profile has no source to build'))),
-        ):
+        with patch('core.contributor_details.tmdb.get_person', AsyncMock(return_value=profile)) as fetch:
             initial = await self.request('person', 'tmdb:711')
             fetch.assert_awaited_once()
         self.assertEqual(initial.status_code, 200, initial.text)
         self.assertEqual(initial.json()['description'], 'Saved biography')
         self.assertIsNone(initial.json()['image'])
         self.assertTrue(initial.json()['key'].startswith('catalogue:'))
+        async with self.Session() as db:
+            from core.read_models import DocumentKey, read_document
+            prepared = await read_document(db, DocumentKey('screen_contributor', str(initial.json()['key'].removeprefix('catalogue:')), 'credits', 1), allow_stale=False)
+            self.assertIsNotNone(prepared)
         self.key_mock.reset_mock()
         with patch('core.contributor_details.tmdb.get_person', AsyncMock(side_effect=RuntimeError)) as fetch:
             repeated = await self.request('person', initial.json()['key'])

@@ -640,9 +640,12 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     prepared_game_counts = {}
     if use_career and (entity or native):
         identity = entity.id if entity else None
-        # A native career without any provider observation cannot be built
-        # yet. Let the normal cold path acquire or queue that observation.
-        if prepared is None and not cursor and (not native or observed) and await contributor_career.build(db, kind, identity, native):
+        # Canonical catalogue entities have enough local identity and credit
+        # evidence to publish their career without waiting for a provider
+        # profile. Provider-only routes still require the observed profile
+        # before the read-model builder can publish a durable document.
+        can_build = (not native or observed or entity is not None)
+        if prepared is None and not cursor and can_build and await contributor_career.build(db, kind, identity, native):
             resolved, prepared, _ = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
                 include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision)
             if resolved is None:
@@ -767,7 +770,11 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         await contributor_read_model.remember_person_profile(db, native, profile)
     if prepare_studio and profile and not prepared_profile and not sharing:
         await contributor_read_model.remember_company_profile(db, native, profile)
-        if studio_pages and career is None and await contributor_career.build(db, kind, entity.id if entity else None, native):
+    # A provider-only first visit now has the verified profile needed by the
+    # career builder. Publish its durable projection before returning so the
+    # next visit can use the narrow read-model query immediately.
+    if use_career and career is None and profile and not sharing and not cursor and (entity or native):
+        if await contributor_career.build(db, kind, entity.id if entity else None, native) and studio_pages:
             saved_pages = {}
     remote = []
     if kind != 'studio' and not games and career is None:
