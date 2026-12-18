@@ -3,11 +3,13 @@ import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import case, cast, func, select
+from sqlalchemy import case, cast, delete, func, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy.orm import undefer
 
 from core.steam import SteamError
 from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
+from models.games import GameAchievement, GameAchievementUnlock
 from models.steam import SteamConnection, SteamPlayerGame
 
 PUBLIC_KIND = 'steam_import_app'
@@ -22,6 +24,32 @@ def player_achievement_flags(user_id, app):
         cache.user_id == user_id, cache.app_id == app, cache.achievement_flags.is_not(None),
         connection.imported.is_(True), connection.sync_achievements.is_(True),
         connection.selection.contains([app])).scalar_subquery()
+
+
+async def sync_cached_unlocks(db, user_id, steam_id, work_id, app):
+    """Project the current private Steam flags into the editable unlock rows."""
+    connection = await db.scalar(select(SteamConnection).where(
+        SteamConnection.user_id == user_id, SteamConnection.steam_id == steam_id,
+        SteamConnection.imported.is_(True), SteamConnection.sync_achievements.is_(True),
+        SteamConnection.selection.contains([app])))
+    if connection is None:
+        return
+    cache = await db.scalar(select(SteamPlayerGame).where(
+        SteamPlayerGame.user_id == user_id, SteamPlayerGame.steam_id == steam_id,
+        SteamPlayerGame.app_id == app).options(undefer(SteamPlayerGame.achievement_flags)).with_for_update())
+    flags = getattr(cache, 'achievement_flags', None) if cache else None
+    definitions = list(await db.scalars(select(GameAchievement).where(
+        GameAchievement.work_id == work_id, GameAchievement.app_id == app,
+        GameAchievement.active.is_(True))))
+    if not definitions or not isinstance(flags, dict):
+        return
+    await db.execute(delete(GameAchievementUnlock).where(
+        GameAchievementUnlock.user_id == user_id, GameAchievementUnlock.work_id == work_id,
+        GameAchievementUnlock.source == 'steam',
+        GameAchievementUnlock.achievement_id.in_([row.id for row in definitions])))
+    unlocked = {row.api_name for row in definitions if flags.get(row.api_name) == 1}
+    db.add_all([GameAchievementUnlock(user_id=user_id, work_id=work_id,
+        achievement_id=row.id, source='steam') for row in definitions if row.api_name in unlocked])
 
 
 def now():

@@ -250,10 +250,10 @@ async def apply_achievements(db, entity, row, patch):
                 GameAchievement.work_id == entity.id, GameAchievement.active.is_(True),GameAchievement.id.in_(selected)))).all())
             if selected != valid:
                 raise HTTPException(422, 'Achievements must belong to this game')
-            # Future imported evidence is not discarded by a manual mode switch.
+            # An explicit editor selection is authoritative until the next Steam sync.
             await db.execute(delete(GameAchievementUnlock).where(
                 GameAchievementUnlock.user_id == row.user_id, GameAchievementUnlock.work_id == entity.id,
-                GameAchievementUnlock.source == 'manual', GameAchievementUnlock.achievement_id.not_in(selected),
+                GameAchievementUnlock.source.in_(['manual', 'steam']), GameAchievementUnlock.achievement_id.not_in(selected),
                 GameAchievementUnlock.achievement_id.in_(select(GameAchievement.id).where(GameAchievement.active.is_(True)))))
             existing = set((await db.scalars(select(GameAchievementUnlock.achievement_id).where(
                 GameAchievementUnlock.user_id == row.user_id, GameAchievementUnlock.work_id == entity.id))).all())
@@ -267,7 +267,7 @@ async def apply_achievements(db, entity, row, patch):
                 raise HTTPException(422, 'Achievements must belong to this game')
             await db.execute(delete(GameAchievementUnlock).where(
                 GameAchievementUnlock.user_id == row.user_id, GameAchievementUnlock.work_id == entity.id,
-                GameAchievementUnlock.source == 'manual', GameAchievementUnlock.achievement_id.in_([
+                GameAchievementUnlock.source.in_(['manual', 'steam']), GameAchievementUnlock.achievement_id.in_([
                     identifier for identifier, selected in updates.items() if not selected])))
             existing = set((await db.scalars(select(GameAchievementUnlock.achievement_id).where(
                 GameAchievementUnlock.user_id == row.user_id, GameAchievementUnlock.work_id == entity.id))).all())

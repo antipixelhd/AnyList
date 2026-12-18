@@ -376,6 +376,9 @@ async def apply_games(db, state, library, selected, *, initial=False, add_apps=N
                 **({'playtime_minutes': max(priors[app].get('playtime_minutes', 0), game['playtime_minutes'])} if state.sync_playtime else {}),
                 **({'achievement_count': game['achievement_count']} if state.sync_achievements and game.get('achievement_count') is not None else {}),
                 **({'achievement_checked_at': game['achievement_checked_at']} if game.get('achievement_checked_at') else {})}
+        if state.sync_achievements:
+            for game in games:
+                await steam_cache.sync_cached_unlocks(db, state.user_id, state.steam_id, work.id, game['app_id'])
     state.checkpoints = checkpoints
     from core.list_categories import restore_populated
     await restore_populated(db, state.user_id)

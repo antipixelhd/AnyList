@@ -49,7 +49,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
     status.hidden=header.hidden||!status.textContent;
   };
   const state=()=>title?.entry?.achievements||title?.game_state?.achievements||{};
-  const completed=(row:AchievementRow)=>row.steam_unlocked ?? (state().mode==='targeted'?row.unlocked:null);
+  const completed=(row:AchievementRow)=>state().mode==='targeted'?row.unlocked:(row.steam_unlocked ?? row.unlocked);
   const visible=()=>tab.getAttribute('aria-selected')==='true';
   const paint=()=>{
     const summary={...state(),...(catalogue?.total!=null?{total:catalogue.total}: {})};

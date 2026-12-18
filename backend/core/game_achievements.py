@@ -14,7 +14,8 @@ from core.game_tracking import achievement_metadata
 from core.game_types import capabilities
 from core.steam_cache import PUBLIC_KIND
 from models.catalogue import MetadataSnapshot
-from models.games import GameAchievement
+from models.games import GameAchievement, GameEntry
+from models.steam import SteamConnection
 
 JOB='game_achievement_job'
 PREFIX='game_achievement_'
@@ -127,6 +128,15 @@ class GameAchievements(GameRatings):
                 if len(updated.all())!=len(batch):raise catalogue.IdentityConflict('Achievement belongs to a different game')
             await db.execute(update(GameAchievement).where(GameAchievement.work_id==work.id,
                 GameAchievement.app_id==app,GameAchievement.api_name!=all_(cast(names,ARRAY(Text)))).values(active=False))
+            # Definitions can arrive after the player's cached Steam response.
+            # Project those flags now so the editable state is immediately complete.
+            from core.steam_cache import sync_cached_unlocks
+            owners = await db.execute(select(SteamConnection.user_id, SteamConnection.steam_id).join(
+                GameEntry, GameEntry.user_id == SteamConnection.user_id).where(
+                GameEntry.work_id == work.id, SteamConnection.imported.is_(True),
+                SteamConnection.sync_achievements.is_(True), SteamConnection.selection.contains([app])))
+            for user_id, steam_id in owners:
+                await sync_cached_unlocks(db, user_id, steam_id, work.id, app)
         records=list(await db.scalars(select(MetadataSnapshot).where(
             MetadataSnapshot.provider=='steam',MetadataSnapshot.entity_id==work.id,
             MetadataSnapshot.kind.in_((PREFIX+'globals',PREFIX+'schema')),
