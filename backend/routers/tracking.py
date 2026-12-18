@@ -1114,6 +1114,7 @@ async def contributor_details(
     source: Literal['', 'local', 'provider'] = '',
     role: PersonCreditRole | None = None,
     include_tab_snapshot: bool = False,
+    defer_cold: bool = False,
     category_candidates: bool = False,
     membership_revision: Annotated[str | None, Query(pattern=r'^[0-9]{1,19}:[0-9]{1,19}:[0-9]{1,19}:[01]$')] = None,
 ) -> ContributorPage:
@@ -1121,11 +1122,11 @@ async def contributor_details(
     return await read_contributor_details(db, viewer, kind, contributor_key, media_type=media_type, list_scope=list_scope,
         status=status, page=page, cursor=cursor, source=source, role=role,
         include_tab_snapshot=include_tab_snapshot, category_candidates=category_candidates,
-        membership_revision=membership_revision)
+        membership_revision=membership_revision, defer_cold=defer_cold)
 
 
 async def read_contributor_details(db, viewer, kind, contributor_key, **options) -> ContributorPage:
-    from core.contributor_details import contributor_page
+    from core.contributor_details import ContributorCold, contributor_page
     from core.game_contributor_works import GameWorksChanged
 
     await catalog_access(db, viewer)
@@ -1135,6 +1136,8 @@ async def read_contributor_details(db, viewer, kind, contributor_key, **options)
         raise HTTPException(401, 'Sign in to filter your list')
     try:
         result = await contributor_page(db, viewer, kind=kind, key=contributor_key, **options)
+    except ContributorCold:
+        raise HTTPException(202, 'Preparation required', headers={'Cache-Control': 'private, no-store'}) from None
     except GameWorksChanged:
         raise HTTPException(409, 'Game works changed. Refresh the works to continue.') from None
     except ValueError:

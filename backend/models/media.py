@@ -80,7 +80,7 @@ Index('idx_media_imdb_rank', Media.media_type, ImdbRank(Media.tmdb_data).asc().n
 
 
 def _sync_media_is_anime(_mapper, _connection, target: Media) -> None:
-    if target.media_type not in (MediaType.movie, MediaType.series) or not target.tmdb_data:
+    if target.media_type not in (MediaType.movie, MediaType.series) or not isinstance(target.tmdb_data, dict):
         target.is_anime = False
         return
     from core.tracking_projection import is_anime_data

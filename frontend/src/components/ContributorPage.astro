@@ -3,6 +3,7 @@ import Tracker from '../layouts/Tracker.astro';
 import Icon from './Icon.astro';
 import ImageLightbox from './ImageLightbox.astro';
 import BrowseCard from './BrowseCard.astro';
+import BrowseSkeleton from './BrowseSkeleton.astro';
 import LocalDateTime from './LocalDateTime.astro';
 import { tracker, artwork, TrackerRequestError } from '../lib/tracker';
 import { metadataKey } from '../lib/catalogue-key';
@@ -17,6 +18,10 @@ import '../styles/detail-background.css';
 import '../styles/contributor-details.css';
 interface Props { kind: 'actor' | 'person' | 'studio' }
 const { kind } = Astro.props;
+const panel = Astro.request.headers.get('X-Contributor-Panel') === '1';
+const complete = new URL(Astro.url);
+complete.searchParams.set('complete_contributor','1');
+const deferCold = !panel && !Astro.url.searchParams.has('complete_contributor');
 const key = metadataKey(Astro.params.id);
 const signedIn = !!Astro.locals.user;
 const params = initialContributorParams(Astro.url.searchParams, signedIn, kind);
@@ -31,7 +36,8 @@ const loadPage=(query:URLSearchParams):Promise<ContributorPage>=>{
   const initialParams=new URLSearchParams(query);
   initialParams.set('include_tab_snapshot','true');
   if (initialParams.get('media_type') !== 'game') initialParams.set('category_candidates', 'true');
-  return tracker(`${endpoint}?${initialParams}`,Astro.locals.token).then(filterContributorCategories);
+  if (deferCold) initialParams.set('defer_cold','true');
+  return tracker(`${endpoint}?${initialParams}`,Astro.locals.token,deferCold).then(filterContributorCategories);
 };
 Astro.response.headers.set('Cache-Control', 'private, no-store');
 let data: ContributorPage | null = null, error = '';
@@ -42,7 +48,12 @@ try {
     if (!preloaded.data) throw new TrackerRequestError(preloaded.status_code);
     data = filterContributorCategories(preloaded.data);
   } else data = await loadPage(params);
-} catch (cause) { error = cause instanceof Error ? cause.message : 'Unable to load this page.'; Astro.response.status = error === 'Not found.' ? 404 : 503; }
+} catch (cause) {
+  if (!(deferCold && cause instanceof TrackerRequestError && cause.status === 202)) {
+    error = cause instanceof Error ? cause.message : 'Unable to load this page.';
+    Astro.response.status = error === 'Not found.' ? 404 : 503;
+  }
+}
 if (data && !hasMediaChoice && params.get('media_type')!=='game' && domains.show_games && !data.works.length &&
     !params.has('cursor') && !params.has('page') && !params.has('source')) {
   const gameRole=data.kind==='studio'?undefined:defaultContributorGameRole(data.tab_roles,data.kind,!!explicitRole);
@@ -98,7 +109,21 @@ const listLink = new URLSearchParams(params);
 listLink.delete('cursor'); listLink.delete('page'); listLink.delete('source');
 listLink.set('list_scope','in'); listLink.set('view',view);
 ---
-<Tracker title={data?.name || (kind === 'studio' ? 'Studio' : 'Person')} shareDescription={data?.primary_label || data?.roles.join(' · ')} preloadBodyFonts predictionArtwork={[portrait,banner.src].filter(Boolean)} requiresGamesAccess={games}>
+<Tracker contributorPanel={panel} title={data?.name || (kind === 'studio' ? 'Studio' : 'Person')} shareDescription={data?.primary_label || data?.roles.join(' · ')} preloadBodyFonts predictionArtwork={[portrait,banner.src].filter(Boolean)} requiresGamesAccess={games}>
+  {!data && !error && <section class="contributor-page" data-contributor-shell aria-busy="true" aria-label={isPerson?'Loading person':'Loading studio'}>
+    <div class="contributor-banner" aria-hidden="true"></div>
+    <div class="page-width contributor-layout">
+      <aside class:list={['contributor-sidebar',{'is-studio':!isPerson}]} aria-hidden="true"><div class="contributor-portrait"></div></aside>
+      <div class="contributor-main">
+        <div class="contributor-heading browse-skeleton" aria-hidden="true">
+          <span class="skeleton-block"></span><span class="skeleton-block"></span><span class="skeleton-block"></span><span class="skeleton-block"></span>
+        </div>
+        <div class="browse-grid browse-skeletons" aria-hidden="true">{Array.from({length:6},()=> <BrowseSkeleton />)}</div>
+        <p role="alert" hidden>Unable to load details. <button class="button-secondary" type="button">Try again</button></p>
+        <noscript><a href={complete.pathname+complete.search}>Load details</a></noscript>
+      </div>
+    </div>
+  </section>}
   {data ? <article class:list={['contributor-page', {'is-person':kind !== 'studio'}]} data-contributor-page data-view={view} data-media-type={media} data-contributor-query={params.toString()} data-endpoint={endpoint}>
     <div class:list={['contributor-banner', {'is-logo':banner.isLogo}]} aria-hidden="true"><img src={banner.src||undefined} hidden={!banner.src} alt="" fetchpriority="high" data-contributor-banner />{kind !== 'studio' && <div class="contributor-banner-shade"></div>}</div>
     <div class="page-width contributor-layout">
@@ -149,15 +174,18 @@ listLink.set('list_scope','in'); listLink.set('view',view);
     </div>
     <ImageLightbox id="contributor-image-viewer" gallery imageKind={kind==='studio'?'logo':undefined}/>
     <script type="application/json" data-contributor-data set:html={JSON.stringify(data).replaceAll('<','\\u003c')} />
-  </article> : <div class="page-width contributor-error"><h1>{kind === 'studio' ? 'Studio' : 'Person'}</h1><p role="alert">{error}</p><a href="/browse">Browse titles</a></div>}
+  </article> : error && <div class="page-width contributor-error"><h1>{kind === 'studio' ? 'Studio' : 'Person'}</h1><p role="alert">{error}</p><a href="/browse">Browse titles</a></div>}
 </Tracker>
 <script>
   import { initializeContributorPage } from '../lib/contributor-page';
+  import { loadContributorPanel } from '../lib/contributor-panel';
   let controller: AbortController | undefined;
   document.addEventListener('astro:page-load', () => {
     controller?.abort(); controller = new AbortController();
     const root = document.querySelector<HTMLElement>('[data-contributor-page]');
     if (root) initializeContributorPage(root, controller.signal);
+    const shell = document.querySelector<HTMLElement>('[data-contributor-shell]');
+    if (shell) loadContributorPanel(shell, controller.signal, initializeContributorPage);
   });
   document.addEventListener('astro:before-swap', () => controller?.abort());
 </script>

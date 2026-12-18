@@ -15,12 +15,12 @@ export function trackerFailure(cause:unknown) {
     status:cause instanceof TrackerRequestError&&[401,403,404].includes(cause.status)?cause.status:503};
 }
 
-export async function tracker(path: string, token?: string) {
+export async function tracker(path: string, token?: string, deferCold = false) {
   const port = process.env.BACKEND_PORT ?? '7331';
   const response = await fetch(`http://127.0.0.1:${port}/tracking/${path}`, {
     headers: token ? {Authorization: `Bearer ${token}`} : {},
   });
-  if (!response.ok) throw new TrackerRequestError(response.status);
+  if (!response.ok || (deferCold && response.status === 202)) throw new TrackerRequestError(response.status);
   return response.json();
 }
 

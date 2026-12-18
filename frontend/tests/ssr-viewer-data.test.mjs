@@ -188,9 +188,12 @@ test('signed-in contributor pages use one combined response with route-specific 
   ]){
     const url=new URL(path,'https://example.test');
     const result=await resolveViewerContext(auth,'contributor-fixture',{url,pathname:url.pathname,isStaticAsset:false,reload});
-    assert.deepEqual(calls.shift(),[kind,key,params,revision]);
+    assert.deepEqual(calls.shift(),[kind,key,{...params,defer_cold:'true'},revision]);
     assert.deepEqual(result.pageContext.contributor.data,{key});
   }
+  const url=new URL('https://example.test/person/catalogue:77?role=staff');
+  await resolveViewerContext(auth,'contributor-fixture',{url,pathname:url.pathname,isStaticAsset:false,completeContributor:true});
+  assert.deepEqual(calls.shift()[2],{role:'staff'});
 });
 
 test('a rejected detail session skips fallback while an unavailable combined route can use normal delivery',async()=>{

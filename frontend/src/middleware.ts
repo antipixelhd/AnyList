@@ -192,6 +192,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
       // Verify token and get user info
       const {user,pageContext} = await resolveViewerContext(api.auth, token, {
         pathname, url: context.url, isStaticAsset, profilePanel: context.locals.profilePanel,
+        completeContributor: context.request.headers.get('X-Contributor-Panel') === '1' || context.url.searchParams.has('complete_contributor'),
         reload: /(?:^|,)\s*(?:no-cache|max-age=0)(?:\s*,|\s*$)/i.test(context.request.headers.get('Cache-Control') || ''),
         deviceCountry: streamingCountry(context.cookies.get(DEVICE_COUNTRY_COOKIE)?.value),
       });

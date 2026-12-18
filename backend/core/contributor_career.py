@@ -68,6 +68,12 @@ def members(kind, entity_id, native):
     return inputs.person_member_ids(entity_id) if entity_id is not None else select(CatalogueEntity.id).where(False)
 
 
+def page_profile(kind, content):
+    # Company profiles refresh independently of studio credits. The same
+    # query already joins the compact verified company evidence for expiry.
+    return ContributorEvidence.payload['company_profile'] if kind == 'studio' else content['profile']
+
+
 def observation(kind, native):
     key = evidence.company_profile_key(native)[0] if kind == 'studio' else evidence.evidence_key('person', native, {}, True)[0]
     return and_(ContributorEvidence.kind == key[0], ContributorEvidence.native_id == key[1],
@@ -405,7 +411,7 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
     views = content['views']
     if selected:
         views = func.jsonb_build_object(selected, views[selected], type_=JSONB)
-    fields = ['views', views, 'counts', content['counts'], 'profile', content['profile'], 'legacy', content['legacy']]
+    fields = ['views', views, 'counts', content['counts'], 'profile', page_profile(kind, content), 'legacy', content['legacy']]
     if check_membership:
         current_membership = screen_membership.is_current(bindparam('viewer_id', type_=BigInteger),
             settings.show_anime, bindparam('membership_revision', type_=String))
@@ -542,7 +548,7 @@ def attach_contributor_read(query, kind: str, route_key: str, viewer_id: int, *,
     views = content['views']
     if selected:
         views = func.jsonb_build_object(selected, views[selected], type_=JSONB)
-    fields = ['views', views, 'counts', content['counts'], 'profile', content['profile'], 'legacy', content['legacy']]
+    fields = ['views', views, 'counts', content['counts'], 'profile', page_profile(kind, content), 'legacy', content['legacy']]
     if not include_studio_pages:
         from core.tracking_editor import editor_library_available
 
@@ -780,11 +786,12 @@ async def build(db, kind, entity_id, native):
                 sources.add(read_models.Source('career_legacy_studio' if studio else 'career_legacy_person', nid))
                 if studio:
                     sources.add(read_models.Source('career_title_id_tmdb_company', nid))
-            if native is not None:
-                sources.add(read_models.Source(f'career_evidence_{kind}', native))
-                if not studio:
-                    sources.add(read_models.Source('career_person_media', native))
-                    sources.add(read_models.Source('career_appearances', native))
+            if native is not None and not studio:
+                # Only person evidence contains career rows. Studio evidence
+                # is a separate tab/discovery sample, not the company profile.
+                sources.add(read_models.Source('career_evidence_person', native))
+                sources.add(read_models.Source('career_person_media', native))
+                sources.add(read_models.Source('career_appearances', native))
             dependencies = await read_models.observe_sources(conn, sources)
             views, membership_unbound, membership_empty = {}, {}, {}
             show_anime = await conn.scalar(select(GlobalSettings.show_anime).where(GlobalSettings.id == 1))

@@ -13,7 +13,7 @@ from models.catalogue import MetadataSnapshot as Snapshot
 SEASON = 'episode_season'
 INDEX = 'episode_season_index'
 CURSOR = 'episode_season_cursor'
-REVISION = 'episode_revision'
+REVISION = 'season_archive_revision'
 
 
 def staff_job(job):
@@ -103,8 +103,10 @@ async def publish(db, records):
         # Invalidate prepared careers without reading every season on each visit.
         changed = {r['external_id'].split(':')[0] for r in records if r['kind'] in (SEASON, INDEX)}
         if changed:
+            # The career invalidation trigger watches coverage, not fetched_at.
+            stamp = datetime.now(timezone.utc).replace(tzinfo=None)
             await publish(db, [dict(provider='tmdb', kind=REVISION, external_id=key, payload={},
-                coverage={}, fetched_at=datetime.now(timezone.utc).replace(tzinfo=None)) for key in sorted(changed)])
+                coverage={'revision': stamp.isoformat()}, fetched_at=stamp) for key in sorted(changed)])
 
 
 async def series_header(db, native):

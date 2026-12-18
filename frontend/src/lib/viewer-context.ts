@@ -8,7 +8,7 @@ import type {PageContext, ViewerContextResponse} from './api';
 
 type ViewerAuth = Pick<typeof import('./api').api.auth, 'me' | 'pageContext' | 'statisticsPageContext'> &
   Partial<Pick<typeof import('./api').api.auth, 'detailPageContext' | 'contributorPageContext' | 'profileOverviewPageContext'>>;
-type PageRequest = {pathname: string; url?: URL; isStaticAsset: boolean; profilePanel?: boolean; reload?: boolean; deviceCountry?: string};
+type PageRequest = {pathname: string; url?: URL; isStaticAsset: boolean; profilePanel?: boolean; reload?: boolean; deviceCountry?: string; completeContributor?: boolean};
 const AUTH_REDIRECTS = new Set(['/login', '/register', '/logout']);
 const CONTEXT_TTL_MS = 60_000;
 const MAX_CONTEXTS = 512;
@@ -109,6 +109,7 @@ async function readViewerContext(
   if (contributor && contributorKey && request.url && auth.contributorPageContext) {
     const kind = contributor[1] === 'studio' ? 'studio' : 'person';
     const params = initialContributorParams(request.url.searchParams, true, contributor[1] === 'actors' ? 'actor' : kind);
+    if (!request.completeContributor) params.set('defer_cold','true');
     const response = await auth.contributorPageContext(token, kind, contributorKey, params, cached?.revision).catch(recover);
     const context = response?.contributor && restore(response);
     if (context) return {user:context.user, pageContext:context};

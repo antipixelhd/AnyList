@@ -30,7 +30,7 @@ import {viewerProfilePreferences} from '../lib/viewer-profile-preferences';
 import { ClientRouter } from 'astro:transitions';
 import type {ResponsiveArtworkAttributes} from '../lib/responsive-artwork';
 const {shareDescription, title = 'AnyList', favicon = '/favicon-96x96.png', listLanding = false, ownerProfileColor, ownerIsViewer = false, predictionArtwork = [], preloadArtwork = [], requiresGamesAccess = false} = Astro.props;
-const panel = Astro.locals.profilePanel === true;
+const panel = Astro.locals.profilePanel === true || Astro.props.contributorPanel === true;
 const viewerTheme = panel ? {profileColor:'#3db4f2',applySiteWide:false} : await viewerProfileTheme(Astro.locals.token,viewerProfilePreferences(Astro.locals));
 const ownerColor = ownerProfileColor ? profileColor(ownerProfileColor) : undefined;
 const activeColor = ownerColor ?? (viewerTheme.applySiteWide ? viewerTheme.profileColor : undefined);

@@ -81,7 +81,7 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 if 'works' in new:
                     overlay = [sql for sql in normal_sql if 'media_favorites' in sql]
                     self.assertEqual(len(overlay), 1)
-                    self.assertIn('career_media_id', overlay[0])
+                    self.assertIn('ANY(s.media_ids)', overlay[0])
                     self.assertNotIn('screen_career_works', overlay[0])
                     self.assertIn('membership_work_ids', new, (path, new))
                     self.assertEqual(new['membership_work_ids'], [self.media_id])
@@ -90,7 +90,9 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(old['list_count'], 1)
                     self.assertIsNone(next(w for w in new['works'] if w['key'] == f'catalogue:{remote_id}')['id'])
                     self.assertTrue(all(w['entry'] is None for w in new['works']))
-                    self.assertEqual(saved, 1)
+                    # The normal read now embeds the overlay in the same statement.
+                    self.assertEqual((baseline, saved), (1, 0))
+                    self.assertFalse(any('media_favorites' in sql for sql in reads))
                     outside = (await self.client.get(path, params={**query, 'list_scope': 'out'})).json()
                     self.assertEqual((outside['list_count'], outside['total']), (1, 1))
                     self.assertEqual([w['key'] for w in outside['works']], [f'catalogue:{remote_id}'])
@@ -665,6 +667,24 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
     async def request(self, kind='actor', key=None, **params):
         return await self.client.get(f'/tracking/contributors/{kind}/{key or "catalogue:" + str(self.person_id)}', params=params)
 
+    async def test_cold_shell_defers_build_until_panel_then_reuses_career(self):
+        from core import contributor_career
+        for kind, identifier in [('person', self.person_id), ('studio', self.studio_id)]:
+            key = f'catalogue:{identifier}'
+            with patch.object(contributor_career, 'build', wraps=contributor_career.build) as build:
+                first = await self.request(kind, key, defer_cold=True, include_tab_snapshot=True)
+                self.assertEqual(first.status_code, 202, first.text)
+                self.assertEqual(first.headers['cache-control'], 'private, no-store')
+                build.assert_not_awaited()
+                panel = await self.request(kind, key, include_tab_snapshot=True)
+                self.assertEqual(panel.status_code, 200, panel.text)
+                self.assertTrue(panel.json()['works'])
+                build.assert_awaited_once()
+                warm = await self.request(kind, key, defer_cold=True, include_tab_snapshot=True)
+                self.assertEqual(warm.status_code, 200, warm.text)
+                self.assertEqual(warm.json()['works'], panel.json()['works'])
+                build.assert_awaited_once()
+
     async def test_prepared_person_credits_follow_moves_and_work_edits_offline(self):
         async with self.Session() as db:
             old = CatalogueEntity(kind='person', name='Old contributor')
@@ -877,9 +897,16 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.viewer)
         path = f'/auth/page-context/contributor/studio/catalogue:{self.studio_id}'
         params = {'media_type':'movie','source':'local'}
+        # Match the mocked standalone key lookup in the combined route too.
+        key_override = patch('core.config.settings.tmdb_api_key', None)
+        key_override.start()
+        self.addCleanup(key_override.stop)
+        cold = await self.client.get(path, params={**params, 'defer_cold':True})
+        self.assertEqual(cold.json()['contributor'], {'status_code':202, 'data':None})
+        self.assertEqual(cold.json()['user']['id'], self.user_id)
         expected = await self.request('studio', f'catalogue:{self.studio_id}', **params,
                                       include_tab_snapshot='true', category_candidates='true')
-        first = await self.client.get(path, params=params)
+        first = await self.client.get(path, params={**params, 'defer_cold':True})
         self.assertEqual(first.status_code, 200, first.text)
         self.assertEqual(first.headers['cache-control'], 'private, no-store')
         data = first.json()
@@ -941,7 +968,7 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                     statements.clear()
                     result = await self.client.get(url, params={'source': 'local', 'list_scope': scope})
                     self.assertEqual(result.status_code, 200, result.text)
-                    self.assertEqual(len(statements), 2, (path, scope, [statement[-550:] for statement in statements]))
+                    self.assertEqual(len(statements), 1, (path, scope, [statement[-550:] for statement in statements]))
                     page = result.json()['contributor']['data']
                     self.assertEqual(page['list_count'], 0)
                     self.assertEqual(page['total'], int(scope != 'in'))
@@ -1076,8 +1103,8 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 db.add(identity)
                 await db.commit()
                 identity_id = identity.id
-                # The binding alone did not touch the old direct-credit revisions.
-                self.assertEqual(await read_document(db, key, allow_stale=False), first)
+                # The group identity dependency invalidates even without a credit edit.
+                self.assertIsNone(await read_document(db, key, allow_stale=False))
             self.assertEqual(await titles(), ['Saved film'])
 
             statements = []
@@ -1372,8 +1399,10 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(rows[2102]['backdrop'])
         for row in rows.values():
             self.assertEqual(row['editor_library'], {'available': True, 'desired': False})
-        overlay = [statement for statement in statements if 'media_favorites' in statement
-                   or 'streaming_library_intents' in statement]
+        # A miss includes the conditional warm overlay in the initial document
+        # probe. Only the subsequent window query can supply private state.
+        overlay = [statement for statement in statements if 'read_model_documents' not in statement
+                   and ('media_favorites' in statement or 'streaming_library_intents' in statement)]
         self.assertEqual(len(overlay), 1)
         self.assertIn('collection_files', overlay[0])
         self.assertIn('screen_works_membership', overlay[0])

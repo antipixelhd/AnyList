@@ -550,6 +550,7 @@ async def contributor_page_context(
     cursor: Annotated[str | None, Query(max_length=400)] = None,
     source: Literal['', 'local', 'provider'] = '',
     role: PersonCreditRole | None = None,
+    defer_cold: bool = False,
 ) -> ContributorPageContext:
     from core import contributor_career, contributor_read_model
     from core.contributor_details import studio_page_slots
@@ -590,7 +591,7 @@ async def contributor_page_context(
     try:
         data = await read_contributor_details(db, viewer, kind, contributor_key, media_type=media_type,
             list_scope=list_scope, page=page, cursor=cursor, source=source, role=role,
-            include_tab_snapshot=True, category_candidates=media_type != 'game', **extra_opts)
+            include_tab_snapshot=True, category_candidates=media_type != 'game', defer_cold=defer_cold, **extra_opts)
         contributor = ContributorPageData(status_code=200, data=data)
     except HTTPException as error:
         contributor = ContributorPageData(status_code=error.status_code, data=None)
