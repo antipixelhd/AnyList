@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
+import {profilePanelKey,profileTabDirection} from '../src/lib/profile-panel.ts';
 
 const component = readFileSync(new URL('../src/components/ReloadScrollRestoration.astro', import.meta.url), 'utf8');
 const script = component.match(/<script is:inline>([\s\S]*?)<\/script>/)[1];
@@ -136,18 +137,27 @@ test('list landing does not override hard reload or back/forward positions', () 
   }
 });
 
+test('profile direction follows the rendered order and treats both stats routes as one tab',()=>{
+  const nav={querySelectorAll:()=>['stats/games','favorites','list'].map(path=>({href:'https://anylist.test/user/alex/'+path}))};
+  assert.equal(profileTabDirection(nav,'stats','favorites'),1);
+  assert.equal(profileTabDirection(nav,'list','stats'),-1);
+  assert.equal(profileTabDirection(nav,'stats','stats/games'),0);
+  assert.equal(profileTabDirection(nav,'games','list'),0);
+});
+
 test('routed profile tabs animate only switched content and preserve horizontal tab position', () => {
   const runtime = readFileSync(new URL('../src/components/NavigationRuntime.astro', import.meta.url), 'utf8');
   const before = runtime.slice(runtime.indexOf("    document.addEventListener('astro:before-swap'"), runtime.indexOf("    document.addEventListener('astro:after-swap'"));
   const after = runtime.slice(runtime.indexOf("    document.addEventListener('astro:after-swap'"), runtime.indexOf("    document.addEventListener('astro:page-load'"));
   const handlers = new Map();
-  const source = { dataset: { profileBase: '/user/alex' }, getBoundingClientRect: () => ({ top: 105 }), scrollLeft: 46 };
+  const source = { querySelectorAll:()=>['','/favorites','/series'].map(path=>({href:'https://anylist.test/user/alex'+path})), dataset: { profileBase: '/user/alex' }, getBoundingClientRect: () => ({ top: 105 }), scrollLeft: 46 };
   const incoming = { dataset: { profileBase: '/user/alex' }, getBoundingClientRect: () => ({ top: 330 }), scrollLeft: 0 };
   const content = {}, rows = {};
   const main = { querySelector: () => detail };
   const scrolls = [], reveals = [];
   let detail = null;
   const context = {
+    profilePanelKey,profileTabDirection,settleProfileTab:(element,direction)=>reveals.push([element,'profile-tab',direction]),
     pageEntrance: new AbortController().signal, profileTabPosition: undefined, detailLayoutTop: undefined,
     clearNavigationFeedback: undefined, prepareDetailResolution() {}, currentUser: () => 'alex',
     state: { alignListLanding: true },
@@ -165,12 +175,12 @@ test('routed profile tabs animate only switched content and preserve horizontal 
     settleNavigationContent: (element, kind, _signal, offset) => reveals.push([element, kind, offset]),
   };
   runInNewContext(stripTypeScriptTypes(before + after), context);
-  const beforeSwap = (event) => handlers.get('astro:before-swap')({...event, signal:{aborted:true}});
+  const beforeSwap = (event) => handlers.get('astro:before-swap')({from:new URL('https://anylist.test/user/alex'),...event, signal:{aborted:true}});
   beforeSwap({sourceElement: {closest: () => source}, newDocument: {querySelector: () => incoming}, to: new URL('https://anylist.test/user/alex/favorites')});
   handlers.get('astro:after-swap')();
   assert.deepEqual(scrolls, [[0, 0]]);
   assert.equal(incoming.scrollLeft, 46);
-  assert.deepEqual(reveals, [[content, 'profile-tab', undefined]]);
+  assert.deepEqual(reveals, [[content, 'profile-tab', 1]]);
 
   beforeSwap({sourceElement: {closest: () => source}, newDocument: {querySelector: () => incoming}, to: new URL('https://anylist.test/user/alex')});
   handlers.get('astro:after-swap')();
@@ -197,7 +207,7 @@ test('routed profile tabs animate only switched content and preserve horizontal 
   context.pageEntrance = new AbortController().signal;
   beforeSwap({sourceElement: {closest: () => source}, newDocument: {querySelector: () => incoming}, to: new URL('https://anylist.test/user/alex/series')});
   handlers.get('astro:after-swap')();
-  assert.deepEqual(reveals[2], [rows, 'profile-tab', undefined]);
+  assert.deepEqual(reveals[2], [rows, 'profile-tab', 1]);
 });
 
 test('router scrollend saves finish before idle restoration without overriding a pending traversal', () => {

@@ -1,9 +1,9 @@
 import {statisticsDomainUrl} from './statistics-domains';
 import {capturePanelStyles,preparePanelStyles,panelLayoutFrame} from './panel-readiness';
-import {isProfileList,isProfileSummary,profilePanelKey,profileRefreshAge,setPanelWaiting} from './profile-panel';
+import {isProfileList,isProfileSummary,profilePanelKey,profileTabDirection,profileRefreshAge,setPanelWaiting} from './profile-panel';
 import {bindPredictionIntent,predictionAllowed,predictionManifest} from './predictive-loading';
 import {profileLoadingFrame} from './profile-loading';
-import {LOADING_REVEAL_WAIT_MS,settleNavigationContent,cancelLoadingReveals} from './loading-reveal';
+import {LOADING_REVEAL_WAIT_MS,settleProfileTab,cancelLoadingReveals} from './loading-reveal';
 import {trackBrowseSkeleton} from './browse-loading';
 import {startVisibleRefresh} from './visible-refresh';
 import {editorStore} from './editor-store';
@@ -309,6 +309,7 @@ function setup(){
       shown.dataset.profileUrl=location.href;
       shown.dispatchEvent(new Event('anylist:panel-inactive'));
     }
+    const direction=fromTab?profileTabDirection(nav,active,key):0;
     wanted=key;update();
     host!.querySelector('[data-profile-switch-error]')?.remove();
     const source=outgoing.root;
@@ -376,10 +377,10 @@ function setup(){
         nav.removeAttribute('aria-busy');update();
         if(!loading)land();
         // Keep the header, filters and list headings anchored on tab switches.
-        if (changedPanel&&fromTab) {
+        if (changedPanel&&direction) {
           const windows = panel.root.querySelectorAll<HTMLElement>('.entry-table [data-list-window]');
-          if (windows.length) windows.forEach(rows => settleNavigationContent(rows,'profile-tab',signal));
-          else settleNavigationContent(statistics?.querySelector<HTMLElement>('.overview-results')??panel.root,'profile-tab',signal);
+          if (windows.length) windows.forEach(rows => settleProfileTab(rows,direction,signal));
+          else settleProfileTab(statistics?.querySelector<HTMLElement>('.overview-results')??panel.root,direction,signal);
         }
       };
       commit();

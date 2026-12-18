@@ -7,7 +7,7 @@ export const ARTWORK_PULSE_DURATION_MS=180;
 const active = new Map<HTMLElement, () => void>();
 const artworkPulses = new WeakMap<HTMLElement, () => void>();
 
-function revealContent(element: HTMLElement, signal: AbortSignal | undefined, offsetY: number, duration: number, startOpacity: number) {
+function revealContent(element: HTMLElement, signal: AbortSignal | undefined, offsetY: number, duration: number, startOpacity: number, offsetX = 0) {
   const view = element.ownerDocument?.defaultView;
   if (signal?.aborted || !element.isConnected || !view || typeof element.animate !== 'function' ||
     view.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -16,9 +16,10 @@ function revealContent(element: HTMLElement, signal: AbortSignal | undefined, of
   const bounds = element.getBoundingClientRect();
   if (!bounds.width || !bounds.height || bounds.bottom <= 0 || bounds.top >= view.innerHeight) return;
   active.get(element)?.();
+  const translation = offsetX ? `${offsetX}px 0` : `0 ${offsetY}px`;
   const animation = element.animate({
     ...(startOpacity < 1 ? { opacity: [startOpacity, 1] } : {}),
-    ...(offsetY ? { translate: [`0 ${offsetY}px`, '0 0'] } : {}),
+    ...(offsetX || offsetY ? { translate: [translation, '0 0'] } : {}),
   }, {
     duration,
     easing: 'cubic-bezier(0,0,.2,1)',
@@ -73,11 +74,11 @@ export function revealLoadedArtwork(image: HTMLImageElement, signal: AbortSignal
   revealContent(image, signal, 0, heroFade.duration, 0);
 }
 
-export function settleNavigationContent(element: HTMLElement, kind: 'page' | 'tab' | 'profile-tab', signal?: AbortSignal, offsetY = kind === 'page' ? 6 : 0, fade = true) {
-  if (kind === 'profile-tab') {
-    revealContent(element, signal, 8, 260, .55);
-    return;
-  }
+export function settleProfileTab(element: HTMLElement, direction: -1 | 0 | 1, signal?: AbortSignal) {
+  if (direction) revealContent(element, signal, 0, 220, .78, direction * 6);
+}
+
+export function settleNavigationContent(element: HTMLElement, kind: 'page' | 'tab', signal?: AbortSignal, offsetY = kind === 'page' ? 6 : 0, fade = true) {
   revealContent(element, signal, offsetY, kind === 'page' ? 285 : 220, fade ? .78 : 1);
 }
 

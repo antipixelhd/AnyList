@@ -6,7 +6,7 @@
   import { showToast as notify } from '../lib/toasts';
   import {createPrediction,bindPredictionIntent,predictionManifest,predictivePage,predictionAllowed,type PredictionArtwork} from '../lib/predictive-loading';
   import {approvedGamesPage,personPagePath,reusableGamesPage} from '../lib/game-public-routes';
-  import {profilePanelKey} from '../lib/profile-panel';
+  import {profilePanelKey,profileTabDirection} from '../lib/profile-panel';
   import {guardFrontendBuild} from '../lib/frontend-build';
   import {snapshotHasGames,authorizeGameSnapshot} from '../lib/navigation-games-access';
   import {editorStore,type EditorTitle} from '../lib/editor-store';
@@ -19,7 +19,7 @@
   import {bindDialogBack} from '../lib/dialog-back';
   import {detailDestination,detailHints,detailLinkTitle,prepareDetailResolution,type DetailHint} from '../lib/detail-loading';
   import {prepareDiscoveryNavigation} from '../lib/detail-resolution';
-  import {settleNavigationContent,cancelLoadingReveals} from '../lib/loading-reveal';
+  import {settleNavigationContent,settleProfileTab,cancelLoadingReveals} from '../lib/loading-reveal';
   import {browseReturnTarget,isReturnViewTrackingWrite,returnViews,returnViewKey,returnViewIdentity,type CaptureReturnView} from '../lib/return-view-cache';
   import {clearProfileSessionCache} from '../lib/profile-session-cache';
   wirePasswordToggles();
@@ -267,7 +267,7 @@
     bindDialogBack(document);
     let clearNavigationFeedback:(()=>void)|undefined;
     let pageEntrance:AbortSignal|undefined;
-    let profileTabPosition:{left:number}|undefined;
+    let profileTabPosition:{left:number;direction:-1|0|1}|undefined;
     document.addEventListener('click',event=>{
       const link=(event.target as Element)?.closest<HTMLAnchorElement>('a[href]');if(!link)return;
       const url=new URL(link.href);if(url.origin!==location.origin||!detailDestination(url))return;
@@ -495,7 +495,10 @@
       const sourceTabs=event.sourceElement?.closest<HTMLElement>('.profile-tabs[data-profile-base]');
       const incomingTabs=sourceTabs&&event.newDocument.querySelector<HTMLElement>('.profile-tabs[data-profile-base]');
       if(pageEntrance&&!pageEntrance.aborted&&!event.to.hash&&sourceTabs&&incomingTabs?.dataset.profileBase===sourceTabs.dataset.profileBase){
-        profileTabPosition={left:sourceTabs.scrollLeft};
+        profileTabPosition={
+          left:sourceTabs.scrollLeft,
+          direction:profileTabDirection(sourceTabs,profilePanelKey(event.from)?.key,profilePanelKey(event.to)?.key),
+        };
       }
       prepareDetailResolution(event.newDocument,event.to,currentUser());
       if(event.signal.aborted||returnViewIdentity(event.newDocument.body)!==returnViewIdentity(document.body))return;
@@ -527,7 +530,7 @@
       if(pageEntrance&&!pageEntrance.aborted){
         if(profileTabPosition&&tabs){
           const targets=listLanding?'.entry-table [data-list-window]':'#content > [data-profile-tab-content]';
-          for(const target of document.querySelectorAll<HTMLElement>(targets))settleNavigationContent(target,'profile-tab',pageEntrance);
+          for(const target of document.querySelectorAll<HTMLElement>(targets))settleProfileTab(target,profileTabPosition.direction,pageEntrance);
         }else{
           const content=document.querySelector<HTMLElement>('#content, #settings-content');
           if(content&&!content.querySelector('.profile-tabs, [data-media-detail], [data-contributor-page], #resolve-title, [data-resolve-game]')){

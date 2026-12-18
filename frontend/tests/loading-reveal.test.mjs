@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLoadingReveal, cancelLoadingReveals, revealImageWhenReady, scheduleArtworkPulse, settleNavigationContent } from '../src/lib/loading-reveal.ts';
+import { createLoadingReveal, cancelLoadingReveals, revealImageWhenReady, scheduleArtworkPulse, settleProfileTab, settleNavigationContent } from '../src/lib/loading-reveal.ts';
 
 function fixture({ reduced = false, top = 20 } = {}) {
   const calls = [];
@@ -40,15 +40,19 @@ test('navigation settles ready content from partial opacity and replaces an inte
   assert.equal(reduced.calls.length, 0);
 });
 
-test('profile tabs rise and fade unless reduced motion is requested', () => {
+test('profile tabs follow the selected direction and fade unless reduced motion is requested', () => {
   const { element, calls } = fixture();
-  settleNavigationContent(element, 'profile-tab');
-  assert.deepEqual(calls[0].frames, { translate: ['0 8px', '0 0'], opacity: [.55, 1] });
-  assert.equal(calls[0].timing.duration, 260);
+  settleProfileTab(element, 0);
+  settleProfileTab(element, 1);
+  assert.deepEqual(calls[0].frames, { translate: ['6px 0', '0 0'], opacity: [.78, 1] });
+  assert.equal(calls[0].timing.duration, 220);
   cancelLoadingReveals(element);
   assert.equal(calls[0].cancelled, true);
   const reduced = fixture({ reduced: true });
-  settleNavigationContent(reduced.element, 'profile-tab');
+  settleProfileTab(element, -1);
+  assert.deepEqual(calls[1].frames.translate, ['-6px 0', '0 0']);
+  cancelLoadingReveals(element);
+  settleProfileTab(reduced.element, -1);
   assert.equal(reduced.calls.length, 0);
 });
 
