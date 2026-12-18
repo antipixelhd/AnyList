@@ -1,0 +1,85 @@
+---
+import Tracker from '../../layouts/Tracker.astro';
+import DevNavigation from '../../components/dev/DevNavigation.astro';
+import {samples, tmdbImage} from '../../components/dev/detail-fixtures';
+import {tenet} from '../../components/dev/pinned-fixtures';
+import {effects, curves} from '../../components/dev/profile-motion';
+import '../../styles/dev-motion.css';
+
+const tabs = ['Overview', 'Movie/Series List', 'Favorites', 'Stats'];
+const titles = [
+  ...[samples.series, samples.movie, tenet].map(item => ({title:item.title, year:item.year, image:item.poster})),
+  ...(tenet.similar ?? []).map(item => ({title:item.title, year:item.detail.slice(0,4), image:item.image})),
+];
+const scores = [9, 10, 8, 9, 10, 8];
+const genres = [['Science Fiction', 82], ['Drama', 67], ['Adventure', 52], ['Thriller', 41]] as const;
+---
+<Tracker title="Profile motion" preloadBodyFonts>
+  <DevNavigation slot="navigation"/>
+  <profile-motion>
+    <header class="profile-hero">
+      <img class="motion-banner" src={samples.movie.backdrop} alt=""/>
+      <div class="profile-identity">
+        <img class="profile-avatar" src={tmdbImage('2ZulC2Ccq1yv3pemusks6Zlfy2s.jpg','w185')} alt=""/>
+        <div class="profile-heading"><h1>nightshift</h1></div>
+      </div>
+    </header>
+    <div class="motion-tools">
+      <div role="group" aria-label="Profile motion settings">
+        <label>Transition<select name="effect">{Object.entries(effects).map(([id,label])=><option value={id}>{label}</option>)}</select></label>
+        <label>Easing<select name="curve">{Object.entries(curves).map(([id,curve])=><option value={id}>{curve.label}</option>)}</select></label>
+        <label>Duration<select name="duration">{[140,180,220,260,320,450,700].map(ms=><option value={ms} selected={ms===220}>{ms} ms</option>)}</select></label>
+        <button type="button" data-replay><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/></svg>Replay</button>
+      </div>
+      <label class="motion-opt-in" hidden><input type="checkbox"/> Preview motion despite system preference</label>
+    </div>
+    <div class="profile-tabs" role="tablist" aria-label="Sample profile">
+      {tabs.map((name,i)=><button type="button" role="tab" id={`tab-${i}`} aria-controls={`panel-${i}`} aria-selected={i===0?'true':'false'} tabindex={i===0?0:-1}>{name}</button>)}
+    </div>
+    <div class="motion-stage">
+      <div role="tabpanel" id="panel-0" aria-labelledby="tab-0" tabindex="0">
+        <section>
+          <h2>Genre overview</h2>
+          <div class="motion-block motion-genres">
+            {genres.map(([name,count])=><div><span>{name}</span><strong>{count}</strong><div><i style={`width:${count}%`}></i></div></div>)}
+          </div>
+        </section>
+        <section>
+          <h2>Recent activity</h2>
+          <div class="motion-feed">{titles.slice(0,3).map((item,i)=><div class="motion-block">
+            <img src={item.image} alt=""/><div><strong>{item.title}</strong><small>{i===0?'Watched episode 6':'Completed'}</small></div><small>{['2 hours ago','Yesterday','3 days ago'][i]}</small>
+          </div>)}</div>
+        </section>
+      </div>
+      <div role="tabpanel" id="panel-1" aria-labelledby="tab-1" tabindex="0" hidden>
+        <section><h2>Completed</h2>
+          <div class="motion-block motion-list">{titles.map((item,i)=><div>
+            <img src={item.image} alt=""/><strong>{item.title}</strong><small>{item.year}</small><span>{scores[i]} / 10</span>
+          </div>)}</div>
+        </section>
+      </div>
+      <div role="tabpanel" id="panel-2" aria-labelledby="tab-2" tabindex="0" hidden>
+        <section><h2>Favorite titles</h2>
+          <div class="motion-posters">{titles.map(item=><figure><img src={item.image} alt=""/><figcaption>{item.title}</figcaption></figure>)}</div>
+        </section>
+      </div>
+      <div role="tabpanel" id="panel-3" aria-labelledby="tab-3" tabindex="0" hidden>
+        <section><h2>Watch time</h2>
+          <div class="motion-block motion-totals">{[['Films','148'],['Episodes','362'],['Hours','549']].map(([label,count])=><div><strong>{count}</strong><small>{label}</small></div>)}</div>
+        </section>
+        <section><h2>Score distribution</h2>
+          <div class="motion-block motion-chart">{[3,7,10,14,25,48,81,98,63,38].map((h,i)=><div><i style={`height:${h}%`}></i>{i+1}</div>)}</div>
+        </section>
+      </div>
+    </div>
+  </profile-motion>
+</Tracker>
+<script>
+  import {initProfileMotion} from '../../components/dev/profile-motion';
+  class ProfileMotion extends HTMLElement {
+    cleanup?: () => void;
+    connectedCallback() { this.cleanup = initProfileMotion(this); }
+    disconnectedCallback() { this.cleanup?.(); }
+  }
+  customElements.define('profile-motion', ProfileMotion);
+</script>
