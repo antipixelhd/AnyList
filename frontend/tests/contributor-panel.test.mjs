@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as settle} from 'node:timers/promises';
-import {prepareContributorPanel,loadContributorPanel,watchContributorValidation} from '../src/lib/contributor-panel.ts';
+import {revealContributor,prepareContributorPanel,loadContributorPanel,watchContributorValidation} from '../src/lib/contributor-panel.ts';
 
 function mockDom(t) {
   globalThis.HTMLElement=class {};
@@ -122,4 +122,28 @@ test('navigation installs a fast cold response before swapping and never probes 
     assert.equal(fetch.mock.calls.length,Number(cold));
     assert.equal(installed,cold?article:undefined);
   }
+});
+
+test('visible works share the media scale entrance and skip reduced motion and offscreen cards',()=>{
+  const controller=new AbortController();
+  const calls=[];
+  let reduced=true,cancelled=0;
+  const card=top=>({
+    getBoundingClientRect:()=>({width:200,top,bottom:top+180}),
+    animate:(frames,options)=>{
+      calls.push({frames,options});
+      return {cancel:()=>cancelled++,finished:new Promise(()=>{})};
+    },
+  });
+  const root={ownerDocument:{defaultView:{innerHeight:800,matchMedia:()=>({matches:reduced})}},
+    querySelectorAll:selector=>selector.includes('browse-card-body')?[card(500),card(900)]:[]};
+  revealContributor(root,controller.signal);
+  assert.equal(calls.length,0);
+  reduced=false;
+  revealContributor(root,controller.signal);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].frames[0].scale,'0.92');
+  assert.equal(calls[0].options.duration,300);
+  controller.abort();
+  assert.equal(cancelled,1);
 });

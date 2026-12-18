@@ -1,6 +1,28 @@
-import {LOADING_REVEAL_WAIT_MS} from './loading-reveal.ts';
+import {LOADING_REVEAL_WAIT_MS,revealReadyContent} from './loading-reveal.ts';
+import {scaleEntranceDuration,scaleEntranceFrames} from './scroll-motion.ts';
 import {prepareContributorBanner} from './contributor-banner.ts';
 import {localizeDateTimes} from './date-time-dom.ts';
+
+// Run before first paint on a new visit or a shell handoff. Restored scroll
+// positions and background validation keep already visible content stationary.
+export function revealContributor(root: HTMLElement, signal: AbortSignal) {
+  const view = root.ownerDocument?.defaultView;
+  if (!view || signal.aborted || view.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  for (const element of root.querySelectorAll<HTMLElement>('.contributor-sidebar,.contributor-heading')) {
+    revealReadyContent(element, signal, 8);
+  }
+  const cards = root.querySelectorAll<HTMLElement>('[data-contributor-works] .browse-card-body');
+  for (const card of cards) {
+    const bounds = card.getBoundingClientRect();
+    if (bounds.top >= view.innerHeight) break;
+    if (!bounds.width || bounds.bottom <= 0) continue;
+    const animation = card.animate(scaleEntranceFrames, {duration:scaleEntranceDuration,easing:'linear'});
+    const cancel = () => animation.cancel();
+    signal.addEventListener('abort',cancel,{once:true});
+    const cleanup = () => signal.removeEventListener('abort',cancel);
+    void animation.finished.then(cleanup,cleanup);
+  }
+}
 
 async function requestPanel(url: string, signal: AbortSignal) {
   const response = await fetch(url, {signal, cache:'no-store', headers:{'X-Contributor-Panel':'1'}});
@@ -85,6 +107,7 @@ export function loadContributorPanel(shell: HTMLElement, signal: AbortSignal,
       if (root.hasAttribute('data-contributor-page')) {
         // Snapshot the complete layout before interactive controls mutate the article.
         if (!invalidated && location.href === url) document.dispatchEvent(new Event('anylist:contributor-ready'));
+        revealContributor(root,signal);
         initialize(root, signal);
       }
     } catch (cause) {

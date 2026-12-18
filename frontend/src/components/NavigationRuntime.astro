@@ -8,7 +8,7 @@
   import {approvedGamesPage,personPagePath,reusableGamesPage} from '../lib/game-public-routes';
   import {profilePanelKey} from '../lib/profile-panel';
   import {prepareContributorBanner} from '../lib/contributor-banner';
-  import {prepareContributorPanel} from '../lib/contributor-panel';
+  import {prepareContributorPanel,revealContributor} from '../lib/contributor-panel';
   import {guardFrontendBuild} from '../lib/frontend-build';
   import {snapshotHasGames,authorizeGameSnapshot} from '../lib/navigation-games-access';
   import {editorStore,type EditorTitle} from '../lib/editor-store';
@@ -553,7 +553,9 @@
           if(target)settleProfileTab(target,profileTabPosition.outgoing,tabs,pageEntrance);
         }else{
           const content=document.querySelector<HTMLElement>('#content, #settings-content');
-          if(content&&!content.querySelector('.profile-tabs, [data-media-detail], [data-contributor-page], #resolve-title, [data-resolve-game]')){
+          const contributor=document.querySelector<HTMLElement>('[data-contributor-page]');
+          if(contributor)revealContributor(contributor,pageEntrance);
+          else if(content&&!content.querySelector('.profile-tabs, [data-media-detail], #resolve-title, [data-resolve-game]')){
             settleNavigationContent(content,'page',pageEntrance,0);
           }
         }

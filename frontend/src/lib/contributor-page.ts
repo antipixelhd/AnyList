@@ -41,10 +41,10 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
   if (aliases) mountDetailsMotion(aliases, signal);
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (signal.aborted || !root.isConnected) return;
-    initializeScrollMotion(root, signal, '.browse-card-body', 'contributor-scroll-reveal', {
+    initializeScrollMotion(root, signal, '.browse-card-body', 'browse-scroll-reveal', {
       // SSR content is already painted, including restored scroll positions.
       // Animate only cards that arrive later or enter from below the viewport.
-      animateInitial:false, downwardOnly:true, once:true,
+      animateInitial:false, downwardOnly:true, scaleEntrance:true, once:true,
       appearedAttribute:'data-browse-appeared',
     });
     root.setAttribute('data-contributor-arrivals-ready','');
