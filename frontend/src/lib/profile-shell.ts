@@ -1,6 +1,6 @@
 import {statisticsDomainUrl} from './statistics-domains';
 import {capturePanelStyles,preparePanelStyles,panelLayoutFrame} from './panel-readiness';
-import {isProfileList,isProfileSummary,profilePanelKey,profileTabDirection,profileRefreshAge,setPanelWaiting} from './profile-panel';
+import {isProfileList,isProfileSummary,profilePanelKey,profileRefreshAge,setPanelWaiting} from './profile-panel';
 import {bindPredictionIntent,predictionAllowed,predictionManifest} from './predictive-loading';
 import {profileLoadingFrame} from './profile-loading';
 import {LOADING_REVEAL_WAIT_MS,settleProfileTab,cancelLoadingReveals} from './loading-reveal';
@@ -309,7 +309,6 @@ function setup(){
       shown.dataset.profileUrl=location.href;
       shown.dispatchEvent(new Event('anylist:panel-inactive'));
     }
-    const direction=fromTab?profileTabDirection(nav,active,key):0;
     wanted=key;update();
     host!.querySelector('[data-profile-switch-error]')?.remove();
     const source=outgoing.root;
@@ -366,7 +365,7 @@ function setup(){
       panels.set(key,panel);
       const commit=()=>{
         if(!isCurrent())return;
-        const changedPanel=shown!==panel.root;
+        const previous=shown;
         stopProgress();setPanelWaiting(source,false);show(panel.root);active=key;document.body.toggleAttribute('data-list-landing',isProfileList(key));
         if(outgoing!==panel&&isProfileSummary(outgoing.kind)&&outgoing.summary===undefined)forget(outgoing);
         pruneLists(panel);
@@ -376,11 +375,8 @@ function setup(){
         if(statistics&&(!cached?.ready||!fromTab)&&panel.root.dataset.profileUrl!==url)statistics.dispatchEvent(new CustomEvent('anylist:statistics-open',{detail:{url}}));
         nav.removeAttribute('aria-busy');update();
         if(!loading)land();
-        // Keep the header, filters and list headings anchored on tab switches.
-        if (changedPanel&&direction) {
-          const windows = panel.root.querySelectorAll<HTMLElement>('.entry-table [data-list-window]');
-          if (windows.length) windows.forEach(rows => settleProfileTab(rows,direction,signal));
-          else settleProfileTab(statistics?.querySelector<HTMLElement>('.overview-results')??panel.root,direction,signal);
+        if (previous!==panel.root && fromTab && outgoing!==panel) {
+          settleProfileTab(panel.root,previous,nav,signal);
         }
       };
       commit();

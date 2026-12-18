@@ -133,10 +133,6 @@ button:disabled {
   font-size:var(--type-body-size);
   color:var(--text)
 }
-/* Contain horizontal tab entrances without creating a scroll container. */
-#content:has(> .profile-tabs) {
-  overflow-x:clip
-}
 .profile-tabs {
   color:var(--muted);
   font-family:var(--font-navigation);

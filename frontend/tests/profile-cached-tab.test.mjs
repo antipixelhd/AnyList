@@ -28,7 +28,7 @@ function fixture(owner=false){
     document:{body:{dataset:{cacheUser:'viewer'},toggleAttribute(){}},dispatchEvent:event=>events.push(event.type),title:'',
       createElement:()=>({dataset:{},setAttribute(){},addEventListener(){},append(){}})},
     fetch:(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve:(status=200,redirected=false)=>resolve({status,ok:status===200,redirected}),reject})),
-    show:node=>{context.shown=node;changes.push(node);},profileTabDirection:(fromNav,from,to)=>Math.sign(tabs.indexOf(to)-tabs.indexOf(from)),settleProfileTab:(node,direction)=>motions.push([node,direction]),
+    show:node=>{context.shown=node;changes.push(node);},settleProfileTab:(node,previous)=>motions.push([node,previous]),
     ProfileAccessChanged:class extends Error{},FrontendBuildChanged,routeAssetUnavailable,navigator:{onLine:true},
   };
   runInNewContext(stripTypeScriptTypes(select)+';this.select=select;',context);
@@ -42,29 +42,21 @@ for(const tab of tabs)test(`a ready visitor ${tab} tab opens immediately without
   assert.deepEqual(f.changes,[f.context.panels.get(tab).root]);
   assert.equal(f.events.includes('anylist:route-progress-start'),false);
   assert.equal(f.requests.length,0);
-  assert.deepEqual(f.motions,[[f.context.panels.get(tab).root,1]]);
+  assert.deepEqual(f.motions,[[f.context.panels.get(tab).root,f.outgoing.root]]);
   assert.deepEqual(f.waiting,[[f.outgoing.root,true],[f.outgoing.root,false]]);
 });
 
 test('switching back uses the previously displayed tab',()=>{
   const f=fixture();
   f.switchTab('favorites');f.switchTab('overview');
-  assert.deepEqual(f.motions.map(([,direction])=>direction),[1,-1]);
+  assert.deepEqual(f.motions.map(([,previous])=>previous),[f.outgoing.root,f.context.panels.get("favorites").root]);
 });
 
-test('a cached list animates its rows and stays still on reselection',()=>{
-  const f=fixture(true),rows=[{},{}];
-  f.context.panels.get('series').root.querySelectorAll=()=>rows;
-  f.switchTab('series');f.switchTab('series');
-  assert.deepEqual(f.motions,[[rows[0],1],[rows[1],1]]);
+for(const key of ['series','stats'])test(`a cached ${key} panel crossfades once and stays still on reselection`,()=>{
+  const f=fixture(true);
+  f.switchTab(key);f.switchTab(key);
+  assert.deepEqual(f.motions,[[f.context.panels.get(key).root,f.outgoing.root]]);
   assert.equal(f.changes.length,1);
-});
-
-test('a statistics tab switch animates results without moving its controls',()=>{
-  const f=fixture(),results={};
-  f.context.panels.get('stats').root.querySelector=()=>({querySelector:()=>results});
-  f.switchTab('stats');
-  assert.deepEqual(f.motions,[[results,1]]);
 });
 
 test('a non-tab selection leaves ready content settled',()=>{

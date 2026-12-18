@@ -7,14 +7,6 @@ export function profilePanelKey(url:URL){
   try{return {username:decodeURIComponent(match[1]),key:match[2]||'overview'};}
   catch{return;}
 }
-export function profileTabDirection(nav:HTMLElement,from:string|undefined,to:string|undefined){
-  const tab=(key?:string)=>key==='stats/games'?'stats':key;
-  const order=Array.from(nav.querySelectorAll<HTMLAnchorElement>('a[href]'),link=>tab(profilePanelKey(new URL(link.href))?.key));
-  const start=order.indexOf(tab(from)),end=order.indexOf(tab(to));
-  if(!from||!to||start<0||end<0||start===end)return 0;
-  return end>start?1:-1;
-}
-
 export const isProfileList = (key:string) => ['movies','series','list','games'].includes(key);
 export const isProfileSummary = (key:string) => ['overview','favorites','social','library'].includes(key);
 export const profileRefreshAge = returnViewFreshness;

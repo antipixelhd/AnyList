@@ -7,7 +7,7 @@ export const ARTWORK_PULSE_DURATION_MS=180;
 const active = new Map<HTMLElement, () => void>();
 const artworkPulses = new WeakMap<HTMLElement, () => void>();
 
-function revealContent(element: HTMLElement, signal: AbortSignal | undefined, offsetY: number, duration: number, startOpacity: number, offsetX = 0) {
+function revealContent(element: HTMLElement, signal: AbortSignal | undefined, offsetY: number, duration: number, startOpacity: number) {
   const view = element.ownerDocument?.defaultView;
   if (signal?.aborted || !element.isConnected || !view || typeof element.animate !== 'function' ||
     view.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -16,10 +16,9 @@ function revealContent(element: HTMLElement, signal: AbortSignal | undefined, of
   const bounds = element.getBoundingClientRect();
   if (!bounds.width || !bounds.height || bounds.bottom <= 0 || bounds.top >= view.innerHeight) return;
   active.get(element)?.();
-  const translation = offsetX ? `${offsetX}px 0` : `0 ${offsetY}px`;
   const animation = element.animate({
     ...(startOpacity < 1 ? { opacity: [startOpacity, 1] } : {}),
-    ...(offsetX || offsetY ? { translate: [translation, '0 0'] } : {}),
+    ...(offsetY ? { translate: [`0 ${offsetY}px`, '0 0'] } : {}),
   }, {
     duration,
     easing: 'cubic-bezier(0,0,.2,1)',
@@ -74,8 +73,45 @@ export function revealLoadedArtwork(image: HTMLImageElement, signal: AbortSignal
   revealContent(image, signal, 0, heroFade.duration, 0);
 }
 
-export function settleProfileTab(element: HTMLElement, direction: -1 | 0 | 1, signal?: AbortSignal) {
-  if (direction) revealContent(element, signal, 0, 220, .78, direction * 6);
+const profileFade = {duration: 220, easing: 'cubic-bezier(0,0,.2,1)'};
+
+/** Reuse the detached panel for the outgoing paint without affecting layout or focus. */
+export function settleProfileTab(incoming: HTMLElement, outgoing: HTMLElement | null, tabs: HTMLElement, signal: AbortSignal) {
+  const doc = incoming.ownerDocument;
+  const view = doc.defaultView;
+  if (!view || signal.aborted || !incoming.isConnected || typeof incoming.animate !== 'function') return;
+  const reduced = view.matchMedia('(prefers-reduced-motion: reduce)');
+  if (reduced.matches || incoming.closest('.media-scroll-reveal, .browse-scroll-reveal, .stats-scroll-reveal')) return;
+  const edge = tabs.getBoundingClientRect().bottom;
+  if (edge >= view.innerHeight) return;
+  active.get(incoming)?.();
+  if (!outgoing || outgoing.isConnected || outgoing.contains(incoming)) {
+    revealContent(incoming, signal, 0, profileFade.duration, .78);
+    return;
+  }
+  const layer = doc.createElement('div');
+  layer.inert = true;
+  layer.style.cssText = `position:absolute;inset:${edge + view.scrollY}px 0 auto;height:${view.innerHeight - edge}px;overflow:clip;display:flow-root;pointer-events:none`;
+  layer.append(outgoing);
+  doc.body.append(layer);
+  const exit = layer.animate({opacity:[1,0]}, profileFade);
+  const enter = incoming.animate({opacity:[0,1]}, profileFade);
+  const lifetime = new AbortController();
+  const finish = () => {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
+    layer.remove();
+    if (outgoing.parentElement === layer) outgoing.remove();
+    exit.cancel();
+    enter.cancel();
+    active.delete(incoming);
+  };
+  active.set(incoming, finish);
+  const options = {once:true,signal:lifetime.signal};
+  signal.addEventListener('abort', finish, options);
+  reduced.addEventListener('change', finish, options);
+  doc.addEventListener('anylist:profile-tab-changed', finish, options);
+  void Promise.all([exit.finished, enter.finished]).then(finish, finish);
 }
 
 export function settleNavigationContent(element: HTMLElement, kind: 'page' | 'tab', signal?: AbortSignal, offsetY = kind === 'page' ? 6 : 0, fade = true) {

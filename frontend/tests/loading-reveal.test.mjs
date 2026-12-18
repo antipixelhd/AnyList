@@ -12,7 +12,7 @@ function fixture({ reduced = false, top = 20 } = {}) {
     animate(frames, timing) {
       let resolve;
       const call = { frames, timing, cancelled: false, finished: new Promise(done => { resolve = done; }),
-        cancel() { this.cancelled = true; resolve(); } };
+        finish() { resolve(); }, cancel() { this.cancelled = true; resolve(); } };
       calls.push(call);
       return call;
     },
@@ -40,20 +40,32 @@ test('navigation settles ready content from partial opacity and replaces an inte
   assert.equal(reduced.calls.length, 0);
 });
 
-test('profile tabs follow the selected direction and fade unless reduced motion is requested', () => {
-  const { element, calls } = fixture();
-  settleProfileTab(element, 0);
-  settleProfileTab(element, 1);
-  assert.deepEqual(calls[0].frames, { translate: ['6px 0', '0 0'], opacity: [.78, 1] });
-  assert.equal(calls[0].timing.duration, 220);
-  cancelLoadingReveals(element);
-  assert.equal(calls[0].cancelled, true);
-  const reduced = fixture({ reduced: true });
-  settleProfileTab(element, -1);
-  assert.deepEqual(calls[1].frames.translate, ['-6px 0', '0 0']);
-  cancelLoadingReveals(element);
-  settleProfileTab(reduced.element, -1);
-  assert.equal(reduced.calls.length, 0);
+for (const end of ['finish','interrupt','abort','reduce','disabled']) test(`profile crossfade cleans up both panels on ${end}`, async () => {
+  const {element, calls} = fixture();
+  const controller = new AbortController();
+  const reduced = Object.assign(new EventTarget(), {matches:end==='disabled'});
+  const view = {innerHeight:800, scrollY:0, matchMedia:()=>reduced};
+  const layer = {style:{},animate:element.animate,append(node){node.parentElement=this;},remove(){this.removed=true;}};
+  const doc = Object.assign(new EventTarget(), {defaultView:view, createElement:()=>layer,body:{append(){}}});
+  element.ownerDocument = doc;
+  const previous = {contains:()=>false,remove(){this.parentElement=null;}};
+  settleProfileTab(element,previous,element,controller.signal);
+  if (end==='disabled') {
+    assert.equal(calls.length,0);
+    assert.equal(previous.parentElement,undefined);
+    return;
+  }
+  assert.equal(layer.inert,true);
+  assert.deepEqual(calls.map(c=>c.frames),[{opacity:[1,0]},{opacity:[0,1]}]);
+  for (const call of calls) assert.deepEqual(call.timing,{duration:220,easing:'cubic-bezier(0,0,.2,1)'});
+  if (end==='interrupt') doc.dispatchEvent(new Event('anylist:profile-tab-changed'));
+  if (end==='abort') controller.abort();
+  if (end==='reduce') reduced.dispatchEvent(new Event('change'));
+  if (end==='finish') calls.forEach(call=>call.finish());
+  await new Promise(setImmediate);
+  assert.equal(layer.removed,true);
+  assert.equal(previous.parentElement,null);
+  assert.ok(calls.every(call=>call.cancelled));
 });
 
 test('a whole card can enter with movement and constant artwork opacity', () => {
