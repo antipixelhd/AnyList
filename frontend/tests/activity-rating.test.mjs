@@ -30,8 +30,8 @@ test('game activity uses game wording and typed work links even when ids overlap
   assert.equal(activityAction({media:{type:'game'},status:'planning',payload:{status_changed:true}}),'Plans to play');
   assert.equal(activityAction({media:{type:'game'},status:'completed',status_label:'Completed',payload:{status_changed:true}}),'Completed');
   assert.equal(activityAction({media:{type:'game'},status:'played',status_label:'Played',payload:{status_changed:true}}),'Marked');
-  assert.equal(activityAction({media:{type:'game'},status:'completed',payload:{hours_changed:true}}),'Updated playtime for');
-  assert.equal(activityAction({media:{type:'game'},status:'playing',payload:{achievements_changed:true}}),'Updated achievement progress for');
+  assert.equal(activityAction({media:{type:'game'},status:'completed',payload:{hours_changed:true}}),'');
+  assert.equal(activityAction({media:{type:'game'},status:'playing',payload:{achievements_changed:true}}),'');
   assert.equal(activityAction({media:{type:'game'},score:null,payload:{rating_changed:true}}),'Removed rating for');
 });
 

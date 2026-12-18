@@ -10,8 +10,8 @@ from models.base import PrivacyLevel
 from models.catalogue import CatalogueEntity
 from models.games import GameActivity, GameEntry, GameChildState, GameAchievement, GameAchievementUnlock
 
-PUBLIC_FLAGS = ('status_changed', 'rating_changed', 'hours_changed', 'achievements_changed', 'added_to_list')
-PUBLIC_FIELDS = (*PUBLIC_FLAGS, 'previous_score', 'rating_first', 'total_seconds', 'achievement_percentage')
+PUBLIC_FLAGS = ('status_changed', 'rating_changed')
+PUBLIC_FIELDS = (*PUBLIC_FLAGS, 'previous_score', 'rating_first', 'total_seconds')
 
 
 async def record_import(db,row,*,timezone_name='UTC'):

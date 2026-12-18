@@ -1123,7 +1123,7 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(first[0]['key'].startswith('game:'))
         self.assertNotIn('Never public notes', str(first))
         self.assertNotIn('changed', first[0]['payload'])
-        self.assertAlmostEqual(first[0]['payload']['achievement_percentage'], 100/3)
+        self.assertNotIn('achievement_percentage', first[0]['payload'])
         row = await self.save(revision=row['revision'], notes='Another private note')
         unchanged = (await self.client.get('/tracking/games/users/player/activity')).json()['results']
         self.assertEqual(unchanged, first)
@@ -1135,14 +1135,11 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         row = await self.save(revision=row['revision'], total_seconds=7200)
         current = (await self.client.get('/tracking/games/users/player/activity')).json()['results']
-        self.assertEqual(len(current), 2)
-        self.assertTrue(current[0]['payload']['hours_changed'])
-        self.assertFalse(current[0]['payload']['achievements_changed'])
-        self.assertIsNone(current[0]['payload'].get('achievement_percentage'))
+        self.assertEqual(current, [])
         async with self.Session() as db:
             db.add_all([GameActivity(user_id=self.user.id, work_id=self.base, status='playing', payload={'changed': ['notes']}) for _ in range(70)])
             await db.commit()
-        self.assertEqual(len((await self.client.get('/tracking/games/users/player/activity')).json()['results']), 2)
+        self.assertEqual(len((await self.client.get('/tracking/games/users/player/activity')).json()['results']), 0)
 
     async def test_game_status_transitions_are_separate_activity_cards(self):
         row = await self.save(status='playing')

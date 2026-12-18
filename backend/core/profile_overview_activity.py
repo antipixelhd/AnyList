@@ -14,8 +14,14 @@ from models import GlobalSettings, Media
 from models.tracking import TrackingActivity
 
 
-VERSION = IMAGE_POLICY_VERSION
+SCREEN_VERSION = IMAGE_POLICY_VERSION
+GAME_VERSION = IMAGE_POLICY_VERSION + 1
+VERSION = SCREEN_VERSION
 MAX_BYTES = 256 * 1024
+
+
+def version_for(variant):
+    return GAME_VERSION if variant == 'game' else SCREEN_VERSION
 
 
 async def screen_rows(db, owner_id):
@@ -45,7 +51,7 @@ def usable(payload):
 
 def with_activity(query, variant, include, *, identity_sql='CAST(users.id AS text)'):
     label = f'{variant}_activity'
-    document = current_profile_document('profile_overview', label, VERSION, identity_sql=identity_sql)
+    document = current_profile_document('profile_overview', label, version_for(variant), identity_sql=identity_sql)
     payload = document.c.payload
     if variant == 'screen':
         visible = case((GlobalSettings.show_anime.is_(True), payload['cards']), else_=payload['filtered'])
@@ -75,7 +81,7 @@ def game_display(cards, row):
 
 
 async def build(engine, owner_id, variant):
-    key = DocumentKey('profile_overview', str(owner_id), f'{variant}_activity', VERSION)
+    key = DocumentKey('profile_overview', str(owner_id), f'{variant}_activity', version_for(variant))
     today = date.today()
 
     async def load(db):
