@@ -89,3 +89,10 @@ test('artwork fades out before the swap, fades in after load, and ignores supers
   f.update([game]);f.controller.abort();
   await Promise.resolve();await Promise.resolve();assert.match(f.image.src,/series\.jpg$/);
 });
+
+test('a movie-to-person visit prefers a different available credit without losing the only backdrop',()=>{
+  const origin={...movie,id:42};
+  assert.match(contributorBanner([origin,series],null,false,'42').src,/series.jpg$/);
+  assert.match(contributorBanner([origin],null,false,'42').src,/movie.jpg$/);
+  assert.match(contributorBanner([origin,series],null,false,'43').src,/movie.jpg$/);
+});

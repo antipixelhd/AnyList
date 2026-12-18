@@ -141,7 +141,9 @@ html.light .contributor-banner.is-logo img { filter:brightness(0); }
 @media (pointer:coarse) {
   .contributor-episodes :is(summary,button) { min-height:44px; padding-block:12px; }
 }
-.contributor-page .browse-work-date { min-height:1.3em; }
+/* Match the skeleton and the actual centered timeline caption. */
+.contributor-page[data-view=timeline] .browse-card-caption { margin-top:0; }
+.contributor-page .browse-work-date { line-height:1.55; min-height:1.55em; }
 .browse-work-date { display:block; font-size:13px; font-weight:400; color:var(--muted); margin-top:8px; }
 .contributor-page .browse-work-date:empty { display:block; visibility:hidden; }
 .browse-work-type { display:block; font-size:11px; color:var(--muted); margin-top:6px; }
@@ -212,9 +214,6 @@ html.light .contributor-banner.is-logo img { filter:brightness(0); }
 
 .contributor-works:has([data-contributor-progress]:not([hidden])) [data-contributor-loading] { display:none; }
 
-@media (scripting:enabled) {
-  [data-contributor-shell] :is(.contributor-banner,.browse-skeleton) { visibility:visible; }
-}
 [data-contributor-shell][aria-busy=false] .browse-skeleton { display:none; }
 [data-contributor-shell] .contributor-portrait { cursor:default; }
 [data-contributor-shell] span.skeleton-block:not(.browse-skeleton-poster) { display:block; border-radius:5px; }

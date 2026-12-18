@@ -7,6 +7,8 @@
   import {createPrediction,bindPredictionIntent,predictionManifest,predictivePage,predictionAllowed,type PredictionArtwork} from '../lib/predictive-loading';
   import {approvedGamesPage,personPagePath,reusableGamesPage} from '../lib/game-public-routes';
   import {profilePanelKey} from '../lib/profile-panel';
+  import {prepareContributorBanner} from '../lib/contributor-banner';
+  import {prepareContributorPanel} from '../lib/contributor-panel';
   import {guardFrontendBuild} from '../lib/frontend-build';
   import {snapshotHasGames,authorizeGameSnapshot} from '../lib/navigation-games-access';
   import {editorStore,type EditorTitle} from '../lib/editor-store';
@@ -245,6 +247,8 @@
       if (generation !== state.generation || (contributor && response.redirected)) return;
       if (!doc.querySelector('[name="astro-view-transitions-enabled"]')) return;
       if ((doc.body.dataset.cacheUser || 'anonymous') !== state.user) return;
+      const refreshed=contributor && doc.querySelector<HTMLElement>('[data-contributor-page]');
+      if (refreshed) prepareContributorBanner(refreshed,contributor?.dataset.previousArtwork);
       remember(url, doc);
       if (contributor?.isConnected && keyFor(new URL(location.href)) === key) {
         contributor.dispatchEvent(new CustomEvent('anylist:contributor-validated', {detail:doc}));
@@ -518,12 +522,6 @@
       }
       prepareDetailResolution(event.newDocument,event.to,currentUser());
       if(event.signal.aborted||returnViewIdentity(event.newDocument.body)!==returnViewIdentity(document.body))return;
-      // Do not let a persisted outgoing contributor hero become the next page's initial artwork.
-      if(event.newDocument.querySelector?.('[data-contributor-page],[data-contributor-shell]')){
-        document.querySelectorAll<HTMLImageElement>('[data-contributor-banner]').forEach(image=>{
-          image.hidden=true; image.removeAttribute('src'); image.removeAttribute('srcset');
-        });
-      }
       const gameBanner=event.newDocument.querySelector?.('[data-game-banner-key]');
       if(gameBanner)prepareGameBanner(gameBanner,gameBannerVisit);
       // Capture server-rendered contributor pages before their scripts run so a
@@ -579,7 +577,11 @@
       if (event.persisted) closeNavigationDialogs();
     });
     // Run after the navigation loader is selected, including cached page restores.
-    document.addEventListener('astro:before-preparation', event => guardFrontendBuild(event, document));
+    document.addEventListener('astro:before-preparation', event => {
+      guardFrontendBuild(event, document);
+      if (/^\/(actors|person|studio)\//.test(event.to.pathname) && event.to.origin===location.origin && !event.formData)
+        prepareContributorPanel(event);
+    });
   }
 
   function closeNavigationDialogs() {

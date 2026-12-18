@@ -1,4 +1,56 @@
 import {LOADING_REVEAL_WAIT_MS} from './loading-reveal.ts';
+import {prepareContributorBanner} from './contributor-banner.ts';
+import {localizeDateTimes} from './date-time-dom.ts';
+
+async function requestPanel(url: string, signal: AbortSignal) {
+  const response = await fetch(url, {signal, cache:'no-store', headers:{'X-Contributor-Panel':'1'}});
+  if (response.redirected) return null;
+  if (!response.ok && response.status !== 404) throw new Error();
+  return new DOMParser().parseFromString(await response.text(), 'text/html');
+}
+
+const pending = new WeakMap<HTMLElement, ReturnType<typeof requestPanel>>();
+
+// Spend the short anti-flash window on the outgoing page. Once swapped,
+// either the complete article or the skeleton is visible on the first frame.
+export function prepareContributorPanel(event: Event & {
+  loader: () => Promise<void>; newDocument: Document; signal: AbortSignal; to: URL; from: URL;
+}) {
+  const load = event.loader;
+  const started = performance.now();
+  event.loader = async () => {
+    await load();
+    if (event.signal.aborted || event.defaultPrevented) return;
+    const doc = event.newDocument;
+    const shell = doc.querySelector<HTMLElement>('[data-contributor-shell]');
+    const origin = document.querySelector<HTMLImageElement>('[data-media-detail] .lab-hero-image');
+    const previous = origin && (event.from.pathname.match(/^\/title\/(\d+)/)?.[1] || origin.currentSrc || origin.src);
+    if (!shell) {
+      const root=doc.querySelector<HTMLElement>('[data-contributor-page]');
+      if (root && previous) prepareContributorBanner(root,previous);
+      return;
+    }
+    if (previous) shell.dataset.previousArtwork=previous;
+    const request = requestPanel(event.to.href, event.signal);
+    pending.set(shell, request);
+    const remaining = Math.max(0, LOADING_REVEAL_WAIT_MS - (performance.now() - started));
+    let timer: number | undefined;
+    try {
+      const page = await Promise.race([request, new Promise<undefined>(resolve => {
+        timer = setTimeout(resolve, remaining);
+      })]);
+      if (!page || event.signal.aborted || page.body.dataset.cacheUser !== doc.body.dataset.cacheUser) return;
+      const root = page.querySelector<HTMLElement>('[data-contributor-page]');
+      if (!root) return;
+      prepareContributorBanner(root,shell.dataset.previousArtwork);
+      doc.title = page.title;
+      if (page.body.dataset.gamesAccess) doc.body.dataset.gamesAccess = page.body.dataset.gamesAccess;
+      shell.replaceWith(root);
+      pending.delete(shell);
+    } catch { /* The shell owns the retry UI for failed requests. */ }
+    finally { clearTimeout(timer); }
+  };
+}
 
 /** Only a cold SSR response mounts this loader. Keep the current history entry and scroll. */
 export function loadContributorPanel(shell: HTMLElement, signal: AbortSignal,
@@ -13,19 +65,12 @@ export function loadContributorPanel(shell: HTMLElement, signal: AbortSignal,
     retry.disabled = true;
     error.hidden = true;
     shell.setAttribute('aria-busy','true');
-    const reveal = setTimeout(() => {
-      if (!signal.aborted && shell.isConnected) shell.setAttribute('data-show-placeholder','');
-    }, LOADING_REVEAL_WAIT_MS);
     try {
-      const response = await fetch(url, {signal, cache:'no-store', headers:{'X-Contributor-Panel':'1'}});
-      if (response.redirected) {
-        if (!signal.aborted && shell.isConnected) location.replace(url);
-        return;
-      }
-      if (!response.ok && response.status !== 404) throw new Error();
-      const html = await response.text();
+      const request = pending.get(shell);
+      pending.delete(shell);
+      const page = await (request ?? requestPanel(url, signal));
       if (signal.aborted || !shell.isConnected) return;
-      const page = new DOMParser().parseFromString(html, 'text/html');
+      if (!page) { location.replace(url); return; }
       if (page.body.dataset.cacheUser !== document.body.dataset.cacheUser) {
         location.replace(url);
         return;
@@ -34,6 +79,8 @@ export function loadContributorPanel(shell: HTMLElement, signal: AbortSignal,
       if (!root) throw new Error();
       document.title = page.title;
       if (page.body.dataset.gamesAccess) document.body.dataset.gamesAccess = page.body.dataset.gamesAccess;
+      prepareContributorBanner(root,shell.dataset.previousArtwork);
+      localizeDateTimes(root);
       shell.replaceWith(root);
       if (root.hasAttribute('data-contributor-page')) {
         // Snapshot the complete layout before interactive controls mutate the article.
@@ -46,8 +93,6 @@ export function loadContributorPanel(shell: HTMLElement, signal: AbortSignal,
       retry.disabled = false;
       error.hidden = false;
       shell.setAttribute('aria-busy','false');
-    } finally {
-      clearTimeout(reveal);
     }
   };
   retry.addEventListener('click',load,{signal});
@@ -70,6 +115,13 @@ export function watchContributorValidation(root: HTMLElement, signal: AbortSigna
     const next = page.querySelector<HTMLElement>('[data-contributor-page]');
     const data = (article: HTMLElement) => article.querySelector('[data-contributor-data]')?.textContent;
     if (!next || !data(next) || data(root) === data(next)) return;
+    const current=root.querySelector<HTMLImageElement>('[data-contributor-banner]');
+    const incoming=next.querySelector<HTMLImageElement>('[data-contributor-banner]');
+    if (current?.naturalWidth && incoming && current.src===incoming.src) {
+      current.setAttribute('data-already-visible','');
+      incoming.replaceWith(current);
+    }
+    localizeDateTimes(next);
     document.title = page.title;
     replace(next);
   }, {once:true, signal});

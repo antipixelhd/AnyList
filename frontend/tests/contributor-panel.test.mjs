@@ -1,15 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as settle} from 'node:timers/promises';
-import {loadContributorPanel,watchContributorValidation} from '../src/lib/contributor-panel.ts';
+import {prepareContributorPanel,loadContributorPanel,watchContributorValidation} from '../src/lib/contributor-panel.ts';
+
+function mockDom(t) {
+  globalThis.HTMLElement=class {};
+  t.after(()=>delete globalThis.HTMLElement);
+}
 
 function fixture(t, request) {
+  mockDom(t);
   const controller = new AbortController();
   const button = new EventTarget();
   const alert = {querySelector:()=>button};
   const mounted = [];
-  const page = {body:{dataset:{cacheUser:'42'}},title:'Person',querySelector:()=>({hasAttribute:()=>true})};
-  const shell = {isConnected:true,querySelector:()=>alert,setAttribute(){},replaceWith(){this.isConnected=false;}};
+  const page = {body:{dataset:{cacheUser:'42'}},title:'Person',querySelector:()=>({querySelector:()=>null,querySelectorAll:()=>[],hasAttribute:()=>true})};
+  const shell = {dataset:{},isConnected:true,querySelector:()=>alert,setAttribute(){},replaceWith(){this.isConnected=false;}};
   const redirects = [];
   const url = 'https://example.test/person/catalogue:1?role=staff';
   Object.assign(globalThis, {location:{href:url,replace:value=>redirects.push(value)},
@@ -62,7 +68,7 @@ test('fast panels skip placeholders and publish a completed snapshot before init
   assert.deepEqual(attributes,[]);
 });
 
-test('a slow panel reveals once and cannot repopulate invalidated navigation data',async t=>{
+test('a slow panel is visible immediately and cannot repopulate invalidated navigation data',async t=>{
   let finish;
   const f=fixture(t,()=>new Promise(resolve=>finish=resolve));
   const attributes=[];
@@ -70,8 +76,7 @@ test('a slow panel reveals once and cannot repopulate invalidated navigation dat
   let snapshots=0;
   document.addEventListener('anylist:contributor-ready',()=>snapshots++);
   document.dispatchEvent(new Event('anylist:cache-invalidated'));
-  await new Promise(resolve=>setTimeout(resolve,130));
-  assert.deepEqual(attributes,['data-show-placeholder']);
+  assert.deepEqual(attributes,[]);
   finish(new Response('panel'));
   await settle();
   assert.equal(snapshots,0);
@@ -79,11 +84,12 @@ test('a slow panel reveals once and cannot repopulate invalidated navigation dat
 });
 
 test('validation only replaces changed, untouched articles',t=>{
+  mockDom(t);
   globalThis.document=Object.assign(new EventTarget(),{querySelector:()=>null});
   t.after(()=>delete globalThis.document);
   for(const action of ['changed','identical','input','editor','aborted','shell']){
     const controller=new AbortController();
-    const article=textContent=>Object.assign(new EventTarget(),{contains:()=>false,querySelector:()=>({textContent})});
+    const article=textContent=>Object.assign(new EventTarget(),{dataset:{},contains:()=>false,querySelectorAll:()=>[],querySelector:()=>({textContent})});
     const root=article('before'),next=article(action==='identical'?'before':'after');
     let mounted;
     watchContributorValidation(root,controller.signal,value=>mounted=value);
@@ -95,5 +101,25 @@ test('validation only replaces changed, untouched articles',t=>{
     }}));
     assert.equal(mounted,action==='changed'?next:undefined,action);
     controller.abort();
+  }
+});
+
+test('navigation installs a fast cold response before swapping and never probes prepared pages',async t=>{
+  const shell={dataset:{},replaceWith:root=>installed=root};
+  const article={};
+  let installed;
+  const body={dataset:{cacheUser:'42'}};
+  const page={body,title:'Person',querySelector:()=>article};
+  globalThis.document={querySelector:()=>null};
+  globalThis.DOMParser=class {parseFromString(){return page;}};
+  t.after(()=>{delete globalThis.document;delete globalThis.DOMParser;});
+  const fetch=t.mock.method(globalThis,'fetch',async()=>new Response('article'));
+  for(const cold of [false,true]){
+    const event={loader:async()=>{},signal:new AbortController().signal,to:new URL('https://example.test/person/catalogue:1'),
+      newDocument:{body,querySelector:selector=>selector==='[data-contributor-shell]'&&cold?shell:null}};
+    prepareContributorPanel(event);
+    await event.loader();
+    assert.equal(fetch.mock.calls.length,Number(cold));
+    assert.equal(installed,cold?article:undefined);
   }
 });
