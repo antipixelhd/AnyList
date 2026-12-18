@@ -1,0 +1,14 @@
+--- a/opt/anylist-local-igdb-v1/staging.py
++++ b/opt/anylist-local-igdb-v1/staging.py
+@@ -48 +48 @@
+-        keys = keys | {'image_id'}
++        keys = keys | {'image_id','width','height','image_type','artwork_type','animated'}
+--- a/opt/anylist-igdb-local-323/projection.py
++++ b/opt/anylist-igdb-local-323/projection.py
+@@ -41 +41,5 @@
+-def value_ok(k,v):
++def value_ok(k,v):
++    if k=='animated':
++        return type(v) is bool
++    if k in ('image_type','artwork_type'):
++        return type(v) is int and 0<=v<2**31

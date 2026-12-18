@@ -40,6 +40,12 @@ test('heading uses actual metadata rows rather than a permanent space beneath a 
   fillDetailLoading(root,{kind:'movie',title:'No extras'});assert.equal(genres.hidden,true);assert.equal(nodes.get('primary').hidden,true);
 });
 
+test('empty game details retain the game hero frame',()=>{
+  const root={dataset:{},querySelector:selector=>selector.includes('progress')?null:{hidden:true,replaceChildren(){},setAttribute(){}}};
+  fillDetailLoading(root,{kind:'game',title:'Empty game',heading:{hasBackdrop:false}});
+  assert.equal(root.dataset.loadingHasBackdrop,'true');
+});
+
 test('frame renders real title as text, ignores unsafe image URLs and adapts media-specific sections',()=>{
   const nodes=new Map(['title','kind-label','series','secondary-label','poster','backdrop'].map(key=>[key,{hidden:true}]));
   const root={dataset:{},querySelector:selector=>nodes.get(selector.match(/data-loading-(.+)\]/)?.[1])};

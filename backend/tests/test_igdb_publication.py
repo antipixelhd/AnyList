@@ -1,0 +1,139 @@
+import json
+import sqlite3
+import unittest
+
+import test_games_pg as fixture
+from sqlalchemy import select
+from core.igdb_publication import Evidence, index_capture
+from models.catalogue import CatalogueEntity, CatalogueIdentity
+from scripts.publish_igdb_media import publish
+
+
+class EvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            CREATE TABLE games(id INTEGER,facts TEXT);
+            CREATE TABLE observation(endpoint TEXT,native INTEGER,blocked INTEGER,scope TEXT,data TEXT);
+            CREATE TABLE work(endpoint TEXT,native INTEGER);
+            CREATE TABLE source_change(endpoint TEXT,native INTEGER);
+            CREATE TABLE unresolved(endpoint TEXT,native INTEGER);
+        """)
+        index_capture(self.db, self.db, "v1")
+
+    def observe(self, endpoint, key, data):
+        self.db.execute(
+            "INSERT INTO observation VALUES(?,?,0,?,?)",
+            (endpoint, key, "eligible", json.dumps(data)),
+        )
+
+    def test_unknown_empty_and_new_image(self):
+        project = Evidence(self.db, self.db).project
+        self.assertEqual(project(1, {})[0]["igdb_artwork_state"], "partial")
+        self.assertEqual(project(1, {"id": 1})[0]["igdb_artwork_state"], "empty")
+        self.observe("games", 1, {"artworks": [2]})
+        self.assertEqual(project(1, {"id": 1})[0]["igdb_artwork_state"], "partial")
+        self.observe(
+            "artworks",
+            2,
+            {"image_id": "scene", "game": 1, "width": 1920, "height": 1080},
+        )
+        self.observe(
+            "artworks",
+            3,
+            {
+                "image_id": "logo",
+                "game": 1,
+                "width": 1920,
+                "height": 1080,
+                "image_type": 5,
+            },
+        )
+        attrs, _ = Evidence(self.db, self.db).project(1, {"id": 1})
+        self.assertEqual(attrs["igdb_artwork_state"], "available")
+        self.assertEqual(attrs["artwork"], attrs["scene_artwork"])
+        self.assertEqual(len(attrs["artwork"]), 1)
+        self.assertIn("scene.jpg", attrs["artwork"][0])
+
+    def test_move_requires_parent_and_no_competing_owner(self):
+        self.db.execute("INSERT INTO binding VALUES(11468,6880,'286690')")
+        self.observe(
+            "external_games",
+            11468,
+            {"game": 80853, "uid": "286690", "external_game_source": 1},
+        )
+        project = Evidence(self.db, self.db).project
+        self.assertFalse(project(6880, {"id": 6880})[1])
+        self.assertFalse(project(80853, {"id": 80853})[1])
+        self.observe("games", 80853, {"external_games": [11468]})
+        self.assertEqual(project(80853, {"id": 80853})[1], {"286690"})
+        self.db.execute("INSERT INTO binding VALUES(123,456,'286690')")
+        self.assertFalse(project(80853, {"id": 80853})[1])
+
+
+@unittest.skipUnless(fixture.URL, "Requires disposable Games PostgreSQL")
+class PublicationTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = fixture.GamesDatabaseTests.asyncSetUp
+    cleanup = fixture.GamesDatabaseTests.cleanup
+
+    async def test_sparse_steam_backloggd_and_publisher_rows(self):
+        attrs = dict(
+            igdb_artwork_state="available",
+            artwork=["scene"],
+            scene_artwork=["scene"],
+            artwork_policy_version=5,
+        )
+        async with self.Session() as db, db.begin():
+            for n in range(3):
+                game = CatalogueEntity(
+                    kind="game",
+                    name="Sparse",
+                    attributes={
+                        "game_class": "game",
+                        **({"artwork_policy_version": 5} if n == 2 else {}),
+                    },
+                    protected_fields=["attributes.scene_artwork"] if n == 1 else [],
+                )
+                db.add(game)
+                await db.flush()
+                db.add(
+                    CatalogueIdentity(
+                        entity_id=game.id,
+                        namespace="igdb.game",
+                        external_id=str(80000 + n),
+                        source="steam" if n == 0 else "igdb",
+                    )
+                )
+                if n == 0:
+                    db.add(
+                        CatalogueIdentity(
+                            entity_id=game.id,
+                            namespace="steam.app",
+                            external_id="90000",
+                            source="steam",
+                        )
+                    )
+        rows = {
+            "80000": (attrs, {"90001"}),
+            "80001": (attrs, {"90000"}),
+            "80002": (attrs, {"90002"}),
+        }
+        async with self.Session() as db, db.begin():
+            result = await publish(db, rows, True)
+            self.assertEqual(result["bindings"], 1)
+            self.assertEqual(result["conflict"], 1)
+        async with self.Session() as db, db.begin():
+            again = await publish(db, rows, True)
+            self.assertFalse(again["gallery_updates"])
+            self.assertFalse(again["bindings"])
+            games = list(
+                await db.scalars(
+                    select(CatalogueEntity)
+                    .where(CatalogueEntity.name == "Sparse")
+                    .order_by(CatalogueEntity.id)
+                )
+            )
+            self.assertTrue(all(g.attributes["artwork"] == ["scene"] for g in games))
+            self.assertNotIn("scene_artwork", games[1].attributes)
+            self.assertEqual(games[2].attributes["scene_artwork"], ["scene"])

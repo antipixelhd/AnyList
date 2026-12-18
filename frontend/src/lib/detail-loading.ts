@@ -21,7 +21,7 @@ export class DetailHints {
       ...(hint.progress?{progress:{hours:hint.progress.hours,achievement:hint.progress.achievement}}:{}),
       ...(hint.library!==undefined?{library:hint.library}:{}),...(hint.heading?{heading:{year:hint.heading.year,originalTitle:hint.heading.originalTitle,tagline:hint.heading.tagline,
         genres:hint.heading.genres?.slice(0,6),creators:hint.heading.creators?.slice(0,2),primaryPending:hint.heading.primaryPending,
-        hasBackdrop:hint.heading.hasBackdrop}}:{})});
+        ...(hint.heading.hasBackdrop!==undefined?{hasBackdrop:hint.heading.hasBackdrop}:{})}}:{})});
     while(this.hints.size>40)this.hints.delete(this.hints.keys().next().value!);
   }
 }
@@ -68,7 +68,7 @@ export function fillDetailLoading(root:HTMLElement,hint:DetailHint){
   delete root.dataset.loadingHasBackdrop;
   if(typeof heading?.hasBackdrop==='boolean'){
     root.dataset.loadingHeadingReady='';
-    root.dataset.loadingHasBackdrop=String(heading.hasBackdrop);
+    root.dataset.loadingHasBackdrop=String(hint.kind==='game'||heading.hasBackdrop);
   }
   for(const [key,value] of [['year',heading?.year],['creators',heading?.creators?.join(', ')],
     ['original-title',heading?.originalTitle?.trim().toLocaleLowerCase()!==hint.title?.trim().toLocaleLowerCase()?heading?.originalTitle:null],['tagline',heading?.tagline]]){

@@ -73,7 +73,7 @@ const chooseBannerInBrowser=viewerBanner&&!title.game_state?.pinned_banner;
 const banner=viewerBanner?title.game_banner:undefined;
 const bannerScenes=viewerBanner&&title.backdrop_mobile?JSON.stringify((title.backdrop_fallbacks||[]).slice(0,6)
   .map(url=>detailHeroArtwork(url,'direct')?.src)):undefined;
-const reserveBackdrop=!!backdrop||!!(screenTitle&&title?.background_status?.state!=='ready')||!!gamePrimaryPending;
+const reserveBackdrop=gameTitle||!!backdrop||!!(screenTitle&&title?.background_status?.state!=='ready');
 const facts=title?detailFacts(title):[];
 const synopsis=detailSynopsis(title?.overview,gameTitle);
 const people=title?[...title.people,...title.organizations]:[];

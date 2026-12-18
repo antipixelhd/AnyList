@@ -68,9 +68,9 @@ test('a portaled viewer uses its pending strip preview before currentSrc becomes
 test('a refreshed canonical game gallery removes stale logos instead of merging them back',()=>{
   let publish;
   const info={type:'game',id:194},galleries={posters:[],artwork:['scene','logo']};
-  const scope={info,galleries,signal:{aborted:false},artworkLimit:Infinity,previewInfo:{image:'logo'},
+  const scope={info,galleries,gameBannerSettings:undefined,signal:{aborted:false},artworkLimit:Infinity,previewInfo:{image:'logo'},
     uniqueDetailImages:rows=>rows,applyImages:data=>{galleries.artwork=data.artwork;},
-    root:{addEventListener:(_name,callback)=>{publish=callback;},querySelector:()=>null}};
+    root:{addEventListener:(name,callback)=>{if(name==='anylist:game-primary')publish=callback;},querySelector:()=>null}};
   const start=source.indexOf("root.addEventListener('anylist:game-primary'");
   const end=source.indexOf('  const resource=',start);
   runInNewContext(stripTypeScriptTypes(source.slice(start,end)),scope);

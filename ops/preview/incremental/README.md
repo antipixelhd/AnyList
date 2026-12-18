@@ -1,5 +1,22 @@
 # Incremental provider worker handoff
 
+## IGDB galleries and Steam references
+
+After applying the original worker changes below, apply `media.patch` with
+`patch --fuzz=0 -p1 -d /` and restart the socket-backed IGDB inbox. This
+preserves image dimensions, types and animation flags for the local projection.
+Install `anylist-igdb-media.service` and `anylist-igdb-media.timer` in
+`/etc/systemd/system`, reload systemd and enable the timer on beta.
+
+The publisher reads the immutable capture and the live SQLite inbox. It keeps
+its own resumable identity and impact cursors in `gallery-state.db` beside the
+inbox. Run the service command with `--tracked` for tracked games first.
+Omit `--apply` to preview catalogue changes. A new capture rebuilds the local
+Steam reference index and restarts the catalogue pass. No page visit or
+provider request is needed. Ambiguous or owned app IDs remain untouched.
+Missing or unresolved image evidence stays partial. A complete capture with
+no eligible gallery images is recorded as empty.
+
 The beta workers are installed outside the application checkout. `workers.patch`
 records the deployed changes, and the systemd drop-ins keep their boundaries
 explicit.
