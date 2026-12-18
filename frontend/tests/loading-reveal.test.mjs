@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLoadingReveal, cancelLoadingReveals, scheduleArtworkPulse, settleNavigationContent } from '../src/lib/loading-reveal.ts';
+import { createLoadingReveal, cancelLoadingReveals, revealImageWhenReady, scheduleArtworkPulse, settleNavigationContent } from '../src/lib/loading-reveal.ts';
 
 function fixture({ reduced = false, top = 20 } = {}) {
   const calls = [];
@@ -46,6 +46,52 @@ test('a whole card can enter with movement and constant artwork opacity', () => 
   settleNavigationContent(element, 'tab', controller.signal, 4, false);
   assert.deepEqual(calls[0].frames, { translate: ['0 4px', '0 0'] });
   controller.abort();
+});
+
+function hero(options = {}) {
+  const {element,calls}=fixture(options);
+  const image=Object.assign(new EventTarget(),element,{complete:false,naturalWidth:1280});
+  const motion=Object.assign(new EventTarget(),{matches:!!options.reduced});
+  image.ownerDocument.defaultView.matchMedia=()=>motion;
+  const actions=[];
+  image.animate=(frames,timing)=>Object.assign(element.animate(frames,timing),{
+    pause:()=>actions.push('pause'),play:()=>actions.push('play'),
+  });
+  const controller=new AbortController();
+  return {image,motion,actions,calls,controller,start:()=>revealImageWhenReady(image,controller.signal)};
+}
+
+test('only pending hero artwork fades once, in place, to the CSS opacity',()=>{
+  const f=hero();
+  f.start();
+  assert.deepEqual(f.actions,['pause']);
+  f.image.dispatchEvent(new Event('load'));
+  f.image.dispatchEvent(new Event('load'));
+  assert.deepEqual(f.actions,['pause','play']);
+  assert.deepEqual(f.calls[0].frames,[{opacity:0},{}]);
+  assert.equal(f.calls[0].timing.duration,180);
+  f.controller.abort();
+  assert.equal(f.calls[0].cancelled,true);
+  for(const field of ['complete','hidden']){
+    const ready=hero();ready.image[field]=true;ready.start();
+    assert.equal(ready.calls.length,0);
+  }
+  const reduced=hero({reduced:true});reduced.start();
+  assert.equal(reduced.calls.length,0);
+});
+
+test('failed, superseded, offscreen and interrupted heroes never start a late fade',()=>{
+  for(const reason of ['error','swap','offscreen','navigation','motion']){
+    const f=hero({top:reason==='offscreen'?900:10});
+    const cancel=f.start();
+    if(reason==='error')f.image.dispatchEvent(new Event('error'));
+    if(reason==='swap')cancel();
+    if(reason==='navigation')f.controller.abort();
+    if(reason==='motion')f.motion.dispatchEvent(new Event('change'));
+    f.image.dispatchEvent(new Event('load'));
+    assert.deepEqual(f.actions,['pause'],reason);
+    assert.equal(f.calls[0].cancelled,true,reason);
+  }
 });
 
 test('only a visible skeleton wait reveals ready content, once and without an exit delay', () => {

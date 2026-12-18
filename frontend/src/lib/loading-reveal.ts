@@ -40,6 +40,39 @@ export function revealReadyContent(element: HTMLElement, signal?: AbortSignal, o
   revealContent(element, signal, offsetY, LOADING_REVEAL_DURATION_MS, 0);
 }
 
+const heroFade = {duration: 180, easing: 'cubic-bezier(0,0,.2,1)'};
+
+/** Hold progressive frames until load. The empty end frame uses the banner's own CSS opacity. */
+export function revealImageWhenReady(image: HTMLImageElement | null, signal: AbortSignal) {
+  if (!image || image.complete || image.hidden || signal.aborted) return;
+  const view = image.ownerDocument.defaultView;
+  const reduced = view?.matchMedia('(prefers-reduced-motion: reduce)');
+  if (!view || !reduced || reduced.matches) return;
+  const fade = image.animate([{opacity: 0}, {}], heroFade);
+  fade.pause();
+  const lifetime = new AbortController();
+  const options = {once: true, signal: lifetime.signal};
+  const cancel = () => {
+    lifetime.abort();
+    fade.cancel();
+  };
+  image.addEventListener('load', () => {
+    const box = image.getBoundingClientRect();
+    if (!image.naturalWidth || !box.height || box.bottom <= 0 || box.top >= view.innerHeight) cancel();
+    else fade.play();
+  }, options);
+  image.addEventListener('error', cancel, options);
+  signal.addEventListener('abort', cancel, options);
+  reduced.addEventListener('change', cancel, options);
+  void fade.finished.then(() => lifetime.abort(), () => lifetime.abort());
+  return cancel;
+}
+
+/** A replacement backdrop is decoded offscreen and only then inserted into an empty hero. */
+export function revealNewBackdrop(image: HTMLImageElement, signal: AbortSignal) {
+  revealContent(image, signal, 0, heroFade.duration, 0);
+}
+
 export function settleNavigationContent(element: HTMLElement, kind: 'page' | 'tab', signal?: AbortSignal, offsetY = kind === 'page' ? 6 : 0, fade = true) {
   revealContent(element, signal, offsetY, kind === 'page' ? 285 : 220, fade ? .78 : 1);
 }

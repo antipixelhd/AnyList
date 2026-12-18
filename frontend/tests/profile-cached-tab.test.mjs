@@ -28,7 +28,7 @@ function fixture(owner=false){
     document:{body:{dataset:{cacheUser:'viewer'},toggleAttribute(){}},dispatchEvent:event=>events.push(event.type),title:'',
       createElement:()=>({dataset:{},setAttribute(){},addEventListener(){},append(){}})},
     fetch:(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve:(status=200,redirected=false)=>resolve({status,ok:status===200,redirected}),reject})),
-    show:node=>{context.shown=node;changes.push(node);},settleNavigationContent:(node,kind,_signal,offset)=>motions.push([node,kind,offset]),
+    show:node=>{context.shown=node;changes.push(node);},settleNavigationContent:(node,kind,_signal,offset=0)=>motions.push([node,kind,offset]),
     ProfileAccessChanged:class extends Error{},FrontendBuildChanged,routeAssetUnavailable,navigator:{onLine:true},
   };
   runInNewContext(stripTypeScriptTypes(select)+';this.select=select;',context);
@@ -42,19 +42,26 @@ for(const tab of tabs)test(`a ready visitor ${tab} tab opens immediately without
   assert.deepEqual(f.changes,[f.context.panels.get(tab).root]);
   assert.equal(f.events.includes('anylist:route-progress-start'),false);
   assert.equal(f.requests.length,0);
-  assert.deepEqual(f.motions,[[f.context.panels.get(tab).root,'tab',4]]);
+  assert.deepEqual(f.motions,[[f.context.panels.get(tab).root,'tab',0]]);
   assert.deepEqual(f.waiting,[[f.outgoing.root,true],[f.outgoing.root,false]]);
 });
 
-test('a cached list keeps its artwork at full opacity on first return and reselection',()=>{
+test('a cached list fades its rows in place and stays still on reselection',()=>{
   const f=fixture(true),rows=[{},{}];
   f.context.panels.get('series').root.querySelectorAll=()=>rows;
   f.switchTab('series');f.switchTab('series');
-  assert.deepEqual(f.motions,[[rows[0],'tab',4],[rows[1],'tab',4]]);
+  assert.deepEqual(f.motions,[[rows[0],'tab',0],[rows[1],'tab',0]]);
   assert.equal(f.changes.length,1);
 });
 
-test('a direct profile visit leaves ready content settled',()=>{
+test('a statistics tab switch fades results without moving its controls',()=>{
+  const f=fixture(),results={};
+  f.context.panels.get('stats').root.querySelector=()=>({querySelector:()=>results});
+  f.switchTab('stats');
+  assert.deepEqual(f.motions,[[results,'tab',0]]);
+});
+
+test('a non-tab selection leaves ready content settled',()=>{
   const f=fixture();
   f.context.select('movies','https://example.test/user/other/movies',false,false);
   assert.deepEqual(f.motions,[]);

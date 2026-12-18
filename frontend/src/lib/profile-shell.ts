@@ -375,13 +375,11 @@ function setup(){
         if(statistics&&(!cached?.ready||!fromTab)&&panel.root.dataset.profileUrl!==url)statistics.dispatchEvent(new CustomEvent('anylist:statistics-open',{detail:{url}}));
         nav.removeAttribute('aria-busy');update();
         if(!loading)land();
-        // A ready panel still needs the short handoff when reached through a
-        // profile tab. Direct visits stay quiet because they never pass
-        // `fromTab` here.
-        if (changedPanel&&(fromTab||loading)&&!statistics) {
-          const rows = Array.from(panel.root.querySelectorAll<HTMLElement>('.entry-table [data-list-window]'));
-          if (rows.length) rows.forEach(row => settleNavigationContent(row,'tab',signal,4));
-          else settleNavigationContent(panel.root,'tab',signal,fromTab?4:0);
+        // Keep the header, filters and list headings anchored on tab switches.
+        if (changedPanel&&fromTab) {
+          const windows = panel.root.querySelectorAll<HTMLElement>('.entry-table [data-list-window]');
+          if (windows.length) windows.forEach(rows => settleNavigationContent(rows,'tab',signal));
+          else settleNavigationContent(statistics?.querySelector<HTMLElement>('.overview-results')??panel.root,'tab',signal);
         }
       };
       commit();

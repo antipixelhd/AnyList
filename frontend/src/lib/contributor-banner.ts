@@ -1,4 +1,5 @@
 import {responsiveArtwork} from './responsive-artwork.ts';
+import {revealImageWhenReady} from './loading-reveal.ts';
 
 type Work = {backdrop?:string|null;list_status?:string|null};
 
@@ -13,6 +14,7 @@ export function mountContributorBanner(image:HTMLImageElement, signal:AbortSigna
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   let animation:Animation|undefined,version=0,waiting=false;
   let target=image.getAttribute('src')||'';
+  const cancelEntrance=target ? revealImageWhenReady(image,signal) : undefined;
   const cancel=()=>{animation?.cancel();animation=undefined;};
   const fade=(from:number,to:number)=>{
     cancel();
@@ -38,6 +40,7 @@ export function mountContributorBanner(image:HTMLImageElement, signal:AbortSigna
     if(signal.aborted)return;
     const {src,isLogo}=contributorBanner(works,studioBanner,inList);
     if(src===target)return;
+    cancelEntrance?.();
     target=src;waiting=false;
     const current=++version;
     const swap=()=>{

@@ -1,7 +1,7 @@
 import {mountGalleryArtworkActions} from './gallery-artwork-actions';
 import {mountGameBannerSettings} from './game-banner-settings';
 import {showDialog,cancelUiMotion} from './ui-motion';
-import {revealReadyContent} from './loading-reveal';
+import {revealImageWhenReady,revealNewBackdrop,revealReadyContent} from './loading-reveal';
 import {showToast} from './toasts';
 import {bindImageViewerDismissal} from './image-viewer-dismissal';
 import {detailBackground,type DetailLoadState} from './detail-background';
@@ -44,6 +44,7 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
     else link.removeAttribute('media');
   });
   const defaultHero=mobileGameHero?info.backdropMobile:info.backdropDesktop;
+  if(!standalone)revealImageWhenReady(root.querySelector<HTMLImageElement>('.lab-hero-image'),signal);
   const initialHero=root.dataset.gameBannerInitial||info.pinnedBanner||defaultHero||root.querySelector<HTMLButtonElement>('.lab-hero-art-button')?.dataset.detailImage;
   const initialPreview=root.querySelector<HTMLImageElement>('.lab-art-image img');
   if(initialPreview?.parentElement?.tagName==='PICTURE'){
@@ -352,8 +353,10 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
     const sameImage=imageKey(hero.src)===imageKey(url);
     const revision=++heroRevision;
     const candidate=sameImage?hero:new Image();
+    let pendingBackdrop=false;
     const commit=()=>{
       if(signal.aborted||revision!==heroRevision)return;
+      const empty=hero.hidden||!hero.naturalWidth;
       commitDetailHero(hero,candidate,url,button,backdrop=>{
         delete root.dataset.gameBannerPending;
         galleries.hero=uniqueDetailImages([backdrop,...galleries.hero],15);
@@ -363,6 +366,7 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
         if(info.type==='game'&&gameBannerKnown)
           rememberGameHero(String(info.bannerViewer||''),info.id,mobileGameHero,backdropSrc,gamePinnedBanner);
       });
+      if(empty&&pendingBackdrop)revealNewBackdrop(candidate,signal);
     };
     const failed=()=>{
       if(signal.aborted||revision!==heroRevision)return;
@@ -386,6 +390,7 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
     candidate.fetchPriority='high';candidate.decoding='async';
     if(artwork?.srcset)candidate.srcset=artwork.srcset;
     candidate.sizes=artwork?.sizes||'100vw';candidate.src=artwork?.src||url;
+    pendingBackdrop=!candidate.complete;
   };
   const applyImages=(data:Galleries&{poster?:string;backdrop?:string;backdrop_mobile?:string;backdrop_fallback?:string;artwork_thumbnails?:Record<string,string>;image_status?:DetailLoadState;image_replacements?:Record<string,string>})=>{
       const selected=galleries[active][current];

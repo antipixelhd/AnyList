@@ -136,14 +136,14 @@ test('list landing does not override hard reload or back/forward positions', () 
   }
 });
 
-test('routed non-list profile tabs land at the top and preserve horizontal tab position', () => {
+test('routed profile tabs fade only the switched content and preserve horizontal tab position', () => {
   const runtime = readFileSync(new URL('../src/components/NavigationRuntime.astro', import.meta.url), 'utf8');
   const before = runtime.slice(runtime.indexOf("    document.addEventListener('astro:before-swap'"), runtime.indexOf("    document.addEventListener('astro:after-swap'"));
   const after = runtime.slice(runtime.indexOf("    document.addEventListener('astro:after-swap'"), runtime.indexOf("    document.addEventListener('astro:page-load'"));
   const handlers = new Map();
   const source = { dataset: { profileBase: '/user/alex' }, getBoundingClientRect: () => ({ top: 105 }), scrollLeft: 46 };
   const incoming = { dataset: { profileBase: '/user/alex' }, getBoundingClientRect: () => ({ top: 330 }), scrollLeft: 0 };
-  const content = {};
+  const content = {}, rows = {};
   const main = { querySelector: () => detail };
   const scrolls = [], reveals = [];
   let detail = null;
@@ -155,8 +155,11 @@ test('routed non-list profile tabs land at the top and preserve horizontal tab p
       body: { hasAttribute: () => false },
       addEventListener: (name, callback) => handlers.set(name, callback),
       querySelector: selector => new Map([
-        ['.profile-tabs', incoming], ['#content > [data-profile-tab-content]', content], ['#content, #settings-content', main],
+        ['.profile-tabs', incoming], ['#content, #settings-content', main],
       ]).get(selector) ?? null,
+      querySelectorAll: selector => new Map([
+        ['#content > [data-profile-tab-content]', [content]], ['.entry-table [data-list-window]', [rows]],
+      ]).get(selector) ?? [],
     },
     window: { scrollY: 0, scrollTo: (...coordinates) => scrolls.push(coordinates) },
     settleNavigationContent: (element, kind, _signal, offset) => reveals.push([element, kind, offset]),
@@ -184,6 +187,17 @@ test('routed non-list profile tabs land at the top and preserve horizontal tab p
   beforeSwap({newDocument: {}, to: new URL('https://anylist.test/title/1')});
   handlers.get('astro:after-swap')();
   assert.equal(reveals.length, 2, 'a detail arrives at its final position without a second panel entrance');
+
+  context.document.body.hasAttribute = name => name === 'data-list-landing';
+  main.querySelector = selector => selector.includes('.profile-tabs') ? incoming : null;
+  context.pageEntrance = new AbortController().signal;
+  beforeSwap({newDocument: {}, to: new URL('https://anylist.test/user/alex/movies')});
+  handlers.get('astro:after-swap')();
+  assert.equal(reveals.length, 2, 'a direct list visit stays still');
+  context.pageEntrance = new AbortController().signal;
+  beforeSwap({sourceElement: {closest: () => source}, newDocument: {querySelector: () => incoming}, to: new URL('https://anylist.test/user/alex/series')});
+  handlers.get('astro:after-swap')();
+  assert.deepEqual(reveals[2], [rows, 'tab', undefined]);
 });
 
 test('router scrollend saves finish before idle restoration without overriding a pending traversal', () => {
