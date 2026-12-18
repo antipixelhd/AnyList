@@ -45,7 +45,8 @@ async def record(db, row, before, after):
     if before == after or not after['listed']:
         return
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    activity = await db.scalar(select(GameActivity).where(
+    status_transition = before['status'] != after['status']
+    activity = None if status_transition else await db.scalar(select(GameActivity).where(
         GameActivity.user_id == row.user_id, GameActivity.work_id == row.work_id,
         GameActivity.created_at > now-timedelta(hours=24), GameActivity.created_at <= now,
         GameActivity.payload['window_started_at'].astext.is_not(None),
