@@ -28,7 +28,8 @@ class PersonBridgeTests(unittest.IsolatedAsyncioTestCase):
                 with Operations.context(MigrationContext.configure(sync)):
                     for migration in ('mt050_contributor_search','mt061_game_contributor_search',
                                       'mt064_game_credit_participation','mt065_person_credit_scope',
-                                      'mt108_read_model_foundation','mt147_read_model_push_invalidation','mt132_screen_contributor_credits','mt148_read_model_push_all'):
+                                      'mt108_read_model_foundation','mt147_read_model_push_invalidation','mt132_screen_contributor_credits','mt148_read_model_push_all',
+                                      'mt150_read_model_field_scopes'):
                         importlib.import_module('migrations.versions.'+migration).upgrade()
             await conn.run_sync(setup)
         async with self.Session() as db:

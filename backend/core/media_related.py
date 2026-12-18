@@ -90,7 +90,10 @@ async def catalogue_related(db, work_id, kind, *, edges=None, projection_sources
         if kind == 'game':
             projection_sources.update(Source('related_graph', target.id) for target in targets.values()
                 if target.kind == 'game' and (target.attributes or {}).get('game_class') == 'bundle')
-        projection_sources.update(Source('entity', target_id) for target_id in targets)
+        # Related cards render target identity and selected presentation
+        # attributes. Track their display projection separately from a work's
+        # full entity revision.
+        projection_sources.update(Source('related_card', target_id) for target_id in targets)
         projection_sources.update(Source('related_links', target_id) for target_id in screen_targets)
         projection_sources.update(Source('media', media_id) for _, media_id, _, _ in legacy)
     vote_counts = {}

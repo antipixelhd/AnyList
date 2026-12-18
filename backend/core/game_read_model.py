@@ -399,7 +399,7 @@ async def build(engine, work_id):
         work = await db.get(CatalogueEntity, work_id)
         if not work or work.kind != 'game':
             return False
-        sources = {Source('entity', work_id), Source('game_detail_display', work_id), Source('game_detail_dlc', work_id)}
+        sources = {Source('game_display', work_id), Source('game_detail_display', work_id), Source('game_detail_dlc', work_id)}
         details = await work_details(db, work, include_related=False, projection_sources=sources, include_game_characters=False)
         primary = primary_details(work, details['artwork'])
         primary.pop('background_status', None)

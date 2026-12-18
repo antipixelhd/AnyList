@@ -689,7 +689,8 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
         names = ['mt108_read_model_foundation', 'mt147_read_model_push_invalidation']
         if game:
             names += ['mt111_game_detail_sources', 'mt112_game_detail_dlc', 'mt113_game_dlc_cards']
-        names += ['mt114_related_detail_sources', 'mt115_related_vote_sources']
+        names += ['mt114_related_detail_sources', 'mt115_related_vote_sources',
+                  'mt150_read_model_field_scopes']
 
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):

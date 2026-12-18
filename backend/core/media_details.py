@@ -108,8 +108,10 @@ async def _work_credits(db, work, projection_sources, *, include_game_characters
     canonical = await canonical_people(db, [person for _, person in credits])
     if projection_sources is not None:
         from core.read_models import Source
-        projection_sources.update(Source('entity', person.id) for _, person in credits)
-        projection_sources.update(Source('entity', person.id) for person in canonical.values())
+        # Credit cards render contributor identity fields. Keep those changes
+        # independent from the work's broader entity revision.
+        projection_sources.update(Source('entity_display', person.id) for _, person in credits)
+        projection_sources.update(Source('entity_display', person.id) for person in canonical.values())
     if work.kind=='game':
         from core.game_credit_roles import CAST_VARIANTS
         from core.game_imdb_snapshot import DATASET

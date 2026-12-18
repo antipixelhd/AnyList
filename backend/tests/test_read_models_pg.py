@@ -11,7 +11,7 @@ from sqlalchemy import delete, select, update
 
 from core.read_models import DocumentKey, Source, SourceRevision, available_document, observe_sources, publish
 from core.tracking_access import catalog_access
-from models import CatalogueEntity, CatalogueLegacyLink, GlobalSettings, Media, MediaType, TrackedEntry, User
+from models import CatalogueCredit, CatalogueEntity, CatalogueLegacyLink, GlobalSettings, Media, MediaType, TrackedEntry, User
 import test_statistics_pg as fixture
 
 
@@ -30,7 +30,8 @@ class ReadModelTests(unittest.IsolatedAsyncioTestCase):
     async def migrate(self, direction):
         def run(conn):
             with Operations.context(MigrationContext.configure(conn)):
-                names = ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation')
+                names = ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation',
+                         'mt150_read_model_field_scopes')
                 for name in (names if direction == 'upgrade' else reversed(names)):
                     migration = importlib.import_module('migrations.versions.' + name)
                     getattr(migration, direction)()
@@ -156,3 +157,30 @@ class ReadModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.read(self.key))
         await self.prepare(self.key, [entity], {'name': 'Corrected studio'})
         self.assertEqual((await self.read(self.key)).payload['name'], 'Corrected studio')
+
+    async def test_detail_dependencies_use_selective_entity_projections(self):
+        key = DocumentKey('movie_detail', str(self.media_id), 'original', 3)
+        async with self.Session() as db:
+            work_id = await db.scalar(select(CatalogueLegacyLink.entity_id).where(
+                CatalogueLegacyLink.media_id == self.media_id))
+            person_id = await db.scalar(select(CatalogueCredit.contributor_id).where(
+                CatalogueCredit.work_id == work_id, CatalogueCredit.role == 'actor'))
+        work = Source('title_display', work_id)
+        person = Source('entity_display', person_id)
+        await self.prepare(key, [work, person], {'details': {'people': []}})
+
+        async with self.Session.begin() as db:
+            await db.execute(update(CatalogueEntity).where(CatalogueEntity.id == person_id)
+                             .values(description='Biography changed'))
+        self.assertFalse((await self.read(key)).stale)
+
+        async with self.Session.begin() as db:
+            await db.execute(update(CatalogueEntity).where(CatalogueEntity.id == person_id)
+                             .values(image_url='https://example.test/actor.jpg'))
+        self.assertTrue((await self.read(key)).stale)
+
+        await self.prepare(key, [work, person], {'details': {'people': []}})
+        async with self.Session.begin() as db:
+            await db.execute(update(CatalogueEntity).where(CatalogueEntity.id == work_id)
+                             .values(field_sources={'attributes.unused': 'fixture'}))
+        self.assertFalse((await self.read(key)).stale)

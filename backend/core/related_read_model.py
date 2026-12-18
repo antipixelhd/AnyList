@@ -71,7 +71,7 @@ async def build(engine, identity, *, game=False):
             work = await db.get(CatalogueEntity, identity)
             if work is None or work.kind != 'game':
                 return False
-            sources = {Source('entity', identity)}
+            sources = {Source('related_card', identity)}
             cards = await catalogue_related(db, identity, 'game', projection_sources=sources, all_candidates=True)
         else:
             media = await db.get(Media, identity)
@@ -84,7 +84,7 @@ async def build(engine, identity, *, game=False):
                     sources.add(Source(f'related_native_{provider}.{kind}', native))
             work = await screen_work(db, media)
             if work:
-                sources.add(Source('entity', work.id))
+                sources.add(Source('related_card', work.id))
             graph = await catalogue_related(db, work.id if work else None, kind,
                 projection_sources=sources, all_candidates=True)
             cards = await screen_related_candidates(db, media, graph, projection_sources=sources)

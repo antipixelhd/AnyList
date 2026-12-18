@@ -41,7 +41,8 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
             with Operations.context(MigrationContext.configure(conn)):
                 for version in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation',
                                 'mt109_movie_detail_sources',
-                                'mt110_series_detail_sources', 'mt111_game_detail_sources'):
+                                'mt110_series_detail_sources', 'mt111_game_detail_sources',
+                                'mt150_read_model_field_scopes'):
                     importlib.import_module(f'migrations.versions.{version}').upgrade()
 
         async with self.engine.begin() as conn:

@@ -28,6 +28,7 @@ class ShareDatabaseTests(unittest.IsolatedAsyncioTestCase):
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
                 for version in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation',
+                                'mt150_read_model_field_scopes',
                                 'mt109_movie_detail_sources', 'mt110_series_detail_sources'):
                     importlib.import_module(f'migrations.versions.{version}').upgrade()
 

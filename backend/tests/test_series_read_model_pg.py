@@ -32,7 +32,8 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
             with Operations.context(MigrationContext.configure(conn)):
                 for name in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation',
                              'mt109_movie_detail_sources',
-                             'mt110_series_detail_sources', 'mt127_series_release_sources'):
+                             'mt110_series_detail_sources', 'mt127_series_release_sources',
+                             'mt150_read_model_field_scopes'):
                     importlib.import_module('migrations.versions.' + name).upgrade()
 
         async with self.engine.begin() as conn:

@@ -45,7 +45,7 @@ def screen_sources(media, work):
         if native := getattr(media, provider + '_id'):
             sources.add(Source(f'{provider}.{prefix}', native))
     if work:
-        sources.update({Source('entity', work.id), Source(f'{prefix}_credits', work.id),
+        sources.update({Source('title_display', work.id), Source(f'{prefix}_credits', work.id),
                         Source(f'{prefix}_snapshots', work.id)})
     return sources
 

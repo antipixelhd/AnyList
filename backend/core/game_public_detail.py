@@ -59,7 +59,7 @@ def require_public_game(work):
 
 async def _facts(db, work, *, prepare):
     raw = primary_details(work)
-    sources = {Source('entity', work.id), Source('game_detail_display', work.id)}
+    sources = {Source('game_display', work.id), Source('game_detail_display', work.id)}
     payload = {field: raw[field] for field in _PRIMARY if field in raw}
     payload.update(game_class=capabilities(work.attributes).game_class, tracking_available=False,
                    releases=await game_releases(db, work, projection_sources=sources),

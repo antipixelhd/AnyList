@@ -101,7 +101,8 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
     async def install_read_model(self):
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
-                for version in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation', 'mt111_game_detail_sources', 'mt112_game_detail_dlc', 'mt113_game_dlc_cards'):
+                for version in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation', 'mt111_game_detail_sources', 'mt112_game_detail_dlc', 'mt113_game_dlc_cards',
+                                'mt150_read_model_field_scopes'):
                     importlib.import_module('migrations.versions.' + version).upgrade()
         async with self.engine.begin() as conn:
             await conn.run_sync(migrate)
