@@ -7,7 +7,7 @@ User instructions and task-specific decisions take precedence over these reposit
 - Check the current branch and working tree before editing.
 - Work on `beta` by default unless the user names another branch or environment.
 - Commit completed features, tests, verifications, and bug fixes by default. Leave specifically requested inspection edits open until the user confirms them.
-- Push commits by default after completion. Do not push when the user explicitly asks to keep the work local or unpushed.
+- Push any commits
 - Before committing or pushing, inspect the diff and status for secrets, generated files, and unrelated changes.
 - If a database schema changes, apply its migration before finishing the task.
 
