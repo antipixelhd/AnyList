@@ -1,4 +1,4 @@
-import { scheduleArtworkPulse } from './loading-reveal.ts';
+import { revealLoadedArtwork } from './loading-reveal.ts';
 import { trackBrowseSkeleton } from './browse-loading.ts';
 
 /** Keep loaded images attached when metadata or selection changes. */
@@ -37,7 +37,7 @@ export function createGalleryImageLoader(signal:AbortSignal,start:(button:HTMLEl
 
 /** A lazy image must retain a layout box to load; its skeleton covers the wait. */
 export function createGalleryThumbnailWatcher(signal: AbortSignal, ready:(image:HTMLImageElement)=>void) {
-  const watched=new WeakMap<HTMLImageElement,{src:string;cleanup:(ready?:boolean)=>void}>();
+  const watched=new WeakMap<HTMLImageElement,{src:string;cleanup:()=>void}>();
   const placeholders=new Map<HTMLElement,ReturnType<typeof trackBrowseSkeleton>>();
   signal.addEventListener('abort',()=>{
     for(const timing of placeholders.values())timing.stop();
@@ -47,6 +47,7 @@ export function createGalleryThumbnailWatcher(signal: AbortSignal, ready:(image:
     const image=button.querySelector<HTMLImageElement>('img');
     if(!image||signal.aborted)return;
     const gridThumbnail=button.matches('.lab-gallery button');
+    const scene=button.matches('.lab-art-image');
     let timing=placeholders.get(button);
     if(!image.getAttribute('src')){
       if(gridThumbnail&&image.dataset.gallerySrc&&!timing)placeholders.set(button,trackBrowseSkeleton(button));
@@ -61,10 +62,14 @@ export function createGalleryThumbnailWatcher(signal: AbortSignal, ready:(image:
     const finish=()=>{
       if(signal.aborted||image.src!==src||!image.naturalWidth)return;
       const reveal=()=>{
-        if(signal.aborted||image.src!==src||watched.get(image)?.src!==src)return;
+        if(signal.aborted||image.src!==src||watched.get(image)?.cleanup!==cleanup)return;
         button.classList.remove('detail-image-skeleton');image.style.removeProperty('opacity');
-        watched.get(image)?.cleanup(true);watched.delete(image);ready(image);
+        cleanup();watched.delete(image);
+        if(scene)revealLoadedArtwork(image,signal);
+        else ready(image);
       };
+      // Keep the frame covered until the browser has pixels ready to paint.
+      if(scene){void image.decode().then(reveal,reveal);return;}
       const wait=timing?.settle(signal);
       if(wait)void wait.then(reveal);else reveal();
     };
@@ -86,14 +91,12 @@ export function createGalleryThumbnailWatcher(signal: AbortSignal, ready:(image:
       if(wait)void wait.then(clear);else clear();
     };
     if(gridThumbnail)timing??=trackBrowseSkeleton(button);
-    const finishPulse=button.matches('.lab-art-image')?scheduleArtworkPulse(button,signal):undefined;
-    const abort=()=>cleanup();
-    const cleanup=(ready=false)=>{
-      timing?.stop();finishPulse?.(ready);image.removeEventListener('load',finish);image.removeEventListener('error',fail);
-      signal.removeEventListener('abort',abort);
+    const cleanup=()=>{
+      timing?.stop();image.removeEventListener('load',finish);image.removeEventListener('error',fail);
+      signal.removeEventListener('abort',cleanup);
     };
     watched.set(image,{src,cleanup});
-    signal.addEventListener('abort',abort,{once:true});
+    signal.addEventListener('abort',cleanup,{once:true});
     image.addEventListener('load',finish,{signal,once:true});
     image.addEventListener('error',fail,{signal,once:true});
     if(image.complete&&image.naturalWidth)finish();

@@ -68,8 +68,8 @@ export function revealImageWhenReady(image: HTMLImageElement | null, signal: Abo
   return cancel;
 }
 
-/** A replacement backdrop is decoded offscreen and only then inserted into an empty hero. */
-export function revealNewBackdrop(image: HTMLImageElement, signal: AbortSignal) {
+/** Fade decoded artwork in place unless a scroll entrance already owns the section. */
+export function revealLoadedArtwork(image: HTMLImageElement, signal: AbortSignal) {
   revealContent(image, signal, 0, heroFade.duration, 0);
 }
 

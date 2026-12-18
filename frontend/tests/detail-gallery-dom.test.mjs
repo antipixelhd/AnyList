@@ -49,6 +49,55 @@ test('cached artwork is shown immediately without replaying its fade or skeleton
   createGalleryThumbnailWatcher(new AbortController().signal,()=>fades++)(t.button);
   assert.equal(t.image.hidden,false);assert.equal(t.classes.size,0);assert.equal(fades,0);
 });
+
+function scenePreview({cached=false,scrolling=false,reduced=false}={}){
+  const {image,button,classes}=thumbnail({complete:cached,width:cached?780:0});
+  const controller=new AbortController(),decodes=[],animations=[];
+  button.matches=selector=>selector==='.lab-art-image';
+  Object.assign(image,{
+    isConnected:true,ownerDocument:{defaultView:{innerHeight:800,matchMedia:()=>({matches:reduced})}},
+    closest:selector=>scrolling&&selector.includes('.media-scroll-reveal')?button:null,
+    getBoundingClientRect:()=>({width:700,height:250,top:200,bottom:450}),
+    decode:()=>new Promise(resolve=>decodes.push(resolve)),
+    animate(frames,timing){animations.push({frames,timing});return {finished:Promise.resolve(),cancel(){}};},
+  });
+  const watch=createGalleryThumbnailWatcher(controller.signal,()=>assert.fail('unexpected second reveal'));
+  watch(button);
+  return {image,button,classes,controller,decodes,animations,watch,
+    load(){image.complete=true;image.naturalWidth=780;image.dispatchEvent(new Event('load'));}};
+}
+
+test('In the frame keeps its placeholder until decode and fades once without moving',async()=>{
+  const f=scenePreview();
+  f.load();f.watch(f.button);
+  assert.equal(f.decodes.length,1);
+  assert.equal(f.image.style.opacity,'0');
+  assert(f.classes.has('detail-image-skeleton'));
+  f.decodes[0]();await Promise.resolve();
+  assert.equal(f.classes.size,0);
+  assert.equal(f.image.style.opacity,undefined);
+  assert.deepEqual(f.animations.map(a=>[a.frames,a.timing.duration]),[[{opacity:[0,1]},180]]);
+  f.watch(f.button);assert.equal(f.animations.length,1);
+});
+
+test('cached scenes, scroll reveals and reduced motion skip the extra fade',async()=>{
+  for(const options of [{cached:true},{scrolling:true},{reduced:true}]){
+    const f=scenePreview(options);
+    if(!options.cached){f.load();f.decodes[0]();await Promise.resolve();}
+    assert.equal(f.decodes.length,options.cached?0:1);
+    assert.equal(f.image.style.opacity,undefined);
+    assert.equal(f.animations.length,0);
+  }
+});
+
+test('a stale scene decode cannot uncover a replacement or animate after navigation',async()=>{
+  const f=scenePreview();f.load();
+  f.image.src='https://example.test/next.jpg';f.image.complete=false;f.watch(f.button);
+  f.decodes[0]();await Promise.resolve();
+  assert.equal(f.image.style.opacity,'0');
+  f.load();f.controller.abort();f.decodes[1]();await Promise.resolve();
+  assert.equal(f.animations.length,0);
+});
 test('a visible source-free grid skeleton holds through cached source promotion and repeat watch',async()=>{
   const previous=globalThis.IntersectionObserver;
   let markVisible;

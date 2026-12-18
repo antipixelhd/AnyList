@@ -1,7 +1,7 @@
 import {mountGalleryArtworkActions} from './gallery-artwork-actions';
 import {mountGameBannerSettings} from './game-banner-settings';
 import {showDialog,cancelUiMotion} from './ui-motion';
-import {revealImageWhenReady,revealNewBackdrop,revealReadyContent} from './loading-reveal';
+import {revealImageWhenReady,revealLoadedArtwork,revealReadyContent} from './loading-reveal';
 import {showToast} from './toasts';
 import {bindImageViewerDismissal} from './image-viewer-dismissal';
 import {detailBackground,type DetailLoadState} from './detail-background';
@@ -47,10 +47,10 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
   if(!standalone)revealImageWhenReady(root.querySelector<HTMLImageElement>('.lab-hero-image'),signal);
   const initialHero=root.dataset.gameBannerInitial||info.pinnedBanner||defaultHero||root.querySelector<HTMLButtonElement>('.lab-hero-art-button')?.dataset.detailImage;
   const initialPreview=root.querySelector<HTMLImageElement>('.lab-art-image img');
-  if(initialPreview?.parentElement?.tagName==='PICTURE'){
-    const source=mobileGameHero?initialPreview.parentElement.querySelector('source')?.srcset||initialPreview.src:initialPreview.currentSrc||initialPreview.src;
-    if(source)initialPreview.src=source;
-    initialPreview.parentElement.replaceWith(initialPreview);
+  const mobileSource=initialPreview?.closest('picture')?.querySelector('source');
+  if(initialPreview&&mobileSource){
+    if(mobileGameHero&&initialPreview.src!==mobileSource.srcset)initialPreview.src=mobileSource.srcset;
+    mobileSource.remove();
   }
   const artworkLimit=info.type==='game'?Infinity:10;
   const posterLimit=info.type==='game'?Infinity:10;
@@ -69,7 +69,7 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
   const loadViewerImage=createDetailViewerImageLoader(signal);
   const preparedImages=new WeakMap<HTMLImageElement,{url:string;ready:Promise<boolean>}>();
   const watchThumbnail=createGalleryThumbnailWatcher(signal,thumbnail=>{
-    if(!thumbnail.closest('.lab-art-image'))revealReadyContent(thumbnail,signal,thumbnail.closest('.lab-gallery')?0:6);
+    revealReadyContent(thumbnail,signal,thumbnail.closest('.lab-gallery')?0:6);
   });
   const loadVisibleThumbnail=createGalleryImageLoader(signal,button=>{
     if(button.matches('.lab-gallery button,.lab-art-image'))watchLandscape(button as HTMLButtonElement);
@@ -315,8 +315,8 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
     const url=previewInfo?.image||galleries.artwork[0];
     if(!url)return;
     button.closest<HTMLElement>('.lab-art-preview')?.removeAttribute('hidden');
-    // Enrichment must not replace an already displayed full image with its thumbnail.
-    if(image.complete&&image.naturalWidth&&imageKey(button.dataset.detailImage||'')===imageKey(url))return;
+    // Keep an identical scene's in-flight request, decode and entrance intact.
+    if(image.getAttribute('src')&&(!image.complete||image.naturalWidth)&&imageKey(button.dataset.detailImage||'')===imageKey(url))return;
     button.dataset.detailImage=url;
     const art=detailSceneArtwork(url,null,'auto',previewInfo?.image===url?previewInfo.thumbnail:thumbnails[url]);
     const hero=root.querySelector<HTMLImageElement>('.lab-hero-image');
@@ -366,7 +366,7 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
         if(info.type==='game'&&gameBannerKnown)
           rememberGameHero(String(info.bannerViewer||''),info.id,mobileGameHero,backdropSrc,gamePinnedBanner);
       });
-      if(empty&&pendingBackdrop)revealNewBackdrop(candidate,signal);
+      if(empty&&pendingBackdrop)revealLoadedArtwork(candidate,signal);
     };
     const failed=()=>{
       if(signal.aborted||revision!==heroRevision)return;

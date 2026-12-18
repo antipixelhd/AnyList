@@ -249,7 +249,7 @@ body.tracker .media-detail :is(.lab-public-score,.lab-game-offer,.game-newer-edi
 .detail-person-skeleton>div { width:65%; height:32px; }
 .detail-load-status { color:var(--muted); font-size:1.2rem; margin:8px 0 14px; }
 .detail-load-status .lab-text-button { color:var(--blue); }
-.media-detail .lab-art-image { aspect-ratio:2.8; width:100%; }
+.media-detail .lab-art-image { aspect-ratio:2.8; width:100%; background-color:var(--field); }
 .media-detail .lab-art-image img { height:100%; }
 .media-detail .lab-gallery button { height:260px; }
 .media-detail .lab-gallery img { height:100%; }
