@@ -84,7 +84,8 @@ test('artwork fades out before the swap, fades in after load, and ignores supers
   animations[2].finish();await Promise.resolve();await Promise.resolve();
   assert.match(f.image.src,/series\.jpg$/);assert.equal(f.image.hidden,true);
   f.load();assert.equal(f.image.hidden,false);
-  assert.deepEqual(animations.at(-1).frames,[{opacity:0},{opacity:.5}]);
+  assert.deepEqual(animations.at(-1).frames,[{opacity:0},{}]);
+  assert.equal(animations.at(-1).options.duration,180);
   f.update([game]);f.controller.abort();
   await Promise.resolve();await Promise.resolve();assert.match(f.image.src,/series\.jpg$/);
 });

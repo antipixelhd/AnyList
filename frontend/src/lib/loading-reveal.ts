@@ -41,7 +41,7 @@ export function revealReadyContent(element: HTMLElement, signal?: AbortSignal, o
   revealContent(element, signal, offsetY, LOADING_REVEAL_DURATION_MS, 0);
 }
 
-const heroFade = {duration: 180, easing: 'cubic-bezier(0,0,.2,1)'};
+export const heroFade = {duration: 180, easing: 'cubic-bezier(0,0,.2,1)'};
 
 /** Hold progressive frames until load. The empty end frame uses the banner's own CSS opacity. */
 export function revealImageWhenReady(image: HTMLImageElement | null, signal: AbortSignal) {

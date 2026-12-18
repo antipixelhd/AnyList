@@ -110,15 +110,39 @@ listLink.delete('cursor'); listLink.delete('page'); listLink.delete('source');
 listLink.set('list_scope','in'); listLink.set('view',view);
 ---
 <Tracker contributorPanel={panel} title={data?.name || (kind === 'studio' ? 'Studio' : 'Person')} shareDescription={data?.primary_label || data?.roles.join(' · ')} preloadBodyFonts predictionArtwork={[portrait,banner.src].filter(Boolean)} requiresGamesAccess={games}>
-  {!data && !error && <section class="contributor-page" data-contributor-shell aria-busy="true" aria-label={isPerson?'Loading person':'Loading studio'}>
+  {!data && !error && <section class:list={['contributor-page',{'is-person':isPerson}]} data-view={view} data-contributor-shell aria-busy="true" aria-label={isPerson?'Loading person':'Loading studio'}>
     <div class="contributor-banner" aria-hidden="true"></div>
     <div class="page-width contributor-layout">
-      <aside class:list={['contributor-sidebar',{'is-studio':!isPerson}]} aria-hidden="true"><div class="contributor-portrait"></div></aside>
-      <div class="contributor-main">
-        <div class="contributor-heading browse-skeleton" aria-hidden="true">
-          <span class="skeleton-block"></span><span class="skeleton-block"></span><span class="skeleton-block"></span><span class="skeleton-block"></span>
+      <aside class:list={['contributor-sidebar','browse-skeleton',{'is-studio':!isPerson}]} aria-hidden="true">
+        <div class="contributor-portrait skeleton-block"></div>
+        <div class="contributor-facts">
+          <h2><span class="skeleton-block"></span></h2>
+          <dl>{Array.from({length:isPerson?4:2},()=> <div><dt><span class="skeleton-block"></span></dt><dd><span class="skeleton-block"></span></dd></div>)}</dl>
         </div>
-        <div class="browse-grid browse-skeletons" aria-hidden="true">{Array.from({length:6},()=> <BrowseSkeleton />)}</div>
+      </aside>
+      <div class="contributor-main">
+        <div class="browse-skeleton" aria-hidden="true">
+          <div class="contributor-heading">
+            <div class="contributor-kicker"><span class="skeleton-block"></span></div>
+            <h1><span class="skeleton-block"></span></h1>
+            {signedIn && <span class="skeleton-block contributor-list-link"></span>}
+          </div>
+          {isPerson && <div class="contributor-biography">
+            <h2><span class="skeleton-block"></span></h2>
+            <p>{Array.from({length:3},()=> <span class="skeleton-block"></span>)}</p>
+          </div>}
+          <div class="contributor-works">
+            <div class="contributor-works-heading"><h2><span class="skeleton-block"></span></h2><span class="skeleton-block"></span></div>
+            <div class="contributor-filters"><span class="skeleton-block"></span>{signedIn && <span class="skeleton-block"></span>}</div>
+            <div class:list={['contributor-works-grid',{'browse-grid':view==='grid'}]}>
+              {view==='grid' ? Array.from({length:6},()=> <BrowseSkeleton />) :
+                [0,1].map(()=> <div class="contributor-year">
+                  <h3><span class="skeleton-block"></span></h3>
+                  <div class="contributor-year-works"><BrowseSkeleton /><BrowseSkeleton /></div>
+                </div>)}
+            </div>
+          </div>
+        </div>
         <p role="alert" hidden>Unable to load details. <button class="button-secondary" type="button">Try again</button></p>
         <noscript><a href={complete.pathname+complete.search}>Load details</a></noscript>
       </div>
@@ -178,12 +202,20 @@ listLink.set('list_scope','in'); listLink.set('view',view);
 </Tracker>
 <script>
   import { initializeContributorPage } from '../lib/contributor-page';
-  import { loadContributorPanel } from '../lib/contributor-panel';
+  import { loadContributorPanel, watchContributorValidation } from '../lib/contributor-panel';
   let controller: AbortController | undefined;
   document.addEventListener('astro:page-load', () => {
     controller?.abort(); controller = new AbortController();
     const root = document.querySelector<HTMLElement>('[data-contributor-page]');
-    if (root) initializeContributorPage(root, controller.signal);
+    if (root) {
+      initializeContributorPage(root, controller.signal);
+      watchContributorValidation(root, controller.signal, next => {
+        controller?.abort();
+        controller = new AbortController();
+        root.replaceWith(next);
+        initializeContributorPage(next, controller.signal);
+      });
+    }
     const shell = document.querySelector<HTMLElement>('[data-contributor-shell]');
     if (shell) loadContributorPanel(shell, controller.signal, initializeContributorPage);
   });

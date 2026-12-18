@@ -140,6 +140,7 @@
   }
 
   function sanitizedHtml(doc: Document, url: URL, apply?: Parameters<CaptureReturnView['save']>[1]) {
+    if(doc.querySelector('[data-contributor-shell]'))return null;
     // Copy into an inert template document: cloning into the live document can
     // start image/preload requests before their media/source attributes exist.
     const inert = document.createElement('template').content.ownerDocument;
@@ -230,16 +231,24 @@
       return;
     }
     const generation = state.generation;
+    const contributor = document.querySelector<HTMLElement>('[data-contributor-page]');
     try {
-      const response = await (state.originalFetch || window.fetch)(url.href, {
+      // A cached article is already visible. Complete a cold refresh in this
+      // background request so validation can never downgrade it to a shell.
+      const refresh = new URL(url);
+      if (contributor) refresh.searchParams.set('complete_contributor','1');
+      const response = await (state.originalFetch || window.fetch)(refresh.href, {
         credentials: 'same-origin', headers: { Accept: 'text/html' },
       });
       if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) return;
       const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
-      if (generation !== state.generation) return;
+      if (generation !== state.generation || (contributor && response.redirected)) return;
       if (!doc.querySelector('[name="astro-view-transitions-enabled"]')) return;
       if ((doc.body.dataset.cacheUser || 'anonymous') !== state.user) return;
       remember(url, doc);
+      if (contributor?.isConnected && keyFor(new URL(location.href)) === key) {
+        contributor.dispatchEvent(new CustomEvent('anylist:contributor-validated', {detail:doc}));
+      }
     } catch { /* Retained content remains usable until a later navigation. */ }
     finally { state.usedCached.delete(key); }
   }
@@ -307,7 +316,11 @@
       const html=await response.text(),sources=predictionManifest(html,user,reusableGamesPage(url));
       if(signal.aborted||generation!==state.generation||!sources)throw new Error('Prediction invalidated');
       const bytes=new Blob([html]).size;if(bytes>2_000_000)throw new Error('Prediction too large');
-      const page={html,bytes,storedAt:Date.now(),predicted:true,requiresGamesAccess:reusableGamesPage(url)||snapshotHasGames(html)};storePrediction(url,page);warmPrimary(sources);return page;
+      const page={html,bytes,storedAt:Date.now(),predicted:true,requiresGamesAccess:reusableGamesPage(url)||snapshotHasGames(html)};
+      // A predicted shell can satisfy the pending navigation once, never a revisit.
+      if(!html.includes('data-contributor-shell'))storePrediction(url,page);
+      warmPrimary(sources);
+      return page;
     },lifetime.signal);
     state.previewPrediction=createPrediction<EditorTitle>(async(path,signal)=>{
       const generation=state.generation,user=state.user;
@@ -400,6 +413,7 @@
       }
     }, true);
 
+    document.addEventListener('anylist:contributor-ready', () => remember(new URL(location.href),document));
     document.addEventListener('astro:before-preparation', rawEvent => {
       clearNavigationFeedback?.();
       cancelLoadingReveals();
@@ -462,7 +476,7 @@
       if(!event.formData&&event.navigationType!=='traverse'&&event.from.pathname!==event.to.pathname){
         pageEntrance=event.signal;
       }
-      if(!event.formData&&(!approvedGamesPage(event.to)||reusableGamesPage(event.to))&&(predicted?.predicted||state.prediction?.has(event.to.href))){
+      if(!event.formData&&(!approvedGamesPage(event.to)||reusableGamesPage(event.to))&&(predicted?.predicted||!predicted&&state.prediction?.has(event.to.href))){
         state.predictionNavigation={key,signal:event.signal,generation:state.generation||0};startProgress();return;
       }
       state.prediction?.cancel();
@@ -504,9 +518,9 @@
       if(event.signal.aborted||returnViewIdentity(event.newDocument.body)!==returnViewIdentity(document.body))return;
       const gameBanner=event.newDocument.querySelector?.('[data-game-banner-key]');
       if(gameBanner)prepareGameBanner(gameBanner,gameBannerVisit);
-      // Capture server-rendered People pages before their scripts run so a
+      // Capture server-rendered contributor pages before their scripts run so a
       // quick Back action still leaves a reusable, unmodified portfolio.
-      if(event.newDocument.querySelector?.('[data-contributor-page].is-person')){
+      if(event.newDocument.querySelector?.('[data-contributor-page]')){
         const key=keyFor(event.to);
         if(!state.pages.has(key)||state.pages.get(key)?.predicted)remember(event.to,event.newDocument);
       }
@@ -550,7 +564,7 @@
       const url = new URL(location.href);
       const key = keyFor(url);
       if (state.usedCached.has(key)) void validate(url, key);
-      else if(!personPagePath(url.pathname)||!state.pages.has(key))remember(url, document);
+      else if(!state.pages.has(key)||!document.querySelector('[data-contributor-page]'))remember(url, document);
     });
     window.addEventListener('pagehide', closeNavigationDialogs);
     window.addEventListener('pageshow', event => {

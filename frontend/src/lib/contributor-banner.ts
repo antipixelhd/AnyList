@@ -1,5 +1,5 @@
 import {responsiveArtwork} from './responsive-artwork.ts';
-import {revealImageWhenReady} from './loading-reveal.ts';
+import {heroFade,revealImageWhenReady} from './loading-reveal.ts';
 
 type Work = {backdrop?:string|null;list_status?:string|null};
 
@@ -16,10 +16,11 @@ export function mountContributorBanner(image:HTMLImageElement, signal:AbortSigna
   let target=image.getAttribute('src')||'';
   const cancelEntrance=target ? revealImageWhenReady(image,signal) : undefined;
   const cancel=()=>{animation?.cancel();animation=undefined;};
-  const fade=(from:number,to:number)=>{
+  const fade=(from:number,to?:number)=>{
     cancel();
     if(reduced.matches)return Promise.resolve();
-    const current=image.animate([{opacity:from},{opacity:to}],{duration:220,easing:'ease-in-out',fill:'both'});
+    const current=image.animate([{opacity:from},to === undefined ? {} : {opacity:to}],
+      to === undefined ? heroFade : {duration:220,easing:'ease-in-out',fill:'both'});
     animation=current;
     return current.finished.catch(()=>{});
   };
@@ -29,11 +30,12 @@ export function mountContributorBanner(image:HTMLImageElement, signal:AbortSigna
     if(!image.naturalWidth||!image.getAttribute('src')){image.hidden=true;return;}
     cancel();image.hidden=false;
     const current=version;
-    void fade(0,Number(getComputedStyle(image).opacity)).then(()=>{if(current===version)cancel();});
+    void fade(0).then(()=>{if(current===version)cancel();});
   };
   image.addEventListener('load',loaded,{signal});
   image.addEventListener('error',()=>{image.hidden=true;if(waiting){waiting=false;cancel();}},{signal});
   if(image.complete&&!image.naturalWidth)image.hidden=true;
+  else if(target && image.complete && !image.hidden)void fade(0);
   reduced.addEventListener('change',cancel,{signal});
   signal.addEventListener('abort',()=>{version++;cancel();},{once:true});
   return (works:Work[], studioBanner?:string|null, inList=false)=>{
