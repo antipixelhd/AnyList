@@ -170,6 +170,12 @@
     clone.querySelectorAll('[data-route-progress]').forEach(element => element.classList.remove('visible','finishing'));
     clone.querySelectorAll('[data-route-pending]').forEach(element => element.removeAttribute('data-route-pending'));
     clone.querySelectorAll('[data-contributor-pointer-hover]').forEach(element=>element.removeAttribute('data-contributor-pointer-hover'));
+    // The page can be captured mid-decode. A restored scene may already be cached.
+    const scene=clone.querySelector<HTMLImageElement>('.lab-art-image.detail-image-skeleton img[src]');
+    if(scene){
+      scene.style.removeProperty('opacity');
+      scene.closest('.lab-art-image')?.classList.remove('detail-image-skeleton');
+    }
     clone.querySelectorAll('[data-toast-host]').forEach(element => element.replaceChildren());
     clone.querySelectorAll('[data-return-view]').forEach(element=>element.removeAttribute('data-return-view'));
     return '<!doctype html>' + clone.outerHTML;
