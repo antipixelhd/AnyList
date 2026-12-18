@@ -2,7 +2,7 @@
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, or_, select, func, literal
+from sqlalchemy import and_, delete, or_, select, func, literal
 
 from core.catalogue_normalize import image
 from models import User, UserProfileData, Follow
@@ -46,6 +46,10 @@ async def record(db, row, before, after):
         return
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     status_transition = before['status'] != after['status']
+    if status_transition and before['status'] == 'played':
+        await db.execute(delete(GameActivity).where(
+            GameActivity.user_id == row.user_id, GameActivity.work_id == row.work_id,
+            GameActivity.status == 'played'))
     activity = None if status_transition else await db.scalar(select(GameActivity).where(
         GameActivity.user_id == row.user_id, GameActivity.work_id == row.work_id,
         GameActivity.created_at > now-timedelta(hours=24), GameActivity.created_at <= now,

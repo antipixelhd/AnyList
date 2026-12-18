@@ -12,19 +12,24 @@ const {activityRating, activityAction,activityCompletionSuffix,trackedWorkHref} 
   `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(trackerSource)).toString('base64')}`
 );
 
-test('completion suffix uses only first completion, including zero, and clears on unknown',()=>{
+test('completion suffix prefers first completion and falls back to total time',()=>{
   const activity={media:{type:'game'},status:'completed',payload:{status_changed:true,total_seconds:999999,completion_seconds:7200}};
-  assert.equal(activityCompletionSuffix(activity),' with 2 hours');
-  assert.equal(activityCompletionSuffix({...activity,payload:{...activity.payload,completion_seconds:0}}),' with 0 hours');
-  assert.equal(activityCompletionSuffix({...activity,payload:{...activity.payload,completion_seconds:null}}),'');
+  assert.equal(activityCompletionSuffix(activity),' in 2 hours');
+  assert.equal(activityCompletionSuffix({...activity,payload:{...activity.payload,completion_seconds:0}}),' in 0 hours');
+  const fallback=new Intl.NumberFormat(undefined,{maximumFractionDigits:1}).format(999999/3600);
+  assert.equal(activityCompletionSuffix({...activity,payload:{...activity.payload,completion_seconds:null}}),` in ${fallback} hours`);
   assert.equal(activityCompletionSuffix({...activity,payload:{hours_changed:true,completion_seconds:7200}}),'');
   assert.equal(activityCompletionSuffix({...activity,media:{type:'movie'}}),'');
+  const playedHours=new Intl.NumberFormat(undefined,{maximumFractionDigits:1}).format(5400/3600);
+  assert.equal(activityCompletionSuffix({media:{type:'game'},status:'played',payload:{status_changed:true,total_seconds:5400}}),` as Played with ${playedHours}h`);
 });
 
 test('game activity uses game wording and typed work links even when ids overlap movies',()=>{
   assert.equal(trackedWorkHref({id:7,type:'game'}),'/games/7');
   assert.equal(trackedWorkHref({id:7,type:'movie'}),'/title/7');
   assert.equal(activityAction({media:{type:'game'},status:'planning',payload:{status_changed:true}}),'Plans to play');
+  assert.equal(activityAction({media:{type:'game'},status:'completed',status_label:'Completed',payload:{status_changed:true}}),'Completed');
+  assert.equal(activityAction({media:{type:'game'},status:'played',status_label:'Played',payload:{status_changed:true}}),'Marked');
   assert.equal(activityAction({media:{type:'game'},status:'completed',payload:{hours_changed:true}}),'Updated playtime for');
   assert.equal(activityAction({media:{type:'game'},status:'playing',payload:{achievements_changed:true}}),'Updated achievement progress for');
   assert.equal(activityAction({media:{type:'game'},score:null,payload:{rating_changed:true}}),'Removed rating for');

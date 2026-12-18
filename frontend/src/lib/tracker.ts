@@ -110,15 +110,20 @@ function activityEpisodeLabel(details:any){
 }
 
 export function activityCompletionSuffix(activity:any){
-  const seconds=activity.payload?.completion_seconds;
-  return activity.media?.type==='game'&&activity.status==='completed'&&activity.payload?.status_changed&&seconds!=null
-    ? ` with ${new Intl.NumberFormat(undefined,{maximumFractionDigits:1}).format(seconds/3600)} hours` : '';
+  if(activity.media?.type!=='game'||!activity.payload?.status_changed)return '';
+  const seconds=activity.payload?.completion_seconds ?? activity.payload?.total_seconds;
+  const hours=seconds==null?null:new Intl.NumberFormat(undefined,{maximumFractionDigits:1}).format(seconds/3600);
+  if(activity.status==='completed')return hours==null?'':` in ${hours} hours`;
+  if(activity.status==='played')return ` as Played${hours==null?'':` with ${hours}h`}`;
+  return '';
 }
 
 export function activityAction(activity: any) {
   const details = activity.payload || {};
   if(activity.media?.type==='game'){
-    if(details.status_changed&&activity.status_label)return `Marked ${activity.status_label}`;
+    if(details.status_changed&&activity.status==='played')return 'Marked';
+    if(details.status_changed&&activity.status==='completed')return 'Completed';
+    if(details.status_changed&&activity.status_label)return activity.status_label;
     if(details.status_changed)return ({planning:'Plans to play',playing:'Started playing',played:'Played',completed:'Completed',paused:'Paused',dropped:'Dropped'} as Record<string,string>)[activity.status]||'Updated';
     if(details.rating_changed)return activity.score==null?'Removed rating for':details.rating_first?'Rated':'Changed rating for';
     if(details.hours_changed)return 'Updated playtime for';

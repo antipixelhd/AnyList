@@ -19,16 +19,12 @@ function mount(){
   const ratingDialog=document.querySelector<HTMLDialogElement>('[data-season-rating-dialog]');
   if(ratingDialog)mountSeasonRatings(signal,ratingDialog);
   const revisions=new Map<number,number>();
-  document.addEventListener('click',event=>{
-    const button=(event.target as Element).closest<HTMLButtonElement>('[data-activity-playtime]');
-    if(!button)return;
-    document.dispatchEvent(new CustomEvent('anylist:open-editor',{detail:{subject:{kind:'game',catalogue_id:Number(button.dataset.activityPlaytime)},opener:button}}));
-  },{signal});
   document.addEventListener('anylist:editor-state',event=>{
     const title=(event as CustomEvent).detail;if(title.type!=='game')return;
-    for(const card of document.querySelectorAll<HTMLElement>('[data-game-completion][data-activity-own="true"]')){
+    for(const card of document.querySelectorAll<HTMLElement>('[data-game-activity-id][data-activity-own="true"]')){
       if(Number(card.dataset.gameActivityId)!==title.id)continue;
-      card.querySelector('[data-activity-completion]')!.textContent=activityCompletionSuffix({media:{type:'game'},status:'completed',payload:{status_changed:true,completion_seconds:(title.entry||title.game_state)?.completion_seconds}});
+      const state=title.entry||title.game_state;
+      card.querySelector('[data-activity-completion]')!.textContent=activityCompletionSuffix({media:{type:'game'},status:card.dataset.gameStatus,payload:{status_changed:true,completion_seconds:state?.completion_seconds,total_seconds:state?.total_seconds}});
     }
   },{signal});
   document.addEventListener('anylist:entry-saved',async event=>{
@@ -47,6 +43,7 @@ function mount(){
       for(const activity of activities){
         const card=existing.get(activity.key)||template.cloneNode(true) as HTMLElement;
         card.dataset.activityKey=activity.key;card.dataset.createdAt=activity.created_at;
+        card.dataset.gameStatus=activity.status;
         if(activity.status==='completed'&&activity.payload.status_changed)card.dataset.gameCompletion='true';else delete card.dataset.gameCompletion;
         card.querySelector('.event-action>span')!.textContent=activityAction(activity);
         card.querySelector('[data-activity-completion]')!.textContent=activityCompletionSuffix(activity);

@@ -1154,6 +1154,18 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(card['payload']['status_changed'] for card in results[:4]))
         self.assertEqual(len({card['key'] for card in results[:4]}), 4)
 
+    async def test_played_activity_is_replaced_by_a_later_status(self):
+        row = await self.save(status='played', total_seconds=5400)
+        row = await self.save(revision=row['revision'], score=8)
+        played = (await self.client.get('/tracking/games/users/player/activity')).json()['results']
+        self.assertEqual(len(played), 1)
+        self.assertEqual(played[0]['status'], 'played')
+        self.assertTrue(played[0]['payload']['rating_changed'])
+        row = await self.save(revision=row['revision'], status='completed')
+
+        results = (await self.client.get('/tracking/games/users/player/activity')).json()['results']
+        self.assertEqual([card['status'] for card in results], ['completed'])
+
     async def test_game_following_and_social_enforce_privacy_and_exclude_unlisted_children(self):
         row = await self.save(status='completed', score=9, total_seconds=0)
         child = await self.client.patch(f'/tracking/games/children/{self.child}', json={'status': 'completed', 'score': 8})
