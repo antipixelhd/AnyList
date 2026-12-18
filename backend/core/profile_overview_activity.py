@@ -14,14 +14,8 @@ from models import GlobalSettings, Media
 from models.tracking import TrackingActivity
 
 
-SCREEN_VERSION = IMAGE_POLICY_VERSION
-GAME_VERSION = IMAGE_POLICY_VERSION + 1
-VERSION = SCREEN_VERSION
+VERSION = IMAGE_POLICY_VERSION
 MAX_BYTES = 256 * 1024
-
-
-def version_for(variant):
-    return GAME_VERSION if variant == 'game' else SCREEN_VERSION
 
 
 async def screen_rows(db, owner_id):
@@ -51,7 +45,7 @@ def usable(payload):
 
 def with_activity(query, variant, include, *, identity_sql='CAST(users.id AS text)'):
     label = f'{variant}_activity'
-    document = current_profile_document('profile_overview', label, version_for(variant), identity_sql=identity_sql)
+    document = current_profile_document('profile_overview', label, VERSION, identity_sql=identity_sql)
     payload = document.c.payload
     if variant == 'screen':
         visible = case((GlobalSettings.show_anime.is_(True), payload['cards']), else_=payload['filtered'])
@@ -76,12 +70,13 @@ async def read(db, background, owner_id, payload, variant, *, show_anime, prepar
 
 def game_display(cards, row):
     labels = {category.id: category.label for category in list_categories.resolve(preferences=row.preferences).categories}
+    cards = [card for card in cards if any(card.get('payload', {}).get(flag) for flag in game_activity.PUBLIC_FLAGS)]
     return [{**card, 'username': row.username, 'display_name': row.activity_display_name or row.username,
              'has_avatar': bool(row.avatar_path), 'status_label': labels[card['status']]} for card in cards]
 
 
 async def build(engine, owner_id, variant):
-    key = DocumentKey('profile_overview', str(owner_id), f'{variant}_activity', version_for(variant))
+    key = DocumentKey('profile_overview', str(owner_id), f'{variant}_activity', VERSION)
     today = date.today()
 
     async def load(db):
