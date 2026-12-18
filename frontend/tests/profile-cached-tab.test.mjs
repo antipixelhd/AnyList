@@ -42,23 +42,23 @@ for(const tab of tabs)test(`a ready visitor ${tab} tab opens immediately without
   assert.deepEqual(f.changes,[f.context.panels.get(tab).root]);
   assert.equal(f.events.includes('anylist:route-progress-start'),false);
   assert.equal(f.requests.length,0);
-  assert.deepEqual(f.motions,[[f.context.panels.get(tab).root,'tab',0]]);
+  assert.deepEqual(f.motions,[[f.context.panels.get(tab).root,'profile-tab',0]]);
   assert.deepEqual(f.waiting,[[f.outgoing.root,true],[f.outgoing.root,false]]);
 });
 
-test('a cached list fades its rows in place and stays still on reselection',()=>{
+test('a cached list animates its rows and stays still on reselection',()=>{
   const f=fixture(true),rows=[{},{}];
   f.context.panels.get('series').root.querySelectorAll=()=>rows;
   f.switchTab('series');f.switchTab('series');
-  assert.deepEqual(f.motions,[[rows[0],'tab',0],[rows[1],'tab',0]]);
+  assert.deepEqual(f.motions,[[rows[0],'profile-tab',0],[rows[1],'profile-tab',0]]);
   assert.equal(f.changes.length,1);
 });
 
-test('a statistics tab switch fades results without moving its controls',()=>{
+test('a statistics tab switch animates results without moving its controls',()=>{
   const f=fixture(),results={};
   f.context.panels.get('stats').root.querySelector=()=>({querySelector:()=>results});
   f.switchTab('stats');
-  assert.deepEqual(f.motions,[[results,'tab',0]]);
+  assert.deepEqual(f.motions,[[results,'profile-tab',0]]);
 });
 
 test('a non-tab selection leaves ready content settled',()=>{

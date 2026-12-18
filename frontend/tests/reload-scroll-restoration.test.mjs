@@ -136,7 +136,7 @@ test('list landing does not override hard reload or back/forward positions', () 
   }
 });
 
-test('routed profile tabs fade only the switched content and preserve horizontal tab position', () => {
+test('routed profile tabs animate only switched content and preserve horizontal tab position', () => {
   const runtime = readFileSync(new URL('../src/components/NavigationRuntime.astro', import.meta.url), 'utf8');
   const before = runtime.slice(runtime.indexOf("    document.addEventListener('astro:before-swap'"), runtime.indexOf("    document.addEventListener('astro:after-swap'"));
   const after = runtime.slice(runtime.indexOf("    document.addEventListener('astro:after-swap'"), runtime.indexOf("    document.addEventListener('astro:page-load'"));
@@ -170,7 +170,7 @@ test('routed profile tabs fade only the switched content and preserve horizontal
   handlers.get('astro:after-swap')();
   assert.deepEqual(scrolls, [[0, 0]]);
   assert.equal(incoming.scrollLeft, 46);
-  assert.deepEqual(reveals, [[content, 'tab', undefined]]);
+  assert.deepEqual(reveals, [[content, 'profile-tab', undefined]]);
 
   beforeSwap({sourceElement: {closest: () => source}, newDocument: {querySelector: () => incoming}, to: new URL('https://anylist.test/user/alex')});
   handlers.get('astro:after-swap')();
@@ -197,7 +197,7 @@ test('routed profile tabs fade only the switched content and preserve horizontal
   context.pageEntrance = new AbortController().signal;
   beforeSwap({sourceElement: {closest: () => source}, newDocument: {querySelector: () => incoming}, to: new URL('https://anylist.test/user/alex/series')});
   handlers.get('astro:after-swap')();
-  assert.deepEqual(reveals[2], [rows, 'tab', undefined]);
+  assert.deepEqual(reveals[2], [rows, 'profile-tab', undefined]);
 });
 
 test('router scrollend saves finish before idle restoration without overriding a pending traversal', () => {

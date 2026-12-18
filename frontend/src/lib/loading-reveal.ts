@@ -73,7 +73,11 @@ export function revealLoadedArtwork(image: HTMLImageElement, signal: AbortSignal
   revealContent(image, signal, 0, heroFade.duration, 0);
 }
 
-export function settleNavigationContent(element: HTMLElement, kind: 'page' | 'tab', signal?: AbortSignal, offsetY = kind === 'page' ? 6 : 0, fade = true) {
+export function settleNavigationContent(element: HTMLElement, kind: 'page' | 'tab' | 'profile-tab', signal?: AbortSignal, offsetY = kind === 'page' ? 6 : 0, fade = true) {
+  if (kind === 'profile-tab') {
+    revealContent(element, signal, 8, 260, .55);
+    return;
+  }
   revealContent(element, signal, offsetY, kind === 'page' ? 285 : 220, fade ? .78 : 1);
 }
 

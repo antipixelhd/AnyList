@@ -378,8 +378,8 @@ function setup(){
         // Keep the header, filters and list headings anchored on tab switches.
         if (changedPanel&&fromTab) {
           const windows = panel.root.querySelectorAll<HTMLElement>('.entry-table [data-list-window]');
-          if (windows.length) windows.forEach(rows => settleNavigationContent(rows,'tab',signal));
-          else settleNavigationContent(statistics?.querySelector<HTMLElement>('.overview-results')??panel.root,'tab',signal);
+          if (windows.length) windows.forEach(rows => settleNavigationContent(rows,'profile-tab',signal));
+          else settleNavigationContent(statistics?.querySelector<HTMLElement>('.overview-results')??panel.root,'profile-tab',signal);
         }
       };
       commit();
