@@ -141,8 +141,9 @@ html.light .contributor-banner.is-logo img { filter:brightness(0); }
 @media (pointer:coarse) {
   .contributor-episodes :is(summary,button) { min-height:44px; padding-block:12px; }
 }
+.contributor-page .browse-work-date { min-height:1.3em; }
 .browse-work-date { display:block; font-size:13px; font-weight:400; color:var(--muted); margin-top:8px; }
-.browse-work-date:empty { display:none; }
+.contributor-page .browse-work-date:empty { display:block; visibility:hidden; }
 .browse-work-type { display:block; font-size:11px; color:var(--muted); margin-top:6px; }
 .contributor-page:is([data-media-type=movie],[data-media-type=series],[data-media-type=game]) .browse-work-type { display:none; }
 .contributor-page[data-view=grid] :is(.contributor-year,.contributor-year-works) { display:contents; }
@@ -212,7 +213,7 @@ html.light .contributor-banner.is-logo img { filter:brightness(0); }
 .contributor-works:has([data-contributor-progress]:not([hidden])) [data-contributor-loading] { display:none; }
 
 @media (scripting:enabled) {
-  [data-contributor-shell]:not([data-show-placeholder]) :is(.contributor-banner,.browse-skeleton) { visibility:hidden; }
+  [data-contributor-shell] :is(.contributor-banner,.browse-skeleton) { visibility:visible; }
 }
 [data-contributor-shell][aria-busy=false] .browse-skeleton { display:none; }
 [data-contributor-shell] .contributor-portrait { cursor:default; }

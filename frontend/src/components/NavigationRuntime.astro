@@ -518,6 +518,12 @@
       }
       prepareDetailResolution(event.newDocument,event.to,currentUser());
       if(event.signal.aborted||returnViewIdentity(event.newDocument.body)!==returnViewIdentity(document.body))return;
+      // Do not let a persisted outgoing contributor hero become the next page's initial artwork.
+      if(event.newDocument.querySelector?.('[data-contributor-page],[data-contributor-shell]')){
+        document.querySelectorAll<HTMLImageElement>('[data-contributor-banner]').forEach(image=>{
+          image.hidden=true; image.removeAttribute('src'); image.removeAttribute('srcset');
+        });
+      }
       const gameBanner=event.newDocument.querySelector?.('[data-game-banner-key]');
       if(gameBanner)prepareGameBanner(gameBanner,gameBannerVisit);
       // Capture server-rendered contributor pages before their scripts run so a
