@@ -310,7 +310,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
                 role="radio"
                 class="lists-sort-option"
                 data-sort-choice={value}
-                aria-checked={String(sortValue === value)}
+                aria-checked={sortValue === value}
               >
                 <span class="lists-sort-option-top">
                   <Icon name={iconName} />
@@ -339,7 +339,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
             role="radio"
             class="lists-mode-card"
             data-watch-mode="conservative"
-            aria-checked={String(watchMode === 'conservative')}
+            aria-checked={watchMode === 'conservative'}
           >
             <div class="lists-mode-top">
               <span class="lists-mode-title">
@@ -356,7 +356,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
             role="radio"
             class="lists-mode-card"
             data-watch-mode="immediate"
-            aria-checked={String(watchMode === 'immediate')}
+            aria-checked={watchMode === 'immediate'}
           >
             <div class="lists-mode-top">
               <span class="lists-mode-title">
@@ -766,7 +766,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         btn.setAttribute('aria-checked', String(btn.dataset.watchMode === activeWatchMode));
       }
       const toggleEl = (sel: string, hidden: boolean) => {
-        const el = page.querySelector<HTMLElement>(sel);
+        const el = page?.querySelector<HTMLElement>(sel);
         if (el) el.hidden = hidden;
       };
       toggleEl('[data-preview-screen-combined]', !showScreen || !combined);
@@ -776,7 +776,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       toggleEl('[data-preview-count]', !showCounts);
       toggleEl('[data-preview-achievements]', !showAch);
       toggleEl('[data-nav-both-hidden]', showScreen || showGames);
-      const sortLabel = page.querySelector<HTMLElement>('[data-preview-sort-label]');
+      const sortLabel = page?.querySelector<HTMLElement>('[data-preview-sort-label]');
       if (sortLabel) sortLabel.textContent = sortLabelMap[activeSort] || 'Title';
     }
     for (const btn of sortChoices) {

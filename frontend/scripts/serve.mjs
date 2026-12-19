@@ -5,6 +5,7 @@ process.env.ASTRO_NODE_AUTOSTART = 'disabled';
 const {handler} = await import('../dist/server/entry.mjs');
 const host = process.env.HOST || '127.0.0.1';
 const port = Number(process.env.PORT || 7330);
+const allowEdgeCdn = !process.env.PREVIEW_SLOT;
 
 const server = http.createServer((request, response) => {
   // Compression is handled by the edge proxy. Keeping it out of this Node
@@ -12,10 +13,16 @@ const server = http.createServer((request, response) => {
   const pathname = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`).pathname;
   if (pathname.startsWith('/_astro/')) {
     response.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-  } else if (/^\/(fonts|font)\//.test(pathname) || /\/(favicon|apple-touch-icon)/.test(pathname)) {
+    if (allowEdgeCdn) response.setHeader('Cloudflare-CDN-Cache-Control', 'public, max-age=31536000, immutable');
+  } else if (/^\/(fonts|font)\//.test(pathname) || /\/(favicon|apple-touch-icon|icon-)/.test(pathname)) {
     response.setHeader('Cache-Control', 'public, max-age=604800, s-maxage=2592000');
+    if (allowEdgeCdn) response.setHeader('Cloudflare-CDN-Cache-Control', 'public, max-age=2592000');
   } else if (pathname.endsWith('.webmanifest')) {
     response.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400');
+    if (allowEdgeCdn) response.setHeader('Cloudflare-CDN-Cache-Control', 'public, max-age=86400');
+  } else if (pathname === '/sw.js') {
+    response.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    if (allowEdgeCdn) response.setHeader('Cloudflare-CDN-Cache-Control', 'no-store');
   }
   handler(request, response);
 });

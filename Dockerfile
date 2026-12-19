@@ -42,6 +42,7 @@ WORKDIR /app/frontend
 COPY --from=frontend-builder /app/frontend/dist ./dist
 COPY --from=frontend-builder /app/frontend/node_modules ./node_modules
 COPY --from=frontend-builder /app/frontend/package.json ./
+COPY --from=frontend-builder /app/frontend/scripts/serve.mjs ./scripts/serve.mjs
 
 # ── Entrypoint & supervisor config ────────────────────────────────────────────
 COPY entrypoint.sh /entrypoint.sh
