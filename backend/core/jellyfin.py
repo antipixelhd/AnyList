@@ -8,6 +8,43 @@ from typing import Optional, List, Dict
 from core.http_tls import default_verification
 
 TIMEOUT = httpx.Timeout(120.0)  # 120 second timeout
+QUICK_CONNECT_TIMEOUT = httpx.Timeout(15.0)
+_CLIENT_HEADERS = {
+    "X-Emby-Authorization": 'MediaBrowser Client="AnyList", Device="AnyList", DeviceId="anylist-web", Version="1.0"',
+}
+
+
+async def quick_connect_initiate(url: str) -> dict:
+    """Start a Jellyfin Quick Connect request and return its display code/secret."""
+    async with httpx.AsyncClient(timeout=QUICK_CONNECT_TIMEOUT, follow_redirects=False,
+                                 verify=default_verification()) as client:
+        response = await client.post(f"{url.rstrip('/')}/QuickConnect/Initiate", headers=_CLIENT_HEADERS)
+        response.raise_for_status()
+        return response.json()
+
+
+async def quick_connect_poll(url: str, secret: str) -> dict:
+    """Poll approval, exchanging the approved secret for an access token."""
+    async with httpx.AsyncClient(timeout=QUICK_CONNECT_TIMEOUT, follow_redirects=False,
+                                 verify=default_verification()) as client:
+        response = await client.get(f"{url.rstrip('/')}/QuickConnect/Connect",
+                                    headers=_CLIENT_HEADERS, params={"secret": secret})
+        if response.status_code == 404:
+            return {"authenticated": False, "expired": True}
+        response.raise_for_status()
+        result = response.json()
+        if not result.get("Authenticated"):
+            return {"authenticated": False, "code": result.get("Code")}
+        auth = await client.post(
+            f"{url.rstrip('/')}/Users/AuthenticateWithQuickConnect",
+            headers={**_CLIENT_HEADERS, "Content-Type": "application/json"},
+            json={"Secret": secret},
+        )
+        auth.raise_for_status()
+        data = auth.json()
+        user = data.get("User") or {}
+        return {"authenticated": True, "token": data.get("AccessToken"),
+                "user_id": user.get("Id"), "username": user.get("Name")}
 
 _TMDB_PROVIDER_PATH_RE = re.compile(r"/(?:movie|tv)/(\d+)")
 

@@ -32,6 +32,15 @@ from models.scrobble_connection import ScrobbleConnection
 from models.email_activation import EmailActivation
 from models.password_reset import PasswordResetToken
 from models.oauth_device import OAuthDeviceGrant
+
+
+class JellyfinQuickConnectStart(BaseModel):
+    url: str
+
+
+class JellyfinQuickConnectPoll(BaseModel):
+    url: str
+    secret: str
 from core.security import (
     verify_password,
     get_password_hash,
@@ -969,6 +978,39 @@ async def list_connections(
             (not baseline and conn.sync_watched) or (baseline is not None and not baseline.approved)
             or snapshot.get('import_session_id') or snapshot.get('import_handoff'))
     return connections
+
+
+@router.post("/jellyfin/quick-connect/start")
+async def start_jellyfin_quick_connect(
+    body: JellyfinQuickConnectStart,
+    current_user: User = Depends(get_current_user),
+):
+    from core import jellyfin
+    url = await validate_service_url(body.url, "Jellyfin URL")
+    try:
+        result = await jellyfin.quick_connect_initiate(url)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Jellyfin Quick Connect is unavailable or disabled") from exc
+    return {"url": url, "code": result.get("Code"), "secret": result.get("Secret"),
+            "authenticated": bool(result.get("Authenticated"))}
+
+
+@router.post("/jellyfin/quick-connect/poll")
+async def poll_jellyfin_quick_connect(
+    body: JellyfinQuickConnectPoll,
+    current_user: User = Depends(get_current_user),
+):
+    from core import jellyfin
+    url = await validate_service_url(body.url, "Jellyfin URL")
+    if not body.secret or len(body.secret) > 512:
+        raise HTTPException(status_code=400, detail="Invalid Quick Connect secret")
+    try:
+        result = await jellyfin.quick_connect_poll(url, body.secret)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Unable to poll Jellyfin Quick Connect") from exc
+    if result.get("authenticated") and (not result.get("token") or not result.get("user_id")):
+        raise HTTPException(status_code=502, detail="Jellyfin returned an incomplete Quick Connect session")
+    return result
 
 
 @router.post("/connections", response_model=schemas.MediaServerConnectionResponse, status_code=201)
