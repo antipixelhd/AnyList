@@ -69,6 +69,9 @@ body.settings-app {
   font-size: var(--type-panel-size);
   font-weight: var(--type-panel-weight);
 }
+.setting-section-heading { display: grid; gap: 8px; margin-bottom: 20px; }
+.setting-section-heading .section-headline { margin-bottom: 0; }
+.setting-description { max-width: 62ch; margin: 0; color: var(--muted); font-size: var(--type-control-size); line-height: 1.5; }
 .settings-app .section-headline::before { display: none; }
 .settings-stack > section > div:has(> .section-headline) { border: 0; padding-bottom: 0; margin-bottom: 20px; }
 .settings-stack > section > div > .section-headline { margin-bottom: 0; }
@@ -107,6 +110,27 @@ body.settings-app {
 .settings-app .chip[aria-pressed="true"] { color: var(--white); }
 .settings-app .chip[aria-pressed="true"]::after { visibility: visible; }
 .settings-app .chip:focus-visible { outline: none; background-color: var(--border); }
+.settings-category-toggles { display: flex; flex-wrap: wrap; gap: 10px; }
+.settings-category-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--field);
+  color: var(--text);
+  font-size: var(--type-control-size);
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 120ms, color 120ms;
+}
+.settings-category-toggle[aria-pressed="true"] { background: color-mix(in srgb, var(--blue) 18%, var(--field)); color: var(--white); }
+.settings-category-toggle-state { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .6; }
+.settings-category-toggle[aria-pressed="true"] .settings-category-toggle-state { background: var(--blue); opacity: 1; }
+.settings-category-toggle:focus-visible { outline: none; background: var(--border); }
 
 .settings-field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 16px; margin-block: 16px; }
 .settings-app .settings-content .button-primary { color: #fff; background: color-mix(in srgb, var(--blue) 42%, #000); }

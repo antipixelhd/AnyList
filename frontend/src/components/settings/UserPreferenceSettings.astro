@@ -1,6 +1,5 @@
 ---
 import ProfileImageSettings from './ProfileImageSettings.astro';
-import RatingPosterSettings from "./RatingPosterSettings.astro";
 import StatisticsRefresh from "./StatisticsRefresh.astro";
 import { api } from "../../lib/api";
 import { tracker } from "../../lib/tracker";
@@ -27,12 +26,11 @@ const GAME_AI_FILTERS = [
   ['hide_ai_music', 'Hide AI-generated music'],
 ] as const;
 const { token } = Astro.locals;
-const [profileData, me, trackingPrefs, notificationPrefs, settings] = await Promise.all([
+const [profileData, me, trackingPrefs, notificationPrefs] = await Promise.all([
   viewerProfilePreferences(Astro.locals),
   api.auth.me(token!),
   viewerMediaPreferences(Astro.locals),
   category === 'notifications' ? tracker('preferences', token) : null,
-  category === 'media' && token ? api.auth.getSettings(token).catch(() => undefined) : undefined,
 ]);
 
 const prefs: UserPreferences = {
@@ -93,15 +91,6 @@ const METADATA_LANGUAGES: [string, string][] = [
   ["hu", "Hungarian"],
   ["hr", "Croatian"],
   ["sr", "Serbian"],
-];
-
-const STREAMING_SERVICES = [
-  { id: "8",    name: "Netflix" },
-  { id: "9",    name: "Prime Video" },
-  { id: "337",  name: "Disney+" },
-  { id: "350",  name: "Apple TV+" },
-  { id: "1899", name: "Max" },
-  { id: "15",   name: "Hulu" },
 ];
 
 const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).map(row => [row.code, row.name]) : [];
@@ -218,9 +207,12 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       </div>}
       {category === "notifications" && <div class="settings-stack">
       <section>
-        <h2 class="section-headline">Sync reviews</h2>
+        <div class="setting-section-heading">
+          <h2 class="section-headline">Sync reviews</h2>
+          <p class="setting-description">Nuvio can report two different resume positions for the same title. When enabled, AnyList keeps the incoming position and skips the review prompt for that conflict.</p>
+        </div>
         <label class="setting-switch-row" for="auto-approve-uncertain-resume">
-          <span><strong>Automatically accept resume positions that need review</strong></span>
+          <span><strong>Accept unresolved resume conflicts automatically</strong></span>
           <input id="auto-approve-uncertain-resume" type="checkbox" checked={notificationPrefs?.auto_approve_uncertain_resume} />
         </label>
       </section>
@@ -306,31 +298,6 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         </div>
       </section>
 
-      <!-- Streaming Services -->
-      <section>
-        <div class="mb-4 border-b border-zinc-800 pb-2">
-          <h2 class="section-headline">Streaming Services</h2>
-        </div>
-        <div id="streaming-chips" class="flex flex-wrap gap-2" title="Highlight these services on title pages.">
-          {STREAMING_SERVICES.map(({ id, name }) => {
-            const active = prefs.streaming_services.includes(id);
-            return (
-              <button
-                type="button"
-                aria-pressed={active}
-                data-chip="streaming"
-                data-value={id}
-                class="chip text-base font-medium transition-colors cursor-pointer"
-              >
-                {name}
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-
-      {settings ? <RatingPosterSettings settings={settings} /> : <p role="alert">Rating poster settings are temporarily unavailable. Refresh to try again.</p>}
       <section>
         <div class="setting-label-line mb-4 border-b border-zinc-800 pb-2"><h2 class="section-headline">Seasons</h2></div>
         <label class="setting-switch-row" for="remove-specials-seasons">
@@ -354,10 +321,11 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           <span><strong>Show country-specific re-releases for movies</strong></span>
           <input id="include-rereleases" type="checkbox" checked={trackingPrefs.include_rereleases === true} />
         </label>
-        <fieldset id="excluded_categories" class="mt-5 space-y-3">
-          <legend class="setting-label-line"><span class="text-sm font-medium text-zinc-400">Exclude categories</span></legend>
-          <div class="flex flex-wrap gap-2">
-            {RESULT_CATEGORIES.map(([id, label]) => <button type="button" class="chip border text-base font-medium transition-colors cursor-pointer focus:outline-none" data-excluded-category={id} aria-pressed={prefs.excluded_categories?.includes(id) ?? false}>{label}</button>)}
+        <fieldset id="excluded_categories" class="settings-category-exclusions mt-6 space-y-3">
+          <legend class="text-sm font-semibold text-zinc-200">Exclude categories</legend>
+          <p class="setting-description">Excluded categories stay out of browse results and recommendations.</p>
+          <div class="settings-category-toggles">
+            {RESULT_CATEGORIES.map(([id, label]) => <button type="button" class="settings-category-toggle" data-excluded-category={id} aria-pressed={prefs.excluded_categories?.includes(id) ?? false}><span>{label}</span><span class="settings-category-toggle-state" aria-hidden="true"></span></button>)}
           </div>
         </fieldset>
 
@@ -401,7 +369,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         'game-browse': 'Games Browse preferences',
         minimum_movie_runtime: 'Minimum movie runtime', excluded_categories: 'Excluded categories',
         country: 'Country', metadata_language: 'Metadata language',
-        'combine-lists': 'List preferences', streaming_services: 'Streaming services',
+        'combine-lists': 'List preferences',
         'watch-state-sync': 'Watch state sync',
         'include-rereleases': 'Re-release preference', privacy_level: 'Profile visibility',
       };
@@ -409,11 +377,6 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
     }
 
     // Avatar upload
-    const streamingButtons = [...page.querySelectorAll<HTMLButtonElement>('[data-chip="streaming"]')];
-    const streamingValues = () => streamingButtons.filter(button => button.getAttribute('aria-pressed') === 'true').map(button => button.dataset.value!);
-    function paintStreaming(values: string[]) {
-      for (const button of streamingButtons) button.setAttribute('aria-pressed', String(values.includes(button.dataset.value!)));
-    }
     const committed = new Map<string, Record<string, unknown>>();
     const chains = new Map<string, Promise<void>>();
     const revisions = new Map<string, number>();
@@ -545,12 +508,6 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         if (field === 'metadata_language') backfillSection?.classList.toggle('hidden', !select.value);
       }, () => { if (field === 'metadata_language') backfillSection?.classList.toggle('hidden', !select.value); }));
     }
-    committed.set('streaming_services', { streaming_services: streamingValues() });
-    streamingButtons.forEach(button => button.addEventListener('click', () => {
-      button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
-      queueSave('streaming_services', { streaming_services: streamingValues() }, previous => paintStreaming(previous.streaming_services as string[]));
-    }));
-
     // Privacy radio buttons
     const initialPrivacy = document.querySelector<HTMLInputElement>('input[name="privacy_level"]:checked')?.value || 'private';
     committed.set('privacy_level', { privacy_level: initialPrivacy });
