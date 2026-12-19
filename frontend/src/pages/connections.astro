@@ -389,7 +389,22 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       <label for="new-nuvio-email" class="block text-sm font-medium text-zinc-400">Nuvio Email</label>
                       <input type="email" id="new-nuvio-email" autocomplete="off" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" />
                     </div>
-                    <div id="new-conn-token-row" class="space-y-2">
+                    <div id="jellyfin-login-panel" class="hidden rounded-2xl border border-zinc-800 bg-zinc-950/70 p-4 space-y-4">
+                      <div>
+                        <p class="text-sm font-medium text-zinc-200">Jellyfin sign-in</p>
+                        <p class="mt-1 text-xs text-zinc-500">Use Quick Connect for a private sign-in, or enter credentials manually.</p>
+                      </div>
+                      <div role="tablist" aria-label="Jellyfin sign-in method" class="grid grid-cols-2 gap-1 rounded-xl bg-zinc-900 p-1">
+                        <button type="button" id="jellyfin-login-code-tab" role="tab" aria-selected="true" class="rounded-lg bg-zinc-700 px-3 py-2 text-sm font-medium text-zinc-100 transition-colors">Code</button>
+                        <button type="button" id="jellyfin-login-token-tab" role="tab" aria-selected="false" class="rounded-lg px-3 py-2 text-sm font-medium text-zinc-400 hover:text-zinc-100 transition-colors">Token and User ID</button>
+                      </div>
+                      <div id="jellyfin-code-pane" role="tabpanel" class="space-y-3">
+                        <p class="text-sm text-zinc-400">Approve the code in your Jellyfin app. Your token stays private and will not be shown here.</p>
+                        <button type="button" id="jellyfin-quick-connect-btn" class="w-full rounded-lg border border-blue-500/40 bg-blue-500/10 px-4 py-2.5 text-sm font-medium text-blue-300 hover:bg-blue-500/20 transition-colors cursor-pointer">Connect with Quick Connect</button>
+                        <div id="jellyfin-quick-connect-status" class="hidden rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-400"></div>
+                      </div>
+                    </div>
+                    <div id="new-conn-token-row" class="jellyfin-token-fields space-y-2">
                       <label id="new-conn-token-label" for="new-conn-token" class="block text-sm font-medium text-zinc-400">Token</label>
                       <div class="relative">
                         <ConnectionSecretInput id="new-conn-token" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg pl-4 pr-10 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" />
@@ -398,10 +413,8 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                           <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5 eye-slash-icon hidden"><path stroke-linecap="round" stroke-linejoin="round" d="M3.98 8.223A10.477 10.477 0 001.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.45 10.45 0 0112 4.5c4.756 0 8.773 3.162 10.065 7.498a10.523 10.523 0 01-4.293 5.774M6.228 6.228L3 3m3.228 3.228l3.65 3.65m7.894 7.894L21 21m-3.228-3.228l-3.65-3.65m0 0a3 3 0 10-4.243-4.243m4.242 4.242L9.88 9.88" /></svg>
                         </button>
                       </div>
-                      <button type="button" id="jellyfin-quick-connect-btn" class="hidden text-xs text-blue-400 hover:text-blue-300 cursor-pointer">Sign in with Jellyfin code</button>
-                      <span id="jellyfin-quick-connect-status" class="text-xs text-zinc-500"></span>
                     </div>
-                    <div id="new-conn-user-id-row" class="space-y-2">
+                    <div id="new-conn-user-id-row" class="jellyfin-token-fields space-y-2">
                       <label for="new-conn-user-id" class="block text-sm font-medium text-zinc-400">User ID</label>
                       <input type="text" id="new-conn-user-id" placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" />
                     </div>
@@ -2252,8 +2265,44 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
     const createBtn = document.querySelector<HTMLButtonElement>('#create-connection-btn');
     const testNewBtn = document.querySelector<HTMLButtonElement>('#test-new-connection-btn');
     const defaultTestClasses = testNewBtn?.className || '';
+    const jellyfinLoginPanel = document.getElementById('jellyfin-login-panel');
+    const jellyfinCodePane = document.getElementById('jellyfin-code-pane');
+    const jellyfinTokenFields = document.querySelectorAll<HTMLElement>('.jellyfin-token-fields');
+    const jellyfinCodeTab = document.getElementById('jellyfin-login-code-tab') as HTMLButtonElement | null;
+    const jellyfinTokenTab = document.getElementById('jellyfin-login-token-tab') as HTMLButtonElement | null;
     const quickConnectBtn = document.getElementById('jellyfin-quick-connect-btn') as HTMLButtonElement | null;
     const quickConnectStatus = document.getElementById('jellyfin-quick-connect-status');
+    let jellyfinLoginMode: 'code' | 'token' = 'code';
+    let jellyfinQuickAuth: { token: string; userId: string; username?: string } | null = null;
+    const clearMissing = (input: HTMLInputElement | null) => input?.classList.remove('border-red-500', 'outline', 'outline-2', 'outline-red-500/40');
+    const requireField = (input: HTMLInputElement | null, label: string) => {
+      if (input?.value.trim()) { clearMissing(input); return true; }
+      input?.classList.add('border-red-500', 'outline', 'outline-2', 'outline-red-500/40');
+      input?.focus();
+      showMessage(`${label} is required.`, 'error');
+      return false;
+    };
+    const setJellyfinLoginMode = (mode: 'code' | 'token') => {
+      jellyfinLoginMode = mode;
+      const code = mode === 'code';
+      jellyfinCodePane?.classList.toggle('hidden', !code);
+      jellyfinTokenFields.forEach(field => field.classList.toggle('hidden', code));
+      jellyfinCodeTab?.classList.toggle('bg-zinc-700', code);
+      jellyfinCodeTab?.classList.toggle('text-zinc-100', code);
+      jellyfinCodeTab?.classList.toggle('text-zinc-400', !code);
+      jellyfinTokenTab?.classList.toggle('bg-zinc-700', !code);
+      jellyfinTokenTab?.classList.toggle('text-zinc-100', !code);
+      jellyfinTokenTab?.classList.toggle('text-zinc-400', code);
+      jellyfinCodeTab?.setAttribute('aria-selected', String(code));
+      jellyfinTokenTab?.setAttribute('aria-selected', String(!code));
+      if (code && jellyfinQuickAuth) {
+        if (quickConnectStatus) { quickConnectStatus.textContent = `Connected as ${jellyfinQuickAuth.username || 'your Jellyfin user'}. Click Add to save.`; quickConnectStatus.classList.remove('hidden'); }
+      }
+      if (jellyfinQuickAuth) jellyfinTokenTab?.setAttribute('disabled', 'true');
+    };
+    jellyfinCodeTab?.addEventListener('click', () => setJellyfinLoginMode('code'));
+    jellyfinTokenTab?.addEventListener('click', () => setJellyfinLoginMode('token'));
+    for (const input of [urlInput, tokenInput, userIdInput]) input?.addEventListener('input', () => clearMissing(input));
     let pendingNuvioRefreshToken = '';
     let nuvioCredentialsRevision = 0;
     let previousType = typeSelect?.value ?? 'jellyfin';
@@ -2290,7 +2339,16 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       const isArvio = type === 'arvio';
       const isStremio = type === 'stremio';
       const isCloud = isNuvio || isStremio || isArvio;
-      quickConnectBtn?.classList.toggle('hidden', type !== 'jellyfin');
+      jellyfinLoginPanel?.classList.toggle('hidden', type !== 'jellyfin');
+      if (type !== 'jellyfin') {
+        jellyfinQuickAuth = null;
+        jellyfinTokenTab?.removeAttribute('disabled');
+        if (quickConnectBtn) { quickConnectBtn.disabled = false; quickConnectBtn.textContent = 'Connect with Quick Connect'; }
+        quickConnectStatus?.classList.add('hidden');
+        setJellyfinLoginMode('token');
+      } else if (previousType !== 'jellyfin') {
+        setJellyfinLoginMode('code');
+      }
       userIdRow?.classList.toggle('hidden', isPlex || isCloud);
       usernameRow?.classList.toggle('hidden', !isPlex);
       nuvioEmailRow?.classList.toggle('hidden', !(isNuvio || isArvio));
@@ -2359,10 +2417,11 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
     };
     typeSelect?.addEventListener('change', updateTypeFields);
     updateTypeFields();
+    if (typeSelect?.value === 'jellyfin') setJellyfinLoginMode('code');
 
     quickConnectBtn?.addEventListener('click', async () => {
       const url = urlInput?.value.trim();
-      if (!url) { showMessage('Enter the Jellyfin server URL first.', 'error'); return; }
+      if (!requireField(urlInput, 'Server URL')) return;
       quickConnectBtn.disabled = true;
       try {
         const start = await fetch('/api/proxy/auth/jellyfin/quick-connect/start', {
@@ -2371,6 +2430,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         const started = await start.json();
         if (!start.ok) throw new Error(started.detail || 'Could not start Quick Connect');
         quickConnectStatus!.textContent = `Approve code ${started.code} in Jellyfin…`;
+        quickConnectStatus!.classList.remove('hidden');
         for (let attempt = 0; attempt < 60; attempt++) {
           await new Promise(resolve => setTimeout(resolve, 2000));
           const poll = await fetch('/api/proxy/auth/jellyfin/quick-connect/poll', {
@@ -2381,9 +2441,13 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
           if (!poll.ok) throw new Error(result.detail || 'Quick Connect polling failed');
           if (result.expired) throw new Error('The Jellyfin Quick Connect request expired.');
           if (result.authenticated) {
-            tokenInput!.value = result.token;
-            if (userIdInput) userIdInput.value = result.user_id || '';
-            quickConnectStatus!.textContent = `Signed in as ${result.username || result.user_id}.`;
+            if (!result.token || !result.user_id) throw new Error('Jellyfin did not return a token and User ID. Try Quick Connect again.');
+            jellyfinQuickAuth = { token: result.token, userId: result.user_id, username: result.username };
+            quickConnectStatus!.textContent = `Connected as ${result.username || result.user_id}. Click Add to save.`;
+            quickConnectStatus!.classList.remove('hidden');
+            quickConnectBtn.textContent = 'Connected with Quick Connect';
+            quickConnectBtn.disabled = true;
+            jellyfinTokenTab?.setAttribute('disabled', 'true');
             showMessage('Jellyfin signed in. Click Add to save the connection.');
             return;
           }
@@ -2391,8 +2455,12 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         throw new Error('Quick Connect timed out.');
       } catch (e: any) {
         quickConnectStatus!.textContent = '';
+        quickConnectStatus!.classList.add('hidden');
+        jellyfinQuickAuth = null;
+        jellyfinTokenTab?.removeAttribute('disabled');
+        quickConnectBtn.textContent = 'Connect with Quick Connect';
         showMessage(errorMessage(e), 'error');
-      } finally { quickConnectBtn.disabled = false; }
+      } finally { if (!jellyfinQuickAuth) quickConnectBtn.disabled = false; }
     });
 
     const authenticateNuvio = async () => {
@@ -2628,10 +2696,19 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             await authenticateNuvio();
             showMessage(`${type === 'arvio' ? 'ARVIO' : 'Nuvio'} connection successful. Select the profile to sync.`);
           } else {
+            if (!requireField(urlInput, 'Server URL')) return;
+            const testToken = type === 'jellyfin' && jellyfinLoginMode === 'code' ? jellyfinQuickAuth?.token || '' : t;
+            const testUserId = type === 'jellyfin' && jellyfinLoginMode === 'code' ? jellyfinQuickAuth?.userId || '' : ui;
+            if (type === 'jellyfin' && jellyfinLoginMode === 'code' && !jellyfinQuickAuth) {
+              showMessage('Connect with Jellyfin Quick Connect before testing.', 'error');
+              return;
+            }
+            if (type !== 'plex' && !(type === 'jellyfin' && jellyfinLoginMode === 'code') && !requireField(type === 'jellyfin' ? tokenInput : document.querySelector<HTMLInputElement>('#new-conn-token'), type === 'jellyfin' ? 'Jellyfin token' : 'Token')) return;
+            if (type !== 'plex' && !(type === 'jellyfin' && jellyfinLoginMode === 'code') && !requireField(type === 'jellyfin' ? userIdInput : document.querySelector<HTMLInputElement>('#new-conn-user-id'), type === 'jellyfin' ? 'Jellyfin User ID' : 'User ID')) return;
             const endpoint = `/api/proxy/auth/test-${type === 'plex' ? 'plex' : type === 'emby' ? 'emby' : 'jellyfin'}`;
             const credentials: Record<string, string> = type === 'plex'
               ? { url: u, token: t }
-              : { url: u, token: t, user_id: ui };
+              : { url: u, token: testToken, user_id: testUserId };
             const res = await postIntegrationCredentials(endpoint, credentials);
             const data = await res.json();
             if (res.ok) showMessage(data.message || 'Connection successful!');
@@ -2656,11 +2733,23 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         let connectionToken = (document.querySelector<HTMLInputElement>('#new-conn-token'))?.value.trim();
         let userId = (document.querySelector<HTMLInputElement>('#new-conn-user-id'))?.value.trim() || null;
         const username = (document.querySelector<HTMLInputElement>('#new-conn-username'))?.value.trim() || null;
+        const nameInput = document.querySelector<HTMLInputElement>('#new-conn-name');
+        if (!requireField(nameInput, 'Name') || !requireField(urlInput, 'Server URL')) return;
+        if (type === 'jellyfin' && jellyfinLoginMode === 'code') {
+          if (!jellyfinQuickAuth) {
+            showMessage('Connect with Jellyfin Quick Connect before adding this connection.', 'error');
+            return;
+          }
+          connectionToken = jellyfinQuickAuth.token;
+          userId = jellyfinQuickAuth.userId;
+        } else if (type === 'jellyfin') {
+          if (!requireField(tokenInput, 'Jellyfin token') || !requireField(userIdInput, 'Jellyfin User ID')) return;
+        }
         if (type === 'nuvio' && (!pendingNuvioRefreshToken || !nuvioProfileSelect?.value)) {
           showMessage(pendingNuvioRefreshToken ? 'Select a Nuvio profile.' : 'Test the Nuvio connection first.', 'error');
           return;
         }
-        if (!name || !u || !connectionToken) {
+        if (!name || !u || (!connectionToken && type !== 'jellyfin')) {
           showMessage(type === 'nuvio' || type === 'arvio' ? `Name, ${type === 'arvio' ? 'ARVIO' : 'Nuvio'} email and password are required.` : 'Name, URL and Token are required.', 'error');
           return;
         }
