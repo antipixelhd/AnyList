@@ -22,9 +22,9 @@ const { settings, hasTmdbKey } = Astro.props;
     <div class="flex items-center gap-2">
       <div class="flex gap-2" onclick="event.stopPropagation()">
         {settings.trakt_connected ? (
-          <button type="button" id="trakt-disconnect-btn" class="js-action-btn text-sm bg-zinc-800 hover:bg-red-900/30 text-red-400 border border-zinc-700 hover:border-red-700 px-3 py-1.5 rounded-lg transition-colors cursor-pointer">Disconnect</button>
+          <button type="button" id="trakt-disconnect-btn" class="js-action-btn button-danger button-compact">Disconnect</button>
         ) : (
-          <button type="button" id="trakt-connect-btn" class="text-sm bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 px-3 py-1.5 rounded-lg transition-colors cursor-pointer">Connect Trakt</button>
+          <button type="button" id="trakt-connect-btn" class="button-primary button-compact">Connect Trakt</button>
         )}
       </div>
       <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="collapsible-chevron w-4 h-4 text-zinc-500 transition-transform pointer-events-none ml-1 shrink-0">
@@ -128,7 +128,7 @@ const { settings, hasTmdbKey } = Astro.props;
                 data-action="full_sync_trakt"
                 disabled={!hasTmdbKey}
                 title={!hasTmdbKey ? "TMDB Read Access Token is required for sync" : "Scan all Trakt watch history again"}
-                class="js-action-btn text-sm px-3 py-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50 bg-zinc-900 hover:bg-zinc-800 text-zinc-400 border border-zinc-700"
+                class="js-action-btn button-secondary button-compact"
               >Full resync</button>
             </div>
           </div>
@@ -156,7 +156,7 @@ const { settings, hasTmdbKey } = Astro.props;
             <button
               type="button"
               data-action="push_trakt"
-              class="js-action-btn text-sm bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+              class="js-action-btn button-secondary button-compact"
               title="Push all watched states and ratings from AnyList to Trakt"
             >Push</button>
           </div>
@@ -165,7 +165,7 @@ const { settings, hasTmdbKey } = Astro.props;
       </div>
     </div>
     <div class="border-t border-zinc-800 px-6 py-4 flex gap-2">
-      <button type="button" data-action="save_trakt_settings" class="js-action-btn text-sm bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg transition-colors cursor-pointer">Save changes</button>
+      <button type="button" data-action="save_trakt_settings" class="js-action-btn button-primary button-compact">Save changes</button>
     </div>
   </div>
 </div>

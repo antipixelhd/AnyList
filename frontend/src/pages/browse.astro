@@ -2,7 +2,6 @@
 import { api } from "../lib/api";
 import Tracker from "../layouts/Tracker.astro";
 import BrowseMediaTypes from "../components/BrowseMediaTypes.astro";
-import BrowseContributorLinks from "../components/BrowseContributorLinks.astro";
 import {viewerMediaPreferences} from "../lib/viewer-media-preferences";
 import {viewerProfilePreferences} from '../lib/viewer-profile-preferences';
 import { formatDate, requestDateLocale } from '../lib/date-time';
@@ -177,7 +176,6 @@ if(params.has('cinema'))initialChips.push(cinemaLabel);
       </nav>
       </div>
     </header>
-    <BrowseContributorLinks mobileOnly/>
     <form
       id="browse-filters"
       class="browse-filters" data-motion-static

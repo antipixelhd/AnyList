@@ -21,7 +21,7 @@ const { settings } = Astro.props;
     <div class="flex items-center gap-2">
       {settings.mdblist_connected && (
         <div class="flex gap-2" onclick="event.stopPropagation()">
-          <button type="button" id="mdblist-disconnect-btn" class="js-action-btn text-sm bg-zinc-800 hover:bg-red-900/30 text-red-400 border border-zinc-700 hover:border-red-700 px-3 py-1.5 rounded-lg transition-colors cursor-pointer">Disconnect</button>
+          <button type="button" id="mdblist-disconnect-btn" class="js-action-btn button-danger button-compact">Disconnect</button>
         </div>
       )}
       <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="collapsible-chevron w-4 h-4 text-zinc-500 transition-transform pointer-events-none ml-1 shrink-0">
@@ -108,7 +108,7 @@ const { settings } = Astro.props;
               type="button"
               data-action="push_mdblist"
               disabled={!settings.mdblist_connected}
-              class="js-action-btn text-sm bg-violet-500/10 hover:bg-violet-500/20 text-violet-400 border border-violet-500/30 px-3 py-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              class="js-action-btn button-secondary button-compact"
               title="Push watched states, ratings, and the managed watchlist to MDBList"
             >Push</button>
           </div>
@@ -116,7 +116,7 @@ const { settings } = Astro.props;
       </div>
     </div>
     <div class="border-t border-zinc-800 px-6 py-4 flex gap-2">
-      <button type="button" data-action="save_mdblist_settings" class="js-action-btn text-sm bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg transition-colors cursor-pointer">Save changes</button>
+      <button type="button" data-action="save_mdblist_settings" class="js-action-btn button-primary button-compact">Save changes</button>
     </div>
   </div>
 </div>

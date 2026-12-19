@@ -40,35 +40,46 @@
   color: #fcd34d;
 }
 .steam-header-cta {
-  background: color-mix(in srgb, #66c0f4 14%, transparent);
-  color: #8bd5ff;
-  border: 1px solid color-mix(in srgb, #66c0f4 34%, transparent);
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
   white-space: nowrap;
 }
 .steam-header-cta:hover {
-  background: color-mix(in srgb, #66c0f4 24%, transparent);
-  color: #e6f6ff;
+  background: color-mix(in srgb, var(--blue) 85%, #fff);
+  color: #fff;
 }
 .steam-header-cta-primary {
-  background: color-mix(in srgb, var(--steam-accent) 82%, #0a1929);
+  background: var(--blue);
   color: #fff;
-  border-color: color-mix(in srgb, var(--steam-accent) 55%, transparent);
+  border: 0;
 }
 .steam-header-cta-primary:hover {
-  background: color-mix(in srgb, var(--steam-accent) 96%, #0a1929);
+  background: color-mix(in srgb, var(--blue) 85%, #fff);
   color: #fff;
 }
 .steam-header-link {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: var(--field);
-  color: var(--text);
-  border: 1px solid var(--border);
+  min-height: 34px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 5px;
+  background: #213347;
+  color: var(--white);
+  font-size: 13px;
   font-weight: 600;
 }
-.steam-header-link:hover { color: var(--white); border-color: color-mix(in srgb, var(--steam-accent) 45%, var(--border)); }
+.steam-header-link:hover { background: #2b415a; color: #fff; }
 .steam-header-link .ui-icon { font-size: 11px; }
 .steam-format-hints {
   display: flex;
@@ -90,9 +101,9 @@
   align-items: flex-start;
   gap: 10px;
   padding: 12px 14px;
-  border-radius: 7px;
-  background: color-mix(in srgb, #66c0f4 8%, var(--steam-field));
-  border: 1px solid color-mix(in srgb, #66c0f4 24%, var(--border));
+  border-radius: 6px;
+  background: var(--steam-field);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   color: var(--steam-text);
   font-size: 12.5px;
   line-height: 1.5;
@@ -137,9 +148,9 @@
   display: grid;
   gap: 10px;
   padding: 18px;
-  border-radius: 8px;
-  background: linear-gradient(155deg, color-mix(in srgb, #66c0f4 10%, var(--steam-field)), var(--steam-field) 65%);
-  border: 1px solid color-mix(in srgb, #66c0f4 26%, var(--border));
+  border-radius: 6px;
+  background: var(--steam-field);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
 .steam-account-summary-head {
   display: flex;
@@ -151,9 +162,9 @@
 .steam-account-summary-head strong { color: var(--white); font-size: 14px; }
 .steam-count-pill {
   padding: 2px 9px;
-  border-radius: 999px;
-  background: color-mix(in srgb, #34d399 16%, transparent);
-  color: #6ee7b7;
+  border-radius: 4px;
+  background: var(--blue);
+  color: #fff;
   font-size: 12px;
   font-weight: 700;
 }
@@ -181,40 +192,37 @@
   justify-content: center;
   gap: 6px;
   min-height: 36px;
-  padding: 7px 13px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--steam-panel) 80%, var(--steam-field));
+  padding: 7px 14px;
+  border-radius: 5px;
+  border: 0;
+  background: #213347;
   color: var(--white);
   font-size: 13px;
   font-weight: 600;
 }
 .steam-ghost-btn:hover {
-  border-color: color-mix(in srgb, var(--steam-accent) 50%, var(--border));
-  background: color-mix(in srgb, var(--steam-accent) 12%, var(--steam-panel));
-  color: var(--white);
+  background: #2b415a;
+  color: #fff;
 }
 .steam-disconnect-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-height: 36px;
-  padding: 7px 13px;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, #f87171 32%, transparent);
-  background: color-mix(in srgb, #ef4444 10%, transparent);
-  color: #fca5a5;
+  padding: 7px 14px;
+  border-radius: 5px;
+  border: 0;
+  background: #c84e6d;
+  color: #fff;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
 }
 .steam-disconnect-btn:hover {
-  background: color-mix(in srgb, #ef4444 20%, transparent);
-  border-color: color-mix(in srgb, #f87171 55%, transparent);
-  color: #fecaca;
+  background: #dd607e;
+  color: #fff;
 }
 .steam-disconnect-btn.is-confirming {
-  background: #b91c36;
-  border-color: #dc2644;
+  background: #b02948;
   color: #fff;
 }
 .steam-pending-banner {
@@ -398,8 +406,8 @@ html:has(.steam-workflow[open]) { scrollbar-gutter:stable; }
 .steam-settings .steam-completion { display:flex; align-items:center; min-height:38px; padding:8px 10px; border-radius:6px; background:color-mix(in srgb,var(--steam-text) 8%,var(--steam-panel)); color:var(--white); font-size:13px; }
 .steam-settings .steam-completion:is(:hover,:focus-visible) { background:color-mix(in srgb,var(--steam-text) 14%,var(--steam-panel)); color:var(--white); }
 .steam-settings .steam-import-bar [data-steam-cancel] { min-height:36px; padding:4px 0; color:var(--white); font-size:13px; }
-.steam-settings .steam-primary { background:color-mix(in srgb,var(--steam-accent) 78%,#0a1929); color:#fff; border:1px solid color-mix(in srgb,var(--steam-accent) 55%,transparent); }
-.steam-settings .steam-primary:is(:hover,:focus-visible) { background:color-mix(in srgb,var(--steam-accent) 92%,#0a1929); color:#fff; }
+.steam-settings .steam-primary { background: var(--blue); color: #fff; border: 0; border-radius: 5px; font-weight: 700; }
+.steam-settings .steam-primary:is(:hover,:focus-visible) { background: color-mix(in srgb, var(--blue) 85%, #fff); color: #fff; }
 
 .steam-last-played { margin:0 0 16px; color:var(--steam-muted); font-size:13px; }
 .steam-settings .steam-view-tabs button:focus-visible { color:var(--steam-accent); background:color-mix(in srgb,var(--steam-text) 32%,var(--steam-panel)); }

@@ -1,7 +1,10 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from sqlalchemy import update
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import text, update
 
 import test_statistics_pg as fixture
 from dependencies import get_optional_user_or_api_key
@@ -111,3 +114,91 @@ class ContributorBrowseTests(unittest.IsolatedAsyncioTestCase):
             await db.execute(update(GlobalSettings).values(enable_logged_out_navigation=False))
             await db.commit()
         self.assertEqual((await self.browse()).status_code, 401)
+
+    async def test_local_indexed_directory_serves_staff_birthdays_jobs_and_studios(self):
+        from core.config import settings as app_settings
+        from migrations.versions import (
+            mt141_contributor_discovery,
+            mt142_contributor_ranks,
+            mt143_contributor_names,
+            mt144_quick_title_prefixes,
+            mt145_contributor_tabs,
+            mt152_contributor_browse_indexes,
+        )
+
+        def migrate(conn):
+            conn.execute(text(f'SET LOCAL search_path TO "{self.schema}",public'))
+            with Operations.context(MigrationContext.configure(conn)):
+                mt141_contributor_discovery.upgrade()
+                mt142_contributor_ranks.upgrade()
+                mt143_contributor_names.upgrade()
+                mt144_quick_title_prefixes.upgrade()
+                mt145_contributor_tabs.upgrade()
+                mt152_contributor_browse_indexes.upgrade()
+                mt152_contributor_browse_indexes.downgrade()
+                mt152_contributor_browse_indexes.upgrade()
+
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
+
+        self.viewer = SimpleNamespace(id=self.user_id, games_access=True)
+        async with self.Session() as db:
+            p1 = CatalogueEntity(kind='person', name='Local Star', attributes={'birthday': '1985-04-12', 'known_for_department': 'Acting'})
+            p2 = CatalogueEntity(kind='person', name='Local Composer', attributes={'birthday': '1985-04-12', 'known_for_department': 'Sound'})
+            p3 = CatalogueEntity(kind='person', name='Local Game Dev', attributes={'birthday': '1985-04-12'})
+            s1 = CatalogueEntity(kind='organization', name='Local Mega Studio')
+            s2 = CatalogueEntity(kind='organization', name='Local Game Studio')
+            db.add_all([p1, p2, p3, s1, s2])
+            await db.flush()
+            await db.execute(text("DELETE FROM contributor_rank"))
+            await db.execute(text("DELETE FROM contributor_tab_index"))
+            await db.execute(text("DELETE FROM catalogue_contributor_search"))
+            await db.execute(text("""
+                INSERT INTO catalogue_contributor_search
+                    (entity_id, kind, name, search_text, work_count, actor_count, staff_count, screen_count, roles,
+                     game_work_count, game_actor_count, game_staff_count, game_roles)
+                VALUES
+                    (:p1, 'person', 'Local Star', 'local star', 12, 12, 0, 12, '[["actor","Actor"]]'::jsonb, 0, 0, 0, '[]'::jsonb),
+                    (:p2, 'person', 'Local Composer', 'local composer', 8, 0, 8, 8, '[["contributor","Original Music Composer"]]'::jsonb, 0, 0, 0, '[]'::jsonb),
+                    (:p3, 'person', 'Local Game Dev', 'local game dev', 0, 0, 0, 0, '[]'::jsonb, 15, 0, 15, '[["writer","Writer"]]'::jsonb),
+                    (:s1, 'organization', 'Local Mega Studio', 'local mega studio', 40, 0, 0, 40, '[]'::jsonb, 0, 0, 0, '[]'::jsonb),
+                    (:s2, 'organization', 'Local Game Studio', 'local game studio', 0, 0, 0, 0, '[]'::jsonb, 20, 0, 0, '[]'::jsonb)
+                ON CONFLICT (entity_id) DO UPDATE SET
+                    kind = EXCLUDED.kind,
+                    name = EXCLUDED.name,
+                    search_text = EXCLUDED.search_text,
+                    work_count = EXCLUDED.work_count,
+                    actor_count = EXCLUDED.actor_count,
+                    staff_count = EXCLUDED.staff_count,
+                    screen_count = EXCLUDED.screen_count,
+                    roles = EXCLUDED.roles,
+                    game_work_count = EXCLUDED.game_work_count,
+                    game_actor_count = EXCLUDED.game_actor_count,
+                    game_staff_count = EXCLUDED.game_staff_count,
+                    game_roles = EXCLUDED.game_roles
+            """), {'p1': p1.id, 'p2': p2.id, 'p3': p3.id, 's1': s1.id, 's2': s2.id})
+            await db.execute(text("""
+                INSERT INTO contributor_rank (entity_id, facts)
+                VALUES
+                    (:p1, '{"actor": [12, "2024-01-01", 80, 1000, 95.5], "actor+anime": [12, "2024-01-01", 80, 1000, 95.5]}'::jsonb),
+                    (:p2, '{"staff": [8, "2024-01-01", 60, 500, 42.0], "staff+anime": [8, "2024-01-01", 60, 500, 42.0]}'::jsonb)
+                ON CONFLICT (entity_id) DO UPDATE SET facts = EXCLUDED.facts
+            """), {'p1': p1.id, 'p2': p2.id})
+            await db.execute(text("""
+                INSERT INTO contributor_tab_index (entity_id, movie, series, staff_movie, staff_series)
+                VALUES (:s1, true, false, false, false)
+                ON CONFLICT (entity_id) DO UPDATE SET movie = true, series = false
+            """), {'s1': s1.id})
+            await db.commit()
+
+        with patch.object(app_settings, 'local_contributor_search_enabled', True):
+            self.assertEqual(self.names(await self.browse()), ['Local Star', 'Local Composer'])
+            self.assertEqual(self.names(await self.browse(job='music')), ['Local Composer'])
+            self.assertEqual(self.names(await self.browse(scope='game')), ['Local Game Dev'])
+            self.assertEqual(self.names(await self.browse(sort='birthdays', day='04-12')),
+                ['Local Star', 'Local Composer', 'Local Game Dev'])
+            self.assertEqual(self.names(await self.browse('studio')), ['Local Mega Studio', 'Local Game Studio'])
+            self.assertEqual(self.names(await self.browse('studio', sort='name')), ['Local Game Studio', 'Local Mega Studio'])
+            self.assertEqual(self.names(await self.browse('studio', scope='game')), ['Local Game Studio'])
+            self.assertEqual(self.names(await self.browse('studio', scope='movie')), ['Local Mega Studio'])
+            self.assertEqual(self.names(await self.browse('studio', scope='series')), [])
