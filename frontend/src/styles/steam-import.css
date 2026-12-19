@@ -19,6 +19,7 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 650;
+  white-space: nowrap;
   background: color-mix(in srgb, var(--border) 60%, var(--field));
   color: var(--muted);
 }
@@ -43,6 +44,7 @@
   color: #8bd5ff;
   border: 1px solid color-mix(in srgb, #66c0f4 34%, transparent);
   font-weight: 600;
+  white-space: nowrap;
 }
 .steam-header-cta:hover {
   background: color-mix(in srgb, #66c0f4 24%, transparent);

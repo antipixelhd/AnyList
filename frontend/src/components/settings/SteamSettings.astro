@@ -7,20 +7,20 @@ import { connectionIconHtml } from '../../lib/connectionIcons';
 <div id="games-connections" data-steam-settings class="steam-settings space-y-3 mt-8">
   <h2 class="section-headline border-b border-zinc-800 pb-2">Games</h2>
   <div class="steam-card-shell bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
-    <div class="collapsible-header flex items-center justify-between gap-4 px-6 py-4 hover:bg-zinc-900/40 cursor-pointer transition-colors select-none" data-target="steam-body">
-      <div class="flex min-w-0 items-center gap-4 pointer-events-none">
+    <div class="collapsible-header steam-card-header flex items-center justify-between gap-3 px-4 sm:px-6 py-4 hover:bg-zinc-900/40 cursor-pointer transition-colors select-none" data-target="steam-body">
+      <div class="flex min-w-0 items-center gap-3 sm:gap-4 pointer-events-none">
         <span class="connection-provider-icon steam-brand-tile" aria-hidden="true"><Fragment set:html={connectionIconHtml('steam')} /></span>
-        <div class="flex min-w-0 flex-col gap-0.5">
-          <div class="flex items-center flex-wrap gap-2">
+        <div class="flex min-w-0 flex-col gap-1">
+          <div class="flex items-center flex-wrap gap-x-2 gap-y-1">
             <span class="font-medium text-zinc-100">Steam</span>
             <span data-steam-status-badge class="steam-status-pill">Not connected</span>
           </div>
-          <span data-steam-subtitle class="text-xs text-zinc-500 truncate">Sync achievements, playtime, and wishlist from your public Steam profile</span>
+          <span data-steam-subtitle class="hidden sm:block text-xs text-zinc-500 truncate">Sync achievements, playtime, and wishlist from your public Steam profile</span>
         </div>
       </div>
       <div class="flex items-center gap-2 shrink-0">
         <div class="flex items-center gap-2" onclick="event.stopPropagation()">
-          <button data-steam-header-connect type="button" class="steam-header-cta text-sm px-3 py-1.5 rounded-lg transition-colors cursor-pointer">Connect Steam</button>
+          <button data-steam-header-connect type="button" class="steam-header-cta text-sm px-3 py-1.5 rounded-lg transition-colors cursor-pointer">Connect</button>
           <button data-steam-resume type="button" class="steam-header-cta steam-header-cta-primary text-sm px-3 py-1.5 rounded-lg transition-colors cursor-pointer" hidden>Continue import</button>
           <a data-steam-header-profile href="#" target="_blank" rel="noopener noreferrer" class="steam-header-link text-sm px-3 py-1.5 rounded-lg transition-colors" hidden>Profile <Icon name="external" /></a>
         </div>
