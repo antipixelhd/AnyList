@@ -55,8 +55,9 @@ def decode_cursor(value, scope):
 
 
 async def filters(sources, *, category, genres='', platforms='', start=None, end=None, q='',
-        min_metacritic=0, timeline=False, hide_erotic_games=True, status=None, today=None, policy=None, facet=None):
-    if category not in CATEGORIES or not 0<=min_metacritic<=100 or min_metacritic and category!='trending':
+        min_metacritic=0, min_igdb_score=0, timeline=False, hide_erotic_games=True, status=None, today=None, policy=None, facet=None):
+    if (category not in CATEGORIES or not 0<=min_metacritic<=100 or not 0<=min_igdb_score<=100
+            or (min_metacritic or min_igdb_score) and category!='trending'):
         raise ProviderError('invalid_request')
     if timeline and category!='newest' or status not in (None, 'released', 'upcoming'):
         raise ProviderError('invalid_request')
@@ -91,7 +92,8 @@ async def filters(sources, *, category, genres='', platforms='', start=None, end
             values = selected_devices or ({device['id'] for device in group['devices']} if group['id'] in chosen else set())
             identifiers.update(int(value.split(':')[1]) for value in values)
     query = {'category':category,'genres':chosen_genres,'platforms':sorted(identifiers),
-        'start':start,'end':end,'q':q.strip(),'min_metacritic':min_metacritic,'timeline':timeline,'hide_erotic_games':hide_erotic_games}
+        'start':start,'end':end,'q':q.strip(),'min_metacritic':min_metacritic,
+        'min_igdb_score':min_igdb_score,'timeline':timeline,'hide_erotic_games':hide_erotic_games}
     if status or timeline:
         today = today or date.today().isoformat()
         if status == 'upcoming':
@@ -99,7 +101,7 @@ async def filters(sources, *, category, genres='', platforms='', start=None, end
         else:
             query.update(end=min(end or today, today), released_before=today)
     if policy and not query['q']:
-        query['policy'] = policy
+        query['policy'] = {**policy, **({'score': min_igdb_score} if min_igdb_score else {})}
     return query
 
 

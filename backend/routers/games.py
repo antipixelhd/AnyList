@@ -574,6 +574,7 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
         today: Annotated[str | None, Query(max_length=10)] = None,
         unfiltered: bool = False,
         min_metacritic: Annotated[int, Query(ge=0,le=100)] = 0,
+        min_igdb_score: Annotated[int, Query(ge=0,le=100)] = 0,
         limit: Annotated[int, Query(ge=1,le=48)] = 24,
         preview: bool = False, cursor: Annotated[str | None, Query(max_length=512)] = None) -> dict:
     from core import game_browse
@@ -598,7 +599,7 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
             from core.local_authority import is_local
             from core.game_local_browse import browse_preview, local_facets
             if (not is_local('igdb') or len(q.strip()) < 2 or timeline or cursor
-                    or min_metacritic or unfiltered):
+                    or min_metacritic or min_igdb_score or unfiltered):
                 return {'results': []}
             # Never initiate a cold reference rebuild while the user is typing.
             facet = (await local_facets(service.sources.cache.sessions, cached_only=True)
@@ -607,7 +608,7 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
                 return {'results': []}
             options['facet'] = facet
         query = await game_browse.filters(service.sources, category=category,genres=genres,platforms=platforms,
-            start=start,end=end,q=q,min_metacritic=min_metacritic,timeline=timeline,
+            start=start,end=end,q=q,min_metacritic=min_metacritic,min_igdb_score=min_igdb_score,timeline=timeline,
             hide_erotic_games=hide_erotic,status=status,today=today,policy=policy,**options)
         if preview:
             return await game_browse.project(db, viewer_id if approved else None,

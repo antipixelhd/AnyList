@@ -32,7 +32,10 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   const field=(name:string)=>form.elements.namedItem(name) as HTMLInputElement|HTMLSelectElement;
   const status=field('status') as HTMLSelectElement;
   initializeMobileBrowseFilters(form,signal);initializeBrowseMenus(form,signal);
-  const paintRanges=initializeBrowseRanges(form,signal,'min_metacritic');
+  const paintRanges=()=>{
+    initializeBrowseRanges(form,signal,'min_metacritic');
+    initializeBrowseRanges(form,signal,'min_igdb_score');
+  };
   const initial=JSON.parse(find('#game-browse-data').textContent||'{}');
   const groups=initial.facets.platform_groups as GamePlatformGroup[];
   const initialValues=new URLSearchParams(initial.values);
@@ -52,7 +55,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   let payload=initial.payload as Payload,activeValues=initialValues.toString(),retryAppend=false,syncing=false;
   const values=()=>{
     const result=new URLSearchParams();
-    for(const key of ['q','sort','genres','platforms','start','end','min_metacritic','view','status','unfiltered']){const value=field(key).value.trim();if(value)result.set(key,value);}
+    for(const key of ['q','sort','genres','platforms','start','end','min_metacritic','min_igdb_score','view','status','unfiltered']){const value=field(key).value.trim();if(value)result.set(key,value);}
     return gameBrowseValues(result);
   };
   const refreshSelect=(select:HTMLInputElement|HTMLSelectElement)=>select.dispatchEvent(new Event('input',{bubbles:true}));
@@ -174,7 +177,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     syncing=true;
     const current=values(),category=gameBrowseIsCategories(current),timeline=current.get('view')==='timeline';
     const showCritic=gameBrowseCategory(current)==='trending';
-    if(!showCritic){field('min_metacritic').value='0';paintRanges();}
+    if(!showCritic){field('min_metacritic').value='0';field('min_igdb_score').value='0';paintRanges();}
     status.options[0].hidden=timeline;
     status.value=current.get('status')||'';
     refreshSelect(status);
@@ -194,6 +197,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     if(current.has('status')&&(!timeline||status.value==='upcoming'))chip('status',status.selectedOptions[0].text);
     for(const key of ['start','end'])if(current.has(key))chip(key,`${key==='start'?'After':'Before'} ${formatDate(current.get(key))}`);
     if(current.has('min_metacritic'))chip('min_metacritic',`${current.get('min_metacritic')}+ Metacritic`);
+    if(current.has('min_igdb_score'))chip('min_igdb_score',`${current.get('min_igdb_score')}+ IGDB`);
     if(current.get('q'))chip('q',`“${current.get('q')}”`);
     if(chips.childElementCount){const reset=document.createElement('button');reset.type='button';reset.dataset.reset='';reset.textContent='Clear all';chips.append(reset);}
     root.toggleAttribute('data-browse-chips',!!chips.childElementCount);
@@ -363,7 +367,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   function changed(delay=0){void load(false,delay);}
   function reset(){
     deviceSearch.value='';deviceLimit=40;picker.open=false;deviceList.replaceChildren();
-    for(const key of ['q','genres','platforms','start','end','status','unfiltered'])field(key).value='';field('sort').value='all';field('min_metacritic').value='0';field('view').value='grid';
+    for(const key of ['q','genres','platforms','start','end','status','unfiltered'])field(key).value='';field('sort').value='all';field('min_metacritic').value='0';field('min_igdb_score').value='0';field('view').value='grid';
     selectedPlatforms.clear();form.querySelectorAll<HTMLInputElement>('[type=checkbox]').forEach(input=>input.checked=false);syncGenres();syncPlatforms();paintRanges();refreshSelect(field('sort'));changed();
   }
   form.addEventListener('submit',event=>{event.preventDefault();changed();},{signal});
@@ -373,7 +377,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     if(target.hasAttribute('data-game-device-search')){deviceLimit=40;renderDevices();return;}
     if(target.name==='q'&&target.value.trim())field('unfiltered').value='';
     if(target.name==='q')void load(false,300,true);
-    else if(target.name==='min_metacritic'||target.name==='start'||target.name==='end')changed(200);
+    else if(target.name==='min_metacritic'||target.name==='min_igdb_score'||target.name==='start'||target.name==='end')changed(200);
   },{signal});
   form.addEventListener('change',event=>{
     if(syncing)return;const target=event.target as HTMLInputElement;
@@ -385,12 +389,11 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       if(group){for(const device of group.devices)selectedPlatforms.delete(device.id);}
       else{const parent=groups.find(group=>group.devices.some(device=>device.id===target.value));if(parent)selectedPlatforms.delete(parent.id);}
       syncPlatforms();
-    }else if(!['sort','start','end','min_metacritic','status'].includes(target.name))return;
-    if(target.name==='sort'&&target.value!=='all'&&target.value!=='trending')field('min_metacritic').value='0';
+    }else if(!['sort','start','end','min_metacritic','min_igdb_score','status'].includes(target.name))return;
+    if(target.name==='sort'&&target.value!=='all'&&target.value!=='trending'){field('min_metacritic').value='0';field('min_igdb_score').value='0';}
     paintRanges();changed();
   },{signal});
   find('[data-browse-search-clear]').addEventListener('click',()=>{field('q').value='';field('q').focus();changed();},{signal});
-  find('[data-game-high-rated]').addEventListener('click',()=>{field('min_metacritic').value='80';paintRanges();changed();},{signal});
   root.addEventListener('click',event=>{
     const target=event.target as Element,resetButton=target.closest('[data-reset],[data-browse-clear]');if(resetButton){reset();return;}
     const link=target.closest<HTMLAnchorElement>('[data-game-layout],[data-game-view-all]');

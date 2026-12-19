@@ -151,7 +151,7 @@ export async function waitWithBrowsePreview<T>(
   const params = new URLSearchParams(path.split('?')[1]);
   if (!delay || signal.aborted || (params.get('q')?.trim().length ?? 0)<2 ||
       params.has('cursor') || params.has('unfiltered') || params.has('timeline') ||
-      params.has('provider') || params.has('cinema') || Number(params.get('min_metacritic'))>0 ||
+      params.has('provider') || params.has('cinema') || Number(params.get('min_metacritic'))>0 || Number(params.get('min_igdb_score'))>0 ||
       (path.startsWith('browse?') && (params.has('status') || params.get('sort')==='upcoming'))) {
     return waitForBrowseRequest(delay, signal);
   }

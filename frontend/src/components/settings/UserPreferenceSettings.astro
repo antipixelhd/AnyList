@@ -14,12 +14,6 @@ const RESULT_CATEGORIES = [
   [99, 'Documentary'], [10764, 'Reality'], [10767, 'Talk shows'], [-36, 'Awards shows'],
   [10763, 'News'], [10766, 'Soap operas'], [10770, 'TV movies'], [10402, 'Music'],
 ] as const;
-const GAME_THRESHOLDS = [
-  ['game_min_ratings', 'Released · Minimum IGDB ratings', 5, 10000000],
-  ['game_min_follows', 'Released · Minimum prerelease follows', 2, 10000000],
-  ['game_upcoming_min_follows', 'Upcoming · Minimum prerelease follows', 5, 10000000],
-  ['game_released_min_score', 'Released · Minimum IGDB score (out of 100)', 0, 100],
-] as const;
 const GAME_AI_FILTERS = [
   ['hide_ai_artwork', 'Hide AI-generated artwork'],
   ['hide_ai_voices', 'Hide AI-generated voices'],
@@ -331,13 +325,9 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
 
       </section>
       <section>
-        <h2 class="section-headline mb-4 border-b border-zinc-800 pb-2">Games Browse</h2>
-        <div class="settings-field-grid" title="Released games qualify by ratings or follows. Set a minimum to 0 to turn it off.">
-        {GAME_THRESHOLDS.map(([key,label,fallback,max])=><div class="space-y-2">
-          <label for={key} class="block text-sm font-medium text-zinc-400">{label}</label>
-          <input id={key} data-game-browse-preference type="number" min="0" max={max} step="1" required
-            value={trackingPrefs[key] ?? fallback} class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:bg-zinc-800 transition-colors" />
-        </div>)}
+        <div class="setting-section-heading">
+          <h2 class="section-headline">Games Browse</h2>
+          <p class="setting-description">AnyList uses shared quality thresholds for game discovery so browse results stay consistent and fast.</p>
         </div>
         {GAME_AI_FILTERS.map(([key,label])=><label class="setting-switch-row" for={key}>
           <span><strong>{label}</strong></span>
@@ -532,13 +522,6 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
     rereleases?.addEventListener('change', () => saveTrackingPreferences({ include_rereleases: rereleases.checked }, rereleases, 'include_rereleases'));
     const trackingChains = new Map<string, Promise<void>>();
     const trackingRevisions = new Map<string, number>();
-    for (const control of document.querySelectorAll<HTMLInputElement>('[data-game-browse-preference]')) {
-      const checkbox = control.type === 'checkbox';
-      control.dataset.savedValue = checkbox ? String(control.checked) : control.value;
-      control.addEventListener('change', () => {
-        if (control.reportValidity()) saveTrackingPreferences({[control.id]: checkbox ? control.checked : control.valueAsNumber}, control, control.id);
-      });
-    }
     for(const [id,field] of [['show-list-counts','show_list_counts'],['show-movies-series','show_movies_series'],['show-games','show_games'],['show-game-achievements','show_game_achievements'],['hide-erotic-games','hide_erotic_games'],['auto-approve-uncertain-resume','auto_approve_uncertain_resume']]){
       const control=document.getElementById(id) as HTMLInputElement|null;if(!control)continue;
       control.dataset.savedValue=String(control.checked);

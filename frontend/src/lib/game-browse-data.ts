@@ -1,6 +1,6 @@
 import {formatDateTime,localToday} from './date-time.ts';
 export const gameBrowseCategories=[['trending','Trending'],['most_played','Most Played'],['sellers','Top sellers'],['newest','Newest'],['popular','All-time popular'],['score','Highest rated']] as const;
-const filters=['q','genres','platforms','start','end','min_metacritic','status'];
+const filters=['q','genres','platforms','start','end','min_metacritic','min_igdb_score','status'];
 export const gameBrowseStatus = (status: string | null, timeline: boolean) =>
   status === 'upcoming' || status === 'released' ? status : timeline ? 'released' : '';
 
@@ -15,7 +15,7 @@ export function gameBrowseValues(input:URLSearchParams){
   if(timeline){
     values.set('sort','newest');values.set('view','timeline');
   }
-  if(gameBrowseCategory(values)!=='trending')values.delete('min_metacritic');
+  if(gameBrowseCategory(values)!=='trending'){values.delete('min_metacritic');values.delete('min_igdb_score');}
   if(!values.has('q')&&input.get('unfiltered')==='true')values.set('unfiltered','true');
   return values;
 }

@@ -149,10 +149,6 @@ class PreferencePatch(BaseModel):
     new_season_releases: bool | None = None
     remove_specials_seasons: bool | None = None
     include_rereleases: bool | None = None
-    game_min_ratings: int | None = Field(None, ge=0, le=10_000_000, strict=True)
-    game_min_follows: int | None = Field(None, ge=0, le=10_000_000, strict=True)
-    game_upcoming_min_follows: int | None = Field(None, ge=0, le=10_000_000, strict=True)
-    game_released_min_score: int | None = Field(None, ge=0, le=100, strict=True)
     hide_ai_artwork: bool | None = None
     hide_ai_voices: bool | None = None
     hide_ai_music: bool | None = None
@@ -171,11 +167,11 @@ async def preferences(db: AsyncSession = Depends(get_db, scope="function"), view
 async def set_preferences(body: PreferencePatch, background_tasks: BackgroundTasks,
                           db: AsyncSession = Depends(get_db, scope="function"), viewer: User = Depends(get_current_user)):
     from sqlalchemy.dialects.postgresql import JSONB, insert
-    from core.game_browse_policy import AI_KEYWORDS, DEFAULTS
+    from core.game_browse_policy import AI_KEYWORDS
     from models.users import UserSettings
 
     json_fields = {'show_list_counts','include_rereleases','hide_erotic_games','watch_state_sync',
-        'auto_approve_uncertain_resume',*DEFAULTS,*AI_KEYWORDS}
+        'auto_approve_uncertain_resume',*AI_KEYWORDS}
     changes = body.model_dump(exclude_unset=True)
     for name, value in changes.items():
         if value is None:

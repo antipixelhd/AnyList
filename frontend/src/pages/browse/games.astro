@@ -46,6 +46,7 @@ const sortOptions=[['all','All categories'],...gameBrowseCategories];
 const effectiveSort=categories?sort:gameBrowseCategory(values);
 const selectedSort=values.get('q')?'Relevance':sortOptions.find(([key])=>key===effectiveSort)?.[1];
 const minScore=Number(values.get('min_metacritic')||0);
+const minIgdbScore=Number(values.get('min_igdb_score')||0);
 const firstYear=1900,lastYear=Math.max(new Date().getFullYear()+3,Number(values.get('end')?.slice(0,4))||0,Number(values.get('start')?.slice(0,4))||0);
 const staticValues=new URLSearchParams(values);staticValues.set('static','1');
 ---
@@ -82,7 +83,10 @@ const staticValues=new URLSearchParams(values);staticValues.set('static','1');
             <div class="browse-range" data-score-range data-game-critic-filter hidden={gameBrowseCategory(values)!=='trending'} style={`--range-start:0%;--range-end:${minScore}%`}>
               <div class="browse-range-heading"><label for="browse-min-score">Minimum Metacritic score</label><output for="browse-min-score">{minScore}</output></div>
               <div class="browse-range-track"><input id="browse-min-score" type="range" name="min_metacritic" min="0" max="100" step="1" value={minScore}/></div>
-              <button type="button" class="button-quiet" data-game-high-rated>80+</button>
+            </div>
+            <div class="browse-range" data-score-range data-game-igdb-filter hidden={gameBrowseCategory(values)!=='trending'} style={`--range-start:0%;--range-end:${minIgdbScore}%`}>
+              <div class="browse-range-heading"><label for="browse-min-igdb-score">Minimum IGDB score</label><output for="browse-min-igdb-score">{minIgdbScore}</output></div>
+              <div class="browse-range-track"><input id="browse-min-igdb-score" type="range" name="min_igdb_score" min="0" max="100" step="1" value={minIgdbScore}/></div>
             </div>
           </div>
         </details>

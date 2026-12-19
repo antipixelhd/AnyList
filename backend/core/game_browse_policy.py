@@ -14,18 +14,16 @@ AI_KEYWORDS = {'hide_ai_artwork': 38148, 'hide_ai_voices': 40474, 'hide_ai_music
 
 def preferences(values):
     values = values if isinstance(values, dict) else {}
-    result = {}
-    for key, default in DEFAULTS.items():
-        value = values.get(key)
-        maximum = 100 if key == 'game_released_min_score' else 10_000_000
-        result[key] = value if type(value) is int and 0 <= value <= maximum else default
-    return result | {key: values.get(key) is True for key in AI_KEYWORDS}
+    # Browse quality thresholds are product defaults. They are intentionally
+    # independent of viewer preferences so every browse path can share the
+    # same cached policy and provider predicate.
+    return DEFAULTS | {key: values.get(key) is True for key in AI_KEYWORDS}
 
 
 async def viewer_preferences(db, viewer_id):
     if viewer_id is None:
         return {}
-    keys = ('hide_erotic_games', *DEFAULTS, *AI_KEYWORDS)
+    keys = ('hide_erotic_games', *AI_KEYWORDS)
     row = (await db.execute(select(*(UserSettings.preferences[key] for key in keys))
         .where(UserSettings.user_id == viewer_id))).first()
     return dict(zip(keys, row)) if row else {}
