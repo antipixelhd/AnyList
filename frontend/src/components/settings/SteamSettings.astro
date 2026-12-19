@@ -2,14 +2,17 @@
 import CalendarDateInput from '../CalendarDateInput.astro';
 import Icon from '../Icon.astro';
 import GameImportLoading from './GameImportLoading.astro';
+import { connectionIconHtml } from '../../lib/connectionIcons';
 ---
 <section data-steam-settings class="steam-settings space-y-4">
-  <h2 class="section-headline border-b border-zinc-800 pb-2">Games</h2>
-  <div class="steam-connection space-y-4">
-    <h3 class="font-medium text-zinc-100">Steam</h3>
+  <div class="steam-section-heading">
+    <div class="steam-brand-mark" set:html={connectionIconHtml('steam')} />
+    <div><p class="steam-eyebrow">Games</p><h2 class="section-headline">Steam</h2><p class="steam-section-description">Connect your public Steam profile to import achievements and playtime into AnyList.</p></div>
+  </div>
+  <div class="steam-connection steam-connection-card space-y-4">
     <div data-steam-connections class="space-y-4"></div>
     <form data-steam-connect class="space-y-4">
-      <label class="block text-sm text-zinc-300">Public Steam profile
+      <label class="block text-sm text-zinc-300"><span>Public Steam profile</span>
         <input name="profile" required maxlength="300" autocomplete="off" placeholder="SteamID64 or profile URL" class="mt-2 w-full rounded-lg bg-zinc-800 px-3 py-2.5 text-zinc-100" />
       </label>
       <div class="flex flex-wrap gap-x-6 gap-y-3 text-sm text-zinc-300">

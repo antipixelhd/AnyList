@@ -6,6 +6,17 @@
   --steam-text:var(--text,#e0e8f2);
   --steam-muted:var(--muted,#96a6ba);
 }
+.steam-section-heading { display:flex; align-items:center; gap:16px; padding:4px 0 8px; }
+.steam-brand-mark { display:grid; place-items:center; width:48px; height:48px; flex:none; }
+.steam-brand-mark svg { width:42px; height:42px; }
+.steam-section-heading .steam-eyebrow { margin:0 0 4px; color:var(--steam-accent); font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.08em; }
+.steam-section-heading .section-headline { margin:0; border:0; padding:0; color:var(--steam-text); }
+.steam-section-description { margin:5px 0 0; color:var(--steam-muted); font-size:13px; line-height:1.45; }
+.steam-connection-card { padding:20px; border-radius:12px; background:var(--steam-panel); }
+.steam-connection-card h3 { margin:0; color:var(--steam-text); font-size:16px; }
+.steam-connection-card label > span { display:block; margin-bottom:8px; color:var(--steam-text); font-weight:600; }
+.steam-connection-card input[name=profile] { min-height:46px; border:1px solid color-mix(in srgb,var(--steam-muted) 20%,transparent); background:var(--steam-field); }
+.steam-connection-card input[name=profile]:focus { border-color:var(--steam-accent); }
 html:has(.steam-workflow[open]), body:has(.steam-workflow[open]) { overflow:hidden; overscroll-behavior:none; }
 html:has(.steam-workflow[open]) { scrollbar-gutter:stable; }
 .steam-settings :is(button,input,select,summary) { outline:0!important; -webkit-tap-highlight-color:transparent; }

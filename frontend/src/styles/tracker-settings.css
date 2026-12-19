@@ -92,6 +92,9 @@ body.settings-app {
 .settings-app .section-headline::before { display: none; }
 .settings-stack > section > div:has(> .section-headline) { border: 0; padding-bottom: 0; margin-bottom: 20px; }
 .settings-stack > section > div > .section-headline { margin-bottom: 0; }
+.connection-provider-icon { display:grid; place-items:center; width:42px; height:42px; flex:none; border-radius:10px; background:var(--field); }
+.connection-provider-icon svg { width:32px; height:32px; }
+.connection-provider-icon > span { width:32px; height:32px; border-radius:8px; }
 .settings-app .settings-content input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]),
 .settings-app .settings-content textarea, .settings-app .settings-content select {
   border-radius: 4px;
