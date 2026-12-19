@@ -1,6 +1,5 @@
 ---
 import Icon from "../components/Icon.astro";
-import AdminTabs from '../components/AdminTabs.astro';
 import TrackerSettings from "../layouts/TrackerSettings.astro";
 import { api } from "../lib/api";
 import type { AdminUser } from "../lib/api";
@@ -23,7 +22,6 @@ const adminCount = users.filter((u: AdminUser) => u.is_admin).length;
 ---
 
 <TrackerSettings title="Administration">
-  <AdminTabs />
   <div id="app-data"
     data-authenticated={!!Astro.locals.user}
     data-current-user-id={user!.id}

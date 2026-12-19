@@ -11,7 +11,7 @@ import test_games_pg as fixture
 from core import catalogue
 from core.catalogue_providers import CatalogueProviders, ProviderError, ProviderHTTP
 from core.config import settings
-from core.game_background import GameBackground
+from core.game_background import GameBackground, state, summary, observe
 from core.game_browse import GameBrowse, filters
 from core.game_browse_sources import GameBrowseSources
 from core.game_company_discovery import GameCompanyDiscovery
@@ -371,6 +371,28 @@ class LocalAuthorityDatabaseTests(unittest.IsolatedAsyncioTestCase):
         editions_service = GameEditions(self.Session, fake_provider)
         await editions_service.read(self.base)
         self.assertEqual(fake_provider.igdb.await_count, 1)
+
+    async def test_local_igdb_disables_mapper_control_but_keeps_new_game_observation(self):
+        with patch.object(settings, 'local_igdb_available', True):
+            async with self.Session() as db:
+                runner = await state(db)
+                runner.enabled = True
+                await db.commit()
+
+                runner = await state(db)
+                self.assertFalse(runner.enabled)
+
+                await observe(db, [('100', self.base)], category=1, source='list:local', user_id=self.user.id)
+                await db.commit()
+                status = await summary(db)
+
+            self.assertFalse(status['enabled'])
+            self.assertFalse(status['available'])
+            self.assertEqual(status['state'], 'disabled')
+
+        async with self.Session() as db:
+            item = await db.get(GameMapperItem, 'game:100')
+            self.assertIsNotNone(item)
 
 
 if __name__ == '__main__':

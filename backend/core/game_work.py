@@ -18,6 +18,7 @@ from enum import IntEnum
 from sqlalchemy import DateTime, String, bindparam, case, delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 
+from core.local_authority import is_local
 from models.catalogue import MetadataProviderBudget, MetadataSnapshot
 from models.game_runner import GameMapperState, GameProviderTicket, GameProviderTurn, GameWorkDemand
 
@@ -308,7 +309,9 @@ class Dispatcher:
                     state = await db.get(GameMapperState, 1)
                     # The independent IMDb renewal lane shares budgets and yields
                     # to viewers even when the broad IGDB feeder is stopped.
-                    if (not settings.game_background_mapper_enabled or state and not state.enabled) and 'imdb-renewal' not in work.scopes:
+                    mapper_stopped = (not settings.game_background_mapper_enabled
+                        or state and not state.enabled and not is_local('igdb'))
+                    if mapper_stopped and 'imdb-renewal' not in work.scopes:
                         future.set_exception(PriorityYield())
                         return 0
                 budget = await db.get(MetadataProviderBudget, ticket.provider)

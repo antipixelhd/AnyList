@@ -27,7 +27,6 @@ from models.users import User
 from routers import (
     admin,
     admin_data_health,
-    admin_game_runner,
     auth,
     bingebase,
     calendar,
@@ -176,7 +175,6 @@ def create_app(*, role: ApiRole | str = ApiRole.PRIMARY) -> FastAPI:
     )
 
     app.include_router(season_tracking.router)
-    app.include_router(admin_game_runner.router)
     app.include_router(catalogue.router)
     app.include_router(games.router)
     app.include_router(tracking.router, prefix="/tracking", tags=["tracking"])
