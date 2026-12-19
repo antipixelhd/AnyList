@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core import nuvio, nuvio_payloads, tmdb
 from core.db_queries import select_in_chunks
 from models.base import MediaType
-from models.collection import Collection
+from models.collection import Collection, CollectionFile
 from models.events import WatchEvent
 from models.media import Media
 from models.playback_progress import PlaybackProgress
@@ -102,7 +102,10 @@ async def build_library_items(
     result = await db.execute(
         select(Collection.added_at, Media)
         .join(Media, Media.id == Collection.media_id)
-        .where(Collection.user_id == user_id, Collection.media_id.not_in(explicitly_removed))
+        .where(Collection.user_id == user_id, Collection.media_id.not_in(explicitly_removed),
+            select(CollectionFile.id).where(CollectionFile.collection_id == Collection.id,
+                CollectionFile.source.not_in(("jellyfin", "emby", "plex")) |
+                CollectionFile.library_member.is_(True)).exists())
         .order_by(Collection.added_at, Collection.id)
     )
     rows = result.all()

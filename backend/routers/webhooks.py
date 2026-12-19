@@ -239,6 +239,18 @@ async def _update_playback_progress(
         ))
 
 
+async def _persist_provider_progress(
+    db: AsyncSession, user_id: int, media_list: list["Media"],
+    progress_percent: float, progress_seconds: int,
+    window_minutes: int = DEFAULT_DEDUP_WINDOW_MINUTES,
+) -> None:
+    """Persist provider progress without creating a live playback session."""
+    if progress_percent <= 0 or progress_seconds <= 0:
+        return
+    current, segment_percent, segment_seconds = _episode_for_progress(media_list, progress_percent, progress_seconds)
+    await _update_playback_progress(db, user_id, current.id, segment_percent, segment_seconds)
+
+
 async def _write_watch_event(
     db: AsyncSession,
     user_id: int,
@@ -766,7 +778,7 @@ async def _handle_jellyfin_webhook(request: Request, db: AsyncSession, api_key: 
     # long before anyone plays it, so "add to collection" can't wait on a
     # playback event to piggy-back on (see #129: an added-but-unwatched item
     # never showed up in Scrob until it was played or a full sync ran).
-    if notification_type in ("PlaybackStart", "PlaybackProgress", "PlaybackStop", "MarkPlayed", "ItemAdded", "playback.start", "playback.progress", "playback.stop", "item.markplayed"):
+    if False and notification_type in ("PlaybackStart", "PlaybackProgress", "PlaybackStop", "MarkPlayed", "ItemAdded", "playback.start", "playback.progress", "playback.stop", "item.markplayed"):
         if not conn or conn.sync_collection:
             allow_collection = True
             jellyfin_id = data.get("jellyfin_id")
@@ -810,7 +822,7 @@ async def _handle_jellyfin_webhook(request: Request, db: AsyncSession, api_key: 
     # See #129 — the counterpart to ItemAdded above: a title removed from the
     # Jellyfin library should leave the user's collection too, rather than
     # only being cleaned up on the next full sync.
-    elif notification_type == "ItemDeleted":
+    elif False and notification_type == "ItemDeleted":
         if (not conn or conn.sync_collection) and data.get("jellyfin_id"):
             for m in media_list:
                 await _remove_collection_entry(
@@ -818,40 +830,18 @@ async def _handle_jellyfin_webhook(request: Request, db: AsyncSession, api_key: 
                 )
             await db.commit()
 
-    if notification_type in ("PlaybackStart", "playback.start"):
+    if notification_type in ("PlaybackStart", "playback.start", "PlaybackProgress", "playback.progress"):
         if not conn or conn.sync_playback:
-            # Multi-episode file: show whichever episode the file-wide progress
-            # currently falls into (see #138 follow-up), not always the first.
-            current_episode, _, _ = _episode_for_progress(media_list, data["progress_percent"], data["progress_seconds"])
-            session = await _get_or_open_session(db, session_key, "jellyfin", user.id, current_episode.id)
-            session.media_id = current_episode.id
-            session.state = "playing"
-            await playback_sessions._commit_playback_session_update(db, settings, *media_list)
-        await scrobble_delivery.forward(settings, media, "start", data["progress_percent"], db=db)
-
-    elif notification_type in ("PlaybackProgress", "playback.progress"):
-        if not conn or conn.sync_playback:
-            current_episode, segment_pct, segment_seconds = _episode_for_progress(
-                media_list, data["progress_percent"], data["progress_seconds"]
-            )
-            session = await _get_or_open_session(db, session_key, "jellyfin", user.id, current_episode.id)
-            session.media_id = current_episode.id
-            session.state = "paused" if data["is_paused"] else "playing"
-            session.progress_percent = segment_pct
-            session.progress_seconds = segment_seconds
-            session.updated_at = datetime.utcnow()
-            await playback_sessions._commit_playback_session_update(db, settings, *media_list)
-        if data["is_paused"]:
-            await scrobble_delivery.forward(settings, media, "pause", data["progress_percent"], db=db)
+            await _persist_provider_progress(db, user.id, media_list, data["progress_percent"], data["progress_seconds"], window_minutes)
+        await db.commit()
 
     elif notification_type in ("PlaybackStop", "playback.stop"):
         # sync_watched and sync_playback are independent toggles - watched status
         # must sync even when continue-watching tracking is off, and _close_session's
         # pending delete needs committing either way (was only ever reached when
         # sync_playback was on, leaving the closed session uncommitted otherwise).
-        session = await _close_session(db, session_key)
-        progress_percent = data["progress_percent"] or (session.progress_percent if session else 0.0)
-        progress_seconds = data["progress_seconds"] or (session.progress_seconds if session else 0)
+        progress_percent = data["progress_percent"] or 0.0
+        progress_seconds = data["progress_seconds"] or 0
         if data.get("played_to_completion"):
             # Trust this over the computed ratio above - an Emby auto-play
             # transition can zero out position/runtime for the item that just
@@ -868,7 +858,6 @@ async def _handle_jellyfin_webhook(request: Request, db: AsyncSession, api_key: 
     elif notification_type in ("MarkPlayed", "item.markplayed"):
         # Same reasoning as PlaybackStop above: _close_session's pending delete
         # needs committing regardless of sync_watched, not only when it fires.
-        await _close_session(db, session_key)
         # A row _write_watch_event reports back as an echo of Scrob's own
         # mark-watched push is not a real play - forwarding it as a scrobble
         # "stop" anyway used to write a spurious now-dated play to every
@@ -879,8 +868,6 @@ async def _handle_jellyfin_webhook(request: Request, db: AsyncSession, api_key: 
                 db, user.id, media_list, data["progress_seconds"], window_minutes
             )
         await db.commit()
-        for m in non_echo_media:
-            await scrobble_delivery.forward(settings, m, "stop", 1.0, db=db)
 
     elif notification_type == "UserDataSaved":
         # Jellyfin's official Webhook plugin has no dedicated "mark played"
@@ -891,8 +878,7 @@ async def _handle_jellyfin_webhook(request: Request, db: AsyncSession, api_key: 
         if data.get("save_reason") == "TogglePlayed" and (not conn or conn.sync_watched):
             played = data.get("played")
             if played:
-                await _close_session(db, session_key)
-                # See the matching comment in the MarkPlayed branch above (#369).
+                        # See the matching comment in the MarkPlayed branch above (#369).
                 non_echo_media = await _write_completed_events_and_filter_echoes(
                     db, user.id, media_list, data["progress_seconds"], window_minutes
                 )
@@ -1018,7 +1004,7 @@ async def _handle_emby_webhook(request: Request, db: AsyncSession, api_key: str,
     # "library.new" here is its equivalent of Jellyfin's "ItemAdded", kept
     # alongside the Jellyfin-style names since Emby's Webhooks plugin has used
     # both conventions across versions.
-    if notification_type in ("PlaybackStart", "PlaybackProgress", "PlaybackStop", "MarkPlayed", "ItemAdded", "playback.start", "playback.progress", "playback.stop", "item.markplayed", "library.new"):
+    if False and notification_type in ("PlaybackStart", "PlaybackProgress", "PlaybackStop", "MarkPlayed", "ItemAdded", "playback.start", "playback.progress", "playback.stop", "item.markplayed", "library.new"):
         if not conn or conn.sync_collection:
             allow_collection = True
             emby_item_id = data.get("jellyfin_id")
@@ -1057,7 +1043,7 @@ async def _handle_emby_webhook(request: Request, db: AsyncSession, api_key: str,
 
     # See the matching comment in _handle_jellyfin_webhook (#129). "library.deleted"
     # is Emby's dotted-lowercase equivalent of "ItemDeleted" (confirmed live, #295).
-    elif notification_type in ("ItemDeleted", "library.deleted"):
+    elif False and notification_type in ("ItemDeleted", "library.deleted"):
         if (not conn or conn.sync_collection) and data.get("jellyfin_id"):
             for m in media_list:
                 await _remove_collection_entry(
@@ -1065,32 +1051,18 @@ async def _handle_emby_webhook(request: Request, db: AsyncSession, api_key: str,
                 )
             await db.commit()
 
-    if notification_type in ("PlaybackStart", "playback.start"):
+    if notification_type in ("PlaybackStart", "playback.start", "PlaybackProgress", "playback.progress"):
         if not conn or conn.sync_playback:
-            session = await _get_or_open_session(db, session_key, "emby", user.id, media.id)
-            session.state = "playing"
-            await playback_sessions._commit_playback_session_update(db, settings, media)
-        await scrobble_delivery.forward(settings, media, "start", data["progress_percent"], db=db)
-
-    elif notification_type in ("PlaybackProgress", "playback.progress"):
-        if not conn or conn.sync_playback:
-            session = await _get_or_open_session(db, session_key, "emby", user.id, media.id)
-            session.state = "paused" if data["is_paused"] else "playing"
-            session.progress_percent = data["progress_percent"]
-            session.progress_seconds = data["progress_seconds"]
-            session.updated_at = datetime.utcnow()
-            await playback_sessions._commit_playback_session_update(db, settings, media)
-        if data["is_paused"]:
-            await scrobble_delivery.forward(settings, media, "pause", data["progress_percent"], db=db)
+            await _persist_provider_progress(db, user.id, media_list, data["progress_percent"], data["progress_seconds"], window_minutes)
+        await db.commit()
 
     elif notification_type in ("PlaybackStop", "playback.stop"):
         # sync_watched and sync_playback are independent toggles - watched status
         # must sync even when continue-watching tracking is off, and _close_session's
         # pending delete needs committing either way (was only ever reached when
         # sync_playback was on, leaving the closed session uncommitted otherwise).
-        session = await _close_session(db, session_key)
-        progress_percent = data["progress_percent"] or (session.progress_percent if session else 0.0)
-        progress_seconds = data["progress_seconds"] or (session.progress_seconds if session else 0)
+        progress_percent = data["progress_percent"] or 0.0
+        progress_seconds = data["progress_seconds"] or 0
         if data.get("played_to_completion"):
             # See the matching comment in _handle_jellyfin_webhook (#206).
             progress_percent = 1.0
@@ -1104,7 +1076,6 @@ async def _handle_emby_webhook(request: Request, db: AsyncSession, api_key: str,
     elif notification_type in ("MarkPlayed", "item.markplayed"):
         # Same reasoning as PlaybackStop above: _close_session's pending delete
         # needs committing regardless of sync_watched, not only when it fires.
-        await _close_session(db, session_key)
         # See the matching comment in _handle_jellyfin_webhook's MarkPlayed
         # branch - an echoed row must not scrobble onward either (#369).
         non_echo_media = media_list
@@ -1113,8 +1084,6 @@ async def _handle_emby_webhook(request: Request, db: AsyncSession, api_key: str,
                 db, user.id, media_list, data["progress_seconds"], window_minutes
             )
         await db.commit()
-        for m in non_echo_media:
-            await scrobble_delivery.forward(settings, m, "stop", 1.0, db=db)
 
     elif notification_type in ("MarkUnplayed", "item.markunplayed"):
         # Emby's webhook plugin reports mark-unwatched as its own distinct
@@ -1203,7 +1172,7 @@ async def _handle_jellyfin_scrobble_webhook(
     # "library.deleted" are Emby's dotted-lowercase equivalents of Jellyfin's
     # "ItemAdded"/"ItemDeleted" (confirmed live, #295) - this handler is shared
     # by both providers, so both naming conventions need to be matched here.
-    if notification_type in ("PlaybackStart", "PlaybackProgress", "PlaybackStop", "MarkPlayed", "ItemAdded", "playback.start", "playback.progress", "playback.stop", "item.markplayed", "library.new"):
+    if False and notification_type in ("PlaybackStart", "PlaybackProgress", "PlaybackStop", "MarkPlayed", "ItemAdded", "playback.start", "playback.progress", "playback.stop", "item.markplayed", "library.new"):
         if conn.sync_collection:
             for m in media_list:
                 await _ensure_collection_entry(
@@ -1218,7 +1187,7 @@ async def _handle_jellyfin_scrobble_webhook(
             # See the matching comment in _handle_jellyfin_webhook (#129).
             await db.commit()
 
-    elif notification_type in ("ItemDeleted", "library.deleted"):
+    elif False and notification_type in ("ItemDeleted", "library.deleted"):
         if conn.sync_collection and data.get("jellyfin_id"):
             for m in media_list:
                 await _remove_collection_entry(
@@ -1226,33 +1195,18 @@ async def _handle_jellyfin_scrobble_webhook(
                 )
             await db.commit()
 
-    if notification_type in ("PlaybackStart", "playback.start"):
+    if notification_type in ("PlaybackStart", "playback.start", "PlaybackProgress", "playback.progress"):
         if conn.sync_playback:
-            session = await _get_or_open_session(db, session_key, source, user.id, media.id)
-            session.state = "playing"
-            await playback_sessions._commit_playback_session_update(db, settings, media)
-        if not is_duplicate:
-            await scrobble_delivery.forward(settings, media, "start", data["progress_percent"], db=db)
-
-    elif notification_type in ("PlaybackProgress", "playback.progress"):
-        if conn.sync_playback:
-            session = await _get_or_open_session(db, session_key, source, user.id, media.id)
-            session.state = "paused" if data["is_paused"] else "playing"
-            session.progress_percent = data["progress_percent"]
-            session.progress_seconds = data["progress_seconds"]
-            session.updated_at = datetime.utcnow()
-            await playback_sessions._commit_playback_session_update(db, settings, media)
-        if data["is_paused"] and not is_duplicate:
-            await scrobble_delivery.forward(settings, media, "pause", data["progress_percent"], db=db)
+            await _persist_provider_progress(db, user.id, media_list, data["progress_percent"], data["progress_seconds"], window_minutes)
+        await db.commit()
 
     elif notification_type in ("PlaybackStop", "playback.stop"):
         # sync_watched and sync_playback are independent toggles - watched status
         # must sync even when continue-watching tracking is off, and _close_session's
         # pending delete needs committing either way (was only ever reached when
         # sync_playback was on, leaving the closed session uncommitted otherwise).
-        session = await _close_session(db, session_key)
-        progress_percent = data["progress_percent"] or (session.progress_percent if session else 0.0)
-        progress_seconds = data["progress_seconds"] or (session.progress_seconds if session else 0)
+        progress_percent = data["progress_percent"] or 0.0
+        progress_seconds = data["progress_seconds"] or 0
         if data.get("played_to_completion"):
             # See the matching comment in _handle_jellyfin_webhook (#206).
             progress_percent = 1.0
@@ -1267,7 +1221,6 @@ async def _handle_jellyfin_scrobble_webhook(
     elif notification_type in ("MarkPlayed", "item.markplayed"):
         # Same reasoning as PlaybackStop above: _close_session's pending delete
         # needs committing regardless of sync_watched, not only when it fires.
-        await _close_session(db, session_key)
         # See the matching comment in _handle_jellyfin_webhook's MarkPlayed
         # branch - an echoed row must not scrobble onward either (#369).
         non_echo_media = media_list
@@ -1276,9 +1229,6 @@ async def _handle_jellyfin_scrobble_webhook(
                 db, user.id, media_list, data["progress_seconds"], window_minutes
             )
         await db.commit()
-        if not is_duplicate:
-            for m in non_echo_media:
-                await scrobble_delivery.forward(settings, m, "stop", 1.0, db=db)
 
     elif notification_type == "UserDataSaved":
         # Jellyfin's official Webhook plugin has no dedicated "mark played"
@@ -1290,8 +1240,7 @@ async def _handle_jellyfin_scrobble_webhook(
         if data.get("save_reason") == "TogglePlayed" and conn.sync_watched:
             played = data.get("played")
             if played:
-                await _close_session(db, session_key)
-                # See the matching comment in the MarkPlayed branch above (#369).
+                        # See the matching comment in the MarkPlayed branch above (#369).
                 non_echo_media = await _write_completed_events_and_filter_echoes(
                     db, user.id, media_list, data["progress_seconds"], window_minutes
                 )
@@ -2081,7 +2030,6 @@ async def _handle_plex_webhook(request: Request, db: AsyncSession, api_key: str,
         await scrobble_delivery.forward(settings, media, "stop", progress_percent, db=db)
 
     elif event == "media.scrobble":
-        await _close_session(db, session_key)
         if not conn or conn.sync_watched:
             media = await find_or_create_media_plex(data, db, api_key=tmdb_key, conn=conn, user_id=user.id)
             if media:
@@ -2392,7 +2340,6 @@ async def _handle_plex_scrobble_webhook(request: Request, db: AsyncSession, api_
             await scrobble_delivery.forward(settings, media, "stop", progress_percent, db=db)
 
     elif event == "media.scrobble":
-        await _close_session(db, session_key)
         if conn.sync_watched:
             await _write_watch_event(db, user.id, media.id, 1.0, data["progress_seconds"], True, window_minutes)
         if conn.sync_collection:
@@ -2716,9 +2663,8 @@ async def _handle_kodi_webhook(request: Request, db: AsyncSession, user: User):
             if already.scalar_one() > 0:
                 return {"status": "ignored", "reason": "already watched", "title": data["title"]}
 
-        session = await _close_session(db, session_key)
-        progress_percent = data["progress_percent"] or (session.progress_percent if session else 0.0)
-        progress_seconds = data["progress_seconds"] or (session.progress_seconds if session else 0)
+        progress_percent = data["progress_percent"] or 0.0
+        progress_seconds = data["progress_seconds"] or 0
         completed = data.get("ended") or progress_percent >= 0.90
         if completed or progress_percent > 0.05:
             await _write_watch_event(db, user.id, media.id, progress_percent, progress_seconds, completed, window_minutes)

@@ -461,7 +461,7 @@ def refresh_studio_pages(factory, key, native, owner, due, *, token=_UNSET):
 
 async def studio_timeline(db, viewer, known, native, provider_key, *, media_type, list_scope, show_anime, cursor, scope,
                           min_runtime=0, excluded_genres=(), saved_pages=None, saved_awards=(), document=None,
-                          key_checked=False, defer_cold=False):
+                          key_checked=False, defer_cold=False, extra_known_external=(), extra_local_more=False):
     positions = studio_positions(cursor)
     if cursor and json.loads(cursor).get('scope') != scope:
         raise ValueError('Invalid timeline cursor')
@@ -471,6 +471,11 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
     # Three sorted streams: complete known works, movie discovery and series
     # discovery. Retain provider offsets so later pages cannot jump backwards.
     known_external = {(w["type"], w.get("tmdb_id")) for w in known if w.get("tmdb_id")}
+    for entry_key in extra_known_external:
+        if isinstance(entry_key, str) and ":" in entry_key:
+            kind_part, id_part = entry_key.split(":", 1)
+            if id_part.isdigit():
+                known_external.add((kind_part, int(id_part)))
 
     def eligible_rows(raw_rows, media):
         candidates = [remote_work(row, media) for row in raw_rows]
@@ -555,7 +560,7 @@ async def studio_timeline(db, viewer, known, native, provider_key, *, media_type
             if positions[index_slot] >= len(candidates):
                 positions[page_slot] = positions[page_slot] + 1 if has_next else 501
                 positions[index_slot] = 0
-    more = positions[0] < len(local) or any(positions[i] <= 500 for i in (1, 3))
+    more = extra_local_more or positions[0] < len(local) or any(positions[i] <= 500 for i in (1, 3))
     if acquired or due:
         factory = async_sessionmaker(db.bind, expire_on_commit=False)
         if acquired:
@@ -930,9 +935,13 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             share_summary = {'games': game_result['known_works'], 'background': latest.get('backdrop') or latest.get('poster')}
     else:
         filters = prepared_filters if career is not None else await result_filters(db, viewer)
+        studio_slice = career.get('studio_slice') if career is not None else None
         candidates = local if career is not None else merge_works(local + (remote if kind != 'studio' else []))
         exclusions = filters['excluded_genres']
-        if career is not None and set(exclusions) <= EXCLUDABLE_CATEGORIES:
+        if studio_slice is not None:
+            runtime_eligible = []
+            all_known = candidates
+        elif career is not None and set(exclusions) <= EXCLUDABLE_CATEGORIES:
             runtime_eligible = [r for r in candidates if matches_result_filters(
                 r.get('_metadata') or {}, r['type'], min_runtime=filters['min_runtime'])]
             hidden = set(exclusions)
@@ -944,6 +953,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             snapshot_exclusions = exclusions if kind != 'studio' else [value for value in exclusions if value == AWARDS_SHOW]
             if snapshot_exclusions:
                 all_known = await exclude_provider_categories(db, all_known, snapshot_exclusions)
+        known_works_count = studio_slice['known_works'] if studio_slice is not None else len(all_known)
         streams_provider = bool(provider_timeline and native and (provider_key or saved_pages) and profile)
         unbound = bool(career and (career.get('membership_unbound') or {}).get(kind))
         known_ids = None
@@ -956,7 +966,9 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         compact_window = private_window and unbound and list_scope == 'all' and not status
         combined_window = private_window and not compact_window
         deferred_membership = bool(viewer and streams_provider and list_scope == 'all')
-        roles = sorted({role for row in all_known for role in row["roles"]}, key=lambda role: (role_order(role), role))
+        roles = (sorted(studio_slice.get('roles') or [], key=lambda role: (role_order(role), role))
+                 if studio_slice is not None
+                 else sorted({role for row in all_known for role in row["roles"]}, key=lambda role: (role_order(role), role)))
         share_summary = None
         if sharing:
             share_rows = all_known
@@ -1014,8 +1026,8 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         else:
             start = (page - 1) * PAGE_SIZE
             works = filtered[start:start + PAGE_SIZE]
-            has_more = start + PAGE_SIZE < len(filtered)
-            total = len(filtered)
+            has_more = bool(studio_slice['has_more_local']) if studio_slice is not None else (start + PAGE_SIZE < len(filtered))
+            total = known_works_count if studio_slice is not None else len(filtered)
         next_cursor = (f'appearance:{appearance_revision}'
                        if has_more and appearance_revision is not None else None)
         result_source = "local"
@@ -1027,7 +1039,10 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                         scope=f"{key}:{studio_companies(native)}:{media_type}:{list_scope}:{json.dumps(filters, sort_keys=True)}",
                         saved_pages=saved_pages, saved_awards=(career or {}).get('timeline_awards') or (),
                         document=contributor_career.document_key(kind, entity.id if entity else None, native),
-                        key_checked=prefetched_tmdb_key is not _UNSET, defer_cold=defer_cold, **filters)
+                        key_checked=prefetched_tmdb_key is not _UNSET, defer_cold=defer_cold,
+                        extra_known_external=(studio_slice.get('known_external') or () if studio_slice is not None else ()),
+                        extra_local_more=bool(studio_slice['has_more_local']) if studio_slice is not None else False,
+                        **filters)
                 result_source = "provider"
                 total = None  # Local and provider pages overlap; never invent a combined total.
             except ContributorCold:
@@ -1049,6 +1064,8 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             if viewer_overlay is not None and (not streams_provider or saved_pages):
                 from core.contributor_screen_window import apply_timeline_overlay
                 list_count = apply_timeline_overlay(viewer_overlay, all_known, works, local_only=compact_window)
+                if studio_slice is not None and studio_slice.get('list_count') is not None:
+                    list_count = studio_slice['list_count']
             else:
                 list_count = await read_timeline_editor(db, viewer, all_known, works, local_only=compact_window)
         elif not combined_window:
@@ -1130,7 +1147,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         "place_of_birth": attrs.get("place_of_birth"), "department": attrs.get("known_for_department"),
         "aliases": [n for n in attrs.get("also_known_as") or [] if isinstance(n, str) and n != name],
         "countries": country_codes(attrs.get("origin_country") or attrs.get("country")), "headquarters": attrs.get("headquarters"),
-        "links": links, "roles": roles, "works": works, "known_works": game_result["known_works"] if game_result else len(all_known), "list_count": list_count,
+        "links": links, "roles": roles, "works": works, "known_works": game_result["known_works"] if game_result else known_works_count, "list_count": list_count,
         "total": total, "page": page, "has_more": has_more, "notice": notice,
         "next_cursor": next_cursor, "source": result_source,
         **({'game_person_status':{key:value for key,value in imdb_state.items() if key!='profile'}} if imdb_state else {}),

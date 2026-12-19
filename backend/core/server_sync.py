@@ -724,6 +724,7 @@ async def sync_items(
     api_key: str = None,
     show_id_to_tmdb: dict = {},  # show.id → series tmdb_id, for episode enrichment
     sync_collection: bool = True,
+    sync_playback: bool = False,
     sync_watched: bool = True,
     sync_ratings: bool = True,
     new_watched_ids: set[int] | None = None,  # accumulated across calls; mutated in-place
@@ -1286,10 +1287,14 @@ async def sync_items(
 
                 if media_id_for_watch is not None:
                     watch_state = extract_watch_state(item, source)
+                    if sync_playback:
+                        from core.server_personal import import_progress
+                        await import_progress(db, user_id, media_id_for_watch, item, source.value,
+                                              watch_state["last_played"])
                     if sync_watched and watch_state["completed"]:
                         from core.sync_reconciliation import collect_watch
                         collect_watch(media_id_for_watch, watch_state["last_played"])
-                    if sync_watched and (watch_state["completed"] or watch_state["play_count"] > 0):
+                    if sync_watched and watch_state["completed"]:
                         from core.watch_dates import (
                             inferred_watch_datetime,
                             reconcile_inferred_watch_date,
@@ -1516,7 +1521,8 @@ async def _run_media_browser_sync(provider: Literal["jellyfin", "emby"], user_id
             await db.commit()  # Return the connection to the pool before the provider wait.
 
             print(f"  Fetching libraries from {server_url}")
-            libraries = await adapter.get_libraries(server_url, server_token, server_user)
+            libraries = (await adapter.get_libraries(server_url, server_token, server_user)
+                         if conn.sync_watched or conn.sync_ratings or getattr(conn, "sync_playback", False) else [])
 
             sel_result = await db.execute(
                 select(selection_model).where(selection_model.connection_id == conn.id)
@@ -1574,7 +1580,7 @@ async def _run_media_browser_sync(provider: Literal["jellyfin", "emby"], user_id
                     await db.commit()
 
                     w = await sync_items(items, MediaType.movie, source, db, stats, user_id, job_id, api_key=tmdb_api_key,
-                        sync_collection=conn.sync_collection, sync_watched=conn.sync_watched, sync_ratings=conn.sync_ratings,
+                        sync_collection=False, sync_playback=getattr(conn, "sync_playback", False), sync_watched=conn.sync_watched, sync_ratings=conn.sync_ratings,
                         new_watched_ids=_new_watched, observed_ratings=_observed_ratings, new_collected_ids=_new_collected, connection_id=conn.id, push_back=_push_back,
                         seen_source_ids=_seen_collection_source_ids)
                     all_warnings.extend(w)
@@ -1617,7 +1623,7 @@ async def _run_media_browser_sync(provider: Literal["jellyfin", "emby"], user_id
                         filtered_episodes, MediaType.episode, source,
                         db, stats, user_id, job_id, show_map,
                         api_key=tmdb_api_key, show_id_to_tmdb=show_id_to_tmdb,
-                        sync_collection=conn.sync_collection, sync_watched=conn.sync_watched, sync_ratings=conn.sync_ratings,
+                        sync_collection=False, sync_playback=getattr(conn, "sync_playback", False), sync_watched=conn.sync_watched, sync_ratings=conn.sync_ratings,
                         new_watched_ids=_new_watched, observed_ratings=_observed_ratings, new_collected_ids=_new_collected, connection_id=conn.id, push_back=_push_back,
                         seen_source_ids=_seen_collection_source_ids,
                     )
@@ -1628,20 +1634,16 @@ async def _run_media_browser_sync(provider: Literal["jellyfin", "emby"], user_id
                             unmatched_series_episodes, MediaType.episode, source,
                             db, stats, user_id, job_id, {},
                             api_key=tmdb_api_key, show_id_to_tmdb={},
-                            sync_collection=conn.sync_collection, sync_watched=conn.sync_watched, sync_ratings=conn.sync_ratings,
+                            sync_collection=False, sync_playback=getattr(conn, "sync_playback", False), sync_watched=conn.sync_watched, sync_ratings=conn.sync_ratings,
                             new_watched_ids=_new_watched, observed_ratings=_observed_ratings, new_collected_ids=_new_collected, connection_id=conn.id, push_back=_push_back,
                             seen_source_ids=_seen_collection_source_ids,
                         )
                         all_warnings.extend(w)
 
-            if conn.sync_collection and not movie_limit and not show_limit:
-                removed_media_ids = await _remove_stale_collection_files(
-                    db, user_id, source, conn.id, _seen_collection_source_ids,
-                )
-                if removed_media_ids:
-                    stats["removed"] = len(removed_media_ids)
-                    await db.commit()
-                    print(f"{provider_name} sync job {job_id}: removed {len(removed_media_ids)} item(s) no longer in {provider_name}.")
+            if not movie_limit and not show_limit and (
+                    provider in ("jellyfin", "emby") and (conn.sync_collection or getattr(conn, "sync_favorites", False))):
+                from core.server_personal import pull_personal
+                await pull_personal(db, conn, tmdb_api_key, stats)
 
             if not movie_limit and not show_limit and not stats["errors"]:
                 pushed_back = await _push_watched_back_to_source(db, user_id, conn, _push_back)
@@ -2092,7 +2094,7 @@ def plex_sync_needs_library_scan(conn) -> bool:
     iterating the user's entire Plex library just to throw the results
     away. The watchlist pull itself is a separate step that doesn't depend
     on this scan having run."""
-    return bool(conn.sync_collection or conn.sync_watched or conn.sync_ratings)
+    return bool(getattr(conn, "sync_playback", False) or conn.sync_watched or conn.sync_ratings)
 
 
 async def run_plex_sync(user_id: int, job_id: int, movie_limit: int, show_limit: int, connection_id: int | None = None):
@@ -2229,7 +2231,7 @@ async def _run_plex_sync(user_id: int, job_id: int, movie_limit: int, show_limit
                     await db.commit()
 
                     w = await sync_items(items, MediaType.movie, CollectionSource.plex, db, stats, user_id, job_id, api_key=tmdb_api_key,
-                        sync_collection=conn.sync_collection, sync_watched=plex_watched_state_is_reliable, sync_ratings=conn.sync_ratings,
+                        sync_collection=False, sync_playback=getattr(conn, "sync_playback", False) and not conn.server_username, sync_watched=plex_watched_state_is_reliable, sync_ratings=conn.sync_ratings,
                         new_watched_ids=_new_watched, observed_ratings=_observed_ratings, new_collected_ids=_new_collected, connection_id=conn.id, push_back=_push_back,
                         ratingkey_to_media_id=_plex_ratingkey_to_media, seen_source_ids=_seen_collection_source_ids)
                     all_warnings.extend(w)
@@ -2386,7 +2388,7 @@ async def _run_plex_sync(user_id: int, job_id: int, movie_limit: int, show_limit
                         filtered_episodes, MediaType.episode, CollectionSource.plex,
                         db, stats, user_id, job_id, show_map,
                         api_key=tmdb_api_key, show_id_to_tmdb=show_id_to_tmdb,
-                        sync_collection=conn.sync_collection, sync_watched=plex_watched_state_is_reliable, sync_ratings=conn.sync_ratings,
+                        sync_collection=False, sync_playback=getattr(conn, "sync_playback", False) and not conn.server_username, sync_watched=plex_watched_state_is_reliable, sync_ratings=conn.sync_ratings,
                         new_watched_ids=_new_watched, observed_ratings=_observed_ratings, new_collected_ids=_new_collected, connection_id=conn.id, push_back=_push_back,
                         ratingkey_to_media_id=_plex_ratingkey_to_media, seen_source_ids=_seen_collection_source_ids,
                     )
@@ -2397,7 +2399,7 @@ async def _run_plex_sync(user_id: int, job_id: int, movie_limit: int, show_limit
                             unmatched_series_episodes, MediaType.episode, CollectionSource.plex,
                             db, stats, user_id, job_id, {},
                             api_key=tmdb_api_key, show_id_to_tmdb={},
-                            sync_collection=conn.sync_collection, sync_watched=plex_watched_state_is_reliable, sync_ratings=conn.sync_ratings,
+                            sync_collection=False, sync_playback=getattr(conn, "sync_playback", False) and not conn.server_username, sync_watched=plex_watched_state_is_reliable, sync_ratings=conn.sync_ratings,
                             new_watched_ids=_new_watched, observed_ratings=_observed_ratings, new_collected_ids=_new_collected, connection_id=conn.id, push_back=_push_back,
                             ratingkey_to_media_id=_plex_ratingkey_to_media, seen_source_ids=_seen_collection_source_ids,
                         )
@@ -2427,15 +2429,6 @@ async def _run_plex_sync(user_id: int, job_id: int, movie_limit: int, show_limit
             pushed_back = await _push_watched_back_to_source(db, user_id, conn, _push_back) if not movie_limit and not show_limit and not stats["errors"] else 0
             if pushed_back:
                 print(f"Plex sync job {job_id}: pushed watched state for {pushed_back} newly collected item(s).")
-
-            if conn.sync_collection and did_library_scan and not movie_limit and not show_limit:
-                removed_media_ids = await _remove_stale_collection_files(
-                    db, user_id, CollectionSource.plex, conn.id, _seen_collection_source_ids,
-                )
-                if removed_media_ids:
-                    stats["removed"] = len(removed_media_ids)
-                    await db.commit()
-                    print(f"Plex sync job {job_id}: removed {len(removed_media_ids)} item(s) no longer in Plex.")
 
             print(f"Plex sync job {job_id} completed. Stats: {stats}")
             from core.media_server_reconciliation import reconcile_media_server_pull
@@ -3226,7 +3219,7 @@ async def _run_nuvio_sync(
                 )
 
             changed_media_ids = set(new_collected_ids) | set(removed_collected_ids)
-            if not reviewing_import and (conn.sync_playback or conn.sync_watched or full_resync) and not stats['errors']:
+            if not reviewing_import and (conn.sync_playback or conn.sync_watched or conn.sync_collection or getattr(conn, "sync_favorites", False) or full_resync) and not stats['errors']:
                 from core.tracking_snapshot import observe_stream_snapshot
                 removed_watch_ids = set()
                 propagated_watch_ids = await observe_stream_snapshot(
@@ -3535,7 +3528,7 @@ async def _pull_stremio_items(
     probe=None,
 ) -> tuple[list[dict], bool, datetime]:
     started_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    complete_snapshot = full_resync or not conn.stremio_full_sync_done or conn.stremio_pull_cursor_at is None
+    complete_snapshot = full_resync or getattr(conn, "sync_favorites", False) or not conn.stremio_full_sync_done or conn.stremio_pull_cursor_at is None
     if complete_snapshot:
         return await stremio.datastore_get(conn.token, all_items=True), True, started_at
 
@@ -3762,6 +3755,9 @@ async def _run_stremio_sync(
                     updated_at=datetime.utcnow()))
                 await db.commit()
                 return
+            if getattr(conn, "sync_favorites", False) and complete_snapshot:
+                from core.favorite_sync import pull_love
+                stats["favorites"] = await pull_love(db, conn, items, tmdb_api_key)
             for media_type in (MediaType.movie, MediaType.series):
                 await sync_group(normalized_library, media_type, sync_collection=not reviewing_import)
             for media_type in (MediaType.movie, MediaType.episode):
@@ -3827,7 +3823,7 @@ async def _run_stremio_sync(
                     api_key=tmdb_api_key,
                 )
             changed_media_ids = set(new_collected_ids) | set(removed_collected_ids)
-            if not reviewing_import and (conn.sync_playback or conn.sync_watched or full_resync) and not stats['errors']:
+            if not reviewing_import and (conn.sync_playback or conn.sync_watched or conn.sync_collection or getattr(conn, "sync_favorites", False) or full_resync) and not stats['errors']:
                 from core.tracking_snapshot import observe_stream_snapshot
                 removed_watch_ids = set()
                 propagated_watch_ids = await observe_stream_snapshot(
@@ -4384,6 +4380,12 @@ async def _run_full_push(user_id: int, connection_id: int, job_id: int) -> None:
             from core.tracking_snapshot import require_stream_reconciliation
             await require_stream_reconciliation(db, conn, full_playback_push=conn.type == 'nuvio' and conn.push_playback)
 
+            if getattr(conn, "push_favorites", False):
+                from core.favorite_sync import seed
+                await seed(db, user_id, f"connection:{conn.id}")
+            if conn.type == "jellyfin" and conn.push_collection:
+                from core.streaming_library import retry_pending_library_deliveries
+                await retry_pending_library_deliveries(db, user_id, conn.id)
             if conn.type == "stremio":
                 settings_result = await db.execute(
                     select(UserSettings).where(UserSettings.user_id == user_id)

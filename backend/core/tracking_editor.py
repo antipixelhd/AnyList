@@ -15,7 +15,7 @@ from models.tracking import MediaFavorite, TrackedEntry
 def editor_library_available(viewer_id):
     return select(MediaServerConnection.id).where(
         MediaServerConnection.user_id == viewer_id,
-        MediaServerConnection.type.in_(('stremio', 'nuvio'))).exists()
+        MediaServerConnection.type.in_(('stremio', 'nuvio', 'jellyfin'))).exists()
 
 
 def editor_window(viewer_id, media_on, *, source=None):
@@ -25,7 +25,7 @@ def editor_window(viewer_id, media_on, *, source=None):
     account = select(editor_library_available(viewer_id).label('library_available')).subquery()
     observed = select(Collection.media_id).join(CollectionFile, CollectionFile.collection_id == Collection.id).where(
         Collection.user_id == viewer_id, Collection.media_id == media.id,
-        CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)),
+        (CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)) | CollectionFile.library_member.is_(True)),
         CollectionFile.connection_id.is_not(None)).correlate(media).exists()
     context = account if source is None else source.join(account, true())
     # Keep large provider descriptions, credits and release payloads out of card reads.
@@ -108,7 +108,7 @@ async def attach_editor_context(db, viewer, results, *, media_rows=None, tracked
         tracked_rows = {media_id: (entries.get(media_id), media_id in favorites) for media_id in ids}
     available = bool((await db.execute(select(MediaServerConnection.id).where(
         MediaServerConnection.user_id == viewer.id,
-        MediaServerConnection.type.in_(("stremio", "nuvio")),
+        MediaServerConnection.type.in_(("stremio", "nuvio", "jellyfin")),
     ).limit(1))).first())
     intents, observed = {}, set()
     if available and ids:
@@ -119,7 +119,7 @@ async def attach_editor_context(db, viewer, results, *, media_rows=None, tracked
         observed = set((await db.execute(select(Collection.media_id).join(
             CollectionFile, CollectionFile.collection_id == Collection.id,
         ).where(Collection.user_id == viewer.id, Collection.media_id.in_(ids),
-                CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)),
+                (CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)) | CollectionFile.library_member.is_(True)),
                 CollectionFile.connection_id.isnot(None)))).scalars().all())
     for row in results:
         cached = by_id.get(row.get("id")) or by_external.get((row["type"], row.get("tmdb_id")))

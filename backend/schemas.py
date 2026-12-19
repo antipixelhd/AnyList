@@ -154,11 +154,13 @@ class UserSettings(BaseModel):
     trakt_connected: Optional[bool] = None  # read-only, derived from token presence
     trakt_sync_watched: Optional[bool] = None
     trakt_sync_ratings: Optional[bool] = None
+    trakt_sync_favorites: Optional[bool] = None
     trakt_sync_lists: Optional[bool] = None
     trakt_sync_dropped: Optional[bool] = None
     trakt_watchlist_split: Optional[bool] = None
     trakt_push_watched: Optional[bool] = None
     trakt_push_ratings: Optional[bool] = None
+    trakt_push_favorites: Optional[bool] = None
     trakt_push_collection: Optional[bool] = None
     trakt_push_dropped: Optional[bool] = None
     trakt_push_lists: Optional[bool] = None
@@ -268,9 +270,11 @@ class StremioLinkPollRequest(BaseModel):
     sync_collection: bool = True
     sync_watched: bool = True
     sync_playback: bool = True
+    sync_favorites: bool = False
     push_collection: bool = False
     push_watched: bool = False
     push_playback: bool = False
+    push_favorites: bool = False
     auto_sync_interval: Optional[float] = None
     auto_push_interval: Optional[float] = None
 
@@ -285,11 +289,13 @@ class MediaServerConnectionBase(BaseModel):
     sync_collection: bool = True
     sync_watched: bool = True
     sync_ratings: bool = True
+    sync_favorites: bool = False
     sync_playback: bool = True
     push_watched: bool = False
     push_collection: bool = False
     push_playback: bool = False
     push_ratings: bool = False
+    push_favorites: bool = False
     auto_sync_interval: Optional[float] = None
     auto_push_interval: Optional[float] = None
     watchlist_to_radarr: bool = False
@@ -316,11 +322,13 @@ class MediaServerConnectionUpdate(BaseModel):
     sync_collection: Optional[bool] = None
     sync_watched: Optional[bool] = None
     sync_ratings: Optional[bool] = None
+    sync_favorites: Optional[bool] = None
     sync_playback: Optional[bool] = None
     push_watched: Optional[bool] = None
     push_collection: Optional[bool] = None
     push_playback: Optional[bool] = None
     push_ratings: Optional[bool] = None
+    push_favorites: Optional[bool] = None
     auto_sync_interval: Optional[float] = None
     auto_push_interval: Optional[float] = None
     watchlist_to_radarr: Optional[bool] = None

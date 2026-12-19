@@ -284,7 +284,103 @@ def _timeline_awards_subquery():
     """).columns(column('awards', JSONB)).scalar_subquery()
 
 
-def _viewer_overlay_subquery(viewer_id_sql: str, *, include_timeline: bool):
+def _studio_page1_lateral():
+    """Project only the first page of eligible studio works plus summary metadata for large studios."""
+    from core.result_categories import EXCLUDABLE_CATEGORIES
+
+    return text("""
+        SELECT CASE WHEN (
+            career_timeline_pages.pages IS NOT NULL
+            AND jsonb_typeof(career_doc.career -> 'profile') = 'object'
+            AND career_doc.career -> 'profile' <> '{}'::jsonb
+            AND jsonb_typeof(career_doc.career -> 'views' -> 'studio' -> 'works') = 'array'
+            AND jsonb_array_length(career_doc.career -> 'views' -> 'studio' -> 'works') > 48
+            AND (
+                user_profiles.excluded_categories IS NULL
+                OR user_profiles.excluded_categories <@ :studio_excludable_cats
+            )
+        ) THEN (
+            WITH raw_studio AS (
+                SELECT w, ord
+                FROM jsonb_array_elements(career_doc.career -> 'views' -> 'studio' -> 'works') WITH ORDINALITY AS t(w, ord)
+            ), eligible AS (
+                SELECT w, ord
+                FROM raw_studio
+                WHERE NOT (
+                    w ->> 'type' = 'movie'
+                    AND coalesce(user_profiles.minimum_movie_runtime, 0) > 0
+                    AND (w -> '_metadata' ->> 'runtime') ~ '^[0-9]+(\\.[0-9]+)?$'
+                    AND (w -> '_metadata' ->> 'runtime')::double precision > 0
+                    AND (w -> '_metadata' ->> 'runtime')::double precision < coalesce(user_profiles.minimum_movie_runtime, 0)
+                )
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM jsonb_array_elements(coalesce(w -> 'category_ids', '[]'::jsonb)) AS cid(val)
+                    JOIN jsonb_array_elements(coalesce(user_profiles.excluded_categories, :studio_default_excluded)) AS exc(val)
+                      ON cid.val = exc.val
+                )
+            ), timeline_keys AS (
+                SELECT DISTINCT split_part(tp.key, ':', 1) AS kind,
+                       CASE WHEN (row_el ->> 'id') ~ '^[1-9][0-9]{0,9}$' THEN (row_el ->> 'id')::integer END AS tmdb_id
+                FROM jsonb_each(career_timeline_pages.pages) AS tp(key, val)
+                CROSS JOIN LATERAL jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(tp.val -> 'rows') = 'array' THEN tp.val -> 'rows' ELSE '[]'::jsonb END
+                ) AS row_el
+                WHERE career_timeline_pages.pages IS NOT NULL
+            ), matching_scope AS (
+                SELECT w, ord
+                FROM eligible
+                WHERE :contrib_media_type = 'all' OR (w ->> 'type') = :contrib_media_type
+            ), top_works AS (
+                SELECT w, ord
+                FROM matching_scope
+                ORDER BY ord
+                LIMIT 24
+            ), id_sets AS (
+                SELECT
+                    coalesce(array_agg(DISTINCT (w ->> 'id')::integer) FILTER (WHERE (w ->> 'id') ~ '^[1-9][0-9]{0,9}$'), ARRAY[]::integer[]) AS media_ids,
+                    coalesce(array_agg(DISTINCT (w ->> 'tmdb_id')::integer) FILTER (WHERE (w ->> 'tmdb_id') ~ '^[1-9][0-9]{0,9}$' AND (w ->> 'type') = 'movie'), ARRAY[]::integer[]) AS movie_tmdbs,
+                    coalesce(array_agg(DISTINCT (w ->> 'tmdb_id')::integer) FILTER (WHERE (w ->> 'tmdb_id') ~ '^[1-9][0-9]{0,9}$' AND (w ->> 'type') = 'series'), ARRAY[]::integer[]) AS series_tmdbs
+                FROM eligible
+            ), all_matched_ids AS (
+                SELECT m.id FROM id_sets s JOIN media m ON m.id = ANY(s.media_ids) WHERE cardinality(s.media_ids) > 0
+                UNION
+                SELECT m.id FROM id_sets s JOIN media m ON m.media_type = 'movie'::mediatype AND m.tmdb_id = ANY(s.movie_tmdbs) WHERE cardinality(s.movie_tmdbs) > 0
+                UNION
+                SELECT m.id FROM id_sets s JOIN media m ON m.media_type = 'series'::mediatype AND m.tmdb_id = ANY(s.series_tmdbs) WHERE cardinality(s.series_tmdbs) > 0
+            )
+            SELECT jsonb_build_object(
+                'known_works', (SELECT count(*)::integer FROM eligible),
+                'has_more_local', (SELECT count(*)::integer > 24 FROM matching_scope),
+                'works', coalesce((SELECT jsonb_agg(w ORDER BY ord) FROM top_works), '[]'::jsonb),
+                'roles', coalesce((
+                    SELECT jsonb_agg(DISTINCT r)
+                    FROM eligible e, jsonb_array_elements_text(coalesce(e.w -> 'roles', '[]'::jsonb)) AS r
+                ), '[]'::jsonb),
+                'known_external', coalesce((
+                    SELECT jsonb_agg(DISTINCT (e.w ->> 'type') || ':' || (e.w ->> 'tmdb_id'))
+                    FROM eligible e
+                    JOIN timeline_keys tk
+                      ON tk.kind = (e.w ->> 'type')
+                     AND (e.w ->> 'tmdb_id') ~ '^[1-9][0-9]{0,9}$'
+                     AND tk.tmdb_id = (e.w ->> 'tmdb_id')::integer
+                ), '[]'::jsonb),
+                'list_count', (
+                    SELECT count(DISTINCT te.media_id)::integer
+                    FROM all_matched_ids ami
+                    JOIN tracked_entries te ON te.user_id = users.id AND te.media_id = ami.id
+                )
+            )
+        ) END AS slice
+        OFFSET 0
+    """).bindparams(
+        bindparam('studio_excludable_cats', value=sorted(EXCLUDABLE_CATEGORIES), type_=JSONB),
+        bindparam('studio_default_excluded', value=default_excluded_categories(), type_=JSONB),
+        bindparam('contrib_media_type', type_=String),
+    ).columns(column('slice', JSONB)).lateral('studio_page1_slice')
+
+
+def _viewer_overlay_subquery(viewer_id_sql: str, *, include_timeline: bool, use_studio_slice: bool = False):
     """Co-load viewer membership and card editor state for local media in this career."""
     timeline_union = """
         UNION ALL
@@ -297,15 +393,35 @@ def _viewer_overlay_subquery(viewer_id_sql: str, *, include_timeline: bool):
         ) AS row_el
         WHERE career_timeline_pages.pages IS NOT NULL
     """ if include_timeline else ""
-    return text(f"""
-        WITH raw_works AS (
-            SELECT CASE WHEN (w ->> 'id') ~ '^[1-9][0-9]{{0,9}}$' THEN (w ->> 'id')::integer END AS id,
+    career_works_sql = """
+            SELECT CASE WHEN (w ->> 'id') ~ '^[1-9][0-9]{0,9}$' THEN (w ->> 'id')::integer END AS id,
                    w ->> 'type' AS kind,
-                   CASE WHEN (w ->> 'tmdb_id') ~ '^[1-9][0-9]{{0,9}}$' THEN (w ->> 'tmdb_id')::integer END AS tmdb_id
+                   CASE WHEN (w ->> 'tmdb_id') ~ '^[1-9][0-9]{0,9}$' THEN (w ->> 'tmdb_id')::integer END AS tmdb_id
+            FROM jsonb_array_elements(
+                CASE WHEN studio_page1_slice.slice IS NOT NULL THEN studio_page1_slice.slice -> 'works' ELSE '[]'::jsonb END
+            ) AS w
+            WHERE studio_page1_slice.slice IS NOT NULL
+            UNION ALL
+            SELECT CASE WHEN (w ->> 'id') ~ '^[1-9][0-9]{0,9}$' THEN (w ->> 'id')::integer END AS id,
+                   w ->> 'type' AS kind,
+                   CASE WHEN (w ->> 'tmdb_id') ~ '^[1-9][0-9]{0,9}$' THEN (w ->> 'tmdb_id')::integer END AS tmdb_id
             FROM jsonb_each(career_doc.career -> 'views') AS v(role, view_obj)
             CROSS JOIN LATERAL jsonb_array_elements(
                 CASE WHEN jsonb_typeof(view_obj -> 'works') = 'array' THEN view_obj -> 'works' ELSE '[]'::jsonb END
             ) AS w
+            WHERE studio_page1_slice.slice IS NULL
+    """ if use_studio_slice else """
+            SELECT CASE WHEN (w ->> 'id') ~ '^[1-9][0-9]{0,9}$' THEN (w ->> 'id')::integer END AS id,
+                   w ->> 'type' AS kind,
+                   CASE WHEN (w ->> 'tmdb_id') ~ '^[1-9][0-9]{0,9}$' THEN (w ->> 'tmdb_id')::integer END AS tmdb_id
+            FROM jsonb_each(career_doc.career -> 'views') AS v(role, view_obj)
+            CROSS JOIN LATERAL jsonb_array_elements(
+                CASE WHEN jsonb_typeof(view_obj -> 'works') = 'array' THEN view_obj -> 'works' ELSE '[]'::jsonb END
+            ) AS w
+    """
+    return text(f"""
+        WITH raw_works AS (
+            {career_works_sql}
             {timeline_union}
         ), id_sets AS (
             SELECT
@@ -512,24 +628,38 @@ async def read(db, kind, route_key, viewer, *, role, studio_pages=(), include_ta
             prepared if prepared[0] is not None else None, observed)
 
 
-def attach_contributor_read(query, kind: str, route_key: str, viewer_id: int, *, role, studio_pages,
-                            include_tab_snapshot: bool, check_screen_pref: bool):
+def attach_contributor_read(query, kind: str, route_key: str | None, viewer_id, *, role, studio_pages,
+                            include_tab_snapshot: bool, check_screen_pref: bool,
+                            key_namespace: str | None = None, include_studio_pages: bool | None = None,
+                            slice_studio_page1: bool = False):
     """Attach a warm push-invalidated contributor career + viewer overlay onto an outer viewer-context query."""
     from core.contributor_details import contributor_binding, contributor_binding_columns, contributor_route_key
     from models import TrackingPreferences, User, UserSettings
 
-    key_namespace, raw_id, route_native = contributor_route_key(kind, route_key)
+    is_parameterized = route_key is None
+    if is_parameterized:
+        assert key_namespace in ('catalogue', 'tmdb')
+        route_key_expr = bindparam('contrib_route_key', type_=BigInteger if key_namespace == 'catalogue' else String)
+        route_native_expr = bindparam('contrib_route_native', type_=BigInteger)
+        now_expr = bindparam('contrib_now', type_=DateTime)
+        use_studio_pages = bool(include_studio_pages)
+        slots_expr = bindparam('contrib_timeline_slots', type_=ARRAY(String))
+    else:
+        key_namespace, raw_id, route_native = contributor_route_key(kind, route_key)
+        route_key_expr = literal(raw_id, type_=BigInteger if key_namespace == 'catalogue' else String)
+        route_native_expr = literal(route_native, type_=BigInteger)
+        now_expr = literal(evidence.now(), type_=DateTime)
+        use_studio_pages = bool(studio_pages)
+        slots_expr = literal(list(studio_pages), type_=ARRAY(String))
+    use_studio_slice = bool(slice_studio_page1 and kind == 'studio' and use_studio_pages and is_parameterized)
+
     want_screen = ~(
         (func.coalesce(User.is_admin, false()) | func.coalesce(User.games_access, false()))
         & (TrackingPreferences.show_movies_series.is_(False))
         & (TrackingPreferences.show_games.is_(True))
     ) if check_screen_pref else true()
 
-    resolved = contributor_binding(
-        kind, key_namespace,
-        literal(raw_id, type_=BigInteger if key_namespace == 'catalogue' else String),
-        literal(route_native, type_=BigInteger),
-    )
+    resolved = contributor_binding(kind, key_namespace, route_key_expr, route_native_expr)
     entity_id, native = resolved.c.entity_id, resolved.c.native
     companies = studio_companies_expression(native) if kind == 'studio' else None
     if kind == 'studio':
@@ -541,15 +671,23 @@ def attach_contributor_read(query, kind: str, route_key: str, viewer_id: int, *,
     binding = select(resolved, identity.label('document_identity')).cte('career_binding')
     entity_id, native = binding.c.entity_id, binding.c.native
 
-    include_studio_pages = bool(studio_pages)
-    current = _career_document_lateral(namespace, 'career_binding.document_identity', include_timeline=include_studio_pages)
+    current = _career_document_lateral(namespace, 'career_binding.document_identity', include_timeline=use_studio_pages)
     content = current.c.career
     selected = role if kind == 'person' else kind
+    studio_slice = _studio_page1_lateral() if use_studio_slice else None
     views = content['views']
     if selected:
         views = func.jsonb_build_object(selected, views[selected], type_=JSONB)
+    if studio_slice is not None:
+        views = case(
+            (studio_slice.c.slice.is_not(None),
+             func.jsonb_build_object('studio', func.jsonb_build_object('works', studio_slice.c.slice['works']), type_=JSONB)),
+            else_=views,
+        )
     fields = ['views', views, 'counts', content['counts'], 'profile', page_profile(kind, content), 'legacy', content['legacy']]
-    if not include_studio_pages:
+    if studio_slice is not None:
+        fields.extend(('studio_slice', studio_slice.c.slice))
+    if not use_studio_pages:
         from core.tracking_editor import editor_library_available
 
         empty_lists = content['membership_empty']
@@ -560,7 +698,6 @@ def attach_contributor_read(query, kind: str, route_key: str, viewer_id: int, *,
         fields.extend((
             'membership_unbound', content['membership_unbound'], 'membership_empty', empty_lists,
             'unbound_library_available', case((empty & has_works, library_available))))
-    now_lit = literal(evidence.now(), type_=DateTime)
     games_allowed = func.coalesce(User.is_admin, false()) | func.coalesce(User.games_access, false())
     if include_tab_snapshot and kind in ('studio', 'person'):
         from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT
@@ -584,14 +721,14 @@ def attach_contributor_read(query, kind: str, route_key: str, viewer_id: int, *,
             provider_key, _ = evidence.evidence_key('person', None, {}, True)
             summary = and_(provider.kind == provider_key[0], provider.native_id == native, provider.variant == provider_key[2])
         domains = select(provider.payload['domain_availability']).where(
-            summary, provider.expires_at > now_lit, provider.attempts == 0,
-            provider.next_attempt_at.is_(None), or_(provider.lease_until.is_(None), provider.lease_until <= now_lit),
+            summary, provider.expires_at > now_expr, provider.attempts == 0,
+            provider.next_attempt_at.is_(None), or_(provider.lease_until.is_(None), provider.lease_until <= now_expr),
         ).correlate(binding).scalar_subquery()
-        game_tabs = case((games_allowed, game_tab_evidence(kind, entity_id, now_lit)))
+        game_tabs = case((games_allowed, game_tab_evidence(kind, entity_id, now_expr)))
         fields.extend(('tabs', tabs, 'local_tabs', content['local_tabs'], 'provider_tabs', domains, 'game_tabs', game_tabs))
     timeline_pages = None
-    if include_studio_pages:
-        slots = func.unnest(literal(list(studio_pages), type_=ARRAY(String))).column_valued('timeline_slot')
+    if use_studio_pages:
+        slots = func.unnest(slots_expr).column_valued('timeline_slot')
         slot_value = current.c.timeline[slots]
         timeline_pages = select(
             func.jsonb_object_agg(slots, slot_value).label('pages')
@@ -601,7 +738,7 @@ def attach_contributor_read(query, kind: str, route_key: str, viewer_id: int, *,
         fields.extend((
             'timeline', timeline_pages.c.pages,
             'timeline_awards', case((excludes_awards & timeline_pages.c.pages.is_not(None), _timeline_awards_subquery()))))
-    overlay_sub = _viewer_overlay_subquery('users.id', include_timeline=include_studio_pages)
+    overlay_sub = _viewer_overlay_subquery('users.id', include_timeline=use_studio_pages, use_studio_slice=use_studio_slice)
     fields.extend(('viewer_overlay', overlay_sub))
     result = func.jsonb_build_object(*fields, type_=JSONB)
     result = case((
@@ -617,6 +754,8 @@ def attach_contributor_read(query, kind: str, route_key: str, viewer_id: int, *,
     )
     if timeline_pages is not None:
         query = query.outerjoin(timeline_pages, current.c.timeline.is_not(None))
+    if studio_slice is not None:
+        query = query.outerjoin(studio_slice, timeline_pages.c.pages.is_not(None))
     query = (
         query.outerjoin(ContributorEvidence, observation(kind, native))
         .outerjoin(counts, (counts.entity_id == entity_id) & (true() if kind == 'person' else (literal(include_tab_snapshot) & games_allowed)))

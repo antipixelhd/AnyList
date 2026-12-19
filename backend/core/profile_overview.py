@@ -42,7 +42,7 @@ async def legacy_counts(db, row):
     return counts
 
 
-def attach_overview_read(query, username: str, viewer_id: int):
+def attach_overview_read(query, username, viewer_id, *, today_param: str | None = None):
     """Attach a warm Profile Overview read onto an outer viewer-context query."""
     from sqlalchemy import column, text as sql_text
     from sqlalchemy.dialects.postgresql import JSONB
@@ -129,6 +129,7 @@ def attach_overview_read(query, username: str, viewer_id: int):
             screen_sql=screen_sql,
             games_sql=games_sql,
             allowed_sql=allowed_sql,
+            today_param=today_param,
         ))
         names.append('shared_activity')
     return query, names

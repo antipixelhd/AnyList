@@ -44,7 +44,7 @@ async def delete_list_data(db, user_id: int, category: str) -> None:
         'tracking_provider_matches', 'tracking_season_release_observations',
         'streaming_library_intents', 'plex_pending_pushes', 'playback_sessions',
         'playback_progress', 'collections', 'ratings', 'watch_events',
-        'media_favorites', 'tracking_activity', 'tracked_entries',
+        'media_favorites', 'favorite_sync', 'tracking_activity', 'tracked_entries',
     ):
         table = Base.metadata.tables[name]
         await db.execute(delete(table).where(table.c.user_id == user_id, table.c.media_id.in_(media_ids)))

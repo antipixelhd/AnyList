@@ -724,7 +724,7 @@ async def _page_context(
     if include_library_availability or library_profile is not None:
         availability = select(MediaServerConnection.id).where(
             MediaServerConnection.user_id == User.id,
-            MediaServerConnection.type.in_(('stremio', 'nuvio')),
+            MediaServerConnection.type.in_(('stremio', 'nuvio', 'jellyfin')),
         ).correlate(User).exists()
         if not include_library_availability:
             availability = case((User.username == library_profile, availability))
@@ -1114,15 +1114,17 @@ async def create_connection(
         plex_auth_token=plex_auth_token,
         plex_account_id=plex_account_id,
         plex_machine_identifier=plex_machine_identifier,
-        sync_collection=body.sync_collection,
+        sync_collection=body.sync_collection and body.type not in ("plex", "emby"),
         sync_watched=body.sync_watched,
         sync_ratings=body.sync_ratings if not cloud_media_provider else False,
+        sync_favorites=body.sync_favorites and body.type in ("stremio", "jellyfin", "emby"),
         sync_playback=body.sync_playback,
         push_watched=body.push_watched,
         libraries_confirmed=cloud_media_provider,
-        push_collection=body.push_collection if cloud_media_provider else False,
-        push_playback=body.push_playback if cloud_media_provider else False,
+        push_collection=body.push_collection and body.type in ("stremio", "nuvio", "jellyfin"),
+        push_playback=body.push_playback and body.type != "arvio",
         push_ratings=body.push_ratings if not cloud_media_provider else False,
+        push_favorites=body.push_favorites and body.type in ("stremio", "jellyfin", "emby"),
         auto_sync_interval=body.auto_sync_interval,
         auto_push_interval=body.auto_push_interval,
     )
@@ -1197,7 +1199,9 @@ async def _update_connection_fields(conn, body, db, current_user):
             update_data.pop("server_username", None)
             update_data["provider_account_id"] = previous_account or conn.server_user_id
         update_data["sync_ratings"] = False
+        update_data["sync_favorites"] = update_data.get("sync_favorites", conn.sync_favorites)
         update_data["push_ratings"] = False
+        update_data["push_favorites"] = update_data.get("push_favorites", conn.push_favorites)
         update_data["push_playback"] = update_data.get("push_playback", conn.push_playback)
         update_data["push_collection"] = update_data.get("push_collection", conn.push_collection)
     else:
@@ -1240,11 +1244,18 @@ async def _update_connection_fields(conn, body, db, current_user):
             update_data["server_username"] = _nuvio_profile_name(profiles, profile_id)
             update_data["sync_ratings"] = False
             update_data["push_ratings"] = False
+            update_data["sync_favorites"] = False
+            update_data["push_favorites"] = False
             update_data["push_playback"] = update_data.get("push_playback", conn.push_playback)
             update_data["push_collection"] = update_data.get("push_collection", conn.push_collection)
-        else:
-            update_data["push_playback"] = False
+        if conn.type not in ("jellyfin", "nuvio"):
             update_data["push_collection"] = False
+        if conn.type in ("emby", "plex"):
+            update_data["sync_collection"] = False
+        if conn.type not in ("jellyfin", "emby"):
+            update_data["sync_favorites"] = update_data["push_favorites"] = False
+        if conn.type == "arvio":
+            update_data["push_playback"] = False
 
     if conn.type in ("nuvio", "stremio"):
         account_id = update_data["provider_account_id"]
@@ -1332,7 +1343,7 @@ async def create_scrobble_connection(
         name=body.name,
         server_user_id=body.server_user_id,
         server_username=body.server_username,
-        sync_collection=body.sync_collection,
+        sync_collection=False,
         sync_watched=body.sync_watched,
         sync_playback=body.sync_playback,
     )
@@ -1358,7 +1369,7 @@ async def update_scrobble_connection(
     conn = result.scalar_one_or_none()
     if not conn:
         raise HTTPException(status_code=404, detail="Scrobble connection not found")
-    for field, value in body.model_dump(exclude_unset=True).items():
+    for field, value in body.model_dump(exclude_unset=True, exclude={"sync_collection"}).items():
         setattr(conn, field, value)
     await db.commit()
     await db.refresh(conn)
@@ -1796,10 +1807,12 @@ async def poll_stremio_link(
         sync_collection=body.sync_collection,
         sync_watched=body.sync_watched,
         sync_ratings=False,
+        sync_favorites=body.sync_favorites,
         sync_playback=body.sync_playback,
         push_collection=body.push_collection,
         push_watched=body.push_watched,
         push_ratings=False,
+        push_favorites=body.push_favorites,
         push_playback=body.push_playback,
         auto_sync_interval=body.auto_sync_interval,
         auto_push_interval=body.auto_push_interval,

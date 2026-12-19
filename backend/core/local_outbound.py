@@ -22,6 +22,8 @@ async def dispatch_queued_tracking_actions(user_id: int) -> None:
             from core.stream_actions import dispatch_stream_actions
             from core.cloud_actions import dispatch_cloud_actions
 
+            from core.favorite_sync import dispatch
+            await dispatch(db, user_id)
             await dispatch_stream_actions(db, user_id)
             await dispatch_cloud_actions(db, user_id)
     except Exception:

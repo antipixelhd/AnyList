@@ -36,7 +36,7 @@ def has_pull_options(conn) -> bool:
         return False
     if conn.type == 'steam':
         return True  # Its two game-specific options are checked in the worker.
-    fields = ("sync_collection", "sync_watched", "sync_playback")
+    fields = ("sync_collection", "sync_watched", "sync_playback", "sync_favorites")
     if conn.type in {"jellyfin", "emby", "plex"}:
         fields += ("sync_ratings",)
     if conn.type == "plex":
@@ -51,7 +51,7 @@ def connected_cloud_sources(settings) -> list[str]:
     for provider in CLOUD_RUNNERS:
         credential = "api_key" if provider == "mdblist" else "access_token"
         fields = ("sync_watched", "sync_ratings", "sync_watchlist", "sync_dropped") if provider == "mdblist" else (
-            "sync_watched", "sync_ratings", "sync_lists", "sync_dropped")
+            "sync_watched", "sync_ratings", "sync_favorites", "sync_lists", "sync_dropped")
         if getattr(settings, f"{provider}_{credential}", None) and any(
             getattr(settings, f"{provider}_{field}", False) for field in fields
         ):

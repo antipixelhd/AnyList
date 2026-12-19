@@ -55,6 +55,7 @@ class MediaBrowserPullTests(unittest.IsolatedAsyncioTestCase):
             "items": AsyncMock(return_value=[]),
             "map": AsyncMock(return_value=({"matched": SimpleNamespace(id=10)}, {"matched": 42})),
             "remove": AsyncMock(return_value=[]),
+            "personal": AsyncMock(),
             "push": AsyncMock(return_value=0),
             "reconcile": AsyncMock(return_value=({10}, {})),
             "propagate": AsyncMock(),
@@ -69,6 +70,7 @@ class MediaBrowserPullTests(unittest.IsolatedAsyncioTestCase):
                                  ("_remove_stale_collection_files", "remove"), ("_push_watched_back_to_source", "push")]:
                 stack.enter_context(patch.object(server_sync, method, mocks[name]))
             stack.enter_context(patch.object(server_sync, "_stamp_matched_show_warnings", AsyncMock(side_effect=lambda db, user, warnings: warnings)))
+            stack.enter_context(patch("core.server_personal.pull_personal", mocks["personal"]))
             stack.enter_context(patch("core.media_server_reconciliation.reconcile_media_server_pull", mocks["reconcile"]))
             stack.enter_context(patch("core.pull_propagation.propagate_media_server_pull", mocks["propagate"]))
             stack.enter_context(patch.object(server_sync.asyncio, "create_task", side_effect=lambda coroutine: coroutine.close()))
@@ -121,7 +123,9 @@ class MediaBrowserPullTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(all(call.args[2] == CollectionSource(provider) for call in batches))
                 self.assertEqual(batches[1].args[7], {})
                 self.assertEqual(db.writes[-1]["warnings"][0]["source_id"], "unmatched")
-                calls["remove"].assert_awaited_once()
+                calls["remove"].assert_not_awaited()
+                self.assertTrue(all(not call.kwargs["sync_collection"] for call in calls["items"].await_args_list))
+                self.assertEqual(calls["personal"].await_count, 1)
                 calls["propagate"].assert_awaited_once()
 
     async def test_cancellation_during_library_fetch_persists_zero_stats(self):

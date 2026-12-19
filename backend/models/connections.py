@@ -55,6 +55,7 @@ class MediaServerConnection(Base):
     sync_collection  : Mapped[bool] = mapped_column(Boolean, nullable=False, default=True,  server_default="true")
     sync_watched     : Mapped[bool] = mapped_column(Boolean, nullable=False, default=True,  server_default="true")
     sync_ratings     : Mapped[bool] = mapped_column(Boolean, nullable=False, default=True,  server_default="true")
+    sync_favorites   : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     sync_playback    : Mapped[bool] = mapped_column(Boolean, nullable=False, default=True,  server_default="true")
     # Existing connections keep their selection semantics; new media servers
     # wait for the library picker to be saved before any pull can include them.
@@ -65,6 +66,7 @@ class MediaServerConnection(Base):
     push_collection  : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     push_playback    : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     push_ratings     : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    push_favorites   : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
 
     # Auto sync interval in hours (null = disabled)
     auto_sync_interval : Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -118,6 +120,7 @@ class MediaServerConnection(Base):
             or self.push_watched
             or self.push_playback
             or self.push_ratings
+            or self.push_favorites
             or self.plex_push_watchlist
         )
 

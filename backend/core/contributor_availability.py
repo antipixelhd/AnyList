@@ -1,8 +1,6 @@
 """Small, source-verified domain availability; a missing mapping is not empty."""
 import hashlib
 import json
-import time
-from copy import deepcopy
 
 from sqlalchemy import Boolean, Integer, column, func, or_, select, table
 from sqlalchemy.dialects.postgresql import insert
@@ -22,28 +20,6 @@ TAB_SNAPSHOT='person_tab_availability'
 STUDIO_TAB_SNAPSHOT='studio_tab_availability'
 PERSON_ROLES=('actor','staff')
 DOMAINS=('movie','series','game')
-_AVAILABILITY_CACHE: dict[tuple[int | None, str, str], tuple[float, dict]] = {}
-_AVAILABILITY_CACHE_TTL = 5.0
-
-
-def _availability_cache_get(viewer, kind, key):
-    cache_key = (getattr(viewer, 'id', None), kind, key)
-    cached = _AVAILABILITY_CACHE.get(cache_key)
-    if cached and cached[0] > time.monotonic():
-        return deepcopy(cached[1])
-    _AVAILABILITY_CACHE.pop(cache_key, None)
-    return None
-
-
-def _availability_cache_put(viewer, kind, key, value):
-    # Pending evidence is short-lived because a worker may complete it soon.
-    ttl = min(_AVAILABILITY_CACHE_TTL, max(3.0, float(value.get('retry_after') or 3))) if value.get('pending') else _AVAILABILITY_CACHE_TTL
-    if len(_AVAILABILITY_CACHE) > 2048:
-        now = time.monotonic()
-        for cache_key, (expires, _) in list(_AVAILABILITY_CACHE.items()):
-            if expires <= now:
-                _AVAILABILITY_CACHE.pop(cache_key, None)
-    _AVAILABILITY_CACHE[(getattr(viewer, 'id', None), kind, key)] = (time.monotonic() + ttl, deepcopy(value))
 
 
 TAB_INDEX = table('contributor_tab_index', column('entity_id', Integer),
@@ -149,7 +125,11 @@ async def has_game_source(db,kind,entity,identities):
 
 
 async def stored_game_modes(db,entity_id,modes):
-    return {mode for mode in modes if await db.scalar(select(select(game_credits(entity_id,mode).c.id).exists()))}
+    modes = tuple(modes)
+    if not modes:
+        return set()
+    row = (await db.execute(select(*(select(game_credits(entity_id, mode).c.id).exists().label(mode) for mode in modes)))).mappings().one()
+    return {mode for mode in modes if row[mode]}
 
 
 def prepared_screen_tabs(career):
@@ -341,9 +321,6 @@ async def preserve_local_movies(db,states,entity,native,kind):
 
 async def availability(db,viewer,*,kind,key):
     if kind in ('actor','staff'):require(viewer)
-    cached = _availability_cache_get(viewer, kind, key)
-    if cached is not None:
-        return cached
     resolved=await resolve_contributor(db,kind,key,include_identities=True)
     if resolved is None:return None
     entity,native,identities=resolved
@@ -421,8 +398,6 @@ async def availability(db,viewer,*,kind,key):
         await save_tabs(db,STUDIO_TAB_SNAPSHOT,studio_tab_key(resolved_key),entity.id if entity else None,
             saved,include_games=include_games)
     await db.commit()
-    result = {'key':resolved_key,
+    return {'key':resolved_key,
         **({'roles':states} if kind=='person' else {'domains':states[kind]}),
         'pending':bool(delays),'retry_after':max(3,min(delays,default=3))}
-    _availability_cache_put(viewer, kind, key, result)
-    return result

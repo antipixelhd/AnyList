@@ -197,11 +197,13 @@ def present(row, *, home=False):
 
 
 def profile_projection(*, viewer_id, screen, games, games_allowed,
-                       owner_id_sql='users.id', screen_sql=None, games_sql=None, allowed_sql=None):
+                       owner_id_sql='users.id', screen_sql=None, games_sql=None, allowed_sql=None,
+                       today_param: str | None = None):
     """Include both bounded activity sections and series rating breakdowns in the authorized Overview read."""
     screen_cond = screen_sql if screen_sql is not None else f'(:shows_screen OR {owner_id_sql} <> :viewer)'
     games_cond = games_sql if games_sql is not None else f'(:can_play AND (:shows_games OR {owner_id_sql} <> :viewer))'
     gate_cond = f' AND ({allowed_sql})' if allowed_sql is not None else ''
+    today_sql = f':{today_param}' if today_param else ':today'
     rating_card = """
         c.kind = 'series'
         AND coalesce(c.score, 0) > 0
@@ -220,7 +222,7 @@ def profile_projection(*, viewer_id, screen, games, games_allowed,
                     WHERE domain = 'game' AND scanned_id = stop_id))
                 AND NOT EXISTS (
                     SELECT FROM activity_card_jobs j
-                    WHERE j.author_id = {owner_id_sql} AND (j.due_on IS NULL OR j.due_on <= :today)
+                    WHERE j.author_id = {owner_id_sql} AND (j.due_on IS NULL OR j.due_on <= {today_sql})
                         AND CASE WHEN j.domain = 'game' THEN ctx.games ELSE ctx.screen END
                 )
         ), picked AS (
@@ -260,6 +262,9 @@ def profile_projection(*, viewer_id, screen, games, games_allowed,
               ON {rating_card} AND te.user_id = c.author_id AND te.media_id = c.subject_id
           ) card), '[]'::jsonb) END AS activity
     """)
+    if today_param and screen_sql is not None and games_sql is not None:
+        from sqlalchemy import Date, bindparam
+        return statement.bindparams(bindparam(today_param, type_=Date)).columns(column('activity', JSONB)).scalar_subquery().label('shared_activity')
     params = {'today': date.today()}
     if screen_sql is None or games_sql is None:
         params['viewer'] = viewer_id if viewer_id is not None else -1

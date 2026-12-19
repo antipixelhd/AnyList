@@ -268,7 +268,7 @@ async def valid_forwarded_progress(db, action, entry, deleted):
     if action.action != 'upsert' or not payload.get('source_connection_id') or deleted:
         return False
     source = await db.get(MediaServerConnection, payload['source_connection_id'])
-    if not source or source.user_id != action.user_id or source.type not in ('stremio', 'nuvio') or not source.sync_playback:
+    if not source or source.user_id != action.user_id or source.type not in ('stremio', 'nuvio', 'jellyfin', 'emby', 'plex') or not source.sync_playback:
         return False
     if payload.get('source_identity_version') != source.identity_version:
         return False
@@ -302,7 +302,7 @@ async def queue_progress_update(db, source, media, record):
     targets = (await db.execute(select(MediaServerConnection).where(
         MediaServerConnection.user_id == source.user_id,
         MediaServerConnection.id != source.id,
-        MediaServerConnection.type.in_(['stremio', 'nuvio']),
+        MediaServerConnection.type.in_(['stremio', 'nuvio', 'jellyfin', 'emby', 'plex']),
         MediaServerConnection.push_playback.is_(True),
     ))).scalars().all()
     for conn in targets:
@@ -310,15 +310,18 @@ async def queue_progress_update(db, source, media, record):
         if decision and f"connection:{conn.id}" in decision.sources:
             continue
         baseline = await db.get(StreamBaseline, conn.id)
-        if not baseline or not baseline.approved:
-            continue
-        mappings = baseline.snapshot.get('mappings', {})
-        keys = [key for key, tmdb_id in mappings.items() if tmdb_id == media.tmdb_id]
-        if not keys and media.imdb_id:
-            keys = [media.imdb_id]
-        if not keys:
-            continue
-        key = next((item for item in keys if item in baseline.snapshot.get('progress', {})), keys[0])
+        if conn.type in ('stremio', 'nuvio'):
+            if not baseline or not baseline.approved:
+                continue
+            mappings = baseline.snapshot.get('mappings', {})
+            keys = [key for key, tmdb_id in mappings.items() if tmdb_id == media.tmdb_id]
+            if not keys and media.imdb_id:
+                keys = [media.imdb_id]
+            if not keys:
+                continue
+            key = next((item for item in keys if item in baseline.snapshot.get('progress', {})), keys[0])
+        else:
+            key = None
         existing = (await db.execute(select(StreamAction).where(
             StreamAction.connection_id == conn.id, StreamAction.media_id == media.id,
             StreamAction.action == 'upsert', StreamAction.state == 'pending').with_for_update())).scalar_one_or_none()
@@ -956,7 +959,7 @@ async def queue_restorations(db, user_id, media, *, exclude_connection_id=None):
         return
 
     targets=(await db.execute(select(MediaServerConnection).where(MediaServerConnection.user_id==user_id,
-        MediaServerConnection.type.in_(['stremio','nuvio'])))).scalars().all()
+        MediaServerConnection.type.in_(['stremio','nuvio','jellyfin','emby','plex'])))).scalars().all()
     targets = [conn for conn in targets if conn.id != exclude_connection_id and (conn.push_playback
         or conn.type == 'nuvio' and conn.push_watched)]
     # A local return to Watching supersedes stale hidden-state work even if the
@@ -985,16 +988,19 @@ async def queue_restorations(db, user_id, media, *, exclude_connection_id=None):
             await _queue_nuvio_next_up_show(db, user_id, media, [conn])
             continue
         baseline=await db.get(StreamBaseline,conn.id)
-        if not baseline or not baseline.approved:
-            continue
-        snapshot=dict(baseline.snapshot or {})
+        snapshot=dict(baseline.snapshot or {}) if baseline else {}
         mappings=snapshot.get('mappings',{})
-        keys=[key for key,tmdb_id in mappings.items() if media.tmdb_id is not None and tmdb_id==media.tmdb_id]
-        if not keys and resolved_imdb_id:
-            keys=[resolved_imdb_id]
-        if not keys:
-            continue
-        content_id=next((key for key in keys if key in snapshot.get('progress',{})),keys[0])
+        if conn.type in ('stremio', 'nuvio'):
+            if not baseline or not baseline.approved:
+                continue
+            keys=[key for key,tmdb_id in mappings.items() if media.tmdb_id is not None and tmdb_id==media.tmdb_id]
+            if not keys and resolved_imdb_id:
+                keys=[resolved_imdb_id]
+            if not keys:
+                continue
+            content_id=next((key for key in keys if key in snapshot.get('progress',{})),keys[0])
+        else:
+            content_id = None
         if media.media_type==MediaType.series:
             episode=record['episode_media']
             season=episode.season_number
@@ -1183,7 +1189,7 @@ async def dispatch_stream_actions(db, user_id):
         active = entry is not None and has_active_playback(entry)
         invalid = ((not deleted or entry is not None) if action.action == 'reset' else
             (deleted or not entry or active != (action.action in ('restore','upsert'))))
-        if invalid and action.action == 'upsert':
+        if invalid and action.action == 'upsert' and conn and conn.type in ('stremio', 'nuvio'):
             invalid = not await valid_forwarded_progress(db, action, entry, deleted)
         if invalid:
             action.state = 'cancelled'; action.payload = {}
@@ -1221,7 +1227,10 @@ async def dispatch_stream_actions(db, user_id):
                 ]))
                 payload['tmdb_id'] = media.tmdb_id
                 payload['imdb_id'] = nuvio_payloads.imdb_id(media)
-            if conn.type == 'stremio':
+            if conn.type in ('jellyfin', 'emby', 'plex') and action.action == 'upsert':
+                from core.server_personal import push_progress
+                await push_progress(conn, media, payload)
+            elif conn.type == 'stremio':
                 # Share one per-connection lock with library pushes, provider
                 # pulls, and clear operations so datastore read/modify/write
                 # actions cannot race those snapshots.
@@ -1255,7 +1264,7 @@ async def dispatch_stream_actions(db, user_id):
             # Visibility-only Watching actions do not represent watch progress.
             # show_nuvio_next_up updates only the exact synthetic row it proves
             # absent; leave every genuine current resume in the baseline.
-            if not visibility_only:
+            if not visibility_only and conn.type in ('stremio', 'nuvio'):
                 baseline = await db.get(StreamBaseline, conn.id)
                 snapshot = dict(baseline.snapshot)
                 payload.pop('approved_nuvio_resume', None)
@@ -1401,7 +1410,7 @@ async def cleanup_disabled_stream_actions(db, user_id):
     """
     connections = (await db.execute(select(MediaServerConnection).where(
         MediaServerConnection.user_id == user_id,
-        MediaServerConnection.type.in_(('stremio', 'nuvio')),
+        MediaServerConnection.type.in_(('stremio', 'nuvio', 'jellyfin', 'emby', 'plex')),
     ))).scalars().all()
     by_id = {conn.id: conn for conn in connections}
     actions = (await db.execute(select(StreamAction).where(

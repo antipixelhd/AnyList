@@ -327,11 +327,13 @@ export interface UserSettings {
   trakt_connected: boolean | null;
   trakt_sync_watched: boolean | null;
   trakt_sync_ratings: boolean | null;
+  trakt_sync_favorites: boolean | null;
   trakt_sync_lists: boolean | null;
   trakt_sync_dropped: boolean | null;
   trakt_watchlist_split: boolean | null;
   trakt_push_watched: boolean | null;
   trakt_push_ratings: boolean | null;
+  trakt_push_favorites: boolean | null;
   trakt_push_collection: boolean | null;
   trakt_push_dropped: boolean | null;
   trakt_push_lists: boolean | null;
@@ -394,12 +396,14 @@ export interface MediaServerConnection {
   sync_collection: boolean;
   sync_watched: boolean;
   sync_ratings: boolean;
+  sync_favorites: boolean;
   sync_playback: boolean;
   libraries_confirmed: boolean;
   push_watched: boolean;
   push_collection: boolean;
   push_playback: boolean;
   push_ratings: boolean;
+  push_favorites: boolean;
   auto_sync_interval: number | null;
   auto_push_interval: number | null;
   watchlist_all_users: boolean;

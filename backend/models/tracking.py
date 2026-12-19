@@ -5,6 +5,17 @@ from sqlalchemy.orm import Mapped, mapped_column
 from .base import Base
 
 
+class FavoriteSync(Base):
+    """Last confirmed values and pending favorite edits, per viewer and title."""
+    __tablename__ = "favorite_sync"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    media_id: Mapped[int] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"), primary_key=True)
+    observed: Mapped[dict] = mapped_column(JSONB, default=dict)
+    pending: Mapped[dict] = mapped_column(JSONB, default=dict)
+    changed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    attempted_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 class MediaFavorite(Base):
     """Favorites can exist independently of a tracked list entry."""
     __tablename__ = "media_favorites"

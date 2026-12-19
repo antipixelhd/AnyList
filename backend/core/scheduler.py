@@ -327,7 +327,7 @@ async def _dispatch_pending_stream_actions_once(session_factory=None):
         StreamingLibraryDelivery,
         StreamingLibraryIntent,
     )
-    from models.tracking import CloudAction, StreamAction
+    from models.tracking import CloudAction, StreamAction, FavoriteSync
     from models.watch_intent import WatchIntent
 
     factory = session_factory or async_sessionmaker(
@@ -340,6 +340,7 @@ async def _dispatch_pending_stream_actions_once(session_factory=None):
     async with factory() as db:
         pending_users = select(StreamAction.user_id).where(StreamAction.state == "pending").union(
             select(CloudAction.user_id).where(CloudAction.state == "pending"),
+            select(FavoriteSync.user_id).where(FavoriteSync.pending != {}),
             select(WatchIntent.user_id).where(WatchIntent.state == "pending"),
             select(StreamingLibraryIntent.user_id)
                 .join(StreamingLibraryDelivery, StreamingLibraryDelivery.intent_id == StreamingLibraryIntent.id)
@@ -360,6 +361,8 @@ async def _dispatch_pending_stream_actions_once(session_factory=None):
                     stream_ok = False
                     print(f"Stream action retry failed for user {user_id}: {type(error).__name__}")
                 await dispatch_watch_intents(db, user_id)
+                from core.favorite_sync import dispatch
+                await dispatch(db, user_id)
                 try:
                     await dispatch_pending_library_deliveries(db, user_id)
                 except Exception as error:

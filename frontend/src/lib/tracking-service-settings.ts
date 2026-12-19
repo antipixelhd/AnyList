@@ -8,8 +8,8 @@ interface TrackingService {
 const services: readonly TrackingService[] = [
   {
     id: "trakt", name: "Trakt", credentials: ["client_id", "client_secret"],
-    preferences: ["sync_watched", "sync_ratings", "sync_lists", "sync_dropped", "watchlist_split",
-      "push_watched", "push_ratings", "push_collection", "push_lists", "push_dropped", "scrobble"],
+    preferences: ["sync_watched", "sync_ratings", "sync_favorites", "sync_lists", "sync_dropped", "watchlist_split",
+      "push_watched", "push_ratings", "push_favorites", "push_collection", "push_lists", "push_dropped", "scrobble"],
   },
   {
     id: "simkl", name: "Simkl", credentials: ["client_id"],

@@ -912,7 +912,7 @@ async def library(db: AsyncSession = Depends(get_db, scope="function"), viewer: 
     observed = select(Collection.media_id).join(CollectionFile,
         CollectionFile.collection_id == Collection.id).where(
         Collection.user_id == viewer.id,
-        CollectionFile.source.in_(['stremio', 'nuvio']))
+        (CollectionFile.source.in_(['stremio', 'nuvio']) | CollectionFile.library_member.is_(True)))
     selected = select(StreamingLibraryIntent.media_id).where(
         StreamingLibraryIntent.user_id == viewer.id,
         StreamingLibraryIntent.desired.is_(True))
@@ -2003,8 +2003,8 @@ async def title(media_id: int, background_tasks: BackgroundTasks,
     return await read_title(db, media_id, viewer, background_tasks, episodes)
 
 
-def _attach_title_detail_joins(query, media_id: int, viewer_id: int | None, *, episodes: bool):
-    from sqlalchemy import column, text as sql_text
+def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool):
+    from sqlalchemy import String, bindparam, column, text as sql_text
     from sqlalchemy.dialects.postgresql import JSONB
     from sqlalchemy.orm import aliased
     from core import movie_read_model, related_read_model, series_read_model, series_release_index
@@ -2041,21 +2041,27 @@ def _attach_title_detail_joins(query, media_id: int, viewer_id: int | None, *, e
         names.append('title_friends')
 
     clauses = []
-    params = {'title_doc_identity': str(media_id)}
+    params = {}
+    bind_specs = []
+    if isinstance(media_id, int):
+        params['title_doc_identity'] = str(media_id)
+    else:
+        bind_specs.append(bindparam('title_doc_identity', type_=String))
+    sample_id = media_id if isinstance(media_id, int) else 0
     if not episodes and series_release_index.enabled():
-        rkey = series_release_index.key(media_id)
+        rkey = series_release_index.key(sample_id)
         clauses.append("(media.media_type = 'series' AND d.namespace = :sr_ns AND d.variant = :sr_var AND d.schema_version = :sr_ver)")
         params.update(sr_ns=rkey.namespace, sr_var=rkey.variant, sr_ver=rkey.schema_version)
     if related_read_model.enabled():
-        rel_key = related_read_model.document_key(False, media_id)
+        rel_key = related_read_model.document_key(False, sample_id)
         clauses.append("(d.namespace = :rel_ns AND d.variant = :rel_var AND d.schema_version = :rel_ver)")
         params.update(rel_ns=rel_key.namespace, rel_var=rel_key.variant, rel_ver=rel_key.schema_version)
     if movie_read_model.enabled():
-        mkey = movie_read_model.screen_key(media_id, MediaType.movie)
+        mkey = movie_read_model.screen_key(sample_id, MediaType.movie)
         clauses.append("(media.media_type = 'movie' AND d.namespace = :md_ns AND d.variant = :md_var AND d.schema_version = :md_ver)")
         params.update(md_ns=mkey.namespace, md_var=mkey.variant, md_ver=mkey.schema_version)
     if series_read_model.enabled():
-        skey = movie_read_model.screen_key(media_id, MediaType.series)
+        skey = movie_read_model.screen_key(sample_id, MediaType.series)
         clauses.append("(media.media_type = 'series' AND d.namespace = :sd_ns AND d.variant = :sd_var AND d.schema_version = :sd_ver)")
         params.update(sd_ns=skey.namespace, sd_var=skey.variant, sd_ver=skey.schema_version)
     if clauses:
@@ -2066,13 +2072,13 @@ def _attach_title_detail_joins(query, media_id: int, viewer_id: int | None, *, e
               AND d.identity = :title_doc_identity
               AND NOT d.deleted AND NOT d.stale
               AND ({' OR '.join(clauses)})
-        """).bindparams(**params).columns(column('docs', JSONB)).scalar_subquery()
+        """).bindparams(*bind_specs, **params).columns(column('docs', JSONB)).scalar_subquery()
         query = query.add_columns(docs_sub.label('title_docs'))
         names.append('title_docs')
     return query, names
 
 
-def attach_title_read(query, media_id: int, viewer_id: int, *, episodes: bool = False):
+def attach_title_read(query, media_id, viewer_id, *, episodes: bool = False):
     """Attach a warm movie/series detail read onto an outer viewer-context query."""
     from models import GlobalSettings
 
@@ -2621,6 +2627,10 @@ async def _save_entry(media_id: int, body: EntryPatch, background_tasks: Backgro
             await db.delete(favorite_row)
         if entry:
             entry.favorite = body.favorite
+        from core.favorite_sync import local_edit
+        if await local_edit(db, viewer.id, media_id, body.favorite):
+            from core.local_outbound import dispatch_queued_tracking_actions
+            background_tasks.add_task(dispatch_queued_tracking_actions, viewer.id)
         if body.model_fields_set == {'favorite'}:
             await db.commit()
             if entry:

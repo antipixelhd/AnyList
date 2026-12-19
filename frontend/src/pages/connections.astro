@@ -85,7 +85,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               const typeLabel = conn.type === "jellyfin" ? "Jellyfin" : conn.type === "emby" ? "Emby" : conn.type === "plex" ? "Plex" : conn.type === "stremio" ? "Stremio" : conn.type === "arvio" ? "ARVIO" : "Nuvio";
               const isStreamProvider = conn.type === "nuvio" || conn.type === "stremio";
               const needsLibrarySelection = conn.libraries_confirmed === false;
-              const hasPullSelection = conn.sync_collection !== false || conn.sync_watched !== false || conn.sync_playback !== false;
+              const hasPullSelection = conn.sync_favorites || conn.sync_collection !== false || conn.sync_watched !== false || conn.sync_playback !== false;
               const hasPushSelection = !!(conn.push_collection || conn.push_watched || conn.push_playback);
               return (
               <div class="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden min-w-0 max-w-full" data-connection-id={conn.id}>
@@ -207,10 +207,10 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       {conn.type !== "nuvio" && conn.type !== "arvio" && conn.type !== "stremio" && (
                         <>
                           <div class="space-y-2">
-                            <label class="block text-sm font-medium text-zinc-400">Libraries to sync</label>
+                            <label class="block text-sm font-medium text-zinc-400">Sources for history and progress</label>
                             <div class={`conn-library-picker`} data-conn-id={conn.id} data-conn-type={conn.type}>
                               <div class="conn-libraries-list space-y-1 text-sm text-zinc-500 italic">Checking connection…</div>
-                              <p class="text-xs text-zinc-400 mt-1">Leave all unchecked to sync every library.</p>
+                              <p class="text-xs text-zinc-400 mt-1">Leave all unchecked to check every source for personal activity. Server files are excluded from your AnyList Library.</p>
                               <div class="mt-3">
                                 <button type="button" data-action="scan_libraries" data-conn-id={conn.id} class="js-action-btn text-sm bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700 px-4 py-2 rounded-lg transition-colors cursor-pointer">Trigger library scan</button>
                               </div>
@@ -233,10 +233,11 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       <div class="bg-zinc-950 rounded-xl p-4 space-y-3">
                         <p class="text-xs font-semibold uppercase tracking-wide text-zinc-500">{typeLabel} → AnyList</p>
                         {[
-                          { key: "sync_collection", label: "Collection status" },
+                          ...(["stremio", "nuvio", "jellyfin"].includes(conn.type) ? [{ key: "sync_collection", label: "Library status" }] : []),
+                          ...(["stremio", "jellyfin", "emby"].includes(conn.type) ? [{ key: "sync_favorites", label: conn.type === "stremio" ? "Favorites (Love)" : "Favorites" }] : []),
                           { key: "sync_watched", label: "Watched status" },
                           ...(conn.type === "nuvio" || conn.type === "stremio" || conn.type === "arvio" ? [] : [{ key: "sync_ratings", label: "Ratings" }]),
-                          { key: "sync_playback", label: conn.type === "nuvio" || conn.type === "stremio" || conn.type === "arvio" ? "Playback progress" : "Playback events" },
+                          { key: "sync_playback", label: "Playback progress" },
                           ...(conn.type === "plex" ? [{ key: "plex_sync_watchlist", label: "Watchlist" }] : []),
                         ].map(({ key, label }) => (
                           <label class="flex items-center gap-3 cursor-pointer group">
@@ -260,9 +261,10 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       <div class="bg-zinc-950 rounded-xl p-4 space-y-3">
                         <p class="text-xs font-semibold uppercase tracking-wide text-zinc-500">AnyList → {typeLabel}</p>
                         {[
-                          ...(conn.type === "nuvio" || conn.type === "stremio" ? [{ key: "push_collection", label: "Collection status" }] : []),
+                          ...(["nuvio", "stremio", "jellyfin"].includes(conn.type) ? [{ key: "push_collection", label: "Library status" }] : []),
                           { key: "push_watched", label: "Watched status" },
-                          ...(conn.type === "nuvio" || conn.type === "stremio" ? [{ key: "push_playback", label: "Playback progress" }] : []),
+                          { key: "push_playback", label: "Playback progress" },
+                          ...(["stremio", "jellyfin", "emby"].includes(conn.type) ? [{ key: "push_favorites", label: conn.type === "stremio" ? "Favorites (Love)" : "Favorites" }] : []),
                           ...(conn.type === "nuvio" || conn.type === "stremio" ? [] : [{ key: "push_ratings", label: "Ratings" }]),
                           ...(conn.type === "plex" ? [{ key: "plex_push_watchlist", label: "Watchlist" }] : []),
                         ].map(({ key, label }) => (
@@ -271,6 +273,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                             <span class="text-sm text-zinc-300 group-hover:text-zinc-100 transition-colors">{label}</span>
                           </label>
                         ))}
+                        {conn.type === "jellyfin" && <p class="text-xs text-zinc-400">Library status uses your private Jellyfin playlist named “Library”. AnyList creates it if missing.</p>}
                         <p class="text-xs text-zinc-500">Changes sync automatically; {isStreamProvider ? "Push and Clear data are manual repair tools." : "Push is available for manual repair."}</p>
                         <div class="flex flex-wrap items-center gap-3">
                         <button type="button" data-action="push_upstream" data-conn-id={conn.id} data-conn-name={conn.name}
@@ -433,10 +436,11 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                     <div class="bg-zinc-950 rounded-xl p-4 space-y-3">
                       <p id="new-pull-heading" class="text-xs font-semibold uppercase tracking-wide text-zinc-500">Server → AnyList</p>
                       {[
-                        { id: "new-sync-collection", label: "Collection status", defaultOn: true },
+                        { id: "new-sync-favorites", label: "Favorites", defaultOn: false },
+                        { id: "new-sync-collection", label: "Library status", defaultOn: true },
                         { id: "new-sync-watched",    label: "Watched status",    defaultOn: true },
                         { id: "new-sync-ratings",    label: "Ratings",           defaultOn: true },
-                        { id: "new-sync-playback",   label: "Playback events",   defaultOn: true },
+                        { id: "new-sync-playback",   label: "Playback progress",   defaultOn: true },
                       ].map(({ id, label, defaultOn }) => (
                         <label class="new-provider-pref flex items-center gap-3 cursor-pointer group">
                           <input type="checkbox" id={id} class="w-4 h-4 rounded cursor-pointer" checked={defaultOn} />
@@ -447,6 +451,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                     <div class="bg-zinc-950 rounded-xl p-4 space-y-3">
                       <p id="new-push-heading" class="text-xs font-semibold uppercase tracking-wide text-zinc-500">AnyList → Server</p>
                       {[
+                        { id: "new-push-favorites", label: "Favorites" },
                         { id: "new-push-watched", label: "Watched status" },
                         { id: "new-push-ratings", label: "Ratings" },
                       ].map(({ id, label }) => (
@@ -457,7 +462,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       ))}
                       <label id="new-push-collection-row" class="hidden new-provider-pref flex items-center gap-3 cursor-pointer group">
                         <input type="checkbox" id="new-push-collection" class="w-4 h-4 rounded cursor-pointer" disabled />
-                        <span class="text-sm text-zinc-300 group-hover:text-zinc-100 transition-colors">Collection status</span>
+                        <span class="text-sm text-zinc-300 group-hover:text-zinc-100 transition-colors">Library status</span>
                       </label>
                       <label id="new-push-playback-row" class="hidden new-provider-pref flex items-center gap-3 cursor-pointer group">
                         <input type="checkbox" id="new-push-playback" class="w-4 h-4 rounded cursor-pointer" disabled />
@@ -576,9 +581,8 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       <div class="bg-zinc-950 rounded-xl p-4 space-y-3">
                         <p class="text-xs font-semibold uppercase tracking-wide text-zinc-500">Sync Preferences</p>
                         {[
-                          { key: "sync_collection", label: "Add to collection" },
                           { key: "sync_watched",    label: "Watch history" },
-                          { key: "sync_playback",   label: "Continue Watching" },
+                          { key: "sync_playback",   label: "Playback progress" },
                         ].map(({ key, label }) => (
                           <label class="flex items-center gap-3 cursor-pointer group">
                             <input type="checkbox" class="scrobble-pref-checkbox w-4 h-4 rounded cursor-pointer" data-conn-id={conn.id} data-pref={key} checked={!!conn[key as keyof typeof conn]} />
@@ -1021,12 +1025,12 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
 
   const streamPullPreferences = [
-    { key: 'sync_collection', label: 'Collection status' },
+    { key: 'sync_collection', label: 'Library status' },
     { key: 'sync_watched', label: 'Watched status' },
     { key: 'sync_playback', label: 'Playback progress' },
   ];
   const streamPushPreferences = [
-    { key: 'push_collection', label: 'Collection status' },
+    { key: 'push_collection', label: 'Library status' },
     { key: 'push_watched', label: 'Watched status' },
     { key: 'push_playback', label: 'Playback progress' },
   ];
@@ -1820,7 +1824,8 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             const card = document.querySelector(`[data-connection-id="${connId}"]`);
             const pushPrefLabels: Record<string, string> = {
               push_watched: 'watched status',
-              push_collection: 'collection status',
+              push_collection: 'library status',
+              push_favorites: 'favorites',
               push_ratings: 'ratings',
               push_playback: 'playback progress',
               plex_push_watchlist: 'watchlist',
@@ -1935,6 +1940,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               trakt_push_watched: 'watched history',
               trakt_push_ratings: 'ratings',
               trakt_push_collection: 'collection',
+              trakt_push_favorites: 'favorites',
               trakt_push_lists: 'lists',
             };
             const pushing: string[] = [];
@@ -2434,17 +2440,23 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       const syncRatings = document.getElementById('new-sync-ratings') as HTMLInputElement | null;
       const pushRatings = document.getElementById('new-push-ratings') as HTMLInputElement | null;
       const pushPlayback = document.querySelector<HTMLInputElement>('#new-push-playback');
-      pushPlayback?.closest('label')?.classList.toggle('hidden', !isCloud);
-      if (pushPlayback) pushPlayback.disabled = !isCloud;
-      const pushCollection = document.querySelector<HTMLInputElement>('#new-push-collection');
-      pushCollection?.closest('label')?.classList.toggle('hidden', !isCloud);
-      if (pushCollection) pushCollection.disabled = !isCloud;
+      const supportsLibrary = ['stremio','nuvio','jellyfin'].includes(type);
+      const supportsFavorites = ['stremio','jellyfin','emby'].includes(type);
+      for (const id of ['new-sync-favorites','new-push-favorites','new-sync-collection','new-push-collection']) {
+        const input = document.getElementById(id) as HTMLInputElement;
+        const enabled = id.endsWith('favorites') ? supportsFavorites : supportsLibrary;
+        input.disabled = !enabled;
+        input.closest('label')?.classList.toggle('hidden', !enabled);
+        const label = input.closest('label')?.querySelector('span');
+        if (label) label.textContent = id.endsWith('favorites') ? (isStremio ? 'Favorites (Love)' : 'Favorites')
+          : type === 'jellyfin' ? 'Library status (private “Library” playlist)' : 'Library status';
+      }
+      pushPlayback?.closest('label')?.classList.toggle('hidden', isArvio);
+      if (pushPlayback) pushPlayback.disabled = isArvio;
       for (const checkbox of [syncRatings, pushRatings]) {
         checkbox?.closest('label')?.classList.toggle('hidden', isCloud);
         if (checkbox) checkbox.disabled = isCloud;
       }
-      const playbackLabel = document.getElementById('new-sync-playback-label');
-      if (playbackLabel) playbackLabel.textContent = isCloud ? 'Playback progress' : 'Playback events';
       const pullHeading = document.getElementById('new-pull-heading');
       const pushHeading = document.getElementById('new-push-heading');
       const providerName = isArvio ? 'ARVIO' : isNuvio ? 'Nuvio' : isStremio ? 'Stremio' : 'Server';
@@ -2606,10 +2618,12 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                 code: link.code,
                 name,
                 sync_collection: (document.getElementById('new-sync-collection') as HTMLInputElement)?.checked ?? true,
-                sync_watched: (document.getElementById('new-sync-watched') as HTMLInputElement)?.checked ?? true,
+                sync_favorites: !!document.querySelector<HTMLInputElement>('#new-sync-favorites:enabled')?.checked,
+            sync_watched: (document.getElementById('new-sync-watched') as HTMLInputElement)?.checked ?? true,
                 sync_playback: (document.getElementById('new-sync-playback') as HTMLInputElement)?.checked ?? true,
                 push_collection: (document.querySelector<HTMLInputElement>('#new-push-collection'))?.checked ?? false,
-                push_watched: (document.getElementById('new-push-watched') as HTMLInputElement)?.checked ?? false,
+                push_favorites: !!document.querySelector<HTMLInputElement>('#new-push-favorites:enabled')?.checked,
+            push_watched: (document.getElementById('new-push-watched') as HTMLInputElement)?.checked ?? false,
                 push_playback: (document.querySelector<HTMLInputElement>('#new-push-playback'))?.checked ?? false,
               }),
             });
@@ -2781,12 +2795,14 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
           const body: Record<string, any> = {
             name, type, url: u, token: connectionToken,
             sync_collection: (document.getElementById('new-sync-collection') as HTMLInputElement)?.checked ?? true,
+            sync_favorites: !!document.querySelector<HTMLInputElement>('#new-sync-favorites:enabled')?.checked,
             sync_watched: (document.getElementById('new-sync-watched') as HTMLInputElement)?.checked ?? true,
             sync_ratings: type === 'nuvio' ? false : ((document.getElementById('new-sync-ratings') as HTMLInputElement)?.checked ?? true),
             sync_playback: (document.getElementById('new-sync-playback') as HTMLInputElement)?.checked ?? true,
+            push_favorites: !!document.querySelector<HTMLInputElement>('#new-push-favorites:enabled')?.checked,
             push_watched: (document.getElementById('new-push-watched') as HTMLInputElement)?.checked ?? false,
-            push_collection: type === 'nuvio' && ((document.querySelector<HTMLInputElement>('#new-push-collection'))?.checked ?? false),
-            push_playback: type === 'nuvio' && ((document.querySelector<HTMLInputElement>('#new-push-playback'))?.checked ?? false),
+            push_collection: ((document.querySelector<HTMLInputElement>('#new-push-collection'))?.checked ?? false),
+            push_playback: ((document.querySelector<HTMLInputElement>('#new-push-playback'))?.checked ?? false),
             push_ratings: type === 'nuvio' ? false : ((document.getElementById('new-push-ratings') as HTMLInputElement)?.checked ?? false),
           };
           if (type === 'plex') {

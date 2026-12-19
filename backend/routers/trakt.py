@@ -255,7 +255,7 @@ async def push_trakt(
     _require_trakt_config(settings)
     if not settings or not settings.trakt_access_token:
         raise HTTPException(status_code=400, detail="Trakt is not connected")
-    if not (settings.trakt_push_watched or settings.trakt_push_ratings
+    if not (settings.trakt_push_watched or settings.trakt_push_ratings or settings.trakt_push_favorites
             or settings.trakt_push_collection or settings.trakt_push_dropped):
         raise HTTPException(status_code=400, detail="Enable 'Scrob → Trakt' push flags first")
     await require_cloud_reconciliation(db, current_user.id, "trakt")

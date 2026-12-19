@@ -96,12 +96,12 @@ def window_card_overlays(query, user_id, scope, owner, *, library_rows=True):
         query = query.add_columns(((Media.media_type == MediaType.movie) & completed).label('movie_completed'))
     if owner:
         available = select(MediaServerConnection.id).where(MediaServerConnection.user_id == user_id,
-            MediaServerConnection.type.in_(('stremio', 'nuvio'))).exists()
+            MediaServerConnection.type.in_(('stremio', 'nuvio', 'jellyfin'))).exists()
         intent = select(StreamingLibraryIntent.desired).where(StreamingLibraryIntent.user_id == user_id,
             StreamingLibraryIntent.media_id == Media.id).scalar_subquery()
         observed = select(Collection.media_id).join(CollectionFile, CollectionFile.collection_id == Collection.id).where(
             Collection.user_id == user_id, Collection.media_id == Media.id,
-            CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)),
+            (CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)) | CollectionFile.library_member.is_(True)),
             CollectionFile.connection_id.is_not(None)).exists()
         query = query.add_columns(available.label('library_available'),
             case((and_(library_rows, available), func.coalesce(intent, observed)), else_=False).label('library_desired'))

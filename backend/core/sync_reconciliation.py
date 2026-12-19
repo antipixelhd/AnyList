@@ -90,6 +90,7 @@ class Reconciliation:
     started_at: datetime = field(default_factory=datetime.utcnow)
     collecting: bool = True
     ratings: dict[tuple[int, int | None], list[Observation]] = field(default_factory=dict)
+    favorites: dict[str, tuple[int, dict[int, dict | bool], bool]] = field(default_factory=dict)
     snapshots: list[dict] = field(default_factory=list)
     histories: list[dict] = field(default_factory=list)
     raw_progress: dict[int, list[Observation]] = field(default_factory=dict)
@@ -209,7 +210,8 @@ async def initialize(db, state):
     from models.streaming_library import StreamingLibraryIntent
     rows = (await db.execute(select(CollectionFile.connection_id, Collection.media_id)
         .join(Collection, Collection.id == CollectionFile.collection_id)
-        .where(Collection.user_id == state.user_id, CollectionFile.connection_id.isnot(None)))).all()
+        .where(Collection.user_id == state.user_id, CollectionFile.connection_id.isnot(None),
+               (CollectionFile.source.in_(("stremio", "nuvio")) | CollectionFile.library_member.is_(True))))).all()
     state.library_before = {(connection_id, media_id): True for connection_id, media_id in rows}
     state.library_local = {media_id: (True, None) for _, media_id in rows}
     from models.tracking import StreamBaseline
@@ -239,7 +241,7 @@ async def initialize(db, state):
 async def _review(db, state, media_id, category, decision, observations, *, season_number=None):
     from sqlalchemy import select
     from models.tracking import SyncReview
-    kind = {"rating": "rating_conflict", "library": "library_conflict",
+    kind = {"favorite": "favorite_conflict", "rating": "rating_conflict", "library": "library_conflict",
             "watched state": "watch_conflict", "progress": "progress_conflict"}.get(category, "conflict")
     review = (await db.execute(select(SyncReview).where(
         SyncReview.user_id == state.user_id, SyncReview.media_id == media_id,
@@ -348,6 +350,11 @@ async def _ratings(db, state, cycle):
     await db.commit()
 
 
+async def _favorites(db, state):
+    from core.favorite_sync import reconcile
+    await reconcile(db, state)
+
+
 class _ReconciliationSession:
     """Keep existing helper commit boundaries inside one account transaction."""
     def __init__(self, session):
@@ -411,6 +418,7 @@ async def _finalize(db, state, cycle):
     cycle.watched_exclusions.clear()
     cycle.new_ratings.clear()
     await _ratings(db, state, cycle)
+    await _favorites(db, state)
     from core.tracking_import import import_tracking_history
     added = set()
     await _watches(db, state, cycle)
@@ -698,14 +706,15 @@ async def _playback(db, state, cycle, added):
         if record:
             await _apply_playback(db, state, media_id, record, decision.changed_at)
             conn = await db.get(MediaServerConnection, connection_id)
-            if conn and conn.type == "arvio":
+            if conn and conn.type in ("arvio", "jellyfin", "emby", "plex"):
                 entry = entries.get(media_id)
                 if entry:
                     from core.status_provenance import mark_status_change
                     entry.status = "watching"
-                    mark_status_change(entry, f"arvio:{conn.id}", decision.changed_at or state.started_at)
+                    mark_status_change(entry, f"{conn.type}:{conn.id}", decision.changed_at or state.started_at)
                 if await approved_source(db, state.user_id, source_key(conn.type, conn.id)):
                     from core.stream_actions import queue_progress_update
+                    record["updated_at"] = decision.changed_at or state.started_at
                     await queue_progress_update(db, conn, await db.get(Media, media_id), record)
     if additional_offsets:
         await _remember_episode_offsets(db, state.user_id, additional_offsets)
@@ -764,13 +773,14 @@ async def _library(db, state, cycle):
     from models.streaming_library import StreamingLibraryIntent
     rows = (await db.execute(select(CollectionFile.connection_id, Collection.media_id)
         .join(Collection, Collection.id == CollectionFile.collection_id)
-        .where(Collection.user_id == state.user_id, CollectionFile.connection_id.isnot(None)))).all()
+        .where(Collection.user_id == state.user_id, CollectionFile.connection_id.isnot(None),
+               (CollectionFile.source.in_(("stremio", "nuvio")) | CollectionFile.library_member.is_(True))))).all()
     current = {(connection_id, media_id): True for connection_id, media_id in rows}
     changed = set(current) ^ set(state.library_before)
     grouped = {}
     for connection_id, media_id in changed:
         conn = await db.get(MediaServerConnection, connection_id)
-        if not conn or conn.type not in ("stremio", "nuvio") or not conn.sync_collection or conn.identity_version != state.connection_versions.get(conn.id):
+        if not conn or conn.type not in ("stremio", "nuvio", "jellyfin") or not conn.sync_collection or conn.identity_version != state.connection_versions.get(conn.id):
             continue
         baseline = await db.get(StreamBaseline, connection_id)
         # A removal is actionable only after a previous successful snapshot;
@@ -1174,7 +1184,7 @@ async def resolve_category_review(db, event, action):
                 media = await db.get(Media, event.media_id)
                 await queue_progress_update(db, SimpleNamespace(id=0, type="local", user_id=event.user_id), media, record)
         return False
-    if category not in {"library", "watched state", "progress"}:
+    if category not in {"library", "watched state", "progress", "favorite"}:
         return False
     if action not in {"confirm", "keep"}:
         from fastapi import HTTPException
@@ -1183,6 +1193,12 @@ async def resolve_category_review(db, event, action):
         from fastapi import HTTPException
         raise HTTPException(409, "This conflict has no observations; sync again")
     proposed = observations[0]["value"]
+    if category == "favorite":
+        from core.favorite_sync import set_local, local_edit, favorite_ids
+        desired = bool(proposed) if action == "confirm" else event.media_id in set(await db.scalars(favorite_ids(event.user_id)))
+        await set_local(db, event.user_id, event.media_id, desired)
+        await local_edit(db, event.user_id, event.media_id, desired)
+        return True
     if category == "library":
         from core.streaming_library import library_state, set_library_intent
         current = await library_state(db, event.user_id, event.media_id)

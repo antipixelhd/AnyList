@@ -82,14 +82,24 @@ async def person_game_roles(db, native):
     from models.game_mapping import GameMappingReference
 
     person = aliased(GameMappingReference)
-    titles = select(func.jsonb_array_elements_text(person.data['value']['game_ids'])).where(
-        person.native == native, person.generation.in_(fresh_principal_generation())).limit(100)
+    gen_id = await db.scalar(fresh_principal_generation().limit(1))
+    if not gen_id:
+        return set()
+    game_ids = await db.scalar(
+        select(person.data['value']['game_ids'])
+        .where(person.generation == gen_id, person.native == native)
+    )
+    if not isinstance(game_ids, list) or not game_ids:
+        return set()
+    titles = [str(title_id) for title_id in game_ids[:100] if isinstance(title_id, str) and title_id]
+    if not titles:
+        return set()
     games = verified_bindings(titles).subquery()
     principals = func.jsonb_path_query_array(GameMappingReference.data['value']['principals'],
         cast('$[*] ? (@.name.id == $person)', JSONPATH), func.jsonb_build_object('person', cast(native, Text)))
     rows = await db.scalars(select(principals).join(games, games.c.imdb_id == GameMappingReference.native)
         .join(CatalogueEntity, CatalogueEntity.id == games.c.work_id).where(
-            GameMappingReference.generation.in_(fresh_principal_generation()),
+            GameMappingReference.generation == gen_id,
             CatalogueEntity.attributes['game_class'].astext.in_(INDEPENDENT - {'port'}),
             CatalogueEntity.attributes['adult'].astext.is_distinct_from('true'),
             CatalogueEntity.attributes['mobile_only'].astext.is_distinct_from('true')))

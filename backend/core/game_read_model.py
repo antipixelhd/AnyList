@@ -197,7 +197,7 @@ def overview_query(include_viewer, include_quote, include_related):
     return query
 
 
-def attach_overview_read(query, work_id: int, viewer_id: int, country: str | None, *, include_related: bool):
+def attach_overview_read(query, work_id, viewer_id, country, *, include_related: bool, include_quote: bool | None = None):
     """Attach a warm game detail read onto an outer viewer-context query."""
     from core import game_activity, game_offers, game_tracking
     from core.game_imdb_enrichment import CREDIT_OBSERVATION
@@ -205,12 +205,17 @@ def attach_overview_read(query, work_id: int, viewer_id: int, country: str | Non
     from models import GlobalSettings, User, UserProfileData
     from models.game_mapping import GameMappingGeneration
 
-    detected_country = game_offers.country_code(country) if isinstance(country, str) else None
-    include_quote = country is None or detected_country is not None
+    is_parameterized = not isinstance(work_id, int)
+    if include_quote is None:
+        detected_country = game_offers.country_code(country) if isinstance(country, str) else None
+        include_quote = country is None or detected_country is not None
+        fallback_region = literal(detected_country or 'US')
+    else:
+        fallback_region = country if is_parameterized else literal((game_offers.country_code(country) if isinstance(country, str) else None) or 'US')
     games_allowed = func.coalesce(User.is_admin, false()) | func.coalesce(User.games_access, false())
     saved_country = case((UserProfileData.country.op('~')(r'^\s*[A-Za-z]{2}\s*$'),
                           func.upper(func.btrim(UserProfileData.country))))
-    region_expr = func.coalesce(saved_country, literal(detected_country or 'US'))
+    region_expr = func.coalesce(saved_country, fallback_region)
 
     title = CatalogueIdentity.namespace == 'imdb.title'
     proof = func.jsonb_build_object(*(item for field in DISPLAY_BINDING_FIELDS
@@ -243,14 +248,19 @@ def attach_overview_read(query, work_id: int, viewer_id: int, country: str | Non
         query = with_overview_quote(query, document, region_expr, correlate=(UserProfileData,))
         query = query.add_columns(region_expr.label('overview_quote_region_resolved'))
         names.extend(('app', *(col.key for col in game_offers.QUOTE_COLUMNS), 'quote_region'))
-    clock = utcnow()
-    query = with_overview_editions(query, document, clock=clock)
+    if is_parameterized:
+        query = with_overview_editions(query, document)
+        fresh_since = bindparam('overview_dataset_fresh_since', type_=DateTime())
+    else:
+        clock = utcnow()
+        query = with_overview_editions(query, document, clock=clock)
+        fresh_since = literal(clock - timedelta(days=2), type_=DateTime())
     names.extend(('overview_native', 'overview_editions'))
     observed_dataset = CatalogueEntity.game_refresh_observations[CREDIT_OBSERVATION]['dataset_generation'].astext
     dataset = select(GameMappingGeneration.id).where(
         GameMappingGeneration.id == observed_dataset,
         GameMappingGeneration.source == 'imdb', GameMappingGeneration.active.is_(True),
-        GameMappingGeneration.observed_at >= literal(clock - timedelta(days=2), type_=DateTime()),
+        GameMappingGeneration.observed_at >= fresh_since,
     ).correlate(CatalogueEntity).scalar_subquery()
     query = query.add_columns(
         case((and_(doc_ready, observed_dataset.is_not(None)), dataset)).label('overview_imdb_dataset'),
