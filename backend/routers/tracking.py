@@ -39,7 +39,12 @@ from schemas_contributors import (
 )
 
 from core.contributor_details import read_contributor_details
-from core.title_detail_reader import detail_seasons, read_title
+from core.title_detail_reader import (
+    attach_title_read as attach_title_read,
+    detail_seasons,
+    read_title,
+    unpack_attached_title as unpack_attached_title,
+)
 from core.tracking_access import catalog_access, profile_access, anime_is_visible, require_catalog_access
 
 router = APIRouter()
