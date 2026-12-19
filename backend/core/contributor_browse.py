@@ -3,9 +3,10 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Literal
 
-from sqlalchemy import Float, and_, case, cast, func, literal, or_, select
+from sqlalchemy import Float, and_, case, cast, func, literal, or_, select, text
 from sqlalchemy.orm import aliased
 
+from core.config import settings as app_settings
 from core.game_contributor_works import COMPANIES
 from core.game_types import INDEPENDENT
 from core.principal_credits import ROLE_GROUPS
@@ -108,7 +109,7 @@ async def browse_contributors(db, *, kind, domains, sort, page, day=None, job=No
     if not domains:
         return {'results': [], 'has_more': False}
     day = (day or datetime.now(timezone.utc).strftime('%m-%d')) if sort == 'birthdays' else None
-    key = (db.bind, kind, domains, sort, page, day, job, show_anime, hide_erotic)
+    key = (db.bind, app_settings.local_contributor_search_enabled, kind, domains, sort, page, day, job, show_anime, hide_erotic)
     cached = _pages.get(key)
     if cached is not None:
         return preview_page(cached) if preview else cached
@@ -117,7 +118,10 @@ async def browse_contributors(db, *, kind, domains, sort, page, day=None, job=No
         if cached is not None:
             return preview_page(cached) if preview else cached
         async with asyncio.timeout(5):
-            results = await ranked_page(db, kind, domains, sort, page, day, job, show_anime, hide_erotic)
+            if app_settings.local_contributor_search_enabled:
+                results = await local_ranked_page(db, kind, domains, sort, page, day, job, show_anime)
+            else:
+                results = await ranked_page(db, kind, domains, sort, page, day, job, show_anime, hide_erotic)
         _pages.set(key, results, 90)
         return preview_page(results) if preview else results
 
@@ -172,3 +176,136 @@ async def ranked_page(db, kind, domains, sort, page, day, job, show_anime, hide_
         'image': row.image_url, 'department': row.department,
         'domain': row.domain or (domains[0] if len(domains) == 1 else None)} for row in rows[:PAGE_SIZE]],
         'has_more': len(rows) > PAGE_SIZE}
+
+
+_LOCAL_POP_EXPR = {
+    True: (
+        "GREATEST("
+        "COALESCE(((r.facts->'actor+anime'->>4)::double precision), 0::double precision), "
+        "COALESCE(((r.facts->'staff+anime'->>4)::double precision), 0::double precision))"
+    ),
+    False: (
+        "GREATEST("
+        "COALESCE(((r.facts->'actor'->>4)::double precision), 0::double precision), "
+        "COALESCE(((r.facts->'staff'->>4)::double precision), 0::double precision))"
+    ),
+}
+
+
+def _local_job_clause(use_screen: bool, use_game: bool) -> str:
+    if use_screen and use_game:
+        source = "s.roles || s.game_roles"
+    elif use_game:
+        source = "s.game_roles"
+    else:
+        source = "s.roles"
+    return (
+        f"EXISTS (SELECT 1 FROM jsonb_array_elements({source}) AS pair "
+        f"WHERE replace(pair->>0, '_', ' ') = ANY(:job_roles) "
+        f"OR lower(replace(pair->>1, '_', ' ')) = ANY(:job_roles))"
+    )
+
+
+async def local_ranked_page(db, kind, domains, sort, page, day, job, show_anime):
+    """Serve staff and studio browse pages from indexed local contributor tables."""
+    offset = (page - 1) * PAGE_SIZE
+    limit = PAGE_SIZE + 1
+    has_screen = any(d in ('movie', 'series') for d in domains)
+    has_game = 'game' in domains
+    params: dict = {'offset': offset, 'limit': limit}
+    if job:
+        params['job_roles'] = list(JOBS[job])
+
+    if kind == 'staff':
+        pop_expr = _LOCAL_POP_EXPR[bool(show_anime)]
+        job_sql = f" AND {_local_job_clause(has_screen, has_game)}" if job else ""
+        if day:
+            params['day'] = day
+            if has_screen and has_game:
+                domain_sql = "(s.work_count > 0 OR s.game_work_count > 0)"
+            elif has_game:
+                domain_sql = "s.game_work_count > 0"
+            else:
+                domain_sql = "s.work_count > 0"
+            sql = f"""
+                SELECT e.id, e.name, e.image_url,
+                       CASE WHEN s.work_count = 0 AND s.game_work_count > 0 THEN 'game' ELSE NULL END AS domain,
+                       e.attributes->>'known_for_department' AS department
+                FROM catalogue_entities e
+                JOIN catalogue_contributor_search s ON s.entity_id = e.id AND s.kind = 'person'
+                LEFT JOIN contributor_rank r ON r.entity_id = e.id
+                WHERE e.kind = 'person'
+                  AND e.canonical_person_id IS NULL
+                  AND (e.attributes->>'birthday') ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$'
+                  AND right(e.attributes->>'birthday', 5) = :day
+                  AND {domain_sql}{job_sql}
+                ORDER BY NULLIF({pop_expr}, 0) DESC NULLS LAST, lower(e.name), e.id
+                OFFSET :offset LIMIT :limit
+            """
+        elif has_game and not has_screen:
+            sql = f"""
+                SELECT s.entity_id AS id, s.name, s.image_url,
+                       'game' AS domain,
+                       e.attributes->>'known_for_department' AS department
+                FROM catalogue_contributor_search s
+                JOIN catalogue_entities e ON e.id = s.entity_id
+                WHERE s.kind = 'person' AND s.game_work_count > 0{job_sql}
+                ORDER BY s.game_work_count DESC, lower(s.name), s.entity_id
+                OFFSET :offset LIMIT :limit
+            """
+        else:
+            domain_sql = "(s.work_count > 0 OR s.game_work_count > 0)" if has_game else "s.work_count > 0"
+            sql = f"""
+                SELECT s.entity_id AS id, s.name, s.image_url,
+                       CASE WHEN s.work_count = 0 AND s.game_work_count > 0 THEN 'game' ELSE NULL END AS domain,
+                       e.attributes->>'known_for_department' AS department
+                FROM contributor_rank r
+                JOIN catalogue_contributor_search s ON s.entity_id = r.entity_id AND s.kind = 'person'
+                JOIN catalogue_entities e ON e.id = s.entity_id
+                WHERE ({pop_expr}) > 0::double precision
+                  AND {domain_sql}{job_sql}
+                ORDER BY ({pop_expr}) DESC, r.entity_id
+                OFFSET :offset LIMIT :limit
+            """
+    else:
+        tab_join = ""
+        tab_where = ""
+        if domains == ('movie',):
+            tab_join = "JOIN contributor_tab_index ti ON ti.entity_id = s.entity_id"
+            tab_where = " AND ti.movie"
+        elif domains == ('series',):
+            tab_join = "JOIN contributor_tab_index ti ON ti.entity_id = s.entity_id"
+            tab_where = " AND ti.series"
+
+        if has_screen and has_game:
+            domain_sql = "(s.work_count > 0 OR s.game_work_count > 0)"
+            order_sql = "(s.work_count + s.game_work_count) DESC, lower(s.name), s.entity_id" if sort == 'credits' else "lower(s.name), s.entity_id"
+        elif has_game:
+            domain_sql = "s.game_work_count > 0"
+            order_sql = "s.game_work_count DESC, lower(s.name), s.entity_id" if sort == 'credits' else "lower(s.name), s.entity_id"
+        else:
+            domain_sql = "s.work_count > 0"
+            order_sql = "s.work_count DESC, lower(s.name), s.entity_id" if sort == 'credits' else "lower(s.name), s.entity_id"
+
+        sql = f"""
+            SELECT s.entity_id AS id, s.name, s.image_url,
+                   CASE WHEN s.work_count = 0 AND s.game_work_count > 0 THEN 'game' ELSE NULL END AS domain,
+                   NULL AS department
+            FROM catalogue_contributor_search s
+            {tab_join}
+            WHERE s.kind = 'organization' AND {domain_sql}{tab_where}
+            ORDER BY {order_sql}
+            OFFSET :offset LIMIT :limit
+        """
+
+    rows = (await db.execute(text(sql), params)).all()
+    return {
+        'results': [{
+            'key': f'catalogue:{row.id}',
+            'name': studio_name(row.name) if kind == 'studio' else row.name,
+            'image': row.image_url,
+            'department': row.department,
+            'domain': row.domain or (domains[0] if len(domains) == 1 else None),
+        } for row in rows[:PAGE_SIZE]],
+        'has_more': len(rows) > PAGE_SIZE,
+    }

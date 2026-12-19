@@ -16,9 +16,9 @@ const RESULT_CATEGORIES = [
   [10763, 'News'], [10766, 'Soap operas'], [10770, 'TV movies'], [10402, 'Music'],
 ] as const;
 const GAME_AI_FILTERS = [
-  ['hide_ai_artwork', 'Hide AI-generated artwork'],
-  ['hide_ai_voices', 'Hide AI-generated voices'],
-  ['hide_ai_music', 'Hide AI-generated music'],
+  ['hide_ai_artwork', 'Hide AI-generated artwork', 'Exclude games tagged with AI-generated visual art from discovery.'],
+  ['hide_ai_voices', 'Hide AI-generated voices', 'Exclude games tagged with AI-generated voice acting from discovery.'],
+  ['hide_ai_music', 'Hide AI-generated music', 'Exclude games tagged with AI-generated soundtracks from discovery.'],
 ] as const;
 const { token } = Astro.locals;
 const [profileData, me, trackingPrefs, notificationPrefs] = await Promise.all([
@@ -183,7 +183,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       <section class="lists-preview-card" aria-label="Live preview of list and navigation settings">
         <div class="lists-preview-head">
           <div class="lists-preview-title">
-            <span class="lists-preview-dot" aria-hidden="true"></span>
+            <Icon name="eye" />
             <strong>Live preview</strong>
           </div>
           <span class="lists-preview-caption">Updates instantly as you change settings below</span>
@@ -315,6 +315,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
                 <span class="lists-sort-option-top">
                   <Icon name={iconName} />
                   <strong>{label}</strong>
+                  <span class="lists-sort-option-check" aria-hidden="true"><Icon name="check" /></span>
                 </span>
                 <small>{hint}</small>
               </button>
@@ -343,11 +344,14 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           >
             <div class="lists-mode-top">
               <span class="lists-mode-title">
-                <Icon name="circle-check" />
+                <span class="lists-icon-tile" aria-hidden="true"><Icon name="circle-check" /></span>
                 <strong>Conservative</strong>
                 <span class="lists-badge">Recommended</span>
               </span>
-              <span class="lists-radio-indicator" aria-hidden="true"></span>
+              <span class="lists-mode-state" aria-hidden="true">
+                <span class="lists-mode-state-idle">Select</span>
+                <span class="lists-mode-state-active"><Icon name="check" />Active</span>
+              </span>
             </div>
             <p>Waits for at least one completed episode before adding a series to Watching. Keeps quick previews and accidental plays off your list.</p>
           </button>
@@ -360,10 +364,13 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           >
             <div class="lists-mode-top">
               <span class="lists-mode-title">
-                <Icon name="play" />
+                <span class="lists-icon-tile" aria-hidden="true"><Icon name="play" /></span>
                 <strong>Immediate</strong>
               </span>
-              <span class="lists-radio-indicator" aria-hidden="true"></span>
+              <span class="lists-mode-state" aria-hidden="true">
+                <span class="lists-mode-state-idle">Select</span>
+                <span class="lists-mode-state-active"><Icon name="check" />Active</span>
+              </span>
             </div>
             <p>Adds a movie or series to Watching the moment playback progress arrives from a connected player.</p>
           </button>
@@ -378,19 +385,23 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           <h2 class="section-headline">Sync reviews</h2>
           <p class="setting-description">Nuvio can report two different resume positions for the same title. When enabled, AnyList keeps the incoming position and skips the review prompt for that conflict.</p>
         </div>
-        <label class="setting-switch-row" for="auto-approve-uncertain-resume">
-          <span><strong>Accept unresolved resume conflicts automatically</strong></span>
-          <input id="auto-approve-uncertain-resume" type="checkbox" checked={notificationPrefs?.auto_approve_uncertain_resume} />
-        </label>
+        <div class="settings-rows-panel">
+          <label class="setting-switch-row settings-row-item" for="auto-approve-uncertain-resume">
+            <span><strong>Accept unresolved resume conflicts automatically</strong></span>
+            <input id="auto-approve-uncertain-resume" type="checkbox" checked={notificationPrefs?.auto_approve_uncertain_resume} />
+          </label>
+        </div>
       </section>
       <!-- Device notifications -->
       <section>
         <div class="mb-4 border-b border-zinc-800 pb-2">
           <h2 class="section-headline">Device notifications</h2>
         </div>
-        <div class="setting-switch-row push-notification-setting">
-          <span><strong>Remind me to rate completed movies and series</strong></span>
-          <button id="push-notifications-toggle" type="button" class="button-secondary">Checking…</button>
+        <div class="settings-rows-panel">
+          <div class="setting-switch-row settings-row-item push-notification-setting">
+            <span><strong>Remind me to rate completed movies and series</strong></span>
+            <button id="push-notifications-toggle" type="button" class="button-secondary">Checking…</button>
+          </div>
         </div>
         <p id="push-notifications-status" class="settings-notice" role="status" hidden></p>
       </section>
@@ -443,12 +454,12 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
                 <button
                   id="backfill-cancel-btn"
                   type="button"
-                  class="hidden px-3 py-1.5 text-sm bg-zinc-800 hover:bg-red-900/60 text-zinc-400 hover:text-red-400 rounded-lg transition-colors cursor-pointer"
+                  class="hidden button-danger button-compact"
                 >Cancel</button>
                 <button
                   id="backfill-btn"
                   type="button"
-                  class="px-3 py-1.5 text-sm bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg transition-colors cursor-pointer"
+                  class="button-primary button-compact"
                 >Start</button>
               </div>
             </div>
@@ -466,46 +477,80 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       </section>
 
       <section>
-        <div class="setting-label-line mb-4 border-b border-zinc-800 pb-2"><h2 class="section-headline">Seasons</h2></div>
-        <label class="setting-switch-row" for="remove-specials-seasons">
-          <span><strong>Hide specials seasons</strong></span>
-          <input id="remove-specials-seasons" type="checkbox" checked={trackingPrefs.remove_specials_seasons !== false} />
-        </label>
-      </section>
-      <section>
-        <h2 class="section-headline mb-4 border-b border-zinc-800 pb-2">Results filters</h2>
-        <label class="setting-switch-row" for="hide-erotic-games">
-          <span><strong title="Mature age ratings remain visible.">Hide erotic games</strong></span>
-          <input id="hide-erotic-games" type="checkbox" checked={trackingPrefs.hide_erotic_games !== false}/>
-        </label>
-        <div class="settings-field-grid">
-        <div class="space-y-2">
-          <div class="setting-label-line"><label for="minimum_movie_runtime" class="block text-sm font-medium text-zinc-400">Minimum movie runtime (minutes)</label></div>
-          <input id="minimum_movie_runtime" name="minimum_movie_runtime" type="number" min="0" max="1440" step="1" value={prefs.minimum_movie_runtime} class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:bg-zinc-800 transition-colors" />
+        <div class="setting-section-heading">
+          <h2 class="section-headline">Movies &amp; Series filters</h2>
+          <p class="setting-description">Control how seasons, re-releases, runtimes, and categories appear in browse results and recommendations.</p>
         </div>
+        <div class="settings-rows-panel">
+          <label class="setting-switch-row settings-row-item" for="remove-specials-seasons">
+            <span>
+              <strong>Hide specials seasons</strong>
+              <small>Omit Season 0 specials from series episode lists and progress counts.</small>
+            </span>
+            <input id="remove-specials-seasons" type="checkbox" checked={trackingPrefs.remove_specials_seasons !== false} />
+          </label>
+          <label class="setting-switch-row settings-row-item" for="include-rereleases">
+            <span>
+              <strong>Show country-specific re-releases for movies</strong>
+              <small>Include regional theatrical re-releases alongside premiere dates in your timeline.</small>
+            </span>
+            <input id="include-rereleases" type="checkbox" checked={trackingPrefs.include_rereleases === true} />
+          </label>
+          <div class="settings-row-item settings-inline-number-row">
+            <span>
+              <label for="minimum_movie_runtime"><strong>Minimum movie runtime</strong></label>
+              <small>Filter out short films below this duration in browse and search results.</small>
+            </span>
+            <div class="settings-number-unit">
+              <input id="minimum_movie_runtime" name="minimum_movie_runtime" type="number" min="0" max="1440" step="1" value={prefs.minimum_movie_runtime} />
+              <span>min</span>
+            </div>
+          </div>
         </div>
-        <label class="setting-switch-row" for="include-rereleases">
-          <span><strong>Show country-specific re-releases for movies</strong></span>
-          <input id="include-rereleases" type="checkbox" checked={trackingPrefs.include_rereleases === true} />
-        </label>
-        <fieldset id="excluded_categories" class="settings-category-exclusions mt-6 space-y-3">
-          <legend class="text-sm font-semibold text-zinc-200">Exclude categories</legend>
-          <p class="setting-description">Excluded categories stay out of browse results and recommendations.</p>
+        <fieldset id="excluded_categories" class="settings-category-exclusions settings-subsection">
+          <div class="settings-subsection-head">
+            <legend class="settings-subsection-title">Exclude categories</legend>
+            <p class="setting-description">Categories marked in red are hidden from browse results and recommendations. Click a category to toggle.</p>
+          </div>
           <div class="settings-category-toggles">
-            {RESULT_CATEGORIES.map(([id, label]) => <button type="button" class="settings-category-toggle" data-excluded-category={id} aria-pressed={prefs.excluded_categories?.includes(id) ?? false}><span>{label}</span><span class="settings-category-toggle-state" aria-hidden="true"></span></button>)}
+            {RESULT_CATEGORIES.map(([id, label]) => (
+              <button
+                type="button"
+                class="settings-category-toggle"
+                data-excluded-category={id}
+                aria-pressed={prefs.excluded_categories?.includes(id) ?? false}
+              >
+                <span class="settings-category-icon settings-category-icon-included" aria-hidden="true"><Icon name="eye" /></span>
+                <span class="settings-category-icon settings-category-icon-excluded" aria-hidden="true"><Icon name="eye-slash" /></span>
+                <span>{label}</span>
+              </button>
+            ))}
           </div>
         </fieldset>
-
       </section>
       <section>
         <div class="setting-section-heading">
           <h2 class="section-headline">Games Browse</h2>
           <p class="setting-description">AnyList uses shared quality thresholds for game discovery so browse results stay consistent and fast.</p>
         </div>
-        {GAME_AI_FILTERS.map(([key,label])=><label class="setting-switch-row" for={key}>
-          <span><strong>{label}</strong></span>
-          <input id={key} data-game-browse-preference type="checkbox" checked={trackingPrefs[key] === true}/>
-        </label>)}
+        <div class="settings-rows-panel">
+          <label class="setting-switch-row settings-row-item" for="hide-erotic-games">
+            <span>
+              <strong title="Mature age ratings remain visible.">Hide erotic games</strong>
+              <small>Filter out explicit adult games while keeping standard Mature-rated titles visible.</small>
+            </span>
+            <input id="hide-erotic-games" type="checkbox" checked={trackingPrefs.hide_erotic_games !== false}/>
+          </label>
+          {GAME_AI_FILTERS.map(([key, label, desc]) => (
+            <label class="setting-switch-row settings-row-item" for={key}>
+              <span>
+                <strong>{label}</strong>
+                <small>{desc}</small>
+              </span>
+              <input id={key} data-game-browse-preference type="checkbox" checked={trackingPrefs[key] === true}/>
+            </label>
+          ))}
+        </div>
       </section>
       <StatisticsRefresh />
     </div>}
