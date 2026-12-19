@@ -25,7 +25,8 @@ async def fill_document(db, document, provider, *, credit_groups=None):
 
     from core.catalogue_batch import DocumentEntities, bounded_scalars
     entities = DocumentEntities(db, provider)
-    work_values = await prepare_values(db, doc['work'], provider)
+    work_values = await catalogue.screen_work_identities(db, doc['work'], provider)
+    work_values = await prepare_values(db, work_values, provider)
     doc['work'] = work_values
     work = await catalogue.upsert_entity(db, work_values, provider)
     existing = {c.source_key: c for c in await bounded_scalars(db,select(CatalogueCredit).where(
@@ -60,7 +61,7 @@ async def fill_document(db, document, provider, *, credit_groups=None):
         await entities.get(credit['contributor'], additive=True)
     doc['credits'] = new_credits
     doc['coverage'] = {**doc.get('coverage', {}), 'credits_complete': False}
-    for field in ('characters', 'editions', 'releases', 'relationships', 'performances'):
+    for field in ('characters', 'editions', 'releases', 'relationships', 'performances', 'performance_keys_complete', 'retired_credit_keys'):
         if field in doc:
             doc[field] = []
     return await catalogue.ingest_document(db, doc, provider, entities=entities, project_screen_roles=reproject)

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
+import {profilePanelKey} from '../src/lib/profile-panel.ts';
 
 const component = readFileSync(new URL('../src/components/ReloadScrollRestoration.astro', import.meta.url), 'utf8');
 const script = component.match(/<script is:inline>([\s\S]*?)<\/script>/)[1];
@@ -133,6 +135,101 @@ test('list landing does not override hard reload or back/forward positions', () 
       window: { scrollY: 0, scrollTo: (...args) => calls.push(args) } });
     assert.equal(calls.length, Number(shouldAlign), `${type}, state: ${JSON.stringify(state)}`);
   }
+});
+
+test('routed profile tabs animate only switched content and preserve horizontal tab position', () => {
+  const runtime = readFileSync(new URL('../src/components/NavigationRuntime.astro', import.meta.url), 'utf8');
+  const before = runtime.slice(runtime.indexOf("    document.addEventListener('astro:before-swap'"), runtime.indexOf("    document.addEventListener('astro:after-swap'"));
+  const after = runtime.slice(runtime.indexOf("    document.addEventListener('astro:after-swap'"), runtime.indexOf("    document.addEventListener('astro:page-load'"));
+  const handlers = new Map();
+  const source = { querySelectorAll:()=>['','/favorites','/series'].map(path=>({href:'https://anylist.test/user/alex'+path})), dataset: { profileBase: '/user/alex' }, getBoundingClientRect: () => ({ top: 105 }), scrollLeft: 46 };
+  const incoming = { dataset: { profileBase: '/user/alex' }, getBoundingClientRect: () => ({ top: 330 }), scrollLeft: 0 };
+  const content = {}, rows = {}, outgoing = {old:true};
+  const main = { querySelector: () => detail };
+  const scrolls = [], reveals = [];
+  let detail = null;
+  const context = {
+    profilePanelKey,settleProfileTab:(element,previous)=>reveals.push([element,'profile-tab',previous]),
+    pageEntrance: new AbortController().signal, profileTabPosition: undefined, detailLayoutTop: undefined,
+    clearNavigationFeedback: undefined, prepareDetailResolution() {}, currentUser: () => 'alex',
+    state: { alignListLanding: true },
+    document: {
+      body: { hasAttribute: () => false },
+      addEventListener: (name, callback) => handlers.set(name, callback),
+      querySelector: selector => new Map([
+        ['.profile-tabs', incoming], ['#content, #settings-content', main],
+        ['#content > [data-profile-tab-content], #content > .list-shell', context.document.body.hasAttribute('data-list-landing')?rows:content],
+        ['[data-profile-panels] > [data-profile-url]:not([data-profile-preparing]), #content > [data-profile-tab-content], #content > .list-shell', outgoing],
+      ]).get(selector) ?? null,
+      querySelectorAll: selector => new Map([
+        ['#content > [data-profile-tab-content]', [content]], ['.entry-table [data-list-window]', [rows]],
+      ]).get(selector) ?? [],
+    },
+    window: { scrollY: 0, scrollTo: (...coordinates) => scrolls.push(coordinates) },
+    settleNavigationContent: (element, kind, _signal, offset) => reveals.push([element, kind, offset]),
+  };
+  runInNewContext(stripTypeScriptTypes(before + after), context);
+  const beforeSwap = (event) => handlers.get('astro:before-swap')({from:new URL('https://anylist.test/user/alex'),...event, signal:{aborted:true}});
+  beforeSwap({sourceElement: {closest: () => source}, newDocument: {querySelector: () => incoming}, to: new URL('https://anylist.test/user/alex/favorites')});
+  handlers.get('astro:after-swap')();
+  assert.deepEqual(scrolls, [[0, 0]]);
+  assert.equal(incoming.scrollLeft, 46);
+  assert.deepEqual(reveals, [[content, 'profile-tab', outgoing]]);
+
+  beforeSwap({sourceElement: {closest: () => source}, newDocument: {querySelector: () => incoming}, to: new URL('https://anylist.test/user/alex')});
+  handlers.get('astro:after-swap')();
+  assert.equal(scrolls.length, 1, 'a history traversal keeps the router position');
+  assert.equal(reveals.length, 1, 'a history traversal does not replay the fade');
+
+  context.pageEntrance = new AbortController().signal;
+  beforeSwap({newDocument: {}, to: new URL('https://anylist.test/browse')});
+  handlers.get('astro:after-swap')();
+  assert.deepEqual(reveals[1], [main, 'page', 0], 'a main page settles without moving the whole surface');
+
+  detail = { querySelector: () => null };
+  context.pageEntrance = new AbortController().signal;
+  beforeSwap({newDocument: {}, to: new URL('https://anylist.test/title/1')});
+  handlers.get('astro:after-swap')();
+  assert.equal(reveals.length, 2, 'a detail arrives at its final position without a second panel entrance');
+
+  context.document.body.hasAttribute = name => name === 'data-list-landing';
+  main.querySelector = selector => selector.includes('.profile-tabs') ? incoming : null;
+  context.pageEntrance = new AbortController().signal;
+  beforeSwap({newDocument: {}, to: new URL('https://anylist.test/user/alex/movies')});
+  handlers.get('astro:after-swap')();
+  assert.equal(reveals.length, 2, 'a direct list visit stays still');
+  context.pageEntrance = new AbortController().signal;
+  beforeSwap({sourceElement: {closest: () => source}, newDocument: {querySelector: () => incoming}, to: new URL('https://anylist.test/user/alex/series')});
+  handlers.get('astro:after-swap')();
+  assert.deepEqual(reveals[2], [rows, 'profile-tab', outgoing]);
+});
+
+test('router scrollend saves finish before idle restoration without overriding a pending traversal', () => {
+  const documentEvents = new Map(), windowEvents = new Map(), settledTasks = [];
+  const state = { index: 4, scrollX: 0, scrollY: 900 };
+  const history = { state, scrollRestoration: 'manual' };
+  const context = contextFor(history, [{ type: 'navigate' }]);
+  context.setTimeout = callback => settledTasks.push(callback);
+  context.document.addEventListener = (event, handler) => documentEvents.set(event, handler);
+  context.window.addEventListener = (event, handler) => windowEvents.set(event, handler);
+  runInNewContext(script, context);
+  documentEvents.get('astro:page-load')();
+  windowEvents.get('scrollend')();
+  // Astro may register its scrollend listener after the inline initializer.
+  history.scrollRestoration = 'manual'; state.scrollY = 1100;
+  settledTasks.shift()();
+  assert.equal(history.scrollRestoration, 'auto');
+  assert.equal(history.state, state); assert.equal(history.state.scrollY, 1100);
+  windowEvents.get('scrollend')();
+  documentEvents.get('astro:before-preparation')();
+  settledTasks.shift()();
+  assert.equal(history.scrollRestoration, 'manual');
+  windowEvents.get('scrollend')(); settledTasks.shift()();
+  assert.equal(history.scrollRestoration, 'manual');
+  documentEvents.get('astro:page-load')();
+  assert.equal(history.scrollRestoration, 'auto');
+  windowEvents.get('scrollend')(); windowEvents.get('popstate')(); settledTasks.shift()();
+  assert.equal(history.scrollRestoration, 'manual');
 });
 
 test('shared layouts preload the same primary typefaces without route-specific exceptions', () => {

@@ -10,29 +10,31 @@ let sequence = 0;
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const arrows = createDropdownArrowMotion((arrow, values, timing) => animate(arrow, values, timing), reduced);
 
-function stop(element: HTMLElement) {
+function stop(element: HTMLElement, immediate = false) {
   const control = running.get(element);
-  if (element.getClientRects().length) control?.stop();
+  if (!immediate && element.getClientRects().length) control?.stop();
   else control?.cancel();
   running.delete(element);
   element.style.removeProperty('opacity');
   element.style.removeProperty('transform');
 }
 
-function play(element: HTMLElement, entering: boolean, distance: number, dropdown = false) {
+function play(element: HTMLElement, entering: boolean, distance: number, dropdown = false, startOpacity = 0) {
   stop(element);
-  const fading = element.hasAttribute('data-motion-fade');
-  const timing = dropdown ? dropdownTiming(entering, fading) : {
+  const profileEditor = entering && element.hasAttribute('data-profile-list-editor');
+  const fading = !profileEditor && element.hasAttribute('data-motion-fade');
+  const dropdownTransition = dropdown ? dropdownTiming(entering, fading) : undefined;
+  const timing = dropdownTransition ?? (profileEditor ? { duration: .25, ease: 'easeInOut' as const } : {
     duration: fading ? (entering ? .16 : .1) : (entering ? .18 : .12),
     ease: entering ? [0.2, 0.7, 0.2, 1] as [number, number, number, number] : 'easeIn' as const,
-  };
-  if (dropdown) arrows.play(element, entering, timing);
+  });
+  if (dropdownTransition) arrows.play(element, entering, dropdownTransition);
   if (reduced()) return null;
   const control = animate(element, {
-    opacity: entering ? [0, 1] : [1, 0],
+    opacity: entering ? [profileEditor ? .72 : startOpacity, 1] : [1, 0],
     ...(!fading ? {
       transform: entering
-        ? [`translateY(${distance}px) scale(.99)`, 'translateY(0) scale(1)']
+        ? [profileEditor ? 'scale(.98)' : `translateY(${distance}px) scale(.99)`, 'translateY(0) scale(1)']
         : ['translateY(0) scale(1)', `translateY(${Math.max(2, distance / 2)}px) scale(.995)`],
     } : {}),
   }, timing);
@@ -64,7 +66,7 @@ export function showDialog(dialog: HTMLDialogElement) {
     });
   }
   if (!dialog.open) dialog.showModal();
-  play(dialog, true, 8);
+  return play(dialog, true, 5, false, .85);
 }
 
 export async function closeDialog(dialog: HTMLDialogElement, returnValue?: string) {
@@ -175,5 +177,12 @@ export function cancelUiMotion(root?: HTMLElement) {
   arrows.cancel(root);
   for (const element of running.keys()) {
     if (!root || root.contains(element)) stop(element);
+  }
+}
+
+export function cancelUiMotionImmediately(root: HTMLElement) {
+  arrows.cancel(root);
+  for (const element of running.keys()) {
+    if (root.contains(element)) stop(element, true);
   }
 }

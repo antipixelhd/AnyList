@@ -7,19 +7,12 @@ from unittest.mock import AsyncMock, patch
 os.environ.setdefault('SECRET_KEY', 'discovery-tests-only')
 os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://test:test@localhost/test')
 
-from core.discovery_policy import DiscoveryPolicy, tuning
+from core.discovery_policy import DiscoveryPolicy, screen_thresholds
 from core.release_events import events, future, window
 from core import chronological_discovery as discovery
 
 
 class PolicyTests(unittest.TestCase):
-    def test_surface_and_kind_tuning_are_independent_and_zero_disables(self):
-        preferences = {'discovery_tuning': {'newest': {'movie': {'min_votes': 10, 'min_popularity': 30}}}}
-        self.assertEqual(tuning(preferences, 'movie', 'newest'), DiscoveryPolicy(10, 25))
-        self.assertEqual(tuning(preferences, 'series', 'newest'), DiscoveryPolicy(250, 25))
-        self.assertEqual(tuning(preferences, 'movie', 'search', 250), DiscoveryPolicy(250, 25))
-        self.assertEqual(tuning({'minimum_popularity': 0}, 'movie', 'upcoming', 0), DiscoveryPolicy())
-
     def test_votes_or_popularity_qualify_inclusive_boundaries_and_disabled_thresholds(self):
         policy = DiscoveryPolicy(250, 25)
         for item in ({'vote_count': 250, 'popularity': 1}, {'vote_count': 0, 'popularity': 25},
@@ -34,13 +27,12 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(policy.could_accept({'popularity': 1}))
         self.assertFalse(policy.could_accept({'vote_count': 249, 'popularity': 1}))
 
-    def test_account_popularity_applies_to_search_and_browse_and_zero_disables(self):
-        for kind in ('movie', 'series'):
-            for surface in ('search', 'newest', 'upcoming', 'popular', 'score'):
-                self.assertEqual(tuning({}, kind, surface).min_popularity, 25)
-                self.assertEqual(tuning({'minimum_popularity': 30}, kind, surface).min_popularity, 30)
-                self.assertEqual(tuning({'minimum_popularity': 0}, kind, surface).min_popularity, 0)
-                self.assertEqual(tuning({}, kind, surface).min_votes, 250)
+    def test_upcoming_skips_fixed_screen_thresholds(self):
+        for surface in ('search', 'newest', 'popular', 'score'):
+            self.assertEqual(DiscoveryPolicy(**screen_thresholds(surface)),
+                             DiscoveryPolicy(250, 14 if surface == 'search' else 25))
+            self.assertEqual(DiscoveryPolicy(**screen_thresholds(surface, unfiltered=True)), DiscoveryPolicy())
+        self.assertTrue(DiscoveryPolicy(**screen_thresholds('upcoming')).accepts({}))
 
     def test_provider_counts_missing_values_and_popularity_thresholds(self):
         self.assertFalse(DiscoveryPolicy(250).accepts({'imdb_votes': 100_000, 'vote_count': 249}))
@@ -128,14 +120,19 @@ class ChronologicalTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(discovery.audience_relevant({'popularity': 27, 'original_language': 'de', 'origin_country': ['DE']}, 'DE'))
 
     async def test_upcoming_returns_sorted_before_paging_and_reuses_snapshot(self):
-        async def provider(url, *, headers, params):
+        async def provider(url, *, headers, params, cache_ttl=None):
             if '/discover/' in url:
                 self.assertTrue('first_air_date.gte' in params or 'air_date.gte' in params)
                 self.assertEqual(params['sort_by'], 'popularity.desc')
-                return {'total_pages': 1, 'results': [{'id': 1, 'name': 'Later', 'popularity': 90}, {'id': 2, 'name': 'Earlier', 'popularity': 80}]}
+                return {'total_pages': 1, 'results': [
+                    {'id': 1, 'name': 'Later', 'popularity': 90},
+                    {'id': 2, 'name': 'Earlier', 'popularity': 80},
+                    {'id': 91555, 'name': 'All Elite Wrestling: Dynamite', 'popularity': 90},
+                ]}
             identifier = int(url.rsplit('/', 1)[1])
+            self.assertNotEqual(identifier, 91555)
             return {'id': identifier, 'name': 'Later' if identifier == 1 else 'Earlier', 'popularity': 90,
-                'first_air_date': '2020-01-01', 'seasons': [{'season_number': 2, 'air_date': '2099-03-01' if identifier == 1 else '2099-02-01'}]}
+                'first_air_date': '2020-01-01', 'networks': [{'origin_country': 'DE'}], 'seasons': [{'season_number': 2, 'air_date': '2099-03-01' if identifier == 1 else '2099-02-01'}]}
         with patch('core.tmdb._get', AsyncMock(side_effect=provider)) as fetch:
             first, rows = await discovery.page('series', 'fixture', self.filters, size=1)
             second, later = await discovery.page('series', 'fixture', self.filters, offset=first['scan_next'], size=1)
@@ -155,7 +152,7 @@ class ChronologicalTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(data['has_more'])
 
     async def test_show_all_cannot_displace_curated_candidates_at_provider_budget_boundary(self):
-        async def provider(url, *, headers, params):
+        async def provider(url, *, headers, params, cache_ttl=None):
             if '/discover/' in url:
                 self.assertNotIn('without_genres', params)
                 self.assertNotIn('vote_count.gte', params)
@@ -167,6 +164,7 @@ class ChronologicalTests(unittest.IsolatedAsyncioTestCase):
             return {'id': identifier, 'title': 'Known' if identifier == 1 else 'Obscure reality',
                 'release_date': '2099-01-01', 'popularity': 80 if identifier == 1 else 1,
                 'vote_count': 300 if identifier == 1 else 0,
+                'release_dates': {'results': [{'iso_3166_1': 'DE', 'release_dates': [{'type': 3, 'release_date': '2099-01-01'}]}]},
                 'genres': [{'id': 18 if identifier == 1 else 10764}]}
         curated = {**self.filters, 'min_votes': 250, 'min_runtime': 30, 'excluded_genres': [10764]}
         broadened = {**curated, 'min_votes': 0, 'min_popularity': 0, 'min_runtime': 0,
@@ -179,7 +177,7 @@ class ChronologicalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unfiltered_preserves_explicit_genre_provider_and_country_cinema(self):
         filters = {**self.filters, 'min_popularity': 0, 'audience_curation': False, 'genres': [18], 'provider': 8, 'cinema': True, 'cinema_country': 'DE'}
-        async def provider(url, *, headers, params):
+        async def provider(url, *, headers, params, cache_ttl=None):
             if '/discover/' in url:
                 self.assertEqual(params['with_genres'], '18')
                 self.assertEqual(params['with_watch_providers'], 8)
@@ -195,7 +193,7 @@ class ChronologicalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_shared_selection_survives_one_cancel_but_cancels_orphaned_work(self):
         entered=asyncio.Event(); finish=asyncio.Event(); cancelled=asyncio.Event()
-        async def selection(*args):
+        async def selection(*args, **kwargs):
             entered.set()
             try:
                 await finish.wait()
@@ -221,7 +219,7 @@ class ChronologicalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_selection_capacity_is_bounded_without_hidden_extra_work(self):
         entered=asyncio.Event();release=asyncio.Event()
-        async def selection(*args):
+        async def selection(*args, **kwargs):
             entered.set();await release.wait();return {'rows':[],'partial':False}
         with patch.object(discovery,'MAX_SELECTIONS',1),patch.object(discovery,'_selection',side_effect=selection) as build:
             first=asyncio.create_task(discovery.page('series','fixture',self.filters))

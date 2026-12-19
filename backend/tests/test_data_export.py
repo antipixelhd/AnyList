@@ -207,6 +207,7 @@ class SecretCategoryTests(unittest.IsolatedAsyncioTestCase):
         conn = SimpleNamespace(type="plex", name="Plex", url="http://x", token="plex-token",
                                 server_user_id=None, server_username="me",
                                 sync_collection=True, sync_watched=True, sync_ratings=True, sync_playback=True,
+                                sync_favorites=False, push_favorites=False,
                                 push_watched=False, push_collection=False, push_playback=False, push_ratings=False)
         db = _FakeSession([[conn]])
 
@@ -240,7 +241,7 @@ class SecretCategoryTests(unittest.IsolatedAsyncioTestCase):
 
         payload = await data_export.build_export_zip(
             db, user, None,
-            include_watched=False, include_ratings=False, include_collection=False,
+            include_games=False, include_watched=False, include_ratings=False, include_collection=False,
             include_lists=False, include_comments=False,
         )
 
@@ -257,7 +258,7 @@ class SecretCategoryTests(unittest.IsolatedAsyncioTestCase):
         for include in (False, True):
             payload = await data_export.build_export_zip(
                 _FakeSession([]), user, settings,
-                include_watched=False, include_ratings=False, include_collection=False,
+                include_games=False, include_watched=False, include_ratings=False, include_collection=False,
                 include_lists=False, include_comments=False, include_api_keys=include,
             )
             with zipfile.ZipFile(io.BytesIO(payload)) as archive:

@@ -5,22 +5,27 @@ import {createHomePanelRefresh} from '../src/lib/home-panel-refresh.ts';
 function fixture(t) {
   const controller = new AbortController();
   const replacements = [];
+  const commits = [];
   const parsed = {sidebar: 'fresh'};
   let busy = false, calls = 0, finish, revision=0;
-  const originalParser = globalThis.DOMParser;
-  globalThis.DOMParser = class { parseFromString(html, type) {
-    assert.equal(type, 'text/html'); assert.equal(html, '<aside>fresh</aside>'); return parsed;
+  const originalDocument = globalThis.document;
+  globalThis.document = {createElement(tag) {
+    assert.equal(tag, 'template');
+    return {content: parsed, set innerHTML(html) { assert.equal(html, '<aside>fresh</aside>'); }};
   }};
-  t.after(() => { globalThis.DOMParser = originalParser; });
+  t.after(() => { globalThis.document = originalDocument; });
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     calls++;
-    assert.equal(url, '/home'); assert.equal(options.cache, 'no-store');
+    assert.equal(url, '/partials/home-sidebar'); assert.equal(options.cache, 'no-store');
     assert.equal(options.signal, controller.signal);
-    await new Promise(resolve => { finish = resolve; });
-    return new Response('<aside>fresh</aside>', {headers: {'content-type':'text/html'}});
+    assert.equal(options.headers['X-AnyList-Home-Sidebar'], 'screen:upcoming:games:2');
+    const status = await new Promise(resolve => { finish = resolve; });
+    return new Response(status === 204 ? null : '<aside>fresh</aside>', {status:status ?? 200, headers:{'content-type':'text/html'}});
   });
-  const refresh = createHomePanelRefresh({signal:controller.signal, isBusy:()=>busy, getRevision:()=>revision, replace:fresh=>replacements.push(fresh)});
-  return {controller, replacements, parsed, refresh, setBusy:value=>{busy=value;}, advance:()=>{revision++;}, finish:()=>finish(), calls:()=>calls};
+  const refresh = createHomePanelRefresh({signal:controller.signal, isBusy:()=>busy, getRevision:()=>revision,
+    getValidator:()=> 'screen:upcoming:games:2', replace:(fresh,afterCommit)=>{replacements.push(fresh); commits.push(afterCommit);}});
+  return {controller, replacements, commits, parsed, refresh, setBusy:value=>{busy=value;}, advance:()=>{revision++;},
+    finish:status=>finish(status), calls:()=>calls};
 }
 
 test('concurrent structural refreshes share one request and replace only the supplied panel', async t => {
@@ -44,24 +49,28 @@ test('pending progress writes prevent both starting and applying refreshes', asy
   assert.deepEqual(f.replacements, []);
 });
 
-test('a write completed during a refresh invalidates its snapshot, while a later refresh still applies',async t=>{
+test('a write completed during a refresh queues a coalesced read after discarding the old snapshot',async t=>{
   const f=fixture(t);const old=f.refresh();
   f.setBusy(true);f.advance();f.setBusy(false);
+  const fresh=f.refresh(), shared=f.refresh(true);
+  assert.equal(f.calls(),1);
   f.finish();await old;
   assert.deepEqual(f.replacements,[]);
-  const fresh=f.refresh();f.finish();await fresh;
+  assert.equal(f.calls(),2);
+  f.finish();await Promise.all([fresh,shared]);
   assert.deepEqual(f.replacements,[f.parsed]);
+  assert.deepEqual(f.commits,[true]);
 });
 
+test('an unchanged snapshot leaves the mounted sidebar alone',async t=>{
+  const f=fixture(t);const pending=f.refresh();f.finish(204);await pending;
+  assert.deepEqual(f.replacements,[]);
+});
 
-test('a failed save-triggered refresh invokes its recovery, while abort stays quiet', async t => {
-  const controller = new AbortController();
-  t.mock.method(globalThis, 'fetch', async () => new Response('', {status: 503}));
-  let recovered = 0;
-  const refresh = createHomePanelRefresh({signal:controller.signal, isBusy:()=>false, replace:()=>assert.fail('failed response must not render')});
-  await refresh(() => recovered++);
-  assert.equal(recovered, 1);
-  controller.abort();
-  await refresh(() => recovered++);
-  assert.equal(recovered, 1);
+test('a failed refresh leaves the mounted sidebar alone and can be retried', async t => {
+  t.mock.method(console,'debug',()=>{});
+  const f=fixture(t);const failed=f.refresh(true);f.finish(503);await failed;
+  assert.deepEqual(f.replacements,[]);
+  const retry=f.refresh();f.finish();await retry;
+  assert.deepEqual(f.replacements,[f.parsed]);
 });

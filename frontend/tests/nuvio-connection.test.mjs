@@ -16,9 +16,22 @@ function element(value = '') {
     fire: type => listeners.get(type)?.(),
     querySelector: () => null,
     closest: () => null,
+    setAttribute() {},
+    removeAttribute() {},
+    focus() {},
   };
   el.classList = {
     contains: name => el.className.split(' ').includes(name),
+    add(...names) {
+      const classes = new Set(el.className.split(' ').filter(Boolean));
+      for (const name of names) classes.add(name);
+      el.className = [...classes].join(' ');
+    },
+    remove(...names) {
+      const classes = new Set(el.className.split(' ').filter(Boolean));
+      for (const name of names) classes.delete(name);
+      el.className = [...classes].join(' ');
+    },
     toggle(name, on) {
       const classes = new Set(el.className.split(' ').filter(Boolean));
       if (on) classes.add(name); else classes.delete(name);
@@ -50,7 +63,7 @@ function form(login = async () => ({ profiles: [{ profile_index: 0, name: 'First
   get('create-connection-btn').textContent = 'Add';
   const requests = [], messages = [], launched = [];
   const context = {
-    document: { getElementById: get, querySelector: selector => get(selector.slice(1)) },
+    document: { getElementById: get, querySelector: selector => get(selector.slice(1)), querySelectorAll: () => [] },
     token: 'session', stremioPollTimer: null, resetPlexLogin: null,
     esc: value => value, errorMessage: error => error.message,
     showMessage: message => messages.push(message), setTimeout() {},

@@ -117,10 +117,12 @@
   --import-button-background:color-mix(in srgb,var(--text) 9%,var(--panel));
 }
 .connections-settings-page[data-theme-active] [data-streaming-import] { --import-accent:var(--blue); }
-.connections-settings-page .streaming-service { background:transparent; }
-.connections-settings-page .streaming-service > summary { padding-inline:0; border-radius:0; background:transparent; }
-.connections-settings-page .streaming-service > summary:is(:hover,:focus-visible) { background:transparent; color:var(--blue); }
-.connections-settings-page .streaming-service > div { padding-inline:0; }
+.connections-settings-page .import-provider { background:transparent; }
+.connections-settings-page .import-provider > summary { gap:8px; padding:20px 0; font-size:var(--type-panel-size); font-weight:600; color:var(--text); background:transparent; cursor:pointer; transition:color .15s ease; }
+.connections-settings-page .import-provider > summary:is(:hover,:focus-visible) { background:transparent; color:var(--blue); }
+.connections-settings-page .import-provider > div { padding-inline:0; }
+.import-provider-mark { display:flex; align-items:center; justify-content:center; gap:4px; flex:none; inline-size:36px; block-size:36px; }
+.import-provider-mark img { object-fit:contain; border-radius:4px; }
 .connections-settings-page .streaming-flow { min-width:0; }
 .connections-settings-page .streaming-heading {
   display:flex; align-items:center; justify-content:space-between; gap:24px;

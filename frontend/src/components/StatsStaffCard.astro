@@ -1,7 +1,7 @@
 ---
 import Card from './StatsPersonCard.astro';
 import type { StaffGroup } from '../lib/stats-overview-data';
-interface Props { person: StaffGroup; rank: number; }
-const { person, rank } = Astro.props;
+interface Props { person: StaffGroup; rank: number; timeLabel: string; }
+const { person, rank, timeLabel } = Astro.props;
 ---
-<Card person={person} rank={rank} mode="media" prefix="staff" />
+<Card person={person} rank={rank} mode="media" prefix="staff" {timeLabel} />

@@ -3,7 +3,7 @@ import asyncio
 import hashlib
 import re
 
-from core import settings_store, tmdb
+from core import person_portrait, settings_store, tmdb
 from core.contributor_details import resolve_contributor
 
 _failures = tmdb._TTLCache(maxsize=256)
@@ -40,15 +40,15 @@ async def contributor_images(db, viewer, *, kind, key):
         return unavailable
     # Failed credentials must not block another caller's valid provider access.
     identity = (native, hashlib.sha256(provider_key.encode()).digest())
-    deferred = {'posters': [], 'image_status': {'state': 'deferred', 'error': 'unavailable', 'retry_after': 600}}
-    if _failures.get(identity):
-        return deferred
-    try:
-        async with asyncio.timeout(12):
-            raw = await tmdb.get_person_images(native, api_key=provider_key)
-        if raw.get('id') != native or not isinstance(raw.get('profiles'), list):
-            raise ValueError('Invalid portrait identity')
-        return {'posters': portraits(raw), 'image_status': {'state': 'ready'}}
-    except Exception:
-        _failures.set(identity, True, 600)
-        return deferred
+    error = _failures.get(identity)
+    if not error:
+        try:
+            async with asyncio.timeout(12):
+                raw = await tmdb.get_person_images(native, api_key=provider_key)
+            if raw.get('id') != native or not isinstance(raw.get('profiles'), list):
+                raise ValueError('Invalid portrait identity')
+            return {'posters': portraits(raw), 'image_status': {'state': 'ready'}}
+        except Exception as cause:
+            error = person_portrait.check_error(cause)
+            _failures.set(identity, error, 600)
+    return {'posters': [], 'image_status': {'state': 'deferred', 'error': error, 'retry_after': 600}}

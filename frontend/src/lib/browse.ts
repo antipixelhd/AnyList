@@ -1,4 +1,5 @@
-import { bindBrowseCardActions, bindBrowseCardTouch, paintBrowseCardState, type BrowseItem } from './browse-card-actions';
+import {browseElement,browsePanelActive,setBrowsePanelUrl,sortAfterBrowseStatus} from './browse-tabs';
+import { bindBrowseCardActions, bindBrowseCardTouch, paintBrowseCardState, restoreBrowseItemState, type BrowseItem } from './browse-card-actions';
 import { formatDate } from './date-time';
 import { wireSearchWordCapitalization } from './search-word-capitalization';
 import { STREAMING_REGION_COOKIE, deviceStreamingCountry, streamingRegionPreference } from './streaming-region';
@@ -9,21 +10,24 @@ import {
   browseRequestParams,
   sectionHref,
 } from "./browse-view";
-import { applyResponsiveArtwork } from "./responsive-artwork";
-import { createBrowseLoading, prepareBrowsePoster } from "./browse-loading";
+import {createBrowseCard,retainBrowsePrefix} from "./browse-card-render";
+import { createBrowseLoading, handoffBrowseSkeletons, prepareBrowsePoster, trackBrowseSkeleton } from "./browse-loading";
 import { initializeBrowseRanges } from "./browse-ranges";
 import { createBrowsePaginationDemand } from "./browse-pagination";
 import { initializeMobileBrowseFilters } from "./browse-mobile-filters";
-import { BROWSE_FACET_TTL, browseResultTtl, createBrowseCache, createBrowseSharedRequests, waitForBrowseRequest } from "./browse-cache";
+import { BROWSE_FACET_TTL, browseResultTtl, createBrowseCache, waitForBrowseRequest, waitWithBrowsePreview } from "./browse-cache";
 import { refreshBrowseContextBatches } from './browse-context';
-import {createPrediction, paginationPosition, predictionAllowed} from "./predictive-loading";
+import {createPrediction, paginationPosition} from "./predictive-loading";
 import { initializeBrowseSort } from "./browse-sort";
 import { createBrowseOverride } from './browse-override';
 import {createSearchExpansion, shouldBroadenSearch, broadSearchParams} from './search-fallback';
 import { appendBrowseTimeline } from './browse-timeline';
-import { initializeScrollMotion } from "./scroll-motion";
 import { editorStore, type EditorTitle } from "./editor-store";
-import { cancelUiMotion, showMenu, hideMenu, dismiss } from "./ui-motion";
+import { cancelUiMotion } from "./ui-motion";
+import {readBrowseSections} from './browse-sections';
+import {initializeBrowseMenus} from "./browse-menus";
+import {writeReturnSeed} from './return-view-cache';
+import {applyScreenMembership,viewerMembership} from './viewer-membership';
 
 type Item = BrowseItem & {search_rank?: number};
 type Payload = {
@@ -34,6 +38,8 @@ type Payload = {
   cursor?: string | null;
   notice?: string;
   partial?: boolean;
+  windowed?: boolean;
+  window_incomplete?: boolean;
   curation_expanded?: boolean;
 };
 type Section = {
@@ -46,17 +52,8 @@ type Facet = { id: number | string; name: string };
 export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   root.dataset.enhanced = "";
   root.dataset.browseScripted = "";
-  // Server-rendered cards stay painted while controls enhance. Only new cards
-  // and later scroll entries need an entrance.
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (signal.aborted || !root.isConnected) return;
-    initializeScrollMotion(root, signal, '.browse-card-body, .browse-skeleton-body', 'browse-scroll-reveal', {
-      animateInitial: false, downwardOnly: true, scaleEntrance: true, once: true,
-      appearedAttribute: 'data-browse-appeared',
-    });
-  }));
   const find = <T extends HTMLElement>(selector: string) =>
-    root.querySelector<T>(selector)!;
+    browseElement<T>(root,selector);
   const form = find<HTMLFormElement>("[data-browse-form]");
   initializeMobileBrowseFilters(form, signal);
   const searchClear = find<HTMLButtonElement>("[data-browse-search-clear]");
@@ -66,8 +63,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   const grid = find<HTMLElement>("[data-browse-results]");
   const sections = find<HTMLElement>("[data-browse-sections]");
   const paintRanges = initializeBrowseRanges(form, signal);
-  const advancedFilters = find<HTMLDetailsElement>(".browse-more");
-  const advancedPanel = find<HTMLElement>(".browse-secondary-filters");
+  initializeBrowseMenus(form,signal);
   const skeleton = find<HTMLElement>("[data-browse-skeleton]");
   const region = find<HTMLElement>("[data-browse-region]");
   const loadingView = createBrowseLoading(region, skeleton);
@@ -87,6 +83,9 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   const initial = JSON.parse(
     find<HTMLElement>("#browse-data").textContent || "{}",
   );
+  const restored = initial.restored === true;
+  resultOverride.set(initial.manualOverride === true);
+  let completedSections: Section[] = initial.sections || [];
   let payload: Payload = initial.payload;
   let displayedCategories = initial.pending ? initial.categories : !sections.hidden;
   let facets: { genres: Facet[]; providers: Facet[] } = initial.facets;
@@ -102,7 +101,8 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   document.addEventListener('anylist:editor-state', () => { contextRevision++; }, {signal});
   document.addEventListener('anylist:cache-invalidated',()=>{
     contextRevision++;
-    prediction.cancel();sectionRequests.clear();responseCache.clear();facetCache.clear();
+    prediction.cancel();responseCache.clear();facetCache.clear();
+    if(loading){request?.abort();currentPath=undefined;void load(false);}
   },{signal});
   const readyPosters = new Set<string>();
   let currentPath: string | undefined;
@@ -147,12 +147,22 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   };
   if (payload.curation_expanded) automaticExpansion.activate(params());
   const categoryMode = (values: URLSearchParams) => !values.has('unfiltered') && isCategoryView(values);
-  const requestPath = (values: URLSearchParams) => categoryMode(values)
-    ? `browse/sections?${new URLSearchParams({media_type: values.get('media_type')!, region: values.get('region')!, min_score: values.get('min_score')!})}`
-    : `browse?${browseRequestParams(values)}`;
+  const viewportTarget = () => Math.min(96, Math.max(24,
+    Math.max(3, Math.floor(region.clientWidth / 160)) * (Math.ceil(innerHeight / 260) + 1)));
+  const requestPath = (values: URLSearchParams) => {
+    if (categoryMode(values)) return `browse/sections?${new URLSearchParams({
+      media_type: values.get('media_type')!, region: values.get('region')!, min_score: values.get('min_score')!,
+    })}`;
+    const request = browseRequestParams(values);
+    if (request.get('q') && request.get('page') === '1' && !request.has('cursor')) {
+      request.set('window_target', String(viewportTarget()));
+    }
+    return `browse?${request}`;
+  };
   const initialValues = params();
   initialValues.set('page', '1');
-  if (!initial.pending && error.hidden) responseCache.set(requestPath(initialValues), displayedCategories
+  let completedPath = !initial.pending && error.hidden ? requestPath(initialValues) : undefined;
+  if (!restored && !initial.pending && error.hidden) responseCache.set(requestPath(initialValues), displayedCategories
     ? {sections: initial.sections, notice: payload.notice} : payload);
   if (!initial.pending) facetCache.set(`${field('type').value}:${field('region').value}:${field('genres').value}`, facets);
   const updateUrl = () => {
@@ -160,54 +170,43 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     values.delete('unfiltered');
     values.delete("media_type");
     if (field("type").value === "series") values.set("type", "series");
+    else if(root.dataset.browseScreenEnabled==='false')values.set("type","movie");
     if (values.get("sort") === "all") values.delete("sort");
     if (values.get("min_score") === "0") values.delete("min_score");
-    history.replaceState(
-      history.state,
-      "",
-      `${location.pathname}${values.size ? `?${values}` : ""}`,
-    );
+    const pathname=root.dataset.browseTab?'/browse':location.pathname;
+    setBrowsePanelUrl(root,`${pathname}${values.size?`?${values}`:''}`);
     root.querySelectorAll<HTMLAnchorElement>('[data-browse-layout]').forEach(link=>{
       const target=new URLSearchParams(values);
       if(link.dataset.browseLayout==='timeline')target.set('view','timeline');else target.delete('view');
-      link.href=`${location.pathname}${target.size?'?'+target:''}`;
+      link.href=`${pathname}${target.size?'?'+target:''}`;
       if(link.dataset.browseLayout===field('view').value)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
     });
-    root.querySelectorAll<HTMLAnchorElement>('[data-browse-type]').forEach(link=>{
-      const target=new URLSearchParams(values);target.delete('genres');target.delete('status');target.delete('cinema');
-      if(link.dataset.browseType==='series')target.set('type','series');else target.delete('type');
-      link.href=`${location.pathname}${target.size?'?'+target:''}`;
-    });
+
   };
   const json = async (path: string, options: RequestInit = {}) => {
-    const response = await fetch(`/api/proxy/tracking/${path}`, options);
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok)
-      throw new Error(
-        typeof body.detail === "string"
-          ? body.detail
-          : "Unable to load titles. Try again.",
-      );
-    return body;
-  };
-  const sectionRequests = createBrowseSharedRequests<SectionsPayload>(
-    (path, requestSignal) => json(path, {signal: requestSignal}) as Promise<SectionsPayload>,
-    (path, result) => responseCache.set(path, result), signal,
-  );
-  const prefetchAdjacentSections = (values: URLSearchParams, epoch: number) => {
-    const alternate = new URLSearchParams(values);
-    if (categoryMode(values)) alternate.set('media_type', values.get('media_type') === 'movie' ? 'series' : 'movie');
-    else if (values.get('view') === 'timeline') alternate.delete('view');
-    else return;
-    if (!categoryMode(alternate)) return;
-    const path = requestPath(alternate);
-    const revision = contextRevision;
-    const prefetch = () => {
-      if (!signal.aborted && generation === epoch && contextRevision === revision &&
-          !document.hidden && predictionAllowed() && !responseCache.get(path)) sectionRequests.prefetch(path);
-    };
-    if ('requestIdleCallback' in window) window.requestIdleCallback(prefetch, {timeout: 1500});
-    else setTimeout(prefetch, 250);
+    const url=new URL(`/api/proxy/tracking/${path}`,location.origin);
+    const scope=url.searchParams.get('media_type')==='series'?'series':'movie';
+    let reuse=path.startsWith('browse?')&&!options.method;
+    for(;;){
+      const owner=document.body.dataset.cacheUser;
+      const snapshot=reuse&&!editorStore.hasPendingWrites()?viewerMembership.screen(owner,scope):undefined;
+      if(snapshot)url.searchParams.set('membership_revision',snapshot.revision);
+      else url.searchParams.delete('membership_revision');
+      const response = await fetch(url, options);
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok)
+        throw new Error(typeof body.detail === "string" ? body.detail : "Unable to load titles. Try again.");
+      if(body.membership_reused){
+        if(!snapshot)throw new Error('Unable to verify your list state. Please try again.');
+        if(snapshot!==viewerMembership.screen(document.body.dataset.cacheUser,scope)||editorStore.hasPendingWrites()){
+          reuse=false;
+          continue;
+        }
+        applyScreenMembership(body.results,snapshot);
+        delete body.membership_reused;
+      }
+      return body;
+    }
   };
   const paintState = paintBrowseCardState;
   const initialItems = new Map<string, Item>(
@@ -223,8 +222,9 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     if (poster) prepareBrowsePoster(poster, signal, readyPosters);
     const item = initialItems.get(card.dataset.key!);
     if (!item) return;
+    if(restored)restoreBrowseItemState(item);
     items.set(card, item);
-    if ('entry' in item) editorStore.seed(item as EditorTitle);
+    if (!item.editorDeferred && 'entry' in item) editorStore.seed(item as EditorTitle);
     if (grid.contains(card)) seen.add(key(item));
     paintState(card, item);
   });
@@ -245,10 +245,8 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       paintState(card, item);
     }
   };
-  const refreshViewerContext = async (response: Payload | SectionsPayload, current: AbortController) => {
+  const refreshViewerContext = async (selection: Item[], current: AbortController) => {
     if (viewer === 'anonymous') return;
-    const selection = 'sections' in response
-      ? response.sections.flatMap(section => section.results) : response.results;
     const unique = new Map<string, Item>();
     for (const item of selection) if (item.id || item.tmdb_id) unique.set(titleKey(item), item);
     if (!unique.size) return;
@@ -273,97 +271,69 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       }
     }, () => !current.signal.aborted && !signal.aborted && request === current && revision === contextRevision);
   };
+  let contextAt=Number(root.dataset.returnCheckedAt)||Date.now();
+  root.dataset.returnCheckedAt=String(contextAt);
+  root.addEventListener('anylist:browse-active',event=>{
+    const returned=(event as CustomEvent<{restored?:boolean}>).detail?.restored;
+    if(loading||!returned&&Date.now()-contextAt<60_000)return;
+    if(!items.size)return;
+    contextAt=Date.now();root.dataset.returnCheckedAt=String(contextAt);request??=new AbortController();
+    const candidates=returned?[...items].filter(([card])=>{const rect=card.getBoundingClientRect();return rect.bottom>0&&rect.top<innerHeight;}).map(([,item])=>item):[...items.values()];
+    void refreshViewerContext(candidates,request);
+  },{signal});
   const render = (results: Item[], destination = grid, deduplicate = true) => {
     const fragment = document.createDocumentFragment();
     const cards:HTMLElement[]=[];
     for (const item of results) {
       if (deduplicate && seen.has(key(item))) continue;
       if (deduplicate) seen.add(key(item));
-      const card = template.content.firstElementChild!.cloneNode(
-        true,
-      ) as HTMLElement;
-      card.dataset.key = key(item);
-      const href = item.id
-        ? `/title/${item.id}`
-        : `/discover-title?type=${item.type}&id=${item.tmdb_id}`;
-      card
-        .querySelectorAll<HTMLAnchorElement>("a")
-        .forEach((a) => (a.href = href));
-      card.querySelector("h2")!.textContent = item.title;
-      card
-        .querySelector(".browse-poster-link")!
-        .setAttribute("aria-label", item.title);
-      const img = card.querySelector<HTMLImageElement>("[data-poster]")!;
-      img.hidden = !item.poster;
-      if (item.poster)
-        applyResponsiveArtwork(img, item.poster, {
-          size: "w342",
-          sizes: "(max-width: 650px) 30vw, (max-width: 1000px) 22vw, 185px",
-          route:'auto',
-        });
-      prepareBrowsePoster(img, signal, readyPosters);
-      const placeholder = card.querySelector<HTMLElement>(
-        ".browse-placeholder",
-      )!;
-      placeholder.hidden = !!item.poster;
-      placeholder.textContent = item.title.slice(0, 1);
-      card.querySelector("[data-year]")!.textContent = item.year || "";
-      if (item.release_event) card.querySelector<HTMLElement>('[data-year]')!.title = item.release_country ? `Release date · ${item.release_country}` : 'Worldwide release date';
-      card
-        .querySelectorAll<HTMLButtonElement>("[data-browse-action]")
-        .forEach((button) => {
-          const label =
-            button.dataset.browseAction === "edit"
-              ? "Open list editor for"
-              : button.dataset.browseAction === "plan"
-                ? "Plan to watch"
-                : button.dataset.browseAction === "watch" ? "Set to Watching" : "Rate and complete";
-          button.setAttribute("aria-label", `${label} ${item.title}`);
-        });
-      paintState(card, item);
+      const card=createBrowseCard(item,template,signal,readyPosters);
       items.set(card, item);
       cards.push(card);
-      if ('entry' in item) editorStore.seed(item as EditorTitle);
+      if (!item.editorDeferred && 'entry' in item) editorStore.seed(item as EditorTitle);
       fragment.append(card);
     }
     if(destination===grid&&field('view').value==='timeline')appendBrowseTimeline(destination,cards,items,sort.value==='upcoming'||field('status').value==='upcoming');
     else destination.append(fragment);
     return cards;
   };
-  const renderSections = (results: Section[]) => {
-    for (const section of results) {
-      const container = document.createElement("section");
-      container.className = "browse-category";
-      container.setAttribute("aria-label", section.title);
-      const header = document.createElement("header"),
-        heading = document.createElement("h2"),
-        link = document.createElement("a"),
-        cards = document.createElement("div");
-      const headingLink = document.createElement("a");
-      headingLink.textContent = section.title;
-      link.textContent = "View all";
-      link.dataset.viewAll = "";
-      link.href = sectionHref(
-        field("type").value,
-        field("region").value,
-        section.filters,
-      );
-      headingLink.href = link.href;
-      headingLink.dataset.viewAll = "";
-      heading.append(headingLink);
-      header.append(heading, link);
-      cards.className = "browse-grid";
-      render(section.results, cards, false);
-      container.append(header, cards);
-      if (!section.results.length) {
-        const message = document.createElement("p");
-        message.className = "browse-category-empty";
-        message.textContent = "No titles found.";
-        container.append(message);
-      }
-      sections.append(container);
+  const renderSection = (section: Section) => {
+    const container = document.createElement("section");
+    container.className = "browse-category";
+    container.setAttribute("aria-label", section.title);
+    const header = document.createElement("header"),
+      heading = document.createElement("h2"),
+      link = document.createElement("a"),
+      cards = document.createElement("div");
+    const headingLink = document.createElement("a");
+    headingLink.textContent = section.title;
+    link.textContent = "View all";
+    link.dataset.viewAll = "";
+    link.href = sectionHref(
+      field("type").value,
+      field("region").value,
+      section.filters,
+    );
+    headingLink.href = link.href;
+    headingLink.dataset.viewAll = "";
+    heading.append(headingLink);
+    header.append(heading, link);
+    cards.className = "browse-grid";
+    // Older cached shelves can still carry season captions outside Trending and Newest.
+    const showSeason = section.filters.sort === 'trending' || section.filters.sort === 'newest';
+    const rows = showSeason ? section.results : section.results.map(item =>
+      item.series_season ? {...item, series_season:undefined} : item);
+    render(rows, cards, false);
+    container.append(header, cards);
+    if (!section.results.length) {
+      const message = document.createElement("p");
+      message.className = "browse-category-empty";
+      message.textContent = "No titles found.";
+      container.append(message);
     }
+    return container;
   };
+  const renderSections = (results:Section[]) => sections.append(...results.map(renderSection));
   const paintChips = () => {
     paintRanges();
     chips.replaceChildren();
@@ -435,7 +405,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     ]
       .map((input) => input.value)
       .join(",");
-    find("[id=browse-genres-value]").textContent = genreSelectionLabel(field("genres").value, facets.genres);
+    find("#browse-genres-value").textContent = genreSelectionLabel(field("genres").value, facets.genres);
   };
   const updateFooter = () => {
     const manualOverride = resultOverride.forQuery(field('q').value);
@@ -445,9 +415,10 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     curated.hidden = !manualOverride;
     curated.disabled = loading;
     find("[data-browse-sentinel]").hidden = displayedCategories;
-    more.hidden = !payload.has_more;
+    more.hidden = !payload.has_more || (!!payload.window_incomplete && !error.hidden);
     more.disabled = loading;
-    end.hidden = payload.has_more || !grid.childElementCount;
+    more.textContent = payload.window_incomplete ? 'Try again' : 'Load more';
+    end.hidden = loading || !error.hidden || payload.has_more || !grid.childElementCount;
     end.textContent = payload.partial ? 'End of curated results' : "You're all caught up";
     empty.hidden =
       displayedCategories ||
@@ -456,29 +427,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       !!grid.childElementCount ||
       !error.hidden;
   };
-  const closeMenus = (except?: HTMLDetailsElement) =>
-    form
-      .querySelectorAll<HTMLDetailsElement>("[data-filter-menu]")
-      .forEach((menu) => {
-        if (menu === except || !menu.open) return;
-        void closeFilter(menu);
-      });
-  async function closeFilter(menu: HTMLDetailsElement, restoreFocus = false) {
-    const panel = menu.querySelector<HTMLElement>(".browse-options")!;
-    await hideMenu(panel);
-    if (panel.hidden) menu.open = false;
-    if (restoreFocus) menu.querySelector<HTMLElement>("summary")?.focus();
-  }
-  async function closeAdvancedFilters(restoreFocus = false) {
-    if (!advancedFilters.open || advancedPanel.inert) return;
-    advancedPanel.inert = true;
-    if (await dismiss(advancedPanel)) {
-      advancedFilters.open = false;
-      advancedPanel.inert = false;
-      if (restoreFocus) advancedFilters.querySelector<HTMLElement>("summary")?.focus();
-    }
-  }
-  async function load(append = false, debounce = 0) {
+  async function load(append = false, debounce = 0, typing = false) {
     if (
       signal.aborted ||
       (append &&
@@ -490,7 +439,10 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       region.setAttribute("aria-busy", "false");
       return;
     }
-    if(!append)prediction.cancel();
+    // Retry an incomplete initial window as a replacement so a recovered
+    // exact match or newer duplicate is ranked with the cards already shown.
+    const retryingWindow = append && payload.window_incomplete;
+    if (retryingWindow) append = false;
     const values = params();
     const categoryView = categoryMode(values);
     values.set("page", String(append ? payload.page + 1 : 1));
@@ -499,6 +451,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       if(payload.cursor)values.set('cursor',payload.cursor);
     }
     const path = requestPath(values);
+    if(!append&&!prediction.has(path))prediction.cancel();
     if (loading && currentPath === path) return;
     request?.abort();
     const current = new AbortController();
@@ -511,11 +464,15 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     error.hidden = true;
     const cached = responseCache.get(path);
     let expanded = false;
+    let streamed = false;
+    let previewed = false;
+    const sectionPublications: Promise<void>[] = [];
+    let sectionTimings: ReturnType<typeof trackBrowseSkeleton>[] = [];
     empty.hidden = true;
     region.setAttribute("aria-busy", "true");
     updateFooter();
     updateUrl();
-    if (!append) {
+    if (!append && !retryingWindow) {
       cancelUiMotion(region);
       grid.hidden = true;
       sections.hidden = true;
@@ -525,25 +482,68 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       root.dataset.browseView = view;
       grid.className = view === 'timeline' ? 'browse-timeline' : 'browse-grid';
       notice.textContent = "";
-      loadingView.show(false, categoryView, field('view').value==='timeline');
-    } else if (!field('q').value.trim()) {
-      loadingView.show(true, false, field('view').value==='timeline');
+      if (typing && cached && values.has('q')) loadingView.finish();
+      else loadingView.show("replace", categoryView, field('view').value==='timeline');
+    } else {
+      loadingView.show("append", false, field('view').value==='timeline');
     }
     paintChips();
     try {
       let response = cached;
       if (!response) {
-        await waitForBrowseRequest(debounce, current.signal);
-        response = categoryView
-          ? await sectionRequests.consume(path, current.signal)
-          : await prediction.consume(path,current.signal) ?? await json(path, {signal: current.signal}) as Payload;
+        if (typing && !prediction.has(path)) {
+          await waitWithBrowsePreview<Item>(debounce, current.signal, path,
+            (url,signal) => json(url,{signal}), rows => {
+              if (signal.aborted || request !== current || epoch !== generation) return;
+              grid.replaceChildren();
+              sections.replaceChildren();
+              items.clear(); seen.clear();
+              displayedCategories = false;
+              payload = { results: rows, has_more: false, page: 1, source: "local" };
+              const cards = render(rows);
+              loadingView.handoff(cards.map(card => card.querySelector<HTMLElement>('.browse-card-body')!));
+              loadingView.finish();
+              grid.hidden = false;
+              previewed = true;
+            });
+        } else await waitForBrowseRequest(debounce, current.signal);
+        const predicted=categoryView?prediction.peek(path):await prediction.consume(path,current.signal);
+        if(predicted)response=predicted;
+        else if(categoryView){
+          const slots=[...skeleton.querySelector<HTMLElement>('[data-skeleton-sections]')!.children]
+            .map(section=>section.cloneNode(true) as HTMLElement);
+          slots.forEach(slot=>slot.setAttribute('aria-busy','true'));
+          sections.replaceChildren(...slots);
+          grid.replaceChildren();seen.clear();items.clear();
+          displayedCategories=true;streamed=true;
+          const placeholders = slots.flatMap(slot => [...slot.querySelectorAll<HTMLElement>('.browse-skeleton-body')]);
+          placeholders.forEach(slot => {
+            slot.removeAttribute('data-browse-appeared');
+            slot.classList.remove('browse-scroll-reveal');
+          });
+          loadingView.handoff(placeholders);
+          loadingView.finish();sections.hidden=false;
+          sectionTimings = slots.map(trackBrowseSkeleton);
+          response=await readBrowseSections<Section>(path,current.signal,(index,section,message)=>{
+            sectionPublications.push((async () => {
+              const wait = sectionTimings[index].settle(current.signal);
+              if (wait) await wait;
+              if(current.signal.aborted||signal.aborted||request!==current||epoch!==generation)return;
+              const container=renderSection(section);
+              handoffBrowseSkeletons(slots[index],container.querySelectorAll<HTMLElement>('.browse-card-body'));
+              slots[index].replaceWith(container);
+              if(message)notice.textContent=message;
+            })());
+          });
+          await Promise.all(sectionPublications);
+        }else response=await json(path,{signal:current.signal}) as Payload;
         if (current.signal.aborted || signal.aborted || request !== current) return;
       }
       async function fillViewport(first: Payload, requestValues: URLSearchParams): Promise<Payload> {
+        if (first.windowed) return first;
         let response = first;
         const merged = new Map(response.results.map(item => [key(item), item]));
-        const columns = Math.max(3, Math.floor(region.clientWidth / 160));
-        const target = Math.max(24, columns * (Math.ceil(innerHeight / 260) + 1));
+        const target = viewportTarget();
         for (let pages = 0; response.has_more && merged.size < target && pages < 5; pages++) {
           const next = new URLSearchParams(requestValues);
           next.set('page', String(response.page + 1)); next.set('source', response.source);
@@ -561,7 +561,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       }
       if (!append && response && 'results' in response) {
         response = await fillViewport(response, values);
-        responseCache.set(path, response, !cached);
+        if (!response.window_incomplete) responseCache.set(path, response, !cached);
         if (shouldBroadenSearch(values, response) && automaticExpansion.allowed(values)) {
           const broad = broadSearchParams(values);
           const broadPath = requestPath(broad);
@@ -569,15 +569,24 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
           const first = cachedBroad ?? await json(broadPath, {signal: current.signal}) as Payload;
           if (current.signal.aborted || signal.aborted || request !== current) return;
           response = await fillViewport(first, broad);
-          responseCache.set(broadPath, response, !cachedBroad);
+          if (!response.window_incomplete) responseCache.set(broadPath, response, !cachedBroad);
           expanded = true;
         }
       }
-      if (!expanded) responseCache.set(path, response!, !cached);
-      if (!cached) await loadingView.settle(current.signal);
+      if (!expanded && !('window_incomplete' in response! && response.window_incomplete)) {
+        responseCache.set(path, response!, !cached);
+      }
+      const wait = loadingView.settle(current.signal);
+      if (wait) await wait;
       if (request !== current || epoch !== generation || signal.aborted) return;
       if (expanded) automaticExpansion.activate(values);
-      if (!append) {
+      const retained = previewed && 'results' in response && retainBrowsePrefix(grid,items,response.results);
+      if (retained) {
+        for (const item of items.values()) {
+          if (!item.editorDeferred && 'entry' in item) editorStore.seed(item as EditorTitle);
+        }
+      }
+      if (!append && !streamed && !retained) {
         cancelUiMotion(region);
         grid.replaceChildren();
         sections.replaceChildren();
@@ -586,25 +595,38 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       }
       displayedCategories = categoryView;
       if ("sections" in response) {
-        renderSections(response.sections);
-        loadingView.handoff([...sections.querySelectorAll<HTMLElement>('.browse-card-body')]);
+        completedSections=response.sections;
+        if(!streamed) {
+          renderSections(response.sections);
+          loadingView.handoff(sections.querySelectorAll<HTMLElement>('.browse-card-body'));
+        }
         payload = { results: [], has_more: false, page: 1, source: "" };
       } else {
-        const cards=render(response.results);
-        loadingView.handoff(cards.map(card=>card.querySelector<HTMLElement>('.browse-card-body')!));
+        const cards = render(response.results);
+        loadingView.handoff(cards.map(card => card.querySelector<HTMLElement>('.browse-card-body')!));
         payload = response;
       }
       notice.textContent = response.notice || "";
-      if (cached) void refreshViewerContext(response, current);
-      if (!append) prefetchAdjacentSections(values, epoch);
+      const complete=new URLSearchParams(params());complete.set('page','1');
+      completedPath=requestPath(complete);
+      if (cached) void refreshViewerContext([...items.values()], current);
+
     } catch (cause) {
-      await loadingView.settle(current.signal);
+      await Promise.allSettled(sectionPublications);
+      const wait = loadingView.settle(current.signal);
+      if (wait) await wait;
       if (current.signal.aborted || request !== current || signal.aborted)
         return;
       suspended = true;
       error.hidden = false;
       error.querySelector("span")!.textContent = (cause as Error).message;
-      if (!append) {
+      if(streamed)sections.querySelectorAll<HTMLElement>('[aria-busy="true"]').forEach(slot=>{
+        slot.removeAttribute('aria-busy');
+        const message=document.createElement('p');message.className='browse-category-empty';
+        message.textContent='Unable to load titles.';
+        slot.querySelector('.browse-grid')?.replaceChildren(message);
+      });
+      if (!append && !streamed && !retryingWindow && !previewed) {
         cancelUiMotion(region);
         grid.replaceChildren();
         sections.replaceChildren();
@@ -614,6 +636,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         payload = { results: [], has_more: false, page: 0, source: "" };
       }
     } finally {
+      sectionTimings.forEach(timing => timing.stop());
       if (request === current && epoch === generation && !signal.aborted) {
         currentPath = undefined;
         loading = false;
@@ -628,16 +651,16 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   }
   function changed(event?: Event) {
     if (sort.value === 'upcoming' && field('status').value !== 'upcoming') {
-      if (event?.target === field('status')) sort.value = 'newest';
+      if (event?.target === field('status')) sort.value = sortAfterBrowseStatus(sort.value, field('status').value);
       else {
         field('status').value = 'upcoming';
         refreshSelect(field('status') as HTMLSelectElement);
       }
     }
     searchClear.hidden = !field("q").value;
-    // Update immediately; only network requests from typing/dragging are debounced.
+    // Only text input can use the local first response while filters settle.
     const debounce = event?.type === 'input' ? 300 : 0;
-    void load(false, debounce);
+    void load(false, debounce, event?.target === field('q'));
   }
   function clear() {
     (field('cinema') as HTMLInputElement).checked=false;
@@ -675,7 +698,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       if (current !== facetRequest || current.signal.aborted || signal.aborted) return;
       facetCache.set(cacheKey, result, !cachedFacets);
       facets = result;
-      find("[id=browse-genres-value]").textContent = genreSelectionLabel(field("genres").value, facets.genres);
+      find("#browse-genres-value").textContent = genreSelectionLabel(field("genres").value, facets.genres);
       const options = find<HTMLElement>("[data-genre-options]");
       options.replaceChildren();
       for (const genre of facets.genres) {
@@ -698,10 +721,10 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         new Option("Any service", ""),
         ...facets.providers.map((p) => new Option(p.name, String(p.id))),
       );
+      if (selected && !facets.providers.some(p=>String(p.id)===selected))
+        provider.add(new Option('Selected service', selected));
       provider.value = selected;
-      if (!provider.value) provider.value = "";
       refreshSelect(provider);
-      if (selected !== provider.value) changed();
       notice.textContent = result.notice || "";
       paintChips();
     } catch (cause) {
@@ -775,103 +798,6 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     changed();
   },{signal}));
   root
-    .querySelectorAll<HTMLAnchorElement>("[data-browse-type]")
-    .forEach((link) =>
-      link.addEventListener(
-        "click",
-        (event) => {
-          event.preventDefault();
-          if (field("type").value === link.dataset.browseType) return;
-          field("type").value = link.dataset.browseType!;
-          (field('cinema') as HTMLInputElement).checked=false;
-          find<HTMLElement>('[data-browse-cinema]').hidden=field('type').value!=='movie';
-          root
-            .querySelectorAll("[data-browse-type]")
-            .forEach((a) => a.removeAttribute("aria-current"));
-          link.setAttribute("aria-current", "page");
-          field("genres").value = "";
-          syncGenresAfterType();
-          field("status").value = "";
-          const statuses =
-            field("type").value === "movie"
-              ? [
-                  ["released", "Released"],
-                  ["upcoming", "Upcoming"],
-                ]
-              : [
-                  ["airing", "Airing"],
-                  ["returning", "Returning Series"],
-                  ["finished", "Finished"],
-                  ["cancelled", "Cancelled"],
-                  ["upcoming", "Upcoming"],
-                ];
-          (field("status") as HTMLSelectElement).replaceChildren(
-            new Option("Any status", ""),
-            ...statuses.map(([id, name]) => new Option(name, id)),
-          );
-          refreshSelect(field("status"));
-          void loadFacets();
-          changed();
-        },
-        { signal },
-      ),
-    );
-  function syncGenresAfterType() {
-    form
-      .querySelectorAll<HTMLInputElement>("[name=genre]")
-      .forEach((input) => (input.checked = false));
-    syncGenres();
-  }
-  for (const menu of form.querySelectorAll<HTMLDetailsElement>(
-    "[data-filter-menu]",
-  )) {
-    menu.querySelector("summary")!.addEventListener(
-      "click",
-      (event) => {
-        event.preventDefault();
-        const panel = menu.querySelector<HTMLElement>(".browse-options")!;
-        if (menu.open && !panel.inert) void closeFilter(menu);
-        else {
-          closeMenus(menu);
-          menu.open = true;
-          showMenu(panel);
-        }
-      },
-      { signal },
-    );
-  }
-  document.addEventListener(
-    "click",
-    (event) => {
-      if (!(event.target as Element).closest("[data-filter-menu]"))
-        closeMenus();
-      // Inline phone filters behave like the list-page section, not a popover.
-      if (!form.hasAttribute('data-mobile-filters') && !advancedFilters.contains(event.target as Node) &&
-          !(event.target as Element).closest(".browse-select-options"))
-        void closeAdvancedFilters();
-    },
-    { signal },
-  );
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !(event.target as Element).closest('[role="listbox"]'))
-      void closeAdvancedFilters(true);
-  }, { signal });
-  form.addEventListener(
-    "keydown",
-    (event) => {
-      if (event.key === "Escape") {
-        const menu = (event.target as Element).closest<HTMLDetailsElement>(
-          "[data-filter-menu]",
-        );
-        if (menu?.open) {
-          event.stopPropagation();
-          void closeFilter(menu, true);
-        }
-      }
-    },
-    { signal },
-  );
-  root
     .querySelectorAll("[data-browse-clear]")
     .forEach((button) => button.addEventListener("click", clear, { signal }));
   more.addEventListener(
@@ -894,8 +820,8 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   let sentinelNearEnd = false;
   let paginationFrame = 0;
   let predictionScrollY=scrollY;
-  const canAutoLoad = () => !signal.aborted && !displayedCategories &&
-    !loading && !suspended && payload.has_more;
+  const canAutoLoad = () => browsePanelActive(root) && !signal.aborted && !displayedCategories &&
+    !loading && !suspended && payload.has_more && !payload.window_incomplete;
   const autoLoadMore = () => {
     if (sentinelNearEnd && canAutoLoad() && paginationDemand.consume())
       void load(true);
@@ -909,6 +835,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   );
   observer.observe(sentinel);
   window.addEventListener("scroll", () => {
+    if(!browsePanelActive(root))return;
     const down=scrollY>predictionScrollY;predictionScrollY=scrollY;
     paginationDemand.advance(scrollY, canAutoLoad());
     if (!paginationFrame) paginationFrame = requestAnimationFrame(() => {
@@ -925,7 +852,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   paintChips();
   updateFooter();
   const savedRegion = streamingRegionPreference(document.cookie.split(';').map(part => part.trim()).find(part => part.startsWith(`${STREAMING_REGION_COOKIE}=`))?.slice(STREAMING_REGION_COOKIE.length + 1));
-  if (!new URLSearchParams(location.search).has('region') && !savedRegion?.manual) {
+  if (!new URL(root.dataset.browseUrl||location.href,location.origin).searchParams.has('region') && !savedRegion?.manual) {
     const detected = deviceStreamingCountry();
     if (detected) {
       document.cookie = `${STREAMING_REGION_COOKIE}=auto.${detected}; Path=/; Max-Age=31536000; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`;
@@ -944,13 +871,8 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   if (initial.pending) {
     void loadFacets();
     void load();
-  } else if (!displayedCategories && payload.has_more && error.hidden && sentinel.getBoundingClientRect().top < innerHeight + 260) void load(false);
+  } else if (!restored && !displayedCategories && payload.has_more && error.hidden && sentinel.getBoundingClientRect().top < innerHeight + 260) void load(false);
   if (error.hidden === false) suspended = true;
-  if (
-    field("start").value ||
-    field("end").value
-  )
-    find<HTMLDetailsElement>(".browse-more").open = true;
   signal.addEventListener(
     "abort",
     () => {
@@ -963,4 +885,48 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     },
     { once: true },
   );
+  const applyContext = (values: URLSearchParams, moreOpen?: boolean) => {
+    if (moreOpen !== undefined) find<HTMLDetailsElement>('.browse-more').open = moreOpen;
+    let changedValues = false;
+    const facetSelection = () => [field('region').value,...field('genres').value.split(',').filter(value=>value.startsWith('name:'))].join(',');
+    const oldFacets = facetSelection();
+    for (const [name, value] of values) {
+      const control = field(name);
+      if (!control) continue;
+      const next = value || (name==='view' ? 'grid' : name==='min_score' ? '0' : '');
+      if (control.value === next) continue;
+      if (control instanceof HTMLSelectElement && next && ![...control.options].some(option=>option.value===next)) {
+        control.add(new Option(name==='provider' ? 'Selected service' : next, next));
+      }
+      control.value = next;
+      if (control instanceof HTMLSelectElement) refreshSelect(control);
+      changedValues = true;
+    }
+    if (values.has('status')) {
+      const nextSort = sortAfterBrowseStatus(sort.value, field('status').value);
+      if (sort.value !== nextSort) {
+        sort.value = nextSort;
+        changedValues = true;
+      }
+    }
+    if (!changedValues) return;
+    const genres = field('genres').value.split(',');
+    form.querySelectorAll<HTMLInputElement>('[name=genre]').forEach(input=>input.checked=genres.includes(input.value));
+    find('#browse-genres-value').textContent = genreSelectionLabel(field('genres').value, facets.genres);
+    searchClear.hidden = !field('q').value;
+    if (oldFacets !== facetSelection()) void loadFacets();
+    void load();
+  };
+  return {applyContext, capture(target:HTMLElement) {
+    const values=params();values.set('page','1');
+    if(loading||!error.hidden||requestPath(values)!==completedPath)return false;
+    const rows=Array.from(grid.querySelectorAll<HTMLElement>('[data-browse-card]'),card=>items.get(card));
+    if(rows.some(row=>!row))return false;
+    writeReturnSeed(target,'[data-browse-id="browse-data"]',{
+      payload:{...payload,results:rows,curation_expanded:automaticExpansion.forSearch(values)},
+      facets,sections:displayedCategories?completedSections:[],pending:false,categories:displayedCategories,
+      manualOverride:resultOverride.forQuery(field('q').value),restored:true,
+    });
+    return true;
+  }};
 }

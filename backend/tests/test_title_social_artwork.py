@@ -27,7 +27,7 @@ class DetailOptionalReadsTests(unittest.IsolatedAsyncioTestCase):
             tmdb_data={}, season_number=1, episode_number=number) for number in (1, 2)]
         db = SimpleNamespace(get=AsyncMock(return_value=show), commit=AsyncMock())
         with patch('routers.tracking.catalog_access', new_callable=AsyncMock), \
-             patch('core.tracking_metadata.released_episodes', new_callable=AsyncMock, return_value=episodes), \
+             patch('core.tracking_metadata.episodes_missing_stills', new_callable=AsyncMock, return_value=episodes), \
              patch('routers.tracking.settings_store.get_user_tvdb_key', new_callable=AsyncMock, return_value='test-key'), \
              patch('core.tvdb.get_series_episodes', new_callable=AsyncMock, return_value=[
                  {'id': 101, 'seasonNumber': 1, 'number': 1, 'image': 'https://artworks.thetvdb.com/a.jpg'},

@@ -1,3 +1,4 @@
+from core.api_roles import reader
 from core import media_presentation
 from core import arr_settings
 from core import show_metadata
@@ -5,8 +6,9 @@ from core.descriptive_metadata import tvdb_fields
 from core import settings_store
 import asyncio
 from datetime import datetime, date, timezone
+from typing import Annotated
 from pydantic import BaseModel
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy import select, update, func, case, cast as sa_cast, Text, or_, and_
 from sqlalchemy.exc import IntegrityError
@@ -200,7 +202,7 @@ def format_show(show: ShowModel) -> dict:
 
 @router.get("")
 async def list_shows(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
     sort: str = Query(default="title"),
     page: int = Query(1, ge=1),
@@ -378,7 +380,7 @@ async def list_shows(
 
 @router.get("/years")
 async def list_show_years(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Distinct first-air-date years present in the user's show collection, for the year filter."""
@@ -522,7 +524,7 @@ async def _run_episode_order_mapping(
 @router.get("/episode-order/jobs/{job_id}")
 async def get_episode_order_job(
     job_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     result = await db.execute(
@@ -699,7 +701,7 @@ async def _resolve_ordered_season(
 @router.get("/{series_tmdb_id}/episode-orders")
 async def get_episode_orders(
     series_tmdb_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Every ordering offered for this show (#174) plus the user's current pick,
@@ -727,7 +729,7 @@ async def set_show_episode_order(
     series_tmdb_id: int,
     body: EpisodeOrderRequest,
     background_tasks: BackgroundTasks,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     try:
@@ -782,7 +784,7 @@ async def set_show_episode_order(
 @router.get("/{series_tmdb_id}/episode-order/job")
 async def get_active_episode_order_job(
     series_tmdb_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Look up an in-flight TVDB mapping job for this show, if any — lets the
@@ -802,9 +804,10 @@ async def get_active_episode_order_job(
 
 
 @router.get("/{series_tmdb_id}")
+@reader
 async def get_show(
     series_tmdb_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     if current_user is None:
@@ -863,6 +866,7 @@ async def get_show(
         api_key = await settings_store.get_user_tmdb_key(db, effective_user_id)
         metadata_lang = await get_user_metadata_language(db, effective_user_id)
         if settings_store.check_tmdb_key(api_key):
+            await db.commit()
             try:
                 tmdb_extra = await tmdb.get_show(series_tmdb_id, api_key=api_key, language=metadata_lang)
                 networks = [
@@ -1192,6 +1196,7 @@ async def get_show(
         )
 
     metadata_lang = await get_user_metadata_language(db, effective_user_id)
+    await db.commit()
     try:
         data = await tmdb.get_show(series_tmdb_id, api_key=api_key, language=metadata_lang)
 
@@ -1327,7 +1332,7 @@ async def get_show(
 @router.get("/{series_tmdb_id}/recommendations")
 async def get_show_recommendations(
     series_tmdb_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Fetch series recommendations from TMDB and enrich with state."""
@@ -1367,7 +1372,7 @@ async def get_show_recommendations(
 async def get_show_season(
     series_tmdb_id: int,
     season_number: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     if current_user is None:
@@ -1792,7 +1797,7 @@ async def get_episode_detail(
     series_tmdb_id: int,
     season_number: int,
     episode_number: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     if current_user is None:
@@ -2019,7 +2024,7 @@ async def get_episode_detail(
 @router.post("/{series_tmdb_id}/refresh")
 async def refresh_show_metadata(
     series_tmdb_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     api_key = await settings_store.get_user_tmdb_key(db, current_user.id)
@@ -2179,12 +2184,7 @@ async def refresh_show_metadata(
 # ── TVDB Show Endpoints ─────────────────────────────────────────────────────
 
 
-@router.get("/tvdb/{tvdb_id}")
-async def get_tvdb_show(
-    tvdb_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user_or_api_key),
-):
+async def _load_tvdb_show(tvdb_id: int, db: AsyncSession, current_user: User | None):
     if current_user is None:
         await media_presentation.require_anon_nav_allowed(db)
     effective_user_id = current_user.id if current_user else ANON_USER_ID
@@ -2200,6 +2200,28 @@ async def get_tvdb_show(
         raw = await tvdb_client.get_series(tvdb_id, api_key)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"TVDB fetch failed: {e}")
+    return raw, api_key, metadata_lang, tvdb_lang, effective_user_id
+
+
+@router.get('/tvdb/{tvdb_id}/redirect-target')
+async def tvdb_redirect_target(
+    tvdb_id: int,
+    db: Annotated[AsyncSession, Depends(get_db, scope='function')],
+    current_user: Annotated[User | None, Depends(get_current_user_or_api_key)],
+    response: Response,
+) -> dict[str, str | int | None]:
+    raw, _, _, tvdb_lang, _ = await _load_tvdb_show(tvdb_id, db, current_user)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return tvdb_client.format_series_redirect(raw, tvdb_lang)
+
+
+@router.get("/tvdb/{tvdb_id}")
+async def get_tvdb_show(
+    tvdb_id: int,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    raw, api_key, metadata_lang, tvdb_lang, effective_user_id = await _load_tvdb_show(tvdb_id, db, current_user)
 
     show_data = tvdb_client.format_series(raw, language=tvdb_lang)
     cast = tvdb_client.format_cast(raw)
@@ -2518,7 +2540,7 @@ async def get_tvdb_show(
 async def get_tvdb_season(
     tvdb_id: int,
     season_number: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     if current_user is None:
@@ -2879,7 +2901,7 @@ async def get_tvdb_episode(
     tvdb_id: int,
     season_number: int,
     episode_number: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     if current_user is None:
@@ -3177,7 +3199,7 @@ async def get_tvdb_episode(
 @router.post("/tvdb/{tvdb_id}/refresh")
 async def refresh_tvdb_show_metadata(
     tvdb_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     api_key = await settings_store.get_user_tvdb_key(db, current_user.id)

@@ -1,0 +1,230 @@
+---
+import Tracker from '../layouts/Tracker.astro';
+import ContributorBrowseGrid from './ContributorBrowseGrid.astro';
+import {staffJobs, staffRankings, studioRankings, type ContributorBrowseResults} from '../lib/contributor-browse';
+import LocalDateTime from './LocalDateTime.astro';
+import {tracker, trackerFailure} from '../lib/tracker';
+import {viewerMediaPreferences} from '../lib/viewer-media-preferences';
+import '../styles/browse.css';
+
+interface Props { kind: 'staff' | 'studio' }
+const {kind} = Astro.props;
+const people = kind === 'staff';
+const title = people ? 'Staff' : 'Studios';
+const {pathname, searchParams} = Astro.url;
+const domains = await viewerMediaPreferences(Astro.locals);
+const hasMedia = domains.show_movies_series || domains.show_games;
+const showMediaTabs = domains.show_movies_series && domains.show_games;
+const mediaTabs = [['all', 'All media'], ['screen', 'Movies & Series'], ['game', 'Games']] as const;
+const scopes = [
+  'all',
+  ...(domains.show_movies_series ? people ? ['screen'] : ['screen', 'movie', 'series'] : []),
+  ...(domains.show_games ? ['game'] : []),
+];
+const scope = scopes.find(key => key === searchParams.get('scope')) ?? 'all';
+const requestScope = scope === 'all' && !domains.show_games ? 'screen' :
+  scope === 'all' && !domains.show_movies_series ? 'game' : scope;
+const activeMediaTab = scope === 'all' || scope === 'game' ? scope : 'screen';
+const showStudioMediaFilter = !people && domains.show_movies_series && requestScope !== 'game';
+const studioMediaChoices = [
+  ...(showMediaTabs && scope === 'all' ? [['all', 'All media']] : []),
+  ['screen', 'Movies & Series'],
+  ['movie', 'Movies'],
+  ['series', 'Series'],
+];
+const studioMediaSelection = scope === 'all' && !showMediaTabs ? 'screen' : scope;
+const sorts = people ? staffRankings : studioRankings;
+const defaultSort = sorts[0][0];
+const sort = sorts.find(([key]) => key === searchParams.get('sort'))?.[0] || defaultSort;
+const job = people ? staffJobs.find(([key]) => key === searchParams.get('job'))?.[0] || '' : '';
+const landing = people && !['sort', 'job', 'page'].some(key => searchParams.has(key));
+const requestedPage = Number(searchParams.get('page'));
+const page = Number.isInteger(requestedPage) && requestedPage >= 1 && requestedPage <= 100 ? requestedPage : 1;
+const utcToday = new Date().toISOString().slice(5, 10);
+const requestedDay = searchParams.get('day');
+const calendarDay = requestedDay && /^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.test(requestedDay)
+  && new Date(`2000-${requestedDay}T00:00:00Z`).toISOString().slice(5, 10) === requestedDay ? requestedDay : utcToday;
+const birthday = sort === 'birthdays';
+
+const landingHref = scope === 'all' ? pathname : `${pathname}?${new URLSearchParams({scope})}`;
+
+function href(next: {scope?: string; sort?: string; page?: number} = {}) {
+  const params = new URLSearchParams();
+  const media = next.scope ?? scope;
+  const order = next.sort ?? sort;
+  if (media !== 'all') params.set('scope', media);
+  if ((!landing || next.sort) && (people || order !== defaultSort)) params.set('sort', order);
+  if (job) params.set('job', job);
+  if (order === 'birthdays') params.set('day', calendarDay);
+  if (next.page && next.page > 1) params.set('page', String(next.page));
+  return pathname + (params.size ? '?' + params : '');
+}
+
+async function load(order: string, preview = false): Promise<ContributorBrowseResults> {
+  const params = new URLSearchParams({scope:requestScope, sort:order, page:String(page)});
+  if (order === 'birthdays') params.set('day', calendarDay);
+  if (job) params.set('job', job);
+  if (preview) params.set('preview', 'true');
+  return tracker(`browse/contributors/${kind}?${params}`, Astro.locals.token);
+}
+
+let sections: PromiseSettledResult<ContributorBrowseResults>[] = [];
+let data: ContributorBrowseResults = {results: [], has_more: false};
+let failed = false;
+if (hasMedia) {
+  if (landing) {
+    sections = await Promise.allSettled(staffRankings.map(([key]) => load(key, true)));
+    if (sections.every(section => section.status === 'rejected')) Astro.response.status = 503;
+  } else {
+    try {
+      data = await load(sort);
+    } catch (cause) {
+      failed = true;
+      Astro.response.status = trackerFailure(cause).status;
+    }
+  }
+}
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+---
+<Tracker {title}>
+  <section class="page-width browse-page contributor-directory" data-contributor-directory data-birthday={birthday || landing ? calendarDay : undefined}>
+    <header class="browse-header">
+      <h1>{people && !landing ? <a href={landingHref}>Staff</a> : title}</h1>
+      {showMediaTabs && <nav class="browse-types directory-media-tabs" aria-label="Browse by media">
+        {mediaTabs.map(([key, label]) => (
+          <a href={href({scope:key})} aria-current={key===activeMediaTab ? 'page' : undefined}>{label}</a>
+        ))}
+      </nav>}
+    </header>
+    {!hasMedia ? <div class="empty-state"><h2>Enable a media type to browse</h2><a class="button-secondary" href="/settings/lists">List settings</a></div> :
+      landing ? <div class="directory-sections">
+        {staffRankings.map(([key, label], index) => {
+          const section = sections[index];
+          return <section class="browse-category">
+            <header>
+              <h2><a href={href({sort:key})}>{label}</a></h2>
+              <a href={href({sort:key})} aria-label={`View all ${label.toLowerCase()}`}>View all</a>
+            </header>
+            {section?.status === 'fulfilled' && section.value.results.length ?
+              <ContributorBrowseGrid cards={section.value.results} {people} scope={requestScope} preview eager={index===0}/> :
+              <p class="browse-category-empty">{section?.status === 'rejected' ? 'Unable to load results.' :
+                key === 'birthdays' ? 'No known birthdays today.' : 'No ranked results yet.'}</p>}
+          </section>;
+        })}
+      </div> : <>
+        <div class="contributor-directory-controls">
+          <form action={pathname} method="get" data-contributor-filter aria-label="Filter contributors">
+            <label>
+              <span>{people ? 'Ranking' : 'Sort'}</span>
+              <select name="sort">
+                {sorts.map(([key,label]) => <option value={key} selected={sort===key}>{label}</option>)}
+              </select>
+            </label>
+            {people ? <label>
+              <span>Job</span>
+              <select name="job">
+                {staffJobs.map(([key,label]) => <option value={key} selected={job===key}>{label}</option>)}
+              </select>
+            </label> : showStudioMediaFilter && <label>
+              <span>Media type</span>
+              <select name="scope">
+                {studioMediaChoices.map(([key,label]) => <option value={key} selected={studioMediaSelection===key}>{label}</option>)}
+              </select>
+            </label>}
+            {!showStudioMediaFilter && scope !== 'all' && <input type="hidden" name="scope" value={scope}/>}
+            {people && <input type="hidden" name="day" value={calendarDay}/>}
+            <noscript><button class="button-secondary" type="submit">Apply</button></noscript>
+          </form>
+          {birthday && <LocalDateTime value={calendarDay} style="month-day" resolveDeviceOnRender />}
+        </div>
+        {data.results.length > 0 && <ContributorBrowseGrid cards={data.results} {people} scope={requestScope} {job}/>}
+        {failed ? <div class="empty-state"><h2>Unable to load {title.toLowerCase()}</h2><a class="button-secondary" href={href({page})} data-astro-reload>Try again</a></div> :
+          !data.results.length && <div class="empty-state"><h2>{birthday ? 'No known birthdays today' : people ? 'No ranked results yet' : 'No studios found'}</h2></div>}
+        {!failed && (page > 1 || data.has_more && page < 100) && <nav class="browse-static-pages" aria-label="Result pages">
+          {page > 1 && <a href={href({page:page-1})} rel="prev">Previous</a>}
+          {data.has_more && page < 100 && <a href={href({page:page+1})} rel="next">Next</a>}
+        </nav>}
+      </>}
+  </section>
+</Tracker>
+<style>
+  .contributor-directory .browse-header { margin-block-end:22px; }
+  .contributor-directory .browse-header a:focus-visible { outline:none; color:var(--blue); }
+  .directory-media-tabs { flex-wrap:wrap; }
+  .directory-media-tabs a { padding-inline:clamp(8px, 2vw, 18px); }
+  .directory-media-tabs a:focus-visible { outline:none; background:var(--field); color:var(--text); }
+  .directory-sections > .browse-category:first-child > header { min-height:0; align-items:center; }
+  .contributor-directory-controls,
+  .contributor-directory-controls form {
+    display:flex;
+    flex-wrap:wrap;
+    align-items:end;
+    gap:12px 16px;
+  }
+  .contributor-directory-controls { margin-block-end:24px; color:var(--muted); }
+  .contributor-directory-controls > span { align-self:end; padding-block-end:10px; }
+  .contributor-directory-controls label { display:grid; gap:5px; font-size:13px; font-weight:600; }
+  .contributor-directory-controls select {
+    min-block-size:40px;
+    inline-size:11.5em;
+    padding:8px 12px;
+    border:0;
+    border-radius:6px;
+    background:var(--panel);
+    color:var(--text);
+    color-scheme:dark;
+    cursor:pointer;
+    font:inherit;
+    font-size:14px;
+  }
+  .contributor-directory-controls select:focus-visible { outline:none; background:var(--field); color:var(--blue); }
+  @supports (appearance:base-select) {
+    .contributor-directory-controls select,
+    .contributor-directory-controls select::picker(select) { appearance:base-select; }
+    .contributor-directory-controls select::picker(select) {
+      padding:4px;
+      border:0;
+      border-radius:6px;
+      background:var(--panel);
+      color:var(--text);
+      box-shadow:0 6px 20px rgb(3 13 24 / 40%);
+    }
+    .contributor-directory-controls option { padding:8px; border-radius:4px; }
+    .contributor-directory-controls option:is(:hover,:focus-visible) { outline:none; background:var(--field); }
+    .contributor-directory-controls option:checked { color:var(--blue); }
+  }
+  @media (max-width:420px) {
+    .contributor-directory-controls label { min-inline-size:0; }
+  }
+</style>
+<script>
+  import {navigate} from 'astro:transitions/client';
+
+  function today() {
+    const date = new Date();
+    return [date.getMonth()+1, date.getDate()].map(value => String(value).padStart(2,'0')).join('-');
+  }
+
+  function syncBirthday() {
+    const directory = document.querySelector<HTMLElement>('[data-contributor-directory]');
+    if (!directory?.dataset.birthday || directory.dataset.birthday === today()) return;
+    const url = new URL(location.href);
+    url.searchParams.set('day', today());
+    url.searchParams.delete('page');
+    location.replace(url);
+  }
+
+  document.addEventListener('change', event => {
+    if (!(event.target instanceof HTMLSelectElement)) return;
+    const form = event.target.form;
+    if (!form?.hasAttribute('data-contributor-filter')) return;
+    const params = new URLSearchParams();
+    for (const [key, value] of new FormData(form)) {
+      if (typeof value === 'string' && value && key !== 'day' && !(key === 'scope' && value === 'all')) params.set(key, value);
+    }
+    if (params.get('sort') === 'birthdays') params.set('day', today());
+    void navigate(form.action + (params.size ? '?' + params : ''));
+  });
+  syncBirthday();
+  document.addEventListener('astro:page-load', syncBirthday);
+</script>

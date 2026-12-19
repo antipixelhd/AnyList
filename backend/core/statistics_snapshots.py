@@ -6,15 +6,17 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from pydantic import ValidationError
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import BigInteger, cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from core.statistics_facts import build_overviews, load_facts
+from core.tracking_access import authorize_profile_context, profile_context_query
 from db import AsyncSessionLocal
+from models.users import User
 from models.statistics import StatsMetadataRevision, UserStatsSnapshot, UserStatsState
 from schemas_statistics import Overview
 
-CONTRACT_VERSION = 13
+CONTRACT_VERSION = 14
 LEASE_TIME = timedelta(minutes=10)
 REFRESH_TIME = timedelta(hours=24)
 log = logging.getLogger(__name__)
@@ -22,6 +24,12 @@ log = logging.getLogger(__name__)
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+async def metadata_revision(db):
+    # Revisions are transactionally sharded, rather than a lock shared by every
+    # metadata writer. SUM retains the same monotone, committed snapshot cutoff.
+    return await db.scalar(select(cast(func.coalesce(func.sum(StatsMetadataRevision.revision), 0), BigInteger)))
 
 
 async def ensure_state(db, user_id):
@@ -49,9 +57,9 @@ async def claim_next(factory=AsyncSessionLocal, now=None, *, user_ids=None):
         ).order_by(UserStatsState.next_due_at, UserStatsState.user_id).with_for_update(skip_locked=True).limit(1))
         if state is None:
             return None
-        metadata_revision = await db.scalar(select(StatsMetadataRevision.revision).where(StatsMetadataRevision.id == 1))
+        revision = await metadata_revision(db)
         snapshot = await db.get(UserStatsSnapshot, state.active_snapshot_id) if state.active_snapshot_id else None
-        if snapshot and not state.dirty and snapshot.contract_version == CONTRACT_VERSION and snapshot.metadata_revision == metadata_revision:
+        if snapshot and not state.dirty and snapshot.contract_version == CONTRACT_VERSION and snapshot.metadata_revision == revision:
             state.next_due_at = now + REFRESH_TIME
             return {"skipped": True}
         token = str(uuid.uuid4())
@@ -67,11 +75,11 @@ async def compute(claim, factory=AsyncSessionLocal):
         state = await db.get(UserStatsState, claim["user_id"])
         if state is None or state.lease_token != claim["token"]:
             return None
-        metadata_revision = await db.scalar(select(StatsMetadataRevision.revision).where(StatsMetadataRevision.id == 1))
+        revision = await metadata_revision(db)
         source_revision = state.source_revision
         facts, coverage = await load_facts(db, state.user_id)
         payload = build_overviews(facts, coverage)
-        return {"payload": payload, "source_revision": source_revision, "metadata_revision": metadata_revision}
+        return {"payload": payload, "source_revision": source_revision, "metadata_revision": revision}
 
 
 async def publish(claim, result, factory=AsyncSessionLocal, now=None):
@@ -82,7 +90,7 @@ async def publish(claim, result, factory=AsyncSessionLocal, now=None):
             return False
         # Record shared metadata's cutoff. Later ordinary enrichment remains due
         # through this revision; visibility purges serialize on the state row.
-        revision = await db.scalar(select(StatsMetadataRevision.revision).where(StatsMetadataRevision.id == 1))
+        revision = await metadata_revision(db)
         if state.source_revision != result["source_revision"] or revision != result["metadata_revision"]:
             state.lease_token = state.lease_until = None
             state.dirty = True
@@ -158,12 +166,24 @@ async def scheduler():
         await asyncio.sleep(30)
 
 
-async def read_overview(db, user_id, media_type):
-    await ensure_state(db, user_id)
-    state = await db.get(UserStatsState, user_id)
-    snapshot = await db.get(UserStatsSnapshot, state.active_snapshot_id) if state.active_snapshot_id else None
-    outdated = bool(snapshot and snapshot.contract_version != CONTRACT_VERSION)
-    overview = snapshot.payload.get(media_type) if snapshot else None
+async def read_overview(db, username, viewer, media_type):
+    state, snapshot = UserStatsState, UserStatsSnapshot
+    query = profile_context_query(username, viewer, include_preferences=False).add_columns(
+        state.user_id.label('stats_owner'), state.next_due_at, state.error_code,
+        state.lease_token, state.lease_until, snapshot.id.label('generation'),
+        snapshot.contract_version, snapshot.computed_at, snapshot.payload[media_type].label('overview'),
+    ).outerjoin(state, state.user_id == User.id).outerjoin(snapshot, (
+        snapshot.id == state.active_snapshot_id) & (snapshot.user_id == state.user_id))
+    row = (await db.execute(query)).one_or_none()
+    header = authorize_profile_context(row, viewer)
+    now = utcnow()
+    due = row.next_due_at
+    if row.stats_owner is None:
+        await ensure_state(db, row.id)
+        await db.commit()
+        due = now
+    outdated = row.generation is not None and row.contract_version != CONTRACT_VERSION
+    overview = row.overview
     if outdated:
         # Calculation revisions can retain a readable shape. Keep the durable
         # pointer until atomic publication; never discard the last good result
@@ -172,13 +192,19 @@ async def read_overview(db, user_id, media_type):
             overview = Overview.model_validate(overview).model_dump()
         except ValidationError:
             overview = None
-        state.dirty = True
-        if not state.lease_token and not state.error_code:
-            state.next_due_at = min(state.next_due_at, utcnow())
-    await db.commit()
-    return {"status": "ready" if overview is not None else "error" if state.error_code else "pending",
-            "generation": snapshot.id if snapshot else None,
-            "computed_at": snapshot.computed_at.replace(tzinfo=timezone.utc) if snapshot else None,
-            "next_update_at": state.next_due_at.replace(tzinfo=timezone.utc),
-            "refreshing": outdated or bool(state.lease_token and state.lease_until and state.lease_until > utcnow()),
+        if not row.lease_token and not row.error_code and due > now:
+            result = await db.execute(update(state).where(
+                state.user_id == row.id, state.active_snapshot_id == row.generation,
+                state.lease_token.is_(None), state.error_code.is_(None), state.next_due_at > now,
+            ).values(dirty=True, next_due_at=now))
+            await db.commit()
+            if result.rowcount:
+                due = now
+    authority = {key: header.pop(key) for key in ("owner", "following", "follows_you", "combine_lists")}
+    return {**authority, "profile": header,
+            "status": "ready" if overview is not None else "error" if row.error_code else "pending",
+            "generation": row.generation,
+            "computed_at": row.computed_at.replace(tzinfo=timezone.utc) if row.computed_at else None,
+            "next_update_at": due.replace(tzinfo=timezone.utc),
+            "refreshing": outdated or bool(row.lease_token and row.lease_until and row.lease_until > now),
             "overview": overview}

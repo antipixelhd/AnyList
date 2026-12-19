@@ -1,0 +1,61 @@
+---
+import GameProgressCard from './GameProgressCard.astro';
+import LocalDateTime from './LocalDateTime.astro';
+import ProgressCard from './ProgressCard.astro';
+import {gameListEditorTitle} from '../lib/game-list-data';
+import {responsiveArtwork} from '../lib/responsive-artwork';
+import type {HomePanels, HomeSidebar} from '../lib/home-sidebar';
+
+interface Props {
+  viewer: HomeSidebar;
+  panels: HomePanels;
+  screen?: boolean;
+  releases?: boolean;
+  games?: boolean;
+}
+const {viewer, panels, screen = true, releases = true, games = true} = Astro.props;
+const series = screen && viewer.show_screen ? panels.progress?.entries ?? [] : [];
+const upcoming = releases && viewer.show_screen ? panels.upcoming?.results ?? [] : [];
+const playing = games && viewer.show_playing ? panels.playing?.results ?? [] : [];
+const profile = `/user/${encodeURIComponent(viewer.username)}`;
+const artworkOptions = {size:'w185', sizes:'85px', route:'direct'} as const;
+const seriesCards = series.map(entry => ({
+  ...entry,
+  airing:entry.currently_airing===true,
+  canIncrement:entry.progress_season?!!entry.progress_season.next_watch_id:entry.released_episodes!==undefined&&entry.progress<entry.released_episodes,
+  caughtUp:entry.progress_season?!entry.progress_season.next_watch_id:entry.released_episodes!==undefined&&entry.progress>=entry.released_episodes,
+  artwork:responsiveArtwork(entry.progress_season?.poster||entry.poster,artworkOptions),
+}));
+const seed = (entries: any[]) => JSON.stringify(entries).replaceAll('<','\\u003c');
+---
+{screen && (viewer.show_screen ? <section data-home-panel="screen">
+  <div class="section-heading"><h2 id="series-progress-heading">Series in Progress</h2></div>
+  <script id="home-editor-entries" type="application/json" set:html={seed(series)} />
+  {seriesCards.length ? <div class="series-progress-grid" data-progress-grid>{seriesCards.map(entry => <ProgressCard entry={entry} />)}</div>
+    : <p class="series-progress-empty" data-progress-empty>Series you mark as Watching will appear here.</p>}
+</section> : <template data-home-panel="screen" />)}
+{releases && (viewer.show_screen ? <section class="upcoming-releases" aria-labelledby="upcoming-releases-heading" data-upcoming-releases data-home-panel="upcoming">
+    <div class="section-heading"><h2 id="upcoming-releases-heading">Upcoming releases</h2></div>
+    {upcoming.length ? <div class="series-progress-grid upcoming-releases-grid" data-upcoming-grid>{upcoming.map(entry => {
+      const season = Number(entry.season_number);
+      const date = String(entry.release_date || '');
+      const artwork = responsiveArtwork(entry.season_poster_path || entry.poster, artworkOptions);
+      return <article class="progress-card upcoming-season-card" data-detail-title={entry.title} data-detail-kind="series" data-upcoming-card data-media-id={entry.id} data-season-number={season} data-release-date={date} data-season-poster={entry.season_poster_path||''} data-artwork-fallback={String(entry.season_artwork_fallback===true)} data-artwork-retry={String(entry.artwork_retry===true)}>
+        <a class="progress-card-poster" href={`/title/${entry.id}`} aria-label={`View ${entry.title}, Season ${season}`} aria-describedby={`upcoming-details-${entry.id}-${season}`}>
+          {artwork?.src?<img src={artwork.src} srcset={artwork.srcset} sizes={artwork.sizes} alt="" loading="lazy"/>:<span class="upcoming-poster-placeholder" aria-hidden="true">Season {season}</span>}
+        </a>
+        <div class="progress-card-details" id={`upcoming-details-${entry.id}-${season}`}>
+          <span class="progress-card-title">{entry.title}: Season {season}</span>
+          <span class="upcoming-release-date">Release date: <LocalDateTime value={date}/></span>
+          <strong class="upcoming-release-countdown" data-upcoming-countdown>Countdown unavailable</strong>
+        </div>
+      </article>;
+    })}</div> : <p class="series-progress-empty" data-upcoming-empty>Tracked series with confirmed upcoming season dates will appear here.</p>}
+</section> : <template data-home-panel="upcoming" />)}
+{games && (viewer.show_playing ? <section class="home-playing-games" data-home-panel="games" data-playing-games data-show-achievements={String(viewer.show_achievements)}>
+  <div class="section-heading"><h2>{viewer.playing_label}</h2>{(panels.playing?.total ?? 0)>0&&<a href={`${profile}/games?status=playing`}>View all</a>}</div>
+  {panels.playing === null ? <p class="series-progress-empty" role="status">Games are temporarily unavailable.</p>
+    : playing.length ? <div class="series-progress-grid">{playing.map(entry => <GameProgressCard entry={entry} playingLabel={viewer.playing_label} showAchievements={viewer.show_achievements} />)}</div>
+    : <p class="series-progress-empty">Games you mark as {viewer.playing_label} will appear here.</p>}
+  {playing.length>0&&<script id="list-editor-entries" type="application/json" set:html={seed(playing.map(gameListEditorTitle))} />}
+</section> : <template data-home-panel="games" />)}

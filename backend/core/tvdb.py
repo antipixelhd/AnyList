@@ -11,6 +11,8 @@ request for that key picks it up.
 """
 import asyncio
 import time
+from urllib.parse import parse_qs, urlsplit
+
 import httpx
 
 TVDB_BASE = "https://api4.thetvdb.com/v4"
@@ -144,7 +146,10 @@ async def _get_token(api_key: str, pin: str | None = None) -> str:
             r.raise_for_status()
             data = r.json()
 
-        token = data["data"]["token"]
+        payload = data.get("data") if isinstance(data, dict) else None
+        token = payload.get("token") if isinstance(payload, dict) else None
+        if not isinstance(token, str) or not token:
+            raise ValueError("Invalid TVDB login response")
         # TVDB tokens last 30 days; cache for 29 days
         expires_at = time.time() + 29 * 86400
         _token_cache[cache_key] = (token, expires_at)
@@ -228,6 +233,15 @@ async def get_series(tvdb_id: int, api_key: str, cache_ttl: float | None = DEFAU
     return data.get("data") or {}
 
 
+async def get_series_airtime(tvdb_id: int, api_key: str) -> dict:
+    """Read the extended schedule without asking TVDB for its complete episode list."""
+    path = f"/series/{tvdb_id}/extended"
+    data = _cache.get((path, (("meta", "translations,episodes"),)))
+    if data is None:
+        data = await _get(path, api_key)
+    return data.get("data") or {}
+
+
 async def get_person(person_id: int, api_key: str) -> dict:
     data = await _get(f"/people/{person_id}/extended", api_key)
     return data.get("data") or {}
@@ -306,6 +320,8 @@ async def get_series_episodes(
     language: str | None = None,
     cache_ttl: float | None = DEFAULT_CACHE_TTL,
     season_type: str = "official",
+    *,
+    complete: bool = False,
 ) -> list[dict]:
     """Fetch episodes for a specific season in the given season type
     ("official" = aired order; also "dvd", "absolute", "alternate", "regional",
@@ -334,7 +350,21 @@ async def get_series_episodes(
             params=params,
             cache_ttl=cache_ttl,
         )
-        batch = (data.get("data") or {}).get("episodes") or []
+        batch = (data.get("data") or {}).get("episodes")
+        if complete:
+            if not isinstance(batch, list) or not isinstance(data.get('links'), dict):
+                raise ValueError('TVDB did not return a complete episode page')
+            episodes.extend(batch)
+            next_page = linked_page(data['links'].get('next'), path, page)
+            if next_page is None:
+                total = data['links'].get('total_items')
+                if type(total) is not int or len(episodes) != total:
+                    raise ValueError('TVDB returned an incomplete episode catalogue')
+                break
+            if not batch:
+                raise ValueError('TVDB returned an empty intermediate episode page')
+            page = next_page
+            continue
         if not batch:
             break
         episodes.extend(batch)
@@ -347,29 +377,74 @@ async def get_series_episodes(
     return [e for e in episodes if e.get("seasonNumber") == season_number]
 
 
+def linked_page(link, path, current):
+    if not link:
+        return None
+    parsed = urlsplit(link)
+    base = urlsplit(TVDB_BASE)
+    if parsed.netloc not in ('', base.netloc) or parsed.path not in ('', path, base.path + path):
+        raise ValueError('TVDB returned an unexpected paging link')
+    page, = parse_qs(parsed.query).get('page', [])
+    number = int(page)
+    if number != current + 1:
+        raise ValueError('TVDB returned a nonconsecutive paging link')
+    return number
+
+
+async def get_episode_update(episode_id, api_key):
+    result = await _get(f'/episodes/{episode_id}', api_key, cache_ttl=None)
+    return result.get('data')
+
+
+async def episode_update_page(api_key, since, page):
+    result = await _get('/updates', api_key, {'type': 'episodes', 'since': since, 'page': page}, cache_ttl=None)
+    updates, links = result.get('data'), result.get('links')
+    if not isinstance(updates, list) or not isinstance(links, dict):
+        raise ValueError('TVDB did not return a complete episode update page')
+    return updates, linked_page(links.get('next'), '/updates', page), links.get('total_items')
+
+
+def _series_translation(raw: dict, key: str, field: str, language: str | None) -> str | None:
+    result = None
+    for translation in (raw.get('translations') or {}).get(key) or []:
+        if not isinstance(translation, dict):
+            continue
+        if language and translation.get('language') == language:
+            return translation.get(field) or None
+        if translation.get('language') == 'eng':
+            result = translation.get(field) or None
+    return result
+
+
+def _series_remote_ids(raw: dict) -> tuple[str | None, int | None]:
+    imdb_id = None
+    tmdb_id = None
+    for remote in raw.get('remoteIds') or []:
+        source = (remote.get('sourceName') or '').upper()
+        if source == 'IMDB' and not imdb_id:
+            imdb_id = remote.get('id')
+        elif 'MOVIEDB' in source and not tmdb_id:
+            try:
+                tmdb_id = int(remote.get('id'))
+            except (TypeError, ValueError):
+                pass
+    return imdb_id, tmdb_id
+
+
+def format_series_redirect(raw: dict, language: str | None) -> dict[str, str | int | None]:
+    _, tmdb_id = _series_remote_ids(raw)
+    return {'title': _series_translation(raw, 'nameTranslations', 'name', language) or raw.get('name'),
+            'tmdb_id_cross': tmdb_id}
+
+
 def format_series(raw: dict, language: str | None = None) -> dict:
     """Normalise TVDB extended series data into a frontend-friendly dict."""
     from core.countries import country_codes
 
     image = raw.get("image") or ""
     poster = _image_url(image) if image else None
-
-    translations = raw.get("translations") or {}
-
-    def _pick(key: str, field: str) -> str | None:
-        entries = translations.get(key) or []
-        result = None
-        for t in entries:
-            if not isinstance(t, dict):
-                continue
-            if language and t.get("language") == language:
-                return t.get(field) or None  # preferred language found
-            if t.get("language") == "eng":
-                result = t.get(field) or None  # English fallback
-        return result
-
-    translated_title = _pick("nameTranslations", "name")
-    eng_overview = _pick("overviewTranslations", "overview")
+    translated_title = _series_translation(raw, 'nameTranslations', 'name', language)
+    eng_overview = _series_translation(raw, 'overviewTranslations', 'overview', language)
 
     genres = [g.get("name") for g in (raw.get("genres") or []) if g.get("name")]
 
@@ -416,17 +491,7 @@ def format_series(raw: dict, language: str | None = None) -> dict:
             age_rating = cr.get("name")
             break
 
-    imdb_id = None
-    tmdb_id_cross = None
-    for rid in raw.get("remoteIds") or []:
-        source = (rid.get("sourceName") or "").upper()
-        if source == "IMDB" and not imdb_id:
-            imdb_id = rid.get("id")
-        elif "MOVIEDB" in source and not tmdb_id_cross:
-            try:
-                tmdb_id_cross = int(rid.get("id"))
-            except (TypeError, ValueError):
-                pass
+    imdb_id, tmdb_id_cross = _series_remote_ids(raw)
 
     return {
         "tvdb_id": raw.get("id"),

@@ -11,6 +11,11 @@ from models.base import MediaType
 CACHE_TTL = timedelta(hours=24)
 
 
+def scores_are_fresh(media, now=None):
+    now = now or datetime.utcnow()
+    return bool(media.external_scores_updated_at and now - media.external_scores_updated_at < CACHE_TTL)
+
+
 async def effective_mdblist_key(db: AsyncSession, user_id: int | None) -> str | None:
     if user_id is not None:
         personal = (await db.execute(
@@ -36,7 +41,7 @@ async def refresh_external_scores(
     if not media.tmdb_id or media.media_type not in (MediaType.movie, MediaType.series):
         return False
     now = datetime.utcnow()
-    if not force and media.external_scores_updated_at and now - media.external_scores_updated_at < CACHE_TTL:
+    if not force and scores_are_fresh(media, now):
         return False
     key = await effective_mdblist_key(db, user_id)
     if not key:
@@ -69,11 +74,13 @@ async def refresh_score_status(db, media, user_id):
     from core import catalogue
     from models.catalogue import MetadataSnapshot
     now = datetime.utcnow()
-    key=await effective_mdblist_key(db,user_id)
-    if not media.tmdb_id or not key:
+    if not media.tmdb_id:
         return {'state': 'unavailable', 'retry_after': 0}
-    if media.external_scores_updated_at and now-media.external_scores_updated_at < CACHE_TTL:
+    if scores_are_fresh(media, now):
         return {'state': 'ready', 'retry_after': 0}
+    key=await effective_mdblist_key(db,user_id)
+    if not key:
+        return {'state': 'unavailable', 'retry_after': 0}
     token = uuid.uuid4().hex
     await catalogue.write_lock(db)
     key_id=hashlib.sha256(key.encode()).hexdigest()

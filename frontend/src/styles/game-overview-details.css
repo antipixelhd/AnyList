@@ -1,0 +1,114 @@
+.game-mobile-facts { display: none; }
+.media-detail[data-media-kind=game] [data-credit-preview]:not(:has(> *)) { display: none; }
+
+.game-overview-credit-group:not([hidden]) ~ .game-overview-credit-group { margin-block-start: 18px; }
+.game-overview-credit-group > .lab-section-title h2 { inline-size: 100%; }
+.media-detail .game-credit-heading-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  inline-size: 100%;
+  padding: 0;
+  font: inherit;
+  text-align: start;
+}
+.media-detail .game-credit-heading-button:not(:disabled):is(:hover,:focus-visible),
+.media-detail .game-credit-heading-button:not(:disabled):is(:hover,:focus-visible) [data-game-credit-view-all] {
+  color: var(--blue);
+}
+.media-detail .game-credit-heading-button:focus-visible { outline: none; }
+.game-overview-credit-group [data-game-preview-grid] {
+  grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr));
+}
+.media-detail[data-media-kind=game] [data-credit-section] { scroll-margin-block-start: 72px; }
+.media-detail .game-overview-credit-group .lab-person > div {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+  padding-block: 0;
+  overflow-wrap: anywhere;
+}
+.media-detail .game-overview-credit-group .lab-person :is(h3,p) {
+  line-height: 1.5rem;
+}
+
+@media (min-width: 651px) {
+  .media-detail .lab-game-times:not([data-times-sidebar]) { display: none; }
+  .media-detail .lab-game-times[data-times-sidebar] {
+    margin-block-start: 16px;
+    padding: 20px;
+    border-radius: var(--lab-radius);
+    background: var(--panel);
+  }
+  .media-detail .lab-game-times[data-times-sidebar] :is(dl,.game-section-skeleton-times) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .media-detail .lab-game-times[data-times-sidebar] h2 { font-size: 1.3rem; }
+}
+
+@media (max-width: 650px) {
+  .media-detail .lab-game-times[data-times-sidebar] { display: none; }
+  .media-detail[data-media-kind=game] [data-game-offer] { display: none; }
+  .game-mobile-facts:has(> div:not([hidden])) {
+    display: flex;
+    flex-wrap: wrap;
+    order: -1;
+    gap: 10px 16px;
+    margin: 0;
+    padding-block-end: 12px;
+    border-block-end: 1px solid var(--border);
+  }
+  .game-mobile-facts dt { color: var(--muted); font: 500 11px/14px var(--font-body); }
+  .game-mobile-facts dd { margin: 3px 0 0; color: var(--bright); font: 500 13px/17px var(--font-body); }
+  .game-mobile-facts [data-mobile-game-platforms] { flex: 1 1 104px; min-inline-size: 0; }
+
+  .media-detail[data-media-kind=game] [data-game-releases] {
+    padding: 4px 20px;
+    border-radius: var(--lab-radius);
+    background: var(--panel);
+  }
+  .media-detail[data-media-kind=game] [data-game-releases] { order: 6; }
+  .media-detail[data-media-kind=game] .media-releases p { gap: 10px; padding-block: 8px; }
+  .media-detail[data-media-kind=game] .media-releases p:last-child { border-block-end: 0; }
+  .game-requirements .game-requirements-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .game-requirements .game-requirements-grid h3 { margin-block-end: 6px; }
+  .game-requirements .game-requirements-grid dl { gap: 6px; }
+  .game-requirements .game-requirements-grid dl > div {
+    display: grid;
+    grid-template-columns: minmax(0, 32%) minmax(0, 1fr);
+    gap: 8px;
+  }
+  .game-requirements .game-requirements-grid dd { margin: 0; }
+  .game-requirements .game-requirements-grid dd:only-child { grid-column: 1 / -1; }
+
+  .media-detail[data-media-kind=game] .lab-people-preview [data-detail-open-tab] { min-block-size: 44px; }
+  .media-detail[data-media-kind=game] :is([data-credit-preview], [data-game-preview-grid]) {
+    grid-template-columns: none;
+    grid-auto-columns: min(44%, 195px);
+    grid-auto-flow: column;
+    gap: 8px;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: none;
+  }
+  .media-detail[data-media-kind=game] :is([data-credit-preview], [data-game-preview-grid]) .lab-person { gap: 8px; }
+  .media-detail[data-media-kind=game] :is([data-credit-preview], [data-game-preview-grid]) .lab-person > :is(.media-person-art, img, .lab-person-initials) {
+    inline-size: 40px;
+  }
+  .media-detail[data-media-kind=game] :is([data-credit-preview], [data-game-preview-grid]) .lab-person p { margin-block-start: 3px; }
+  .media-detail[data-media-kind=game] [data-credit-preview] {
+    grid-template-rows: repeat(2, auto);
+  }
+  .media-detail[data-media-kind=game] [data-credit-preview]:not(:has(> :nth-child(3))) {
+    grid-template-rows: auto;
+  }
+  .media-detail[data-media-kind=game] [data-game-preview-grid] {
+    grid-template-rows: auto;
+  }
+  .media-detail[data-media-kind=game] [data-game-preview-group=studios] [data-game-preview-grid]:not(:has(> :nth-child(3))) {
+    grid-auto-columns: min(195px, calc((100% - 8px) / 2));
+  }
+}

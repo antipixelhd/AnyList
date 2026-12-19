@@ -3,6 +3,7 @@ import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from httpx import HTTPStatusError, Request, Response
 
 os.environ.setdefault('SECRET_KEY', 'test-only-secret')
 os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://test:test@localhost/test')
@@ -54,6 +55,17 @@ class ContributorImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first,second)
         self.assertEqual(first['image_status']['state'],'deferred')
         provider.assert_awaited_once()
+
+    async def test_permission_denial_does_not_poison_a_different_credential(self):
+        request = Request('GET', 'https://api.themoviedb.org/3/person/42/images')
+        denied = HTTPStatusError('Forbidden', request=request, response=Response(403))
+        with patch.object(tmdb, 'get_person_images', AsyncMock(side_effect=[denied, {'id':42, 'profiles':[]}])) as provider:
+            first = await self.load()
+            self.assertEqual(first, await self.load())
+            self.assertEqual(first['image_status']['error'], 'permission_denied')
+            with patch.object(images.settings_store, 'get_user_tmdb_key', AsyncMock(return_value='other')):
+                self.assertEqual((await self.load())['image_status']['state'], 'ready')
+            self.assertEqual(provider.await_count, 2)
 
     async def test_missing_identity_is_terminal_and_wrong_provider_identity_is_rejected(self):
         with patch.object(images,'resolve_contributor',AsyncMock(return_value=(SimpleNamespace(),None))), \

@@ -1,23 +1,31 @@
 ---
-import RatingPosterSettings from "./RatingPosterSettings.astro";
+import Icon from '../Icon.astro';
+import ProfileImageSettings from './ProfileImageSettings.astro';
 import StatisticsRefresh from "./StatisticsRefresh.astro";
 import { api } from "../../lib/api";
 import { tracker } from "../../lib/tracker";
+import {viewerMediaPreferences} from '../../lib/viewer-media-preferences';
+import {viewerProfilePreferences} from '../../lib/viewer-profile-preferences';
 import type { UserPreferences, PrivacyLevel } from "../../lib/api";
 import '../../styles/profile-color-settings.css';
 
 interface Props { category: 'profile' | 'media' | 'lists' | 'notifications' }
 const { category } = Astro.props;
 const RESULT_CATEGORIES = [
-  [99, 'Documentary'], [10764, 'Reality'], [10767, 'Talk shows'],
+  [99, 'Documentary'], [10764, 'Reality'], [10767, 'Talk shows'], [-36, 'Awards shows'],
   [10763, 'News'], [10766, 'Soap operas'], [10770, 'TV movies'], [10402, 'Music'],
 ] as const;
+const GAME_AI_FILTERS = [
+  ['hide_ai_artwork', 'Hide AI-generated artwork'],
+  ['hide_ai_voices', 'Hide AI-generated voices'],
+  ['hide_ai_music', 'Hide AI-generated music'],
+] as const;
 const { token } = Astro.locals;
-const settings = Astro.locals.settings;
-const [profileData, me, trackingPrefs] = await Promise.all([
-  api.profile.get(token!).catch(() => null),
+const [profileData, me, trackingPrefs, notificationPrefs] = await Promise.all([
+  viewerProfilePreferences(Astro.locals),
   api.auth.me(token!),
-  tracker('preferences', token!).catch(() => ({ combine_lists: true, default_sort: 'title' })),
+  viewerMediaPreferences(Astro.locals),
+  category === 'notifications' ? tracker('preferences', token) : null,
 ]);
 
 const prefs: UserPreferences = {
@@ -25,7 +33,6 @@ const prefs: UserPreferences = {
   bio: null,
   country: null,
   minimum_movie_runtime: 30,
-  minimum_votes: 250,
   excluded_categories: RESULT_CATEGORIES.map(([id]) => id),
   streaming_services: [],
   metadata_language: null,
@@ -81,22 +88,12 @@ const METADATA_LANGUAGES: [string, string][] = [
   ["sr", "Serbian"],
 ];
 
-const STREAMING_SERVICES = [
-  { id: "8",    name: "Netflix" },
-  { id: "9",    name: "Prime Video" },
-  { id: "337",  name: "Disney+" },
-  { id: "350",  name: "Apple TV+" },
-  { id: "1899", name: "Max" },
-  { id: "15",   name: "Hulu" },
-];
-
 const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).map(row => [row.code, row.name]) : [];
 ---
 
 
-  <div id="app-data" data-token={token} class="hidden" aria-hidden="true"></div>
+  <div id="app-data" data-authenticated={!!Astro.locals.user} class="hidden" aria-hidden="true"></div>
   <div class="profile-settings" data-preference-settings data-username={me.username}>
-    <div id="js-message" class="hidden" role="status" aria-live="polite"></div>
     {category === "profile" && (
     <div class="settings-stack">
       <!-- Profile color -->
@@ -113,9 +110,8 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
             <input id="profile-custom-color" type="color" value={customColor} aria-label="Custom profile color" />
           </label>
         </div>
-        <p class="setting-help profile-color-help">Your color appears on your profile for everyone who visits it.</p>
         <label class="setting-switch-row profile-color-site-wide" for="apply-site-wide">
-          <span><strong>Apply site wide</strong><small>Use this color throughout the site when you are signed in.</small></span>
+          <span><strong>Use profile color across AnyList</strong></span>
           <input id="apply-site-wide" type="checkbox" checked={prefs.apply_site_wide === true} />
         </label>
       </section>
@@ -127,33 +123,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           <h2 class="section-headline">Identity</h2>
         </div>
 
-        <!-- Avatar -->
-        <div class="flex items-center gap-6 mb-8">
-          <div id="avatar-preview" class="w-20 h-20 rounded-2xl overflow-hidden bg-zinc-800 border border-zinc-700 flex items-center justify-center shrink-0">
-            {prefs.avatar_url ? (
-              <img id="avatar-img" src={`/api/proxy${prefs.avatar_url}`} alt="Avatar" class="w-full h-full object-cover" />
-            ) : (
-              <span id="avatar-initials" class="text-2xl font-black text-zinc-400 select-none">
-                {me.username[0].toUpperCase()}
-              </span>
-            )}
-          </div>
-          <div class="space-y-2">
-            <p class="text-sm font-medium text-zinc-300">Profile Picture</p>
-            <p class="text-xs text-zinc-500">JPEG, PNG or WebP · Max 5 MB</p>
-            <div class="flex items-center gap-2 flex-wrap">
-              <label class="cursor-pointer px-4 py-2 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 hover:border-zinc-500 text-zinc-200 text-sm font-medium rounded-lg transition-all">
-                <span id="upload-label">Choose file</span>
-                <input id="avatar-input" type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" />
-              </label>
-              {prefs.avatar_url && (
-                <button id="remove-avatar-btn" type="button" class="px-4 py-2 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 text-sm font-medium rounded-lg transition-all">
-                  Remove
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
+        <ProfileImageSettings {prefs}/>
 
         <div class="grid grid-cols-1 gap-5">
           <div class="space-y-2">
@@ -164,39 +134,23 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         </div>
       </section>
 
-      <section class="mb-8" aria-labelledby="background-heading">
-        <h2 id="background-heading" class="section-headline mb-4">Profile Background</h2>
-        <form id="background-form" class="space-y-3">
-          <label for="background-url" class="block text-sm text-zinc-400">Background image URL</label>
-          <input id="background-url" type="url" maxlength="2048" value={prefs.background_url ?? ''} placeholder="https://example.com/banner.jpg" class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100" />
-          <p class="text-xs text-zinc-400">Use a wide image for your profile banner. Clear the URL to restore the default background.</p>
-          <div class="relative h-40 overflow-hidden rounded-lg" style="background:#242538">
-            <img id="background-preview" src={prefs.background_url || undefined} hidden={!prefs.background_url} alt="Background preview" referrerpolicy="no-referrer" class="w-full h-full object-cover" />
-            <div class="absolute inset-0" style="background:linear-gradient(rgba(6,13,34,0) 40%,rgba(6,13,34,.6))"></div>
-          </div>
-          <button type="submit" id="save-background" class="button-primary px-4 py-2 text-sm">Save background</button>
-        </form>
-      </section>
-
       <!-- Privacy -->
       <section>
         <div class="mb-4 border-b border-zinc-800 pb-2">
           <h2 class="section-headline">Privacy</h2>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="flex flex-wrap gap-3" role="group" aria-label="Profile visibility">
           {PRIVACY_LEVELS.map(([value, label, desc]) => (
-            <label class={`relative flex flex-col p-4 rounded-xl border cursor-pointer transition-all hover:bg-zinc-900/50 group ${prefs.privacy_level === value ? 'bg-blue-500/5 border-blue-500/50' : 'bg-zinc-900 border-zinc-800'}`}>
-              <div class="flex items-center justify-between mb-1">
-                <span class={`font-semibold ${prefs.privacy_level === value ? 'text-blue-400' : 'text-zinc-100 group-hover:text-zinc-200'}`}>{label}</span>
+            <label class="settings-privacy-option" title={desc}>
+              <span class="settings-privacy-label">{label}</span>
                 <input
                   type="radio"
                   name="privacy_level"
                   value={value}
                   checked={prefs.privacy_level === value}
-                  class="w-4 h-4 text-blue-500 bg-zinc-800 border-zinc-700 focus:ring-blue-500 focus:ring-offset-zinc-900"
+                  class="sr-only"
                 />
-              </div>
-              <span class="text-xs text-zinc-500 leading-relaxed">{desc}</span>
+                <span class="settings-checkmark" aria-hidden="true"></span>
             </label>
           ))}
         </div>
@@ -204,36 +158,229 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
 
       </div>
       )}
-      {category === "lists" && <div class="settings-stack">
-      <!-- List presentation -->
-      <section>
-        <div class="mb-4 border-b border-zinc-800 pb-2">
-          <h2 class="section-headline">List presentation</h2>
+      {category === "lists" && (() => {
+        const showScreen = trackingPrefs.show_movies_series !== false;
+        const showGames = trackingPrefs.show_games !== false;
+        const combineListsOn = trackingPrefs.combine_lists !== false;
+        const showCountsOn = trackingPrefs.show_list_counts === true;
+        const showAchOn = trackingPrefs.show_game_achievements !== false;
+        const sortValue = trackingPrefs.default_sort || 'title';
+        const watchMode = trackingPrefs.watch_state_sync === 'immediate' ? 'immediate' : 'conservative';
+        const sortChoices = [
+          ['title', 'Title', 'sort', 'A–Z alphabetical'],
+          ['score', 'Score', 'star', 'Highest rated first'],
+          ['progress', 'Progress', 'hourglass', 'Most watched first'],
+          ['updated', 'Recently updated', 'clock', 'Latest activity first'],
+        ] as const;
+        const sortLabels: Record<string, string> = {
+          title: 'Title',
+          score: 'Score',
+          progress: 'Progress',
+          updated: 'Recently updated',
+        };
+        return <div class="settings-stack lists-settings-stack">
+      <!-- Live interactive preview -->
+      <section class="lists-preview-card" aria-label="Live preview of list and navigation settings">
+        <div class="lists-preview-head">
+          <div class="lists-preview-title">
+            <span class="lists-preview-dot" aria-hidden="true"></span>
+            <strong>Live preview</strong>
+          </div>
+          <span class="lists-preview-caption">Updates instantly as you change settings below</span>
         </div>
-        <label class="setting-switch-row" for="combine-lists">
-          <span><strong>Combine movies and series</strong><small>Use one Movie/Series List on your profile with a Type column.</small></span>
-          <input id="combine-lists" type="checkbox" checked={trackingPrefs.combine_lists !== false} />
-        </label>
-        <div class="settings-inline-grid settings-single-column">
-          <label>Default list sorting
-            <select id="default-list-sort">
-              <option value="title" selected={trackingPrefs.default_sort === 'title'}>Title</option>
-              <option value="score" selected={trackingPrefs.default_sort === 'score'}>Score</option>
-              <option value="progress" selected={trackingPrefs.default_sort === 'progress'}>Progress</option>
-              <option value="updated" selected={trackingPrefs.default_sort === 'updated'}>Recently updated</option>
-            </select>
-            <small>Applied when you open your own or another public list.</small>
-          </label>
+        <div class="lists-preview-stage">
+          <div class="lists-preview-bar" data-lists-preview-nav>
+            <span class="lists-preview-brand" aria-hidden="true">A</span>
+            <div class="lists-preview-links">
+              <span class="lists-preview-link">Home</span>
+              <span class="lists-preview-link is-accent" data-preview-screen-combined hidden={!showScreen || !combineListsOn}>Movie/Series List</span>
+              <span class="lists-preview-link is-accent" data-preview-screen-movies hidden={!showScreen || combineListsOn}>Movies</span>
+              <span class="lists-preview-link is-accent" data-preview-screen-series hidden={!showScreen || combineListsOn}>Series</span>
+              <span class="lists-preview-link is-accent" data-preview-games hidden={!showGames}>Games List</span>
+              <span class="lists-preview-link">Browse</span>
+            </div>
+          </div>
+          <div class="lists-preview-list">
+            <div class="lists-preview-list-left">
+              <span class="lists-preview-status">Watching</span>
+              <span class="lists-preview-count" data-preview-count hidden={!showCountsOn}>12</span>
+              <span class="lists-preview-sort-pill">
+                <Icon name="sort" />
+                <span data-preview-sort-label>{sortLabels[sortValue] || 'Title'}</span>
+              </span>
+            </div>
+            <div class="lists-preview-list-right">
+              <span class="lists-preview-ach-pill" data-preview-achievements hidden={!showAchOn}>
+                <Icon name="star" />
+                <span>24 / 40 achievements</span>
+              </span>
+            </div>
+          </div>
         </div>
       </section>
 
-      </div>}
+      <!-- Navigation visibility -->
+      <section>
+        <div class="setting-section-heading">
+          <h2 class="section-headline">Navigation visibility</h2>
+          <p class="setting-description">Choose which media areas appear in your top navigation bar. Hidden areas always stay reachable from direct links and your profile.</p>
+        </div>
+        <div class="lists-domain-grid">
+          <label class="setting-switch-row lists-domain-card" for="show-movies-series">
+            <div class="lists-domain-meta">
+              <span class="lists-icon-tile" aria-hidden="true"><Icon name="film" /></span>
+              <span>
+                <strong>Movies &amp; Series</strong>
+                <small>Show films and TV lists in your main navigation.</small>
+              </span>
+            </div>
+            <input id="show-movies-series" type="checkbox" checked={showScreen}/>
+          </label>
+          <label class="setting-switch-row lists-domain-card" for="show-games">
+            <div class="lists-domain-meta">
+              <span class="lists-icon-tile" aria-hidden="true"><Icon name="gamepad" /></span>
+              <span>
+                <strong>Games</strong>
+                <small>Keep your Games List and game browsing in the bar.</small>
+              </span>
+            </div>
+            <input id="show-games" type="checkbox" checked={showGames}/>
+          </label>
+        </div>
+        <p class="lists-inline-hint" data-nav-both-hidden hidden={showScreen || showGames}>
+          <Icon name="info" />
+          <span>Both areas are hidden from the bar. You can still open any list directly from your profile.</span>
+        </p>
+      </section>
+
+      <!-- List presentation -->
+      <section>
+        <div class="setting-section-heading">
+          <h2 class="section-headline">List presentation</h2>
+          <p class="setting-description">Control how your lists are grouped, annotated, and ordered by default.</p>
+        </div>
+        <div class="lists-rows-panel">
+          <label class="setting-switch-row lists-row-item" for="combine-lists">
+            <div class="lists-row-meta">
+              <span class="lists-icon-tile" aria-hidden="true"><Icon name="list" /></span>
+              <span>
+                <strong>Combine movies and series</strong>
+                <small>Use one unified Movie/Series List instead of separate Movies and Series tabs.</small>
+              </span>
+            </div>
+            <input id="combine-lists" type="checkbox" checked={combineListsOn} />
+          </label>
+          <label class="setting-switch-row lists-row-item" for="show-list-counts">
+            <div class="lists-row-meta">
+              <span class="lists-icon-tile" aria-hidden="true"><Icon name="percent" /></span>
+              <span>
+                <strong>Show list counts</strong>
+                <small>Display item totals beside each status section (Watching, Completed, Planning).</small>
+              </span>
+            </div>
+            <input id="show-list-counts" type="checkbox" checked={showCountsOn}/>
+          </label>
+          <label class="setting-switch-row lists-row-item" for="show-game-achievements">
+            <div class="lists-row-meta">
+              <span class="lists-icon-tile" aria-hidden="true"><Icon name="star" /></span>
+              <span>
+                <strong>Show game achievements</strong>
+                <small>Display unlocked achievement counts and completion progress on your Games List.</small>
+              </span>
+            </div>
+            <input id="show-game-achievements" type="checkbox" checked={showAchOn}/>
+          </label>
+        </div>
+
+        <div class="lists-subsection">
+          <div class="lists-subsection-head">
+            <label for="default-list-sort" class="lists-subsection-title">Default list sorting</label>
+            <p class="lists-subsection-desc">Applied whenever you open a list without an active sort override.</p>
+          </div>
+          <select id="default-list-sort" data-native-select class="sr-only" tabindex="-1" aria-hidden="true">
+            <option value="title" selected={sortValue === 'title'}>Title</option>
+            <option value="score" selected={sortValue === 'score'}>Score</option>
+            <option value="progress" selected={sortValue === 'progress'}>Progress</option>
+            <option value="updated" selected={sortValue === 'updated'}>Recently updated</option>
+          </select>
+          <div class="lists-sort-grid" role="radiogroup" aria-label="Default list sorting">
+            {sortChoices.map(([value, label, iconName, hint]) => (
+              <button
+                type="button"
+                role="radio"
+                class="lists-sort-option"
+                data-sort-choice={value}
+                aria-checked={sortValue === value}
+              >
+                <span class="lists-sort-option-top">
+                  <Icon name={iconName} />
+                  <strong>{label}</strong>
+                </span>
+                <small>{hint}</small>
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <!-- Watch state sync -->
+      <section>
+        <div class="setting-section-heading">
+          <h2 class="section-headline">Watch state sync</h2>
+          <p class="setting-description">Choose when playback progress from a connected media player automatically moves a title into Watching.</p>
+        </div>
+        <select id="watch-state-sync" data-native-select class="sr-only" tabindex="-1" aria-hidden="true">
+          <option value="conservative" selected={watchMode === 'conservative'}>Conservative</option>
+          <option value="immediate" selected={watchMode === 'immediate'}>Immediate</option>
+        </select>
+        <div class="lists-mode-grid" role="radiogroup" aria-label="Automatically set Watching">
+          <button
+            type="button"
+            role="radio"
+            class="lists-mode-card"
+            data-watch-mode="conservative"
+            aria-checked={watchMode === 'conservative'}
+          >
+            <div class="lists-mode-top">
+              <span class="lists-mode-title">
+                <Icon name="circle-check" />
+                <strong>Conservative</strong>
+                <span class="lists-badge">Recommended</span>
+              </span>
+              <span class="lists-radio-indicator" aria-hidden="true"></span>
+            </div>
+            <p>Waits for at least one completed episode before adding a series to Watching. Keeps quick previews and accidental plays off your list.</p>
+          </button>
+          <button
+            type="button"
+            role="radio"
+            class="lists-mode-card"
+            data-watch-mode="immediate"
+            aria-checked={watchMode === 'immediate'}
+          >
+            <div class="lists-mode-top">
+              <span class="lists-mode-title">
+                <Icon name="play" />
+                <strong>Immediate</strong>
+              </span>
+              <span class="lists-radio-indicator" aria-hidden="true"></span>
+            </div>
+            <p>Adds a movie or series to Watching the moment playback progress arrives from a connected player.</p>
+          </button>
+        </div>
+      </section>
+
+      </div>;
+      })()}
       {category === "notifications" && <div class="settings-stack">
       <section>
-        <h2 class="section-headline">Sync reviews</h2>
+        <div class="setting-section-heading">
+          <h2 class="section-headline">Sync reviews</h2>
+          <p class="setting-description">Nuvio can report two different resume positions for the same title. When enabled, AnyList keeps the incoming position and skips the review prompt for that conflict.</p>
+        </div>
         <label class="setting-switch-row" for="auto-approve-uncertain-resume">
-          <span><strong>Auto-approve uncertain resume positions</strong></span>
-          <input id="auto-approve-uncertain-resume" type="checkbox" checked={trackingPrefs.auto_approve_uncertain_resume} />
+          <span><strong>Accept unresolved resume conflicts automatically</strong></span>
+          <input id="auto-approve-uncertain-resume" type="checkbox" checked={notificationPrefs?.auto_approve_uncertain_resume} />
         </label>
       </section>
       <!-- Device notifications -->
@@ -242,49 +389,14 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           <h2 class="section-headline">Device notifications</h2>
         </div>
         <div class="setting-switch-row push-notification-setting">
-          <span><strong>Completion rating reminders</strong><small>Remind me to rate a movie or series after a sync marks it complete.</small></span>
+          <span><strong>Remind me to rate completed movies and series</strong></span>
           <button id="push-notifications-toggle" type="button" class="button-secondary">Checking…</button>
         </div>
-        <p id="push-notifications-status" class="setting-help" role="status">Requires the installed PWA or a supported browser and notification permission.</p>
+        <p id="push-notifications-status" class="settings-notice" role="status" hidden></p>
       </section>
 
       </div>}
       {category === "media" && <div class="settings-stack">
-      <StatisticsRefresh />
-      <section>
-        <div class="setting-label-line mb-4 border-b border-zinc-800 pb-2"><h2 class="section-headline">Seasons</h2></div>
-        <label class="setting-switch-row" for="remove-specials-seasons">
-          <span><strong>Remove Specials Seasons</strong></span>
-          <input id="remove-specials-seasons" type="checkbox" checked={trackingPrefs.remove_specials_seasons !== false} />
-        </label>
-      </section>
-      <section>
-        <h2 class="section-headline mb-4 border-b border-zinc-800 pb-2">Results filters</h2>
-        <p class="text-sm text-zinc-400">Titles qualify with enough votes or enough popularity.</p>
-        <div class="space-y-2 max-w-xs mt-5">
-          <div class="setting-label-line"><label for="minimum_movie_runtime" class="block text-sm font-medium text-zinc-400">Minimum movie runtime (minutes)</label></div>
-          <input id="minimum_movie_runtime" name="minimum_movie_runtime" type="number" min="0" max="1440" step="1" value={prefs.minimum_movie_runtime} class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:bg-zinc-800 transition-colors" />
-        </div>
-        <div class="space-y-2 max-w-xs mt-5">
-          <label for="minimum_votes" class="block text-sm font-medium text-zinc-400">Minimum votes</label>
-          <input id="minimum_votes" name="minimum_votes" type="number" min="0" max="10000000" step="1" value={prefs.minimum_votes} class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:bg-zinc-800 transition-colors" />
-        </div>
-        <div class="space-y-2 max-w-xs mt-5">
-          <label for="minimum-popularity" class="block text-sm font-medium text-zinc-400">Minimum popularity</label>
-          <input id="minimum-popularity" type="number" min="0" max="1000000" step="0.1" value={trackingPrefs.minimum_popularity ?? 25} class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:bg-zinc-800 transition-colors" />
-        </div>
-        <label class="setting-switch-row" for="include-rereleases">
-          <span><strong>Show country-specific re-releases for movies</strong></span>
-          <input id="include-rereleases" type="checkbox" checked={trackingPrefs.include_rereleases === true} />
-        </label>
-        <fieldset id="excluded_categories" class="mt-5 space-y-3">
-          <legend class="setting-label-line"><span class="text-sm font-medium text-zinc-400">Exclude categories</span></legend>
-          <div class="flex flex-wrap gap-2">
-            {RESULT_CATEGORIES.map(([id, label]) => <button type="button" class="chip border text-base font-medium transition-colors cursor-pointer focus:outline-none" data-excluded-category={id} aria-pressed={prefs.excluded_categories?.includes(id) ?? false}>{label}</button>)}
-          </div>
-        </fieldset>
-
-      </section>
       <!-- Localization -->
       <section>
         <div class="mb-4 border-b border-zinc-800 pb-2">
@@ -298,7 +410,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
             name="country"
             class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
           >
-            <option value="">— Not set —</option>
+            <option value="">Automatic</option>
             {COUNTRIES.map(([code, name]) => (
               <option value={code} selected={prefs.country === code}>{name}</option>
             ))}
@@ -316,9 +428,6 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
               <option value={code} selected={prefs.metadata_language === code}>{name}</option>
             ))}
           </select>
-          <p class="text-xs text-zinc-500">
-            Use this language for titles and descriptions where translations are available.
-          </p>
         </div>
         </div>
 
@@ -356,152 +465,88 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         </div>
       </section>
 
-      <!-- Streaming Services -->
       <section>
-        <div class="mb-4 border-b border-zinc-800 pb-2">
-          <h2 class="section-headline">Streaming Services</h2>
-        </div>
-        <p class="text-sm text-zinc-400 mb-4">
-          Highlight your services in streaming availability on title pages.
-        </p>
-        <div id="streaming-chips" class="flex flex-wrap gap-2">
-          {STREAMING_SERVICES.map(({ id, name }) => {
-            const active = prefs.streaming_services.includes(id);
-            return (
-              <button
-                type="button"
-                aria-pressed={active}
-                data-chip="streaming"
-                data-value={id}
-                class={`chip px-5 py-3 rounded-full border text-base font-medium transition-all cursor-pointer active:scale-95 active:opacity-70 ${active ? "bg-blue-500/20 border-blue-500 text-blue-400" : "bg-zinc-900 border-zinc-700 text-zinc-400 hover:border-zinc-500 hover:text-zinc-200"}`}
-              >
-                {name}
-              </button>
-            );
-          })}
-        </div>
+        <div class="setting-label-line mb-4 border-b border-zinc-800 pb-2"><h2 class="section-headline">Seasons</h2></div>
+        <label class="setting-switch-row" for="remove-specials-seasons">
+          <span><strong>Hide specials seasons</strong></span>
+          <input id="remove-specials-seasons" type="checkbox" checked={trackingPrefs.remove_specials_seasons !== false} />
+        </label>
       </section>
+      <section>
+        <h2 class="section-headline mb-4 border-b border-zinc-800 pb-2">Results filters</h2>
+        <label class="setting-switch-row" for="hide-erotic-games">
+          <span><strong title="Mature age ratings remain visible.">Hide erotic games</strong></span>
+          <input id="hide-erotic-games" type="checkbox" checked={trackingPrefs.hide_erotic_games !== false}/>
+        </label>
+        <div class="settings-field-grid">
+        <div class="space-y-2">
+          <div class="setting-label-line"><label for="minimum_movie_runtime" class="block text-sm font-medium text-zinc-400">Minimum movie runtime (minutes)</label></div>
+          <input id="minimum_movie_runtime" name="minimum_movie_runtime" type="number" min="0" max="1440" step="1" value={prefs.minimum_movie_runtime} class="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:bg-zinc-800 transition-colors" />
+        </div>
+        </div>
+        <label class="setting-switch-row" for="include-rereleases">
+          <span><strong>Show country-specific re-releases for movies</strong></span>
+          <input id="include-rereleases" type="checkbox" checked={trackingPrefs.include_rereleases === true} />
+        </label>
+        <fieldset id="excluded_categories" class="settings-category-exclusions mt-6 space-y-3">
+          <legend class="text-sm font-semibold text-zinc-200">Exclude categories</legend>
+          <p class="setting-description">Excluded categories stay out of browse results and recommendations.</p>
+          <div class="settings-category-toggles">
+            {RESULT_CATEGORIES.map(([id, label]) => <button type="button" class="settings-category-toggle" data-excluded-category={id} aria-pressed={prefs.excluded_categories?.includes(id) ?? false}><span>{label}</span><span class="settings-category-toggle-state" aria-hidden="true"></span></button>)}
+          </div>
+        </fieldset>
 
-
-      {settings ? <RatingPosterSettings settings={settings} /> : <p role="alert">Rating poster settings are temporarily unavailable. Refresh to try again.</p>}
+      </section>
+      <section>
+        <div class="setting-section-heading">
+          <h2 class="section-headline">Games Browse</h2>
+          <p class="setting-description">AnyList uses shared quality thresholds for game discovery so browse results stay consistent and fast.</p>
+        </div>
+        {GAME_AI_FILTERS.map(([key,label])=><label class="setting-switch-row" for={key}>
+          <span><strong>{label}</strong></span>
+          <input id={key} data-game-browse-preference type="checkbox" checked={trackingPrefs[key] === true}/>
+        </label>)}
+      </section>
+      <StatisticsRefresh />
     </div>}
   </div>
 
 <script>
-  import { showMessage } from '../../lib/settings-feedback';
+  import { showMessage, showSettingsSaved } from '../../lib/settings-feedback';
   function setup() {
     const page = document.querySelector<HTMLElement>('[data-preference-settings]');
     if (!page || page.dataset.initialized) return;
     page.dataset.initialized = 'true';
     const appData = document.getElementById('app-data');
-    const token = appData?.dataset.token ?? '';
-
-    function esc(s: unknown): string {
-      if (s == null) return '';
-      return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    }
 
 
 
-    function setStatus(group: string, message: string, state: 'saving' | 'saved' | 'error' = 'saved') {
-      if (state === 'saving' || !message) return;
+
+
+
+    function notifySaved(group: string) {
       const names: Record<string, string> = {
         'profile-appearance': 'Profile appearance', background: 'Profile background', bio: 'Bio',
         'remove-specials-seasons': 'Seasons',
-        minimum_movie_runtime: 'Minimum movie runtime', excluded_categories: 'Excluded categories',
-        minimum_votes: 'Minimum votes',
-        country: 'Country', metadata_language: 'Metadata language',
         'auto-approve-uncertain-resume': 'Resume reviews',
-        'combine-lists': 'List preferences', streaming_services: 'Streaming services',
+        'game-browse': 'Games Browse preferences',
+        minimum_movie_runtime: 'Minimum movie runtime', excluded_categories: 'Excluded categories',
+        country: 'Country', metadata_language: 'Metadata language',
+        'combine-lists': 'List preferences',
+        'watch-state-sync': 'Watch state sync',
+        'include-rereleases': 'Re-release preference', privacy_level: 'Profile visibility',
       };
-      showMessage(state === 'error' ? message : `${names[group] || 'Setting'} saved.`, state === 'error' ? 'error' : 'success');
+      showSettingsSaved(`${names[group] || 'Setting'} saved.`);
     }
 
     // Avatar upload
-    const avatarInput = document.getElementById('avatar-input') as HTMLInputElement | null;
-    const uploadLabel = document.getElementById('upload-label');
-    const removeBtn = document.getElementById('remove-avatar-btn') as HTMLButtonElement | null;
-
-    function setAvatarPreview(src: string | null) {
-      const preview = document.getElementById('avatar-preview');
-      if (!preview) return;
-      const appbarAvatar = document.querySelector<HTMLElement>('[data-appbar-avatar]');
-      if (src) {
-        preview.innerHTML = `<img id="avatar-img" src="${esc(src)}" alt="Avatar" class="w-full h-full object-cover" />`;
-        const image = document.createElement('img');
-        image.src = src;
-        image.alt = '';
-        appbarAvatar?.replaceChildren(image);
-      } else {
-        const initial = page?.dataset.username?.[0]
-          ?? (uploadLabel?.closest('section')?.querySelector('span')?.textContent?.trim()[0] ?? '?');
-        preview.innerHTML = `<span class="text-2xl font-black text-zinc-400 select-none">${esc(initial.toUpperCase())}</span>`;
-        const fallback = document.createElement('span');
-        fallback.setAttribute('aria-hidden', 'true');
-        fallback.textContent = initial.toUpperCase();
-        appbarAvatar?.replaceChildren(fallback);
-      }
-    }
-
-    avatarInput?.addEventListener('change', async () => {
-      const file = avatarInput.files?.[0];
-      if (!file) return;
-      if (uploadLabel) uploadLabel.textContent = 'Uploading…';
-      const form = new FormData();
-      form.append('file', file);
-      try {
-        const res = await fetch('/api/proxy/profile/me/avatar', {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}` },
-          body: form,
-        });
-        if (!res.ok) {
-          const data = await res.json() as { detail?: string };
-          throw new Error(data.detail ?? 'Upload failed');
-        }
-        const data = await res.json() as { avatar_url: string };
-        setAvatarPreview(`/api/proxy${data.avatar_url}?t=${Date.now()}`);
-        if (removeBtn) removeBtn.classList.remove('hidden');
-        // A normal reload clears client-navigation snapshots rendered with the old avatar.
-        location.reload();
-      } catch (e: unknown) {
-        showMessage(e instanceof Error ? e.message : 'Upload failed.', 'error');
-      } finally {
-        if (uploadLabel) uploadLabel.textContent = 'Choose file';
-        avatarInput.value = '';
-      }
-    });
-
-    removeBtn?.addEventListener('click', async () => {
-      removeBtn.disabled = true;
-      try {
-        const res = await fetch('/api/proxy/profile/me/avatar', {
-          method: 'DELETE',
-          headers: { 'Authorization': `Bearer ${token}` },
-        });
-        if (!res.ok) throw new Error('Failed to remove avatar');
-        setAvatarPreview(null);
-        removeBtn.classList.add('hidden');
-        location.reload();
-      } catch (e: unknown) {
-        showMessage(e instanceof Error ? e.message : 'Failed to remove avatar.', 'error');
-      } finally {
-        removeBtn.disabled = false;
-      }
-    });
-
-    const streamingButtons = [...page.querySelectorAll<HTMLButtonElement>('[data-chip="streaming"]')];
-    const streamingValues = () => streamingButtons.filter(button => button.getAttribute('aria-pressed') === 'true').map(button => button.dataset.value!);
-    function paintStreaming(values: string[]) {
-      for (const button of streamingButtons) button.setAttribute('aria-pressed', String(values.includes(button.dataset.value!)));
-    }
     const committed = new Map<string, Record<string, unknown>>();
     const chains = new Map<string, Promise<void>>();
     const revisions = new Map<string, number>();
     async function patchProfile(change: Record<string, unknown>) {
       const response = await fetch('/api/proxy/profile/me', {
         method: 'PATCH',
-        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(change),
       });
       if (!response.ok) {
@@ -509,30 +554,6 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not save this setting.');
       }
     }
-    const backgroundForm = document.getElementById('background-form') as HTMLFormElement | null;
-    const backgroundInput = document.getElementById('background-url') as HTMLInputElement | null;
-    const backgroundPreview = document.getElementById('background-preview') as HTMLImageElement | null;
-    backgroundInput?.addEventListener('input', () => {
-      if (!backgroundPreview) return;
-      const value = backgroundInput.value.trim();
-      const valid = /^https?:\/\//i.test(value) && backgroundInput.validity.valid;
-      backgroundPreview.hidden = !valid;
-      if (valid) backgroundPreview.src = value;
-      else backgroundPreview.removeAttribute('src');
-    });
-    backgroundForm?.addEventListener('submit', async event => {
-      event.preventDefault();
-      const button = document.getElementById('save-background') as HTMLButtonElement;
-      if (button.disabled || !backgroundInput) return;
-      button.disabled = true;
-      setStatus('background', 'Saving…', 'saving');
-      try {
-        await patchProfile({ background_url: backgroundInput.value.trim() || null });
-        setStatus('background', 'Saved');
-      } catch (error) {
-        setStatus('background', error instanceof Error ? error.message : 'Could not save background.', 'error');
-      } finally { button.disabled = false; }
-    });
     const bio = document.getElementById('bio') as HTMLTextAreaElement | null;
     const bioCount = document.getElementById('bio-count');
     const saveBio = document.getElementById('save-bio') as HTMLButtonElement | null;
@@ -542,6 +563,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       const updateBio = () => {
         if (bioCount) bioCount.textContent = `${bio.value.length.toLocaleString()} / 5,000`;
         saveBio.disabled = bioSaving || bio.value === savedBio;
+        saveBio.textContent = bioSaving ? 'Saving…' : 'Save bio';
       };
       bio.addEventListener('input', updateBio);
       saveBio.addEventListener('click', async () => {
@@ -549,13 +571,12 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         const requested = bio.value;
         bioSaving = true;
         updateBio();
-        setStatus('bio', 'Saving…', 'saving');
         try {
           await patchProfile({ bio: requested || null });
           savedBio = requested;
-          setStatus('bio', 'Saved');
+          notifySaved('bio');
         } catch (error) {
-          setStatus('bio', error instanceof Error ? error.message : 'Could not save bio.', 'error');
+          showMessage(error instanceof Error ? error.message : 'Could not save bio.', 'error');
         } finally {
           bioSaving = false;
           updateBio();
@@ -565,17 +586,16 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
     function queueSave(group: string, value: Record<string, unknown>, rollback?: (previous: Record<string, unknown>) => void, afterSave?: () => void) {
       const revision = (revisions.get(group) || 0) + 1;
       revisions.set(group, revision);
-      setStatus(group, 'Saving…', 'saving');
       const pending = (chains.get(group) || Promise.resolve()).catch(() => {}).then(async () => {
         try {
           await patchProfile(value);
           document.dispatchEvent(new Event('anylist:cache-invalidated'));
           committed.set(group, value);
-          if (revisions.get(group) === revision) { afterSave?.(); setStatus(group, 'Saved'); }
+          if (revisions.get(group) === revision) { afterSave?.(); notifySaved(group); }
         } catch (error) {
           if (revisions.get(group) === revision) {
             rollback?.(committed.get(group) || {});
-            setStatus(group, error instanceof Error ? error.message : 'Could not save this setting.', 'error');
+            showMessage(error instanceof Error ? error.message : 'Could not save this setting.', 'error');
           }
         }
       });
@@ -622,14 +642,13 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       saveAppearance();
     });
     siteWideToggle?.addEventListener('change', saveAppearance);
-    for (const [field, fallback] of [['minimum_movie_runtime', 30], ['minimum_votes', 250]] as const) {
-      const input = document.getElementById(field) as HTMLInputElement | null;
-      if (!input) continue;
-      committed.set(field, { [field]: Number(input.value) });
-      input.addEventListener('change', () => {
-        if (!input.reportValidity()) return;
-        queueSave(field, { [field]: Number(input.value) }, previous => {
-          input.value = String(previous[field] ?? fallback);
+    const minimumRuntime = document.getElementById('minimum_movie_runtime') as HTMLInputElement | null;
+    if (minimumRuntime) {
+      committed.set('minimum_movie_runtime', { minimum_movie_runtime: Number(minimumRuntime.value) });
+      minimumRuntime.addEventListener('change', () => {
+        if (!minimumRuntime.reportValidity()) return;
+        queueSave('minimum_movie_runtime', { minimum_movie_runtime: Number(minimumRuntime.value) }, previous => {
+          minimumRuntime.value = String(previous.minimum_movie_runtime ?? 30);
         });
       });
     }
@@ -652,47 +671,19 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         if (field === 'metadata_language') backfillSection?.classList.toggle('hidden', !select.value);
       }, () => { if (field === 'metadata_language') backfillSection?.classList.toggle('hidden', !select.value); }));
     }
-    committed.set('streaming_services', { streaming_services: streamingValues() });
-    streamingButtons.forEach(button => button.addEventListener('click', () => {
-      button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
-      queueSave('streaming_services', { streaming_services: streamingValues() }, previous => paintStreaming(previous.streaming_services as string[]));
-    }));
-
     // Privacy radio buttons
-    function paintPrivacy() {
-        document.querySelectorAll<HTMLInputElement>('input[name="privacy_level"]').forEach(r => {
-          const label = r.closest('label');
-          const span = label?.querySelector('.font-semibold');
-          if (r.checked) {
-            label?.classList.add('bg-blue-500/5', 'border-blue-500/50');
-            label?.classList.remove('bg-zinc-900', 'border-zinc-800');
-            span?.classList.add('text-blue-400');
-            span?.classList.remove('text-zinc-100');
-          } else {
-            label?.classList.remove('bg-blue-500/5', 'border-blue-500/50');
-            label?.classList.add('bg-zinc-900', 'border-zinc-800');
-            span?.classList.remove('text-blue-400');
-            span?.classList.add('text-zinc-100');
-          }
-        });
-    }
     const initialPrivacy = document.querySelector<HTMLInputElement>('input[name="privacy_level"]:checked')?.value || 'private';
     committed.set('privacy_level', { privacy_level: initialPrivacy });
     document.querySelectorAll<HTMLInputElement>('input[name="privacy_level"]').forEach(radio => {
       radio.addEventListener('change', () => {
-        paintPrivacy();
         queueSave('privacy_level', { privacy_level: radio.value }, previous => {
           const prior = document.querySelector<HTMLInputElement>(`input[name="privacy_level"][value="${previous.privacy_level}"]`);
           if (prior) prior.checked = true;
-          paintPrivacy();
         });
       });
     });
 
     // Save
-    const approveResume = document.getElementById('auto-approve-uncertain-resume') as HTMLInputElement | null;
-    if (approveResume) approveResume.dataset.savedValue = String(approveResume.checked);
-    approveResume?.addEventListener('change', () => saveTrackingPreferences({ auto_approve_uncertain_resume: approveResume.checked }, approveResume, 'auto_approve_uncertain_resume'));
     const combineLists = document.getElementById('combine-lists') as HTMLInputElement | null;
     const defaultSort = document.getElementById('default-list-sort') as HTMLSelectElement | null;
     const removeSpecials = document.getElementById('remove-specials-seasons') as HTMLInputElement | null;
@@ -702,13 +693,13 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
     const rereleases = document.getElementById('include-rereleases') as HTMLInputElement | null;
     if (rereleases) rereleases.dataset.savedValue = String(rereleases.checked);
     rereleases?.addEventListener('change', () => saveTrackingPreferences({ include_rereleases: rereleases.checked }, rereleases, 'include_rereleases'));
-    const popularity = document.getElementById('minimum-popularity') as HTMLInputElement | null;
-    if (popularity) popularity.dataset.savedValue = popularity.value;
-    popularity?.addEventListener('change', () => {
-      if (popularity.reportValidity()) saveTrackingPreferences({ minimum_popularity: Number(popularity.value) }, popularity, 'minimum_popularity');
-    });
     const trackingChains = new Map<string, Promise<void>>();
     const trackingRevisions = new Map<string, number>();
+    for(const [id,field] of [['show-list-counts','show_list_counts'],['show-movies-series','show_movies_series'],['show-games','show_games'],['show-game-achievements','show_game_achievements'],['hide-erotic-games','hide_erotic_games'],['auto-approve-uncertain-resume','auto_approve_uncertain_resume']]){
+      const control=document.getElementById(id) as HTMLInputElement|null;if(!control)continue;
+      control.dataset.savedValue=String(control.checked);
+      control.addEventListener('change',()=>saveTrackingPreferences({[field]:control.checked},control,field));
+    }
     function publishCombinePreference(value: boolean) {
       document.dispatchEvent(new CustomEvent('anylist:combine-lists-changed', { detail: { combineLists: value } }));
     }
@@ -716,9 +707,9 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       const revision = (trackingRevisions.get(field) || 0) + 1;
       trackingRevisions.set(field, revision);
       const requestedValue = control instanceof HTMLInputElement && control.type === 'checkbox' ? String(control.checked) : control.value;
-      const statusKey = field === 'auto_approve_uncertain_resume' ? 'auto-approve-uncertain-resume' : field === 'minimum_popularity' ? 'minimum-popularity' : field === 'include_rereleases' ? 'include-rereleases' : field === 'remove_specials_seasons' ? 'remove-specials-seasons' : 'combine-lists';
+      const statusKey = control.hasAttribute('data-game-browse-preference') ? 'game-browse' : field === 'watch_state_sync' ? 'watch-state-sync' : field === 'auto_approve_uncertain_resume' ? 'auto-approve-uncertain-resume' : field === 'include_rereleases' ? 'include-rereleases' : field === 'remove_specials_seasons' ? 'remove-specials-seasons' : 'combine-lists';
       if (field === 'combine_lists') publishCombinePreference(requestedValue === 'true');
-      setStatus(statusKey, 'Saving…', 'saving');
+      if(field.startsWith('show_'))document.dispatchEvent(new CustomEvent('anylist:media-domains-changed',{detail:{[field]:requestedValue==='true'}}));
       const pending = (trackingChains.get(field) || Promise.resolve()).catch(() => {}).then(async () => {
         try {
           const response = await fetch('/api/proxy/tracking/preferences', {
@@ -732,26 +723,100 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           // a newer change is already queued behind this request.
           control.dataset.savedValue = String(saved[field] ?? requestedValue);
           document.dispatchEvent(new Event('anylist:cache-invalidated'));
-          if (trackingRevisions.get(field) === revision) setStatus(statusKey, 'Saved');
+          if (trackingRevisions.get(field) === revision) notifySaved(statusKey);
         } catch (error) {
           if (trackingRevisions.get(field) === revision) {
             const savedValue = control.dataset.savedValue ?? '';
             if (control instanceof HTMLInputElement && control.type === 'checkbox') control.checked = savedValue === 'true';
             else control.value = savedValue;
             if (field === 'combine_lists') publishCombinePreference(savedValue === 'true');
-            setStatus(statusKey, error instanceof Error ? error.message : 'Could not update your preferences.', 'error');
+            if(field.startsWith('show_'))document.dispatchEvent(new CustomEvent('anylist:media-domains-changed',{detail:{[field]:savedValue==='true'}}));
+            syncListsUi();
+            showMessage(error instanceof Error ? error.message : 'Could not update your preferences.', 'error');
           }
         }
       });
       trackingChains.set(field, pending);
     }
+    const watchStateSync = document.getElementById('watch-state-sync') as HTMLSelectElement | null;
+    const sortChoices = [...page.querySelectorAll<HTMLButtonElement>('[data-sort-choice]')];
+    const watchModeCards = [...page.querySelectorAll<HTMLButtonElement>('[data-watch-mode]')];
+    const sortLabelMap: Record<string, string> = {
+      title: 'Title',
+      score: 'Score',
+      progress: 'Progress',
+      updated: 'Recently updated',
+    };
+    function syncListsUi() {
+      const showScreenEl = document.getElementById('show-movies-series') as HTMLInputElement | null;
+      const showGamesEl = document.getElementById('show-games') as HTMLInputElement | null;
+      const showCountsEl = document.getElementById('show-list-counts') as HTMLInputElement | null;
+      const showAchEl = document.getElementById('show-game-achievements') as HTMLInputElement | null;
+      const showScreen = showScreenEl?.checked ?? true;
+      const showGames = showGamesEl?.checked ?? true;
+      const combined = combineLists?.checked ?? true;
+      const showCounts = showCountsEl?.checked ?? false;
+      const showAch = showAchEl?.checked ?? true;
+      const activeSort = defaultSort?.value || 'title';
+      const activeWatchMode = watchStateSync?.value === 'immediate' ? 'immediate' : 'conservative';
+      for (const btn of sortChoices) {
+        btn.setAttribute('aria-checked', String(btn.dataset.sortChoice === activeSort));
+      }
+      for (const btn of watchModeCards) {
+        btn.setAttribute('aria-checked', String(btn.dataset.watchMode === activeWatchMode));
+      }
+      const toggleEl = (sel: string, hidden: boolean) => {
+        const el = page?.querySelector<HTMLElement>(sel);
+        if (el) el.hidden = hidden;
+      };
+      toggleEl('[data-preview-screen-combined]', !showScreen || !combined);
+      toggleEl('[data-preview-screen-movies]', !showScreen || combined);
+      toggleEl('[data-preview-screen-series]', !showScreen || combined);
+      toggleEl('[data-preview-games]', !showGames);
+      toggleEl('[data-preview-count]', !showCounts);
+      toggleEl('[data-preview-achievements]', !showAch);
+      toggleEl('[data-nav-both-hidden]', showScreen || showGames);
+      const sortLabel = page?.querySelector<HTMLElement>('[data-preview-sort-label]');
+      if (sortLabel) sortLabel.textContent = sortLabelMap[activeSort] || 'Title';
+    }
+    for (const btn of sortChoices) {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.sortChoice;
+        if (!defaultSort || !val || defaultSort.value === val) return;
+        defaultSort.value = val;
+        syncListsUi();
+        defaultSort.dispatchEvent(new Event('change'));
+      });
+    }
+    for (const btn of watchModeCards) {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.watchMode;
+        if (!watchStateSync || !val || watchStateSync.value === val) return;
+        watchStateSync.value = val;
+        syncListsUi();
+        watchStateSync.dispatchEvent(new Event('change'));
+      });
+    }
+    for (const id of ['show-movies-series', 'show-games', 'combine-lists', 'show-list-counts', 'show-game-achievements']) {
+      document.getElementById(id)?.addEventListener('change', syncListsUi);
+    }
     combineLists?.addEventListener('change', () => saveTrackingPreferences({ combine_lists: combineLists.checked }, combineLists, 'combine_lists'));
-    defaultSort?.addEventListener('change', () => saveTrackingPreferences({ default_sort: defaultSort.value }, defaultSort, 'default_sort'));
+    defaultSort?.addEventListener('change', () => { syncListsUi(); saveTrackingPreferences({ default_sort: defaultSort.value }, defaultSort, 'default_sort'); });
+    if (watchStateSync) {
+      watchStateSync.dataset.savedValue = watchStateSync.value;
+      watchStateSync.addEventListener('change', () => { syncListsUi(); saveTrackingPreferences({ watch_state_sync: watchStateSync.value }, watchStateSync, 'watch_state_sync'); });
+    }
+    syncListsUi();
     removeSpecials?.addEventListener('change', () => saveTrackingPreferences({ remove_specials_seasons: removeSpecials.checked }, removeSpecials, 'remove_specials_seasons'));
 
     // Completion-rating Web Push is enrolled per browser/PWA installation.
     const pushButton = document.getElementById('push-notifications-toggle') as HTMLButtonElement | null;
-    const pushStatus = document.getElementById('push-notifications-status') as HTMLElement | null;
+    const pushStatus = document.getElementById('push-notifications-status');
+    function setPushNotice(message = '') {
+      if (!pushStatus) return;
+      pushStatus.textContent = message;
+      pushStatus.hidden = !message;
+    }
     const decodeKey = (value: string) => {
       const padded = value + '='.repeat((4 - value.length % 4) % 4);
       const bytes = atob(padded.replace(/-/g, '+').replace(/_/g, '/'));
@@ -766,7 +831,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       if (!pushButton) return;
       if (!window.isSecureContext || !('Notification' in window) || !('PushManager' in window)) {
         pushButton.textContent = 'Unavailable'; pushButton.disabled = true;
-        if (pushStatus) pushStatus.textContent = 'Push notifications need a supported browser over HTTPS.';
+        setPushNotice('Push notifications need a supported browser over HTTPS.');
         return;
       }
       try {
@@ -775,12 +840,10 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         pushButton.dataset.enabled = subscription ? 'true' : 'false';
         pushButton.textContent = subscription ? 'Disable on this device' : 'Enable on this device';
         pushButton.disabled = Notification.permission === 'denied';
-        if (pushStatus) pushStatus.textContent = Notification.permission === 'denied'
-          ? 'Notifications are blocked in this browser. Allow them in site settings first.'
-          : subscription ? 'This device will receive rating reminders.' : 'No notifications are sent until you enable this device.';
+        setPushNotice(Notification.permission === 'denied' ? 'Allow notifications in your browser site settings to enable reminders.' : '');
       } catch (cause) {
         pushButton.textContent = 'Try again';
-        if (pushStatus) pushStatus.textContent = cause instanceof Error ? cause.message : 'Could not inspect notification support.';
+        setPushNotice(cause instanceof Error ? cause.message : 'Could not inspect notification support.');
       }
     }
     pushButton?.addEventListener('click', async () => {
@@ -789,7 +852,8 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         const registration = await pushRegistration();
         const current = await registration.pushManager.getSubscription();
         if (current) {
-          await fetch('/api/proxy/push/subscriptions', { method: 'DELETE', headers: {'Content-Type':'application/json'}, body: JSON.stringify(subscriptionBody(current)) });
+          const response = await fetch('/api/proxy/push/subscriptions', { method: 'DELETE', headers: {'Content-Type':'application/json'}, body: JSON.stringify(subscriptionBody(current)) });
+          if (!response.ok) throw new Error('Could not disable notifications for this device.');
           await current.unsubscribe();
         } else {
           const permission = await Notification.requestPermission();
@@ -801,8 +865,9 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           const response = await fetch('/api/proxy/push/subscriptions', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(subscriptionBody(subscription)) });
           if (!response.ok) { await subscription.unsubscribe(); throw new Error('Could not enable notifications for this device.'); }
         }
+        showSettingsSaved(current ? 'Rating reminders disabled.' : 'Rating reminders enabled.');
       } catch (cause) {
-        if (pushStatus) pushStatus.textContent = cause instanceof Error ? cause.message : 'Could not change notification settings.';
+        showMessage(cause instanceof Error ? cause.message : 'Could not change notification settings.', 'error');
       } finally {
         pushButton.disabled = false;
         await refreshPushState();
@@ -857,7 +922,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
     async function poll() {
       try {
         const res = await fetch('/api/proxy/profile/me/translations/backfill/status', {
-          headers: { 'Authorization': `Bearer ${token}` },
+          headers: { },
         });
         if (!res.ok) return;
         applyStatus(await res.json() as BackfillStatus);
@@ -873,7 +938,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
     async function initStatus() {
       try {
         const res = await fetch('/api/proxy/profile/me/translations/backfill/status', {
-          headers: { 'Authorization': `Bearer ${token}` },
+          headers: { },
         });
         if (!res.ok) return;
         const s = await res.json() as BackfillStatus;
@@ -894,7 +959,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       try {
         const res = await fetch('/api/proxy/profile/me/translations/backfill', {
           method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}` },
+          headers: { },
         });
         if (!res.ok) {
           const d = await res.json() as { detail?: string };
@@ -922,7 +987,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       try {
         await fetch('/api/proxy/profile/me/translations/backfill', {
           method: 'DELETE',
-          headers: { 'Authorization': `Bearer ${token}` },
+          headers: { },
         });
         backfillCancelBtn.classList.add('hidden');
         if (backfillLabel) backfillLabel.textContent = 'Cancelling…';
@@ -944,7 +1009,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       if (!val) backfillSection?.classList.add('hidden');
     });
 
-    if (token && backfillSection) initStatus();
+    if (backfillSection) initStatus();
   }
 
   setup();

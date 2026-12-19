@@ -6,9 +6,11 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from models import Media, Show, WatchEvent
 from core import tracking_projection
+from core.episode_release import EpisodeRelease
 from models.base import MediaType
 from models.tracking import (
     SyncReview,
@@ -33,13 +35,36 @@ def parse_release_day(value: object) -> date | None:
         return None
 
 
-def availability_dot(tmdb_data, episodes, watched_episode_ids, status, today=None):
+def season_availability(premiere, episode_dates, released_count, release, *, completed=False, next_episode=None):
+    """Project a dot from this season's schedule and released episode evidence."""
+    if completed:
+        return None
+    days = [day for value in episode_dates if (day := parse_release_day(value))]
+    next_day = parse_release_day(next_episode.get('air_date')) if next_episode else None
+    if next_day and next_episode.get('episode_number') == 1:
+        days.append(next_day)
+    first = min(days, default=None) or parse_release_day(premiere)
+    if not released_count:
+        if not first:
+            return None
+        if not release.is_released(first.isoformat()):
+            return 'upcoming'
+    if any(not release.is_released(day.isoformat()) for day in days) or (
+            next_day and not release.is_released(next_day.isoformat())):
+        return 'airing'
+    if first and first >= release.today - timedelta(days=30):
+        return 'new_season'
+    return None
+
+
+def availability_dot(tmdb_data, episodes, watched_episode_ids, status, today=None, *, release=None, released_counts=None):
     """Return the availability indicator and reason from cached season/episode data.
 
     ``episodes`` is an iterable of ``(season_number, release_date, media_id)``
     rows. Incomplete or malformed catalogue data never produces a dot.
     """
-    today = today or date.today()
+    release = release or EpisodeRelease(today=today)
+    today = release.today
     data = tmdb_data if isinstance(tmdb_data, dict) else {}
     seasons = data.get('seasons')
     if not isinstance(seasons, list):
@@ -68,22 +93,26 @@ def availability_dot(tmdb_data, episodes, watched_episode_ids, status, today=Non
         released_day = parse_release_day(released_at)
         if released_day is None and not import_confirmed_release:
             continue
-        if import_confirmed_release or released_day <= today:
+        if release.is_released(released_at, import_confirmed_release):
             released_by_season.setdefault(season, []).append(media_id)
         else:
             future_by_season.setdefault(season, []).append(media_id)
+
+    def released_count(number):
+        return (released_counts or {}).get(number, 0) + len(released_by_season.get(number, ()))
 
     # Airing takes priority and applies regardless of the user's tracking status.
     next_episode = data.get('next_episode_to_air')
     if isinstance(next_episode, dict):
         next_season = next_episode.get('season_number')
         next_day = parse_release_day(next_episode.get('air_date'))
-        if next_season in regular and next_day and next_day >= today:
+        next_at = release.air_at(next_day.isoformat()) if next_day else None
+        if next_season in regular and next_day and (next_at > release.now if next_at else next_day >= today):
             expected, premiered = regular[next_season]
-            if premiered <= today and len(released_by_season.get(next_season, ())) < expected:
+            if premiered <= today and released_count(next_season) < expected:
                 return True, 'airing'
     for number, (expected, premiered) in regular.items():
-        if premiered <= today and len(released_by_season.get(number, ())) < expected and future_by_season.get(number):
+        if premiered <= today and released_count(number) < expected and future_by_season.get(number):
             return True, 'airing'
 
     # Only the newest season that has premiered can be a recent new season.
@@ -98,14 +127,21 @@ def availability_dot(tmdb_data, episodes, watched_episode_ids, status, today=Non
     return False, None
 
 
-def current_airing_details(tmdb_data, episodes, today=None):
-    """Return active-release state and its next known date for a series.
+def current_airing_details(tmdb_data, episodes, today=None, *, release=None):
+    """Return active-release state and its next known date for a series."""
+    airing, next_episode = current_airing_episode(tmdb_data, episodes, today, release=release)
+    return airing, next_episode['air_date'] if next_episode else None
+
+
+def current_airing_episode(tmdb_data, episodes, today=None, *, release=None, released_counts=None):
+    """Return active-release state and the selected next episode, when known.
 
     TMDB's broad status can stay at ``Returning Series`` between seasons, so
     require both that active status and the episode-level signal used by the
     availability indicator: a started season with a future scheduled episode.
     """
-    today = today or date.today()
+    release = release or EpisodeRelease(today=today)
+    today = release.today
     data = tmdb_data if isinstance(tmdb_data, dict) else {}
     status = str(data.get('status') or '').strip().casefold()
     if status != 'returning series':
@@ -122,7 +158,7 @@ def current_airing_details(tmdb_data, episodes, today=None):
             data = {**data}
             data.pop('next_episode_to_air', None)
             next_episode = None
-    _, reason = availability_dot(data, episode_rows, set(), 'watching', today)
+    _, reason = availability_dot(data, episode_rows, set(), 'watching', release=release, released_counts=released_counts)
     if reason != 'airing':
         return False, None
 
@@ -137,33 +173,34 @@ def current_airing_details(tmdb_data, episodes, today=None):
     next_episode = data.get('next_episode_to_air')
     next_day = parse_release_day(next_episode.get('air_date')) if isinstance(next_episode, dict) else None
     next_season = next_episode.get('season_number') if isinstance(next_episode, dict) else None
-    if next_day and next_day >= today and next_season in regular:
-        return True, next_day.isoformat()
+    next_air_at = release.air_at(next_day.isoformat()) if next_day else None
+    if next_day and next_season in regular and (next_air_at > release.now if next_air_at else next_day >= today):
+        return True, {'season_number': next_season, 'episode_number': next_episode.get('episode_number'),
+                      'air_date': next_day.isoformat()}
 
     last_episode = data.get('last_episode_to_air')
     active_season = last_episode.get('season_number') if isinstance(last_episode, dict) else None
+    future = [(row[0], day, row[4] if len(row) > 4 else None)
+              for row in episode_rows if row[0] in regular and (day := parse_release_day(row[1]))
+              and not (len(row) > 3 and row[3]) and not release.is_released(row[1])]
     if active_season not in regular:
-        candidates = [number for number in regular if any(
-            len(row) > 1 and row[0] == number and parse_release_day(row[1]) and parse_release_day(row[1]) > today
-            for row in episode_rows
-        )]
-        active_season = max(candidates, default=None)
-    if active_season not in regular:
+        active_season = max((number for number, _, _ in future), default=None)
+    candidates = [(day, episode) for number, day, episode in future if number == active_season]
+    if not candidates:
         return True, None
-    future_days = [parse_release_day(row[1]) for row in episode_rows
-                   if len(row) > 1 and row[0] == active_season
-                   and parse_release_day(row[1]) and parse_release_day(row[1]) > today]
-    return True, min(future_days).isoformat() if future_days else None
+    day, episode = min(candidates, key=lambda candidate: (candidate[0], candidate[1] or 0))
+    return True, {'season_number': active_season, 'episode_number': episode, 'air_date': day.isoformat()}
 
 
 async def media_availability_dot(db, user_id, media, status, today=None):
     data = media.tmdb_data or {}
     ids = data.get('tracking_episode_ids') or []
+    release = EpisodeRelease(media.tvdb_air_schedule, today=today)
     imported_ids = data.get('tracking_import_episode_media_ids') or []
     provider = data.get('tracking_catalogue_provider', 'tmdb')
     identity = Media.tvdb_id if provider == 'tvdb' else Media.tmdb_id
     if not ids and not imported_ids:
-        return availability_dot(data, [], set(), status, today)
+        return availability_dot(data, [], set(), status, release=release)
     identity_filters = []
     if ids:
         identity_filters.append(identity.in_(ids))
@@ -182,7 +219,7 @@ async def media_availability_dot(db, user_id, media, status, today=None):
         (row.season_number, row.release_date, row.id,
          bool((row.tmdb_data or {}).get('tracking_import_released')))
         for row in rows
-    ], watched, status, today)
+    ], watched, status, release=release)
 
 
 def _season_rows(metadata: dict | None) -> list[dict]:
@@ -438,6 +475,23 @@ async def _upsert_season_notice(
         existing.message = message
 
 
+async def completed_notice_seasons(db, observations):
+    """Batch current aired-order completion evidence for series with observed premieres."""
+    from models.seasons import SeasonTracking, SeriesSeason
+
+    completed = {}
+    pairs = sorted({(user_id, media_id) for user_id, media_id, _ in observations})
+    for offset in range(0, len(pairs), 500):
+        rows = (await db.execute(select(SeasonTracking.user_id, SeriesSeason.media_id, SeriesSeason.season_number)
+            .select_from(SeasonTracking).join(SeriesSeason, SeriesSeason.id == SeasonTracking.season_id)
+            .where(tuple_(SeasonTracking.user_id, SeriesSeason.media_id).in_(pairs[offset:offset + 500]),
+                SeriesSeason.episode_order == 'tmdb:aired', SeriesSeason.season_number > 0,
+                SeasonTracking.current.is_(True), SeasonTracking.completed.is_(True)))).all()
+        for user_id, media_id, season_number in rows:
+            completed.setdefault((user_id, media_id), set()).add(season_number)
+    return completed
+
+
 async def refresh_season_release_notifications(db: AsyncSession, today: date | None = None) -> dict[str, int]:
     """Observe newly confirmed season dates and create per-user inbox cards.
 
@@ -522,6 +576,7 @@ async def refresh_season_release_notifications(db: AsyncSession, today: date | N
                                          release_day.isoformat() if release_day else None))
 
     observations = await _ensure_observations(db, observation_keys)
+    completed_seasons = await completed_notice_seasons(db, observations)
     date_notices = 0
     release_notices = 0
 
@@ -550,11 +605,18 @@ async def refresh_season_release_notifications(db: AsyncSession, today: date | N
                 observation.release_processed,
                 today,
             )
-            observation.release_date = release_day.isoformat()
+            previous_season = season_number - 1
+            aired_statuses = (entry.season_list_statuses or {}).get('tmdb:aired', {})
+            caught_up = (previous_season in completed_seasons.get(pair, ())
+                         or aired_statuses.get(str(previous_season)) == 'watching')
+            # Leave a future date unacknowledged while the viewer is behind.
+            # A later scan can announce it once their earlier seasons are complete.
+            if caught_up or release_day <= today:
+                observation.release_date = release_day.isoformat()
             observation.seen_upcoming = transition["seen_upcoming"]
 
             if transition["send_date_notice"]:
-                if eligible and date_enabled:
+                if eligible and date_enabled and caught_up:
                     await _upsert_season_notice(
                         db, user_id=entry.user_id, media=media, season=season,
                         kind=SEASON_RELEASE_DATE_KIND,
@@ -564,7 +626,7 @@ async def refresh_season_release_notifications(db: AsyncSession, today: date | N
             if transition["send_release_notice"]:
                 # An exact premiere-day first scan or a previously seen future
                 # date that passed during a delayed sweep can trigger release.
-                if eligible and release_enabled:
+                if eligible and release_enabled and caught_up:
                     await _upsert_season_notice(
                         db, user_id=entry.user_id, media=media, season=season,
                         kind=SEASON_RELEASE_KIND,
@@ -584,20 +646,21 @@ async def upcoming_seasons_for_user(db: AsyncSession, user_id: int, today: date 
     """Project one next confirmed regular-season release per tracked series."""
     today = today or date.today()
     rows = (await db.execute(
-        select(TrackedEntry, Media, Show)
-        .join(Media, Media.id == TrackedEntry.media_id)
+        select(Media, Show)
+        .join_from(TrackedEntry, Media, Media.id == TrackedEntry.media_id)
         .outerjoin(Show, or_(
             (Media.tmdb_id.is_not(None) & (Show.tmdb_id == Media.tmdb_id)),
             (Media.tvdb_id.is_not(None) & (Show.tvdb_id == Media.tvdb_id)),
         ))
         .where(TrackedEntry.user_id == user_id, Media.media_type == MediaType.series)
+        .options(load_only(Show.canonical_source, Show.tmdb_data, raiseload=True))
         .order_by(Media.title)
     )).unique().all()
 
-    results = []
-    for _entry, media, show in rows:
-        season = upcoming_season(_metadata_for(media, show), today)
-        if not season:
-            continue
-        results.append({**tracking_projection.media_data(media), **_season_art(media, season)})
-    return results
+    return [card for media, show in rows if (card := upcoming_season_card(media, show, today)) is not None]
+
+
+def upcoming_season_card(media, show, today):
+    season = upcoming_season(_metadata_for(media, show), today)
+    if season:
+        return {**tracking_projection.media_data(media), **_season_art(media, season)}

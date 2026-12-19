@@ -8,18 +8,22 @@ from models.netflix_import import NetflixImportSession
 from models.tracking import StreamBaseline
 
 
+def active_import_drafts(user_id, now):
+    draft = NetflixImportSession
+    return select(draft.id).where(draft.user_id == user_id, draft.expires_at > now,
+                                  draft.status.in_(("preparing", "review", "committing", "failed")))
+
+
 async def active_import_events(db, user_id, now):
     draft = NetflixImportSession
     connection_id = draft.payload["connection_id"].as_integer()
-    rows = (await db.execute(select(
+    rows = (await db.execute(active_import_drafts(user_id, now).with_only_columns(
         draft.id, draft.status, draft.created_at, draft.expires_at,
         draft.payload["source"].as_string().label("source"),
         connection_id.label("connection_id"), MediaServerConnection.name,
     ).outerjoin(MediaServerConnection, MediaServerConnection.id == connection_id)
      .outerjoin(StreamBaseline, StreamBaseline.connection_id == connection_id)
-     .where(draft.user_id == user_id, draft.expires_at > now,
-            draft.status.in_(("preparing", "review", "committing", "failed")),
-            or_(connection_id.is_(None), and_(
+     .where(or_(connection_id.is_(None), and_(
                 MediaServerConnection.user_id == user_id,
                 MediaServerConnection.identity_version == draft.payload["identity_version"].as_integer(),
                 StreamBaseline.snapshot["import_session_id"].as_string() == draft.id,

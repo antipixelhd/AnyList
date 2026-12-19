@@ -14,7 +14,7 @@
   .dev-navigation-options > div { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:3px; }
   .dev-navigation-options a { display:grid; place-items:center; min-height:44px; padding:7px 4px; font-size:1.2rem; text-align:center; }
   .dev-navigation-media > div { grid-template-columns:repeat(4,minmax(0,1fr)); }
-  .dev-navigation-lab { display:flex; gap:4px; align-items:center; margin-top:12px; padding-top:10px; border-top:1px solid rgb(133 153 168 / 12%); }
+  .dev-navigation-lab { display:flex; flex-wrap:wrap; gap:4px; align-items:center; margin-top:12px; padding-top:10px; border-top:1px solid rgb(133 153 168 / 12%); }
   .dev-navigation-lab > :is(a,button) { display:flex; align-items:center; justify-content:center; gap:6px; min-height:44px; padding:7px 10px; border:0; color:inherit; background:transparent; font:inherit; font-size:1.1rem; }
   .dev-navigation-lab > button { margin-left:auto; }
   .dev-navigation-lab .ui-icon { font-size:1.1rem; }

@@ -1,6 +1,7 @@
 """Application periodic jobs and their lifespan."""
 
 import asyncio
+from builtins import ExceptionGroup
 from contextlib import asynccontextmanager
 
 from sqlalchemy import or_, select
@@ -326,7 +327,7 @@ async def _dispatch_pending_stream_actions_once(session_factory=None):
         StreamingLibraryDelivery,
         StreamingLibraryIntent,
     )
-    from models.tracking import CloudAction, StreamAction
+    from models.tracking import CloudAction, StreamAction, FavoriteSync
     from models.watch_intent import WatchIntent
 
     factory = session_factory or async_sessionmaker(
@@ -339,6 +340,7 @@ async def _dispatch_pending_stream_actions_once(session_factory=None):
     async with factory() as db:
         pending_users = select(StreamAction.user_id).where(StreamAction.state == "pending").union(
             select(CloudAction.user_id).where(CloudAction.state == "pending"),
+            select(FavoriteSync.user_id).where(FavoriteSync.pending != {}),
             select(WatchIntent.user_id).where(WatchIntent.state == "pending"),
             select(StreamingLibraryIntent.user_id)
                 .join(StreamingLibraryDelivery, StreamingLibraryDelivery.intent_id == StreamingLibraryIntent.id)
@@ -359,6 +361,8 @@ async def _dispatch_pending_stream_actions_once(session_factory=None):
                     stream_ok = False
                     print(f"Stream action retry failed for user {user_id}: {type(error).__name__}")
                 await dispatch_watch_intents(db, user_id)
+                from core.favorite_sync import dispatch
+                await dispatch(db, user_id)
                 try:
                     await dispatch_pending_library_deliveries(db, user_id)
                 except Exception as error:
@@ -691,6 +695,13 @@ async def _show_metadata_refresher():
                     "Season release notifications: "
                     f"{season_events['date_notices']} new dates, {season_events['release_notices']} releases"
                 )
+                from core.screen_appearance_backfill import backfill_screen_appearances
+                if api_key:
+                    async with ProviderHTTP.open_client() as client:
+                        appearance_coverage = await backfill_screen_appearances(db, CatalogueProviders(
+                            ProviderHTTP(client, session_factory=AsyncSessionLocal), tmdb_key=api_key,
+                        ), limit=12)
+                    log.info("Screen appearance refresh: %s", appearance_coverage)
         except Exception as e:
             log.error(f"Show metadata refresher: {e}")
 
@@ -834,14 +845,65 @@ async def _watchlist_poller():
 
 
 @asynccontextmanager
-async def background_jobs():
-    """Run periodic jobs for the application lifespan and cancel them on exit."""
-    from core.statistics_snapshots import scheduler as statistics_scheduler
+async def catalogue_jobs():
+    from core.game_background import scheduler as game_background
     from core.contributor_evidence import scheduler as contributor_verification
+    from core.contributor_ranks import scheduler as contributor_ranks
+    from core.game_imdb_enrichment import scheduler as game_credit_enrichment
+    from core.game_imdb_person import scheduler as game_person_enrichment
+    from core.game_imdb_discovery import scheduler as game_person_discovery
+    from core.game_bulk import scheduler as game_bulk
+    from core.game_company_works import scheduler as game_company_enrichment
+    from core.game_time_to_beat import scheduler as game_time_estimates
+    from core.game_statistics import scheduler as game_statistics
+    from core.game_offers import scheduler as game_offers
+    from core.game_ratings import scheduler as game_ratings
+    from core.game_metacritic import scheduler as game_metacritic
+    from core.game_info import scheduler as game_info
+    from core.game_metadata import scheduler as game_metadata
+    from core.game_achievements import scheduler as game_achievements
+    from core.game_mapping_scheduler import scheduler as game_mapping_index
 
-    jobs = (
-        statistics_scheduler,
+    async with running_jobs(
         contributor_verification,
+        contributor_ranks,
+        game_credit_enrichment,
+        game_bulk,
+        game_person_enrichment,
+        game_person_discovery,
+        game_company_enrichment,
+        game_time_estimates,
+        game_statistics,
+        game_offers,
+        game_ratings,
+        game_metacritic,
+        game_info,
+        game_metadata,
+        game_achievements,
+        game_mapping_index,
+        game_background,
+    ):
+        yield
+
+
+@asynccontextmanager
+async def background_jobs():
+    """Run HTTP service maintenance and optionally host the catalogue worker."""
+    from core import activity_cards, worker_signals
+    from core.catalogue_worker import run_catalogue_worker
+    from core.config import settings
+    from core.season_completion import scheduler as season_completion
+    from core.statistics_snapshots import scheduler as statistics_scheduler
+    from core.screen_highlights import scheduler as screen_highlights
+    from core.series_changes import scheduler as series_changes
+
+    catalogue = (run_catalogue_worker,) if settings.catalogue_worker_mode == "embedded" else (worker_signals.listen_loop,)
+    activity = (activity_cards.scheduler,) if activity_cards.enabled() else ()
+    async with running_jobs(
+        *catalogue,
+        *activity,
+        season_completion,
+        statistics_scheduler,
         _auto_sync_scheduler,
         _stream_action_retry_scheduler,
         _rating_push_scheduler,
@@ -849,14 +911,22 @@ async def background_jobs():
         _manual_session_completer,
         _emby_progress_poller,
         _show_metadata_refresher,
-    )
-    tasks = [asyncio.create_task(job(), name=job.__name__) for job in jobs]
-    try:
+        series_changes,
+        screen_highlights,
+    ):
         yield
-    finally:
-        for task in tasks:
-            task.cancel()
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        for result in results:
-            if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
-                raise result
+
+
+@asynccontextmanager
+async def running_jobs(*jobs):
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(job(), name=job.__name__) for job in jobs]
+            try:
+                yield
+            finally:
+                for task in tasks:
+                    task.cancel()
+    except ExceptionGroup as errors:
+        # Keep the original lifespan error contract after all jobs finish cleanup.
+        raise errors.exceptions[0] from None

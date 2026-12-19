@@ -1,0 +1,11 @@
+---
+import Icon from '../Icon.astro';
+
+interface Props { label: string }
+const { label } = Astro.props;
+---
+<summary class="streaming-disclosure-trigger">
+  <span class="import-provider-mark" aria-hidden="true"><slot /></span>
+  <span>{label}</span>
+  <Icon name="chevron-down" class="streaming-disclosure-arrow text-zinc-500" />
+</summary>

@@ -1,11 +1,18 @@
 """Small, deterministic social images. Pillow work runs in a worker thread."""
 from io import BytesIO
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 SIZE = (1200, 630)
 FONT = Path(__file__).resolve().parents[1] / 'assets/fonts/Overpass.ttf'
+
+
+@lru_cache(maxsize=1)
+def steam_score_icon():
+    with Image.open(FONT.parents[1] / 'share-steam.png') as asset:
+        return asset.convert('RGBA').resize((40, 40), Image.Resampling.LANCZOS)
 
 
 def font(size, bold=False):
@@ -139,7 +146,11 @@ def render_card(card, primary=None, background=None):
     stats = card.get('stats', [])
     for index, stat in enumerate(stats[:3]):
         sx = 54 + index * 250
-        draw.text((sx, 365), str(stat['value']), font=font(47, True), fill='#f4cf76' if stat['label'] == 'IMDb' else '#d4e8f7')
+        value_x = sx
+        if stat.get('icon') == 'steam':
+            image.alpha_composite(steam_score_icon(), (sx, 371))
+            value_x += 52
+        draw.text((value_x, 365), str(stat['value']), font=font(47, True), fill='#f4cf76' if stat['label'] == 'IMDb' else '#d4e8f7')
         draw.text((sx, 421), stat['label'], font=font(23), fill='#c5d3df')
     result = BytesIO()
     image.convert('RGB').save(result, format='JPEG', quality=88, optimize=True)

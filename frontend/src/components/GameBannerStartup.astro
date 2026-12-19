@@ -1,0 +1,11 @@
+---
+import {gameBannerVisit,prepareGameBanner} from '../lib/game-banner-visit.js';
+
+// The preload scanner must see no source until the browser's mode is known.
+// Share the selector with the mounted page without waiting for the module graph.
+const startup = `(() => {
+  const prepare = ${prepareGameBanner.toString()};
+  prepare(document.currentScript?.closest('[data-media-detail]'), ${gameBannerVisit.toString()});
+})();`;
+---
+<script is:inline data-astro-rerun set:html={startup}/>

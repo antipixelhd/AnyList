@@ -12,30 +12,45 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import HTTPException
+from sqlalchemy import literal, select, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from core.config import settings
 from core.share_cards import render_card
 from core.credit_roles import creator_role
+from core.read_models import DocumentKey, Source, SourceRevision, current_document, observe_sources, publish
+from models.base import MediaType
+from models.global_settings import GlobalSettings
+from models.media import Media
 
 _images = OrderedDict()
 _pending = {}
 _slots = asyncio.Semaphore(2)
 MAX_IMAGES = 64
 MAX_BYTES = 16 * 1024 * 1024
+MAX_ART_BYTES = 4_000_000
+_PRIMARY_BACKGROUND_TIMEOUT = 1.5
+_BUILD_LOCK = text('SELECT pg_try_advisory_xact_lock(:namespace, :id)')
 
 
 def target(path):
     """Accept identities, never arbitrary upstream URLs or viewer query state."""
     path = unquote(path)
-    if match := re.fullmatch(r'/(title)/([1-9][0-9]{0,9})/?', path):
+    if match := re.fullmatch(r'/user/([^/?#]{1,100})/stats/games/?', path):
+        return 'game_statistics', match[1]
+    games = bool(re.fullmatch(r'/(actors|person|studio)/((catalogue|tmdb):)?[1-9][0-9]{0,9}/?\?media_type=game', path))
+    if games:
+        path = path[:-len('?media_type=game')]
+    if match := re.fullmatch(r'/(title|games)/([1-9][0-9]{0,9})/?', path):
         if int(match[2]) <= 2147483647:
             return match[1], match[2]
-    if match := re.fullmatch(r'/user/([^/?#\\]{1,100})(?:/(?:movies|series|list|social|stats|favorites|library))?/?', path):
+    if match := re.fullmatch(r'/user/([^/?#\\]{1,100})(?:/(?:movies|series|games|list|social|stats|favorites|library))?/?', path):
         return 'profile', match[1]
     if match := re.fullmatch(r'/(actors|person|studio)/((?:catalogue|tmdb):[1-9][0-9]{0,9}|[1-9][0-9]{0,9})/?', path):
         key = match[2] if ':' in match[2] else 'tmdb:' + match[2]
         if int(key.split(':')[1]) <= 2147483647:
-            return {'actors':'actor', 'person':'staff', 'studio':'studio'}[match[1]], key
+            kind = {'actors':'actor', 'person':'person', 'studio':'studio'}[match[1]]
+            return ('game_' + kind if games else kind), key
     raise HTTPException(404, 'Preview not found')
 
 
@@ -52,7 +67,7 @@ def age(birthday, deathday=None):
 
 def media_card(data):
     kind = data['type']
-    metadata = [dict(movie='Movie', series='Series', game='Game', book='Book').get(kind), data.get('year')]
+    metadata = ['Expansion' if kind == 'game' and data.get('game_class') == 'expansion' else dict(movie='Movie', series='Series', game='Game', book='Book').get(kind), data.get('year')]
     if kind == 'movie' and data.get('runtime'):
         minutes = int(data['runtime'])
         metadata.append(f'{minutes // 60}h {minutes % 60}m' if minutes >= 60 else f'{minutes}m')
@@ -71,6 +86,37 @@ def media_card(data):
                 primary=data.get('poster'), background=data.get('backdrop'))
 
 
+def game_preview_artwork(url, *, landscape=False):
+    if not isinstance(url, str):
+        return url
+    parsed = urlsplit(url)
+    if parsed.hostname != 'images.igdb.com' or parsed.scheme != 'https':
+        return url
+    bucket = '1080p' if landscape else 'cover_big_2x'
+    return re.sub(r'/t_[^/]+/', f'/t_{bucket}/', url, count=1)
+
+
+def game_card(data):
+    from core.game_artwork import hero_thumbnail
+
+    backdrop = data.get('backdrop')
+    scene = game_preview_artwork(data.get('ranked_scene'), landscape=True)
+    background = hero_thumbnail(backdrop) or game_preview_artwork(backdrop, landscape=True) or scene
+    card = media_card({'type': 'game', 'title': data['title'], 'game_class': data.get('game_class'),
+                       'year': data.get('year'), 'genres': data.get('genres', []),
+                       'poster': game_preview_artwork(data.get('poster')),
+                       'backdrop': background})
+    if scene and scene != background:
+        card['background_fallback'] = scene
+    ratings = data.get('game_ratings') or {}
+    if overall := ratings.get('all_time'):
+        value = f"{overall['positive'] / overall['total']:.0%}"
+        card['stats'] = [{'value': value, 'label': 'Steam · All time', 'icon': 'steam'}]
+    elif critic := ratings.get('critic'):
+        card['stats'] = [{'value': f"{critic['score']}/100", 'label': 'Metacritic'}]
+    return card
+
+
 def profile_card(user, overview):
     formats = {row['key']:row['titles'] for row in (overview or {}).get('formats', [])}
     stats = [] if overview is None else [
@@ -78,21 +124,103 @@ def profile_card(user, overview):
         {'value':str(formats.get('series', 0)), 'label':'Series watched'},
         {'value':f"{overview['totals']['watch_days']:.1f}", 'label':'Days watched'},
     ]
+    background=user.profile.background_url if user.profile else None
+    local=bool(getattr(user,'id',None) and background==f'/api/proxy/profile/background/{user.id}')
     return dict(kind='profile', title=user.display_name or user.username, eyebrow=f'@{user.username}', subtitle='',
-                stats=stats, primary=None, background=user.profile.background_url if user.profile else None)
+                stats=stats, primary=None, background=background,
+                **({'background_upload_user_id':user.id} if local else {}))
+
+
+async def _live_screen_card(db, media, *, include_sources=False):
+    from core.media_details import screen_work, work_details
+    from core.movie_read_model import screen_sources
+    from core.tracking_projection import media_data
+
+    work = await screen_work(db, media)
+    sources = screen_sources(media, work) if include_sources else None
+    details = await work_details(db, work, extras=False, projection_sources=sources)
+    return media_card({**media_data(media), **details}), sources
+
+
+async def _build_screen_card(db, key, media):
+    from core.movie_read_model import screen_key
+    from core.tracking_projection import media_data
+
+    prepared = current_document(screen_key(media.id, media.media_type), include_dependencies=True).subquery()
+    row = (await db.execute(select(prepared.c.payload['details']['people'], prepared.c.dependencies))).one_or_none()
+    if row is not None:
+        people, dependencies = row
+        card = media_card({**media_data(media), 'people': people or []})
+        revisions = {Source(item['scope'], item['source_id']): SourceRevision(item['revision'])
+                     for item in dependencies}
+    else:
+        card, sources = await _live_screen_card(db, media, include_sources=True)
+        revisions = await observe_sources(db, sources)
+    try:
+        async with db.begin_nested():
+            await publish(db, key, revisions, card)
+    except SQLAlchemyError:
+        # A concurrent correction can reject publication. The next read can retry.
+        pass
+    return card
+
+
+async def _screen_card(db, media_id, *, allow_build):
+    from core.tracking_access import require_catalog_access
+    from core.tracking_projection import is_anime_data
+
+    key = DocumentKey('screen_share_card', str(media_id), 'default', 1)
+    document = current_document(key).subquery()
+    # Keep the anonymous gate and only the live visibility fields in the same
+    # read as the prepared card. The anchor also covers an unset global row.
+    anchor = select(literal(1).label('id')).subquery()
+    allow_guests = GlobalSettings.enable_logged_out_navigation
+    visibility_fields = ('genres', 'origin_country', 'production_countries', 'original_language')
+    row = (await db.execute(select(allow_guests, GlobalSettings.show_anime, Media.id.label('media_id'),
+        document.c.payload, *(Media.tmdb_data[field].label(field) for field in visibility_fields))
+        .select_from(anchor).outerjoin(GlobalSettings, GlobalSettings.id == anchor.c.id)
+        .outerjoin(Media, allow_guests.is_(True) & (Media.id == media_id)
+                   & Media.media_type.in_((MediaType.movie, MediaType.series)))
+        .outerjoin(document, Media.id.is_not(None)))).one()
+    require_catalog_access(None, bool(row.enable_logged_out_navigation))
+    if row.media_id is None or (not row.show_anime and is_anime_data(row._mapping)):
+        raise HTTPException(404, 'Title not found')
+    if row.payload is not None:
+        return row.payload
+    media = await db.get(Media, media_id)
+    if not media or media.media_type not in (MediaType.movie, MediaType.series):
+        raise HTTPException(404, 'Title not found')
+    if allow_build and await db.scalar(_BUILD_LOCK, {'namespace': 724174, 'id': media_id}):
+        for slot in range(2):
+            if await db.scalar(_BUILD_LOCK, {'namespace': 724175, 'id': slot}):
+                return await _build_screen_card(db, key, media)
+    card, _ = await _live_screen_card(db, media)
+    return card
 
 
 async def card_data(db, path):
-    from core.tracking_access import catalog_access, profile_access, anime_is_visible
-    from core import tracking_projection
-    from models.media import Media
-    from models.base import MediaType
+    from core.tracking_access import catalog_access, profile_access
     from models.statistics import UserStatsSnapshot, UserStatsState
     from core.statistics_snapshots import CONTRACT_VERSION
 
     kind, key = target(path)
-    # This check deliberately runs before every cache lookup, even with a cookie.
-    await catalog_access(db, None)
+    if kind == 'game_statistics':
+        raise HTTPException(403, 'Games access requires approval')
+    if kind == 'games':
+        from core.game_public_detail import read
+
+        return game_card(await read(db, int(key))), None
+    game_contributor = kind.startswith('game_')
+    if game_contributor or re.fullmatch(r'/user/[^/?#\\]{1,100}/games/?', unquote(path)):
+        raise HTTPException(403, 'Games access requires approval')
+    if game_contributor:
+        kind = kind.removeprefix('game_')
+    # Check anonymous access before delivering any cached output, even with a cookie.
+    new_screen_transaction = kind == 'title' and not db.in_transaction()
+    if new_screen_transaction:
+        await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+    if kind != 'title':
+        await catalog_access(db, None)
     avatar = None
     if kind == 'profile':
         user, _ = await profile_access(db, key, None)
@@ -100,6 +228,13 @@ async def card_data(db, path):
         snapshot = await db.get(UserStatsSnapshot, state.active_snapshot_id) if state and state.active_snapshot_id else None
         overview = snapshot.payload.get('all') if snapshot and snapshot.contract_version == CONTRACT_VERSION else None
         card = profile_card(user, overview)
+        if card.get('background_upload_user_id'):
+            background = settings.data_dir / 'avatars' / f'{user.id}.banner.webp'
+            if not background.is_symlink():
+                try:
+                    card['background_revision'] = background.stat().st_mtime_ns
+                except OSError:
+                    pass
         if user.profile and user.profile.avatar_path:
             avatar = settings.data_dir / 'avatars' / user.profile.avatar_path
             if not avatar.resolve().is_relative_to((settings.data_dir / 'avatars').resolve()):
@@ -111,26 +246,24 @@ async def card_data(db, path):
             except OSError:
                 avatar = None
     elif kind == 'title':
-        media = await db.get(Media, int(key))
-        if not media or media.media_type not in (MediaType.movie, MediaType.series):
-            raise HTTPException(404, 'Title not found')
-        if tracking_projection.is_anime(media) and not await anime_is_visible(db):
-            raise HTTPException(404, 'Title not found')
-        from core.media_details import screen_work, work_details
-        details = await work_details(db, await screen_work(db, media), extras=False)
-        card = media_card({**tracking_projection.media_data(media), **details})
+        card = await _screen_card(db, int(key), allow_build=new_screen_transaction)
+        if new_screen_transaction:
+            await db.commit()
     else:
         from core.contributor_details import contributor_page
         async with asyncio.timeout(6):
-            data = await contributor_page(db, None, kind=kind, key=key, source='local', sharing=True)
+            data = await contributor_page(db, None, kind=kind, key=key, source='local', sharing=True,
+                media_type='game' if game_contributor else 'all')
         if not data:
             raise HTTPException(404, 'Contributor not found')
         summary = data['share_summary']
         years = age(data.get('birthday'), data.get('deathday')) if kind != 'studio' else None
         stats = ([{'value':str(years), 'label':'Age at death' if data.get('deathday') else 'Age'}] if years is not None else [])
-        stats += [{'value':str(summary['movies']), 'label':'Movies'}, {'value':str(summary['series']), 'label':'Series'}]
-        card = dict(kind=kind, title=data['name'], eyebrow=' · '.join(data['roles'][:3]) or ('Studio' if kind == 'studio' else 'Actor' if kind == 'actor' else data.get('department') or 'Staff'),
-                    subtitle='', stats=stats, primary=data.get('image'), background=summary['background'])
+        stats += ([{'value':str(summary['games']), 'label':'Known games'}] if game_contributor else
+            [{'value':str(summary['movies']), 'label':'Movies'}, {'value':str(summary['series']), 'label':'Series'}])
+        card = dict(kind=kind, title=data['name'], eyebrow=data.get('primary_label') or ' · '.join(data['roles'][:3]) or ('Studio' if kind == 'studio' else 'Actor' if data['kind'] == 'actor' else data.get('department') or 'Person'),
+                    subtitle='', stats=stats, primary=data.get('image'),
+                    background=game_preview_artwork(summary['background'], landscape=True) if game_contributor else summary['background'])
     return card, avatar
 
 
@@ -163,10 +296,13 @@ async def fetch_image(url):
                 async with client.stream('GET', pinned, headers={'Host':parsed.hostname}, extensions={'sni_hostname':parsed.hostname}) as response:
                     if response.status_code != 200 or not response.headers.get('content-type', '').startswith('image/'):
                         return None
+                    size = response.headers.get('content-length', '')
+                    if size.isdecimal() and len(size) < 16 and int(size) > MAX_ART_BYTES:
+                        return None
                     content = bytearray()
                     async for chunk in response.aiter_bytes():
                         content.extend(chunk)
-                        if len(content) > 4_000_000:
+                        if len(content) > MAX_ART_BYTES:
                             return None
                     return bytes(content)
     except (OSError, ValueError, httpx.HTTPError, TimeoutError):
@@ -186,7 +322,33 @@ async def image_bytes(card, avatar=None):
 
     async def build():
         async with _slots:
-            primary, background = await asyncio.gather(fetch_image(card.get('primary')), fetch_image(card.get('background')))
+            async def background_image():
+                owner=card.get('background_upload_user_id')
+                if card.get('kind')=='profile' and type(owner) is int and owner>0:
+                    # Only profile_card emits this marker after public-profile
+                    # access checks. Generic metadata URLs never read local files.
+                    from core.config import settings
+                    def read():
+                        path=settings.data_dir/'avatars'/f'{owner}.banner.webp'
+                        try:return path.read_bytes() if not path.is_symlink() and path.stat().st_size<=5*1024*1024 else None
+                        except OSError:return None
+                    return await asyncio.to_thread(read)
+                background_url = card.get('background')
+                fallback = card.get('background_fallback')
+                if not fallback:
+                    return await fetch_image(background_url)
+                try:
+                    async with asyncio.timeout(3):
+                        try:
+                            background = await asyncio.wait_for(fetch_image(background_url), _PRIMARY_BACKGROUND_TIMEOUT)
+                        except TimeoutError:
+                            background = None
+                        if background is None:
+                            background = await fetch_image(fallback)
+                        return background
+                except TimeoutError:
+                    return None
+            primary, background = await asyncio.gather(fetch_image(card.get('primary')), background_image())
             if avatar:
                 try:
                     primary = await asyncio.to_thread(avatar.read_bytes)

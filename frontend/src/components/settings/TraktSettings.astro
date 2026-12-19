@@ -13,9 +13,9 @@ const { settings, hasTmdbKey } = Astro.props;
 <div class="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
   <div class="collapsible-header flex items-center justify-between px-6 py-4 hover:bg-zinc-900/40 cursor-pointer transition-colors select-none" data-target="trakt-body">
     <div class="flex items-center gap-4 pointer-events-none">
-      <Fragment set:html={connectionIconHtml("trakt")} />
+      <span class="connection-provider-icon" aria-hidden="true"><Fragment set:html={connectionIconHtml("trakt")} /></span>
       <div class="flex flex-col gap-0.5">
-        <span class="font-medium text-zinc-200">Trakt</span>
+        <span class="font-medium text-zinc-100">Trakt</span>
         <span id="trakt-conn-status" class="hidden text-xs font-normal px-1.5 py-0.5 rounded self-start pointer-events-auto"></span>
       </div>
     </div>
@@ -99,6 +99,7 @@ const { settings, hasTmdbKey } = Astro.props;
             {[
               { key: "trakt_sync_watched", label: "Watched history" },
               { key: "trakt_sync_ratings", label: "Ratings" },
+              { key: "trakt_sync_favorites", label: "Favorites" },
             ].map(({ key, label }) => (
               <label class="flex items-center gap-3 cursor-pointer group">
                 <input type="checkbox" name={key} id={key} checked={settings[key as keyof typeof settings] !== false} class="sync-pref-checkbox w-4 h-4 rounded accent-red-500 cursor-pointer" />
@@ -138,6 +139,7 @@ const { settings, hasTmdbKey } = Astro.props;
             {[
               { key: "trakt_push_watched", label: "Watched status" },
               { key: "trakt_push_ratings", label: "Ratings" },
+              { key: "trakt_push_favorites", label: "Favorites" },
               { key: "trakt_push_collection", label: "Collection" },
               { key: "trakt_push_lists", label: "Lists" },
               { key: "trakt_push_dropped", label: "Dropped shows" },

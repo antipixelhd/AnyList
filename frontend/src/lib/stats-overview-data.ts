@@ -9,6 +9,8 @@ export interface MetricGroup {
   minutes: number;
   mean_score: number | null;
   rated_titles: number;
+  detail?:string;
+  time_known?:boolean;
 }
 export interface Distribution { key: string; label: string; titles: number; }
 export interface GenreTitle { key: string; title: string; poster: string | null; href: string; score: number | null; }
@@ -17,6 +19,7 @@ export interface MediaGroup extends MetricGroup {
   runtime_missing_plays: number;
 }
 export interface GenreGroup extends MediaGroup {
+  href?:string;
   browse_filters: { movie: string; series: string };
 }
 export interface StudioGroup extends MediaGroup { href: string; }
@@ -65,7 +68,7 @@ export function countryLabel(code: string): string {
   return code === 'Unknown' ? 'Unknown' : new Intl.DisplayNames(['en'], { type: 'region' }).of(code) || code;
 }
 export function metricValue(row: MetricGroup, metric: ChartMetric): number | null {
-  return metric === 'hours' ? row.minutes / 60 : row[metric];
+  return metric === 'hours' ? row.time_known===false?null:row.minutes / 60 : row[metric];
 }
 export function displayNumber(value: number | null, decimals = 0): string {
   return value === null ? '—' : value.toLocaleString('en', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
@@ -84,11 +87,26 @@ export function headlineValues(data: Overview): { label: string; value: string; 
     { label: 'Standard deviation', value: displayNumber(t.standard_deviation, 2), detail: 'Population deviation of current scores, once per watched title' },
   ];
 }
-export function distributionRows(data: Overview, kind: 'statuses' | 'formats' | 'countries') {
+export function distributionRows(data: Overview, kind: 'statuses' | 'formats' | 'countries', preserveStatusLabels = false) {
   const rows = knownRows<Distribution & { share?: number }>(data[kind]);
   const denominator = rows.reduce((sum, row) => sum + (row.share ?? row.titles), 0);
-  return rows.map(row => ({ ...row, label: kind === 'countries' ? countryLabel(row.key) : kind === 'statuses' ? statusLabels[row.key] || row.label : row.label,
+  return rows.map(row => ({ ...row, label: kind === 'countries' ? countryLabel(row.key) : kind === 'statuses' && !preserveStatusLabels ? statusLabels[row.key] || row.label : row.label,
     percent: denominator ? (row.share ?? row.titles) / denominator * 100 : 0 }));
+}
+const accentCategories = new Set(['movie', 'watching', 'playing', 'US']);
+const categoryColors = new Map([
+  ['series', '#b77bdc'], ['completed', '#45a987'], ['played', '#b77bdc'],
+  ['paused', '#ed984e'], ['dropped', '#d94d5b'], ['planning', '#65788e'],
+  ['Unknown', '#65788e'], ['JP', '#b77bdc'], ['GB', '#45a987'],
+]);
+const categoryPalette = ['#3b8ebf', '#b77bdc', '#45a987', '#ed984e', '#d94d5b', '#5986cb', '#b48d42', '#679e9d'];
+
+export function distributionColor(key: string, accent = 'var(--stats-cyan)') {
+  if (accentCategories.has(key)) return accent;
+  const color = categoryColors.get(key);
+  if (color) return color;
+  const hash = [...key].reduce((sum, letter) => sum * 31 + letter.charCodeAt(0), 0) >>> 0;
+  return categoryPalette[hash % categoryPalette.length];
 }
 /** Incomplete metadata remains in the payload, outside the visible breakdown. */
 export function knownRows<T extends { key: string }>(rows: T[]): T[] {

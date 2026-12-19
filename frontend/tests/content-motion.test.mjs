@@ -7,13 +7,28 @@ function fixture() {
   const original = globalThis.matchMedia;
   globalThis.matchMedia = () => reduced;
   const controller = new AbortController(), element = {inert:false,getClientRects:()=>[{}]};
-  const finishes = [], changes = [];
+  const finishes = [], changes = [], reveals = [];
   const transition = createContentTransition(element,controller.signal,{
-    dismiss:()=>new Promise(resolve=>finishes.push(resolve)), reveal:()=>{}, cancel:()=>{},
+    dismiss:()=>new Promise(resolve=>finishes.push(resolve)), reveal:()=>reveals.push([...changes]), cancel:()=>{},
   });
   globalThis.matchMedia = original;
-  return {reduced,controller,element,finishes,changes,transition};
+  return {reduced,controller,element,finishes,changes,reveals,transition};
 }
+
+test('filter switches leave outgoing works in place and reveal after replacing them', async () => {
+  const f = fixture();
+  const next = f.transition(()=>f.changes.push('movies'));
+  assert.deepEqual(f.changes,[]);
+  assert.deepEqual(f.reveals,[]);
+  assert.equal(f.element.inert,true);
+  f.finishes[0](true);
+  await next;
+  assert.deepEqual(f.changes,['movies']);
+  assert.deepEqual(f.reveals,[['movies']]);
+  assert.equal(f.finishes.length,1);
+  assert.equal(f.element.inert,false);
+  f.controller.abort();
+});
 
 test('rapid tab changes apply only the latest requested content', async () => {
   const f = fixture();
@@ -71,4 +86,15 @@ test('season header and native summary share disclosure state and stop respondin
   controller.abort();
   header.dispatchEvent(new Event('click'));
   assert.equal(details.open,true);
+});
+
+
+test('a retained list can replace a cancelled statistics transition without inheriting its inert or reveal state',async t=>{
+  const previous=globalThis.matchMedia;t.after(()=>globalThis.matchMedia=previous);
+  const reduced=new EventTarget();reduced.matches=false;globalThis.matchMedia=()=>reduced;
+  const lifetime=new AbortController(),stage={inert:false,getClientRects:()=>[{}]},changes=[],reveals=[];let finish;
+  const transition=createContentTransition(stage,lifetime.signal,{dismiss:()=>new Promise(resolve=>finish=resolve),reveal:()=>reveals.push('revealed'),cancel(){}});
+  const pending=transition(()=>changes.push('Games Stats'));assert.equal(stage.inert,true);
+  transition.cancel();changes.push('Movie List');assert.equal(stage.inert,false);
+  finish(true);await pending;assert.deepEqual(changes,['Movie List']);assert.deepEqual(reveals,[]);
 });

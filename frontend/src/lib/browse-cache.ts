@@ -1,4 +1,8 @@
-const BROWSE_STORAGE_PREFIX = 'anylist:browse:v2:';
+const BROWSE_STORAGE_KEYS = {
+  results: 'anylist:browse:v3:results',
+  facets: 'anylist:browse:v2:facets',
+};
+const LEGACY_RESULTS_KEY = 'anylist:browse:v2:results';
 
 const MINUTE = 60_000;
 
@@ -62,7 +66,8 @@ export function createBrowseSharedRequests<T>(fetcher: (key: string, signal: Abo
 
 export function clearStoredBrowseCache(storage: Storage) {
   try {
-    for (const name of ['results', 'facets']) storage.removeItem(BROWSE_STORAGE_PREFIX + name);
+    storage.removeItem(LEGACY_RESULTS_KEY);
+    for (const key of Object.values(BROWSE_STORAGE_KEYS)) storage.removeItem(key);
   } catch { /* Storage is optional. */ }
 }
 
@@ -70,8 +75,9 @@ export function clearStoredBrowseCache(storage: Storage) {
 export function createBrowseCache<T>(now = () => Date.now(), ttl: number | ((key: string, now: number) => number) = 5 * MINUTE, limit = 40,
   persistence?: {storage: Storage; name: 'results' | 'facets'; viewer: string}) {
   const entries = new Map<string, {value: T; expires: number}>();
-  const storageKey = persistence && BROWSE_STORAGE_PREFIX + persistence.name;
+  const storageKey = persistence && BROWSE_STORAGE_KEYS[persistence.name];
   try {
+    if (persistence?.name === 'results') persistence.storage.removeItem(LEGACY_RESULTS_KEY);
     const saved = storageKey && persistence?.storage.getItem(storageKey);
     const data = saved && JSON.parse(saved);
     if (data?.viewer === persistence?.viewer && Array.isArray(data.entries)) {
@@ -135,4 +141,31 @@ export function waitForBrowseRequest(delay: number, signal: AbortSignal) {
     }, delay);
     signal.addEventListener('abort', abort, {once: true});
   });
+}
+
+/** The full request always owns pagination, empty states and expansion. */
+export async function waitWithBrowsePreview<T>(
+  delay:number, signal:AbortSignal, path:string,
+  read:(path:string, signal:AbortSignal)=>Promise<{results:T[]}>, publish:(rows:T[])=>void,
+) {
+  const params = new URLSearchParams(path.split('?')[1]);
+  if (!delay || signal.aborted || (params.get('q')?.trim().length ?? 0)<2 ||
+      params.has('cursor') || params.has('unfiltered') || params.has('timeline') ||
+      params.has('provider') || params.has('cinema') || Number(params.get('min_metacritic'))>0 || Number(params.get('min_igdb_score'))>0 ||
+      (path.startsWith('browse?') && (params.has('status') || params.get('sort')==='upcoming'))) {
+    return waitForBrowseRequest(delay, signal);
+  }
+  const preview = new AbortController();
+  const cancel = () => preview.abort();
+  signal.addEventListener('abort',cancel,{once:true});
+  // Superseded input, a slow index or an unavailable preview must not delay the grid.
+  void read(path+'&preview=true', preview.signal).then(page => {
+    if (!preview.signal.aborted && page.results?.length) publish(page.results);
+  }).catch(() => { /* The full request provides error handling. */ });
+  try {
+    await waitForBrowseRequest(delay, signal);
+  } finally {
+    signal.removeEventListener('abort',cancel);
+    cancel();
+  }
 }

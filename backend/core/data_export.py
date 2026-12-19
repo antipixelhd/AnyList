@@ -43,8 +43,8 @@ COLLECTION_CHUNK_SIZE = 2000
 
 _MEDIA_CONNECTION_FIELDS = (
     "type", "name", "url", "token", "server_user_id", "server_username",
-    "sync_collection", "sync_watched", "sync_ratings", "sync_playback",
-    "push_watched", "push_collection", "push_playback", "push_ratings",
+    "sync_collection", "sync_watched", "sync_ratings", "sync_favorites", "sync_playback",
+    "push_watched", "push_collection", "push_playback", "push_ratings", "push_favorites",
 )
 
 _SCROBBLE_CONNECTION_FIELDS = (
@@ -56,8 +56,8 @@ _WATCHLIST_SLUGS = {"__watchlist__", "__watchlist_movies__", "__watchlist_shows_
 
 # Sync preferences only (booleans + auto-sync intervals) — never a URL, token, or API key.
 _SAFE_SETTINGS_FIELDS = (
-    "trakt_sync_watched", "trakt_sync_ratings", "trakt_sync_lists", "trakt_watchlist_split",
-    "trakt_push_watched", "trakt_push_ratings", "trakt_push_collection", "trakt_push_lists", "trakt_scrobble",
+    "trakt_sync_watched", "trakt_sync_ratings", "trakt_sync_favorites", "trakt_sync_lists", "trakt_watchlist_split",
+    "trakt_push_watched", "trakt_push_ratings", "trakt_push_favorites", "trakt_push_collection", "trakt_push_lists", "trakt_scrobble",
     "trakt_auto_sync_interval", "trakt_auto_push_interval",
     "simkl_sync_watched", "simkl_sync_ratings", "simkl_sync_lists",
     "simkl_push_watched", "simkl_push_ratings", "simkl_scrobble",
@@ -398,6 +398,7 @@ async def build_export_zip(
     user: User,
     settings: UserSettings | None,
     *,
+    include_games: bool = True,
     include_watched: bool = True,
     include_ratings: bool = True,
     include_collection: bool = True,
@@ -427,6 +428,10 @@ async def build_export_zip(
             history, ratings, collection,
             include_watched=include_watched, include_ratings=include_ratings, include_collection=include_collection,
         ))
+
+        if include_games:
+            from core.game_backup import export_games
+            write_json("games.json", await export_games(db, user.id))
 
         if include_watched:
             for i, chunk in enumerate(_chunked(history, HISTORY_CHUNK_SIZE), start=1):

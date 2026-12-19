@@ -28,13 +28,13 @@ def _utcnow_naive() -> datetime:
 
 
 def _source(conn: MediaServerConnection) -> CollectionSource:
-    return CollectionSource.stremio if conn.type == "stremio" else CollectionSource.nuvio
+    return CollectionSource(conn.type)
 
 
 async def library_state(db: AsyncSession, user_id: int, media_id: int) -> dict:
     connections = (await db.execute(select(MediaServerConnection).where(
         MediaServerConnection.user_id == user_id,
-        MediaServerConnection.type.in_(("stremio", "nuvio")),
+        MediaServerConnection.type.in_(("stremio", "nuvio", "jellyfin")),
     ).order_by(MediaServerConnection.id))).scalars().all()
     intent = (await db.execute(select(StreamingLibraryIntent).where(
         StreamingLibraryIntent.user_id == user_id,
@@ -49,7 +49,7 @@ async def library_state(db: AsyncSession, user_id: int, media_id: int) -> dict:
     memberships = set((await db.execute(select(CollectionFile.connection_id)
         .join(Collection, Collection.id == CollectionFile.collection_id)
         .where(Collection.user_id == user_id, Collection.media_id == media_id,
-            CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)),
+            (CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)) | CollectionFile.library_member.is_(True)),
             CollectionFile.connection_id.isnot(None)))).scalars().all())
     rows = []
     for conn in connections:
@@ -107,7 +107,7 @@ async def set_library_intent(db: AsyncSession, user_id: int, media_id: int, desi
     await db.execute(select(User.id).where(User.id == user_id).with_for_update())
     targets = (await db.execute(select(MediaServerConnection).where(
         MediaServerConnection.user_id == user_id,
-        MediaServerConnection.type.in_(("stremio", "nuvio")),
+        MediaServerConnection.type.in_(("stremio", "nuvio", "jellyfin")),
         MediaServerConnection.push_collection.is_(True),
     ))).scalars().all()
     intent = (await db.execute(select(StreamingLibraryIntent).where(
@@ -239,15 +239,18 @@ async def _record_membership(db: AsyncSession, user_id: int, media_id: int,
         if desired:
             if files:
                 files[0].source_id = content_id
+                files[0].library_member = conn.type in ("jellyfin", "emby")
             else:
                 db.add(CollectionFile(collection_id=collection.id, connection_id=conn.id,
-                    source=_source(conn), source_id=content_id))
+                    source=_source(conn), source_id=content_id, library_member=conn.type in ("jellyfin", "emby")))
         else:
             for row in files:
                 await db.delete(row)
             await db.flush()
             if not (await db.execute(select(CollectionFile.id).where(CollectionFile.collection_id == collection.id))).first():
                 await db.delete(collection)
+    if conn.type in ("jellyfin", "emby"):
+        return
     managed = set(conn.stremio_pushed_library_ids or [])
     if desired:
         managed.add(content_id)
@@ -276,24 +279,23 @@ async def dispatch_library_deliveries(db: AsyncSession, user_id: int, media_id: 
     ).order_by(StreamingLibraryDelivery.id))).scalars().all()
     if not pending:
         return
-    try:
-        item = await _record_for_media(db, user_id, media)
-    except Exception as error:
-        for row in pending:
-            row.attempts += 1
-            row.last_error = str(error) if isinstance(error, ValueError) else type(error).__name__
-            row.updated_at = _utcnow_naive()
-        await db.commit()
-        return
+    item = None
     for row in pending:
         conn = await db.get(MediaServerConnection, row.connection_id)
-        if not conn or conn.user_id != user_id or not conn.push_collection or conn.type not in ("stremio", "nuvio"):
+        if not conn or conn.user_id != user_id or not conn.push_collection or conn.type not in ("stremio", "nuvio", "jellyfin"):
             row.state = "cancelled"
             continue
         row.attempts += 1
         row.updated_at = _utcnow_naive()
         try:
             await require_stream_reconciliation(db, conn)
+            if conn.type == "jellyfin":
+                from core.server_personal import write_library
+                sid = await write_library(conn, media, row.desired)
+                await _record_membership(db, user_id, media_id, conn, sid, row.desired)
+                row.state, row.last_error = "applied", None
+                continue
+            item = item or await _record_for_media(db, user_id, media)
             if conn.type == "stremio":
                 await _write_stremio(db, conn, item, row.desired)
             else:
@@ -312,7 +314,7 @@ async def dispatch_library_deliveries(db: AsyncSession, user_id: int, media_id: 
 async def retry_pending_library_deliveries(db: AsyncSession, user_id: int, connection_id: int) -> None:
     """Retry a bounded batch when an established connection syncs again."""
     conn = await db.get(MediaServerConnection, connection_id)
-    if not conn or conn.user_id != user_id or conn.type not in ("stremio", "nuvio") or not conn.push_collection:
+    if not conn or conn.user_id != user_id or conn.type not in ("stremio", "nuvio", "jellyfin") or not conn.push_collection:
         return
     # Choices made before this connection existed become deliveries once its
     # first reviewed snapshot has been imported. The dispatcher checks that gate.
@@ -401,7 +403,7 @@ async def queue_provider_library_changes(
     await db.execute(select(User.id).where(User.id == user_id).with_for_update())
     target_query = select(MediaServerConnection).where(
         MediaServerConnection.user_id == user_id,
-        MediaServerConnection.type.in_(("stremio", "nuvio")),
+        MediaServerConnection.type.in_(("stremio", "nuvio", "jellyfin")),
         MediaServerConnection.push_collection.is_(True),
     )
     from core.sync_delivery_targets import connection_clause

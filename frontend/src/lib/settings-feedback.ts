@@ -1,4 +1,4 @@
-import { showToast } from './toasts.ts';
+import { showToast, toastStore } from './toasts.ts';
 import {markFailureHandled} from './handled-failures.ts';
 
 export function escapeHtml(value: unknown): string {
@@ -14,4 +14,9 @@ export function errorMessage(error: unknown): string {
 
 export function showMessage(text: string, type: 'success' | 'error' = 'success'): void {
   showToast(text, type);
+}
+
+export function showSettingsSaved(message: string): void {
+  // Settings saves explicitly confirm success using the shared toast renderer.
+  toastStore.show({ message, kind: 'success' });
 }

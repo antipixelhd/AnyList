@@ -1,4 +1,5 @@
 <script>
+  import {bindRovingOptions} from "../lib/roving-options";
   import { showMenu, hideMenu } from '../lib/ui-motion';
   import { placeDropdown } from '../lib/dropdown-position';
 
@@ -38,14 +39,15 @@
     function sync(control: StyledSelect, rebuild = false) {
       const { select, trigger, value, menu } = control;
       if (rebuild) {
-        menu.replaceChildren(...Array.from(select.options, (option, index) => {
+        menu.replaceChildren(...Array.from(select.options).flatMap((option, index) => {
+          if (option.hidden) return [];
           const button = document.createElement('button');
           button.type = 'button';
           button.setAttribute('role', 'option');
           button.dataset.optionIndex = String(index);
           button.textContent = option.textContent;
           button.disabled = option.disabled || option.parentElement instanceof HTMLOptGroupElement && option.parentElement.disabled;
-          return button;
+          return [button];
         }));
       }
       const selected = select.selectedOptions[0];
@@ -54,7 +56,8 @@
       const label = select.getAttribute('aria-label') || control.labels[0]?.[0].querySelector(':scope > span')?.textContent?.trim() || control.labels[0]?.[0].firstChild?.textContent?.trim() || 'Choose option';
       trigger.setAttribute('aria-label', `${label}: ${value.textContent}`);
       menu.querySelectorAll<HTMLButtonElement>('[data-option-index]').forEach(button => {
-        button.setAttribute('aria-selected', String(Number(button.dataset.optionIndex) === select.selectedIndex));
+        const selected=Number(button.dataset.optionIndex) === select.selectedIndex;
+        button.setAttribute('aria-selected', String(selected));button.tabIndex=selected?0:-1;
       });
     }
 
@@ -78,7 +81,7 @@
       const parent = select.parentElement;
       const parentWidth = parent?.getBoundingClientRect().width || 0;
       const selectWidth = select.getBoundingClientRect().width;
-      const fullWidth = select.classList.contains('w-full') || parentWidth > 0 && selectWidth >= parentWidth - 2 && computed.display !== 'inline';
+      const fullWidth = parent?.classList.contains('tracker-select-full') || select.classList.contains('w-full') || parentWidth > 0 && selectWidth >= parentWidth - 2 && computed.display !== 'inline';
       // Navigation snapshots can contain enhanced controls from an older page.
       // Adopt their trigger and collapse nested wrappers instead of layering labels.
       let existingWrapper = parent?.matches('.tracker-select') ? parent : null;
@@ -128,8 +131,10 @@
       menu.className = 'tracker-select-options tracker-dropdown-menu';
       if (select.closest('[data-browse-form]') || select.matches('[data-browse-results-sort]')) menu.classList.add('browse-select-options');
       menu.setAttribute('role', 'listbox');
+      menu.setAttribute('aria-labelledby', trigger.id);
       menu.dataset.motionStatic = '';
       menu.hidden = true;
+      bindRovingOptions(menu, '[data-option-index]', listeners.signal);
       trigger.setAttribute('aria-controls', menu.id);
       const originalTabIndex = select.getAttribute('tabindex');
       const originalAriaHidden = select.getAttribute('aria-hidden');
@@ -144,7 +149,7 @@
       const observer = new MutationObserver(() => sync(control, true));
       const control: StyledSelect = { select, wrapper, trigger, value, menu, labels, originalTabIndex, originalAriaHidden, observer, serverRendered };
       controls.set(select, control);
-      observer.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'selected', 'label', 'value'] });
+      observer.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'selected', 'label', 'value'] });
       sync(control, true);
 
       trigger.addEventListener('click', () => {
@@ -199,6 +204,8 @@
       }
     });
     added.observe(document.body, { childList: true, subtree: true });
+    document.addEventListener('anylist:profile-tab-changed',()=>{if(openControl)close(openControl,false,true);},{signal:listeners.signal});
+    document.addEventListener('anylist:browse-tab-changed',()=>{if(openControl)close(openControl,false,true);},{signal:listeners.signal});
     document.addEventListener('click', event => {
       if (openControl && !openControl.wrapper.contains(event.target as Node) && !openControl.menu.contains(event.target as Node)) close(openControl);
     }, { signal: listeners.signal });

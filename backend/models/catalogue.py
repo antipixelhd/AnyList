@@ -17,10 +17,14 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     func,
+    inspect,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm.attributes import flag_modified
 
 from .base import Base
 
@@ -72,12 +76,28 @@ class CatalogueEntity(Base):
     protected_fields: Mapped[list] = mapped_column(
         JSONB, nullable=False, default=list, server_default="[]"
     )
+    # Worker observations travel with the display row without versioning content.
+    game_refresh_observations: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
     )
+
+
+@event.listens_for(CatalogueEntity, 'before_update')
+def preserve_content_clock_for_game_observations(_mapper, _connection, entity):
+    state = inspect(entity)
+    if (state.attrs.game_refresh_observations.history.has_changes()
+            and not any(state.attrs[column.key].history.has_changes() for column in state.mapper.column_attrs
+                        if column.key != 'game_refresh_observations')):
+        # A clock-only refresh does not change matching evidence. The timestamp
+        # may already be expired after flushing an earlier content update.
+        if 'updated_at' in state.dict:
+            flag_modified(entity, 'updated_at')
+        else:
+            entity.updated_at = CatalogueEntity.updated_at
 
 
 class ContributorSearch(Base):
@@ -93,6 +113,10 @@ class ContributorSearch(Base):
     staff_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
     screen_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
     roles: Mapped[list] = mapped_column(JSONB, nullable=False, server_default='[]')
+    game_work_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
+    game_actor_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
+    game_staff_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
+    game_roles: Mapped[list] = mapped_column(JSONB, nullable=False, server_default='[]')
 
 
 class CatalogueIdentity(Base):
@@ -298,6 +322,7 @@ class CharacterPerformance(Base):
     work_id: Mapped[int] = mapped_column(Integer, nullable=False)
     credit_id: Mapped[int] = mapped_column(Integer, nullable=False)
     appearance_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    source: Mapped[str] = mapped_column(String(80), nullable=False, default='reviewed', server_default='reviewed')
     language: Mapped[str] = mapped_column(
         String(80), nullable=False, default="", server_default=""
     )
@@ -317,7 +342,7 @@ class CatalogueRelationship(Base):
             "source_id <> target_id", name="ck_catalogue_relationship_distinct"
         ),
         CheckConstraint(
-            "relation IN ('dlc','expansion','standalone_expansion','remake','remaster','port','version','series_member','recommendation','adaptation','based_on','prequel','sequel','spin_off','shared_universe')",
+            "relation IN ('dlc','expansion','update','episode','standalone_expansion','remake','remaster','port','version','series_member','recommendation','adaptation','based_on','prequel','sequel','spin_off','shared_universe')",
             name="ck_catalogue_relationship_type",
         ),
         Index("ix_catalogue_relationship_target", "target_id", "relation"),
@@ -343,6 +368,15 @@ class MetadataSnapshot(Base):
             "provider", "kind", "external_id", name="uq_catalogue_snapshot"
         ),
         Index("ix_catalogue_snapshot_due", "next_attempt_at"),
+        Index(
+            "ix_catalogue_snapshot_provider_kind_due",
+            "provider",
+            "kind",
+            "next_attempt_at",
+            "id",
+            postgresql_where=text("next_attempt_at IS NOT NULL"),
+        ),
+        Index("ix_catalogue_snapshot_entity", "entity_id"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -434,4 +468,5 @@ class SteamPriceSnapshot(Base):
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
+    refresh_after: Mapped[datetime | None] = mapped_column(DateTime)
     payload: Mapped[dict] = mapped_column(JSONB, nullable=False)

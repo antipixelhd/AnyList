@@ -17,9 +17,12 @@ from core.share_cards import render_card
 class ShareProjectionTests(unittest.TestCase):
     def test_target_is_an_identity_not_a_proxy_url(self):
         self.assertEqual(preview.target('/user/alex/stats'), ('profile', 'alex'))
+        self.assertEqual(preview.target('/user/alex/stats/games'), ('game_statistics', 'alex'))
         self.assertEqual(preview.target('/actors/tmdb%3A42'), ('actor', 'tmdb:42'))
         self.assertEqual(preview.target('/studio/42'), ('studio', 'tmdb:42'))
-        for path in ['/title/2147483648', '/title/1?token=x', '//evil.test', '/user/a%2fb', '/actors/0']:
+        self.assertEqual(preview.target('/actors/catalogue:42?media_type=game'), ('game_actor', 'catalogue:42'))
+        for path in ['/title/2147483648', '/title/1?token=x', '//evil.test', '/user/a%2fb', '/actors/0',
+                     '/title/1?media_type=game', '/actors/42?media_type=game&list_scope=in']:
             with self.assertRaises(HTTPException):
                 preview.target(path)
 
@@ -65,6 +68,11 @@ class ShareAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         preview._images.clear()
 
+    async def test_game_statistics_preview_is_denied_before_database_or_cache_reads(self):
+        with self.assertRaises(HTTPException) as denied:
+            await preview.card_data(None,'/user/alex/stats/games')
+        self.assertEqual(denied.exception.status_code,403)
+
     async def test_private_and_local_images_are_never_requested(self):
         with patch('core.share_preview.httpx.AsyncClient') as client:
             for url in ['http://example.com/x.jpg', 'https://user:pass@example.com/x', 'https://example.com:8443/x']:
@@ -73,6 +81,36 @@ class ShareAsyncTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(loop, 'getaddrinfo', AsyncMock(return_value=[(0,0,0,'',('127.0.0.1',443))])):
                 self.assertIsNone(await preview.fetch_image('https://example.com/x'))
             client.assert_not_called()
+
+    async def test_game_backdrop_prefers_the_small_hero_and_tries_the_scene_only_on_failure(self):
+        hero = 'https://cdn2.steamgriddb.com/hero/d1fcdf15cb97c47d0ed1e1e10773ae36.png'
+        thumb = 'https://cdn2.steamgriddb.com/hero_thumb/d1fcdf15cb97c47d0ed1e1e10773ae36.jpg'
+        scene = 'https://images.igdb.com/igdb/image/upload/t_1080p/ar1481.jpg'
+        artwork = {'backdrop': hero, 'backdrop_mobile': hero, 'ranked_scene': scene.replace('t_1080p', 't_thumb')}
+        card = preview.game_card({'title': 'Game with known art', **artwork})
+        self.assertEqual(card['background'], thumb)
+        self.assertEqual(card['background_fallback'], scene)
+
+        for thumbnail in ('available', 'missing', 'stalled'):
+            async def fetch(url):
+                if url == thumb:
+                    if thumbnail == 'stalled':
+                        await asyncio.Event().wait()
+                    return b'thumb' if thumbnail == 'available' else None
+                return b'scene' if url == scene else None
+
+            preview._images.clear()
+            with (patch.object(preview, 'fetch_image', AsyncMock(side_effect=fetch)) as read,
+                  patch.object(preview, 'render_card', return_value=b'jpeg') as render,
+                  patch.object(preview, '_PRIMARY_BACKGROUND_TIMEOUT', .05)):
+                await preview.image_bytes(card)
+                await preview.image_bytes(card)
+                render.assert_called_once_with(card, None, b'thumb' if thumbnail == 'available' else b'scene')
+                self.assertEqual(read.await_count, 2 if thumbnail == 'available' else 3)
+                self.assertFalse(any(call.args == (hero,) for call in read.await_args_list))
+
+        hero_only = preview.game_card({'title': 'No scene', 'backdrop': hero})
+        self.assertNotIn('background_fallback', hero_only)
 
     async def test_concurrent_images_share_one_render_and_cache(self):
         card = {'kind':'media','title':'Film'}

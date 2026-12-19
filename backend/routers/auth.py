@@ -1,32 +1,47 @@
 from core import security
 from core.account_bootstrap import lock_account_bootstrap
 from core.account_defaults import initialize_account_defaults
+from core.api_roles import reader
 from core import trakt_auth
 import secrets
 import pyotp
 import logging
+from pydantic import BaseModel
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import delete, func, or_, and_
-from sqlalchemy.exc import IntegrityError
+from functools import lru_cache
+from sqlalchemy import DateTime, Integer, String, and_, bindparam, case, delete, func, literal_column, or_
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import contains_eager, load_only
 from sqlalchemy.orm.exc import StaleDataError
-from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from datetime import date, datetime, timedelta, timezone
+from typing import Annotated, Literal
 from jose import jwt, JWTError
 
 from db import get_db
 from models.base import UserRole
 from models.users import User, UserSettings, TotpBackupCode
 from models.global_settings import GlobalSettings
+from models.profile import UserProfileData
 from models.connections import MediaServerConnection
+from models.tracking import TrackingPreferences
 from models.scrobble_connection import ScrobbleConnection
 from models.email_activation import EmailActivation
 from models.password_reset import PasswordResetToken
 from models.oauth_device import OAuthDeviceGrant
+
+
+class JellyfinQuickConnectStart(BaseModel):
+    url: str
+
+
+class JellyfinQuickConnectPoll(BaseModel):
+    url: str
+    secret: str
 from core.security import (
     verify_password,
     get_password_hash,
@@ -46,7 +61,10 @@ from core.limiter import limiter
 from core.backup import restore_backup
 from core.nuvio import NuvioAPIError, parse_profile_id
 import schemas
-from dependencies import get_current_user, DEVICE_TOKEN_TYPE, oauth2_scheme
+from schemas_contributors import ContributorMediaScope, ContributorPage, ListScope, PersonCreditRole
+from schemas_game_statistics import GameStatsResponse, GameStatsSection, GameStatsSort
+from schemas_statistics import MediaScope, OverviewResponse
+from dependencies import get_current_user, invalid_session, strict_session_claims, _work_user, DEVICE_TOKEN_TYPE, oauth2_scheme
 from fastapi import File, UploadFile
 
 logger = logging.getLogger(__name__)
@@ -133,7 +151,7 @@ async def _registration_allowed(db: AsyncSession) -> bool:
 
 
 @router.get("/registration-status")
-async def registration_status(db: AsyncSession = Depends(get_db)):
+async def registration_status(db: AsyncSession = Depends(get_db, scope="function")):
     allowed = await _registration_allowed(db)
     return {
         "enabled": allowed,
@@ -143,7 +161,7 @@ async def registration_status(db: AsyncSession = Depends(get_db)):
 
 @router.post("/forgot-password")
 @limiter.limit("5/minute")
-async def forgot_password(request: Request, body: schemas.ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
+async def forgot_password(request: Request, body: schemas.ForgotPasswordRequest, db: AsyncSession = Depends(get_db, scope="function")):
     """Always returns 200 to avoid leaking whether an email exists."""
     if not app_settings.smtp_address:
         raise HTTPException(status_code=503, detail="Password reset is not configured.")
@@ -171,7 +189,7 @@ async def reset_password(
     request: Request,
     token: str,
     body: schemas.ResetPasswordRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     result = await db.execute(select(PasswordResetToken).where(PasswordResetToken.token == token))
     record = result.scalar_one_or_none()
@@ -203,7 +221,7 @@ async def reset_password(
 
 @router.post("/register", response_model=schemas.User)
 @limiter.limit("10/minute")
-async def register(request: Request, user_in: schemas.UserCreate, db: AsyncSession = Depends(get_db)):
+async def register(request: Request, user_in: schemas.UserCreate, db: AsyncSession = Depends(get_db, scope="function")):
     # Acquire this before checking registration status or the user count so a
     # concurrent password or OIDC signup observes the committed first user.
     await lock_account_bootstrap(db)
@@ -268,7 +286,7 @@ async def register(request: Request, user_in: schemas.UserCreate, db: AsyncSessi
 
 @router.post("/login", response_model=schemas.Token)
 @limiter.limit("10/minute")
-async def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db)):
+async def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db, scope="function")):
     if app_settings.oidc_enabled and app_settings.oidc_disable_password_login:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -306,7 +324,7 @@ async def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends
     return {"access_token": access_token, "token_type": "bearer"}
 
 @router.get("/activate/{token}", include_in_schema=False)
-async def activate_email(token: str, db: AsyncSession = Depends(get_db)):
+async def activate_email(token: str, db: AsyncSession = Depends(get_db, scope="function")):
     frontend = app_settings.server_url
     result = await db.execute(select(EmailActivation).where(EmailActivation.token == token))
     activation = result.scalar_one_or_none()
@@ -333,7 +351,7 @@ async def activate_email(token: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/activate/{token}", include_in_schema=False)
-async def activate_email_api(token: str, db: AsyncSession = Depends(get_db)):
+async def activate_email_api(token: str, db: AsyncSession = Depends(get_db, scope="function")):
     """JSON endpoint used by the frontend activation page."""
     result = await db.execute(select(EmailActivation).where(EmailActivation.token == token))
     activation = result.scalar_one_or_none()
@@ -360,7 +378,7 @@ async def activate_email_api(token: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/has-users")
-async def has_users(db: AsyncSession = Depends(get_db)):
+async def has_users(db: AsyncSession = Depends(get_db, scope="function")):
     result = await db.execute(select(func.count()).select_from(User))
     return {"has_users": result.scalar_one() > 0}
 
@@ -368,7 +386,7 @@ async def has_users(db: AsyncSession = Depends(get_db)):
 @router.post("/bootstrap-restore")
 async def bootstrap_restore(
     file: UploadFile = File(...),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     count_result = await db.execute(select(func.count()).select_from(User))
     if count_result.scalar_one() > 0:
@@ -395,9 +413,541 @@ async def bootstrap_restore(
 async def read_users_me(current_user: User = Depends(get_current_user)):
     return current_user
 
+
+class PageDisplaySettings(BaseModel):
+    blur_explicit: bool | None = None
+    time_format_24h: bool | None = None
+    has_rpdb_key: bool = False
+    radarr_customize_on_add: bool | None = None
+    sonarr_customize_on_add: bool | None = None
+
+
+class PageContext(BaseModel):
+    user: schemas.User
+    settings: schemas.UserSettings | PageDisplaySettings | None
+    preferences: dict | None
+    profile: schemas.UserProfileResponse | None
+    notifications: dict | None
+    has_streaming_library: bool | None = None
+    viewer_revision: str | None = None
+
+
+class StatisticsPageData(BaseModel):
+    status_code: Literal[200, 403, 404]
+    data: OverviewResponse | GameStatsResponse | None
+
+
+class StatisticsPageContext(PageContext):
+    statistics: StatisticsPageData
+
+
+class DetailPageData(BaseModel):
+    status_code: int
+    data: dict | None
+
+
+class DetailPageContext(PageContext):
+    detail: DetailPageData
+
+
+class ProfileOverviewPageContext(PageContext):
+    overview: DetailPageData
+
+
+class ContributorPageData(BaseModel):
+    status_code: int
+    data: ContributorPage | None
+
+
+class ContributorPageContext(PageContext):
+    contributor: ContributorPageData
+
+
+@router.get('/page-context', response_model=PageContext)
+async def page_context(
+    db: Annotated[AsyncSession, Depends(get_db, scope='function')],
+    token: Annotated[str, Depends(oauth2_scheme)],
+    response: Response,
+    include_notifications: Annotated[bool, Query()] = True,
+    include_library_availability: Annotated[bool, Query()] = False,
+    library_profile: Annotated[str | None, Query()] = None,
+    reuse_viewer: Annotated[bool, Query()] = False,
+    viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
+) -> PageContext:
+    response.headers['Cache-Control'] = 'private, no-store'
+    context, _, _, _ = await _page_context(db, strict_session_claims(token), include_notifications,
+                                        include_library_availability, library_profile, reuse_viewer, viewer_revision)
+    return context
+
+
+def _json_model_response(payload: BaseModel) -> Response:
+    """Serialize a validated page-context envelope directly with pydantic_core's Rust JSON encoder."""
+    return Response(
+        content=payload.model_dump_json(),
+        media_type='application/json',
+        headers={'Cache-Control': 'private, no-store'},
+    )
+
+
+@lru_cache(maxsize=64)
+def _page_context_base_query(
+    include_library_availability: bool,
+    has_library_profile: bool,
+    reuse_viewer: bool,
+    screen_scores: bool,
+):
+    user_id_param = bindparam('ctx_user_id', type_=Integer)
+    session_ver_param = bindparam('ctx_session_version', type_=Integer)
+    query = (select(User, UserSettings, TrackingPreferences, GlobalSettings)
+        .outerjoin(User.profile).options(contains_eager(User.profile))
+        .outerjoin(UserSettings, UserSettings.user_id == User.id)
+        .outerjoin(TrackingPreferences, TrackingPreferences.user_id == User.id)
+        .outerjoin(GlobalSettings, GlobalSettings.id == 1)
+        .where(User.id == user_id_param, User.session_version == session_ver_param))
+    if reuse_viewer:
+        # PostgreSQL row versions let committed edits invalidate reuse without
+        # adding write hooks to settings, profile and tracking preferences.
+        versions = [literal_column(f'{model.__tablename__}.xmin::text')
+                    for model in (UserSettings, TrackingPreferences, UserProfileData, GlobalSettings)]
+        query = query.add_columns(func.md5(func.concat_ws(':', 'viewer-context-v1', User.id, User.session_version,
+                                   *(func.coalesce(version, '-') for version in versions))))
+        query = query.options(
+            load_only(UserSettings.user_id, UserSettings.preferences, UserSettings.blur_explicit,
+                      UserSettings.time_format_24h, UserSettings.rpdb_api_key,
+                      UserSettings.radarr_customize_on_add, UserSettings.sonarr_customize_on_add),
+            load_only(GlobalSettings.image_cache_enabled, GlobalSettings.show_anime,
+                      GlobalSettings.enable_logged_out_navigation),
+        )
+    if screen_scores:
+        query = query.add_columns(or_(func.nullif(UserSettings.mdblist_api_key, '').is_not(None),
+                                      func.nullif(GlobalSettings.mdblist_api_key, '').is_not(None)))
+    if include_library_availability or has_library_profile:
+        availability = select(MediaServerConnection.id).where(
+            MediaServerConnection.user_id == User.id,
+            MediaServerConnection.type.in_(('stremio', 'nuvio', 'jellyfin')),
+        ).correlate(User).exists()
+        if not include_library_availability:
+            availability = case((User.username == bindparam('ctx_library_profile', type_=String), availability))
+    else:
+        availability = literal_column('NULL')
+    return query.add_columns(availability)
+
+
+@lru_cache(maxsize=128)
+def _page_context_cached_statement(
+    base_key: tuple[bool, bool, bool, bool],
+    attach_key: tuple | None,
+    include_notifications: bool,
+):
+    from core.notification_feed import notification_source_columns
+
+    query = _page_context_base_query(*base_key)
+    extra_names = None
+    if attach_key is not None:
+        tag = attach_key[0]
+        user_id_param = bindparam('ctx_user_id', type_=Integer)
+        if tag == 'title':
+            from core import title_detail_reader
+            _, episodes, _flags = attach_key
+            query, extra_names = title_detail_reader.attach_title_read(
+                query, bindparam('title_media_id', type_=Integer), user_id_param, episodes=episodes,
+            )
+        elif tag == 'game':
+            from core import game_read_model
+            _, include_quote, include_related, local_igdb = attach_key
+            query, extra_names = game_read_model.attach_overview_read(
+                query,
+                bindparam('overview_work_id', type_=Integer),
+                user_id_param,
+                bindparam('overview_quote_region', type_=String),
+                include_related=include_related,
+                include_quote=include_quote,
+                local_igdb=local_igdb,
+            )
+        elif tag == 'profile':
+            from core import profile_overview
+            query, extra_names = profile_overview.attach_overview_read(
+                query, bindparam('overview_username', type_=String), user_id_param, today_param='ctx_today',
+            )
+        elif tag == 'contributor':
+            from core import contributor_career
+            (_, kind, key_namespace, role, include_studio_pages, include_tab_snapshot,
+             check_screen_pref, slice_studio_page1) = attach_key
+            query, extra_names = contributor_career.attach_contributor_read(
+                query, kind, None, user_id_param, role=role, studio_pages=None,
+                include_tab_snapshot=include_tab_snapshot, check_screen_pref=check_screen_pref,
+                key_namespace=key_namespace, include_studio_pages=include_studio_pages,
+                slice_studio_page1=slice_studio_page1,
+            )
+        else:
+            raise ValueError(f'Unknown page-context attach key: {tag}')
+    if include_notifications:
+        query = query.add_columns(*notification_source_columns(
+            bindparam('ctx_user_id', type_=Integer), bindparam('ctx_now', type_=DateTime),
+        ))
+    return query, tuple(extra_names) if extra_names is not None else None
+
+
+@router.get('/page-context/detail/{kind}/{media_id}', response_model=DetailPageContext)
+@reader
+async def detail_page_context(
+    kind: Literal['title', 'game'],
+    media_id: Annotated[int, Path(gt=0, le=2147483647)],
+    db: Annotated[AsyncSession, Depends(get_db, scope='function')],
+    token: Annotated[str, Depends(oauth2_scheme)],
+    response: Response,
+    background: BackgroundTasks,
+    viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
+    country: Annotated[str | None, Query(pattern=r'^[A-Za-z]{2}$')] = None,
+    include_requirements: bool = True,
+) -> DetailPageContext:
+    from core import (catalogue_detail_reader, game_access, game_offers, game_public_detail, game_read_model,
+                      movie_read_model, related_read_model, series_read_model, series_release_index,
+                      title_detail_reader)
+    from core.game_source_cache import utcnow
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    session = strict_session_claims(token)
+    use_game_attach = kind == 'game' and game_read_model.enabled()
+    use_game_related = use_game_attach and related_read_model.enabled()
+    attach_spec = None
+    if kind == 'title':
+        title_flags = (
+            series_release_index.enabled(), related_read_model.enabled(),
+            movie_read_model.enabled(), series_read_model.enabled(),
+        )
+        attach_spec = (
+            ('title', False, title_flags),
+            {'title_media_id': media_id, 'title_doc_identity': str(media_id)},
+        )
+    elif use_game_attach:
+        from core.local_authority import is_local
+        local_igdb = is_local('igdb')
+        detected_country = game_offers.country_code(country) if isinstance(country, str) else None
+        include_quote = country is None or detected_country is not None
+        clock = utcnow()
+        game_params = {
+            'overview_work_id': media_id,
+            'overview_dataset_fresh_since': clock - timedelta(days=2),
+        }
+        if not local_igdb:
+            game_params['overview_edition_clock'] = clock
+        if include_quote:
+            game_params['overview_quote_region'] = detected_country or 'US'
+        attach_spec = (('game', include_quote, use_game_related, local_igdb), game_params)
+    context_result = await _page_context(
+        db, session, True, kind == 'title', None, True, viewer_revision,
+        screen_scores=kind == 'title', attach_spec=attach_spec)
+    if attach_spec is not None:
+        context, viewer, _, scores_configured, extra_values, extra_names = context_result
+    else:
+        context, viewer, _, scores_configured = context_result
+        extra_values = extra_names = None
+    try:
+        if kind == 'title':
+            prefetched = ((title_detail_reader.unpack_attached_title(extra_values, extra_names),)
+                          if extra_values is not None else None)
+            data = await title_detail_reader.read_title(
+                db, media_id, viewer, background, episodes=False, profile_loaded=True,
+                scores_configured=scores_configured, prefetched=prefetched,
+            )
+        elif game_access.allowed(viewer):
+            prefetched = ((await game_read_model.unpack_attached_overview(
+                db, extra_values, extra_names, viewer.id, include_related=use_game_related),)
+                if use_game_attach and extra_values is not None else None)
+            data = await catalogue_detail_reader.read_media_detail(
+                db, media_id, viewer, background, country=country, compact_redirect=True,
+                include_requirements=include_requirements, prefetched=prefetched,
+            )
+        else:
+            # A public document miss needs its own repeatable-read transaction for publication.
+            await db.commit()
+            data = await game_public_detail.read(db, media_id, viewer, country=country,
+                                                include_requirements=include_requirements)
+        if kind == 'game' and data.get('type') != 'game':
+            raise HTTPException(404, 'Game not found')
+        detail = DetailPageData(status_code=200, data=data)
+    except HTTPException as error:
+        # A detail failure does not invalidate the already authorized shell.
+        detail = DetailPageData(status_code=error.status_code, data=None)
+    return _json_model_response(DetailPageContext(**dict(context), detail=detail))
+
+
+@router.get('/page-context/contributor/{kind}/{contributor_key}', response_model=ContributorPageContext)
+async def contributor_page_context(
+    kind: Literal['person', 'studio'],
+    contributor_key: Annotated[str, Path(pattern=r'^(catalogue|tmdb):[1-9][0-9]{0,9}$')],
+    db: Annotated[AsyncSession, Depends(get_db, scope='function')],
+    token: Annotated[str, Depends(oauth2_scheme)],
+    response: Response,
+    viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
+    media_type: ContributorMediaScope | None = None,
+    list_scope: ListScope = 'all',
+    page: Annotated[int, Query(ge=1, le=500)] = 1,
+    cursor: Annotated[str | None, Query(max_length=400)] = None,
+    source: Literal['', 'local', 'provider'] = '',
+    role: PersonCreditRole | None = None,
+    defer_cold: bool = False,
+) -> ContributorPageContext:
+    from core import contributor_career, contributor_evidence as evidence, contributor_read_model
+    from core.contributor_details import contributor_route_key, read_contributor_details, studio_page_slots
+    from core.game_access import allowed
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    session = strict_session_claims(token)
+    valid_id = int(contributor_key.split(':', 1)[1]) <= 2147483647
+    can_attach = valid_id and media_type != 'game' and contributor_read_model.enabled()
+    attach_spec = None
+    if can_attach:
+        effective_scope = media_type or 'all'
+        provider_timeline = kind == 'studio' and source != 'local' and list_scope != 'in'
+        try:
+            studio_pages = studio_page_slots(effective_scope, cursor) if provider_timeline else []
+        except (ValueError, TypeError):
+            can_attach = False
+        else:
+            key_namespace, raw_id, route_native = contributor_route_key(kind, contributor_key)
+            include_studio_pages = bool(studio_pages)
+            slice_studio_page1 = bool(
+                kind == 'studio' and include_studio_pages and cursor is None
+                and list_scope == 'all' and source != 'local'
+                and effective_scope in ('all', 'movie', 'series')
+            )
+            contrib_params = {
+                'contrib_route_key': raw_id,
+                'contrib_route_native': route_native,
+                'contrib_now': evidence.now(),
+            }
+            if include_studio_pages:
+                contrib_params['contrib_timeline_slots'] = list(studio_pages)
+            if slice_studio_page1:
+                contrib_params['contrib_media_type'] = effective_scope
+            attach_spec = (
+                ('contributor', kind, key_namespace, role, include_studio_pages, True,
+                 media_type is None, slice_studio_page1),
+                contrib_params,
+            )
+    context_result = await _page_context(db, session, True, False, None, True, viewer_revision, attach_spec=attach_spec)
+    if attach_spec is not None:
+        context, viewer, prefs, _, extra_values, extra_names = context_result
+    else:
+        context, viewer, prefs, _ = context_result
+        extra_values = extra_names = None
+    if media_type is None:
+        media_type = 'game' if allowed(viewer) and prefs and not prefs.show_movies_series and prefs.show_games else 'all'
+    extra_opts = {}
+    if can_attach and media_type != 'game' and extra_values is not None:
+        prefetched_career, prefetched_tmdb_key = contributor_career.unpack_attached_contributor(extra_values, extra_names)
+        db.info[f'tmdb_key_{viewer.id}'] = prefetched_tmdb_key
+        extra_opts = {'prefetched_career': prefetched_career, 'prefetched_tmdb_key': prefetched_tmdb_key}
+    try:
+        data = await read_contributor_details(db, viewer, kind, contributor_key, media_type=media_type,
+            list_scope=list_scope, page=page, cursor=cursor, source=source, role=role,
+            include_tab_snapshot=True, category_candidates=media_type != 'game', defer_cold=defer_cold, **extra_opts)
+        contributor = ContributorPageData(status_code=200, data=data)
+    except HTTPException as error:
+        contributor = ContributorPageData(status_code=error.status_code, data=None)
+    return _json_model_response(ContributorPageContext(**dict(context), contributor=contributor))
+
+
+@router.get('/page-context/profile/{username}', response_model=ProfileOverviewPageContext)
+async def profile_overview_page_context(
+    username: str,
+    db: Annotated[AsyncSession, Depends(get_db, scope='function')],
+    token: Annotated[str, Depends(oauth2_scheme)],
+    response: Response,
+    background: BackgroundTasks,
+    include_notifications: bool = True,
+    include_library_availability: bool = False,
+    viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
+) -> ProfileOverviewPageContext:
+    from core import activity_cards, profile_favorites, profile_overview, profile_overview_summary as summary
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    session = strict_session_claims(token)
+    profile_flags = (summary.enabled(), profile_favorites.enabled(), activity_cards.enabled())
+    profile_params = {'overview_username': username}
+    if profile_flags[2]:
+        profile_params['ctx_today'] = date.today()
+    context, viewer, preferences, _, extra_values, extra_names = await _page_context(
+        db, session, include_notifications, False,
+        username if include_library_availability else None, True, viewer_revision,
+        attach_spec=(('profile', profile_flags), profile_params),
+    )
+    overview_tasks = BackgroundTasks()
+    try:
+        prefetched = ((profile_overview.unpack_attached_overview(extra_values, extra_names),)
+                      if extra_values is not None else None)
+        data = await profile_overview.read(
+            db, overview_tasks, username, viewer,
+            preferences is None or preferences.show_movies_series is not False,
+            preferences is None or preferences.show_games is not False,
+            prefetched,
+        )
+        overview = DetailPageData(status_code=200, data=data)
+    except HTTPException as error:
+        # A profile-level denial does not revoke the current viewer's session.
+        overview = DetailPageData(status_code=error.status_code, data=None)
+    except Exception:
+        logger.exception('Profile Overview unavailable after viewer validation')
+        overview = DetailPageData(status_code=503, data=None)
+    else:
+        background.tasks.extend(overview_tasks.tasks)
+    return _json_model_response(ProfileOverviewPageContext(**dict(context), overview=overview))
+
+
+@router.get('/page-context/statistics/{username}', response_model=StatisticsPageContext)
+async def statistics_page_context(
+    username: str,
+    db: Annotated[AsyncSession, Depends(get_db, scope='function')],
+    token: Annotated[str, Depends(oauth2_scheme)],
+    response: Response,
+    domain: Literal['screen', 'game'] = 'screen',
+    media_type: MediaScope = 'all',
+    section: GameStatsSection = 'overview',
+    sort: GameStatsSort = 'count',
+    include_notifications: bool = True,
+    include_library_availability: bool = False,
+    reuse_viewer: Annotated[bool, Query()] = False,
+    viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
+) -> StatisticsPageContext:
+    from core import game_access, game_statistics, statistics_snapshots
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    context, current_user, _, _ = await _page_context(db, strict_session_claims(token), include_notifications,
+                                                False, username if include_library_availability else None,
+                                                reuse_viewer, viewer_revision)
+    try:
+        if domain == 'game':
+            game_access.require(current_user)
+            data = GameStatsResponse.model_validate(await game_statistics.read(
+                db, username, current_user, section, sort=sort, include_sorts=section != 'overview'))
+        else:
+            data = OverviewResponse.model_validate(await statistics_snapshots.read_overview(db, username, current_user, media_type))
+        statistics = StatisticsPageData(status_code=200, data=data)
+    except HTTPException as error:
+        if error.status_code not in (403, 404):
+            raise
+        # A denied target keeps its page status without invalidating the viewer's session.
+        statistics = StatisticsPageData(status_code=error.status_code, data=None)
+    return StatisticsPageContext(**dict(context), statistics=statistics)
+
+
+async def _page_context(
+    db: AsyncSession, session: tuple[int, int], include_notifications: bool,
+    include_library_availability: bool, library_profile: str | None,
+    reuse_viewer: bool, known_revision: str | None, *, screen_scores: bool = False,
+    attach=None, attach_spec: tuple[tuple, dict] | None = None,
+):
+    from core.notification_feed import NotificationSources, notification_feed, notification_source_columns
+    from core.profile_images import configured_background_url
+    from core.viewer_preferences import preference_data
+
+    user_id, session_version = session
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    has_library_profile = library_profile is not None and not include_library_availability
+    base_key = (include_library_availability, has_library_profile, reuse_viewer, screen_scores)
+    base_params = {'ctx_user_id': user_id, 'ctx_session_version': session_version}
+    if has_library_profile:
+        base_params['ctx_library_profile'] = library_profile
+    sources = None
+    has_attach = attach is not None or attach_spec is not None
+    if attach is not None:
+        base_query = _page_context_base_query(*base_key)
+        query, extra_names = attach(base_query)
+        extra_count = len(extra_names)
+        exec_params = dict(base_params)
+        if include_notifications:
+            try:
+                notif_query = query.add_columns(*notification_source_columns(
+                    bindparam('ctx_user_id', type_=Integer), bindparam('ctx_now', type_=DateTime),
+                ))
+                row = (await db.execute(notif_query, {**exec_params, 'ctx_now': now})).one_or_none()
+            except SQLAlchemyError:
+                logger.exception('Optional notification source checks unavailable')
+                await db.rollback()
+                row = (await db.execute(query, exec_params)).one_or_none()
+            else:
+                if row is not None:
+                    *row, source_reviews, source_failures, source_drafts = row
+                    sources = NotificationSources(source_reviews, source_failures, source_drafts)
+        else:
+            row = (await db.execute(query, exec_params)).one_or_none()
+    else:
+        attach_key, attach_params = attach_spec if attach_spec is not None else (None, {})
+        base_query = _page_context_base_query(*base_key)
+        exec_params = {**base_params, **attach_params}
+        if include_notifications:
+            query, extra_names = _page_context_cached_statement(base_key, attach_key, True)
+            extra_count = len(extra_names) if extra_names else 0
+            try:
+                row = (await db.execute(query, {**exec_params, 'ctx_now': now})).one_or_none()
+            except SQLAlchemyError:
+                logger.exception('Optional notification source checks unavailable')
+                await db.rollback()
+                fallback_query, extra_names = _page_context_cached_statement(base_key, attach_key, False)
+                extra_count = len(extra_names) if extra_names else 0
+                row = (await db.execute(fallback_query, exec_params)).one_or_none()
+            else:
+                if row is not None:
+                    *row, source_reviews, source_failures, source_drafts = row
+                    sources = NotificationSources(source_reviews, source_failures, source_drafts)
+        else:
+            query, extra_names = _page_context_cached_statement(base_key, attach_key, False)
+            extra_count = len(extra_names) if extra_names else 0
+            row = (await db.execute(query, exec_params)).one_or_none()
+    if row is None:
+        raise invalid_session()
+    extra_values = None
+    if extra_count:
+        extra_values = tuple(row[-extra_count:])
+        row = row[:-extra_count]
+    current_user, settings, prefs, global_settings, *optional, has_library = row
+    revision = optional[0] if reuse_viewer and settings else None
+    _work_user(current_user)
+    settings_data = None
+    if not reuse_viewer:
+        # Preserve default initialization for callers of the legacy full settings contract.
+        settings_data = (_project_settings_response(settings, global_settings) if settings
+                         else await get_user_settings(db, current_user))
+    profile_data = preferences = None
+    if revision is None or revision != known_revision:
+        if reuse_viewer:
+            settings_data = PageDisplaySettings(
+                blur_explicit=settings.blur_explicit, time_format_24h=settings.time_format_24h,
+                has_rpdb_key=bool(settings.rpdb_api_key),
+                radarr_customize_on_add=settings.radarr_customize_on_add,
+                sonarr_customize_on_add=settings.sonarr_customize_on_add,
+            ) if settings else PageDisplaySettings()
+        profile = current_user.profile
+        profile_data = schemas.UserProfileResponse.model_validate(profile) if profile else schemas.UserProfileResponse()
+        if profile:
+            profile_data.background_url = configured_background_url(profile, global_settings)
+            if profile.avatar_path:
+                profile_data.avatar_url = f'/profile/avatar/{current_user.id}'
+        preferences = preference_data(prefs, settings)
+    result = PageContext(user=schemas.User.model_validate(current_user), settings=settings_data,
+        preferences=preferences, profile=profile_data, notifications=None,
+        has_streaming_library=has_library, viewer_revision=revision)
+    scores_configured = optional[-1] if screen_scores else None
+    if sources is not None:
+        try:
+            result.notifications = await notification_feed(db, result.user.id, prefs, sources=sources, now=now)
+        except Exception:
+            logger.exception('Optional page notifications unavailable')
+            await db.rollback()
+            extra_values = None
+            current_user = (await db.execute(base_query, base_params)).one_or_none()
+            if current_user is None:
+                raise invalid_session()
+            current_user, _, prefs, *_ = current_user
+    if has_attach:
+        return result, current_user, prefs, scores_configured, extra_values, extra_names
+    return result, current_user, prefs, scores_configured
+
 @router.delete("/me")
 async def delete_user_me(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user)
 ):
     if current_user.is_admin:
@@ -415,15 +965,31 @@ async def delete_user_me(
     await db.commit()
     return {"status": "account deleted"}
 
+
+@router.delete("/me/lists/{category}")
+async def delete_user_list(
+    category: Literal['movies', 'series', 'games'],
+    db: Annotated[AsyncSession, Depends(get_db, scope="function")],
+    current_user: Annotated[User, Depends(get_current_user)],
+    confirm: Annotated[Literal['delete'], Query()],
+) -> dict[str, str]:
+    from core.list_deletion import delete_list_data
+    await delete_list_data(db, current_user.id, category)
+    await db.commit()
+    return {'status': 'deleted', 'category': category}
+
 async def _settings_response(settings: UserSettings, db: AsyncSession) -> schemas.UserSettings:
-    """Build a UserSettings schema response, injecting computed fields."""
+    result = await db.execute(select(GlobalSettings).where(GlobalSettings.id == 1))
+    gs = result.scalar_one_or_none()
+    return _project_settings_response(settings, gs)
+
+
+def _project_settings_response(settings: UserSettings, gs: GlobalSettings | None) -> schemas.UserSettings:
     data = schemas.UserSettings.model_validate(settings)
     data.trakt_connected = bool(settings.trakt_access_token)
     data.simkl_connected = bool(settings.simkl_access_token)
     data.mdblist_connected = bool(settings.mdblist_api_key)
     data.bingebase_connected = bool(settings.bingebase_webhook_url or settings.bingebase_api_key)
-    gs_result = await db.execute(select(GlobalSettings).where(GlobalSettings.id == 1))
-    gs = gs_result.scalar_one_or_none()
     data.has_rpdb_key = bool(settings.rpdb_api_key)
     data.has_global_tmdb_key = bool((gs and gs.tmdb_api_key) or app_settings.tmdb_api_key)
     data.has_effective_tmdb_key = bool(settings.tmdb_api_key) or data.has_global_tmdb_key
@@ -445,7 +1011,7 @@ async def _settings_response(settings: UserSettings, db: AsyncSession) -> schema
 
 @router.get("/settings", response_model=schemas.UserSettings)
 async def get_user_settings(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user)
 ):
     query = select(UserSettings).where(UserSettings.user_id == current_user.id)
@@ -465,7 +1031,7 @@ async def get_user_settings(
 async def update_user_settings(
     settings_in: schemas.UserSettings,
     background_tasks: BackgroundTasks = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user)
 ):
     from core import tmdb
@@ -537,7 +1103,7 @@ async def update_user_settings(
 
 @router.get("/connections", response_model=list[schemas.MediaServerConnectionResponse])
 async def list_connections(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(
@@ -558,11 +1124,44 @@ async def list_connections(
     return connections
 
 
+@router.post("/jellyfin/quick-connect/start")
+async def start_jellyfin_quick_connect(
+    body: JellyfinQuickConnectStart,
+    current_user: User = Depends(get_current_user),
+):
+    from core import jellyfin
+    url = await validate_service_url(body.url, "Jellyfin URL")
+    try:
+        result = await jellyfin.quick_connect_initiate(url)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Jellyfin Quick Connect is unavailable or disabled") from exc
+    return {"url": url, "code": result.get("Code"), "secret": result.get("Secret"),
+            "authenticated": bool(result.get("Authenticated"))}
+
+
+@router.post("/jellyfin/quick-connect/poll")
+async def poll_jellyfin_quick_connect(
+    body: JellyfinQuickConnectPoll,
+    current_user: User = Depends(get_current_user),
+):
+    from core import jellyfin
+    url = await validate_service_url(body.url, "Jellyfin URL")
+    if not body.secret or len(body.secret) > 512:
+        raise HTTPException(status_code=400, detail="Invalid Quick Connect secret")
+    try:
+        result = await jellyfin.quick_connect_poll(url, body.secret)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Unable to poll Jellyfin Quick Connect") from exc
+    if result.get("authenticated") and (not result.get("token") or not result.get("user_id")):
+        raise HTTPException(status_code=502, detail="Jellyfin returned an incomplete Quick Connect session")
+    return result
+
+
 @router.post("/connections", response_model=schemas.MediaServerConnectionResponse, status_code=201)
 async def create_connection(
     body: schemas.MediaServerConnectionCreate,
     background_tasks: BackgroundTasks = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     if body.type not in ("plex", "jellyfin", "emby", "nuvio", "stremio", "arvio"):
@@ -659,15 +1258,17 @@ async def create_connection(
         plex_auth_token=plex_auth_token,
         plex_account_id=plex_account_id,
         plex_machine_identifier=plex_machine_identifier,
-        sync_collection=body.sync_collection,
+        sync_collection=body.sync_collection and body.type not in ("plex", "emby"),
         sync_watched=body.sync_watched,
         sync_ratings=body.sync_ratings if not cloud_media_provider else False,
+        sync_favorites=body.sync_favorites and body.type in ("stremio", "jellyfin", "emby"),
         sync_playback=body.sync_playback,
         push_watched=body.push_watched,
         libraries_confirmed=cloud_media_provider,
-        push_collection=body.push_collection if cloud_media_provider else False,
-        push_playback=body.push_playback if cloud_media_provider else False,
+        push_collection=body.push_collection and body.type in ("stremio", "nuvio", "jellyfin"),
+        push_playback=body.push_playback and body.type != "arvio",
         push_ratings=body.push_ratings if not cloud_media_provider else False,
+        push_favorites=body.push_favorites and body.type in ("stremio", "jellyfin", "emby"),
         auto_sync_interval=body.auto_sync_interval,
         auto_push_interval=body.auto_push_interval,
     )
@@ -684,7 +1285,7 @@ async def create_connection(
 async def update_connection(
     connection_id: int,
     body: schemas.MediaServerConnectionUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(
@@ -696,6 +1297,9 @@ async def update_connection(
     conn = result.scalar_one_or_none()
     if not conn:
         raise HTTPException(status_code=404, detail="Connection not found")
+
+    if conn.type == 'steam':
+        raise HTTPException(400, 'Use Steam connection settings to change this connection.')
 
     if conn.type in ("stremio", "nuvio"):
         from core import stremio, nuvio
@@ -739,7 +1343,9 @@ async def _update_connection_fields(conn, body, db, current_user):
             update_data.pop("server_username", None)
             update_data["provider_account_id"] = previous_account or conn.server_user_id
         update_data["sync_ratings"] = False
+        update_data["sync_favorites"] = update_data.get("sync_favorites", conn.sync_favorites)
         update_data["push_ratings"] = False
+        update_data["push_favorites"] = update_data.get("push_favorites", conn.push_favorites)
         update_data["push_playback"] = update_data.get("push_playback", conn.push_playback)
         update_data["push_collection"] = update_data.get("push_collection", conn.push_collection)
     else:
@@ -782,11 +1388,18 @@ async def _update_connection_fields(conn, body, db, current_user):
             update_data["server_username"] = _nuvio_profile_name(profiles, profile_id)
             update_data["sync_ratings"] = False
             update_data["push_ratings"] = False
+            update_data["sync_favorites"] = False
+            update_data["push_favorites"] = False
             update_data["push_playback"] = update_data.get("push_playback", conn.push_playback)
             update_data["push_collection"] = update_data.get("push_collection", conn.push_collection)
-        else:
-            update_data["push_playback"] = False
+        if conn.type not in ("jellyfin", "nuvio"):
             update_data["push_collection"] = False
+        if conn.type in ("emby", "plex"):
+            update_data["sync_collection"] = False
+        if conn.type not in ("jellyfin", "emby"):
+            update_data["sync_favorites"] = update_data["push_favorites"] = False
+        if conn.type == "arvio":
+            update_data["push_playback"] = False
 
     if conn.type in ("nuvio", "stremio"):
         account_id = update_data["provider_account_id"]
@@ -829,7 +1442,7 @@ async def _update_connection_fields(conn, body, db, current_user):
 @router.delete("/connections/{connection_id}")
 async def delete_connection(
     connection_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(
@@ -849,7 +1462,7 @@ async def delete_connection(
 
 @router.get("/scrobble-connections", response_model=list[schemas.ScrobbleConnectionResponse])
 async def list_scrobble_connections(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(
@@ -863,7 +1476,7 @@ async def list_scrobble_connections(
 @router.post("/scrobble-connections", response_model=schemas.ScrobbleConnectionResponse, status_code=201)
 async def create_scrobble_connection(
     body: schemas.ScrobbleConnectionCreate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     if body.type not in ("plex", "jellyfin", "emby"):
@@ -874,7 +1487,7 @@ async def create_scrobble_connection(
         name=body.name,
         server_user_id=body.server_user_id,
         server_username=body.server_username,
-        sync_collection=body.sync_collection,
+        sync_collection=False,
         sync_watched=body.sync_watched,
         sync_playback=body.sync_playback,
     )
@@ -888,7 +1501,7 @@ async def create_scrobble_connection(
 async def update_scrobble_connection(
     connection_id: int,
     body: schemas.ScrobbleConnectionUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(
@@ -900,7 +1513,7 @@ async def update_scrobble_connection(
     conn = result.scalar_one_or_none()
     if not conn:
         raise HTTPException(status_code=404, detail="Scrobble connection not found")
-    for field, value in body.model_dump(exclude_unset=True).items():
+    for field, value in body.model_dump(exclude_unset=True, exclude={"sync_collection"}).items():
         setattr(conn, field, value)
     await db.commit()
     await db.refresh(conn)
@@ -910,7 +1523,7 @@ async def update_scrobble_connection(
 @router.delete("/scrobble-connections/{connection_id}")
 async def delete_scrobble_connection(
     connection_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(
@@ -930,7 +1543,7 @@ async def delete_scrobble_connection(
 @router.post("/change-password")
 async def change_password(
     password_in: schemas.PasswordUpdate,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_db, scope="function")],
     current_user: Annotated[User, Depends(get_current_user)],
     token: Annotated[str, Depends(oauth2_scheme)],
 ) -> dict[str, str]:
@@ -946,7 +1559,7 @@ async def change_password(
 
 @router.get("/account-security")
 async def account_security_status(
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_db, scope="function")],
     current_user: Annotated[User, Depends(get_current_user)],
     token: Annotated[str, Depends(oauth2_scheme)],
 ) -> dict:
@@ -967,7 +1580,7 @@ async def account_security_status(
 async def request_email_change(
     request: Request,
     body: schemas.EmailChangeRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_db, scope="function")],
     current_user: Annotated[User, Depends(get_current_user)],
     token: Annotated[str, Depends(oauth2_scheme)],
 ) -> dict[str, str]:
@@ -1000,7 +1613,7 @@ async def request_email_change(
 async def confirm_email_change(
     request: Request,
     body: schemas.EmailChangeConfirmation,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_db, scope="function")],
 ) -> dict[str, str]:
     digest = hash_opaque_token(body.token)
     record = (await db.execute(select(EmailChangeToken).where(EmailChangeToken.token_hash == digest))).scalar_one_or_none()
@@ -1030,7 +1643,7 @@ async def confirm_email_change(
 
 @router.post("/api-key/regenerate", response_model=schemas.User)
 async def regenerate_api_key(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user)
 ):
     current_user.api_key = security.generate_opaque_token()
@@ -1167,7 +1780,7 @@ async def _get_plex_client_identifier(db: AsyncSession) -> str:
 
 @router.post("/plex/pin/start")
 async def plex_pin_start(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     """Begin the "Login with Plex" flow. Returns a PIN code, the URL the user
@@ -1194,7 +1807,7 @@ async def plex_pin_start(
 
 @router.post("/plex/pin/poll")
 async def plex_pin_poll(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     """Check whether the user has authorized the PIN. While pending, returns
@@ -1270,7 +1883,7 @@ async def start_stremio_link(
 async def poll_stremio_link(
     body: schemas.StremioLinkPollRequest,
     background_tasks: BackgroundTasks = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     from core import stremio
@@ -1338,10 +1951,12 @@ async def poll_stremio_link(
         sync_collection=body.sync_collection,
         sync_watched=body.sync_watched,
         sync_ratings=False,
+        sync_favorites=body.sync_favorites,
         sync_playback=body.sync_playback,
         push_collection=body.push_collection,
         push_watched=body.push_watched,
         push_ratings=False,
+        push_favorites=body.push_favorites,
         push_playback=body.push_playback,
         auto_sync_interval=body.auto_sync_interval,
         auto_push_interval=body.auto_push_interval,
@@ -1485,7 +2100,7 @@ async def test_sonarr(
 
 @router.get("/connection-status")
 async def get_connection_status(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user)
 ):
     import asyncio
@@ -1536,6 +2151,10 @@ async def get_connection_status(
 
     async def check_media_server(conn):
         from core import arvio, jellyfin, nuvio, plex, stremio
+
+        if conn.type == 'steam':
+            from core.config import settings as runtime_settings
+            return {'id': conn.id, 'connected': bool(runtime_settings.steam_web_api_key)}
 
         try:
             if conn.type == "plex":
@@ -1667,7 +2286,7 @@ async def totp_setup(current_user: User = Depends(get_current_user)):
 async def totp_enable(
     request: Request,
     req: schemas.TotpEnableRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     if current_user.totp_enabled:
@@ -1696,7 +2315,7 @@ async def totp_enable(
 @router.post("/2fa/disable")
 async def totp_disable(
     req: schemas.TotpDisableRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     if not current_user.totp_enabled:
@@ -1727,7 +2346,7 @@ async def totp_disable(
 
 @router.get("/2fa/backup-codes", response_model=schemas.TotpBackupCodesResponse)
 async def get_backup_codes(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     if not current_user.totp_enabled:
@@ -1745,7 +2364,7 @@ async def get_backup_codes(
 async def verify_2fa_login(
     request: Request,
     req: schemas.TotpVerifyLoginRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -1860,7 +2479,7 @@ def _issue_device_access_token(grant: OAuthDeviceGrant) -> dict:
 async def device_code(
     request: Request,
     body: schemas.DeviceCodeRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     scope = (body.scope or "write").strip().lower()
     if scope not in SUPPORTED_DEVICE_SCOPES:
@@ -1917,7 +2536,7 @@ async def device_code(
 
 @router.post("/device/token")
 @limiter.limit("120/minute")
-async def device_token(request: Request, db: AsyncSession = Depends(get_db)):
+async def device_token(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
     params = await _read_token_params(request)
     grant_type = (params.get("grant_type") or "").strip()
 
@@ -2037,7 +2656,7 @@ async def _load_pending_grant(db: AsyncSession, user_code: str) -> OAuthDeviceGr
 async def device_pending(
     request: Request,
     user_code: str = Query(...),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     """Describe a still-pending grant so the verification page can show the
@@ -2056,7 +2675,7 @@ async def device_pending(
 async def device_approve(
     request: Request,
     body: schemas.DeviceApproveRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     action = (body.action or "").strip().lower()
@@ -2079,7 +2698,7 @@ async def device_approve(
 
 @router.get("/device/grants", response_model=list[schemas.DeviceGrantItem])
 async def list_device_grants(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(
@@ -2097,7 +2716,7 @@ async def list_device_grants(
 @router.delete("/device/grants/{grant_id}")
 async def revoke_device_grant(
     grant_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(

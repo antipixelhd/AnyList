@@ -5,31 +5,43 @@ import ImportAdmissionNotice from "../components/settings/ImportAdmissionNotice.
 import StreamingImport from "../components/settings/StreamingImport.astro";
 import DataImportSettings from "../components/settings/DataImportSettings.astro";
 import DataImportDialogs from "../components/settings/DataImportDialogs.astro";
+import BackloggdImport from "../components/settings/BackloggdImport.astro";
 import TraktSettings from "../components/settings/TraktSettings.astro";
 import SimklSettings from "../components/settings/SimklSettings.astro";
 import MdblistSettings from "../components/settings/MdblistSettings.astro";
 import BingebaseSettings from "../components/settings/BingebaseSettings.astro";
+import SteamSettings from "../components/settings/SteamSettings.astro";
 import MetadataConnections from '../components/MetadataConnections.astro';
 import TrackerSettings from "../layouts/TrackerSettings.astro";
 import { api } from "../lib/api";
 import type { DeviceGrant } from "../lib/api";
 import { connectionIconHtml } from "../lib/connectionIcons";
 
-const requestedSection = Astro.url.searchParams.get('section');
-const section = ['imports', 'apps', 'developer'].includes(requestedSection ?? '') ? requestedSection : 'connections';
-const title = section === 'imports' ? 'Import data' : section === 'apps' ? 'Connected apps' : section === 'developer' ? 'Developer' : 'Connections';
+import { connectionSection, connectionSections } from "../lib/settings-navigation";
+
+const section = connectionSection(Astro.url);
+const title = connectionSections[section];
 const { token } = Astro.locals;
-const [settings, me, connections, scrobbleConnections, seasonOverrides, deviceGrants, pullSchedule] = await Promise.all([
+const [settings, me, connections, seasonOverrides, deviceGrants, pullSchedule] = await Promise.all([
   api.auth.getSettings(token!),
   api.auth.me(token!),
   api.auth.getConnections(token!),
-  api.auth.getScrobbleConnections(token!),
   api.sync.getSeasonOverrides(token!).catch(() => []),
   api.auth.deviceGrants(token!).catch(() => [] as DeviceGrant[]),
   api.sync.getPullSchedule(token!),
 ]);
 const {active: activeImport} = await api.auth.getActiveImport(token!);
 const hasTmdbKey = settings.has_effective_tmdb_key;
+const mediaPlayersCount = connections.filter(conn => conn.type !== 'steam').length;
+const steamConnectedCount = connections.filter(conn => conn.type === 'steam').length;
+const trackingConnectedCount = [
+  settings.trakt_connected,
+  settings.simkl_connected,
+  settings.mdblist_connected,
+  settings.bingebase_connected,
+].filter(Boolean).length;
+const managersConnectedCount = [Boolean(settings.radarr_url), Boolean(settings.sonarr_url)].filter(Boolean).length;
+const totalConnectedCount = mediaPlayersCount + (me.can_access_games ? steamConnectedCount : 0) + trackingConnectedCount + managersConnectedCount;
 const AUTO_SYNC_INTERVAL_OPTIONS = [
   { value: 0.25, label: "Every 15m" },
   { value: 0.5, label: "Every 30m" },
@@ -43,7 +55,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 ---
 
 <TrackerSettings title={title}>
-  <div id="app-data" data-token={token} class="hidden" aria-hidden="true"></div>
+  <div id="app-data" data-authenticated={!!Astro.locals.user} class="hidden" aria-hidden="true"></div>
   <div data-connections-page class="max-w-4xl mx-auto min-w-0 w-full">
 
     <div class="settings-stack">
@@ -54,41 +66,67 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         ))}
       </section>
       {(['stremio', 'nuvio'] as const).map(service => <template data-connection-import-template={service}><StreamingImport hasTmdbKey={hasTmdbKey} service={service} connectionId={-1} connectionPending={true} /></template>)}
+      <section class="connections-overview" aria-label="Connections overview">
+        <div class="connections-jump-pills">
+          <a href="#media-players-connections" class="connections-jump-pill">
+            <span>Media Players</span>
+            <span class:list={["connections-jump-count", { "is-active": mediaPlayersCount > 0 }]}>{mediaPlayersCount}</span>
+          </a>
+          {me.can_access_games && (
+            <a href="#games-connections" class="connections-jump-pill">
+              <span>Games</span>
+              <span data-connections-games-count class:list={["connections-jump-count", { "is-active": steamConnectedCount > 0 }]}>{steamConnectedCount}</span>
+            </a>
+          )}
+          <a href="#tracking-connections" class="connections-jump-pill">
+            <span>Tracking</span>
+            <span class:list={["connections-jump-count", { "is-active": trackingConnectedCount > 0 }]}>{trackingConnectedCount}</span>
+          </a>
+          <a href="#managers-connections" class="connections-jump-pill">
+            <span>Managers</span>
+            <span class:list={["connections-jump-count", { "is-active": managersConnectedCount > 0 }]}>{managersConnectedCount}</span>
+          </a>
+        </div>
+        <span class="connections-overview-meta">{totalConnectedCount} {totalConnectedCount === 1 ? 'integration' : 'integrations'} active</span>
+      </section>
       {!me.is_admin && <MetadataConnections settings={settings} />}
       <section class="space-y-3">
-        <h2 class="section-headline border-b border-zinc-800 pb-2">Synchronization</h2>
+        <div class="setting-section-heading">
+          <h2 class="section-headline">Synchronization</h2>
+          <p class="setting-description">Run a manual sync or choose how often AnyList pulls updates from your connected players, Steam, and tracking services.</p>
+        </div>
         <div class="flex flex-wrap items-center gap-3">
-          <button type="button" data-action="sync_account" disabled={!hasTmdbKey} data-sync-available={String(hasTmdbKey)} class="js-action-btn bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg cursor-pointer disabled:opacity-50">Sync now</button>
-          <label for="account-pull-interval" class="text-sm text-zinc-400">Pull interval</label>
+          <button type="button" data-action="sync_account" disabled={!hasTmdbKey} data-sync-available={String(hasTmdbKey)} class="js-action-btn button-primary cursor-pointer disabled:opacity-50">Sync now</button>
+          <label for="account-pull-interval" class="text-sm text-zinc-400">Schedule</label>
           <select id="account-pull-interval" class="bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100">
             <option value="" selected={pullSchedule.interval === null}>Disabled</option>
             {AUTO_SYNC_INTERVAL_OPTIONS.map(({ value, label }) => (
               <option value={String(value)} selected={pullSchedule.interval === value}>{label}</option>
             ))}
           </select>
-          <button type="button" data-action="save_pull_schedule" class="js-action-btn text-sm bg-zinc-800 hover:bg-zinc-700 px-4 py-2 rounded-lg cursor-pointer">Save</button>
+          <button type="button" data-action="save_pull_schedule" class="js-action-btn text-sm bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-4 py-2 rounded-lg cursor-pointer">Save</button>
           <span id="account-sync-status" role="status" class="text-sm text-zinc-400"></span>
         </div>
       </section>
       <section>
         <div id="connections-form" class="space-y-6 min-w-0 w-full">
           <!-- ======== SYNC SECTION ======== -->
-          <div class="space-y-3">
+          <div id="media-players-connections" class="space-y-3">
             <h2 class="section-headline border-b border-zinc-800 pb-2">Media Players</h2>
 
             <!-- Connections list (server-side rendered, managed client-side) -->
             <div id="connections-list" class="space-y-3 min-w-0 w-full">
-            {connections.map((conn) => {
+            {connections.filter(conn => conn.type !== 'steam').map((conn) => {
               const typeLabel = conn.type === "jellyfin" ? "Jellyfin" : conn.type === "emby" ? "Emby" : conn.type === "plex" ? "Plex" : conn.type === "stremio" ? "Stremio" : conn.type === "arvio" ? "ARVIO" : "Nuvio";
               const isStreamProvider = conn.type === "nuvio" || conn.type === "stremio";
               const needsLibrarySelection = conn.libraries_confirmed === false;
-              const hasPullSelection = conn.sync_collection !== false || conn.sync_watched !== false || conn.sync_playback !== false;
+              const hasPullSelection = conn.sync_favorites || conn.sync_collection !== false || conn.sync_watched !== false || conn.sync_playback !== false;
               const hasPushSelection = !!(conn.push_collection || conn.push_watched || conn.push_playback);
               return (
               <div class="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden min-w-0 max-w-full" data-connection-id={conn.id}>
                 <div class="collapsible-header flex items-center justify-between min-w-0 px-6 py-4 hover:bg-zinc-900/40 cursor-pointer transition-colors select-none" data-target={`conn-body-${conn.id}`}>
                   <div class="flex min-w-0 items-center gap-4 pointer-events-none">
-                    <Fragment set:html={connectionIconHtml(conn.type)} />
+                    <span class="connection-provider-icon" aria-hidden="true"><Fragment set:html={connectionIconHtml(conn.type)} /></span>
                     <div class="flex min-w-0 flex-col gap-0.5">
                       <span class="font-medium text-zinc-200">{conn.name}</span>{conn.setup_pending && <span class="text-xs text-zinc-400">Setup in progress</span>}
                       <span id={`conn-status-${conn.id}`} class="conn-status-badge hidden text-xs font-normal px-1.5 py-0.5 rounded pointer-events-auto"></span>
@@ -204,10 +242,10 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       {conn.type !== "nuvio" && conn.type !== "arvio" && conn.type !== "stremio" && (
                         <>
                           <div class="space-y-2">
-                            <label class="block text-sm font-medium text-zinc-400">Libraries to sync</label>
+                            <label class="block text-sm font-medium text-zinc-400">Sources for history and progress</label>
                             <div class={`conn-library-picker`} data-conn-id={conn.id} data-conn-type={conn.type}>
                               <div class="conn-libraries-list space-y-1 text-sm text-zinc-500 italic">Checking connection…</div>
-                              <p class="text-xs text-zinc-400 mt-1">Leave all unchecked to sync every library.</p>
+                              <p class="text-xs text-zinc-400 mt-1">Leave all unchecked to check every source for personal activity. Server files are excluded from your AnyList Library.</p>
                               <div class="mt-3">
                                 <button type="button" data-action="scan_libraries" data-conn-id={conn.id} class="js-action-btn text-sm bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700 px-4 py-2 rounded-lg transition-colors cursor-pointer">Trigger library scan</button>
                               </div>
@@ -230,10 +268,11 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       <div class="bg-zinc-950 rounded-xl p-4 space-y-3">
                         <p class="text-xs font-semibold uppercase tracking-wide text-zinc-500">{typeLabel} → AnyList</p>
                         {[
-                          { key: "sync_collection", label: "Collection status" },
+                          ...(["stremio", "nuvio", "jellyfin"].includes(conn.type) ? [{ key: "sync_collection", label: "Library status" }] : []),
+                          ...(["stremio", "jellyfin", "emby"].includes(conn.type) ? [{ key: "sync_favorites", label: conn.type === "stremio" ? "Favorites (Love)" : "Favorites" }] : []),
                           { key: "sync_watched", label: "Watched status" },
                           ...(conn.type === "nuvio" || conn.type === "stremio" || conn.type === "arvio" ? [] : [{ key: "sync_ratings", label: "Ratings" }]),
-                          { key: "sync_playback", label: conn.type === "nuvio" || conn.type === "stremio" || conn.type === "arvio" ? "Playback progress" : "Playback events" },
+                          { key: "sync_playback", label: "Playback progress" },
                           ...(conn.type === "plex" ? [{ key: "plex_sync_watchlist", label: "Watchlist" }] : []),
                         ].map(({ key, label }) => (
                           <label class="flex items-center gap-3 cursor-pointer group">
@@ -257,9 +296,10 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       <div class="bg-zinc-950 rounded-xl p-4 space-y-3">
                         <p class="text-xs font-semibold uppercase tracking-wide text-zinc-500">AnyList → {typeLabel}</p>
                         {[
-                          ...(conn.type === "nuvio" || conn.type === "stremio" ? [{ key: "push_collection", label: "Collection status" }] : []),
+                          ...(["nuvio", "stremio", "jellyfin"].includes(conn.type) ? [{ key: "push_collection", label: "Library status" }] : []),
                           { key: "push_watched", label: "Watched status" },
-                          ...(conn.type === "nuvio" || conn.type === "stremio" ? [{ key: "push_playback", label: "Playback progress" }] : []),
+                          { key: "push_playback", label: "Playback progress" },
+                          ...(["stremio", "jellyfin", "emby"].includes(conn.type) ? [{ key: "push_favorites", label: conn.type === "stremio" ? "Favorites (Love)" : "Favorites" }] : []),
                           ...(conn.type === "nuvio" || conn.type === "stremio" ? [] : [{ key: "push_ratings", label: "Ratings" }]),
                           ...(conn.type === "plex" ? [{ key: "plex_push_watchlist", label: "Watchlist" }] : []),
                         ].map(({ key, label }) => (
@@ -268,6 +308,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                             <span class="text-sm text-zinc-300 group-hover:text-zinc-100 transition-colors">{label}</span>
                           </label>
                         ))}
+                        {conn.type === "jellyfin" && <p class="text-xs text-zinc-400">Library status uses your private Jellyfin playlist named “Library”. AnyList creates it if missing.</p>}
                         <p class="text-xs text-zinc-500">Changes sync automatically; {isStreamProvider ? "Push and Clear data are manual repair tools." : "Push is available for manual repair."}</p>
                         <div class="flex flex-wrap items-center gap-3">
                         <button type="button" data-action="push_upstream" data-conn-id={conn.id} data-conn-name={conn.name}
@@ -384,7 +425,22 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       <label for="new-nuvio-email" class="block text-sm font-medium text-zinc-400">Nuvio Email</label>
                       <input type="email" id="new-nuvio-email" autocomplete="off" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" />
                     </div>
-                    <div id="new-conn-token-row" class="space-y-2">
+                    <div id="jellyfin-login-panel" class="hidden rounded-2xl border border-zinc-800 bg-zinc-950/70 p-4 space-y-4">
+                      <div>
+                        <p class="text-sm font-medium text-zinc-200">Jellyfin sign-in</p>
+                        <p class="mt-1 text-xs text-zinc-500">Use Quick Connect for a private sign-in, or enter credentials manually.</p>
+                      </div>
+                      <div role="tablist" aria-label="Jellyfin sign-in method" class="grid grid-cols-2 gap-1 rounded-xl bg-zinc-900 p-1">
+                        <button type="button" id="jellyfin-login-code-tab" role="tab" aria-selected="true" class="rounded-lg bg-zinc-700 px-3 py-2 text-sm font-medium text-zinc-100 transition-colors">Code</button>
+                        <button type="button" id="jellyfin-login-token-tab" role="tab" aria-selected="false" class="rounded-lg px-3 py-2 text-sm font-medium text-zinc-400 hover:text-zinc-100 transition-colors">Token and User ID</button>
+                      </div>
+                      <div id="jellyfin-code-pane" role="tabpanel" class="space-y-3">
+                        <p class="text-sm text-zinc-400">Approve the code in your Jellyfin app. Your token stays private and will not be shown here.</p>
+                        <button type="button" id="jellyfin-quick-connect-btn" class="w-full rounded-lg border border-blue-500/40 bg-blue-500/10 px-4 py-2.5 text-sm font-medium text-blue-300 hover:bg-blue-500/20 transition-colors cursor-pointer">Connect with Quick Connect</button>
+                        <div id="jellyfin-quick-connect-status" class="hidden rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-400"></div>
+                      </div>
+                    </div>
+                    <div id="new-conn-token-row" class="jellyfin-token-fields space-y-2">
                       <label id="new-conn-token-label" for="new-conn-token" class="block text-sm font-medium text-zinc-400">Token</label>
                       <div class="relative">
                         <ConnectionSecretInput id="new-conn-token" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg pl-4 pr-10 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" />
@@ -394,7 +450,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                         </button>
                       </div>
                     </div>
-                    <div id="new-conn-user-id-row" class="space-y-2">
+                    <div id="new-conn-user-id-row" class="jellyfin-token-fields space-y-2">
                       <label for="new-conn-user-id" class="block text-sm font-medium text-zinc-400">User ID</label>
                       <input type="text" id="new-conn-user-id" placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" />
                     </div>
@@ -428,10 +484,11 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                     <div class="bg-zinc-950 rounded-xl p-4 space-y-3">
                       <p id="new-pull-heading" class="text-xs font-semibold uppercase tracking-wide text-zinc-500">Server → AnyList</p>
                       {[
-                        { id: "new-sync-collection", label: "Collection status", defaultOn: true },
+                        { id: "new-sync-favorites", label: "Favorites", defaultOn: false },
+                        { id: "new-sync-collection", label: "Library status", defaultOn: true },
                         { id: "new-sync-watched",    label: "Watched status",    defaultOn: true },
                         { id: "new-sync-ratings",    label: "Ratings",           defaultOn: true },
-                        { id: "new-sync-playback",   label: "Playback events",   defaultOn: true },
+                        { id: "new-sync-playback",   label: "Playback progress",   defaultOn: true },
                       ].map(({ id, label, defaultOn }) => (
                         <label class="new-provider-pref flex items-center gap-3 cursor-pointer group">
                           <input type="checkbox" id={id} class="w-4 h-4 rounded cursor-pointer" checked={defaultOn} />
@@ -442,6 +499,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                     <div class="bg-zinc-950 rounded-xl p-4 space-y-3">
                       <p id="new-push-heading" class="text-xs font-semibold uppercase tracking-wide text-zinc-500">AnyList → Server</p>
                       {[
+                        { id: "new-push-favorites", label: "Favorites" },
                         { id: "new-push-watched", label: "Watched status" },
                         { id: "new-push-ratings", label: "Ratings" },
                       ].map(({ id, label }) => (
@@ -452,7 +510,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       ))}
                       <label id="new-push-collection-row" class="hidden new-provider-pref flex items-center gap-3 cursor-pointer group">
                         <input type="checkbox" id="new-push-collection" class="w-4 h-4 rounded cursor-pointer" disabled />
-                        <span class="text-sm text-zinc-300 group-hover:text-zinc-100 transition-colors">Collection status</span>
+                        <span class="text-sm text-zinc-300 group-hover:text-zinc-100 transition-colors">Library status</span>
                       </label>
                       <label id="new-push-playback-row" class="hidden new-provider-pref flex items-center gap-3 cursor-pointer group">
                         <input type="checkbox" id="new-push-playback" class="w-4 h-4 rounded cursor-pointer" disabled />
@@ -511,125 +569,10 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             </details>
           )}
 
-          <!-- ======== SCROBBLE-ONLY CONNECTIONS SECTION ======== -->
-          <div class="space-y-3 mt-8">
-            <h2 class="section-headline border-b border-zinc-800 pb-2">Scrobble-only</h2>
-            <p class="text-sm text-zinc-500">Webhook-only connections for scrobbling. No URL or token needed — just pick your server type and enter your username or user ID so events can be attributed to you.</p>
-
-            <div id="scrobble-connections-list" class="space-y-2">
-            {scrobbleConnections.map((conn) => {
-              const typeLabel = conn.type === "jellyfin" ? "Jellyfin" : conn.type === "emby" ? "Emby" : "Plex";
-              const identity = conn.type === "plex" ? conn.server_username : conn.server_user_id;
-              return (
-              <div class="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden" data-scrobble-conn-id={conn.id}>
-                <div class="collapsible-header flex items-center justify-between px-6 py-4 hover:bg-zinc-900/40 cursor-pointer transition-colors select-none" data-target={`scrobble-body-${conn.id}`}>
-                  <div class="flex items-center gap-4 pointer-events-none">
-                    <Fragment set:html={connectionIconHtml(conn.type)} />
-                    <div class="flex flex-col gap-0.5">
-                      <span class="font-medium text-zinc-200">{conn.name}</span>
-                      <span class="text-xs text-zinc-500">{typeLabel}{identity ? ` · ${identity}` : ' · Webhook only'}</span>
-                    </div>
-                  </div>
-                  <div class="flex items-center gap-2">
-                    <div onclick="event.stopPropagation()">
-                      <button type="button" data-action="delete_scrobble_connection" data-conn-id={conn.id} data-conn-name={conn.name}
-                        class="js-action-btn text-sm bg-zinc-800 hover:bg-red-900/30 text-red-400 border border-zinc-700 hover:border-red-700 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
-                      >Delete</button>
-                    </div>
-                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="collapsible-chevron w-4 h-4 text-zinc-500 transition-transform pointer-events-none ml-1 shrink-0">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
-                    </svg>
-                  </div>
-                </div>
-                <div id={`scrobble-body-${conn.id}`} class="hidden border-t border-zinc-800 px-6 py-6">
-                  <div class="grid md:grid-cols-2 gap-6">
-                    <!-- Left: identity + webhook URL -->
-                    <div class="space-y-4">
-                      {conn.type === "plex" ? (
-                        <div class="space-y-2">
-                          <label class="block text-sm font-medium text-zinc-400">Plex Username</label>
-                          <p class="text-zinc-100 font-mono text-sm">{conn.server_username || <span class="text-zinc-600 italic">not set</span>}</p>
-                        </div>
-                      ) : (
-                        <div class="space-y-2">
-                          <label class="block text-sm font-medium text-zinc-400">User ID</label>
-                          <p class="text-zinc-100 font-mono text-sm">{conn.server_user_id || <span class="text-zinc-600 italic">not set</span>}</p>
-                        </div>
-                      )}
-                      <div class="space-y-2">
-                        <label class="block text-sm font-medium text-zinc-400">Webhook URL</label>
-                        <div class="flex gap-2">
-                          <input type="text" readonly class="scrobble-webhook-url flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-300 font-mono text-xs focus:outline-none cursor-default select-all" value="" data-conn-id={conn.id} data-conn-type={conn.type} />
-                          <button type="button" class="scrobble-copy-webhook px-3 py-2 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 rounded-lg transition-colors cursor-pointer" data-conn-id={conn.id}>
-                            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15.666 3.888A2.25 2.25 0 0013.5 2.25h-3c-1.03 0-1.9.693-2.166 1.638m7.332 0c.055.194.084.4.084.612v0a.75.75 0 01-.75.75H9a.75.75 0 01-.75-.75v0c0-.212.03-.418.084-.612m7.332 0c.646.049 1.288.11 1.927.184 1.1.128 1.991 1.08 1.991 2.25v12a2.25 2.25 0 01-2.25 2.25H6.75A2.25 2.25 0 014.5 19.5V6.75a2.25 2.25 0 011.991-2.25c.639-.074 1.28-.135 1.927-.184" /></svg>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                    <!-- Right: sync preferences -->
-                    <div class="space-y-3">
-                      <div class="bg-zinc-950 rounded-xl p-4 space-y-3">
-                        <p class="text-xs font-semibold uppercase tracking-wide text-zinc-500">Sync Preferences</p>
-                        {[
-                          { key: "sync_collection", label: "Add to collection" },
-                          { key: "sync_watched",    label: "Watch history" },
-                          { key: "sync_playback",   label: "Continue Watching" },
-                        ].map(({ key, label }) => (
-                          <label class="flex items-center gap-3 cursor-pointer group">
-                            <input type="checkbox" class="scrobble-pref-checkbox w-4 h-4 rounded cursor-pointer" data-conn-id={conn.id} data-pref={key} checked={!!conn[key as keyof typeof conn]} />
-                            <span class="text-sm text-zinc-300 group-hover:text-zinc-100 transition-colors">{label}</span>
-                          </label>
-                        ))}
-                      </div>
-                      <button type="button" data-action="save_scrobble_connection" data-conn-id={conn.id} class="js-action-btn text-sm bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg transition-colors cursor-pointer">Save</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              );
-            })}
-            </div>
-
-            <!-- Add Scrobble Connection form -->
-            <div class="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
-              <div class="collapsible-header flex items-center justify-between px-6 py-4 hover:bg-zinc-900/40 cursor-pointer transition-colors select-none" data-target="new-scrobble-conn-body">
-                <span class="font-medium text-zinc-300">+ Add Scrobble Connection</span>
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="collapsible-chevron w-4 h-4 text-zinc-500 transition-transform pointer-events-none shrink-0">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
-                </svg>
-              </div>
-              <div id="new-scrobble-conn-body" class="hidden border-t border-zinc-800 px-6 py-6">
-                <div class="space-y-4 max-w-sm">
-                  <div class="space-y-2">
-                    <label for="new-scrobble-name" class="block text-sm font-medium text-zinc-400">Name</label>
-                    <input type="text" id="new-scrobble-name" placeholder="e.g. Home Plex" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" />
-                  </div>
-                  <div class="space-y-2">
-                    <label for="new-scrobble-type" class="block text-sm font-medium text-zinc-400">Server Type</label>
-                    <select id="new-scrobble-type" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all cursor-pointer">
-                      <option value="jellyfin">Jellyfin</option>
-                      <option value="emby">Emby</option>
-                      <option value="plex">Plex</option>
-                    </select>
-                  </div>
-                  <div id="new-scrobble-user-id-row" class="space-y-2">
-                    <label for="new-scrobble-user-id" class="block text-sm font-medium text-zinc-400">User ID</label>
-                    <input type="text" id="new-scrobble-user-id" placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" />
-                    <p class="text-xs text-zinc-500">Your Jellyfin/Emby user ID, used to match webhook events to your account.</p>
-                  </div>
-                  <div id="new-scrobble-username-row" class="space-y-2 hidden">
-                    <label for="new-scrobble-username" class="block text-sm font-medium text-zinc-400">Plex Username</label>
-                    <input type="text" id="new-scrobble-username" placeholder="e.g. john_doe" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" />
-                    <p class="text-xs text-zinc-500">Your Plex username, used to match webhook events to your account.</p>
-                  </div>
-                  <button type="button" id="create-scrobble-conn-btn" class="text-sm bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg transition-colors cursor-pointer">Add Connection</button>
-                </div>
-              </div>
-            </div>
-          </div>
+          {me.can_access_games && <SteamSettings />}
 
           <!-- ======== MEDIA TRACKERS SECTION ======== -->
-          <div class="space-y-3 mt-8">
+          <div id="tracking-connections" class="space-y-3 mt-8">
             <h2 class="section-headline border-b border-zinc-800 pb-2">Tracking services</h2>
 
             <TraktSettings settings={settings} hasTmdbKey={hasTmdbKey} />
@@ -643,16 +586,16 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       </div>
 
           <!-- ======== MEDIA MANAGERS SECTION ======== -->
-          <div class="space-y-3 mt-8">
+          <div id="managers-connections" class="space-y-3 mt-8">
             <h2 class="section-headline border-b border-zinc-800 pb-2">Media Managers</h2>
 
             <!-- Radarr collapsible row -->
             <div class="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
               <div class="collapsible-header flex items-center justify-between px-6 py-4 hover:bg-zinc-900/40 cursor-pointer transition-colors select-none" data-target="radarr-body">
                 <div class="flex items-center gap-4 pointer-events-none">
-                  <Fragment set:html={connectionIconHtml("radarr")} />
+                  <span class="connection-provider-icon" aria-hidden="true"><Fragment set:html={connectionIconHtml("radarr")} /></span>
                   <div class="flex flex-col gap-0.5">
-                    <span class="font-medium text-zinc-200">Radarr</span>
+                    <span class="font-medium text-zinc-100">Radarr</span>
                     <span id="radarr-conn-status" class="hidden text-xs font-normal px-1.5 py-0.5 rounded self-start pointer-events-auto"></span>
                   </div>
                 </div>
@@ -726,9 +669,9 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             <div class="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
               <div class="collapsible-header flex items-center justify-between px-6 py-4 hover:bg-zinc-900/40 cursor-pointer transition-colors select-none" data-target="sonarr-body">
                 <div class="flex items-center gap-4 pointer-events-none">
-                  <Fragment set:html={connectionIconHtml("sonarr")} />
+                  <span class="connection-provider-icon" aria-hidden="true"><Fragment set:html={connectionIconHtml("sonarr")} /></span>
                   <div class="flex flex-col gap-0.5">
-                    <span class="font-medium text-zinc-200">Sonarr</span>
+                    <span class="font-medium text-zinc-100">Sonarr</span>
                     <span id="sonarr-conn-status" class="hidden text-xs font-normal px-1.5 py-0.5 rounded self-start pointer-events-auto"></span>
                   </div>
                 </div>
@@ -811,15 +754,13 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
       <!-- Connected Apps -->
       <section hidden={section !== "apps"}>
-        <h2 class="section-headline mb-4 border-b border-zinc-800 pb-2">Connected Apps</h2>
         <div class="space-y-4 max-w-xl">
           <p class="text-sm text-zinc-400">
-            Apps and devices you've linked with a one-time code (for example the Umbrella Kodi add-on). Each holds a
-            token limited to its approved scope. Revoking takes effect immediately.
+            Manage apps and devices linked with a one-time code. Revoking access takes effect immediately.
           </p>
           <ul id="device-grants-list" class="space-y-2">
             {deviceGrants.length === 0 && (
-              <li class="text-sm text-zinc-500 border border-zinc-800 rounded-lg px-4 py-3">No connected apps.</li>
+              <li class="text-sm text-zinc-500 border border-zinc-800 rounded-lg px-4 py-3">No linked apps or devices.</li>
             )}
             {deviceGrants.map((g) => (
               <li
@@ -844,7 +785,10 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         </div>
       </section>
 
-      <div class="settings-stack" hidden={section !== "imports"}><DataImportSettings hasTmdbKey={hasTmdbKey} activeImport={activeImport} /></div>
+      <div class="settings-stack" hidden={section !== "imports"}>
+        <DataImportSettings hasTmdbKey={hasTmdbKey} activeImport={activeImport} />
+        {section === 'imports' && me.can_access_games && <BackloggdImport />}
+      </div>
 
       <!-- API Key -->
       <section hidden={section !== "developer"}>
@@ -906,7 +850,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       <p id="confirm-action-body" class="text-zinc-400 mb-8 text-sm leading-relaxed"></p>
       <div class="flex gap-3">
         <button type="button" id="cancel-action" class="flex-1 px-6 py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-bold rounded-xl transition-all cursor-pointer">Cancel</button>
-        <button type="button" id="confirm-action" class="flex-1 px-6 py-3 bg-blue-600 hover:bg-blue-500 text-zinc-100 font-bold rounded-xl transition-all cursor-pointer"></button>
+        <button type="button" id="confirm-action" class="button-primary flex-1 px-6 py-3 font-bold rounded-xl cursor-pointer"></button>
       </div>
     </div>
   </div>
@@ -979,7 +923,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
   import { formatDateTime, timestamp } from '../lib/date-time';
   import { canStartImport } from "../lib/import-admission";
   import { launchConnectionImport } from "../scripts/streaming-import";
-  import { escapeHtml as esc, errorMessage, showMessage } from '../lib/settings-feedback';
+  import { escapeHtml as esc, errorMessage, showMessage, showSettingsSaved } from '../lib/settings-feedback';
   import {showActionFailure} from '../lib/action-failure';
   import { readTrackingServiceSettings } from '../lib/tracking-service-settings';
   import { wireCancelButton, resetCancelButton } from '../lib/sync-controls';
@@ -1010,15 +954,15 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
   });
 
   const appData = document.getElementById('app-data');
-  const token = appData?.dataset.token ?? '';
+
 
   const streamPullPreferences = [
-    { key: 'sync_collection', label: 'Collection status' },
+    { key: 'sync_collection', label: 'Library status' },
     { key: 'sync_watched', label: 'Watched status' },
     { key: 'sync_playback', label: 'Playback progress' },
   ];
   const streamPushPreferences = [
-    { key: 'push_collection', label: 'Collection status' },
+    { key: 'push_collection', label: 'Library status' },
     { key: 'push_watched', label: 'Watched status' },
     { key: 'push_playback', label: 'Playback progress' },
   ];
@@ -1212,7 +1156,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
   // ── Simkl progress tracking ───────────────────────────────────────────────
 
-  const renderSimklProgress = createSyncProgressRenderer('simkl', token, message => showMessage(message, 'error'));
+  const renderSimklProgress = createSyncProgressRenderer('simkl', message => showMessage(message, 'error'));
 
   function startSimklPoller(jobId?: number) {
     void jobMonitor?.watch('simkl', {
@@ -1225,7 +1169,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
   // ── Trakt progress tracking ───────────────────────────────────────────────
 
-  const renderTraktProgress = createSyncProgressRenderer('trakt', token, message => showMessage(message, 'error'));
+  const renderTraktProgress = createSyncProgressRenderer('trakt', message => showMessage(message, 'error'));
 
   function startTraktPoller(jobId?: number) {
     void jobMonitor?.watch('trakt', {
@@ -1237,7 +1181,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
   }
 
   // ── Trakt export-import progress (the "Import" section's upload box) ─────
-  const renderTraktImportProgress = createSyncProgressRenderer('trakt-import', token, message => showMessage(message, 'error'));
+  const renderTraktImportProgress = createSyncProgressRenderer('trakt-import', message => showMessage(message, 'error'));
 
   function startTraktImportPoller(jobId?: number) {
     void jobMonitor?.watch('trakt-import', {
@@ -1250,7 +1194,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
   // ── Scrob export-import progress (the "Import" section's Scrob tab) ──────
 
-  const renderScrobImportProgress = createSyncProgressRenderer('scrob-import', token, message => showMessage(message, 'error'));
+  const renderScrobImportProgress = createSyncProgressRenderer('scrob-import', message => showMessage(message, 'error'));
 
   function startScrobImportPoller(jobId?: number) {
     void jobMonitor?.watch('manual-import', {
@@ -1263,7 +1207,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
   // ── Yamtrack/Floppy import progress (the "Import" section's Yamtrack tab) ──
 
-  const renderYamtrackImportProgress = createSyncProgressRenderer('yamtrack-import', token, message => showMessage(message, 'error'));
+  const renderYamtrackImportProgress = createSyncProgressRenderer('yamtrack-import', message => showMessage(message, 'error'));
 
   function startYamtrackImportPoller(jobId?: number) {
     void jobMonitor?.watch('yamtrack-import', {
@@ -1275,7 +1219,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
   }
 
   // ── MDBList progress tracking ─────────────────────────────────────────────
-  const renderMdblistProgress = createSyncProgressRenderer('mdblist', token, message => showMessage(message, 'error'));
+  const renderMdblistProgress = createSyncProgressRenderer('mdblist', message => showMessage(message, 'error'));
 
   function startMdblistPoller(jobId?: number) {
     void jobMonitor?.watch('mdblist', {
@@ -1288,7 +1232,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
   // ── Bingebase progress tracking ───────────────────────────────────────────
 
-  const renderBingebaseProgress = createSyncProgressRenderer('bingebase', token, message => showMessage(message, 'error'));
+  const renderBingebaseProgress = createSyncProgressRenderer('bingebase', message => showMessage(message, 'error'));
 
   function startBingebasePoller(jobId?: number) {
     void jobMonitor?.watch('bingebase', {
@@ -1303,7 +1247,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
     jobMonitor?.stop();
     jobMonitor = undefined;
     if (!document.querySelector('[data-connections-page]')) return;
-    jobMonitor = createSyncJobMonitor(document.getElementById('app-data')?.dataset.token ?? '');
+    jobMonitor = createSyncJobMonitor();
     void jobMonitor.watch('account-cycle', {
       matches: job => job.job_type === 'pull_cycle',
       persistent: true,
@@ -1315,7 +1259,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         const button = document.querySelector<HTMLButtonElement>('[data-action="sync_account"]');
         if (button) {
           if (job && ['pending', 'running'].includes(job.status)) {
-            wireCancelButton(button, job, token, message => showMessage(message, 'error'));
+            wireCancelButton(button, job, message => showMessage(message, 'error'));
           } else {
             resetCancelButton(button);
             button.textContent = 'Sync now';
@@ -1390,7 +1334,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
   }
 
   async function checkConnections() {
-    if (!token) return;
+    if (document.getElementById('app-data')?.dataset.authenticated !== 'true') return;
     const traktConnected = !!document.querySelector<HTMLButtonElement>('#trakt-disconnect-btn');
     const simklConnected = !!document.querySelector<HTMLButtonElement>('#simkl-disconnect-btn');
     const mdblistConfigured = !!document.querySelector<HTMLInputElement>('#mdblist_api_key')?.value;
@@ -1410,7 +1354,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
     try {
       const res = await fetch('/api/proxy/auth/connection-status', {
-        headers: { 'Authorization': `Bearer ${token}` }
+        headers: { }
       });
       if (!res.ok) return;
       const data = await res.json();
@@ -1471,7 +1415,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
     listEl.classList.add('italic', 'text-zinc-500');
     try {
       const res = await fetch(`/api/proxy/sync/connection/${connId}/libraries`, {
-        headers: { 'Authorization': `Bearer ${token}` }
+        headers: { }
       });
       if (res.ok) {
         const data = await res.json();
@@ -1519,7 +1463,6 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
     const res = await fetch('/api/proxy/auth/settings', {
       method: 'PATCH',
       headers: {
-        'Authorization': `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(preferences),
@@ -1534,7 +1477,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
   const postIntegrationCredentials = (path: string, credentials: Record<string, string>) =>
     fetch(path, {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(credentials),
     });
 
@@ -1546,7 +1489,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       if (btn.parentNode) {
         btn.parentNode.replaceChild(newBtn, btn);
       }
-      
+
       newBtn.addEventListener('click', async () => {
         const action = newBtn.getAttribute('data-action');
         if (action === 'sync_account' && newBtn.dataset.cycleActive === 'true') return;
@@ -1569,11 +1512,11 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
           if (action === 'save_pull_schedule') {
             const value = (document.getElementById('account-pull-interval') as HTMLSelectElement).value;
             const response = await fetch('/api/proxy/sync/schedule', {
-              method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              method: 'PUT', headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ interval: value ? Number(value) : null }),
             });
             if (!response.ok) throw new Error('Could not save pull interval');
-            showMessage('Pull interval saved.');
+            showSettingsSaved('Sync schedule saved.');
             return;
           } else if (action === 'sync_account') {
             url = '/api/proxy/sync/account';
@@ -1586,7 +1529,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             const ui = (card?.querySelector('.conn-user-id-input') as HTMLInputElement)?.value || '';
             if (connType === 'stremio') {
               const statusResponse = await fetch('/api/proxy/auth/connection-status', {
-                headers: { 'Authorization': `Bearer ${token}` },
+                headers: { },
               });
               const statusData = await statusResponse.json();
               const connectionStatus = (statusData.connections || []).find(
@@ -1606,7 +1549,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             if (connType === 'nuvio') {
               testRes = await fetch('/api/proxy/auth/test-nuvio', {
                 method: 'POST',
-                headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ url: u, token: t, profile_id: parseInt(ui) }),
               });
             } else {
@@ -1623,7 +1566,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               if (connType === 'nuvio' && connId) {
                 const saveTokenRes = await fetch(`/api/proxy/auth/connections/${connId}`, {
                   method: 'PATCH',
-                  headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+                  headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ token: testData.refresh_token }),
                 });
                 if (!saveTokenRes.ok) throw new Error('Nuvio session was validated but could not be saved');
@@ -1657,7 +1600,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             }
             const saveRes = await fetch(`/api/proxy/auth/connections/${connId}`, {
               method: 'PATCH',
-              headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(body),
             });
             if (!saveRes.ok) {
@@ -1679,7 +1622,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               const libPayload = pickerType === 'plex' ? { library_keys: ids } : { library_ids: ids };
               const libraryRes = await fetch(`/api/proxy/sync/connection/${connId}/libraries`, {
                 method: 'PUT',
-                headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(libPayload),
               });
               if (!libraryRes.ok) {
@@ -1688,7 +1631,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               }
             }
             connectionSaveSucceeded = true;
-            showMessage('Connection saved!');
+            showSettingsSaved('Connection saved!');
             return;
           } else if (action === 'save_scrobble_connection') {
             const connId = newBtn.getAttribute('data-conn-id');
@@ -1701,31 +1644,31 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             });
             const res = await fetch(`/api/proxy/auth/scrobble-connections/${connId}`, {
               method: 'PATCH',
-              headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(body),
             });
             if (!res.ok) {
               const err = await res.json();
               throw new Error(err.detail || 'Failed to save');
             }
-            showMessage('Saved.');
+            showSettingsSaved('Saved.');
             return;
           } else if (trackingSettings) {
             const response = await fetch('/api/proxy/auth/settings', {
               method: 'PATCH',
-              headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(trackingSettings.body),
             });
             if (!response.ok) {
               const err = await response.json();
               throw new Error(err.detail || `Failed to save ${trackingSettings.name} settings`);
             }
-            showMessage(`${trackingSettings.name} settings saved.`);
+            showSettingsSaved(`${trackingSettings.name} settings saved.`);
             return;
           } else if (action === 'push_bingebase') {
             const pushRes = await fetch('/api/proxy/bingebase/push', {
               method: 'POST',
-              headers: { 'Authorization': `Bearer ${token}` }
+              headers: { }
             });
             const data = await pushRes.json();
             if (!pushRes.ok) throw new Error(data.detail || 'Bingebase push failed to start');
@@ -1737,14 +1680,14 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             const name = provider === 'radarr' ? 'Radarr' : 'Sonarr';
             const response = await fetch('/api/proxy/auth/settings', {
               method: 'PATCH',
-              headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(arrSettings(provider)),
             });
             if (!response.ok) {
               const data = await response.json().catch(() => ({}));
               throw new Error(typeof data.detail === 'string' ? data.detail : `Failed to save ${name} settings`);
             }
-            showMessage(`${name} settings saved.`);
+            showSettingsSaved(`${name} settings saved.`);
             return;
           } else if (action === 'delete_scrobble_connection') {
             const connId = newBtn.getAttribute('data-conn-id');
@@ -1752,7 +1695,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             if (!confirm(`Delete scrobble connection "${connName}"? This cannot be undone.`)) return;
             const delRes = await fetch(`/api/proxy/auth/scrobble-connections/${connId}`, {
               method: 'DELETE',
-              headers: { 'Authorization': `Bearer ${token}` },
+              headers: { },
             });
             if (!delRes.ok) {
               const err = await delRes.json();
@@ -1767,7 +1710,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             if (!confirm(`Delete connection "${connName}"? This cannot be undone.`)) return;
             const delRes = await fetch(`/api/proxy/auth/connections/${connId}`, {
               method: 'DELETE',
-              headers: { 'Authorization': `Bearer ${token}` },
+              headers: { },
             });
             if (!delRes.ok) {
               const err = await delRes.json();
@@ -1813,7 +1756,8 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             const card = document.querySelector(`[data-connection-id="${connId}"]`);
             const pushPrefLabels: Record<string, string> = {
               push_watched: 'watched status',
-              push_collection: 'collection status',
+              push_collection: 'library status',
+              push_favorites: 'favorites',
               push_ratings: 'ratings',
               push_playback: 'playback progress',
               plex_push_watchlist: 'watchlist',
@@ -1928,6 +1872,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               trakt_push_watched: 'watched history',
               trakt_push_ratings: 'ratings',
               trakt_push_collection: 'collection',
+              trakt_push_favorites: 'favorites',
               trakt_push_lists: 'lists',
             };
             const pushing: string[] = [];
@@ -1974,7 +1919,6 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
           const res = await fetch(url, {
             method,
             headers: {
-              'Authorization': `Bearer ${token}`,
               ...(requestBody ? { 'Content-Type': 'application/json' } : {}),
             },
             body: requestBody ? JSON.stringify(requestBody) : undefined,
@@ -1986,7 +1930,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             showMessage(data.message || 'Action successful!', 'success');
             if (action === 'sync_account') {
               newBtn.dataset.cycleActive = 'true';
-              wireCancelButton(newBtn, { id: data.job_id, job_type: 'pull_cycle' }, token, message => showMessage(message, 'error'));
+              wireCancelButton(newBtn, { id: data.job_id, job_type: 'pull_cycle' }, message => showMessage(message, 'error'));
               setupJobMonitoring();
             }
             if (syncConnId) {
@@ -2038,7 +1982,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
     dataImports?.stop();
     if (document.querySelector('[data-connections-page]')) {
-      dataImports = mountDataImports(document.getElementById('app-data')?.dataset.token ?? '', (format, jobId) => {
+      dataImports = mountDataImports((format, jobId) => {
         if (format === 'trakt') {
           startTraktPoller();
           if (jobId) startTraktImportPoller(jobId);
@@ -2118,7 +2062,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
           const reauthUrl = reauthUrlInput?.value.trim() || defaultUrl;
           const loginRes = await fetch(loginEndpoint, {
             method: 'POST',
-            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email, password, url: reauthUrl }),
           });
           const loginData = await loginRes.json();
@@ -2140,7 +2084,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
           const saveRes = await fetch(`/api/proxy/auth/connections/${connId}`, {
             method: 'PATCH',
-            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ token: loginData.refresh_token, server_user_id: profileSelect.value }),
           });
           const saved = await saveRes.json();
@@ -2194,7 +2138,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         try {
           const response = await fetch('/api/proxy/auth/stremio/link/start', {
             method: 'POST',
-            headers: { 'Authorization': `Bearer ${token}` },
+            headers: { },
           });
           const link = await response.json();
           if (!response.ok) throw new Error(link.detail || 'Could not create the Stremio link.');
@@ -2213,7 +2157,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
               }
               const pollResponse = await fetch('/api/proxy/auth/stremio/link/poll', {
                 method: 'POST',
-                headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ code: link.code, connection_id: connId ? parseInt(connId) : undefined }),
               });
               const result = await pollResponse.json();
@@ -2348,6 +2292,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
     const urlRow = document.getElementById('new-conn-url-row');
     const tokenRow = document.getElementById('new-conn-token-row');
     const urlInput = document.querySelector<HTMLInputElement>('#new-conn-url');
+    const userIdInput = document.querySelector<HTMLInputElement>('#new-conn-user-id');
     const urlLabel = document.getElementById('new-conn-url-label');
     const tokenInput = document.querySelector<HTMLInputElement>('#new-conn-token');
     const tokenLabel = document.getElementById('new-conn-token-label');
@@ -2356,6 +2301,44 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
     const createBtn = document.querySelector<HTMLButtonElement>('#create-connection-btn');
     const testNewBtn = document.querySelector<HTMLButtonElement>('#test-new-connection-btn');
     const defaultTestClasses = testNewBtn?.className || '';
+    const jellyfinLoginPanel = document.getElementById('jellyfin-login-panel');
+    const jellyfinCodePane = document.getElementById('jellyfin-code-pane');
+    const jellyfinTokenFields = document.querySelectorAll<HTMLElement>('.jellyfin-token-fields');
+    const jellyfinCodeTab = document.getElementById('jellyfin-login-code-tab') as HTMLButtonElement | null;
+    const jellyfinTokenTab = document.getElementById('jellyfin-login-token-tab') as HTMLButtonElement | null;
+    const quickConnectBtn = document.getElementById('jellyfin-quick-connect-btn') as HTMLButtonElement | null;
+    const quickConnectStatus = document.getElementById('jellyfin-quick-connect-status');
+    let jellyfinLoginMode: 'code' | 'token' = 'code';
+    let jellyfinQuickAuth: { token: string; userId: string; username?: string } | null = null;
+    const clearMissing = (input: HTMLInputElement | null) => input?.classList.remove('border-red-500', 'outline', 'outline-2', 'outline-red-500/40');
+    const requireField = (input: HTMLInputElement | null, label: string) => {
+      if (input?.value.trim()) { clearMissing(input); return true; }
+      input?.classList.add('border-red-500', 'outline', 'outline-2', 'outline-red-500/40');
+      input?.focus();
+      showMessage(`${label} is required.`, 'error');
+      return false;
+    };
+    const setJellyfinLoginMode = (mode: 'code' | 'token') => {
+      jellyfinLoginMode = mode;
+      const code = mode === 'code';
+      jellyfinCodePane?.classList.toggle('hidden', !code);
+      jellyfinTokenFields.forEach(field => field.classList.toggle('hidden', code));
+      jellyfinCodeTab?.classList.toggle('bg-zinc-700', code);
+      jellyfinCodeTab?.classList.toggle('text-zinc-100', code);
+      jellyfinCodeTab?.classList.toggle('text-zinc-400', !code);
+      jellyfinTokenTab?.classList.toggle('bg-zinc-700', !code);
+      jellyfinTokenTab?.classList.toggle('text-zinc-100', !code);
+      jellyfinTokenTab?.classList.toggle('text-zinc-400', code);
+      jellyfinCodeTab?.setAttribute('aria-selected', String(code));
+      jellyfinTokenTab?.setAttribute('aria-selected', String(!code));
+      if (code && jellyfinQuickAuth) {
+        if (quickConnectStatus) { quickConnectStatus.textContent = `Connected as ${jellyfinQuickAuth.username || 'your Jellyfin user'}. Click Add to save.`; quickConnectStatus.classList.remove('hidden'); }
+      }
+      if (jellyfinQuickAuth) jellyfinTokenTab?.setAttribute('disabled', 'true');
+    };
+    jellyfinCodeTab?.addEventListener('click', () => setJellyfinLoginMode('code'));
+    jellyfinTokenTab?.addEventListener('click', () => setJellyfinLoginMode('token'));
+    for (const input of [urlInput, tokenInput, userIdInput]) input?.addEventListener('input', () => clearMissing(input));
     let pendingNuvioRefreshToken = '';
     let nuvioCredentialsRevision = 0;
     let previousType = typeSelect?.value ?? 'jellyfin';
@@ -2392,6 +2375,16 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       const isArvio = type === 'arvio';
       const isStremio = type === 'stremio';
       const isCloud = isNuvio || isStremio || isArvio;
+      jellyfinLoginPanel?.classList.toggle('hidden', type !== 'jellyfin');
+      if (type !== 'jellyfin') {
+        jellyfinQuickAuth = null;
+        jellyfinTokenTab?.removeAttribute('disabled');
+        if (quickConnectBtn) { quickConnectBtn.disabled = false; quickConnectBtn.textContent = 'Connect with Quick Connect'; }
+        quickConnectStatus?.classList.add('hidden');
+        setJellyfinLoginMode('token');
+      } else if (previousType !== 'jellyfin') {
+        setJellyfinLoginMode('code');
+      }
       userIdRow?.classList.toggle('hidden', isPlex || isCloud);
       usernameRow?.classList.toggle('hidden', !isPlex);
       nuvioEmailRow?.classList.toggle('hidden', !(isNuvio || isArvio));
@@ -2424,17 +2417,23 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       const syncRatings = document.getElementById('new-sync-ratings') as HTMLInputElement | null;
       const pushRatings = document.getElementById('new-push-ratings') as HTMLInputElement | null;
       const pushPlayback = document.querySelector<HTMLInputElement>('#new-push-playback');
-      pushPlayback?.closest('label')?.classList.toggle('hidden', !isCloud);
-      if (pushPlayback) pushPlayback.disabled = !isCloud;
-      const pushCollection = document.querySelector<HTMLInputElement>('#new-push-collection');
-      pushCollection?.closest('label')?.classList.toggle('hidden', !isCloud);
-      if (pushCollection) pushCollection.disabled = !isCloud;
+      const supportsLibrary = ['stremio','nuvio','jellyfin'].includes(type);
+      const supportsFavorites = ['stremio','jellyfin','emby'].includes(type);
+      for (const id of ['new-sync-favorites','new-push-favorites','new-sync-collection','new-push-collection']) {
+        const input = document.getElementById(id) as HTMLInputElement;
+        const enabled = id.endsWith('favorites') ? supportsFavorites : supportsLibrary;
+        input.disabled = !enabled;
+        input.closest('label')?.classList.toggle('hidden', !enabled);
+        const label = input.closest('label')?.querySelector('span');
+        if (label) label.textContent = id.endsWith('favorites') ? (isStremio ? 'Favorites (Love)' : 'Favorites')
+          : type === 'jellyfin' ? 'Library status (private “Library” playlist)' : 'Library status';
+      }
+      pushPlayback?.closest('label')?.classList.toggle('hidden', isArvio);
+      if (pushPlayback) pushPlayback.disabled = isArvio;
       for (const checkbox of [syncRatings, pushRatings]) {
         checkbox?.closest('label')?.classList.toggle('hidden', isCloud);
         if (checkbox) checkbox.disabled = isCloud;
       }
-      const playbackLabel = document.getElementById('new-sync-playback-label');
-      if (playbackLabel) playbackLabel.textContent = isCloud ? 'Playback progress' : 'Playback events';
       const pullHeading = document.getElementById('new-pull-heading');
       const pushHeading = document.getElementById('new-push-heading');
       const providerName = isArvio ? 'ARVIO' : isNuvio ? 'Nuvio' : isStremio ? 'Stremio' : 'Server';
@@ -2454,6 +2453,51 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
     };
     typeSelect?.addEventListener('change', updateTypeFields);
     updateTypeFields();
+    if (typeSelect?.value === 'jellyfin') setJellyfinLoginMode('code');
+
+    quickConnectBtn?.addEventListener('click', async () => {
+      const url = urlInput?.value.trim();
+      if (!requireField(urlInput, 'Server URL')) return;
+      quickConnectBtn.disabled = true;
+      try {
+        const start = await fetch('/api/proxy/auth/jellyfin/quick-connect/start', {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url}),
+        });
+        const started = await start.json();
+        if (!start.ok) throw new Error(started.detail || 'Could not start Quick Connect');
+        quickConnectStatus!.textContent = `Approve code ${started.code} in Jellyfin…`;
+        quickConnectStatus!.classList.remove('hidden');
+        for (let attempt = 0; attempt < 60; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          const poll = await fetch('/api/proxy/auth/jellyfin/quick-connect/poll', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({url, secret: started.secret}),
+          });
+          const result = await poll.json();
+          if (!poll.ok) throw new Error(result.detail || 'Quick Connect polling failed');
+          if (result.expired) throw new Error('The Jellyfin Quick Connect request expired.');
+          if (result.authenticated) {
+            if (!result.token || !result.user_id) throw new Error('Jellyfin did not return a token and User ID. Try Quick Connect again.');
+            jellyfinQuickAuth = { token: result.token, userId: result.user_id, username: result.username };
+            quickConnectStatus!.textContent = `Connected as ${result.username || result.user_id}. Click Add to save.`;
+            quickConnectStatus!.classList.remove('hidden');
+            quickConnectBtn.textContent = 'Connected with Quick Connect';
+            quickConnectBtn.disabled = true;
+            jellyfinTokenTab?.setAttribute('disabled', 'true');
+            showMessage('Jellyfin signed in. Click Add to save the connection.');
+            return;
+          }
+        }
+        throw new Error('Quick Connect timed out.');
+      } catch (e: any) {
+        quickConnectStatus!.textContent = '';
+        quickConnectStatus!.classList.add('hidden');
+        jellyfinQuickAuth = null;
+        jellyfinTokenTab?.removeAttribute('disabled');
+        quickConnectBtn.textContent = 'Connect with Quick Connect';
+        showMessage(errorMessage(e), 'error');
+      } finally { if (!jellyfinQuickAuth) quickConnectBtn.disabled = false; }
+    });
 
     const authenticateNuvio = async () => {
       const type = typeSelect?.value ?? 'nuvio';
@@ -2471,7 +2515,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         const endpoint = isArvio ? '/api/proxy/auth/arvio-login' : '/api/proxy/auth/nuvio-login';
         response = await fetch(endpoint, {
           method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, password, url }),
         });
         data = await response.json();
@@ -2481,7 +2525,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         const testEndpoint = isArvio ? '/api/proxy/auth/test-arvio' : '/api/proxy/auth/test-nuvio';
         const testRes = await fetch(testEndpoint, {
           method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url, token: password, profile_id: selectedProfile || '0' }),
         });
         const testData = await testRes.json();
@@ -2532,7 +2576,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       try {
         const response = await fetch('/api/proxy/auth/stremio/link/start', {
           method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}` },
+          headers: { },
         });
         const link = await response.json();
         if (!response.ok) throw new Error(link.detail || 'Could not create the Stremio link.');
@@ -2556,15 +2600,17 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             }
             const pollResponse = await fetch('/api/proxy/auth/stremio/link/poll', {
               method: 'POST',
-              headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 code: link.code,
                 name,
                 sync_collection: (document.getElementById('new-sync-collection') as HTMLInputElement)?.checked ?? true,
-                sync_watched: (document.getElementById('new-sync-watched') as HTMLInputElement)?.checked ?? true,
+                sync_favorites: !!document.querySelector<HTMLInputElement>('#new-sync-favorites:enabled')?.checked,
+            sync_watched: (document.getElementById('new-sync-watched') as HTMLInputElement)?.checked ?? true,
                 sync_playback: (document.getElementById('new-sync-playback') as HTMLInputElement)?.checked ?? true,
                 push_collection: (document.querySelector<HTMLInputElement>('#new-push-collection'))?.checked ?? false,
-                push_watched: (document.getElementById('new-push-watched') as HTMLInputElement)?.checked ?? false,
+                push_favorites: !!document.querySelector<HTMLInputElement>('#new-push-favorites:enabled')?.checked,
+            push_watched: (document.getElementById('new-push-watched') as HTMLInputElement)?.checked ?? false,
                 push_playback: (document.querySelector<HTMLInputElement>('#new-push-playback'))?.checked ?? false,
               }),
             });
@@ -2604,7 +2650,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       try {
         const startRes = await fetch('/api/proxy/auth/plex/pin/start', {
           method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}` },
+          headers: { },
         });
         const start = await startRes.json();
         if (!startRes.ok) throw new Error(start.detail || 'Could not start the Plex login.');
@@ -2619,7 +2665,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             if (Date.now() >= expiresAt) throw new Error('Plex login expired. Try again.');
             const pollRes = await fetch('/api/proxy/auth/plex/pin/poll', {
               method: 'POST',
-              headers: { 'Authorization': `Bearer ${token}` },
+              headers: { },
             });
             const result = await pollRes.json();
             if (!pollRes.ok) throw new Error(result.detail || 'Plex login failed.');
@@ -2686,10 +2732,19 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             await authenticateNuvio();
             showMessage(`${type === 'arvio' ? 'ARVIO' : 'Nuvio'} connection successful. Select the profile to sync.`);
           } else {
+            if (!requireField(urlInput, 'Server URL')) return;
+            const testToken = type === 'jellyfin' && jellyfinLoginMode === 'code' ? jellyfinQuickAuth?.token || '' : t;
+            const testUserId = type === 'jellyfin' && jellyfinLoginMode === 'code' ? jellyfinQuickAuth?.userId || '' : ui;
+            if (type === 'jellyfin' && jellyfinLoginMode === 'code' && !jellyfinQuickAuth) {
+              showMessage('Connect with Jellyfin Quick Connect before testing.', 'error');
+              return;
+            }
+            if (type !== 'plex' && !(type === 'jellyfin' && jellyfinLoginMode === 'code') && !requireField(type === 'jellyfin' ? tokenInput : document.querySelector<HTMLInputElement>('#new-conn-token'), type === 'jellyfin' ? 'Jellyfin token' : 'Token')) return;
+            if (type !== 'plex' && !(type === 'jellyfin' && jellyfinLoginMode === 'code') && !requireField(type === 'jellyfin' ? userIdInput : document.querySelector<HTMLInputElement>('#new-conn-user-id'), type === 'jellyfin' ? 'Jellyfin User ID' : 'User ID')) return;
             const endpoint = `/api/proxy/auth/test-${type === 'plex' ? 'plex' : type === 'emby' ? 'emby' : 'jellyfin'}`;
             const credentials: Record<string, string> = type === 'plex'
               ? { url: u, token: t }
-              : { url: u, token: t, user_id: ui };
+              : { url: u, token: testToken, user_id: testUserId };
             const res = await postIntegrationCredentials(endpoint, credentials);
             const data = await res.json();
             if (res.ok) showMessage(data.message || 'Connection successful!');
@@ -2714,11 +2769,23 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         let connectionToken = (document.querySelector<HTMLInputElement>('#new-conn-token'))?.value.trim();
         let userId = (document.querySelector<HTMLInputElement>('#new-conn-user-id'))?.value.trim() || null;
         const username = (document.querySelector<HTMLInputElement>('#new-conn-username'))?.value.trim() || null;
+        const nameInput = document.querySelector<HTMLInputElement>('#new-conn-name');
+        if (!requireField(nameInput, 'Name') || !requireField(urlInput, 'Server URL')) return;
+        if (type === 'jellyfin' && jellyfinLoginMode === 'code') {
+          if (!jellyfinQuickAuth) {
+            showMessage('Connect with Jellyfin Quick Connect before adding this connection.', 'error');
+            return;
+          }
+          connectionToken = jellyfinQuickAuth.token;
+          userId = jellyfinQuickAuth.userId;
+        } else if (type === 'jellyfin') {
+          if (!requireField(tokenInput, 'Jellyfin token') || !requireField(userIdInput, 'Jellyfin User ID')) return;
+        }
         if (type === 'nuvio' && (!pendingNuvioRefreshToken || !nuvioProfileSelect?.value)) {
           showMessage(pendingNuvioRefreshToken ? 'Select a Nuvio profile.' : 'Test the Nuvio connection first.', 'error');
           return;
         }
-        if (!name || !u || !connectionToken) {
+        if (!name || !u || (!connectionToken && type !== 'jellyfin')) {
           showMessage(type === 'nuvio' || type === 'arvio' ? `Name, ${type === 'arvio' ? 'ARVIO' : 'Nuvio'} email and password are required.` : 'Name, URL and Token are required.', 'error');
           return;
         }
@@ -2736,12 +2803,14 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
           const body: Record<string, any> = {
             name, type, url: u, token: connectionToken,
             sync_collection: (document.getElementById('new-sync-collection') as HTMLInputElement)?.checked ?? true,
+            sync_favorites: !!document.querySelector<HTMLInputElement>('#new-sync-favorites:enabled')?.checked,
             sync_watched: (document.getElementById('new-sync-watched') as HTMLInputElement)?.checked ?? true,
             sync_ratings: type === 'nuvio' ? false : ((document.getElementById('new-sync-ratings') as HTMLInputElement)?.checked ?? true),
             sync_playback: (document.getElementById('new-sync-playback') as HTMLInputElement)?.checked ?? true,
+            push_favorites: !!document.querySelector<HTMLInputElement>('#new-push-favorites:enabled')?.checked,
             push_watched: (document.getElementById('new-push-watched') as HTMLInputElement)?.checked ?? false,
-            push_collection: type === 'nuvio' && ((document.querySelector<HTMLInputElement>('#new-push-collection'))?.checked ?? false),
-            push_playback: type === 'nuvio' && ((document.querySelector<HTMLInputElement>('#new-push-playback'))?.checked ?? false),
+            push_collection: ((document.querySelector<HTMLInputElement>('#new-push-collection'))?.checked ?? false),
+            push_playback: ((document.querySelector<HTMLInputElement>('#new-push-playback'))?.checked ?? false),
             push_ratings: type === 'nuvio' ? false : ((document.getElementById('new-push-ratings') as HTMLInputElement)?.checked ?? false),
           };
           if (type === 'plex') {
@@ -2758,7 +2827,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
           const res = await fetch('/api/proxy/auth/connections', {
             method: 'POST',
-            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           });
           if (!res.ok) {
@@ -2840,7 +2909,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         try {
           const res = await fetch('/api/proxy/auth/scrobble-connections', {
             method: 'POST',
-            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           });
           if (!res.ok) {
@@ -2862,7 +2931,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
     if (!form) return;
 
     // Plex "Also monitor users" — toggle picker visibility and lazy-load friends
-    async function loadPlexFriends(picker: HTMLElement, token: string) {
+    async function loadPlexFriends(picker: HTMLElement) {
       const connId = picker.getAttribute('data-conn-id');
       const monitored: string[] = JSON.parse(picker.getAttribute('data-monitored') || '[]');
       const list = picker.querySelector('.plex-user-list') as HTMLElement;
@@ -2870,7 +2939,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       list.innerHTML = '<p class="text-xs text-zinc-500 italic">Loading users…</p>';
       try {
         const res = await fetch(`/api/proxy/sync/connection/${connId}/plex-friends`, {
-          headers: { 'Authorization': `Bearer ${token}` },
+          headers: { },
         });
         if (!res.ok) throw new Error('Failed to load users');
         const data = await res.json();
@@ -2881,11 +2950,11 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         list.innerHTML = data.friends.map((f: any) => `
           <label class="flex items-center gap-3 cursor-pointer group">
             <input type="checkbox" class="plex-user-checkbox w-4 h-4 rounded cursor-pointer"
-              data-user-id="${f.watchlist_id}"
+              data-user-id="${esc(String(f.watchlist_id))}"
               ${monitored.includes(f.watchlist_id) ? 'checked' : ''}
             />
             <span class="text-sm text-zinc-300 group-hover:text-zinc-100 transition-colors">
-              ${f.display_name || f.username}
+              ${esc(f.display_name || f.username)}
             </span>
           </label>
         `).join('');
@@ -2903,7 +2972,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       btn.addEventListener('click', () => {
         const open = !picker.classList.contains('hidden') && !picker.inert;
         if (open) void hideCollapsible(picker);
-        else { showCollapsible(picker); loadPlexFriends(picker, token); }
+        else { showCollapsible(picker); loadPlexFriends(picker); }
         btn.setAttribute('aria-expanded', String(!open));
         if (chevron) chevron.style.transform = open ? '' : 'rotate(180deg)';
       });
@@ -2974,7 +3043,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         try {
           const res = await fetch(`/api/proxy/auth/api-key/regenerate`, {
             method: 'POST',
-            headers: { 'Authorization': `Bearer ${token}` },
+            headers: { },
           });
           if (!res.ok) {
             const data = await res.json();
@@ -3006,13 +3075,13 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         try {
           const res = await fetch(`/api/proxy/auth/device/grants/${id}`, {
             method: 'DELETE',
-            headers: { 'Authorization': `Bearer ${token}` },
+            headers: { },
           });
           if (!res.ok) throw new Error();
           row?.remove();
           const list = document.getElementById('device-grants-list');
           if (list && list.querySelectorAll('li[data-grant-id]').length === 0) {
-            list.innerHTML = '<li class="text-sm text-zinc-500 border border-zinc-800 rounded-lg px-4 py-3">No connected apps.</li>';
+            list.innerHTML = '<li class="text-sm text-zinc-500 border border-zinc-800 rounded-lg px-4 py-3">No linked apps or devices.</li>';
           }
           showMessage('Connected app revoked.');
         } catch {
@@ -3071,12 +3140,12 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
   async function loadLastSynced() {
     const appData = document.getElementById('app-data') as HTMLElement | null;
-    const token = appData?.dataset.token ?? '';
-    if (!token) return;
+
+    if (document.getElementById('app-data')?.dataset.authenticated !== 'true') return;
 
     try {
       const res = await fetch('/api/proxy/sync/status', {
-        headers: { 'Authorization': `Bearer ${token}` },
+        headers: { },
       });
       if (!res.ok) return;
       const jobs: any[] = await res.json();
@@ -3112,8 +3181,8 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
   async function loadSyncWarnings() {
     const appData = document.getElementById('app-data') as HTMLElement | null;
-    const token = appData?.dataset.token ?? '';
-    if (!token) return;
+
+    if (document.getElementById('app-data')?.dataset.authenticated !== 'true') return;
 
     try {
       // Remember which warning detail panes are currently open so we can restore them after rebuild
@@ -3123,9 +3192,9 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
       });
 
       const [statusRes, overridesRes, matchedRes] = await Promise.all([
-        fetch('/api/proxy/sync/status', { headers: { 'Authorization': `Bearer ${token}` } }),
-        fetch('/api/proxy/sync/season-overrides', { headers: { 'Authorization': `Bearer ${token}` } }),
-        fetch('/api/proxy/sync/matched-shows', { headers: { 'Authorization': `Bearer ${token}` } }),
+        fetch('/api/proxy/sync/status', { headers: { } }),
+        fetch('/api/proxy/sync/season-overrides', { headers: { } }),
+        fetch('/api/proxy/sync/matched-shows', { headers: { } }),
       ]);
       if (!statusRes.ok) return;
       const jobs: any[] = await statusRes.json();
@@ -3433,7 +3502,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
 
   function setupSeasonRemap() {
     seasonRemap?.stop();
-    seasonRemap = mountSeasonRemap(document.getElementById('app-data')?.dataset.token ?? '', loadSyncWarnings);
+    seasonRemap = mountSeasonRemap(loadSyncWarnings);
   }
 
   function setupConnectionsPage() {

@@ -156,6 +156,7 @@ export interface ShowSeasonOverride {
 export type MediaType = "movie" | "series" | "episode" | "person" | "collection" | "network" | "studio";
 
 export interface UserProfile {
+  can_access_games: boolean;
   id: number;
   email: string;
   username: string;
@@ -170,6 +171,7 @@ export interface UserProfile {
 }
 
 export interface AdminUser {
+  games_access: boolean;
   id: number;
   username: string;
   email: string;
@@ -269,6 +271,7 @@ export interface OidcExchangeResponse {
 export type PrivacyLevel = "public" | "friends_only" | "private";
 
 export interface PersonalDataSelection {
+  games: boolean;
   watched: boolean;
   ratings: boolean;
   collection: boolean;
@@ -282,7 +285,6 @@ export interface PersonalDataSelection {
 
 export interface UserPreferences {
   minimum_movie_runtime?: number;
-  minimum_votes: number;
   excluded_categories?: number[];
   background_url?: string | null;
   profile_color: string;
@@ -325,11 +327,13 @@ export interface UserSettings {
   trakt_connected: boolean | null;
   trakt_sync_watched: boolean | null;
   trakt_sync_ratings: boolean | null;
+  trakt_sync_favorites: boolean | null;
   trakt_sync_lists: boolean | null;
   trakt_sync_dropped: boolean | null;
   trakt_watchlist_split: boolean | null;
   trakt_push_watched: boolean | null;
   trakt_push_ratings: boolean | null;
+  trakt_push_favorites: boolean | null;
   trakt_push_collection: boolean | null;
   trakt_push_dropped: boolean | null;
   trakt_push_lists: boolean | null;
@@ -383,7 +387,7 @@ export interface MediaServerConnection {
   setup_pending?: boolean;
   id: number;
   user_id: number;
-  type: "jellyfin" | "emby" | "plex" | "nuvio" | "stremio" | "arvio";
+  type: "jellyfin" | "emby" | "plex" | "nuvio" | "stremio" | "arvio" | "steam";
   name: string;
   url: string;
   token: string;
@@ -392,12 +396,14 @@ export interface MediaServerConnection {
   sync_collection: boolean;
   sync_watched: boolean;
   sync_ratings: boolean;
+  sync_favorites: boolean;
   sync_playback: boolean;
   libraries_confirmed: boolean;
   push_watched: boolean;
   push_collection: boolean;
   push_playback: boolean;
   push_ratings: boolean;
+  push_favorites: boolean;
   auto_sync_interval: number | null;
   auto_push_interval: number | null;
   watchlist_all_users: boolean;
@@ -635,6 +641,7 @@ export interface ProfileCommentItem {
 }
 
 export interface PublicProfile {
+  background_crop?: {x:number;y:number;zoom:number}|null;
   background_url: string | null;
   profile_color: string;
   id: number;
@@ -663,6 +670,32 @@ export interface PublicProfile {
 }
 
 // API calls
+export type PageContext = {
+  user: UserProfile;
+  settings: PageDisplaySettings;
+  preferences: Record<string, any>;
+  profile: UserPreferences;
+  notifications: import('./notification-store').NotificationSnapshot | null;
+  has_streaming_library?: boolean | null;
+  statistics?: {
+    status_code: 200 | 403 | 404;
+    data: import('./stats-overview-data').OverviewResponse | import('./game-statistics-data').GameStatsResponse | null;
+  };
+  detail?: {status_code: number; data: Record<string, any> | null};
+  overview?: {status_code: number; data: Record<string, any> | null};
+  contributor?: {status_code: number; data: import('./contributor-page-data').ContributorPage | null};
+};
+
+export type PageDisplaySettings = Pick<UserSettings, 'blur_explicit' | 'time_format_24h' |
+  'has_rpdb_key' | 'radarr_customize_on_add' | 'sonarr_customize_on_add'>;
+
+export type ViewerContextResponse = Omit<PageContext, 'profile' | 'preferences' | 'settings'> & {
+  profile: PageContext['profile'] | null;
+  preferences: PageContext['preferences'] | null;
+  settings: PageContext['settings'] | null;
+  viewer_revision?: string | null;
+};
+
 export const api = {
   auth: {
     login: (body: FormData) =>
@@ -681,6 +714,24 @@ export const api = {
       post<{ message: string }>(`/auth/reset-password/${token}`, { new_password }),
     me: (token: string) =>
       get<UserProfile>("/auth/me", undefined, token),
+    pageContext: (token: string, notifications = true, libraryAvailability?: true | string, revision?: string) =>
+      get<ViewerContextResponse>('/auth/page-context', {
+      reuse_viewer: true,
+      viewer_revision: revision,
+      ...(!notifications && {include_notifications:false}),
+      ...(libraryAvailability===true ? {include_library_availability:true} :
+        libraryAvailability ? {library_profile:libraryAvailability} : {}),
+    }, token),
+    statisticsPageContext: (token: string, username: string, params: Record<string, ParamValue>) =>
+      get<ViewerContextResponse>(`/auth/page-context/statistics/${encodeURIComponent(username)}`,
+        {...params, reuse_viewer: true}, token),
+    profileOverviewPageContext: (token: string, username: string, params: Record<string, ParamValue>) =>
+      get<ViewerContextResponse>(`/auth/page-context/profile/${encodeURIComponent(username)}`, params, token),
+    detailPageContext: (token: string, kind: 'title' | 'game', id: number, revision?: string, country?: string, includeRequirements?: boolean) =>
+      get<ViewerContextResponse>(`/auth/page-context/detail/${kind}/${id}`, {viewer_revision: revision, country, include_requirements: includeRequirements}, token),
+    contributorPageContext: (token: string, kind: 'person' | 'studio', key: string, query: URLSearchParams, revision?: string) =>
+      get<ViewerContextResponse>(`/auth/page-context/contributor/${kind}/${encodeURIComponent(key)}`,
+        {...Object.fromEntries(query), viewer_revision: revision}, token),
     devicePending: (userCode: string, token: string) =>
       get<DevicePending>("/auth/device/pending", { user_code: userCode }, token),
     deviceGrants: (token: string) =>
@@ -747,6 +798,8 @@ export const api = {
 
     getTvdb: (tvdbId: number, token?: string) =>
       get<TvdbShow>(`/shows/tvdb/${tvdbId}`, undefined, token),
+    getTvdbRedirectTarget: (tvdbId: number, token?: string) =>
+      get<Pick<TvdbShow, 'title' | 'tmdb_id_cross'>>(`/shows/tvdb/${tvdbId}/redirect-target`, undefined, token),
   },
 
   sync: {
@@ -762,6 +815,8 @@ export const api = {
       get<UserPreferences>("/profile/me", undefined, token),
     getPublic: (userId: number, token?: string) =>
       get<PublicProfile>(`/profile/${userId}`, undefined, token),
+    getRedirectTarget: (userId: number, token?: string) =>
+      get<Pick<PublicProfile, 'username'>>(`/profile/${userId}/redirect-target`, undefined, token),
     publicAccessStatus: () =>
       get<{ enable_logged_out_navigation: boolean; disable_comments: boolean; image_cache_enabled: boolean }>("/profile/public-access-status"),
   },

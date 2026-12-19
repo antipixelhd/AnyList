@@ -999,6 +999,9 @@ async def run_trakt_sync(user_id: int, job_id: int, full_resync: bool = False):
                 reconcile_provider="trakt",
             )
 
+            if getattr(settings, "trakt_sync_favorites", False):
+                from core.favorite_sync import pull_trakt
+                stats["favorites"] = await pull_trakt(db, settings, access_token, api_key)
             if settings.trakt_sync_watched and not history_had_errors:
                 settings.trakt_history_cursor_at = history_end
 
@@ -1240,6 +1243,10 @@ async def _run_trakt_push(user_id: int, job_id: int) -> None:
                 )
                 await db.commit()
                 return
+
+            if getattr(settings, "trakt_push_favorites", False):
+                from core.favorite_sync import seed
+                await seed(db, user_id, "trakt")
 
             all_media_ids: set[int] = set()
             watch_events: list[tuple[int, datetime]] = []

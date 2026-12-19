@@ -75,6 +75,8 @@ def signature(provider: str, settings, conn=None) -> str:
 
 
 async def check_provider_changes(db, *, user_id: int, provider: str, settings, conn=None) -> ChangeCheck:
+    if getattr(conn, "sync_favorites", False) or (provider == "trakt" and getattr(settings, "trakt_sync_favorites", False)):
+        return ChangeCheck(ChangeState.unknown)
     # Providers without complete verified coverage must take the normal path.
     if provider not in {"trakt", "simkl", "mdblist", "stremio", "nuvio"}:
         return ChangeCheck(ChangeState.unknown)

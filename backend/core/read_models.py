@@ -1,0 +1,202 @@
+"""Transactional storage for shared documents derived from local authority."""
+
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import asdict, dataclass
+
+from sqlalchemy import BigInteger, Boolean, String, bindparam, select, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+@dataclass(frozen=True)
+class DocumentKey:
+    namespace: str
+    identity: str
+    variant: str
+    schema_version: int
+
+
+@dataclass(frozen=True, order=True)
+class Source:
+    scope: str
+    source_id: int
+
+
+@dataclass(frozen=True)
+class SourceRevision:
+    revision: int
+    deleted: bool = False
+
+
+@dataclass(frozen=True)
+class Document:
+    payload: dict
+    revision: int
+    stale: bool
+
+
+_OBSERVE = """
+    SELECT keys.scope, keys.source_id, coalesce(source.revision, 0) AS revision,
+           coalesce(source.deleted, false) AS deleted
+    FROM jsonb_to_recordset(:sources) AS keys(scope text, source_id bigint)
+    {join} read_model_source_revisions AS source USING (scope, source_id)
+    ORDER BY keys.scope, keys.source_id
+"""
+_READ_REVISIONS = text(_OBSERVE.format(join='LEFT JOIN')).bindparams(bindparam('sources', type_=JSONB))
+_LOCK_REVISIONS = text(
+    _OBSERVE.format(join='JOIN') + ' FOR SHARE OF source'
+).bindparams(bindparam('sources', type_=JSONB))
+_REGISTER_SOURCES = text("""
+    INSERT INTO read_model_source_revisions (scope, source_id)
+    SELECT scope, source_id
+    FROM jsonb_to_recordset(:sources) AS keys(scope text, source_id bigint)
+    ORDER BY scope, source_id
+    ON CONFLICT (scope, source_id) DO NOTHING
+""").bindparams(bindparam('sources', type_=JSONB))
+_PUBLISH = text("""
+    INSERT INTO read_model_documents (
+        namespace, identity, variant, schema_version, payload, dependencies, stale, deleted
+    )
+    VALUES (:namespace, :identity, :variant, :schema_version, :payload, :dependencies, false, false)
+    ON CONFLICT (namespace, identity, variant, schema_version) DO UPDATE SET
+        revision = read_model_documents.revision + 1,
+        payload = EXCLUDED.payload,
+        dependencies = EXCLUDED.dependencies,
+        stale = false,
+        deleted = false
+    WHERE (read_model_documents.payload, read_model_documents.dependencies)
+       IS DISTINCT FROM (EXCLUDED.payload, EXCLUDED.dependencies)
+       OR read_model_documents.stale
+       OR read_model_documents.deleted
+    RETURNING 1
+""").bindparams(bindparam('payload', type_=JSONB), bindparam('dependencies', type_=JSONB))
+_SYNC_DEPENDENCIES = text("""
+    WITH desired AS (
+        SELECT scope, source_id
+        FROM jsonb_to_recordset(:sources) AS keys(scope text, source_id bigint)
+    ), removed AS (
+        DELETE FROM read_model_document_dependencies AS dep
+        WHERE (dep.namespace, dep.identity, dep.variant, dep.schema_version)
+            = (:namespace, :identity, :variant, :schema_version)
+          AND NOT EXISTS (
+              SELECT 1 FROM desired d
+              WHERE d.scope = dep.scope AND d.source_id = dep.source_id
+          )
+    )
+    INSERT INTO read_model_document_dependencies (
+        scope, source_id, namespace, identity, variant, schema_version
+    )
+    SELECT d.scope, d.source_id, :namespace, :identity, :variant, :schema_version
+    FROM desired d
+    ON CONFLICT (scope, source_id, namespace, identity, variant, schema_version) DO NOTHING
+""").bindparams(bindparam('sources', type_=JSONB))
+_READ_QUERY = """
+    SELECT document.payload, document.revision, document.stale, document.variant{extra}
+    FROM read_model_documents AS document
+    WHERE (document.namespace, document.identity, document.schema_version)
+        = (:namespace, {identity}, :schema_version)
+      AND NOT document.deleted
+"""
+_READ = text(_READ_QUERY.format(identity=':identity', extra='') + ' AND document.variant = :variant')
+_READ_WITH_DEPENDENCIES = text(_READ_QUERY.format(identity=':identity', extra=', document.dependencies') + ' AND document.variant = :variant')
+_READ_VARIANTS = text(_READ_QUERY.format(identity=':identity', extra='') + ' AND NOT document.stale AND document.variant IN :variants').bindparams(
+    bindparam('variants', expanding=True))
+
+
+async def observe_sources(db: AsyncSession, sources: Iterable[Source]) -> dict[Source, SourceRevision]:
+    """Capture each revision before reading the corresponding projection inputs."""
+    keys = [asdict(source) for source in sorted(set(sources))]
+    result = await db.execute(_READ_REVISIONS, {'sources': keys})
+    return {Source(scope, identifier): SourceRevision(revision, deleted)
+            for scope, identifier, revision, deleted in result}
+
+
+async def lock_sources(db: AsyncSession, expected: Mapping[Source, SourceRevision]) -> bool:
+    """Fence a replacement against concurrent source writes until commit."""
+    if not expected:
+        raise ValueError('A shared document requires an authoritative dependency')
+    if any(revision.deleted for revision in expected.values()):
+        return False
+    sources = [asdict(source) for source in sorted(expected)]
+    # Register untouched pre-migration keys so a concurrent writer and
+    # publication always serialize on the same row, even on a first build.
+    await db.execute(_REGISTER_SOURCES, {'sources': sources})
+    current = await db.execute(_LOCK_REVISIONS, {'sources': sources})
+    revisions = {Source(scope, identifier): SourceRevision(revision, deleted)
+                 for scope, identifier, revision, deleted in current}
+    return revisions == expected
+
+
+def encode_dependencies(expected: Mapping[Source, SourceRevision]) -> list[dict]:
+    return [{**asdict(source), 'revision': expected[source].revision} for source in sorted(expected)]
+
+
+async def publish(
+    db: AsyncSession, key: DocumentKey, expected: Mapping[Source, SourceRevision], payload: dict,
+) -> bool:
+    """Stage an atomic replacement. The caller owns commit and transaction retries."""
+    if not await lock_sources(db, expected):
+        return False
+    dependencies = encode_dependencies(expected)
+    params = asdict(key)
+    written = (await db.execute(_PUBLISH, {**params, 'payload': payload, 'dependencies': dependencies})).scalar_one_or_none()
+    if written is not None:
+        sources = [asdict(source) for source in sorted(expected)]
+        await db.execute(_SYNC_DEPENDENCIES, {**params, 'sources': sources})
+    return True
+
+
+async def available_document(
+    db: AsyncSession, key: DocumentKey, *, authorize: Callable[[], Awaitable[None]],
+    enabled: bool, allow_stale: bool = True,
+) -> Document | None:
+    """Check current access before serving shared data or allowing live fallback."""
+    await authorize()
+    if not enabled:
+        return None
+    return await read_document(db, key, allow_stale=allow_stale)
+
+
+async def read_document(db: AsyncSession, key: DocumentKey, *, allow_stale: bool = True) -> Document | None:
+    """Read shared data after access is checked, or from a local builder."""
+    row = (await db.execute(_READ, asdict(key))).one_or_none()
+    if row is None or row.stale and not allow_stale:
+        return None
+    return Document(row.payload, row.revision, row.stale)
+
+
+def current_document(key: DocumentKey, *, include_dependencies: bool = False):
+    """Revision-checked document selectable for readers that co-load local inputs."""
+    types = dict(payload=JSONB, revision=BigInteger, stale=Boolean)
+    if include_dependencies:
+        types['dependencies'] = JSONB
+    query = _READ_WITH_DEPENDENCIES if include_dependencies else _READ
+    # Each document can be a different key in the same outer statement.
+    document = query.bindparams(**asdict(key)).unique_params().columns(**types).subquery()
+    columns = (document.c.payload, document.c.revision, document.c.dependencies) if include_dependencies else (document.c.payload, document.c.revision)
+    return select(*columns).where(document.c.stale.is_(False))
+
+
+def current_profile_document(namespace: str, variant: str, schema_version: int, *,
+                             identity_sql: str = 'CAST(users.id AS text)'):
+    """Join a revision-checked document to a query whose owner is identified by identity_sql."""
+    query = _READ_QUERY.format(identity=identity_sql, extra='')
+    return text(query + ' AND NOT document.stale AND document.variant = :variant').bindparams(
+        namespace=namespace, variant=variant, schema_version=schema_version,
+    ).unique_params().columns(payload=JSONB, revision=BigInteger, stale=Boolean).lateral()
+
+
+async def read_current_variants(db: AsyncSession, namespace: str, identity: str, schema_version: int,
+                                variants: Iterable[str]) -> dict[str, Document]:
+    """Load related current documents after the route has checked access."""
+    rows = await db.execute(_READ_VARIANTS, dict(namespace=namespace, identity=identity,
+        schema_version=schema_version, variants=tuple(variants)))
+    return {row.variant: Document(row.payload, row.revision, row.stale) for row in rows}
+
+
+def current_variants_lateral(namespace: str, identity_sql: str, schema_version: int, variants: Iterable[str]):
+    """Co-load current variants using a trusted SQL expression from the outer query."""
+    query = _READ_QUERY.format(identity=identity_sql, extra='')
+    return text(query + ' AND NOT document.stale AND document.variant IN :variants').bindparams(
+        bindparam('variants', expanding=True, value=tuple(variants)), namespace=namespace, schema_version=schema_version,
+    ).unique_params().columns(payload=JSONB, revision=BigInteger, stale=Boolean, variant=String).lateral()

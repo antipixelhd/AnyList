@@ -13,6 +13,7 @@ import QuickRating from '../components/QuickRating.astro';
 import AttentionPrompt from '../components/AttentionPrompt.astro';
 import PwaRuntime from '../components/PwaRuntime.astro';
 import NavigationRuntime from '../components/NavigationRuntime.astro';
+import LoadingFrames from '../components/LoadingFrames.astro';
 import MotionRuntime from '../components/MotionRuntime.astro';
 import StyledSelectRuntime from '../components/StyledSelectRuntime.astro';
 import ProfileThemeRuntime from '../components/ProfileThemeRuntime.astro';
@@ -25,11 +26,13 @@ import { ClientRouter } from 'astro:transitions';
 import ReloadScrollRestoration from '../components/ReloadScrollRestoration.astro';
 import PrimaryFontPreloads from '../components/PrimaryFontPreloads.astro';
 import SharePreview from '../components/SharePreview.astro';
+import FrontendBuild from '../components/FrontendBuild.astro';
 import { settingsGroups, isSettingsLinkActive } from '../lib/settings-navigation';
+import {viewerProfilePreferences} from '../lib/viewer-profile-preferences';
 
 const { title = 'Settings' } = Astro.props;
 const { user } = Astro.locals;
-const viewerTheme = await viewerProfileTheme(Astro.locals.token);
+const viewerTheme = await viewerProfileTheme(Astro.locals.token,viewerProfilePreferences(Astro.locals));
 const activeColor = viewerTheme.applySiteWide ? viewerTheme.profileColor : undefined;
 const pathname = Astro.url.pathname;
 ---
@@ -41,6 +44,7 @@ const pathname = Astro.url.pathname;
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <ProfileImageFallback />
     <meta name="theme-color" content="#0b1622" />
+    <FrontendBuild />
     <title>{title} · AnyList</title>
     <SharePreview {title} />
     <link rel="icon" type="image/png" href="/favicon-96x96.png" />
@@ -49,24 +53,26 @@ const pathname = Astro.url.pathname;
     <ReloadScrollRestoration />
     <ClientRouter fallback="swap" />
   </head>
-  <body class:list={['tracker', 'settings-app', { 'connections-settings-page': pathname === '/connections' }]} data-cache-user={user?.id ?? 'anonymous'} data-theme-viewer-color={viewerTheme.profileColor} data-theme-site-wide={String(viewerTheme.applySiteWide)} data-theme-active={activeColor ? '' : undefined} style={activeColor ? `--blue: ${activeColor}` : undefined}>
+  <body class:list={['tracker', 'settings-app', { 'connections-settings-page': pathname === '/connections' }]} data-cache-user={user?.id ?? 'anonymous'} data-cache-username={user?.username} data-games-approved={String(user?.can_access_games===true)} data-theme-viewer-color={viewerTheme.profileColor} data-theme-site-wide={String(viewerTheme.applySiteWide)} data-theme-active={activeColor ? '' : undefined} style={activeColor ? `--blue: ${activeColor}` : undefined}>
     <a class="skip-link" href="#settings-content">Skip to settings</a>
     <AppBar />
 
     <div class="settings-shell">
       <header class="settings-heading">
         <h1>Settings</h1>
-        <button type="button" class="settings-menu-toggle" aria-label="Show settings categories" aria-expanded="false" aria-controls="settings-categories"><Icon name="ellipsis" /></button>
+        <button type="button" class="settings-menu-toggle" aria-expanded="false" aria-controls="settings-categories">
+          Categories <Icon name="chevron-down" />
+        </button>
       </header>
       <nav id="settings-categories" class="settings-nav" aria-label="Settings categories">
         {settingsGroups.map(group => <div class="settings-nav-group">
           <p class="settings-nav-heading">{group.label}</p>
           {group.links.map(item => {
             const active = isSettingsLinkActive(item.href, Astro.url);
-            return <a href={item.href} class:list={{ active }} aria-current={active ? 'page' : undefined}>{item.label}</a>;
+            return <a href={item.href} class:list={{ active }} aria-current={active ? 'page' : undefined}><Icon name={item.icon} fixedWidth class="settings-nav-icon" /><span>{item.label}</span></a>;
           })}
         </div>)}
-        {user?.is_admin && <div class="settings-nav-group"><p class="settings-nav-heading">Instance</p><a href="/admin" class:list={{ active: pathname === '/admin' }} aria-current={pathname === '/admin' ? 'page' : undefined}>Administration</a><a href="/admin/data-health" class:list={{ active: pathname === '/admin/data-health' }} aria-current={pathname === '/admin/data-health' ? 'page' : undefined}>Data health</a></div>}
+        {user?.is_admin && <div class="settings-nav-group"><p class="settings-nav-heading">Instance</p><a href="/admin" class:list={{ active: pathname === '/admin' || pathname === '/admin/game-runner' }} aria-current={pathname === '/admin' || pathname === '/admin/game-runner' ? 'page' : undefined}><Icon name="gear" fixedWidth class="settings-nav-icon" /><span>Administration</span></a><a href="/admin/data-health" class:list={{ active: pathname === '/admin/data-health' }} aria-current={pathname === '/admin/data-health' ? 'page' : undefined}><Icon name="circle-check" fixedWidth class="settings-nav-icon" /><span>Data health</span></a></div>}
       </nav>
       <main id="settings-content" class="settings-content" aria-labelledby="settings-category-title">
         <h2 id="settings-category-title" class="settings-category-title">{title}</h2>
@@ -78,6 +84,7 @@ const pathname = Astro.url.pathname;
     <SiteFooter />
     <PwaRuntime />
     <NavigationRuntime />
+      <LoadingFrames />
     <MotionRuntime />
     <StyledSelectRuntime />
     <ProfileThemeRuntime />
@@ -92,18 +99,19 @@ const pathname = Astro.url.pathname;
     const button = document.querySelector<HTMLButtonElement>('.settings-menu-toggle');
     document.querySelector('.settings-shell')?.removeAttribute('data-menu-open');
     button?.setAttribute('aria-expanded', 'false');
-    button?.setAttribute('aria-label', 'Show settings categories');
     if (focus) button?.focus();
   }
   document.addEventListener('click', event => {
     const target = event.target;
     if (!(target instanceof Element)) return;
     const button = target.closest<HTMLButtonElement>('.settings-menu-toggle');
-    if (!button) return;
+    if (!button) {
+      if (!target.closest('#settings-categories') || target.closest('a[href]')) closeCategories();
+      return;
+    }
     const open = button.getAttribute('aria-expanded') !== 'true';
     document.querySelector('.settings-shell')?.toggleAttribute('data-menu-open', open);
     button.setAttribute('aria-expanded', String(open));
-    button.setAttribute('aria-label', `${open ? 'Hide' : 'Show'} settings categories`);
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && document.querySelector('.settings-shell[data-menu-open]')) closeCategories(true);

@@ -9,12 +9,15 @@ const BACKEND = `http://127.0.0.1:${BACKEND_PORT}`;
 // Location would have the browser follow it unchecked. Today the only
 // backend route that redirects here is image serving, straight to TMDB or
 // TheTVDB when the local image cache is disabled or misses.
-const ALLOWED_REDIRECT_HOSTS = new Set(["image.tmdb.org", "artworks.thetvdb.com"]);
+const ALLOWED_REDIRECT_HOSTS = new Set(["image.tmdb.org", "artworks.thetvdb.com", "images.igdb.com", "cdn2.steamgriddb.com", "images.metahub.space"]);
 
 async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Promise<Response> {
   const path = params.path ?? "";
-  const search = new URL(request.url).search;
+  const {search, searchParams} = new URL(request.url);
   const backendUrl = `${BACKEND}/${path}${search}`;
+  const creditWait=request.method==='GET'&&/^tracking\/games\/works\/[1-9]\d*\/credits$/.test(path)
+    &&searchParams.has('revision');
+  const browseWindow = request.method === 'GET' && path === 'tracking/browse' && searchParams.has('window_target');
 
   const forwardHeaders = new Headers();
 
@@ -23,8 +26,8 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
     if (auth) {
       forwardHeaders.set("Authorization", auth);
     } else {
-      // Video elements use query tokens or the session verified by middleware.
-      const tokenQuery = new URL(request.url).searchParams.get("token");
+      // Video elements use query tokens or the session selected by middleware (verified by the backend).
+      const tokenQuery = searchParams.get("token");
       if (tokenQuery) {
         forwardHeaders.set("Authorization", `Bearer ${tokenQuery}`);
       } else {
@@ -50,14 +53,28 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
   if (apiKey) forwardHeaders.set("X-Api-Key", apiKey);
 
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
-  const body = hasBody ? await request.arrayBuffer() : undefined;
+  let body:ArrayBuffer|undefined;
+  const profileUpload=request.method==='POST'&&/^profile\/me\/(avatar|background)$/.test(path);
+  const backloggdUpload=request.method==='POST'&&path==='tracking/games/import/backloggd/preview';
+  if(profileUpload||backloggdUpload){
+    const megabytes=backloggdUpload?5:path.endsWith('/avatar')?3:6;
+    const max=megabytes*1024*1024+(profileUpload?65536:0);
+    const tooLarge=()=>new Response(JSON.stringify({detail:`Maximum upload size is ${megabytes} MB.`}),{status:413,headers:{'Content-Type':'application/json'}});
+    if(Number(request.headers.get('Content-Length')||0)>max)return tooLarge();
+    const reader=request.body?.getReader(),chunks:Uint8Array[]=[];let size=0;
+    if(reader)while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;
+      if(size>max){await reader.cancel();return tooLarge();}chunks.push(part.value);}
+    const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}body=bytes.buffer;
+  }else body=hasBody?await request.arrayBuffer():undefined;
 
+  const forwardCancellation = creditWait || backloggdUpload || browseWindow;
   let res: Response;
   try {
     res = await fetch(backendUrl, {
       method: request.method,
       headers: forwardHeaders,
       body,
+      ...(forwardCancellation ? {signal: request.signal} : {}),
       // Some backend routes (e.g. image serving) 3xx-redirect straight to a
       // third-party host (TMDB) when nothing is locally cached. Following
       // that here would make this dev-server process itself open the
@@ -70,6 +87,7 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
       redirect: "manual",
     });
   } catch (e) {
+    if (forwardCancellation && request.signal.aborted) return new Response(null, {status: 499});
     console.error(`Proxy request to /${path} failed (${e instanceof Error ? e.name : 'unknown error'})`);
     return new Response(null, { status: 502 });
   }
@@ -107,6 +125,15 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
   for (const h of ["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "X-Accel-Buffering"]) {
     const v = res.headers.get(h);
     if (v) responseHeaders.set(h, v);
+  }
+
+  if (path === 'sharing/image' && request.method === 'GET' && res.status === 200 && resCt === 'image/jpeg'
+      && !res.headers.has('Set-Cookie') && !request.headers.has('Cookie') && !request.headers.has('Authorization')
+      && !forwardHeaders.has('Authorization') && !forwardHeaders.has('X-Api-Key')
+      && searchParams.getAll('path').length === 1 && searchParams.getAll('v').length <= 1
+      && [...searchParams.keys()].every(key => key === 'path' || key === 'v')
+      && /^\/(?:title|games)\/[1-9]\d{0,9}\/?$/.test(searchParams.get('path') ?? '')) {
+    responseHeaders.set('Cloudflare-CDN-Cache-Control', 'public, s-maxage=86400');
   }
 
   return new Response(request.method === 'HEAD' ? null : res.body, { status: res.status, headers: responseHeaders });

@@ -1,0 +1,157 @@
+---
+import CalendarDateInput from '../CalendarDateInput.astro';
+import Icon from '../Icon.astro';
+import GameImportLoading from './GameImportLoading.astro';
+import { connectionIconHtml } from '../../lib/connectionIcons';
+---
+<div id="games-connections" data-steam-settings class="steam-settings space-y-3 mt-8">
+  <h2 class="section-headline border-b border-zinc-800 pb-2">Games</h2>
+  <div class="steam-card-shell bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
+    <div class="collapsible-header steam-card-header flex items-center justify-between gap-3 px-4 sm:px-6 py-4 hover:bg-zinc-900/40 cursor-pointer transition-colors select-none" data-target="steam-body">
+      <div class="flex min-w-0 items-center gap-3 sm:gap-4 pointer-events-none">
+        <span class="connection-provider-icon steam-brand-tile" aria-hidden="true"><Fragment set:html={connectionIconHtml('steam')} /></span>
+        <div class="flex min-w-0 flex-col gap-1">
+          <div class="flex items-center flex-wrap gap-x-2 gap-y-1">
+            <span class="font-medium text-zinc-100">Steam</span>
+            <span data-steam-status-badge class="steam-status-pill">Not connected</span>
+          </div>
+          <span data-steam-subtitle class="hidden sm:block text-xs text-zinc-500 truncate">Sync achievements, playtime, and wishlist from your public Steam profile</span>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <div class="flex items-center gap-2" onclick="event.stopPropagation()">
+          <button data-steam-header-connect type="button" class="steam-header-cta text-sm px-3 py-1.5 rounded-lg transition-colors cursor-pointer">Connect</button>
+          <button data-steam-resume type="button" class="steam-header-cta steam-header-cta-primary text-sm px-3 py-1.5 rounded-lg transition-colors cursor-pointer" hidden>Continue import</button>
+          <a data-steam-header-profile href="#" target="_blank" rel="noopener noreferrer" class="steam-header-link text-sm px-3 py-1.5 rounded-lg transition-colors" hidden>Profile <Icon name="external" /></a>
+        </div>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="collapsible-chevron w-4 h-4 text-zinc-500 transition-transform pointer-events-none ml-1 shrink-0">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
+        </svg>
+      </div>
+    </div>
+
+    <div id="steam-body" class="border-t border-zinc-800 hidden">
+      <div data-steam-connections></div>
+      <form data-steam-connect class="steam-connect-form">
+        <div class="grid md:grid-cols-2 gap-8 px-6 py-6">
+          <div class="space-y-4">
+            <div class="space-y-2">
+              <label for="steam-profile-input" class="block text-sm font-medium text-zinc-300">Public Steam profile</label>
+              <input id="steam-profile-input" name="profile" required maxlength="300" autocomplete="off" placeholder="SteamID64, profile URL, or custom name" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" />
+              <div class="steam-format-hints">
+                <span>steamcommunity.com/id/name</span>
+                <span>76561198…</span>
+              </div>
+            </div>
+            <div class="steam-privacy-note">
+              <Icon name="info" />
+              <p>Set <strong>Game details</strong> to <strong>Public</strong> in your <a href="https://steamcommunity.com/my/edit/settings" target="_blank" rel="noopener noreferrer">Steam Privacy Settings <Icon name="external" /></a> so AnyList can scan your library and achievements.</p>
+            </div>
+          </div>
+          <div class="space-y-3">
+            <div class="steam-pref-panel">
+              <p class="steam-pref-heading">Steam → AnyList</p>
+              <div class="steam-switch-list">
+                <label class="setting-switch-row steam-switch-row">
+                  <span><strong>Achievement sync</strong><small>Track unlocked achievements and completion progress.</small></span>
+                  <input type="checkbox" name="achievements" checked />
+                </label>
+                <label class="setting-switch-row steam-switch-row">
+                  <span><strong>Playtime sync</strong><small>Keep total hours played updated automatically.</small></span>
+                  <input type="checkbox" name="playtime" checked />
+                </label>
+                <label class="setting-switch-row steam-switch-row">
+                  <span><strong>Automatically add new games</strong><small>Add newly played Steam games to your library on sync.</small></span>
+                  <input type="checkbox" name="auto-add" />
+                </label>
+                <label class="setting-switch-row steam-switch-row">
+                  <span><strong>Wishlist sync</strong><small>Keep your public Steam wishlist synced to Planning.</small></span>
+                  <input type="checkbox" name="wishlist" />
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="border-t border-zinc-800 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+          <button type="submit" class="steam-primary">Connect &amp; scan library</button>
+          <p data-steam-message role="status" class="steam-message" hidden></p>
+        </div>
+      </form>
+      <p data-steam-connected-message role="status" class="steam-message steam-connected-message" hidden></p>
+    </div>
+  </div>
+  <dialog data-steam-dialog class="steam-workflow" data-layout="list" aria-labelledby="steam-import-heading">
+    <header class="steam-workflow-header">
+      <div><p class="steam-eyebrow">Steam import</p><h2 id="steam-import-heading" tabindex="-1" autofocus>Choose your games</h2></div>
+      <div class="steam-header-actions">
+
+        <button data-steam-later type="button" class="steam-icon-button" aria-label="Close Steam import"><Icon name="close" /></button>
+      </div>
+    </header>
+    <div data-steam-review class="steam-review" hidden>
+      <p data-steam-review-message class="steam-message" role="status" hidden></p>
+      <GameImportLoading label="Loading your Steam library" steam />
+      <div data-steam-picker class="steam-picker" hidden>
+        <div data-steam-controls class="steam-controls">
+          <div data-steam-toolbar class="steam-toolbar">
+            <label class="steam-search"><Icon name="search" /><input data-steam-search type="search" aria-label="Search Steam library" placeholder="Search your library…" autocomplete="off" spellcheck="false" /></label>
+            <label data-steam-default-status-row class="steam-default-status" for="steam-default-status">
+              <span>Default import status</span>
+              <select id="steam-default-status" name="import_status" data-steam-default-status></select>
+            </label>
+          </div>
+          <div class="steam-utility">
+          <div class="steam-view-tabs" role="group" aria-label="Show Steam games">
+            <button data-steam-view-all type="button" aria-pressed="true">All <span data-steam-total></span></button>
+            <button data-steam-view-selected type="button" aria-pressed="false">Selected <span data-steam-selected-total></span></button>
+          </div>
+          <label class="steam-sort"><span class="sr-only">Sort Steam games</span><select data-steam-sort aria-label="Sort Steam games"><option value="playtime">Most played</option><option value="alphabetical">Name A–Z</option><option value="completion">Achievement completion</option></select></label>
+          </div>
+          <div data-steam-rule-row class="steam-rule-row"><details class="steam-selection-rules">
+            <summary><Icon name="sliders" /><span data-steam-rule-label>Auto-select games</span><Icon name="chevron-down" class="steam-disclosure-arrow" /></summary>
+            <div data-steam-rule-content class="steam-rule-content">
+              <p>Match either minimum. Your individual choices take priority.</p>
+              <div class="steam-filters">
+                <label class="steam-threshold"><span><input type="checkbox" data-steam-playtime-enabled checked /> Playtime</span><span><input aria-label="Minimum playtime in minutes" data-steam-minutes type="number" min="0" max="10000000" value="30" /> min</span></label>
+                <label class="steam-threshold"><span><input type="checkbox" data-steam-achievements-enabled checked /> Achievements</span><input aria-label="Minimum achievements" data-steam-achievements type="number" min="0" max="50000" value="1" /></label>
+              </div>
+              <button type="button" data-steam-reset class="steam-text-button">Reset choices</button>
+            </div>
+          </details>
+          <div data-steam-progress-region class="steam-progress" role="status"><span class="steam-spinner" aria-hidden="true"></span><span>Updating achievements</span><span data-steam-progress-label></span><progress data-steam-progress max="1" value="0" aria-label="Loading achievement details"></progress></div>        <div data-steam-layout-toggle class="steam-layout-toggle" role="group" aria-label="Import layout">
+          <button data-steam-layout-grid type="button" class="steam-icon-button" aria-label="Grid view" title="Grid view" aria-pressed="false"><Icon name="grid" /></button>
+          <button data-steam-layout-list type="button" class="steam-icon-button" aria-label="List view" title="List view" aria-pressed="true"><Icon name="list" /></button>
+        </div></div>
+          <p data-steam-results class="sr-only" role="status" aria-live="polite"></p>
+        </div>
+        <div data-steam-layout-bar class="steam-layout-bar" hidden></div>
+        <div data-steam-scroll class="steam-library">
+          <div data-steam-wishlist hidden>
+            <p class="steam-message">Selected wishlist games are added to Planning.</p>
+            <div class="steam-toolbar"><label class="steam-search"><Icon name="search" /><input data-steam-wishlist-search type="search" aria-label="Search Steam wishlist" placeholder="Search your wishlist…" autocomplete="off" /></label></div>
+            <div class="steam-utility"><button type="button" data-steam-wishlist-all class="steam-text-button">Select all</button><button type="button" data-steam-wishlist-none class="steam-text-button">Deselect all</button></div>
+            <p data-steam-wishlist-error role="status" class="steam-message" hidden></p>
+            <button data-steam-wishlist-retry type="button" class="steam-text-button" hidden>Retry wishlist</button>
+            <div data-steam-wishlist-grid class="steam-grid"></div>
+            <p data-steam-wishlist-empty class="steam-message" hidden>Your wishlist is empty.</p>
+            <button data-steam-wishlist-more type="button" class="steam-more steam-text-button" hidden>Show more games</button>
+          </div>
+          <div data-steam-grid class="steam-grid"></div><div data-steam-details class="steam-details" hidden></div><button data-steam-details-more type="button" class="steam-more steam-text-button" hidden>Show more games</button>
+          <div data-steam-empty class="steam-empty" hidden><Icon name="search" /><h3>No games found</h3><p>Try another name.</p><button type="button" data-steam-clear-search class="steam-text-button">Clear search</button></div>
+          <button data-steam-more type="button" class="steam-more steam-text-button" hidden>Show more games</button>
+        </div>
+        <footer class="steam-import-bar">
+          <div>
+            <strong data-steam-selected></strong>
+            <strong class="steam-wishlist-count" data-steam-wishlist-count hidden><span data-steam-wishlist-count-text></span> <span>to play</span></strong>
+          </div>
+          <div class="steam-footer-actions"><button data-steam-back type="button" class="steam-secondary" hidden>Back</button><button data-steam-next type="button" class="steam-primary">Continue <Icon name="arrow-right" /></button><button type="button" data-steam-import class="steam-primary" hidden>Import selected <Icon name="arrow-right" /></button></div>
+        </footer>
+      </div>
+      <button type="button" data-steam-retry class="steam-primary" hidden>Retry loading</button>
+    </div>
+  </dialog>
+  <dialog data-steam-exit-dialog class="steam-exit-dialog" aria-labelledby="steam-exit-heading"><h2 id="steam-exit-heading">Leave Steam import?</h2><p>Your choices can be saved for later.</p><p data-steam-exit-error role="alert" hidden></p><div class="steam-exit-actions"><button data-steam-abort type="button" class="steam-abort">Abort import</button><button data-steam-keep-editing type="button" autofocus class="steam-secondary">Keep editing</button><button data-steam-save-exit type="button" class="steam-primary">Save & close</button></div></dialog>
+  <template data-steam-date-template><CalendarDateInput id="steam-review-date" name="review_date" label="Completion date" /></template>
+</div>
+<script src="../../scripts/steam-settings.ts"></script>

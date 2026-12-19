@@ -15,7 +15,9 @@ export function localizeDateTimes(root: ParentNode) {
     const style = isDateTimeStyle(requested) ? requested : 'date';
     const label = formatDateTime(raw, style) || element.dataset.dateFallback || '';
     const text = `${element.dataset.datePrefix || ''}${label}`;
-    if (element.textContent !== text) element.textContent = text;
+    // Inert panel HTML can contain only a noscript fallback with identical
+    // textContent. It still needs a visible text node before insertion.
+    if (element.textContent !== text || element.firstElementChild?.localName === 'noscript') element.textContent = text;
     if (style === 'time' || style === 'timestamp-date' || style === 'datetime') {
       const exact = formatDateTime(raw, 'datetime');
       if (element.title !== exact) element.title = exact;

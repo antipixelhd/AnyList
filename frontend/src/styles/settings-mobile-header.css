@@ -1,39 +1,54 @@
 @media (max-width: 650px) {
-  .settings-app .settings-shell { margin-top: 0; row-gap: 20px; }
+  .settings-app .settings-shell { margin-top: 0; row-gap: 20px; position: relative; }
 
   .settings-app .settings-heading {
-    position: relative;
     min-height: 56px;
-    padding: 12px 0;
+    gap: 12px;
+    padding: 6px 0;
   }
 
   .settings-app .settings-heading h1 {
     margin: 0;
-    padding-right: 44px;
     font-family: var(--font-body);
     font-size: 2rem;
-    font-weight: 500;
-    line-height: 1.4;
-    pointer-events: none;
+    font-weight: 600;
   }
 
-  .settings-app .settings-menu-toggle {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    padding: 0;
-    justify-items: end;
+  .settings-menu-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 0 6px;
+    border: 0;
     background: transparent;
-    -webkit-tap-highlight-color: transparent;
+    color: var(--text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
   }
 
-  .settings-app .settings-menu-toggle:focus-visible { outline-offset: -2px; }
+  .settings-menu-toggle[aria-expanded="true"] { color: var(--white); }
+  .settings-menu-toggle svg { width: 12px; height: 12px; }
+
+  .settings-shell[data-menu-open] .settings-nav {
+    position: absolute;
+    inset: 56px 16px auto auto;
+    z-index: 30;
+    width: min(320px, calc(100% - 32px));
+    max-height: min(60dvh, 520px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    gap: 14px;
+    padding: 14px 12px;
+    border-radius: 6px;
+    background: var(--panel);
+    box-shadow: 0 10px 28px #0007;
+  }
 
   .settings-app .settings-category-title {
     margin-bottom: 16px;
     font-size: var(--type-panel-size);
-    font-weight: 500;
     line-height: 1.4;
   }
 }

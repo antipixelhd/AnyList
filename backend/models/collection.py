@@ -2,7 +2,7 @@ from typing import TYPE_CHECKING
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, String, UniqueConstraint, func
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -46,6 +46,7 @@ class CollectionFile(Base):
     connection_id      : Mapped[Optional[int]]     = mapped_column(ForeignKey("media_server_connections.id", ondelete="SET NULL"), nullable=True, index=True)
     source             : Mapped[CollectionSource]  = mapped_column(Enum(CollectionSource), nullable=False)
     source_id          : Mapped[Optional[str]]     = mapped_column(String(255))
+    library_member: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     resolution         : Mapped[Optional[str]]     = mapped_column(String(50))
     video_codec        : Mapped[Optional[str]]     = mapped_column(String(50))
     audio_codec        : Mapped[Optional[str]]     = mapped_column(String(50))

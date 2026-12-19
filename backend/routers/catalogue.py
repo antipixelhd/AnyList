@@ -1,8 +1,9 @@
 """Authenticated shared metadata API; admin-only identity corrections/backfills."""
 
+from core.api_roles import reader
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +19,7 @@ from core.catalogue_providers import (
 )
 from core.limiter import limiter
 from db import get_db, AsyncSessionLocal
-from dependencies import get_current_user, require_admin
+from dependencies import get_current_user, get_optional_user, require_admin
 from models.users import User
 from models.catalogue import (
     CatalogueEntity,
@@ -35,10 +36,13 @@ from models.catalogue import (
 )
 from schemas_characters import ScreenCharacterDetail, ScreenCharacterList
 from core.screen_characters import character_detail
+from core.catalogue_detail_reader import authorize_entity, read_media_detail, safe_error
+from core.game_access import require as require_games, allowed as games_allowed
 
 router = APIRouter(prefix="/catalogue", tags=["catalogue"])
-DB = Annotated[AsyncSession, Depends(get_db)]
+DB = Annotated[AsyncSession, Depends(get_db, scope="function")]
 Caller = Annotated[User, Depends(get_current_user)]
+OptionalCaller = Annotated[User | None, Depends(get_optional_user)]
 Admin = Annotated[User, Depends(require_admin)]
 Provider = Literal["tmdb", "tvdb", "igdb", "hardcover", "rawg", "openlibrary"]
 WorkKind = Literal["movie", "series", "game", "book"]
@@ -81,15 +85,6 @@ async def providers(db, user):
     )
 
 
-def safe_error(error):
-    if isinstance(error, catalogue.IdentityConflict):
-        return HTTPException(409, str(error))
-    return HTTPException(
-        422 if error.code in ("unsupported", "invalid_request") else 503,
-        detail={"code": error.code},
-    )
-
-
 @router.get("/providers")
 async def provider_sources(current_user: Caller) -> dict:
     return {"providers": ATTRIBUTION}
@@ -108,6 +103,8 @@ async def search(
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> dict:
     try:
+        if kind == 'game':
+            require_games(current_user)
         provider = provider or ("openlibrary" if kind == "book" else PRIMARY[kind])
         client = await providers(db, current_user)
         rows = await client.search(provider, kind, q, page, limit)
@@ -120,6 +117,8 @@ async def search(
         }
     except ProviderError as e:
         raise safe_error(e) from None
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(503, detail={"code": "unavailable"}) from None
 
@@ -169,6 +168,10 @@ async def resolve(
         mapping = await catalogue.resolve_identity(db, namespace, external_id)
     except catalogue.IdentityConflict as e:
         raise safe_error(e) from None
+    if mapping:
+        entity = await db.get(CatalogueEntity, mapping.entity_id)
+        if entity:
+            await authorize_entity(db, entity, current_user)
     return {"entity_id": mapping.entity_id if mapping else None}
 
 
@@ -183,6 +186,8 @@ async def refresh(
     current_user: Caller,
     edition_page: Annotated[int | None, Query(ge=1, le=10000)] = None,
 ) -> dict:
+    if kind == 'game':
+        require_games(current_user)
     try:
         return await catalogue.refresh_metadata(
             db,
@@ -197,10 +202,12 @@ async def refresh(
 
 
 @router.get("/entities/{entity_id}", response_model=EntityOut)
+@reader
 async def detail(entity_id: int, db: DB, current_user: Caller):
     row = await db.get(CatalogueEntity, entity_id)
     if not row:
         raise HTTPException(404, "Catalogue entity not found")
+    await authorize_entity(db, row, current_user)
     out = EntityOut.model_validate(row)
     if row.kind in ("edition", "release"):
         item = await db.get(
@@ -241,6 +248,10 @@ async def screen_characters(db: DB, current_user: Caller,
     limit: Annotated[int, Query(ge=1, le=100)] = 30):
     if actor_id is None and work_id is None:
         raise HTTPException(422, "Select an actor or media")
+    if work_id is not None:
+        work = await db.get(CatalogueEntity, work_id)
+        if work:
+            await authorize_entity(db, work, current_user)
     query = select(ScreenCharacter.id)
     if actor_id is not None:
         query = query.where(ScreenCharacter.actor_id == actor_id)
@@ -260,15 +271,28 @@ async def screen_character(character_id: Annotated[int, Path(gt=0)], db: DB, cur
 
 
 @router.get("/entities/{entity_id}/details")
-async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_user: Caller) -> dict:
-    from core.media_details import catalogue_title
-    work = await db.get(CatalogueEntity, entity_id)
-    if not work or work.kind not in ('game', 'book'):
-        raise HTTPException(404, "Game or book not found")
-    return await catalogue_title(db, work)
+@reader
+async def media_detail(entity_id: Annotated[int, Path(gt=0)], db: DB, current_user: OptionalCaller, response:Response, background:BackgroundTasks,
+    country:Annotated[str|None,Query(pattern=r'^[A-Za-z]{2}$')]=None, compact_redirect: bool = False,
+    include_requirements: bool = True) -> dict:
+    response.headers['Cache-Control']='private, no-store'
+    return await read_media_detail(db, entity_id, current_user, background, country=country, compact_redirect=compact_redirect,
+                                   include_requirements=include_requirements)
+
+
+@router.get('/entities/{entity_id}/public-details')
+async def public_game_details(entity_id: Annotated[int, Path(gt=0, le=2147483647)], db: DB,
+                              current_user: OptionalCaller, response: Response, include_requirements: bool = False,
+                              country: Annotated[str | None, Query(pattern=r'^[A-Za-z]{2}$')] = None) -> dict:
+    from core.game_public_detail import read
+
+    result = await read(db, entity_id, current_user, include_requirements=include_requirements, country=country)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return result
 
 
 @router.get("/entities/{entity_id}/{section}")
+@reader
 async def related(
     entity_id: int,
     section: Literal[
@@ -287,8 +311,10 @@ async def related(
     page: Annotated[int, Query(ge=1, le=10000)] = 1,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> dict:
-    if not await db.get(CatalogueEntity, entity_id):
+    entity = await db.get(CatalogueEntity, entity_id)
+    if not entity:
         raise HTTPException(404, "Catalogue entity not found")
+    await authorize_entity(db, entity, current_user)
     models = {
         "identities": (
             CatalogueIdentity,
@@ -381,6 +407,12 @@ async def related(
         ),
     }
     model, condition, fields = models[section]
+    if not games_allowed(current_user):
+        if section == 'relationships':
+            permitted = select(CatalogueEntity.id).where(CatalogueEntity.kind.not_in(('game', 'release', 'game_collection')))
+            condition = condition & model.source_id.in_(permitted) & model.target_id.in_(permitted)
+        elif section == 'sources':
+            condition = condition & (model.provider != 'imdb')
     pk = list(model.__table__.primary_key)[0]
     rows = (
         (
@@ -489,11 +521,17 @@ async def prices(
     appid: Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")],
     db: DB,
     current_user: Caller,
-    country: Annotated[str, Query(pattern=r"^[A-Za-z]{2}$")] = "DE",
+    country: Annotated[str|None, Query(pattern=r"^[A-Za-z]{2}$")] = None,
 ) -> dict:
+    entity = await db.get(CatalogueEntity, entity_id)
+    if not entity:
+        raise HTTPException(404, "Catalogue entity not found")
+    await authorize_entity(db, entity, current_user)
     try:
+        from core.game_offers import country as effective_country, loaded_country
+        selected=await effective_country(db,current_user.id,country,saved=loaded_country(current_user))
         return await catalogue.refresh_prices(
-            db, await providers(db, current_user), entity_id, appid, country
+            db, await providers(db, current_user), entity_id, appid, selected['country']
         )
     except (ProviderError, catalogue.IdentityConflict) as e:
         raise safe_error(e) from None

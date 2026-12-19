@@ -7,7 +7,7 @@ import hashlib
 from difflib import SequenceMatcher
 
 from sqlalchemy import Float, func
-from core.result_categories import default_excluded_categories
+from core.result_categories import AWARDS_SHOW, CATEGORY_ALIASES, default_excluded_categories
 from core import tmdb
 
 # A budget-exhausted batch must not impose the same wait on every keystroke.
@@ -20,20 +20,28 @@ async def result_filters(db, viewer):
     """Read all account result filters together; never partition provider caches."""
     from sqlalchemy import select
     from models.profile import UserProfileData
-    defaults = dict(min_runtime=30, excluded_genres=default_excluded_categories())
     if viewer is None:
-        return defaults
+        return result_filter_values(None, None)
     row = (await db.execute(select(UserProfileData.minimum_movie_runtime,
                                   UserProfileData.excluded_categories).where(UserProfileData.user_id == viewer.id))).first()
-    if row is None:
-        return defaults
-    return dict(min_runtime=row.minimum_movie_runtime, excluded_genres=row.excluded_categories or [])
+    return result_filter_values(row.minimum_movie_runtime, row.excluded_categories) if row else result_filter_values(None, None)
 
 
-async def browse_preferences(db, viewer, media_type='movie', surface='popular', *, unfiltered=False):
-    from core.discovery_policy import viewer_policy
-    policy = await viewer_policy(db, viewer, media_type, surface, unfiltered=unfiltered)
-    return {'min_votes': policy.min_votes, 'min_popularity': policy.min_popularity}
+def browse_result_filters(minimum_runtime, excluded_categories, *, surface, unfiltered=False):
+    from core.discovery_policy import BROWSE_MIN_RUNTIME, screen_thresholds
+
+    filters = {'min_runtime': 0, 'excluded_genres': []}
+    if not unfiltered:
+        filters = result_filter_values(minimum_runtime, excluded_categories)
+        if surface != 'search':
+            filters['min_runtime'] = 0 if surface == 'upcoming' else BROWSE_MIN_RUNTIME
+    return {**filters, **screen_thresholds(surface, unfiltered=unfiltered)}
+
+
+def result_filter_values(minimum_runtime, excluded_categories):
+    if minimum_runtime is None:
+        return dict(min_runtime=30, excluded_genres=default_excluded_categories())
+    return dict(min_runtime=minimum_runtime, excluded_genres=excluded_categories or [])
 
 
 def title_runtime(item):
@@ -69,6 +77,9 @@ def known_result_visible(item, media, media_type, *, show_anime, min_runtime=0, 
 async def enrich_search_runtimes(items, known, api_key, *, min_runtime=0, db=None):
     """Fill missing movie runtimes only when needed by saved search policy.
 
+    When supplied, db belongs to the search request: its read transaction is
+    committed before provider I/O. This service is not a write-unit-of-work helper.
+
     Reuse known catalogue metadata first and TMDB's shared request/cache layer.
     Unknown provider runtimes stay unknown; failures do not erase usable data.
     """
@@ -84,14 +95,16 @@ async def enrich_search_runtimes(items, known, api_key, *, min_runtime=0, db=Non
         missing = [str(item['id']) for item in items if title_runtime(item) is None
                    and not (item['id'] in known and (known[item['id']].runtime or title_runtime(known[item['id']].tmdb_data or {})))]
         if missing:
-            snapshots = await db.scalars(select(MetadataSnapshot).where(
+            snapshots = await db.execute(select(MetadataSnapshot.external_id, MetadataSnapshot.payload['runtime']).where(
                 MetadataSnapshot.provider == 'tmdb', MetadataSnapshot.kind == 'movie',
                 MetadataSnapshot.external_id.in_(missing),
                 MetadataSnapshot.expires_at > datetime.now(timezone.utc).replace(tzinfo=None)))
-            runtimes = {row.external_id: title_runtime(row.payload or {}) for row in snapshots}
+            runtimes = {native: title_runtime({'runtime': runtime}) for native, runtime in snapshots}
             for item in items:
                 if title_runtime(item) is None and runtimes.get(str(item['id'])):
                     item['runtime'] = runtimes[str(item['id'])]
+            if any(not runtimes.get(native) for native in missing):
+                await db.commit()
 
     async def load(item):
         if title_runtime(item) is not None:
@@ -150,24 +163,42 @@ def matches_result_filters(item, media_type, *, min_runtime=0, excluded_genres=(
     names = set()
     for genre in item.get('genres') or []:
         if isinstance(genre, dict):
+            if AWARDS_SHOW in excluded_genres and genre.get('slug') == 'awards-show':
+                return False
             ids.add(genre.get('id'))
             genre = genre.get('name')
         if isinstance(genre, str):
             names.add(genre.casefold())
-    return not any(native in ids or GENRES.get(native, '').casefold() in names for native in excluded_genres)
+    return not any(native in ids or any(label.casefold() in names for label in
+                   (GENRES.get(native, ''), *CATEGORY_ALIASES.get(native, ()))) for native in excluded_genres)
 
 
 def apply_result_filters(query, data, media_type, *, min_runtime=0, excluded_genres=(), runtime=None):
     from sqlalchemy import or_
-    from core.browse import GENRES
     if media_type == 'movie' and min_runtime:
         duration = func.nullif(func.coalesce(runtime, data['runtime'].astext.cast(Float)), 0)
         query = query.where(or_(duration.is_(None), duration >= min_runtime))
-    for native in excluded_genres:
-        excluded = or_(data['genre_ids'].contains([native]), data['genres'].contains([{'id': native}]),
-                       data['genres'].contains([GENRES[native]]), data['genres'].contains([{'name': GENRES[native]}]))
-        query = query.where(~func.coalesce(excluded, False))
+    if excluded_genres:
+        # One NULL-safe exclusion preserves missing metadata and avoids multiplying
+        # opaque COALESCE selectivities, which hid bounded ranking index scans.
+        query = query.where(~func.coalesce(category_exclusion(data, excluded_genres), False))
     return query
+
+
+def category_exclusion(data, excluded_genres):
+    from sqlalchemy import or_
+    from core.browse import GENRES
+
+    excluded = []
+    for native in excluded_genres:
+        if native == AWARDS_SHOW:
+            excluded.append(data['genres'].contains([{'slug': 'awards-show'}]))
+        else:
+            excluded.extend((data['genre_ids'].contains([native]), data['genres'].contains([{'id': native}])))
+        for label in (GENRES.get(native), *CATEGORY_ALIASES.get(native, ())):
+            if label:
+                excluded.extend((data['genres'].contains([label]), data['genres'].contains([{'name': label}])))
+    return or_(*excluded)
 
 
 def title_vote_count(item: dict) -> int:
@@ -265,6 +296,10 @@ def search_rank(term: str, item: dict, *, streaming_available: bool = False,
     normalize = lambda value: ' '.join(re.findall(r'\w+', str(value or '').casefold()))
     query = normalize(term)
     names = [normalize(item.get(field)) for field in ('title', 'name', 'original_title', 'original_name')]
+    for alias in item.get('aliases') or ():
+        alias_name = alias.get('name') if isinstance(alias, dict) else alias
+        if alias_name:
+            names.append(normalize(alias_name))
     names = [name for name in names if name]
     if not query or not names:
         return 0.0
@@ -394,3 +429,13 @@ async def enrich_search_evidence(items: list[dict], term: str, media_type: str,
         await asyncio.wait_for(asyncio.gather(*(load(item) for item in candidates)), timeout)
     except TimeoutError:
         pass
+
+
+def title_substring(column, term):
+    """Match literal text. Trigrams cannot narrow a two-character infix."""
+    from sqlalchemy import func
+    from sqlalchemy.dialects.postgresql import array
+    if len(term) == 2:
+        return func.anylist_title_pairs(column).bool_op('@>')(array([func.lower(term)]))
+    escaped = term.replace('!', '!!').replace('%', '!%').replace('_', '!_')
+    return column.ilike(f'%{escaped}%', escape='!')

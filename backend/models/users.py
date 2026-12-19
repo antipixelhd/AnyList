@@ -27,6 +27,10 @@ class User(Base):
     api_key       : Mapped[str]            = mapped_column(String(64), unique=True, nullable=False)
     role          : Mapped[UserRole]       = mapped_column(Enum(UserRole), nullable=False, default=UserRole.user)
     is_admin      : Mapped[bool]           = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    games_access: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    games_approved_by: Mapped[Optional[int]] = mapped_column(ForeignKey('users.id', ondelete='SET NULL', name='fk_users_games_approver'))
+    games_approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+
     email_confirmed : Mapped[bool]           = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     totp_enabled  : Mapped[bool]           = mapped_column(Boolean, nullable=False, default=False)
     totp_secret   : Mapped[Optional[str]]  = mapped_column(String(255))
@@ -39,6 +43,10 @@ class User(Base):
     @property
     def display_name(self) -> str:
         return self.username
+
+    @property
+    def can_access_games(self) -> bool:
+        return self.is_admin or self.games_access
 
     @property
     def has_password(self) -> bool:
@@ -93,6 +101,7 @@ class UserSettings(Base):
     # Trakt inbound sync flags (Trakt → Scrob)
     trakt_sync_watched       : Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     trakt_sync_ratings       : Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    trakt_sync_favorites     : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # Defaults off, like trakt_sync_lists - pulling a dropped show could
     # silently hide something from Next Up/Calendar the user never touched
     # in Scrob, which would be a surprising side effect for existing users.
@@ -104,6 +113,7 @@ class UserSettings(Base):
     # Trakt outbound push flags (Scrob → Trakt)
     trakt_push_watched       : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     trakt_push_ratings       : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    trakt_push_favorites     : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     trakt_push_collection    : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     trakt_push_dropped       : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     trakt_scrobble           : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")

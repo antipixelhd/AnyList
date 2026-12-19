@@ -1,0 +1,32 @@
+---
+import HomeSidebarPanels from '../../components/HomeSidebarPanels.astro';
+import {homePanelRevisions, type HomePanels, type HomeSidebar} from '../../lib/home-sidebar';
+import {sessionCookieName} from '../../lib/session-cookies';
+import {tracker, trackerFailure} from '../../lib/tracker';
+
+export const partial = true;
+
+const headers = {'Cache-Control':'private, no-store', Vary:'Cookie'};
+const token = Astro.cookies.get(sessionCookieName('token'))?.value;
+if (!token) return new Response(null, {status:401, headers});
+
+let panels: HomePanels & {sidebar: HomeSidebar};
+try {
+  // This read validates the current session and projects the viewer's sidebar policy together.
+  panels = await tracker('home/panels?sidebar=true', token);
+} catch (error) {
+  return new Response(null, {status:trackerFailure(error).status, headers});
+}
+const viewer = panels.sidebar;
+const revisions = homePanelRevisions(viewer, panels);
+const [screenRevision, upcomingRevision, gamesRevision, count] = (Astro.request.headers.get('X-AnyList-Home-Sidebar') ?? '').split(':');
+const screen = screenRevision !== revisions.screen;
+const releases = upcomingRevision !== revisions.upcoming;
+const games = gamesRevision !== revisions.games;
+if (!screen && !releases && !games && count === revisions.count) return new Response(null, {status:204, headers});
+for (const [key, value] of Object.entries(headers)) Astro.response.headers.set(key, value);
+---
+<div data-home-sidebar-update data-viewer-id={viewer.viewer_id} data-watching-count={revisions.count}
+  data-screen-revision={revisions.screen} data-upcoming-revision={revisions.upcoming} data-games-revision={revisions.games}>
+  <HomeSidebarPanels {viewer} {panels} {screen} {releases} {games} />
+</div>

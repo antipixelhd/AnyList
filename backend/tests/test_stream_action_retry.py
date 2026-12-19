@@ -9,7 +9,7 @@ os.environ.setdefault(
 )
 from core import scheduler
 
-from core import cloud_actions, stream_actions
+from core import cloud_actions, favorite_sync, stream_actions
 from core import watch_intents
 from core import streaming_library
 
@@ -58,15 +58,18 @@ class StreamActionRetryTests(unittest.IsolatedAsyncioTestCase):
         dispatch = AsyncMock()
         watch_dispatch = AsyncMock()
         cloud_dispatch = AsyncMock()
+        favorite_dispatch = AsyncMock()
         library_dispatch = AsyncMock()
         with patch.object(stream_actions, "dispatch_stream_actions", dispatch), \
              patch.object(watch_intents, "dispatch_watch_intents", watch_dispatch), \
+             patch.object(favorite_sync, "dispatch", favorite_dispatch), \
              patch.object(cloud_actions, "dispatch_cloud_actions", cloud_dispatch), \
              patch.object(streaming_library, "dispatch_pending_library_deliveries", library_dispatch):
             await scheduler._dispatch_pending_stream_actions_once(factory)
 
         self.assertEqual([call.args[1] for call in dispatch.await_args_list], [4, 9])
         self.assertEqual([call.args[1] for call in watch_dispatch.await_args_list], [4, 9])
+        self.assertEqual([call.args[1] for call in favorite_dispatch.await_args_list], [4, 9])
         self.assertEqual([call.args[1] for call in cloud_dispatch.await_args_list], [4, 9])
         self.assertEqual([call.args[1] for call in library_dispatch.await_args_list], [4, 9])
         self.assertIsNot(dispatch.await_args_list[0].args[0], dispatch.await_args_list[1].args[0])
@@ -76,14 +79,17 @@ class StreamActionRetryTests(unittest.IsolatedAsyncioTestCase):
         dispatch = AsyncMock(side_effect=[RuntimeError("remote body"), None])
         watch_dispatch = AsyncMock()
         cloud_dispatch = AsyncMock()
+        favorite_dispatch = AsyncMock()
         library_dispatch = AsyncMock()
         with patch.object(stream_actions, "dispatch_stream_actions", dispatch), \
              patch.object(watch_intents, "dispatch_watch_intents", watch_dispatch), \
+             patch.object(favorite_sync, "dispatch", favorite_dispatch), \
              patch.object(cloud_actions, "dispatch_cloud_actions", cloud_dispatch), \
              patch.object(streaming_library, "dispatch_pending_library_deliveries", library_dispatch):
             await scheduler._dispatch_pending_stream_actions_once(factory)
 
         self.assertEqual([call.args[1] for call in dispatch.await_args_list], [4, 9])
         self.assertEqual([call.args[1] for call in watch_dispatch.await_args_list], [4, 9])
+        self.assertEqual([call.args[1] for call in favorite_dispatch.await_args_list], [4, 9])
         self.assertEqual([call.args[1] for call in cloud_dispatch.await_args_list], [9])
         self.assertEqual([call.args[1] for call in library_dispatch.await_args_list], [4, 9])

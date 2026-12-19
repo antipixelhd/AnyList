@@ -1,0 +1,150 @@
+.mobile-screen-information,
+.media-detail button.mobile-screen-disclosure { display: none; }
+
+@media (min-width: 651px) {
+  .media-detail button[data-mobile-synopsis-only] { display: none; }
+}
+
+@media (max-width: 650px) {
+  .media-detail:is([data-media-kind=movie],[data-media-kind=series]) .lab-overview-grid { gap: 22px; }
+  .media-detail .mobile-screen-information {
+    --mobile-facts-height: 80px;
+    --mobile-airing-height: 24px;
+    display: block;
+    order: -1;
+    min-inline-size: 0;
+    padding-inline: 12px;
+    border-radius: var(--lab-radius);
+    background: var(--panel);
+  }
+  .mobile-screen-information:not(:has(dl > div:not([hidden]), .detail-load-status:not([hidden]))) { display: none; }
+  .mobile-screen-information dl { margin: 0; }
+  .mobile-screen-information [data-screen-facts=airing]:not(:has(> div)),
+  .mobile-screen-information [data-screen-facts=airing] dt,
+  .mobile-screen-facts-strip:not(:has(dl > div:not([hidden]))) { display: none; }
+  .mobile-screen-information [data-screen-facts=airing] dd {
+    margin: 0;
+    padding-block-start: 6px;
+    color: var(--blue);
+    font: 600 14px/18px var(--font-body);
+    overflow-wrap: anywhere;
+  }
+  .mobile-screen-information:not(:has(.mobile-screen-facts dl > div:not([hidden]))) { padding-block-end: 6px; }
+  .mobile-screen-facts-strip {
+    display: flex;
+    align-items: stretch;
+    margin-inline: -12px;
+  }
+  .mobile-screen-facts {
+    flex: 1;
+    min-inline-size: 0;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: none;
+  }
+  .mobile-screen-facts::-webkit-scrollbar { display: none; }
+  .mobile-screen-fact-track {
+    display: flex;
+    align-items: flex-start;
+    inline-size: max-content;
+    min-block-size: var(--mobile-facts-height);
+    gap: 16px;
+    padding: 14px 12px;
+  }
+  .mobile-screen-information:has([data-screen-facts=airing] > div) .mobile-screen-fact-track {
+    min-block-size: calc(var(--mobile-facts-height) - var(--mobile-airing-height));
+    padding-block: 4px;
+  }
+  .mobile-screen-facts dl { display: flex; flex: none; align-items: flex-start; gap: 16px; }
+  .mobile-screen-facts dl:not(:has(> div:not([hidden]))) { display: none; }
+  .mobile-screen-facts dl > div {
+    flex: none;
+    inline-size: max-content;
+  }
+  .mobile-screen-facts dt { color: var(--muted); font: 500 11px/14px var(--font-body); }
+  .mobile-screen-facts dd { margin: 6px 0 0; color: var(--bright); font: 500 13px/16px var(--font-body); white-space: nowrap; }
+  .mobile-screen-facts dd:has(> .media-fact-entry),
+  .mobile-screen-source-links { display: flex; gap: 10px; }
+  .mobile-screen-facts :is([data-detail-fact=Network] dd:has(> .media-fact-entry:nth-child(5)),
+    [data-detail-fact]:not([data-detail-fact=Network]) dd:has(> .media-fact-entry:nth-child(3))) {
+    display: grid;
+    grid-template-rows: repeat(2, auto);
+    grid-auto-flow: column;
+    gap: 0 var(--mobile-fact-column-gap, 12px);
+    margin-block-start: 2px;
+  }
+  .mobile-screen-facts-next:not([hidden]) {
+    display: grid;
+    flex: 0 0 44px;
+    place-items: center;
+    min-block-size: 44px;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+  }
+  .mobile-screen-facts-next:is(:focus-visible,:active) { outline: none; color: var(--blue); }
+  .mobile-screen-facts-next[data-at-end=true] .ui-icon { transform: rotate(180deg); }
+
+  .media-detail:is([data-media-kind=movie],[data-media-kind=series]) {
+    .lab-public-score:not(:has([data-detail-score-status]:not([hidden]))) { display: none; }
+    .lab-public-score > :not([data-detail-score-status]) { display: none; }
+    .lab-people-preview > .lab-section-title { justify-content: flex-start; gap: 14px; }
+    .lab-people-preview .media-cast-toggle { display: none; }
+    .lab-people-preview [data-detail-open-tab] { min-block-size: 44px; }
+    [data-credit-preview] {
+      display: grid;
+      grid-template-columns: none;
+      grid-template-rows: repeat(2, auto);
+      grid-auto-columns: clamp(132px, 45%, 195px);
+      grid-auto-flow: column;
+      gap: 8px;
+      padding-block-end: 4px;
+    }
+    [data-credit-preview]:not(:has(> :nth-child(3))) { grid-template-rows: auto; }
+    [data-credit-preview] > * { min-inline-size: 0; scroll-snap-align: start; }
+    [data-credit-preview] .lab-person { display: flex; align-items: center; gap: 8px; }
+    [data-credit-preview] :is(.media-person-art,.lab-person-initials) { flex: 0 0 40px; }
+    [data-credit-preview] :is(img,.lab-person-initials) { width: 40px; height: 58px; }
+    [data-detail-similar-grid] {
+      display: grid;
+      grid-template-columns: none;
+      grid-auto-columns: clamp(92px, 28%, 138px);
+      grid-auto-flow: column;
+      padding-block-end: 4px;
+    }
+    [data-detail-similar-grid] > * { min-inline-size: 0; scroll-snap-align: start; }
+    .lab-friends { order: 7; }
+    [data-mobile-synopsis-ready]:has([data-biography-toggle][aria-expanded=false]) [data-biography-text] {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 4;
+      overflow: hidden;
+    }
+    [data-mobile-synopsis-ready] [data-synopsis-fits=true] { display: none; }
+  }
+
+  .media-detail:is([data-media-kind=movie],[data-media-kind=series]) :is([data-credit-preview],[data-detail-similar-grid]) {
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scroll-snap-type: inline proximity;
+    scrollbar-width: thin;
+    scrollbar-color: var(--muted) transparent;
+  }
+  :is(.mobile-screen-facts,.media-detail :is([data-credit-preview],[data-detail-similar-grid])):focus-visible {
+    outline: none;
+    background: color-mix(in srgb, var(--panel), var(--blue) 8%);
+  }
+
+  .media-detail[data-mobile-disclosures-ready] .mobile-screen-disclosure {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-block-size: 44px;
+    color: var(--text);
+  }
+  .media-detail[data-mobile-disclosures-ready] [data-game-releases]:has(.mobile-screen-disclosure) .lab-section-title,
+  .media-detail[data-mobile-disclosures-ready] .lab-friends:has(.mobile-screen-disclosure[aria-expanded=false]) .lab-friends-grid,
+  .media-detail[data-mobile-disclosures-ready] .mobile-screen-disclosure[aria-expanded=false] ~ * { display: none; }
+  .media-detail .lab-friends-actions .mobile-screen-disclosure { min-inline-size:44px; justify-content:center; }
+  .media-detail .mobile-screen-disclosure[aria-expanded=true] > .ui-icon { transform: rotate(90deg); }
+}

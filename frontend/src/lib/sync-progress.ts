@@ -14,7 +14,6 @@ type ProgressWidget = keyof typeof colors;
 /** Resolve controls on each update because settings navigation replaces their DOM. */
 export function createSyncProgressRenderer(
   widget: ProgressWidget,
-  token: string,
   onError: (message: string) => void,
 ) {
   return (job: SyncJob | null) => {
@@ -26,6 +25,10 @@ export function createSyncProgressRenderer(
       progress.classList.add("hidden");
       dropzone?.classList.remove("hidden");
       return;
+    }
+    if (isImport && progress.classList.contains("hidden")) {
+      const disclosure = progress.closest("details");
+      if (disclosure && !disclosure.closest("[hidden]")) disclosure.open = true;
     }
     progress.classList.remove("hidden");
     dropzone?.classList.add("hidden");

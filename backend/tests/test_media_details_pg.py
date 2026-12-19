@@ -5,13 +5,13 @@ from unittest.mock import AsyncMock, patch
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 
 import test_statistics_pg as fixture
 from dependencies import get_current_user
 from core.media_details import work_details
 from core.media_images import IMAGE_POLICY_VERSION, BACKGROUND_POLICY_VERSION
-from models import Follow, Media, Show, TrackedEntry, TrackingActivity, User, UserProfileData, WatchEvent
+from models import Follow, GlobalSettings, Media, Show, TrackedEntry, TrackingActivity, User, UserProfileData, WatchEvent
 from models.base import MediaType, PrivacyLevel
 from models.catalogue import (
     BookEdition, CatalogueCredit, CatalogueEntity, CatalogueIdentity,
@@ -22,6 +22,72 @@ from routers.catalogue import router
 
 @unittest.skipUnless(fixture.URL, 'Requires explicit disposable statistics PostgreSQL')
 class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_movie_snapshot_requires_fresh_complete_provider_shape(self):
+        from datetime import timedelta
+
+        from core.game_source_cache import utcnow
+        from core.media_details import tmdb_movie_snapshot
+
+        stamp = utcnow()
+        components = ('credits', 'release_dates')
+        async with self.Session() as db:
+            db.add_all([
+                MetadataSnapshot(provider='tmdb', kind='movie', external_id=str(native),
+                    payload=payload, fetched_at=fetched, expires_at=stamp+timedelta(minutes=10))
+                for native, payload, fetched in (
+                    (51, {'id': 51, 'credits': {}, 'release_dates': {}}, stamp),
+                    (52, {'id': 52, 'credits': {}}, stamp),
+                    (53, {'id': 53, 'credits': {}, 'release_dates': {}}, stamp-timedelta(hours=1)),
+                    (54, {'id': 51, 'credits': {}, 'release_dates': {}}, stamp),
+                )
+            ])
+            await db.commit()
+        movie, remaining = await tmdb_movie_snapshot(self.engine, 51, components, 1800)
+        self.assertEqual(movie['id'], 51)
+        self.assertTrue(0 < remaining <= 600)
+        for native in (52, 53, 54, 55):
+            self.assertIsNone(await tmdb_movie_snapshot(self.engine, native, components, 1800))
+
+    async def test_snapshot_entity_index_migration_round_trip(self):
+        migration=importlib.import_module('migrations.versions.mt083_snapshot_entity')
+        async with self.engine.begin() as conn:
+            def exercise(sync):
+                with Operations.context(MigrationContext.configure(sync)):
+                    migration.downgrade()
+                    migration.upgrade()
+                definition=sync.scalar(text("SELECT indexdef FROM pg_indexes WHERE schemaname=current_schema() AND indexname='ix_catalogue_snapshot_entity'"))
+                self.assertIn('(entity_id)',definition)
+            await conn.run_sync(exercise)
+
+    async def test_shared_snapshot_scope_preserves_sources_behind_newer_jobs(self):
+        from datetime import datetime, timedelta
+        from core.media_details import detail_snapshots
+        async with self.Session() as db:
+            for kind in ('movie','series','game','book'):
+                work=CatalogueEntity(kind=kind,name='Snapshot scope '+kind)
+                other=CatalogueEntity(kind=kind,name='Unrelated '+kind)
+                db.add_all([work,other]);await db.flush()
+                stamp=datetime(2026,1,1)
+                for n in range(8):
+                    db.add(MetadataSnapshot(provider='test',kind='source',external_id=f'{work.id}:{n}',
+                        entity_id=work.id,fetched_at=stamp+timedelta(seconds=n),
+                        payload={'homepage':f'https://example.test/{kind}/{n}','images':{},'budget':0,'revenue':100+n}))
+                for n in range(12):
+                    db.add(MetadataSnapshot(provider='test',kind='auxiliary',external_id=f'{work.id}:job:{n}',
+                        entity_id=work.id,fetched_at=stamp+timedelta(days=1),payload={'raw':'large evidence '*1000}))
+                for excluded in ('game_credit_page','game_binding_review'):
+                    db.add(MetadataSnapshot(provider='test',kind=excluded,external_id=str(work.id),entity_id=work.id,
+                        fetched_at=stamp+timedelta(days=2),payload={'homepage':'https://example.test/excluded'}))
+                db.add(MetadataSnapshot(provider='test',kind='source',external_id=str(other.id),entity_id=other.id,
+                    fetched_at=stamp+timedelta(days=3),payload={'homepage':'https://example.test/unrelated'}))
+                await db.flush()
+                fields=('images','homepage','budget','revenue','url')
+                rows=await detail_snapshots(db,work.id,fields)
+                self.assertEqual([r.homepage for r in rows],[f'https://example.test/{kind}/{n}' for n in range(7,1,-1)])
+                self.assertTrue(all(r.budget==0 and r.images=={} and r.url is None for r in rows))
+                compact=await detail_snapshots(db,work.id,('homepage','url'))
+                self.assertEqual([r.homepage for r in rows],[r.homepage for r in compact])
+
     async def test_title_social_separates_self_and_latest_public_following_milestones(self):
         from datetime import datetime, timedelta
         async with self.Session() as db:
@@ -54,8 +120,9 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
         data = response.json()
         self.assertEqual([card['user_id'] for card in data['activities']], [self.user_id])
         self.assertEqual([card['username'] for card in data['following_activities']], ['social-public'])
-        self.assertEqual(data['following_activities'][0]['payload']['finished_seasons'], [1])
-        self.assertEqual(data['following_activities'][0]['status'], 'watching')
+        self.assertTrue(data['following_activities'][0]['payload']['season_status'])
+        self.assertEqual(data['following_activities'][0]['payload']['season_number'], 1)
+        self.assertEqual(data['following_activities'][0]['status'], 'dropped')
         self.assertTrue(data['activities'][0]['payload']['episodes_watched'])
 
     async def test_preview_is_cached_without_gallery_downloads_and_preserves_existing_data(self):
@@ -271,10 +338,11 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
         self.viewer = None
         with patch('core.settings_store.get_user_tmdb_key',AsyncMock(return_value=None)):
             for path in ('', '/background'):
-                self.assertEqual((await self.client.get(f'/tracking/title/{self.media_id}{path}')).status_code,401)
+                self.assertEqual((await self.client.get(f'/tracking/title/{self.media_id}{path}')).status_code,200)
             async with self.Session() as db:
                 settings=await db.get(GlobalSettings,1);settings.enable_logged_out_navigation=False;await db.commit()
-            self.assertEqual((await self.client.get(f'/tracking/title/{self.media_id}/background')).status_code,401)
+            for path in ('', '/background'):
+                self.assertEqual((await self.client.get(f'/tracking/title/{self.media_id}{path}')).status_code,401)
             await self.login()
             self.assertEqual((await self.client.get(f'/tracking/title/{self.media_id}/background')).status_code,200)
 
@@ -298,7 +366,8 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             media = await db.get(Media, self.media_id)
             media.tmdb_id = 99
-            media.tmdb_data = {'_anylist_images': {'version':IMAGE_POLICY_VERSION, 'posters':['https://example.test/old.jpg']}}
+            media.tmdb_data = {'_anylist_images': {'version':IMAGE_POLICY_VERSION - 1,
+                'posters':['https://example.test/old.jpg'], 'artwork':['https://example.test/scene.jpg']}}
             await db.commit()
         with (patch('core.settings_store.get_user_tmdb_key', AsyncMock(return_value='fixture')),
               patch('core.settings_store.get_user_tvdb_key', AsyncMock(return_value='fixture')),
@@ -308,6 +377,8 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
                 response = await self.client.get(f'/tracking/title/{self.media_id}/images')
                 self.assertEqual(response.status_code, 200)
                 self.assertIn('https://example.test/old.jpg', response.json()['posters'])
+                self.assertEqual(response.json()['artwork'], ['https://example.test/scene.jpg'])
+                self.assertEqual(response.json()['image_status']['state'], 'deferred')
             fetch.assert_awaited_once()
 
     async def test_legacy_image_cache_is_refreshed_even_when_its_expiry_is_in_the_future(self):
@@ -358,7 +429,9 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
         public=(await self.client.get(f'/tracking/title/{media_id}')).json()
         self.assertEqual([episode['watched'] for episode in public['seasons'][0]['episodes']], [False, True])
         self.viewer=None
-        self.assertEqual((await self.client.get(f'/tracking/title/{media_id}')).status_code,401)
+        guest = await self.client.get(f'/tracking/title/{media_id}')
+        self.assertEqual(guest.status_code, 200)
+        self.assertEqual([episode['watched'] for episode in guest.json()['seasons'][0]['episodes']], [False, False])
 
     async def test_individual_episode_edits_use_contiguous_progress_and_preserve_status(self):
         await self.login()
@@ -383,10 +456,16 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(card.payload['episodes_watched'],count)
                     self.assertEqual(card.payload['position_start'],first)
                     self.assertEqual(card.payload['position'],last)
-                    self.assertEqual(card.payload['finished_seasons'],[])
+                    self.assertEqual(card.payload.get('finished_seasons', []),[])
+            # Establish progress before completing all released episodes; initial
+            # historical completion deliberately does not emit a daily activity.
+            first=await self.client.patch(url+str(ids[0]),json={'watched':True})
+            self.assertEqual(first.status_code,200,first.text)
+            self.assertEqual(first.json()['status'],'watching')
+            self.assertEqual(first.json()['progress'],1)
             response=await self.client.patch(url+str(ids[2]),json={'watched':True})
             self.assertEqual(response.status_code,200,response.text)
-            self.assertEqual(response.json()['status'],'completed')
+            self.assertEqual(response.json()['status'],'watching')
             self.assertEqual(response.json()['progress'],3)
             self.assertEqual(response.json()['season_position'],'S1E3')
             await check_activity(3,'S1E1','S1E3')
@@ -400,7 +479,7 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
                     TrackedEntry.user_id==self.user_id,TrackedEntry.media_id==series_id))).progress,3)
             for identifier in ids[:2]:
                 response=await self.client.patch(url+str(identifier),json={'watched':True})
-            self.assertEqual(response.json()['status'],'completed')
+            self.assertEqual(response.json()['status'],'watching')
             self.assertEqual(response.json()['progress'],3)
             await check_activity(3,'S1E1','S1E3')
             response=await self.client.patch(url+str(ids[0]),json={'watched':False})
@@ -409,7 +488,7 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
             await check_activity(3,'S1E1','S1E3')
             response=await self.client.patch(url+str(ids[0]),json={'watched':False,'confirm_rollback':True})
             self.assertEqual(response.status_code,200,response.text)
-            self.assertEqual(response.json()['status'],'completed')
+            self.assertEqual(response.json()['status'],'watching')
             self.assertEqual(response.json()['progress'],0)
             self.assertIsNone(response.json()['season_position'])
             await check_activity(0,None,None)
@@ -484,34 +563,63 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()['entry']['status'], 'completed')
         self.assertEqual(len(response.json()['people']), 1)
 
+    async def test_game_characters_include_unvoiced_roles_and_use_compact_source_completeness(self):
+        from models.catalogue import CharacterAppearance
+        async with self.Session() as db:
+            work=CatalogueEntity(kind='game',name='Unvoiced fixture',attributes={'game_class':'game'})
+            character=CatalogueEntity(kind='character',name='The Knight',image_url='https://images.igdb.com/igdb/image/upload/t_cover_big/knight.jpg')
+            db.add_all([work,character]);await db.flush()
+            db.add(CharacterAppearance(work_id=work.id,character_id=character.id,provider='igdb'))
+            db.add(MetadataSnapshot(provider='igdb',kind='game',external_id='42',entity_id=work.id,
+                coverage={'characters_complete':False},payload={'raw':'CHARACTER_EVIDENCE_SENTINEL '*5000}))
+            await db.commit()
+            data=await work_details(db,work,extras=False)
+            self.assertEqual(data['game_characters'][0]['name'],'The Knight');self.assertEqual(data['game_characters'][0]['performers'],[])
+            self.assertNotIn('game_character_status',data);self.assertNotIn('SENTINEL',str(data))
+            record=await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.entity_id==work.id));record.coverage={'characters_complete':True};await db.commit()
+            self.assertNotIn('game_character_status',await work_details(db,work,extras=False))
+
     async def test_game_details_use_stored_releases_relations_prices_and_safe_artwork(self):
         async with self.Session() as db:
             game = CatalogueEntity(kind='game', name='Fixture game', attributes={
-                'release_date':'2020-01-01', 'artwork':['javascript:alert(1)', 'https://example.test/game.jpg']})
-            other = CatalogueEntity(kind='game', name='Expansion', attributes={})
+                'game_class':'game','release_date':'2020-01-01', 'artwork':['javascript:alert(1)', 'https://example.test/game.jpg']})
+            other = CatalogueEntity(kind='game', name='Expansion', attributes={'game_class':'expansion'})
             release = CatalogueEntity(kind='release', name='PC edition', attributes={})
             db.add_all([game, other, release]); await db.flush()
             db.add(CatalogueIdentity(entity_id=game.id, namespace='steam.app', external_id='123', source='igdb'))
             db.add(GameRelease(entity_id=release.id, work_id=game.id, platform_namespace='igdb.platform',
                 platform_id='6', platform_name='PC', region='Worldwide', release_date='2020-01-01'))
             db.add(CatalogueRelationship(source_id=other.id, target_id=game.id, relation='expansion', provider='igdb'))
+            collection=CatalogueEntity(kind='game_collection',name='Shared game collection')
+            db.add(collection);await db.flush()
+            db.add_all([CatalogueRelationship(source_id=member.id,target_id=collection.id,relation='series_member',provider='igdb')
+                for member in (game,other)])
             db.add(SteamPriceSnapshot(work_id=game.id, steam_app_id='123', country='DE',
                 current={'currency':'EUR','amount':7.99,'amountInt':799}, url='https://store.steampowered.com/app/123/', payload={}))
             db.add(MetadataSnapshot(provider='igdb', kind='game', external_id='99', entity_id=game.id,
                 payload={'url':'javascript:alert(1)'}, coverage={}))
             await db.commit(); game_id, other_id = game.id, other.id
-        self.assertEqual((await self.client.get(f'/catalogue/entities/{game_id}/details')).status_code, 401)
+        self.assertEqual((await self.client.get(f'/catalogue/entities/{game_id}/details')).status_code, 403)
         await self.login()
-        response = await self.client.get(f'/catalogue/entities/{game_id}/details')
+        self.assertEqual((await self.client.get(f'/catalogue/entities/{game_id}/details')).status_code,403)
+        async with self.Session() as db:
+            user=await db.get(User,self.user_id);user.games_access=True
+            await db.commit();self.viewer=user
+        response = await self.client.get(f'/catalogue/entities/{game_id}/details?country=DE')
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        self.assertEqual(data['artwork'], ['https://example.test/game.jpg'])
+        self.assertEqual(data['backdrop'], 'https://example.test/game.jpg')
+        self.assertEqual(data['artwork'], [])
         self.assertEqual(data['releases'][0]['platform'], 'PC')
-        self.assertEqual(data['relations'][0]['url'], f'/games/{other_id}')
-        self.assertTrue(data['relations'][0]['reverse'])
+        # Expansion relationships remain stored but belong to the lazy DLC
+        # tab, rather than a duplicate generic Relations card.
+        self.assertEqual(data['relations'],[])
+        async with self.Session() as db:
+            self.assertIsNotNone(await db.scalar(select(CatalogueRelationship).where(
+                CatalogueRelationship.source_id==other_id,CatalogueRelationship.target_id==game_id)))
         self.assertEqual(data['prices'][0]['country'], 'DE')
         self.assertEqual(data['sources'], [{'name':'Steam','url':'https://store.steampowered.com/app/123/'}])
-        self.assertFalse(data['tracking_available'])
+        self.assertTrue(data['tracking_available'])
 
     async def test_following_ratings_respect_privacy_and_country_falls_back_to_screen_metadata(self):
         async with self.Session() as db:
@@ -559,8 +667,8 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
             book = CatalogueEntity(kind='book', name='Original novel', attributes={})
             movie = CatalogueEntity(kind='movie', name='Similar movie', attributes={'genres':[{'name':'Drama'}, 'Mystery']})
             series = CatalogueEntity(kind='series', name='Related series', attributes={})
-            game = CatalogueEntity(kind='game', name='A game', attributes={})
-            other_game = CatalogueEntity(kind='game', name='Similar game', attributes={})
+            game = CatalogueEntity(kind='game', name='A game', attributes={'game_class':'game'})
+            other_game = CatalogueEntity(kind='game', name='Similar game', attributes={'game_class':'game'})
             db.add_all([book,movie,series,game,other_game]); await db.flush()
             db.add_all([CatalogueIdentity(entity_id=movie.id, namespace='tmdb.movie', external_id='55', source='tmdb'),
                 CatalogueIdentity(entity_id=series.id, namespace='tmdb.series', external_id='66', source='tmdb'),
@@ -576,6 +684,179 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(details['similar'][0]['genres'], ['Drama','Mystery'])
             self.assertEqual((await work_details(db,game))['similar'][0]['url'], f'/games/{other_game.id}')
             self.assertTrue((await work_details(db,book))['relations'][0]['reverse'])
+
+    async def install_related_read_model(self, *, game=False):
+        names = ['mt108_read_model_foundation', 'mt147_read_model_push_invalidation']
+        if game:
+            names += ['mt111_game_detail_sources', 'mt112_game_detail_dlc', 'mt113_game_dlc_cards']
+        names += ['mt114_related_detail_sources', 'mt115_related_vote_sources',
+                  'mt150_read_model_field_scopes']
+
+        def migrate(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                for name in names:
+                    importlib.import_module('migrations.versions.' + name).upgrade()
+
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
+
+    async def test_prepared_screen_relations_apply_current_policy_and_new_local_bindings(self):
+        from core import related_read_model
+        from core.config import settings
+        from models.catalogue import CatalogueLegacyLink
+
+        await self.install_related_read_model()
+        async with self.Session.begin() as db:
+            work = await db.scalar(select(CatalogueLegacyLink.entity_id).where(
+                CatalogueLegacyLink.media_id == self.media_id))
+            targets = [CatalogueEntity(kind='movie', name=f'Recommendation {index:02}',
+                attributes={'runtime': 20 if index < 12 else 100}) for index in range(13)]
+            series = CatalogueEntity(kind='series', name='TVDB spin-off')
+            db.add_all([*targets, series])
+            await db.flush()
+            db.add(CatalogueIdentity(entity_id=series.id, namespace='tvdb.series', external_id='95513', source='tvdb'))
+            db.add(CatalogueRelationship(source_id=work, target_id=series.id, relation='spin_off', provider='tvdb'))
+            db.add_all([CatalogueIdentity(entity_id=target.id, namespace='tmdb.movie', external_id=str(95500 + index),
+                source='tmdb') for index, target in enumerate(targets)])
+            db.add_all([CatalogueRelationship(source_id=work, target_id=target.id, relation='recommendation',
+                provider='tmdb') for target in targets])
+        path = f'/tracking/title/{self.media_id}?episodes=false'
+        with patch.object(settings, 'related_detail_read_model', True):
+            cold = (await self.client.get(path)).raise_for_status().json()
+            self.assertEqual([row['title'] for row in cold['similar']], ['Recommendation 12'])
+            self.assertTrue(cold['relations'][0]['url'].startswith('https://thetvdb.com/'))
+            with patch('core.media_related.screen_related_candidates', side_effect=AssertionError('Warm projection rebuilt')):
+                warm = (await self.client.get(path)).raise_for_status().json()
+                self.assertEqual(warm['similar'], cold['similar'])
+                async with self.Session.begin() as db:
+                    profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.user_id))
+                    profile.minimum_movie_runtime = 0
+                self.assertEqual(len((await self.client.get(path)).raise_for_status().json()['similar']), 12)
+
+            async with self.Session.begin() as db:
+                profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.user_id))
+                profile.minimum_movie_runtime = 30
+                local = Media(title='Recommendation 12', tmdb_id=95512, media_type=MediaType.movie, runtime=100)
+                local_series = Media(title='TVDB spin-off', tvdb_id=95513, media_type=MediaType.series)
+                db.add_all([local, local_series])
+                await db.flush()
+                local_id = local.id
+                series_id = local_series.id
+            async with self.Session() as db:
+                self.assertIsNone(await db.scalar(related_read_model.current(False, self.media_id)))
+            bound = (await self.client.get(path)).raise_for_status().json()
+            self.assertEqual(bound['similar'][0]['url'], f'/title/{local_id}')
+            self.assertEqual(bound['relations'][0]['url'], f'/title/{series_id}')
+            for vote_fields, votes in (({'imdb': {'votes': 350}}, 350), ({'imdb_votes': 420}, 420)):
+                async with self.Session.begin() as db:
+                    for target_id in (local_id, series_id):
+                        (await db.get(Media, target_id)).tmdb_data = vote_fields
+                async with self.Session() as db:
+                    self.assertIsNone(await db.scalar(related_read_model.current(False, self.media_id)))
+                changed = (await self.client.get(path)).raise_for_status().json()
+                self.assertEqual(changed['similar'][0]['vote_count'], votes)
+                self.assertEqual(changed['relations'][0]['vote_count'], votes)
+            async with self.Session.begin() as db:
+                (await db.get(Media, local_id)).adult = True
+            self.assertEqual((await self.client.get(path)).raise_for_status().json()['similar'], [])
+
+    async def test_prepared_relationships_reuse_current_document_without_a_deadline(self):
+        from core import related_read_model
+        from core.config import settings
+        from core.read_models import DocumentKey, Source, observe_sources, publish
+
+        await self.install_related_read_model()
+        async with self.Session.begin() as db:
+            legacy = DocumentKey('screen_related', str(self.media_id), 'detail', 1)
+            revisions = await observe_sources(db, {Source('media', self.media_id)})
+            self.assertTrue(await publish(db, legacy, revisions, {
+                'relations': [], 'similar': [{'type': 'movie', 'title': 'Legacy card', 'url': '/title/900'}],
+                'expires_at': 4102444800,
+            }))
+
+        path = f'/tracking/title/{self.media_id}?episodes=false'
+        with patch.object(settings, 'related_detail_read_model', True):
+            first = (await self.client.get(path)).raise_for_status().json()
+            self.assertEqual(first['similar'], [])
+            async with self.Session.begin() as db:
+                stored = await db.scalar(related_read_model.current(False, self.media_id))
+                self.assertEqual(stored, {'relations': [], 'similar': []})
+                await db.execute(text("""UPDATE read_model_documents
+                    SET payload=jsonb_set(payload,'{expires_at}','1')
+                    WHERE namespace='screen_related' AND identity=:identity AND schema_version=2"""),
+                    {'identity': str(self.media_id)})
+                db.add(CatalogueEntity(kind='game', name='Unrelated new game'))
+            with patch('core.media_related.screen_related_candidates', side_effect=AssertionError('Warm projection rebuilt')), \
+                    patch.object(related_read_model, 'schedule', side_effect=AssertionError('Warm rebuild scheduled')):
+                warm = (await self.client.get(path)).raise_for_status().json()
+                self.assertEqual(warm['similar'], first['similar'])
+                self.assertEqual(warm['relations'], first['relations'])
+
+    async def test_prepared_game_relationships_follow_collection_changes_without_rebuilding_warm(self):
+        from core.config import settings
+        from dependencies import get_optional_user_or_api_key
+
+        await self.install_related_read_model(game=True)
+        async with self.Session.begin() as db:
+            self.viewer.games_access = True
+            (await db.get(User, self.user_id)).games_access = True
+            game, similar, member = [CatalogueEntity(kind='game', name=name, attributes={'game_class': 'game'})
+                                     for name in ('Game', 'Similar game', 'Collection member')]
+            group = CatalogueEntity(kind='game_collection', name='Game collection')
+            anime = CatalogueEntity(kind='series', name='Anime adaptation',
+                                     attributes={'genres': ['Animation'], 'original_language': 'ja'})
+            db.add_all([game, similar, member, group, anime])
+            await db.flush()
+            db.add(CatalogueIdentity(entity_id=anime.id, namespace='tmdb.series', external_id='95222', source='tmdb'))
+            db.add(CatalogueRelationship(source_id=game.id, target_id=anime.id, relation='adaptation', provider='tmdb'))
+            (await db.get(GlobalSettings, 1)).show_anime = False
+            game_id = game.id
+            membership = CatalogueRelationship(source_id=member.id, target_id=group.id,
+                relation='series_member', provider='igdb')
+            recommendation = CatalogueRelationship(source_id=game_id, target_id=similar.id,
+                relation='recommendation', provider='igdb')
+            db.add_all([membership, recommendation, CatalogueRelationship(source_id=game_id, target_id=group.id,
+                relation='series_member', provider='igdb')])
+            await db.flush()
+            membership_id, recommendation_id = membership.id, recommendation.id
+
+        self.app.dependency_overrides[get_optional_user_or_api_key] = lambda: self.viewer
+        path = f'/catalogue/entities/{game_id}/details'
+        with patch.object(settings, 'game_detail_read_model', True), patch.object(settings, 'related_detail_read_model', True):
+            cold = (await self.client.get(path)).raise_for_status().json()
+            self.assertEqual([row['title'] for row in cold['relations']], ['Collection member'])
+            self.assertEqual([row['title'] for row in cold['similar']], ['Similar game'])
+            with patch('core.media_related.catalogue_related', side_effect=AssertionError('Warm projection rebuilt')):
+                warm = (await self.client.get(path)).raise_for_status().json()
+                self.assertEqual((warm['relations'], warm['similar']), (cold['relations'], cold['similar']))
+                async with self.Session.begin() as db:
+                    (await db.get(GlobalSettings, 1)).show_anime = True
+                shown = (await self.client.get(path)).raise_for_status().json()
+                self.assertIn('Anime adaptation', {row['title'] for row in shown['relations']})
+                self.assertNotIn('_anime', str(shown))
+            async with self.Session.begin() as db:
+                (await db.get(GlobalSettings, 1)).show_anime = False
+                await db.execute(delete(CatalogueRelationship).where(CatalogueRelationship.id == membership_id))
+            removed = (await self.client.get(path)).raise_for_status().json()
+            self.assertEqual(removed['relations'], [])
+            self.assertEqual(removed['similar'], cold['similar'])
+            async with self.Session.begin() as db:
+                member = CatalogueEntity(kind='game', name='New collection release', attributes={'game_class': 'game'})
+                db.add(member)
+                await db.flush()
+                replacement = CatalogueRelationship(source_id=member.id, target_id=group.id,
+                    relation='series_member', provider='igdb')
+                db.add(replacement)
+                (await db.get(CatalogueRelationship, recommendation_id)).attributes = {'source_active': False}
+                await db.flush()
+                replacement_id = replacement.id
+            changed = (await self.client.get(path)).raise_for_status().json()
+            self.assertEqual([row['title'] for row in changed['relations']], ['New collection release'])
+            self.assertEqual(changed['similar'], [])
+            async with self.Session.begin() as db:
+                (await db.get(CatalogueRelationship, replacement_id)).attributes = {'source_active': False}
+            after_withdrawal = (await self.client.get(path)).raise_for_status().json()
+            self.assertEqual(after_withdrawal['relations'], [])
 
     async def test_book_series_members_and_author_suggestions_are_separate(self):
         async with self.Session() as db:
@@ -630,7 +911,12 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
                 await db.commit()
             unfiltered = (await self.client.get(f'/tracking/title/{self.media_id}/related')).json()
             self.assertEqual([row['title'] for row in unfiltered['similar']], ['Short movie', 'Documentary', 'Low vote movie', 'Future movie', 'Another movie'])
-            self.assertEqual((await self.client.get(f'/tracking/title/{self.media_id}/related')).status_code,200)
+            for primary, expected in (({'results': None}, unfiltered['similar']), ({'results': []}, [])):
+                async with self.Session.begin() as db:
+                    media = await db.get(Media, self.media_id)
+                    media.tmdb_data = {**media.tmdb_data, 'recommendations': primary}
+                current = (await self.client.get(f'/tracking/title/{self.media_id}/related')).raise_for_status().json()
+                self.assertEqual(current['similar'], expected)
             fetch_collection.assert_awaited_once(); fetch_recommendations.assert_awaited_once()
         async with self.Session() as db:
             self.assertEqual((await db.get(Media,self.media_id)).tmdb_data['protected_fixture'],'keep')

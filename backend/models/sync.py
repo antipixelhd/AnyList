@@ -17,11 +17,12 @@ class SyncStatus(str, enum.Enum):
 
 class SyncJob(Base):
     __tablename__ = "sync_jobs"
-    __table_args__ = (Index(
-        "uq_sync_jobs_active_account_cycle", "user_id", unique=True,
-        postgresql_where=text("job_type = 'pull_cycle' AND status IN ('pending', 'running')"),
-        sqlite_where=text("job_type = 'pull_cycle' AND status IN ('pending', 'running')"),
-    ),)
+    __table_args__ = (
+        Index("uq_sync_jobs_active_account_cycle", "user_id", unique=True,
+              postgresql_where=text("job_type = 'pull_cycle' AND status IN ('pending', 'running')"),
+              sqlite_where=text("job_type = 'pull_cycle' AND status IN ('pending', 'running')")),
+        Index("ix_sync_jobs_failed_user", "user_id", postgresql_where=text("status = 'failed'")),
+    )
 
     id             : Mapped[int]            = mapped_column(Integer, primary_key=True)
     user_id        : Mapped[int]            = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)

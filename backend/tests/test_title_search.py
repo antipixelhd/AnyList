@@ -1,4 +1,5 @@
 """Title intent regressions and the provider work budget; no database is used."""
+import asyncio
 import os
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -7,6 +8,8 @@ os.environ.setdefault('SECRET_KEY', 'title-search-tests')
 os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://test:test@localhost/test')
 
 from core.catalog_search import search_rank
+from core import screen_browse_cache
+from core.tmdb import _TTLCache
 from core.title_search import candidates, MAX_CORRECTIONS
 
 
@@ -57,6 +60,65 @@ class TitleRankingTests(unittest.TestCase):
 
 
 class CandidateBudgetTests(unittest.IsolatedAsyncioTestCase):
+    async def test_normalized_search_reuses_in_flight_work_after_one_caller_abandons(self):
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def provider(*args, **kwargs):
+            started.set()
+            await finish.wait()
+            return {'results': [DOOMSDAY], 'total_pages': 2}
+
+        with patch.object(screen_browse_cache, 'enabled', return_value=True), \
+             patch.object(screen_browse_cache, '_pages', _TTLCache(8)), \
+             patch('core.tmdb.search_movies', AsyncMock(side_effect=provider)) as search:
+            abandoned = asyncio.create_task(candidates('avengers: doom', 'movie', 'key'))
+            await started.wait()
+            retained = asyncio.create_task(candidates('  Avengers: Doom  ', 'movie', 'key'))
+            await asyncio.sleep(0)
+            abandoned.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await abandoned
+            finish.set()
+            _, rows = await retained
+            rows[0]['title'] = 'Edited by one consumer'
+            _, cached = await candidates('avengers: doom', 'movie', 'key')
+            self.assertEqual(cached[0]['title'], DOOMSDAY['title'])
+            self.assertEqual(search.await_count, 1)
+            await candidates('avengers: doom', 'movie', 'key', page=2)
+            await candidates('avengers: doom', 'movie', 'different-key')
+            self.assertEqual(search.await_count, 3)
+
+            started.clear()
+            finish.clear()
+            orphan = asyncio.create_task(candidates('different search', 'movie', 'key'))
+            await started.wait()
+            pending, _ = next(iter(screen_browse_cache._pending.values()))
+            orphan.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await orphan
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+            self.assertFalse(screen_browse_cache._pending)
+
+    async def test_repeat_miss_reuses_completed_search_but_retries_partial_search(self):
+        failures = [RuntimeError('transient correction')]
+
+        async def provider(query, **kwargs):
+            if query == 'mutiny' and failures:
+                raise failures.pop()
+            return {'results': []}
+
+        with patch.object(screen_browse_cache, 'enabled', return_value=True), \
+             patch.object(screen_browse_cache, '_pages', _TTLCache(8)), \
+             patch('core.tmdb.search_movies', AsyncMock(side_effect=provider)) as search:
+            for attempt in range(3):
+                _, rows = await candidates('mutany', 'movie', 'key')
+                self.assertEqual(rows, [])
+                if attempt == 0:
+                    calls = search.await_count
+                self.assertEqual(search.await_count, calls * min(attempt + 1, 2))
+
     async def test_strong_query_uses_one_provider_page_without_metadata_requests(self):
         for kind, row, query, endpoint in (
             ('movie', DOOMSDAY, 'avengers: doom', 'search_movies'),

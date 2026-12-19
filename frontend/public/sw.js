@@ -1,6 +1,6 @@
 // AnyList service worker
 // Strategy:
-//   - Static assets (JS/CSS/fonts/icons): NetworkFirst, cached for offline fallback
+//   - Static assets (JS/CSS/fonts/icons): CacheFirst, since hashed assets are immutable
 //   - TMDB / Proxy images (posters, backdrops, rating posters): bypass service worker (native HTTP cache)
 //   - /api/proxy/*: NetworkOnly — library data must always be fresh
 //   - Navigation (HTML pages): NetworkFirst, offline fallback if all fail
@@ -42,9 +42,13 @@ self.addEventListener('fetch', (event) => {
   // them across a rebuild or serve a stale module as an offline fallback.
   if (url.pathname.startsWith('/node_modules/.vite/') || url.pathname.startsWith('/@vite/') || url.pathname.startsWith('/@id/') || url.pathname.startsWith('/src/')) return;
 
+  // The worker script itself must revalidate so a deployment can activate a
+  // new cache strategy. It is intentionally excluded from the static cache.
+  if (url.pathname === '/sw.js') return;
+
   // Poster/backdrop images (incl. the RPDB rating-poster proxy) use native
   // HTTP caching, not the app-shell cache.
-  if (url.hostname === 'image.tmdb.org' || url.hostname === 'artworks.thetvdb.com' || url.pathname.startsWith('/api/proxy/media/image/') || url.pathname.startsWith('/api/proxy/media/rating-poster/')) {
+  if ((request.destination === 'image' && url.origin !== self.location.origin) || url.hostname === 'image.tmdb.org' || url.hostname === 'artworks.thetvdb.com' || url.pathname.startsWith('/api/proxy/media/image/') || url.pathname.startsWith('/api/proxy/media/rating-poster/')) {
     return; // fall through to browser default (native network/disk cache)
   }
 
@@ -53,17 +57,17 @@ self.addEventListener('fetch', (event) => {
     return; // fall through to browser default (network)
   }
 
-  // Web manifest: NetworkFirst to handle potential auth redirects / CORS correctly
+  // Web manifest: serve from cache first without blocking SPA swaps on a network round-trip.
   if (url.pathname.endsWith('.webmanifest')) {
-    event.respondWith(networkFirstWithOffline(request));
+    event.respondWith(cacheFirstStatic(request, SHELL_CACHE, event));
     return;
   }
 
-  // Static assets (hashed JS/CSS/fonts/icons in /_astro/): network-first so
-  // content is always fresh (avoids stale cache in dev and after deploys).
-  // Cache is kept as an offline fallback only.
+  // Hashed build assets and static fonts/icons are immutable for their URL.
+  // Serve them from the shell cache without putting a cache write on the
+  // critical request path. Development URLs are excluded above.
   if (url.pathname.startsWith('/_astro/') || isStaticAsset(url.pathname)) {
-    event.respondWith(networkFirstWithCache(request, SHELL_CACHE));
+    event.respondWith(cacheFirstStatic(request, SHELL_CACHE, event));
     return;
   }
 
@@ -106,27 +110,23 @@ self.addEventListener('notificationclick', (event) => {
 
 // ── Strategies ────────────────────────────────────────────────────────────────
 
-async function networkFirstWithCache(request, cacheName) {
-  const protocol = new URL(request.url).protocol;
-  if (protocol !== 'http:' && protocol !== 'https:') return fetch(request);
-
+async function cacheFirstStatic(request, cacheName, event) {
+  const cached = await caches.match(request);
+  if (cached) return cached;
   try {
     const response = await fetch(request);
     if (response.ok) {
-      // Keep cache storage best-effort. A quota or cache failure must not
-      // reject the successful network response as an unhandled promise.
-      try {
-        const cache = await caches.open(cacheName);
-        await cache.put(request, response.clone());
-      } catch {
-        // The response can still be used even when it cannot be cached.
-      }
+      // Do not make cache storage part of the response critical path.
+      event.waitUntil(eventCachePut(request, response.clone(), cacheName));
     }
     return response;
   } catch {
-    const cached = await caches.match(request);
-    return cached ?? Response.error();
+    return Response.error();
   }
+}
+
+function eventCachePut(request, response, cacheName) {
+  return caches.open(cacheName).then(cache => cache.put(request, response)).catch(() => {});
 }
 
 async function networkFirstWithOffline(request) {

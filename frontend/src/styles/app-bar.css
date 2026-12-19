@@ -11,6 +11,124 @@ html.appbar-nav-transition-cursor {
   display: inline-grid;
 }
 
+.appbar-browse {
+  --browse-label-inset:16px;
+  position:relative;
+  display:flex;
+  align-items:center;
+}
+.appbar-browse > a { padding-inline:var(--browse-label-inset) 3px; }
+.appbar-browse:has(> button[hidden]) > a { padding-inline-end:16px; }
+.appbar-browse > a:focus-visible { outline:none; color:var(--blue); }
+.appbar-browse:has(> button[aria-expanded=true]) > a:not(:focus-visible) { color:var(--white); }
+.appbar-browse-trigger {
+  display:grid;
+  place-items:center;
+  min-inline-size:26px;
+  min-block-size:32px;
+  padding:0;
+  border:0;
+  background:none;
+  color:inherit;
+  cursor:pointer;
+  font-size:10px;
+}
+.appbar-browse-trigger[hidden] { display:none; }
+.appbar-browse-trigger:is(:hover, :focus-visible, [aria-expanded=true]) { outline:none; color:var(--blue); }
+.appbar-browse-menu {
+  position:absolute;
+  inset-block-start:100%;
+  inset-inline-start:0;
+  inline-size:max-content;
+  padding-block-start:7px;
+  opacity:0;
+  visibility:hidden;
+  pointer-events:none;
+  translate:0 -4px;
+  transition:opacity 140ms ease, translate 160ms ease, visibility 0s linear 160ms;
+}
+.appbar-browse-trigger[aria-expanded=true] + .appbar-browse-menu {
+  opacity:1;
+  visibility:visible;
+  pointer-events:auto;
+  translate:0 0;
+  transition-delay:0s;
+}
+.appbar-browse-categories,
+.appbar-browse-contributors,
+.appbar-browse-shortcuts {
+  margin:0;
+  padding:0;
+  list-style:none;
+}
+.appbar-browse-panel {
+  max-inline-size:calc(100vw - 24px);
+  white-space:normal;
+  border-radius:8px;
+  background:var(--panel);
+  box-shadow:0 6px 20px rgb(3 13 24 / 40%);
+}
+.appbar-browse-categories {
+  display:grid;
+  gap:15px;
+  padding:18px 22px;
+}
+.appbar-browse-contributors:not([hidden]) {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:4px;
+  padding:7px 14px;
+  border-radius:0 0 8px 8px;
+  background:color-mix(in srgb,var(--panel),var(--background,#0b1622) 48%);
+}
+.appbar-browse-contributors a {
+  display:flex;
+  align-items:center;
+  gap:9px;
+  min-block-size:36px;
+  padding-inline:8px;
+  color:var(--muted);
+  font-size:13px;
+  font-weight:650;
+}
+.appbar-browse-contributors a[aria-current=page] { background:var(--field); }
+.appbar-browse-category {
+  --browse-icon-column:20px;
+  --browse-label-gap:12px;
+}
+.appbar-browse-category-link {
+  display:grid;
+  grid-template-columns:var(--browse-icon-column) minmax(0, 1fr);
+  align-items:center;
+  column-gap:var(--browse-label-gap);
+  min-block-size:26px;
+  font-size:16px;
+  font-weight:700;
+}
+.appbar-browse-category-link > .ui-icon {
+  justify-self:start;
+  color:var(--muted);
+  transition:color 140ms ease;
+}
+.appbar-browse-category-link:is(:hover, :focus-visible, [aria-current=page]) > .ui-icon { color:inherit; }
+.appbar-browse-shortcuts {
+  display:flex;
+  flex-wrap:wrap;
+  gap:2px 12px;
+  margin-inline-start:calc(var(--browse-icon-column) + var(--browse-label-gap));
+}
+.appbar-browse-shortcuts a {
+  display:inline-flex;
+  align-items:center;
+  min-block-size:24px;
+  color:var(--muted);
+  font-size:12px;
+  font-weight:600;
+}
+.appbar-browse-menu a { border-radius:4px; }
+.appbar-browse-menu a[aria-current=page] { color:var(--blue); }
+.appbar-browse-menu a:focus-visible { outline:none; background:var(--field); color:var(--white); }
+
 @media (min-width: 651px) {
   /* Mirror the search control around the centered nav without moving the right controls. */
   .tracker .topbar .brand {
@@ -95,8 +213,7 @@ html.appbar-nav-transition-cursor {
     color: #89d3fa;
   }
 
-  .tracker .topbar.appbar-fade-capable.appbar-at-top.appbar-pointer-active:not(.appbar-hidden),
-  .tracker .topbar.appbar-fade-capable.appbar-at-top:not(.appbar-hidden):focus-within {
+  .tracker .topbar.appbar-fade-capable.appbar-at-top:not(.appbar-hidden):is(.appbar-pointer-active, :focus-within) {
     background-color: rgb(20 33 49 / 96%);
     box-shadow: 0 2px 14px rgb(7 17 29 / 24%);
   }
@@ -112,4 +229,5 @@ html.appbar-nav-transition-cursor {
 
 @media (prefers-reduced-motion: reduce) {
   .tracker .topbar { transition: none; }
+  .appbar-browse-menu, .appbar-browse-category-link > .ui-icon { transition:none; }
 }

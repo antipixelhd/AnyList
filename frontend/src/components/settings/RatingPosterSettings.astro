@@ -65,7 +65,7 @@ const { settings } = Astro.props;
 
 
 <script>
-  import { showMessage, errorMessage } from '../../lib/settings-feedback';
+  import { showMessage, errorMessage, showSettingsSaved } from '../../lib/settings-feedback';
   function setup() {
     const form = document.querySelector<HTMLFormElement>('#settings-form');
     const input = document.querySelector<HTMLInputElement>('#rpdb_api_key');
@@ -90,7 +90,7 @@ const { settings } = Astro.props;
         const data = await response.json();
         if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not save poster settings.');
         saved = value;
-        showMessage('Poster settings saved.');
+        showSettingsSaved('Poster settings saved.');
       } catch (error) { showMessage(errorMessage(error), 'error'); }
       finally { saving = false; save.textContent = 'Save key'; update(); }
     });

@@ -4,23 +4,32 @@ These functions read already-loaded values; they do not query or mutate state.
 """
 
 from models.media import Media
+from datetime import datetime
 from core.tracking_rules import effective_score
 from core.movie_financials import movie_financials
 
 
 def is_anime(media: Media) -> bool:
-    data = media.tmdb_data or {}
+    return is_anime_data(media.tmdb_data or {})
+
+
+def media_genres(data):
+    return [g if isinstance(g, str) else g['name'] for g in data.get('genres', []) or []
+        if isinstance(g, str) or (isinstance(g, dict) and isinstance(g.get('name'), str) and g['name'])]
+
+
+def is_anime_data(data) -> bool:
     genres = {
         str(g if isinstance(g, str) else g.get("name", "")).lower()
-        for g in data.get("genres", [])
+        for g in data.get("genres", []) or []
         if isinstance(g, (str, dict))
     }
     countries = {
-        str(value).upper() for value in data.get("origin_country", []) if value
+        str(value).upper() for value in data.get("origin_country", []) or [] if value
     }
     countries.update(
         str(value.get("iso_3166_1", "")).upper()
-        for value in data.get("production_countries", [])
+        for value in data.get("production_countries", []) or []
         if isinstance(value, dict)
     )
     return "animation" in genres and (
@@ -51,7 +60,7 @@ def media_data(media):
         "original_title": media.original_title,
         "runtime": media.runtime or data.get("runtime"),
         **(movie_financials(data) if media.media_type.value == 'movie' else {}),
-        "tmdb_score": media.tmdb_rating,
+        "tmdb_score": media.tmdb_rating or data.get("vote_average") or None,
         "imdb_score": media.imdb_rating,
         "rt_critic_score": media.rt_critic_score,
         "rt_audience_score": media.rt_audience_score,
@@ -79,11 +88,7 @@ def media_data(media):
         "episode_count": data.get("number_of_episodes"),
         "last_air_date": data.get("last_air_date"),
         "release_status": media.status or data.get("status"),
-        "genres": [
-            g if isinstance(g, str) else g["name"]
-            for g in data.get("genres", [])
-            if isinstance(g, str) or (isinstance(g, dict) and g.get("name"))
-        ],
+        "genres": media_genres(data),
         "tmdb_id": media.tmdb_id,
         "tvdb_id": media.tvdb_id,
         "imdb_id": media.imdb_id,
@@ -126,51 +131,71 @@ def entry_data(entry, media, owner=False, *, favorite=None):
     return result
 
 
-def activity_data(rows, *, include_user=False, limit=12):
+def activity_data(rows, *, include_user=False, limit=12, today=None):
+    subjects = {(row[0].user_id, row[1].id): row[1:] for row in rows}
+    cards = group_screen_activity(rows, today=today)[:limit]
+    for card in cards:
+        media, *author = subjects[card['user_id'], card.pop('media_id')]
+        if include_user and author and author[0]:
+            user, profile = author
+            card.update(username=user.username, display_name=(profile.display_name if profile else None) or user.username,
+                        has_avatar=bool(profile and profile.avatar_path))
+        else:
+            card.pop('user_id')
+        card['media'] = media_data(media)
+        if media.media_type.value == 'series':
+            present_season_artwork(card, media)
+    return cards
+
+
+def group_screen_activity(rows, *, today=None):
     """Present fixed-window cards, retaining UTC-day grouping for legacy rows."""
     from core.activity import has_activity_event, merge_activity_payload
     from core.streaming_evidence import streaming_episode_span
+    from core.season_activity import present_series_activity, season_activity_parts
 
     grouped = {}
     for row in rows:
         activity, media = row[0], row[1]
-        user = row[2] if include_user else None
-        profile = row[3] if include_user else None
-        key = (
-            user.id if user else activity.user_id,
-            media.id,
-            (activity.payload or {}).get("window_key")
-            or (activity.payload or {}).get("window_started_at")
-            or activity.created_at.date().isoformat(),
-        )
-        if key not in grouped:
+        details = present_series_activity(activity, media, today=today)
+        window = (details.get('window_key') or details.get('window_started_at')
+                  or activity.created_at.date().isoformat())
+        parts = (season_activity_parts(activity, details) if media.media_type.value == 'series'
+                 else [(details, activity.created_at, None)])
+        for part, created_at, scope in parts:
+            batch = part.get('watch_batch')
+            action_window = f'bulk:{batch}' if batch else f'{window}:{scope}' if scope else window
+            key = (activity.user_id, media.id, action_window)
+            if key in grouped:
+                current = grouped[key]
+                combined = merge_activity_payload(current['payload'], part)
+                combined['series_completed'] = bool(current['payload'].get('series_completed') or part.get('series_completed'))
+                if batch and part.get('completion_batch_date'):
+                    combined['completion_batch_date'] = part['completion_batch_date']
+                current['payload'] = combined
+                continue
             grouped[key] = {
                 "key": f"{key[0]}:{key[1]}:{key[2]}",
-                **(
-                    {
-                        "user_id": user.id,
-                        "username": user.username,
-                        "display_name": (profile.display_name if profile else None) or user.username,
-                        "has_avatar": bool(profile and profile.avatar_path),
-                    }
-                    if user
-                    else {}
-                ),
+                "user_id": activity.user_id,
+                "media_id": media.id,
                 "status": activity.status,
                 "score": activity.score,
-                "payload": dict(activity.payload or {}),
-                "created_at": activity.created_at,
-                "media": media_data(media),
+                "payload": part,
+                "created_at": created_at,
             }
-        else:
-            grouped[key]["payload"] = merge_activity_payload(
-                grouped[key]["payload"], activity.payload
-            )
     for activity in grouped.values():
-        if not activity['payload'].get('position_start'):
-            span = streaming_episode_span(activity['payload'])
+        details = activity['payload']
+        if details.get('completion_batch_date') and activity['created_at'].date().isoformat() != details['completion_batch_date']:
+            activity['created_at'] = datetime.fromisoformat(details['completion_batch_date'])
+        if details.get('watch_batch') and details.get('finished_seasons') and details.get('episodes_watched'):
+            details['bulk_progress'] = True
+        if details.get('series_completed'):
+            activity['status'] = 'completed'
+            details['status_changed'] = True
+        if not details.get('position_start'):
+            span = streaming_episode_span(details)
             if span:
-                activity['payload']['position_start'], activity['payload']['position'] = span
+                details['position_start'], details['position'] = span
         if activity["score"] is None:
             # A known previous score means the rating was cleared. A legacy row
             # with no old or new score cannot establish that an edit occurred.
@@ -179,9 +204,32 @@ def activity_data(rows, *, include_user=False, limit=12):
                 activity["payload"]["rating_changed"] = False
     return [
         item
-        for item in grouped.values()
+        for item in sorted(grouped.values(), key=lambda item: item['created_at'], reverse=True)
         if has_activity_event(item["status"], item["payload"])
-    ][:limit]
+    ]
+
+
+def present_season_artwork(card, media):
+    from core.media_images import tmdb_image_url
+    from core.season_activity import activity_season_number
+
+    details = card['payload']
+    order = details.get('episode_order') or details.get('progress_order')
+    if order not in (None, 'tmdb:aired'):
+        return  # Native season artwork doesn't describe an alternate grouping.
+    seasons = {season['season_number']: season for season in (media.tmdb_data or {}).get('seasons') or []
+               if isinstance(season, dict) and (season.get('season_number') or 0) > 0}
+    names = {str(number): name for number, season in seasons.items()
+             if (name := (season.get('name') or '').strip()) and name != f'Season {number}'}
+    if names:
+        details['season_names'] = names
+    position = activity_season_number(details.get('position'))
+    numbers = (details.get('finished_seasons') or [int(number) for number in details.get('season_ratings') or {}]
+               or [details.get('progress_season') or details.get('season_number') or (position[0] if position else 0)])
+    for number in sorted(numbers, reverse=True):
+        if poster := tmdb_image_url(seasons.get(number, {}).get('poster_path')):
+            card['media']['poster'] = poster
+            break
 
 
 def following_title_activity(rows, media, *, today=None, limit=30):
@@ -201,12 +249,12 @@ def following_title_activity(rows, media, *, today=None, limit=30):
             activity.status in ('completed', 'dropped', 'paused', 'planning')
             or (activity.status == 'watching' and details.get('started_watching') is True)
         )
-        if not status_event and not details.get('finished_seasons'):
+        if not status_event and not details.get('finished_seasons') and not details.get('season_rating_group'):
             continue
         candidates.append((activity, user, profile))
     ordered = sorted(candidates, key=lambda row: (row[0].created_at, row[0].id), reverse=True)
     cards = activity_data([(activity, media, user, profile) for activity, user, profile in ordered],
-                          include_user=True, limit=len(ordered))
+                          include_user=True, limit=len(ordered), today=today)
     by_user = {}
     for card in cards:
         details = card['payload']
@@ -229,10 +277,16 @@ def following_title_activity(rows, media, *, today=None, limit=30):
             choices.setdefault('status', card)
         if details.get('finished_seasons'):
             choices.setdefault('season', card)
+        if details.get('season_rating_group'):
+            choices.setdefault('rating', card)
     result = []
     for choices in by_user.values():
         status = choices.get('status')
         card = status if status and status['status'] == 'completed' else choices.get('season') or status
+        seasonal = [candidate for candidate in (status, choices.get('rating')) if candidate and
+                    (candidate['payload'].get('season_status') or candidate['payload'].get('season_rating_group'))]
+        if seasonal:
+            card = max([candidate for candidate in [card, *seasonal] if candidate], key=lambda candidate:candidate['created_at'])
         if card is None:
             continue
         if card is choices.get('season') and not (card['status'] == 'completed' and card['payload'].get('status_changed')):

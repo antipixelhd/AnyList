@@ -1,4 +1,65 @@
 /* Browse keeps the search compact while the default view leads with trending titles. */
+[data-game-only][hidden],.editor [hidden]{display:none!important}
+.editor .game-first-completion [data-game-first-input]>.score-stepper{margin-top:6px}
+.editor .game-first-reading{display:flex;align-items:center;width:100%;min-block-size:42px;margin:6px 0 0;padding:0 12px;border:0;background:none;color:var(--muted);font-size:var(--type-control-size);font-variant-numeric:tabular-nums}
+.editor input.game-first-reading{color:var(--text)}
+.editor input.game-first-reading:focus{outline:none;color:var(--bright)}
+.game-achievement-editor,.game-achievement-controls{display:grid;gap:12px}
+.editor .game-achievement-editor{align-content:start;gap:0;min-width:0}
+.game-achievement-heading{display:flex;align-items:center;gap:12px}
+.editor .game-achievement-toggle{display:flex;align-items:center;gap:10px;flex:1;min-width:0;min-block-size:44px;padding:0;border:0;background:none;color:var(--muted);font:inherit;font-size:var(--type-label-size);text-align:start;cursor:pointer}
+.game-achievement-summary{margin-inline-start:auto;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
+.game-achievement-toggle[aria-expanded=true] .game-achievement-summary{visibility:hidden}
+.game-achievement-toggle :is(.ui-icon,.ui-icon-svg){width:12px;height:12px;flex:none}
+.game-achievement-toggle[aria-expanded=true] :is(.ui-icon,.ui-icon-svg){rotate:180deg}
+.editor .game-achievement-toggle:is(:hover,:focus-visible){outline:none;color:var(--blue)}
+.editor .game-achievement-toggle:focus-visible>span:first-child{text-decoration:underline}
+.editor [data-game-achievement-controls]{padding-top:6px}
+.editor-field-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:28px}
+.editor-field-heading>span{font-size:var(--type-label-size);color:var(--muted)}
+.editor .editor-field-heading .editor-field-label{margin:0}
+.editor .editor-category-info{display:inline-flex;align-items:center;justify-content:center;flex:none;width:1em;height:1em;padding:0;border:0;background:transparent;color:var(--muted);font:inherit;font-size:var(--type-label-size);cursor:pointer}
+.editor .editor-category-info :is(.ui-icon,.ui-icon-svg){width:1em;height:1em}
+.editor .editor-category-info:is(:hover,:focus-visible){color:var(--blue);background:transparent;outline:none}
+.editor .game-value-button{padding:4px 0;min-height:28px;background:transparent;color:var(--blue);border:0;font:inherit;font-size:var(--type-control-size);cursor:pointer;transition:color .15s}
+.editor .game-value-button:hover,.editor .game-value-button:focus-visible{color:var(--bright)}
+.game-achievement-controls{grid-template-columns:minmax(0,280px) minmax(0,190px);align-items:center}
+.game-achievement-value{display:flex;align-items:center;gap:10px;min-width:0;font-variant-numeric:tabular-nums}
+.game-achievement-value .score-stepper{flex:1;min-width:0}
+.editor .game-achievement-value input{width:100%;text-align:right}
+.game-achievement-value>[data-game-achievement-maximum]{flex:none;color:var(--muted);white-space:nowrap;font-size:var(--type-control-size)}
+.game-achievement-controls [data-game-achievement-mode-field]{min-width:0}
+.editor .game-achievement-value>.score-stepper,.editor [data-game-achievement-mode-field] .editor-status-trigger{margin-top:0}
+.game-achievement-controls:has(>[data-game-achievement-mode-field][hidden]){grid-template-columns:minmax(0,190px)}
+.game-achievement-controls:has(>[data-game-achievement-mode-field][hidden]) .game-achievement-value{grid-column:1}
+.game-achievement-controls [data-game-targeted]{grid-column:1 / -1;min-width:0}
+.game-achievement-controls:has(>[data-game-targeted]:not([hidden])){grid-template-columns:minmax(0,1fr) minmax(0,190px)}
+.game-achievement-controls>[data-game-achievement-remove]{grid-column:1 / -1;justify-self:start;color:var(--muted)}
+.game-achievement-guidance{margin:0 0 12px;color:var(--muted)}
+.game-achievement-options{display:grid;gap:8px;max-height:320px;overflow:auto}
+.editor .game-achievement-option{display:flex;align-items:center;gap:12px;min-height:56px;padding:8px;background:var(--field);border-radius:4px;cursor:pointer}
+.editor .game-achievement-option input{width:18px;height:18px;min-height:0;margin:0;padding:0;accent-color:var(--blue);flex:none}
+.game-achievement-option img{width:40px;height:40px;border-radius:3px;flex:none}
+.game-achievement-option>span{display:grid;gap:3px;flex:1}
+.game-achievement-option strong{font-weight:500;color:var(--text)}
+.game-achievement-option small{font-size:var(--type-caption-size);color:var(--muted)}
+.game-base-link{display:flex;align-items:center;gap:14px;margin:0 0 24px;padding:14px 0;color:var(--muted)}
+.game-base-link strong{flex:1;color:var(--bright);font-weight:500}
+.game-base-link:hover{color:var(--blue)}
+.game-tracking-progress{display:grid;gap:8px;margin-top:16px;color:var(--muted);font-size:var(--type-label-size)}
+.game-tracking-progress p{display:flex;justify-content:space-between;gap:16px;margin:0}
+.game-tracking-progress strong{font-weight:500;color:var(--text)}
+.editor [data-game-only] input::-webkit-outer-spin-button,.editor [data-game-only] input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.editor [data-game-only] input[type=number]{-moz-appearance:textfield}
+@media(prefers-reduced-motion:no-preference){.game-achievement-toggle :is(.ui-icon,.ui-icon-svg){transition:rotate .16s ease}}
+@media(max-width:650px){
+  .game-achievement-option small{max-width:64px;text-align:right}
+  .game-base-link{flex-wrap:wrap}
+  .game-achievement-controls{grid-template-columns:minmax(0,1fr) auto;gap:10px}
+  .game-achievement-controls .game-achievement-value{grid-column:2;width:auto;max-width:190px;gap:8px}
+  .game-achievement-value .score-stepper{width:clamp(76px,24vw,110px)}
+}
+@media(max-width:360px){.editor .game-first-reading{padding-inline:0}}
 .browse-heading h1 {
   margin:.32rem 0 .4rem
 }
@@ -75,6 +136,14 @@
   width:auto;
   margin:0;
   accent-color:var(--blue)
+}
+html:has(#tracking-editor[open]),
+body:has(#tracking-editor[open]) {
+  overflow:hidden;
+  overscroll-behavior:none
+}
+#tracking-editor {
+  overscroll-behavior:contain
 }
 /* Quick editor: compact fields beneath a cover header, with the primary actions in the header. */
 .editor {
@@ -204,11 +273,11 @@
   grid-column:3;
   grid-row:2
 }
-.editor label,.editor-status-field>label {
+.editor label,.editor .editor-field-label {
   font-size:var(--type-label-size);
   color:var(--muted)
 }
-.editor label input,.editor label textarea,.editor-status-trigger {
+.editor label input,.editor label textarea,.editor .editor-notes textarea,.editor-status-trigger {
   margin-top:6px;
   min-height:42px;
   padding:8px 12px;
@@ -218,7 +287,7 @@
   color:var(--text);
   font-size:var(--type-control-size)
 }
-.editor label textarea {
+.editor label textarea,.editor .editor-notes textarea {
   min-height:46px;
   height:46px;
   resize:vertical
@@ -268,6 +337,11 @@
   max-height:min(290px,50vh);
   overflow:auto
 }
+.editor-status-options[popover].tracker-floating-dropdown {
+  inset:auto;
+  min-width:0;
+  color:var(--text)
+}
 .editor-status-options button {
   display:block;
   width:100%;
@@ -312,10 +386,6 @@
 .score-override-close:hover,.score-override-close:focus-visible {
   background:#ffffff12;
   color:var(--bright)
-}
-:is(.editor-score-field,.editor-number-field)>label {
-  font-size:var(--type-label-size);
-  color:var(--muted)
 }
 :is(.editor-score-field,.editor-number-field)>.score-stepper {
   margin-top:6px
@@ -362,6 +432,9 @@
   background:transparent;
   color:var(--muted);
   line-height:1
+}
+.score-stepper-controls button:disabled {
+  cursor:default
 }
 .score-stepper-controls button:hover,.score-stepper-controls button:focus-visible {
   outline:none;
@@ -424,10 +497,10 @@
   .editor .editor-notes {
     max-width:none
   }
-  .editor label,.editor-status-field>label {
+  .editor label,.editor .editor-field-label {
     font-size:var(--type-label-size)
   }
-  .editor label input,.editor label textarea,.editor-status-trigger {
+  .editor label input,.editor label textarea,.editor .editor-notes textarea,.editor-status-trigger {
     font-size:var(--type-control-size)
   }
 }
@@ -507,6 +580,96 @@
 }
 @media(prefers-reduced-motion:reduce) {
   .editor-hero-actions :is(.editor-favorite,.editor-library) { transition:none }
+}
+.editor .editor-fields:has(>.game-playtime:not([hidden])) {
+  gap:16px 24px;
+}
+.editor .game-steam-sync[hidden] {
+  display:inline-flex!important;
+  visibility:hidden;
+}
+.editor-fields:has(>.game-playtime:not([hidden])) > * {
+  min-width:0;
+}
+.editor-fields:has(>.game-playtime:not([hidden])) > * > :is(.editor-field-heading,.editor-field-label) {
+  display:flex;
+  align-items:center;
+  min-height:24px;
+  gap:6px;
+}
+.editor .editor-fields:has(>.game-playtime:not([hidden])) > .editor-notes {
+  max-width:none;
+}
+.editor .editor-fields:has(>.game-playtime:not([hidden])) .editor-notes textarea {
+  display:block;
+  min-height:42px;
+  height:42px;
+}
+.editor .editor-fields:has(>.game-playtime:not([hidden])) [data-date-display] {
+  display:block;
+}
+@media(min-width:651px) {
+  .editor .editor-fields:has(>.game-playtime:not([hidden])) {
+    grid-template-columns:repeat(3,minmax(0,1fr));
+  }
+  .editor-fields:has(>.game-playtime:not([hidden])) > .game-playtime { grid-area:1 / 3; }
+  .editor-fields:has(>.game-playtime:not([hidden])) > .game-first-completion { grid-area:2 / 3; }
+  .editor-fields:has(>.game-playtime:not([hidden])) > .editor-start-date { grid-area:2 / 1; }
+  .editor-fields:has(>.game-playtime:not([hidden])) > .editor-finish-date { grid-area:2 / 2; }
+  .editor-fields:has(>.game-playtime:not([hidden])) > .editor-notes { grid-area:3 / 1 / auto / 3; }
+  .editor-fields:has(>.game-playtime:not([hidden])) > .game-replays { grid-area:3 / 3; }
+}
+@media(max-width:650px) {
+  .editor .editor-fields:has(>.game-playtime:not([hidden])) {
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:14px;
+  }
+  .editor .editor-fields:has(>.game-playtime:not([hidden])) > .editor-notes {
+    grid-column:1!important;
+  }
+}
+@media(max-width:360px) {
+  .editor .game-playtime .editor-field-heading {
+    position:relative;
+  }
+  .editor .game-playtime .game-steam-sync {
+    position:absolute;
+    z-index:1;
+    inset-block-start:calc(100% + 15px);
+    inset-inline-end:26px;
+  }
+  .editor .game-playtime .score-stepper input {
+    padding-inline-end:48px;
+  }
+}
+.editor[data-editor-domain=game] .editor-actions {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  gap:0 12px;
+  align-items:center;
+}
+.editor[data-editor-domain=game] .editor-actions:not(:has(>:not([hidden]))) {
+  display:none;
+}
+/* Catalogue and Steam controls can arrive after the dialog is already open. */
+.editor[data-editor-domain=game]:has(.game-playtime:not([hidden])) .editor-actions {
+  display:grid;
+  grid-template-rows:minmax(44px,auto);
+}
+.editor[data-editor-domain=game] .editor-delete-button {
+  grid-area:1 / 2;
+  white-space:nowrap;
+}
+@supports(grid-template-columns:subgrid) {
+  .editor[data-editor-domain=game] .editor-actions > .game-achievement-editor {
+    grid-area:1 / 1 / span 2 / -1;
+    grid-template-columns:subgrid;
+    grid-template-rows:subgrid;
+    gap:normal;
+  }
+  .editor[data-editor-domain=game] [data-game-achievement-reveal] {
+    grid-column:1 / -1;
+  }
 }
 .library-toggle {
   width:100%;
@@ -654,10 +817,6 @@
 }
 .filters .filter-control select {
   margin:0
-}
-#reset-filters:disabled {
-  cursor:default;
-  opacity:.45
 }
 @media(max-width:650px) {
   .filters h2 {
@@ -863,5 +1022,11 @@
   outline:none;
   border-color:transparent;
   box-shadow:none;
-  background:var(--field);
+  background:var(--editor-input-focus-background,var(--field));
 }
+
+.editor .editor-field-heading:has(.game-steam-sync){justify-content:flex-start;gap:6px}
+.editor .game-steam-sync{display:inline-flex;align-items:center;justify-content:center;flex:none;width:22px;height:24px;padding:4px;background:transparent;color:var(--muted);border:0;cursor:pointer}
+.editor .game-steam-sync :is(.ui-icon,.ui-icon-svg){width:12px;height:12px}
+.editor .game-steam-sync.is-out-of-sync{color:#f59e0b}
+.editor .game-steam-sync:hover,.editor .game-steam-sync:focus-visible{background:transparent;color:var(--text)}

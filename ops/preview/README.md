@@ -1,5 +1,8 @@
 # AnyList private source previews
 
+Beta also supports a switchable public hostname. See [public beta access](PUBLIC-BETA.md)
+for the **Public beta.anylist ON/OFF** manual actions and gateway setup.
+
 **Normal development must not require VPS SSH.** GitHub is the control plane;
 the VPS executes installed preview commands. Local PCs, local Codex, future
 Codex Cloud, and other machines all deploy by pushing the same GitHub branches.
@@ -43,7 +46,9 @@ beta-to-main process.
 Each slot has `/srv/anylist-preview/<branch>/checkout`, `.venv`, `data`, its
 checkout's frontend `node_modules`, a separate Unix user and PostgreSQL login/DB,
 and `/etc/anylist-preview/<branch>.env`. Backend/frontend systemd services execute
-Uvicorn/Astro source directly and are explicitly restarted. PostgreSQL is shared
+Uvicorn and are explicitly restarted. Beta builds the frontend during deployment
+and runs `node scripts/serve.mjs` with HTTP compression and `NODE_ENV=production`.
+Development slots run `astro dev` with automatic reloads. PostgreSQL is shared
 and is never restarted by deployment. Public URLs are
 `https://<machine>.<tailnet>.ts.net:8001` (or 8002/8003).
 
@@ -89,7 +94,7 @@ Beta stops its own runtime, inspects DB revisions, and takes a timestamped custo
 share `beta-database.lock`. Only forward `alembic upgrade heads` runs. Beta is never
 reset, dropped, cloned over, downgraded, or automatically restored. Incompatibility
 or migration failure leaves its DB intact and services stopped; fix the migration
-in code, then redeploy. The most recent 20 completed migration backups remain in
+in code, then redeploy. The two most recent completed beta migration backups remain in
 `/var/lib/anylist-preview/backups`; older matching dump files are removed only
 after a new dump completes. Off-host backups remain optional infrastructure
 maintenance. Deployment never restores a backup automatically.

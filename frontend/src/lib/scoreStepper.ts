@@ -6,6 +6,12 @@ export function nextStepperValue(value: number, direction: 1 | -1, increment: nu
 
 const bindings = new WeakMap<HTMLInputElement, AbortController>();
 
+/** Apply the live field maximum before native validity checks or draft updates. */
+export function capNumberInput(input: HTMLInputElement): void {
+  if (input.disabled || input.readOnly || input.max === '') return;
+  if (input.valueAsNumber > Number(input.max)) input.value = input.max;
+}
+
 /** Typed scores use tenths; their controls move by halves. Counts use their own step. */
 export function setupScoreSteppers(root: ParentNode, signal?: AbortSignal): void {
   root.querySelectorAll<HTMLElement>('[data-score-stepper], [data-number-stepper]').forEach(stepper => {
@@ -16,12 +22,21 @@ export function setupScoreSteppers(root: ParentNode, signal?: AbortSignal): void
     bindings.set(input, controller);
     signal?.addEventListener('abort', () => controller.abort(), {once:true, signal:controller.signal});
 
+    const capValue = () => capNumberInput(input);
+    input.addEventListener('input', capValue, {signal:controller.signal});
+    input.addEventListener('change', capValue, {signal:controller.signal});
+
     const step = (direction: 1 | -1) => {
       if (input.disabled || input.readOnly) return;
       const increment = stepper.hasAttribute('data-score-stepper') ? .5 : Number(input.step) || 1;
       const min = input.min === '' ? 0 : Number(input.min);
       const max = input.max === '' ? Infinity : Number(input.max);
-      input.value = String(nextStepperValue(input.valueAsNumber, direction, increment, min, max));
+      const offset = Number(stepper.dataset.stepIncrement);
+      const current = input.valueAsNumber;
+      const next = offset
+        ? Math.max(min, Math.min(max, Number(((Number.isFinite(current) ? current : min) + direction * offset).toFixed(10))))
+        : nextStepperValue(current, direction, increment, min, max);
+      input.value = String(next);
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
     };

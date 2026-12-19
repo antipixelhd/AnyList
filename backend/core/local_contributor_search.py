@@ -1,0 +1,231 @@
+"""Rank indexed public credits under the current viewer's discovery policy."""
+import math
+from datetime import date
+from difflib import SequenceMatcher
+from functools import lru_cache
+from types import SimpleNamespace
+
+from sqlalchemy import text
+from core.discovery_policy import DEFAULT_MIN_POPULARITY
+from core.result_categories import default_excluded_categories
+from core.game_search import matches_partial, normalized
+from core.contributor_evidence import verification_policy
+from core.studio_groups import matching_studio_members, studio_root, studio_members, studio_display_name
+
+
+def prefix_bounds(term):
+    value = term.lower()
+    end = ord(value[-1]) + 1
+    return value, value[:-1] + chr(0xe000 if end == 0xd800 else min(end, 0x10ffff))
+
+
+@lru_cache(maxsize=128)
+def name_query(kind, domain, size, mode, branded, preview):
+    """Bound each indexed source before fetching roles, images and identities."""
+    branches = []
+    kinds = ('person', 'organization') if kind == 'all' else ('organization' if kind == 'studio' else 'person',)
+    counts = []
+    if domain != 'game':
+        counts.append('work_count')
+    if domain != 'movies_series':
+        counts.append('game_work_count')
+    for entity_kind in kinds:
+        for count in counts:
+            role = ('game_' if count == 'game_work_count' else '') + kind + '_count'
+            where = f"kind='{entity_kind}' AND {count}>0"
+            if kind in ('actor', 'staff'):
+                where += f' AND {role}>0'
+            def branch(predicate, limit, order=''):
+                branches.append(f"""(SELECT entity_id FROM catalogue_contributor_search
+                    WHERE {where} AND {predicate}
+                    ORDER BY {order}{count} DESC,entity_id LIMIT {limit})""")
+            if mode == 'contains':
+                branch("search_text ILIKE :pattern ESCAPE '!'", 24)
+            elif mode == 'similar':
+                branch("search_text %>> :term", 16, 'strict_word_similarity(:term,search_text) DESC,')
+            else:
+                if mode == 'literal':
+                    branch('lower(name)=:term', 4)
+                    if entity_kind == 'person' and size >= 4:
+                        branch("lower(split_part(name,' ',-1))=:term", 5 if preview else 12)
+                prefix = f'left(lower(name),{min(size,4)})=:bucket'
+                if size > 4:
+                    # Explicit pattern operators retain index bounds even after
+                    # PostgreSQL switches to a generic prepared plan.
+                    prefix = 'lower(name) ~>=~ :term AND lower(name) ~<~ :upper'
+                branch(prefix, (7 if preview else 16) if mode == 'literal' else (14 if preview else 32))
+    if branded:
+        branches.append("""SELECT entity_id FROM catalogue_identities WHERE namespace='tmdb.company'
+            AND external_id=ANY(CAST(:members AS text[]))""")
+    department = """(SELECT attributes->>'known_for_department'
+                     FROM catalogue_entities WHERE id=s.entity_id)""" if kind == 'people' else 'NULL'
+    return text(f"""
+        WITH candidates AS MATERIALIZED ({' UNION '.join(branches)})
+        SELECT s.entity_id,s.kind,s.name,s.image_url,s.work_count,s.actor_count,s.staff_count,s.roles,
+               s.game_work_count,s.game_actor_count,s.game_staff_count,s.game_roles,
+               {department} AS department,
+               (SELECT external_id FROM catalogue_identities WHERE entity_id=s.entity_id
+                AND s.kind='organization' AND namespace='tmdb.company'
+                ORDER BY external_id LIMIT 1) AS tmdb_id,
+               {'' if mode in ('stem','similar') else 'NULL AS '}search_text
+        FROM candidates c JOIN catalogue_contributor_search s USING(entity_id)
+    """)
+
+
+async def indexed_names(db, term, kind, domain, *, preview=False):
+    from core.contributor_search import _local_search_slots
+    members = matching_studio_members(term) if kind in ('all','studio') and domain != 'game' else ()
+    async def lookup(value, mode):
+        branded = mode == 'literal' and bool(members)
+        value, upper = prefix_bounds(value)
+        pattern = value.replace('!', '!!').replace('%', '!%').replace('_', '!_')
+        sql = name_query(kind, domain, min(5,len(value)), mode, branded, preview)
+        return (await db.execute(sql, dict(term=value, bucket=value[:4], upper=upper,
+            pattern='%'+pattern+'%', members=[str(i) for i in members]))).all()
+
+    def retain(batch):
+        query = normalized(term)
+        return [SimpleNamespace(**row._mapping,
+                    typo_similarity=SequenceMatcher(None,query,normalized(row.name)).ratio())
+                for row in batch if matches_partial(term,row.search_text)]
+
+    async with _local_search_slots:
+        rows = await lookup(term, 'literal')
+        if rows or len(term) < 3:
+            return rows
+        fuzzy = len(term) >= 5 and normalized(term)
+        if fuzzy:
+            rows = retain(await lookup(term[:max(3,min(len(term)//2,6))], 'stem'))
+            if rows:
+                return rows
+        if preview:
+            return []
+        rows = await lookup(term, 'contains')
+        if rows or not fuzzy:
+            return rows
+        return retain(await lookup(term, 'similar'))
+
+
+# The name index bounds the roots before any work reads. Resolve aliases at
+# delivery so a reviewed split or merge needs no rewrite of historical credits.
+_WITNESSES = text("""
+WITH roots AS (
+    SELECT DISTINCT unnest(CAST(:ids AS integer[])) AS id
+), facts AS (
+    SELECT r.id, CASE WHEN p.kind='organization' THEN 'studio'
+        WHEN c.section='actor' THEN 'actor' ELSE 'staff' END AS section,
+        w.work_id, w.popularity, w.votes, w.released, c.person_popularity, c.credit_id
+    FROM roots r
+    JOIN catalogue_entities p ON coalesce(p.canonical_person_id,p.canonical_company_id,p.id)=r.id
+    JOIN contributor_search_credit c ON c.contributor_id=p.id
+    JOIN contributor_search_work w ON w.work_id=c.work_id
+    WHERE ((p.kind='organization' AND c.section='producer'
+                AND w.popularity >= :minimum AND w.released > '0000' AND w.released <= :today)
+        OR (p.kind='person' AND NOT c.studio_only AND NOT (w.movie AND c.series_only)))
+      AND (:anime OR NOT w.anime)
+      AND NOT (w.categories && CAST(:excluded AS integer[]))
+      AND (NOT w.movie OR w.runtime IS NULL OR w.runtime >= :runtime)
+      AND NOT EXISTS (SELECT 1 FROM catalogue_legacy_links l JOIN media m ON m.id=l.media_id
+                      WHERE l.entity_id=w.work_id AND m.adult)
+)
+SELECT id, section, count(DISTINCT work_id) AS works, max(released) AS latest,
+    max(popularity) AS reach, max(votes) AS votes,
+    (array_agg(person_popularity ORDER BY credit_id DESC)
+       FILTER (WHERE person_popularity IS NOT NULL))[1] AS popularity
+FROM facts GROUP BY id,section
+""")
+
+
+async def witnesses(db, ids, policy):
+    if not ids:
+        return {}
+    filters = policy['filters']
+    result = {}
+    if (filters['min_runtime'] == 30 and sorted(filters['excluded_genres']) == default_excluded_categories()
+            and policy['studio_filters']['min_popularity'] == DEFAULT_MIN_POPULARITY):
+        ids = set(ids)
+        ready = await db.execute(text("""
+            SELECT r.entity_id,r.facts FROM contributor_rank r
+            WHERE r.entity_id=ANY(CAST(:ids AS integer[]))
+              AND (r.valid_until IS NULL OR r.valid_until>:today)
+              AND NOT EXISTS (SELECT FROM contributor_rank_dirty d WHERE d.entity_id=r.entity_id)
+        """), {'ids':sorted(ids), 'today':date.today().isoformat()})
+        suffix = '+anime' if policy['show_anime'] else ''
+        for row in ready:
+            ids.remove(row.entity_id)  # An empty summary is a verified negative.
+            for section in ('actor', 'staff', 'studio'):
+                data = row.facts.get(section + suffix)
+                if data:
+                    result[row.entity_id, section] = SimpleNamespace(
+                        works=data[0], latest=data[1], reach=data[2], votes=data[3], popularity=data[4])
+        if not ids:
+            return result
+    rows = await db.execute(_WITNESSES, dict(
+        ids=sorted(ids), today=date.today().isoformat(),
+        minimum=policy['studio_filters']['min_popularity'], anime=policy['show_anime'],
+        excluded=filters['excluded_genres'], runtime=filters['min_runtime'] or 0))
+    result.update(((r.id, r.section), r) for r in rows)
+    return result
+
+
+def recognition(facts):
+    # Observed TMDB person popularity is a distinct signal from the popularity
+    # of a work. Logarithms keep one hit or a long career from dominating.
+    score = math.log1p(facts.works) + math.log1p(max(0, facts.reach)) + .35 * math.log1p(facts.votes)
+    if facts.popularity is not None:
+        score += 3 * math.log1p(facts.popularity)
+    return score
+
+
+def group_studios(rows):
+    groups = {}
+    for row in rows:
+        native = row.get('_native')
+        if not native or len(studio_members(native)) == 1:
+            groups[row['key']] = row
+            continue
+        root = studio_root(native)
+        key = f'tmdb:{root}'
+        old = groups.get(key)
+        if old is None or old['_recognition'] < row['_recognition']:
+            groups[key] = {**row, 'key': key, 'name': studio_display_name(root, row['name']),
+                           'url': f'/studio/{key}', '_native': root}
+    return list(groups.values())
+
+
+async def local_results(db, viewer, term, kind, domain, group_people, *, preview=False):
+    from core.contributor_search import KINDS, game_groups, screen_groups, merge_game_matches, ranked_results
+    candidates = await indexed_names(db, term, kind, domain, preview=preview)
+    groups = {section: [] for section in KINDS}
+    if domain != 'game':
+        groups = screen_groups((row for row in candidates if row.work_count), kind)
+        ids = {int(row['key'].split(':')[1]) for rows in groups.values() for row in rows}
+        if ids:
+            facts = await witnesses(db, ids, await verification_policy(db, viewer))
+            for section, rows in groups.items():
+                eligible = []
+                for row in rows:
+                    evidence = facts.get((int(row['key'].split(':')[1]), section))
+                    if evidence is None:
+                        continue
+                    eligible.append({**row, '_works': evidence.works, '_role_works': evidence.works,
+                                     '_latest': evidence.latest, '_popularity': evidence.popularity,
+                                     '_recognition': recognition(evidence)})
+                groups[section] = eligible
+            groups['studio'] = group_studios(groups['studio'])
+    if domain != 'movies_series':
+        games = game_groups((row for row in candidates if row.game_work_count), kind)
+        for rows in games.values():
+            for row in rows:
+                row['_recognition'] = math.log1p(row['_works'])
+        groups = merge_game_matches(groups, games)
+    if not any(groups.values()):
+        return None
+    results = ranked_results(groups, term, people=group_people)
+    if group_people and kind == 'all':
+        results['studio'] = ranked_results(groups, term)['studio']
+    if not any(results.values()):
+        return None
+    return {'results': results, 'partial': False, 'unavailable': False,
+            'verification_pending': False, 'section_pending': {section: False for section in results},
+            **({'game_coverage': 'saved_credits'} if domain != 'movies_series' else {})}
