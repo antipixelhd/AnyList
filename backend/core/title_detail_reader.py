@@ -1,0 +1,303 @@
+"""Shared movie and series detail readers for tracking and page-context routes."""
+
+from datetime import datetime
+from types import SimpleNamespace
+
+from fastapi import HTTPException
+from sqlalchemy import String, bindparam, case, column, func, select, text as sql_text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import aliased, undefer
+
+from core import tracking_projection
+from core.catalog_search import result_filter_values
+from core.episode_release import EpisodeRelease
+from core.tracking_access import catalog_access
+from core.tracking_rules import effective_score
+from models import Follow, Media, User, UserProfileData, WatchEvent
+from models.base import MediaType, PrivacyLevel
+from models.tracking import MediaFavorite, TrackedEntry
+
+
+async def detail_seasons(
+    db, media, viewer, *, include_episodes=True, background_tasks=None, season_inputs=None, release=None,
+):
+    from core import series_read_model
+
+    if media.media_type == MediaType.series and series_read_model.enabled():
+        return await series_read_model.seasons(
+            db, media, viewer, include_episodes=include_episodes,
+            background_tasks=background_tasks, season_inputs=season_inputs, release=release,
+        )
+    seasons = [dict(s) for s in (media.tmdb_data or {}).get('seasons', [])]
+    if not include_episodes:
+        return [{**season, 'episodes': [], 'released_count': None, 'watched_count': 0} for season in seasons]
+    from core.tracking_metadata import released_episodes as catalogue_episodes
+
+    all_episodes = await catalogue_episodes(db, media, include_unreleased=True) if media.media_type == MediaType.series else []
+    release = EpisodeRelease(media.tvdb_air_schedule)
+    released_ids = {
+        episode.id for episode in all_episodes
+        if release.is_released(episode.release_date, (episode.tmdb_data or {}).get('tracking_import_released'))
+    }
+    watched = set()
+    if viewer and all_episodes:
+        watched = set((await db.execute(select(WatchEvent.media_id).where(
+            WatchEvent.user_id == viewer.id,
+            WatchEvent.media_id.in_([e.id for e in all_episodes]),
+            WatchEvent.completed.is_(True),
+        ))).scalars())
+    for season in seasons:
+        season_episodes = [e for e in all_episodes if e.season_number == season.get('season_number')]
+        released = [e for e in season_episodes if e.id in released_ids]
+        season['released_count'] = len(released) if (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at') else None
+        season['watched_count'] = sum(e.id in watched for e in released)
+        season['episodes'] = [{
+            'id': episode.id, 'episode_number': episode.episode_number,
+            'title': episode.title, 'air_date': episode.release_date, 'runtime': episode.runtime,
+            'air_at': release.air_at(episode.release_date),
+            'image': episode.poster_path or (episode.tmdb_data or {}).get('still_path'),
+            'watched': episode.id in watched, 'released': episode.id in released_ids,
+        } for episode in season_episodes]
+    return seasons
+
+
+def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool):
+    from core import movie_read_model, related_read_model, series_read_model, series_release_index
+
+    names = []
+    if viewer_id is not None:
+        friend_entry = aliased(TrackedEntry)
+        friend_user = aliased(User)
+        friend_profile = aliased(UserProfileData)
+        friends = (
+            select(func.jsonb_agg(func.jsonb_build_object(
+                'id', friend_user.id,
+                'username', friend_user.username,
+                'display_name', friend_profile.display_name,
+                'has_avatar', friend_profile.avatar_path.is_not(None),
+                'status', friend_entry.status,
+                'rating_mode', friend_entry.rating_mode,
+                'manual_score', friend_entry.manual_score,
+                'season_scores', friend_entry.season_scores,
+            )))
+            .select_from(friend_entry)
+            .join(friend_user, friend_user.id == friend_entry.user_id)
+            .join(friend_profile, friend_profile.user_id == friend_user.id)
+            .join(Follow, Follow.following_id == friend_user.id)
+            .where(
+                Follow.follower_id == viewer_id,
+                friend_profile.privacy_level == PrivacyLevel.public,
+                friend_entry.media_id == Media.id,
+            )
+            .correlate(Media)
+            .scalar_subquery()
+        )
+        query = query.add_columns(case((Media.id.is_not(None), friends)).label('title_friends'))
+        names.append('title_friends')
+
+    clauses = []
+    params = {}
+    bind_specs = []
+    if isinstance(media_id, int):
+        params['title_doc_identity'] = str(media_id)
+    else:
+        bind_specs.append(bindparam('title_doc_identity', type_=String))
+    sample_id = media_id if isinstance(media_id, int) else 0
+    if not episodes and series_release_index.enabled():
+        rkey = series_release_index.key(sample_id)
+        clauses.append("(media.media_type = 'series' AND d.namespace = :sr_ns AND d.variant = :sr_var AND d.schema_version = :sr_ver)")
+        params.update(sr_ns=rkey.namespace, sr_var=rkey.variant, sr_ver=rkey.schema_version)
+    if related_read_model.enabled():
+        rel_key = related_read_model.document_key(False, sample_id)
+        clauses.append("(d.namespace = :rel_ns AND d.variant = :rel_var AND d.schema_version = :rel_ver)")
+        params.update(rel_ns=rel_key.namespace, rel_var=rel_key.variant, rel_ver=rel_key.schema_version)
+    if movie_read_model.enabled():
+        mkey = movie_read_model.screen_key(sample_id, MediaType.movie)
+        clauses.append("(media.media_type = 'movie' AND d.namespace = :md_ns AND d.variant = :md_var AND d.schema_version = :md_ver)")
+        params.update(md_ns=mkey.namespace, md_var=mkey.variant, md_ver=mkey.schema_version)
+    if series_read_model.enabled():
+        skey = movie_read_model.screen_key(sample_id, MediaType.series)
+        clauses.append("(media.media_type = 'series' AND d.namespace = :sd_ns AND d.variant = :sd_var AND d.schema_version = :sd_ver)")
+        params.update(sd_ns=skey.namespace, sd_var=skey.variant, sd_ver=skey.schema_version)
+    if clauses:
+        docs_sub = sql_text(f"""
+            SELECT jsonb_object_agg(d.namespace, jsonb_build_object('payload', d.payload, 'revision', d.revision)) AS docs
+            FROM read_model_documents d
+            WHERE media.id IS NOT NULL
+              AND d.identity = :title_doc_identity
+              AND NOT d.deleted AND NOT d.stale
+              AND ({' OR '.join(clauses)})
+        """).bindparams(*bind_specs, **params).columns(column('docs', JSONB)).scalar_subquery()
+        query = query.add_columns(docs_sub.label('title_docs'))
+        names.append('title_docs')
+    return query, names
+
+
+def attach_title_read(query, media_id, viewer_id, *, episodes: bool = False):
+    """Attach a warm movie/series detail read onto an outer viewer-context query."""
+    from models import GlobalSettings
+
+    query = (
+        query.outerjoin(Media, (Media.id == media_id) & Media.media_type.in_((MediaType.movie, MediaType.series)))
+        .options(undefer(Media.screen_character_observation))
+        .outerjoin(TrackedEntry, (TrackedEntry.media_id == Media.id) & (TrackedEntry.user_id == viewer_id))
+        .outerjoin(MediaFavorite, (MediaFavorite.media_id == Media.id) & (MediaFavorite.user_id == viewer_id))
+        .add_columns(Media, TrackedEntry, MediaFavorite.media_id.label('favorite_media_id'),
+                     GlobalSettings.show_anime.label('show_anime'))
+    )
+    names = ['Media', 'TrackedEntry', 'favorite_media_id', 'show_anime']
+    query, detail_names = _attach_title_detail_joins(query, media_id, viewer_id, episodes=episodes)
+    return query, [*names, *detail_names]
+
+
+def unpack_attached_title(values, names):
+    mapping = dict(zip(names, values))
+    if mapping.get('Media') is None:
+        return None
+    return SimpleNamespace(**mapping)
+
+
+async def read_title(
+    db, media_id, viewer, background_tasks, episodes, *, profile_loaded=False,
+    scores_configured: bool | None = None, prefetched=None,
+):
+    await catalog_access(db, viewer)
+    from core import movie_read_model, related_read_model, series_read_model, series_release_index
+    from core.read_models import Document
+    from core.screen_character_art import character_readiness
+    from models import GlobalSettings
+
+    use_release_index = not episodes and series_release_index.enabled()
+    use_related = related_read_model.enabled()
+    if prefetched is not None:
+        row = prefetched[0]
+    else:
+        query = (
+            select(Media)
+            .where(Media.id == media_id, Media.media_type.in_((MediaType.movie, MediaType.series)))
+            .options(undefer(Media.screen_character_observation))
+            .add_columns(select(GlobalSettings.show_anime).where(GlobalSettings.id == 1).scalar_subquery().label('show_anime'))
+        )
+        if viewer:
+            query = query.add_columns(TrackedEntry, MediaFavorite.media_id.label('favorite_media_id')).outerjoin(
+                TrackedEntry, (TrackedEntry.media_id == Media.id) & (TrackedEntry.user_id == viewer.id)
+            ).outerjoin(MediaFavorite, (MediaFavorite.media_id == Media.id) & (MediaFavorite.user_id == viewer.id))
+            if not profile_loaded:
+                query = query.add_columns(UserProfileData.minimum_movie_runtime, UserProfileData.excluded_categories).outerjoin(
+                    UserProfileData, UserProfileData.user_id == viewer.id)
+        query, _ = _attach_title_detail_joins(query, media_id, viewer.id if viewer else None, episodes=episodes)
+        row = (await db.execute(query)).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Title not found")
+    media = row.Media
+    show_anime = bool(row.show_anime)
+    if tracking_projection.is_anime(media) and not show_anime:
+        raise HTTPException(404, "Title not found")
+    # First render reads local metadata only. Optional provider enrichment is
+    # requested separately after the page becomes interactive.
+    entry = None
+    favorite = False
+    minimum_runtime, excluded_categories = None, None
+    friends = []
+    if viewer:
+        entry, favorite_id = row.TrackedEntry, row.favorite_media_id
+        if not profile_loaded:
+            minimum_runtime, excluded_categories = row.minimum_movie_runtime, row.excluded_categories
+        elif viewer.profile:
+            minimum_runtime = viewer.profile.minimum_movie_runtime
+            excluded_categories = viewer.profile.excluded_categories
+        favorite = bool(entry and entry.favorite) or favorite_id is not None
+        for friend in row.title_friends or ():
+            score = effective_score(friend['rating_mode'], friend['manual_score'], friend['season_scores'])
+            if score is not None:
+                friends.append({
+                    "id": friend['id'], "username": friend['username'], "display_name": friend['display_name'],
+                    "has_avatar": bool(friend['has_avatar']), "score": score, "status": friend['status'],
+                })
+        friends.sort(key=lambda person: (-person['score'], (person['display_name'] or person['username']).casefold()))
+    seasons = await detail_seasons(db, media, viewer, include_episodes=episodes, background_tasks=background_tasks)
+    from core.countries import screen_countries
+    from core.media_credits import credit_delivery
+    from core.media_details import screen_work, work_details
+    from core.media_related import catalogue_related, deliver_screen_related, screen_related_candidates
+    from core.screen_primary import screen_primary, snapshot_status
+    from core.tracking_metadata import SeriesReleaseRows
+
+    title_docs = getattr(row, 'title_docs', None) or {}
+    model = movie_read_model if media.media_type == MediaType.movie else series_read_model
+    release_rows = SeriesReleaseRows(media) if model is series_read_model and not episodes else None
+    if use_release_index and release_rows is not None and (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at'):
+        release_entry = title_docs.get('series_release')
+        if release_entry is not None:
+            release_rows = series_release_index.PreparedReleaseRows(media, release_entry['payload'])
+        else:
+            series_release_index.schedule(background_tasks, db.bind, media.id)
+    use_prepared = model.enabled()
+    if use_prepared:
+        if model.read is not model._DEFAULT_READ:
+            document = await model.read(db, media.id, lambda: catalog_access(db, viewer))
+        else:
+            doc_entry = title_docs.get('movie_detail' if model is movie_read_model else 'series_detail')
+            document = Document(doc_entry['payload'], doc_entry['revision'], False) if doc_entry is not None else None
+    else:
+        document = None
+    artwork = {}
+    if document:
+        credit_readiness = document.payload['credit_readiness']
+        if model is series_read_model:
+            details, primary, primary_status, artwork = await series_read_model.unpack(
+                db, media, document, release_rows=release_rows,
+            )
+        else:
+            details, primary, primary_status, artwork = movie_read_model.unpack(document)
+    else:
+        work = await screen_work(db, media)
+        primary, primary_status = await screen_primary(db, media, work, release_rows=release_rows)
+        # The signed-in page already loads People progressively. A local
+        # title and its artwork can paint before that projection completes.
+        include_people = not (model is movie_read_model and use_prepared and viewer and not episodes)
+        details = await work_details(db, work, include_people=include_people, include_related=False)
+        credit_readiness = await credit_delivery(db, media, work) if viewer and include_people else {}
+    cutoff = credit_readiness.get('ready_until')
+    details['credits_pending'] = bool(viewer and snapshot_status(datetime.fromisoformat(cutoff) if cutoff else None)['pending'])
+    extension_cutoff = credit_readiness.get('extension_ready_until')
+    details['credits_extension_pending'] = bool(
+        viewer and credit_readiness.get('extension') and
+        snapshot_status(datetime.fromisoformat(extension_cutoff) if extension_cutoff else None)['pending']
+    )
+    details['countries'] = details.get('countries') or screen_countries(media.tmdb_data or {})['countries']
+    result_policy = result_filter_values(minimum_runtime, excluded_categories)
+    related_entry = title_docs.get('screen_related') if use_related else None
+    cards = related_entry['payload'] if related_entry is not None else None
+    if cards is None:
+        graph = await catalogue_related(db, details.get('catalogue_id'), media.media_type.value, all_candidates=True)
+        cards = await screen_related_candidates(db, media, graph)
+        if use_related:
+            related_read_model.schedule(background_tasks, db.bind, media_id)
+    details = await deliver_screen_related(db, media, details, cards, show_anime=show_anime, **result_policy)
+    from core.media_images import screen_images
+
+    details.update(screen_images(media, details))
+    # Keep backdrop URLs and readiness from the same observation on the media row.
+    details.update({field: artwork[field] for field in ('poster', 'artwork_preview') if field in artwork})
+    details['character_status'] = character_readiness(media, details.get('catalogue_id'))
+    from core.external_scores import effective_mdblist_key, scores_are_fresh
+
+    scores_due = bool(viewer and media.tmdb_id and not scores_are_fresh(media))
+    if scores_due and scores_configured is None:
+        scores_configured = bool(await effective_mdblist_key(db, viewer.id))
+    details['scores_pending'] = scores_due and bool(scores_configured)
+    editor_entry = tracking_projection.entry_data(entry, media, True, favorite=favorite) if entry else None
+    from core.tracking_editor import progress_context
+
+    progress = await progress_context(db, media, editor_entry, release_rows=release_rows) if not episodes else {}
+    if use_prepared and not document:
+        movie_read_model.schedule(background_tasks, db.bind, media.id, media.media_type)
+    media_fields = tracking_projection.media_data(media)
+    return {
+        **media_fields, **details, **primary, **progress,
+        'tmdb_score': media_fields['tmdb_score'] or primary.get('tmdb_score'),
+        'primary': primary, 'primary_status': primary_status, "favorite": favorite, "entry": editor_entry,
+        "seasons": seasons, 'episodes_loaded': episodes, "friends": friends,
+        "friends_average": sum(f["score"] for f in friends) / len(friends) if friends else None,
+    }

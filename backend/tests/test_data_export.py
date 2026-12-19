@@ -207,6 +207,7 @@ class SecretCategoryTests(unittest.IsolatedAsyncioTestCase):
         conn = SimpleNamespace(type="plex", name="Plex", url="http://x", token="plex-token",
                                 server_user_id=None, server_username="me",
                                 sync_collection=True, sync_watched=True, sync_ratings=True, sync_playback=True,
+                                sync_favorites=False, push_favorites=False,
                                 push_watched=False, push_collection=False, push_playback=False, push_ratings=False)
         db = _FakeSession([[conn]])
 

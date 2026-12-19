@@ -13,7 +13,7 @@ from sqlalchemy.orm import aliased
 from core import contributor_evidence as evidence
 from core import contributor_read_model as inputs
 from core import read_models, screen_membership
-from core.catalog_search import category_exclusion, matches_result_filters
+from core.catalog_search import matches_result_filters
 from core.result_categories import AWARDS_SHOW, EXCLUDABLE_CATEGORIES, default_excluded_categories
 from core.studio_groups import GROUPS, studio_companies, studio_companies_expression, studio_entity_ids, studio_members
 from models import GlobalSettings, Media

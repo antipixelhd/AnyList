@@ -255,7 +255,7 @@ class GameBrowse:
         freshness = {}
         if not cursor and not query['q'] and query['category'] in {'trending','sellers','most_played'}:
             maximum = 86400 if query['category'] == 'most_played' else 3 * 86400
-            freshness['accept'] = lambda page: GameBrowseSources.current_source(page, maximum)
+            freshness['accept'] = lambda page: not page.get('source_at') or GameBrowseSources.current_source(page, maximum)
         if wait_seconds is not None and query['min_metacritic']:
             cached=await self.sources.cache.progressive('igdb','game_browse_pages',key,load,
                 ttl=PAGE_AGE,max_stale=PAGE_AGE,wait_seconds=wait_seconds,**freshness)

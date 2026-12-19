@@ -1153,3 +1153,30 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         **({'game_person_status':{key:value for key,value in imdb_state.items() if key!='profile'}} if imdb_state else {}),
         **({'game_company_status':company_state} if company_state else {}),
         **({'share_summary':share_summary} if sharing else {})}
+
+
+async def read_contributor_details(db, viewer, kind, contributor_key, **options):
+    from fastapi import HTTPException
+
+    from core.game_contributor_works import GameWorksChanged
+    from core.tracking_access import catalog_access
+    from schemas_contributors import ContributorPage
+
+    await catalog_access(db, viewer)
+    if int(contributor_key.split(':')[1]) > 2147483647:
+        raise HTTPException(422, 'Invalid contributor identifier')
+    if not viewer and (options.get('list_scope', 'all') != 'all' or options.get('status')):
+        raise HTTPException(401, 'Sign in to filter your list')
+    try:
+        result = await contributor_page(db, viewer, kind=kind, key=contributor_key, **options)
+    except ContributorCold:
+        raise HTTPException(202, 'Preparation required', headers={'Cache-Control': 'private, no-store'}) from None
+    except GameWorksChanged:
+        raise HTTPException(409, 'Game works changed. Refresh the works to continue.') from None
+    except ValueError:
+        raise HTTPException(422, 'Invalid timeline cursor') from None
+    except RuntimeError:
+        raise HTTPException(502, 'Unable to load more works. Try again.') from None
+    if result is None:
+        raise HTTPException(404, 'Contributor not found')
+    return ContributorPage.model_validate(result)

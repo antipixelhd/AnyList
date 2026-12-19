@@ -826,7 +826,7 @@ class ConnectionDraftDatabaseTests(unittest.IsolatedAsyncioTestCase):
                     snapshot.assert_awaited_once()
                 else:
                     playback.assert_not_awaited()
-                    snapshot.assert_not_awaited()
+                    snapshot.assert_awaited_once()
                 self.assertTrue((await self.db.get(StreamBaseline, self.conn.id)).approved)
             history.assert_not_awaited()
             self.assertEqual((await self.db.scalars(select(WatchEvent))).all(), [])

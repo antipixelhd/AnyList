@@ -21,7 +21,7 @@ class ProgressiveCriticTests(unittest.IsolatedAsyncioTestCase):
         await fixture.StatisticsDatabaseTests.asyncSetUp(self)
         self.factories=[self.Session]
         self.started=asyncio.Event();self.first=asyncio.Event();self.prefix=asyncio.Event();self.finish=asyncio.Event()
-        self.fail=False
+        self.should_fail=False
         self.rows=[{'igdb_id':i,'title':f'Game{i}','year':'2024','release_date':'2024-01-01',
             'genres':[],'platform_ids':[]} for i in range(1,5)]
         async def scores(games,*,on_progress):
@@ -31,7 +31,7 @@ class ProgressiveCriticTests(unittest.IsolatedAsyncioTestCase):
             await on_progress({1:85,2:95})
             self.prefix.set()
             await self.finish.wait()
-            if self.fail:raise ProviderError('unavailable')
+            if self.should_fail:raise ProviderError('unavailable')
             return {1:85,2:95,4:79}
         self.source=SimpleNamespace(cache=GameSourceCache(self.Session),critic_scores=AsyncMock(side_effect=scores),
             attention=AsyncMock(return_value={'data':{'rows':self.rows,'has_more':False,'source':'IGDB Visits'},'stale':False}))
@@ -83,7 +83,7 @@ class ProgressiveCriticTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(stored.coverage['page_complete'])
 
     async def test_failure_retains_prefix_and_cooldown_then_retry_recovers(self):
-        self.fail=True
+        self.should_fail=True
         await self.read();await self.started.wait();self.first.set();await self.prefix.wait()
         self.finish.set();await self.wait_job()
         failed=await self.read()
@@ -96,7 +96,7 @@ class ProgressiveCriticTests(unittest.IsolatedAsyncioTestCase):
             await db.execute(update(MetadataSnapshot).where(MetadataSnapshot.kind=='game_browse_pages')
                 .values(next_attempt_at=utcnow()-timedelta(seconds=1)))
             await db.commit()
-        self.fail=False
+        self.should_fail=False
         await self.read();await self.wait_job()
         final=await self.read()
         self.assertNotIn('verification_error',final)

@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from core import jellyfin, plex, catalog_import
 from core.http_tls import default_verification
-from models import Collection, CollectionFile, Media
+from models import Collection, CollectionFile
 from models.base import MediaType
 
 _locks = defaultdict(asyncio.Lock)
@@ -193,7 +193,7 @@ async def pull_personal(db, conn, api_key, stats):
 
 async def set_favorite(conn, media, desired):
     sid = await lookup(conn, media.media_type.value.title(), media.tmdb_id)
-    result = await request(conn, "POST" if desired else "DELETE", f"UserFavoriteItems/{sid}",
+    await request(conn, "POST" if desired else "DELETE", f"UserFavoriteItems/{sid}",
         params={"UserId": conn.server_user_id}, legacy=f"Users/{conn.server_user_id}/FavoriteItems/{sid}")
     # Emby/Jellyfin return UserItemDataDto for POST and may return an empty
     # body for DELETE. Confirm both mutations through the user item endpoint.

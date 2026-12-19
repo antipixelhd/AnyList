@@ -1,4 +1,3 @@
-from core import playback_sessions
 from core import db_queries
 from core import enrichment
 from core import show_metadata
@@ -765,11 +764,9 @@ async def _handle_jellyfin_webhook(request: Request, db: AsyncSession, api_key: 
     # map onto per-sub-episode progress. Collection and completed-watch
     # events loop media_list so every episode in the file is covered.
     media_list = await find_or_create_media_jellyfin_multi(data, db, api_key=tmdb_key, user_id=user.id)
-    session_key = f"jellyfin:{user.id}:{data['session_id']}"
 
     if not media_list:
         return {"status": "ignored", "reason": "episode could not be identified (no season/episode/tmdb_id)"}
-    media = media_list[0]
 
     if notification_type in _RUNTIME_BACKFILL_EVENTS:
         await _backfill_jellyfin_runtimes(db, media_list, data, tmdb_key)
@@ -862,9 +859,8 @@ async def _handle_jellyfin_webhook(request: Request, db: AsyncSession, api_key: 
         # mark-watched push is not a real play - forwarding it as a scrobble
         # "stop" anyway used to write a spurious now-dated play to every
         # connected Trakt/MDBList/Simkl/Bingebase (#369).
-        non_echo_media = media_list
         if not conn or conn.sync_watched:
-            non_echo_media = await _write_completed_events_and_filter_echoes(
+            await _write_completed_events_and_filter_echoes(
                 db, user.id, media_list, data["progress_seconds"], window_minutes
             )
         await db.commit()
@@ -990,11 +986,9 @@ async def _handle_emby_webhook(request: Request, db: AsyncSession, api_key: str,
 
     # See the matching comment in _handle_jellyfin_webhook (#138 follow-up).
     media_list = await find_or_create_media_jellyfin_multi(data, db, api_key=tmdb_key, user_id=user.id)
-    session_key = f"emby:{user.id}:{data['session_id']}"
 
     if not media_list:
         return {"status": "ignored", "reason": "episode could not be identified (no season/episode/tmdb_id)"}
-    media = media_list[0]
 
     if notification_type in _RUNTIME_BACKFILL_EVENTS:
         await _backfill_jellyfin_runtimes(db, media_list, data, tmdb_key)
@@ -1078,9 +1072,8 @@ async def _handle_emby_webhook(request: Request, db: AsyncSession, api_key: str,
         # needs committing regardless of sync_watched, not only when it fires.
         # See the matching comment in _handle_jellyfin_webhook's MarkPlayed
         # branch - an echoed row must not scrobble onward either (#369).
-        non_echo_media = media_list
         if not conn or conn.sync_watched:
-            non_echo_media = await _write_completed_events_and_filter_echoes(
+            await _write_completed_events_and_filter_echoes(
                 db, user.id, media_list, data["progress_seconds"], window_minutes
             )
         await db.commit()
@@ -1154,14 +1147,12 @@ async def _handle_jellyfin_scrobble_webhook(
 
     # See the matching comment in _handle_jellyfin_webhook (#138 follow-up).
     media_list = await find_or_create_media_jellyfin_multi(data, db, api_key=tmdb_key, user_id=user.id)
-    session_key = f"{source}:scrobble:{user.id}:{data['session_id']}"
     # See _duplicated_by_full_connection's docstring (#312) - guards only the
     # outbound scrobble dispatch below, not local session/watch tracking.
     is_duplicate = await _duplicated_by_full_connection(db, source, user.id, data["session_id"])
 
     if not media_list:
         return {"status": "ignored", "reason": "episode could not be identified (no season/episode/tmdb_id)"}
-    media = media_list[0]
 
     if notification_type in _RUNTIME_BACKFILL_EVENTS:
         await _backfill_jellyfin_runtimes(db, media_list, data, tmdb_key)

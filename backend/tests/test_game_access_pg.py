@@ -236,7 +236,7 @@ class GameAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(approved['user']['can_access_games'])
         self.assertEqual(approved['detail']['data']['subject'], public_detail['subject'])
         self.assertIn('people', approved['detail']['data'])
-        with patch('routers.catalogue.read_media_detail', side_effect=HTTPException(503, 'Provider unavailable')) as reader:
+        with patch('core.catalogue_detail_reader.read_media_detail', side_effect=HTTPException(503, 'Provider unavailable')) as reader:
             failed = (await self.client.get(path)).raise_for_status().json()
             self.assertTrue(failed['user']['can_access_games'])
             self.assertEqual(failed['detail'], {'status_code': 503, 'data': None})

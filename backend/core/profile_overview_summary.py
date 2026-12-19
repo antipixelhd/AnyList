@@ -9,7 +9,7 @@ from core import profile_documents
 from core.config import settings
 from core.read_models import DocumentKey, Source, current_profile_document
 from core.tracking_access import authorize_profile_context, profile_context_query
-from core.tracking_projection import is_anime_data, media_genres
+from core.tracking_projection import media_genres
 from core.tracking_rules import effective_score
 from models import GlobalSettings, Media, Show, WatchEvent
 from models.base import MediaType

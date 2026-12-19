@@ -8,10 +8,10 @@ from sqlalchemy import select
 import test_games_pg as fixture
 from core.catalog_search import matches_result_filters
 from core.catalogue_providers import ProviderHTTP
-from core.identity_correction import AUDIT_KIND, REVIEW_KIND, apply_relink, evaluate_relink
+from core.identity_correction import AUDIT_KIND, REVIEW_KIND, apply_relink
 from core.result_categories import default_excluded_categories
 from models.base import MediaType
-from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueLegacyLink, MetadataSnapshot
+from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
 from models.events import WatchEvent
 from models.lists import List, ListItem
 from models.media import Media

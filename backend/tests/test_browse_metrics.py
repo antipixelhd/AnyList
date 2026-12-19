@@ -21,13 +21,18 @@ def query(sort='popular'):
 
 def previous_filters(query, data, media_type, *, min_runtime=0, excluded_genres=(), runtime=None):
     from core.browse import GENRES
+    from core.result_categories import AWARDS_SHOW, CATEGORY_ALIASES
     if media_type == 'movie' and min_runtime:
         duration = func.nullif(func.coalesce(runtime, data['runtime'].astext.cast(Float)), 0)
         query = query.where(or_(duration.is_(None), duration >= min_runtime))
     for native in excluded_genres:
-        excluded = or_(data['genre_ids'].contains([native]), data['genres'].contains([{'id': native}]),
-                       data['genres'].contains([GENRES[native]]), data['genres'].contains([{'name': GENRES[native]}]))
-        query = query.where(~func.coalesce(excluded, False))
+        terms = [data['genres'].contains([{'slug': 'awards-show'}])] if native == AWARDS_SHOW else [
+            data['genre_ids'].contains([native]), data['genres'].contains([{'id': native}]),
+        ]
+        for label in (GENRES.get(native), *CATEGORY_ALIASES.get(native, ())):
+            if label:
+                terms.extend((data['genres'].contains([label]), data['genres'].contains([{'name': label}])))
+        query = query.where(~func.coalesce(or_(*terms), False))
     return query
 
 

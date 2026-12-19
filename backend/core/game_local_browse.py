@@ -1,7 +1,7 @@
 """Local PostgreSQL reads for game browse, search, and hydration when IGDB is local."""
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import Boolean, Float, Integer, String, cast, func, or_, select, text
+from sqlalchemy import Boolean, Float, Integer, cast, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from core.catalogue_providers import ProviderError
@@ -13,7 +13,6 @@ from core.game_types import (
     INDEPENDENT,
     capabilities,
     igdb_game_class,
-    mobile_only,
     mobile_platform,
     platform_group,
 )

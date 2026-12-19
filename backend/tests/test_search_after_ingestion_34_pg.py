@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 import test_games_pg as fixture
 from core.catalogue_providers import ProviderHTTP

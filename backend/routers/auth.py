@@ -547,9 +547,9 @@ def _page_context_cached_statement(
         tag = attach_key[0]
         user_id_param = bindparam('ctx_user_id', type_=Integer)
         if tag == 'title':
-            from routers import tracking
+            from core import title_detail_reader
             _, episodes, _flags = attach_key
-            query, extra_names = tracking.attach_title_read(
+            query, extra_names = title_detail_reader.attach_title_read(
                 query, bindparam('title_media_id', type_=Integer), user_id_param, episodes=episodes,
             )
         elif tag == 'game':
@@ -601,10 +601,10 @@ async def detail_page_context(
     country: Annotated[str | None, Query(pattern=r'^[A-Za-z]{2}$')] = None,
     include_requirements: bool = True,
 ) -> DetailPageContext:
-    from core import (game_access, game_offers, game_public_detail, game_read_model,
-                      movie_read_model, related_read_model, series_read_model, series_release_index)
+    from core import (catalogue_detail_reader, game_access, game_offers, game_public_detail, game_read_model,
+                      movie_read_model, related_read_model, series_read_model, series_release_index,
+                      title_detail_reader)
     from core.game_source_cache import utcnow
-    from routers import catalogue, tracking
 
     response.headers['Cache-Control'] = 'private, no-store'
     session = strict_session_claims(token)
@@ -645,16 +645,20 @@ async def detail_page_context(
         extra_values = extra_names = None
     try:
         if kind == 'title':
-            prefetched = ((tracking.unpack_attached_title(extra_values, extra_names),)
+            prefetched = ((title_detail_reader.unpack_attached_title(extra_values, extra_names),)
                           if extra_values is not None else None)
-            data = await tracking.read_title(db, media_id, viewer, background, episodes=False, profile_loaded=True,
-                                             scores_configured=scores_configured, prefetched=prefetched)
+            data = await title_detail_reader.read_title(
+                db, media_id, viewer, background, episodes=False, profile_loaded=True,
+                scores_configured=scores_configured, prefetched=prefetched,
+            )
         elif game_access.allowed(viewer):
             prefetched = ((await game_read_model.unpack_attached_overview(
                 db, extra_values, extra_names, viewer.id, include_related=use_game_related),)
                 if use_game_attach and extra_values is not None else None)
-            data = await catalogue.read_media_detail(db, media_id, viewer, background, country=country, compact_redirect=True,
-                                                    include_requirements=include_requirements, prefetched=prefetched)
+            data = await catalogue_detail_reader.read_media_detail(
+                db, media_id, viewer, background, country=country, compact_redirect=True,
+                include_requirements=include_requirements, prefetched=prefetched,
+            )
         else:
             # A public document miss needs its own repeatable-read transaction for publication.
             await db.commit()
@@ -686,9 +690,8 @@ async def contributor_page_context(
     defer_cold: bool = False,
 ) -> ContributorPageContext:
     from core import contributor_career, contributor_evidence as evidence, contributor_read_model
-    from core.contributor_details import contributor_route_key, studio_page_slots
+    from core.contributor_details import contributor_route_key, read_contributor_details, studio_page_slots
     from core.game_access import allowed
-    from routers.tracking import read_contributor_details
 
     response.headers['Cache-Control'] = 'private, no-store'
     session = strict_session_claims(token)

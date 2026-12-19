@@ -4,15 +4,14 @@ import logging
 
 from types import SimpleNamespace
 
-from sqlalchemy import false, func, select, true
+from sqlalchemy import select, true
 from sqlalchemy.orm import aliased
 
 from core import activity_cards, activity_feed, profile_favorites, profile_overview_activity as activity, profile_overview_summary as summary
 from core.game_access import allowed
 from core.tracking_access import authorize_profile_context, profile_context_query
-from core.tracking_projection import is_anime_data
 from models import GlobalSettings, Media, User, UserProfileData, UserSettings
-from models.base import MediaType, PrivacyLevel
+from models.base import MediaType
 from models.follows import Follow
 from models.tracking import TrackedEntry, TrackingPreferences
 

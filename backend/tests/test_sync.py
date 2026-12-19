@@ -114,17 +114,17 @@ class PlexSyncNeedsLibraryScanTests(unittest.TestCase):
     own - only what happened *inside* it was conditional."""
 
     def test_watchlist_only_does_not_need_a_scan(self):
-        conn = SimpleNamespace(sync_collection=False, sync_watched=False, sync_ratings=False, plex_sync_watchlist=True)
+        conn = SimpleNamespace(sync_collection=True, sync_playback=False, sync_watched=False, sync_ratings=False, plex_sync_watchlist=True)
         self.assertFalse(server_sync.plex_sync_needs_library_scan(conn))
 
     def test_any_single_category_needs_a_scan(self):
-        base = dict(sync_collection=False, sync_watched=False, sync_ratings=False)
-        for field in ("sync_collection", "sync_watched", "sync_ratings"):
+        base = dict(sync_collection=False, sync_playback=False, sync_watched=False, sync_ratings=False)
+        for field in ("sync_playback", "sync_watched", "sync_ratings"):
             conn = SimpleNamespace(**{**base, field: True})
             self.assertTrue(server_sync.plex_sync_needs_library_scan(conn), f"{field} alone should trigger a scan")
 
     def test_nothing_selected_at_all_does_not_need_a_scan(self):
-        conn = SimpleNamespace(sync_collection=False, sync_watched=False, sync_ratings=False, plex_sync_watchlist=False)
+        conn = SimpleNamespace(sync_collection=False, sync_playback=False, sync_watched=False, sync_ratings=False, plex_sync_watchlist=False)
         self.assertFalse(server_sync.plex_sync_needs_library_scan(conn))
 
 
@@ -956,22 +956,22 @@ class SyncItemsPartialWatchFanOutTests(_PartialWatchDB):
             events = (await db.execute(
                 select(WatchEvent).where(WatchEvent.media_id == media_id)
             )).scalars().all()
-            self.assertEqual(len(events), 1)
-            return new_watched_ids, events[0]
+            return new_watched_ids, events
 
     async def test_a_started_item_is_recorded_but_never_fanned_out(self):
-        new_watched_ids, event = await self._sync_one_movie(
+        new_watched_ids, events = await self._sync_one_movie(
             {"Played": False, "PlayCount": 1, "LastPlayedDate": "2026-01-02T20:00:00.000Z"}
         )
-        # Still recorded locally (Next Up and the #253 healing need it),
-        # just not pushed anywhere.
-        self.assertFalse(event.completed)
+        # Unfinished plays no longer create watch history rows or fan out as watched.
+        self.assertEqual(events, [])
         self.assertEqual(new_watched_ids, set())
 
     async def test_a_finished_item_still_fans_out(self):
-        new_watched_ids, event = await self._sync_one_movie(
+        new_watched_ids, events = await self._sync_one_movie(
             {"Played": True, "PlayCount": 1, "LastPlayedDate": "2026-01-02T20:00:00.000Z"}
         )
+        self.assertEqual(len(events), 1)
+        event = events[0]
         self.assertTrue(event.completed)
         self.assertEqual(new_watched_ids, {event.media_id})
 

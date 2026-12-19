@@ -11,7 +11,6 @@ from core import profile_documents, read_models
 from core.config import settings
 from core.media_images import IMAGE_POLICY_VERSION
 from core.tracking_access import authorize_profile_context, profile_context_query
-from core.tracking_projection import is_anime_data
 from models import Media, User
 from models.catalogue import CatalogueEntity
 from models.games import GameFavorite

@@ -2,6 +2,7 @@
 
 import os
 import unittest
+from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,7 +25,7 @@ from core.browse import (
 from core.browse_series_seasons import attach_ranked_seasons, ranked_season
 from db import get_db
 from dependencies import get_current_user, get_optional_user, get_current_user_or_api_key
-from models import Media, User, UserProfileData
+from models import GlobalSettings, Media, User, UserProfileData
 from models.base import MediaType
 from models.tracking import TrackedEntry
 from routers.tracking import browse_ids, router
@@ -669,59 +670,58 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
             movie.tmdb_data = {**movie.tmdb_data, 'vote_count': 3, 'popularity': 1}
         await self.db.commit()
         feed = [{'id': movie.tmdb_id, 'title': movie.title, 'imdb_votes': 100000} for movie in self.movies]
-        with patch('core.external_scores.effective_mdblist_key', AsyncMock(return_value='fixture')), \
-             patch('core.mdblist_discovery.ranked_rows', AsyncMock(side_effect=[
-                (feed, False), DiscoveryUnavailable('fixture outage'), (feed, False),
-             ])):
-            path = '/tracking/browse'
-            available = (await self.client.get(path)).raise_for_status().json()
-            self.assertEqual([row['id'] for row in available['results']], [movie.id for movie in self.movies[:22]])
-            self.assertTrue(available['has_more'])
-            self.assertIn('temporarily unavailable', available['notice'])
-            next_page = (await self.client.get(path, params={
-                'page': 2, 'source': 'remote', 'cursor': available['cursor'],
-            })).raise_for_status().json()
-            self.assertEqual([row['id'] for row in next_page['results']], [movie.id for movie in self.movies[25:49]])
+        async with self.discovery_settings(mdblist_key='fixture'):
+            with patch('core.mdblist_discovery.ranked_rows', AsyncMock(side_effect=[
+                    (feed, False), DiscoveryUnavailable('fixture outage'), (feed, False),
+                 ])):
+                path = '/tracking/browse'
+                available = (await self.client.get(path)).raise_for_status().json()
+                self.assertEqual([row['id'] for row in available['results']], [movie.id for movie in self.movies[:22]])
+                self.assertTrue(available['has_more'])
+                self.assertIn('temporarily unavailable', available['notice'])
+                next_page = (await self.client.get(path, params={
+                    'page': 2, 'source': 'remote', 'cursor': available['cursor'],
+                })).raise_for_status().json()
+                self.assertEqual([row['id'] for row in next_page['results']], [movie.id for movie in self.movies[25:49]])
 
     async def test_ranked_shelves_and_cursor_fill_past_authoritatively_rejected_ranks(self):
         for movie in self.movies[:24]:
             movie.tmdb_data = {**movie.tmdb_data, 'vote_count': 3, 'popularity': 1}
         await self.db.commit()
         feed = [{'id': movie.tmdb_id, 'title': movie.title, 'imdb_votes': 100000} for movie in self.movies]
-        with patch('core.external_scores.effective_mdblist_key', AsyncMock(return_value='fixture')), \
-             patch('core.mdblist_discovery.ranked_rows', AsyncMock(return_value=(feed, False))):
-            shelves = (await self.client.get('/tracking/browse/sections')).raise_for_status().json()
-            popular = next(section for section in shelves['sections'] if section['filters']['sort'] == 'popular')
-            self.assertEqual([row['id'] for row in popular['results']], [movie.id for movie in self.movies[24:30]])
-            path = '/tracking/browse'
-            first = (await self.client.get(path)).raise_for_status().json()
-            self.assertEqual([row['id'] for row in first['results']], [movie.id for movie in self.movies[24:48]])
-            self.assertTrue(first['has_more'])
-            next_page = (await self.client.get(path, params={
-                'page': 2, 'source': 'remote', 'cursor': first['cursor'],
-            })).raise_for_status().json()
-            self.assertEqual([row['id'] for row in next_page['results']], [movie.id for movie in self.movies[48:]])
-            self.assertFalse(next_page['has_more'])
+        async with self.discovery_settings(mdblist_key='fixture'):
+            with patch('core.mdblist_discovery.ranked_rows', AsyncMock(return_value=(feed, False))):
+                shelves = (await self.client.get('/tracking/browse/sections')).raise_for_status().json()
+                popular = next(section for section in shelves['sections'] if section['filters']['sort'] == 'popular')
+                self.assertEqual([row['id'] for row in popular['results']], [movie.id for movie in self.movies[24:30]])
+                path = '/tracking/browse'
+                first = (await self.client.get(path)).raise_for_status().json()
+                self.assertEqual([row['id'] for row in first['results']], [movie.id for movie in self.movies[24:48]])
+                self.assertTrue(first['has_more'])
+                next_page = (await self.client.get(path, params={
+                    'page': 2, 'source': 'remote', 'cursor': first['cursor'],
+                })).raise_for_status().json()
+                self.assertEqual([row['id'] for row in next_page['results']], [movie.id for movie in self.movies[48:]])
+                self.assertFalse(next_page['has_more'])
 
     async def test_search_cursor_preserves_local_and_provider_matches_without_catalogue_scan(self):
         feed=[{'id':900000+i,'title':f'Browse Public {i}','vote_count':500,'popularity':50} for i in range(70)]
         async def provider(query, page=1, **kwargs):
             return {'results':feed[(page-1)*20:page*20], 'total_pages':4}
         found=set();cursor=None
-        with patch('core.settings_store.get_user_tmdb_key',AsyncMock(return_value='fixture')), \
-             patch('core.external_scores.effective_mdblist_key',AsyncMock(return_value='fixture')), \
-             patch('core.mdblist_discovery.ranked_rows',AsyncMock(return_value=(feed,False))) as ranked, \
-             patch('core.tmdb.search_movies',AsyncMock(side_effect=provider)):
-            for page in range(1,10):
-                params={'q':'Browse','page':page,'source':'remote'}
-                if cursor:params['cursor']=cursor
-                response=await self.client.get('/tracking/browse',params=params)
-                self.assertEqual(response.status_code,200,response.text)
-                data=response.json();self.assertLessEqual(len(data['results']),48)
-                found.update(row['tmdb_id'] for row in data['results'])
-                if not data['has_more']:break
-                cursor=data['cursor'];self.assertTrue(cursor)
-            else:self.fail('Search pagination did not terminate')
+        async with self.discovery_settings(tmdb_key='fixture', mdblist_key='fixture'):
+            with patch('core.mdblist_discovery.ranked_rows',AsyncMock(return_value=(feed,False))) as ranked, \
+                 patch('core.tmdb.search_movies',AsyncMock(side_effect=provider)):
+                for page in range(1,10):
+                    params={'q':'Browse','page':page,'source':'remote'}
+                    if cursor:params['cursor']=cursor
+                    response=await self.client.get('/tracking/browse',params=params)
+                    self.assertEqual(response.status_code,200,response.text)
+                    data=response.json();self.assertLessEqual(len(data['results']),48)
+                    found.update(row['tmdb_id'] for row in data['results'])
+                    if not data['has_more']:break
+                    cursor=data['cursor'];self.assertTrue(cursor)
+                else:self.fail('Search pagination did not terminate')
         self.assertEqual(found,{movie.tmdb_id for movie in self.movies}|{row['id'] for row in feed})
         ranked.assert_not_awaited()
 
@@ -807,13 +807,12 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ids),53)
         self.assertNotIn(self.movies[0].id,ids);self.assertNotIn(self.movies[2].id,ids)
         self.assertIn(self.movies[1].id,ids)
-        self.key_patch.stop()
-        with patch('core.settings_store.get_user_tmdb_key',AsyncMock(return_value='fixture')), \
-             patch('core.tmdb.search_movies',AsyncMock(return_value={'results':[{'id':self.movies[0].tmdb_id,'title':'Remote short','vote_count':500}],'total_pages':1})):
-            for endpoint in ('catalog','browse'):
-                response=await self.client.get(f'/tracking/{endpoint}',params={'q':'Unmatched query'})
-                self.assertEqual(response.status_code,200,response.text)
-                self.assertEqual(response.json()['results'],[])
+        async with self.discovery_settings(tmdb_key='fixture'):
+            with patch('core.tmdb.search_movies',AsyncMock(return_value={'results':[{'id':self.movies[0].tmdb_id,'title':'Remote short','vote_count':500}],'total_pages':1})):
+                for endpoint in ('catalog','browse'):
+                    response=await self.client.get(f'/tracking/{endpoint}',params={'q':'Unmatched query'})
+                    self.assertEqual(response.status_code,200,response.text)
+                    self.assertEqual(response.json()['results'],[])
         await update_profile(UserProfileUpdate(minimum_movie_runtime=0,excluded_categories=[]),current_user=self.owner,db=self.db)
         self.assertEqual(len((await self.client.get('/tracking/catalog')).json()['results']),24)
         # Search retains the account setting. Curated Browse keeps its fixed runtime.
@@ -843,15 +842,15 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                 {'id': 900002, 'name': 'War Stories', 'vote_count': 12, 'popularity':5},
             ], 'total_pages': 2}
 
-        with patch('core.settings_store.get_user_tmdb_key', AsyncMock(return_value='fixture')), \
-             patch('core.tmdb.search_shows', AsyncMock(side_effect=provider_search)):
-            for endpoint in ('catalog', 'browse'):
-                response = await self.client.get(f'/tracking/{endpoint}', params={'q': 'war', 'media_type': 'series'})
-                self.assertEqual(response.status_code, 200, response.text)
-                titles = [row['title'] for row in response.json()['results']]
-                self.assertEqual(titles[0], 'War')
-                self.assertIn('War Stories', titles)
-                self.assertIn(900001, {row['tmdb_id'] for row in response.json()['results']})
+        async with self.discovery_settings(tmdb_key='fixture'):
+            with patch('core.tmdb.search_shows', AsyncMock(side_effect=provider_search)):
+                for endpoint in ('catalog', 'browse'):
+                    response = await self.client.get(f'/tracking/{endpoint}', params={'q': 'war', 'media_type': 'series'})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    titles = [row['title'] for row in response.json()['results']]
+                    self.assertEqual(titles[0], 'War')
+                    self.assertIn('War Stories', titles)
+                    self.assertIn(900001, {row['tmdb_id'] for row in response.json()['results']})
         response = await self.client.get(f'/tracking/title/{series.id}', params={'episodes': 'false'})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()['title'], 'War')
@@ -878,16 +877,16 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                         'genres': [{'id': genre, 'name': 'Documentary' if genre == 99 else 'Drama'} for genre in genres]}))
             await self.db.flush()
             for key in (None, 'fixture'):
-                with patch('core.settings_store.get_user_tmdb_key', AsyncMock(return_value=key)), \
-                     patch('core.tmdb.search_movies' if kind == 'movie' else 'core.tmdb.search_shows',
-                           AsyncMock(return_value={'results': raw, 'total_pages': 1})):
-                    for endpoint in ('catalog', 'browse'):
-                        response = await self.client.get('/tracking/' + endpoint,
-                            params={'q': 'Threshold regression', 'media_type': kind, 'scan_empty': 'true'})
-                        self.assertEqual(response.status_code, 200, response.text)
-                        expected = {720000, 720001} | ({730000, 730001} if key else set())
-                        self.assertEqual({row['tmdb_id'] for row in response.json()['results']}, expected,
-                                         (kind, key, endpoint, response.text))
+                async with self.discovery_settings(tmdb_key=key):
+                    with patch('core.tmdb.search_movies' if kind == 'movie' else 'core.tmdb.search_shows',
+                               AsyncMock(return_value={'results': raw, 'total_pages': 1})):
+                        for endpoint in ('catalog', 'browse'):
+                            response = await self.client.get('/tracking/' + endpoint,
+                                params={'q': 'Threshold regression', 'media_type': kind, 'scan_empty': 'true'})
+                            self.assertEqual(response.status_code, 200, response.text)
+                            expected = {720000, 720001} | ({730000, 730001} if key else set())
+                            self.assertEqual({row['tmdb_id'] for row in response.json()['results']}, expected,
+                                             (kind, key, endpoint, response.text))
 
     async def asyncSetUp(self):
         self.engine = create_async_engine(os.environ["TRACKING_TEST_DATABASE_URL"])
@@ -951,6 +950,14 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                 ),
             ]
         )
+        self.global_settings = await self.db.get(GlobalSettings, 1)
+        if self.global_settings is None:
+            self.global_settings = GlobalSettings(id=1)
+            self.db.add(self.global_settings)
+        self.global_settings.enable_logged_out_navigation = True
+        self.global_settings.show_anime = True
+        self.global_settings.tmdb_api_key = None
+        self.global_settings.mdblist_api_key = None
         await self.db.commit()
         self.viewer = self.owner
         app = FastAPI()
@@ -966,30 +973,44 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         self.client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         )
-        self.key_patch = patch(
-            "core.settings_store.get_user_tmdb_key", AsyncMock(return_value=None)
-        )
-        self.key_patch.start()
+        from core.config import settings as config_settings
+        self.env_tmdb_patch = patch.object(config_settings, "tmdb_api_key", None)
+        self.env_tmdb_patch.start()
         self.runtime_patch = patch('core.tmdb.get_movie_light', AsyncMock(return_value={}))
         self.runtime_patch.start()
         self.chart_patch = patch("core.mdblist_discovery.cached_rows", return_value=[])
         self.chart_patch.start()
-        self.mdblist_patch = patch("core.external_scores.effective_mdblist_key", AsyncMock(return_value=None))
-        self.mdblist_patch.start()
-        self.access_patch = patch("routers.tracking.catalog_access", AsyncMock())
-        self.access_patch.start()
-        self.anime_patch = patch(
-            "routers.tracking.anime_is_visible", AsyncMock(return_value=True)
+
+    @asynccontextmanager
+    async def discovery_settings(self, *, tmdb_key=None, mdblist_key=None, show_anime=True, allow_guests=True):
+        previous = (
+            self.global_settings.tmdb_api_key,
+            self.global_settings.mdblist_api_key,
+            self.global_settings.show_anime,
+            self.global_settings.enable_logged_out_navigation,
         )
-        self.anime_patch.start()
+        self.global_settings.tmdb_api_key = tmdb_key
+        self.global_settings.mdblist_api_key = mdblist_key
+        self.global_settings.show_anime = show_anime
+        self.global_settings.enable_logged_out_navigation = allow_guests
+        self.db.info.clear()
+        await self.db.flush()
+        try:
+            yield
+        finally:
+            (
+                self.global_settings.tmdb_api_key,
+                self.global_settings.mdblist_api_key,
+                self.global_settings.show_anime,
+                self.global_settings.enable_logged_out_navigation,
+            ) = previous
+            self.db.info.clear()
+            await self.db.flush()
 
     async def asyncTearDown(self):
-        self.key_patch.stop()
+        self.env_tmdb_patch.stop()
         self.runtime_patch.stop()
         self.chart_patch.stop()
-        self.mdblist_patch.stop()
-        self.access_patch.stop()
-        self.anime_patch.stop()
         await self.client.aclose()
         await self.db.close()
         await self.transaction.rollback()
@@ -1162,10 +1183,11 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         item = {"id": self.movies[0].tmdb_id, "type": "movie", "title": "MDBList title",
                 "imdb_id": self.movies[0].imdb_id, "imdb_score": 9.3, "imdb_votes": 100000,
                 "genre_ids": [18], "release_date": "2021-02-03"}
-        with patch("core.external_scores.effective_mdblist_key", AsyncMock(return_value="mdb")), patch(
-            "core.mdblist_discovery.ranked_rows", AsyncMock(return_value=([item], False))
-        ), patch("core.tmdb.find_by_external_id", AsyncMock()) as resolve:
-            response = await self.client.get("/tracking/browse", params={"sort": "score"})
+        async with self.discovery_settings(mdblist_key="mdb"):
+            with patch(
+                "core.mdblist_discovery.ranked_rows", AsyncMock(return_value=([item], False))
+            ), patch("core.tmdb.find_by_external_id", AsyncMock()) as resolve:
+                response = await self.client.get("/tracking/browse", params={"sort": "score"})
         self.assertEqual(response.status_code, 200, response.text)
         result = response.json()
         self.assertEqual(result["source"], "remote")
@@ -1246,14 +1268,12 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(own["entry"]["status"], "watching")
         self.assertIn("notes", own["entry"])
         self.assertIsNone(other["entry"])
-        with (
-            patch("core.settings_store.get_user_tmdb_key", AsyncMock(return_value="key")),
-            patch("core.tmdb.search_movies", AsyncMock(return_value={"results":[
+        async with self.discovery_settings(tmdb_key="key"):
+            with patch("core.tmdb.search_movies", AsyncMock(return_value={"results":[
                 {"id":400000,"title":"Known remote","vote_count":250},
                 {"id":999999,"title":"New remote","vote_count":250},
-            ]})),
-        ):
-            response = await self.client.get("/tracking/catalog", params={"q":"Remote"})
+            ]})):
+                response = await self.client.get("/tracking/catalog", params={"q":"Remote"})
         rows = response.json()["results"]
         known = next(row for row in rows if row["tmdb_id"] == 400000)
         new = next(row for row in rows if row["tmdb_id"] == 999999)
@@ -1287,12 +1307,8 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["editor_library"], {"available":False, "desired":False})
 
     async def test_remote_cards_resolve_local_ids_and_viewer_state(self):
-        with (
-            patch("core.external_scores.effective_mdblist_key", AsyncMock(return_value="mdb")),
-            patch(
-                "core.settings_store.get_user_tmdb_key", AsyncMock(return_value="key")
-            ),
-            patch(
+        async with self.discovery_settings(tmdb_key="key", mdblist_key="mdb"):
+            with patch(
                 "core.browse.remote_page",
                 AsyncMock(
                     return_value=(
@@ -1307,9 +1323,8 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                         ],
                     )
                 ),
-            ),
-        ):
-            response = await self.client.get("/tracking/browse")
+            ):
+                response = await self.client.get("/tracking/browse")
         self.assertEqual(response.status_code, 200, response.text)
         row = response.json()["results"][0]
         self.assertEqual(row["id"], self.movies[0].id)
@@ -1318,17 +1333,12 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(response.json()["has_more"])
 
     async def test_remote_failure_does_not_change_sources_mid_scroll(self):
-        with (
-            patch("core.external_scores.effective_mdblist_key", AsyncMock(return_value="mdb")),
-            patch(
-                "core.settings_store.get_user_tmdb_key", AsyncMock(return_value="key")
-            ),
-            patch("core.browse.remote_page", AsyncMock(side_effect=OSError("offline"))),
-        ):
-            first = await self.client.get("/tracking/browse")
-            second = await self.client.get(
-                "/tracking/browse", params={"page": 2, "source": "remote"}
-            )
+        async with self.discovery_settings(tmdb_key="key", mdblist_key="mdb"):
+            with patch("core.browse.remote_page", AsyncMock(side_effect=OSError("offline"))):
+                first = await self.client.get("/tracking/browse")
+                second = await self.client.get(
+                    "/tracking/browse", params={"page": 2, "source": "remote"}
+                )
         self.assertEqual(first.json()["source"], "local")
         self.assertEqual(second.status_code, 502)
 
@@ -1396,15 +1406,14 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         self.movies[2].tmdb_data={**self.movies[2].tmdb_data,'genres':['Documentary']}
         await self.db.flush()
         raw=[{'id':movie.tmdb_id,'title':'Public search match','adult':False,'genre_ids':[], 'popularity':80} for movie in self.movies[:3]]
-        with patch('core.settings_store.get_user_tmdb_key',AsyncMock(return_value='fixture')), \
-             patch('core.tmdb.search_movies',AsyncMock(return_value={'results':raw,'total_pages':1})), \
-             patch('routers.tracking.anime_is_visible',AsyncMock(return_value=False)):
-            for endpoint in ('catalog','browse'):
-                response=await self.client.get('/tracking/'+endpoint,params={'q':'Public search match'})
-                self.assertEqual(response.status_code,200,response.text)
-                self.assertEqual(response.json()['results'],[])
-            broad=await self.client.get('/tracking/browse',params={'q':'Public search match','unfiltered':'true'})
-            self.assertEqual([row['id'] for row in broad.json()['results']],[self.movies[2].id])
+        async with self.discovery_settings(tmdb_key='fixture', show_anime=False):
+            with patch('core.tmdb.search_movies',AsyncMock(return_value={'results':raw,'total_pages':1})):
+                for endpoint in ('catalog','browse'):
+                    response=await self.client.get('/tracking/'+endpoint,params={'q':'Public search match'})
+                    self.assertEqual(response.status_code,200,response.text)
+                    self.assertEqual(response.json()['results'],[])
+                broad=await self.client.get('/tracking/browse',params={'q':'Public search match','unfiltered':'true'})
+                self.assertEqual([row['id'] for row in broad.json()['results']],[self.movies[2].id])
 
     async def test_retired_threshold_settings_are_not_exposed(self):
         response = await self.client.get('/tracking/preferences')
@@ -1423,18 +1432,18 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                {'id': 987003, 'title': 'Policy match feature', 'popularity': 80, 'vote_count':500, 'genre_ids': [18]}]
         async def runtime(identifier, **kwargs):
             return {'runtime': 12 if identifier == 987001 else 100}
-        with patch('core.settings_store.get_user_tmdb_key', AsyncMock(return_value='fixture')), \
-             patch('core.tmdb.search_movies', AsyncMock(return_value={'results': raw, 'total_pages': 1})), \
-             patch('core.tmdb.get_movie_light', AsyncMock(side_effect=runtime)) as read:
-            for endpoint in ('catalog', 'browse'):
-                response = await self.client.get('/tracking/' + endpoint, params={'q': 'Policy match'})
-                self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual([row['tmdb_id'] for row in response.json()['results']], [987003])
-            self.assertNotIn(987002, [call.args[0] for call in read.await_args_list])
-            read.reset_mock()
-            broad = await self.client.get('/tracking/browse', params={'q': 'Policy match', 'unfiltered': 'true'})
-            self.assertEqual({row['tmdb_id'] for row in broad.json()['results']}, {987001, 987002, 987003})
-            read.assert_not_awaited()
+        async with self.discovery_settings(tmdb_key='fixture'):
+            with patch('core.tmdb.search_movies', AsyncMock(return_value={'results': raw, 'total_pages': 1})), \
+                 patch('core.tmdb.get_movie_light', AsyncMock(side_effect=runtime)) as read:
+                for endpoint in ('catalog', 'browse'):
+                    response = await self.client.get('/tracking/' + endpoint, params={'q': 'Policy match'})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual([row['tmdb_id'] for row in response.json()['results']], [987003])
+                self.assertNotIn(987002, [call.args[0] for call in read.await_args_list])
+                read.reset_mock()
+                broad = await self.client.get('/tracking/browse', params={'q': 'Policy match', 'unfiltered': 'true'})
+                self.assertEqual({row['tmdb_id'] for row in broad.json()['results']}, {987001, 987002, 987003})
+                read.assert_not_awaited()
 
     async def test_text_query_in_upcoming_finds_a_dated_return_instead_of_testing_the_original_premiere(self):
         from core.chronological_discovery import _cache
@@ -1445,20 +1454,20 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
             tmdb_data={**raw,'seasons':[{'season_number':2,'air_date':'2098'}]})
         self.db.add(cached);await self.db.flush()
         detail={**raw,'seasons':[{'season_number':2,'air_date':'2099-02','name':'The Return'}]}
-        with patch('core.settings_store.get_user_tmdb_key',AsyncMock(return_value='fixture')), \
-             patch('core.tmdb.search_shows',AsyncMock(return_value={'results':[raw],'total_pages':1})) as search, \
-             patch('core.tmdb._get',AsyncMock(return_value=detail)) as metadata:
-            for timeline in (False,True):
+        async with self.discovery_settings(tmdb_key='fixture'):
+            with patch('core.tmdb.search_shows',AsyncMock(return_value={'results':[raw],'total_pages':1})) as search, \
+                 patch('core.tmdb._get',AsyncMock(return_value=detail)) as metadata:
+                for timeline in (False,True):
+                    response=await self.client.get('/tracking/browse',params={'q':'Silo','media_type':'series',
+                        'sort':'upcoming','timeline':str(timeline).lower(),'genres':'18'})
+                    self.assertEqual(response.status_code,200,response.text)
+                    rows=response.json()['results']
+                    self.assertEqual([(row['title'],row['release_date']) for row in rows],[('Silo · Season 2','2099-02')])
+                    self.assertEqual(rows[0]['series_title'], 'Silo')
+                    self.assertEqual(rows[0]['series_season'], {'number': 2, 'name': 'The Return', 'date': '2099-02'})
                 response=await self.client.get('/tracking/browse',params={'q':'Silo','media_type':'series',
-                    'sort':'upcoming','timeline':str(timeline).lower(),'genres':'18'})
-                self.assertEqual(response.status_code,200,response.text)
-                rows=response.json()['results']
-                self.assertEqual([(row['title'],row['release_date']) for row in rows],[('Silo · Season 2','2099-02')])
-                self.assertEqual(rows[0]['series_title'], 'Silo')
-                self.assertEqual(rows[0]['series_season'], {'number': 2, 'name': 'The Return', 'date': '2099-02'})
-            response=await self.client.get('/tracking/browse',params={'q':'Silo','media_type':'series',
-                'sort':'upcoming','timeline':'true','include_returning':'false'})
-            self.assertEqual(response.json()['results'],[])
+                    'sort':'upcoming','timeline':'true','include_returning':'false'})
+                self.assertEqual(response.json()['results'],[])
         self.assertEqual(search.await_count,2)  # Independent include-returning policy; same raw provider cache in production.
         self.assertEqual(metadata.await_count,2)
 
