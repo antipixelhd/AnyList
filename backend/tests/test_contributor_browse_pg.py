@@ -2,6 +2,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from sqlalchemy import text, update
 
 import test_statistics_pg as fixture
@@ -115,6 +117,29 @@ class ContributorBrowseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_local_indexed_directory_serves_staff_birthdays_jobs_and_studios(self):
         from core.config import settings as app_settings
+        from migrations.versions import (
+            mt141_contributor_discovery,
+            mt142_contributor_ranks,
+            mt143_contributor_names,
+            mt144_quick_title_prefixes,
+            mt145_contributor_tabs,
+            mt152_contributor_browse_indexes,
+        )
+
+        def migrate(conn):
+            conn.execute(text(f'SET LOCAL search_path TO "{self.schema}",public'))
+            with Operations.context(MigrationContext.configure(conn)):
+                mt141_contributor_discovery.upgrade()
+                mt142_contributor_ranks.upgrade()
+                mt143_contributor_names.upgrade()
+                mt144_quick_title_prefixes.upgrade()
+                mt145_contributor_tabs.upgrade()
+                mt152_contributor_browse_indexes.upgrade()
+                mt152_contributor_browse_indexes.downgrade()
+                mt152_contributor_browse_indexes.upgrade()
+
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
 
         self.viewer = SimpleNamespace(id=self.user_id, games_access=True)
         async with self.Session() as db:
