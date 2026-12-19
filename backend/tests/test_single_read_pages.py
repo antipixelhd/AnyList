@@ -405,6 +405,53 @@ class InlineActivityRatingsAndLocalGameStatusTests(unittest.IsolatedAsyncioTestC
             self.assertFalse(changed)
             self.assertTrue(ensured['primary_ready'])
 
+    async def test_cached_page_context_statements_are_cacheable_and_preserve_headers(self):
+        import json
+        import warnings
+        from sqlalchemy.exc import SAWarning
+        from pydantic import BaseModel
+        from routers.auth import _json_model_response, _page_context_cached_statement
+
+        cases = [
+            ('bare', (False, False, True, False), None, True),
+            ('title', (True, False, True, True), ('title', False, (True, True, True, True)), True),
+            ('game_local', (False, False, True, False), ('game', True, True, True), True),
+            ('game_remote', (False, False, True, False), ('game', True, True, False), True),
+            ('profile', (False, False, True, False), ('profile', (True, True, True)), True),
+            ('person', (False, False, True, False), ('contributor', 'person', 'catalogue', None, False, True, True, False), True),
+            ('studio_slice', (False, False, True, False), ('contributor', 'studio', 'catalogue', None, True, True, True, True), True),
+        ]
+        for label, bkey, akey, notif in cases:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always', SAWarning)
+                stmt, _ = _page_context_cached_statement(bkey, akey, notif)
+                self.assertIsNotNone(stmt._generate_cache_key(), f'{label} must be SQLAlchemy-cacheable')
+                sql = _compile_pg(stmt)
+            self.assertEqual([w for w in caught if 'cartesian' in str(w.message).lower()], [], f'{label} cartesian warning')
+            if label == 'game_local':
+                self.assertIn('catalogue_relationships', sql)
+            if label == 'studio_slice':
+                self.assertIn('studio_page1_slice', sql)
+
+        class _Sample(BaseModel):
+            ok: bool
+            count: int
+
+        resp = _json_model_response(_Sample(ok=True, count=3))
+        self.assertEqual(resp.headers.get('cache-control'), 'private, no-store')
+        self.assertEqual(resp.media_type, 'application/json')
+        self.assertEqual(json.loads(resp.body), {'ok': True, 'count': 3})
+
+    async def test_person_game_roles_short_circuits_without_scanning_games_when_empty(self):
+        from core import game_imdb_snapshot
+
+        db = MagicMock()
+        db.scalar = AsyncMock(side_effect=['gen-1', []])
+        db.scalars = AsyncMock(side_effect=AssertionError('Should not query verified_bindings when person has no game_ids'))
+        roles = await game_imdb_snapshot.person_game_roles(db, 'nm9999999')
+        self.assertEqual(roles, set())
+        self.assertEqual(db.scalar.await_count, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

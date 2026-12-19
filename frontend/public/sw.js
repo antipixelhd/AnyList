@@ -57,9 +57,9 @@ self.addEventListener('fetch', (event) => {
     return; // fall through to browser default (network)
   }
 
-  // Web manifest: NetworkFirst to handle potential auth redirects / CORS correctly
+  // Web manifest: serve from cache first without blocking SPA swaps on a network round-trip.
   if (url.pathname.endsWith('.webmanifest')) {
-    event.respondWith(networkFirstWithOffline(request));
+    event.respondWith(cacheFirstStatic(request, SHELL_CACHE, event));
     return;
   }
 
@@ -109,29 +109,6 @@ self.addEventListener('notificationclick', (event) => {
 });
 
 // ── Strategies ────────────────────────────────────────────────────────────────
-
-async function networkFirstWithCache(request, cacheName) {
-  const protocol = new URL(request.url).protocol;
-  if (protocol !== 'http:' && protocol !== 'https:') return fetch(request);
-
-  try {
-    const response = await fetch(request);
-    if (response.ok) {
-      // Keep cache storage best-effort. A quota or cache failure must not
-      // reject the successful network response as an unhandled promise.
-      try {
-        const cache = await caches.open(cacheName);
-        await cache.put(request, response.clone());
-      } catch {
-        // The response can still be used even when it cannot be cached.
-      }
-    }
-    return response;
-  } catch {
-    const cached = await caches.match(request);
-    return cached ?? Response.error();
-  }
-}
 
 async function cacheFirstStatic(request, cacheName, event) {
   const cached = await caches.match(request);

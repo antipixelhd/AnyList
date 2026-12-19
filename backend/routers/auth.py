@@ -13,11 +13,12 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import and_, case, delete, func, literal_column, or_
+from functools import lru_cache
+from sqlalchemy import DateTime, Integer, String, and_, bindparam, case, delete, func, literal_column, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import contains_eager, load_only
 from sqlalchemy.orm.exc import StaleDataError
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Literal
 from jose import jwt, JWTError
 
@@ -479,6 +480,114 @@ async def page_context(
     return context
 
 
+def _json_model_response(payload: BaseModel) -> Response:
+    """Serialize a validated page-context envelope directly with pydantic_core's Rust JSON encoder."""
+    return Response(
+        content=payload.model_dump_json(),
+        media_type='application/json',
+        headers={'Cache-Control': 'private, no-store'},
+    )
+
+
+@lru_cache(maxsize=64)
+def _page_context_base_query(
+    include_library_availability: bool,
+    has_library_profile: bool,
+    reuse_viewer: bool,
+    screen_scores: bool,
+):
+    user_id_param = bindparam('ctx_user_id', type_=Integer)
+    session_ver_param = bindparam('ctx_session_version', type_=Integer)
+    query = (select(User, UserSettings, TrackingPreferences, GlobalSettings)
+        .outerjoin(User.profile).options(contains_eager(User.profile))
+        .outerjoin(UserSettings, UserSettings.user_id == User.id)
+        .outerjoin(TrackingPreferences, TrackingPreferences.user_id == User.id)
+        .outerjoin(GlobalSettings, GlobalSettings.id == 1)
+        .where(User.id == user_id_param, User.session_version == session_ver_param))
+    if reuse_viewer:
+        # PostgreSQL row versions let committed edits invalidate reuse without
+        # adding write hooks to settings, profile and tracking preferences.
+        versions = [literal_column(f'{model.__tablename__}.xmin::text')
+                    for model in (UserSettings, TrackingPreferences, UserProfileData, GlobalSettings)]
+        query = query.add_columns(func.md5(func.concat_ws(':', 'viewer-context-v1', User.id, User.session_version,
+                                   *(func.coalesce(version, '-') for version in versions))))
+        query = query.options(
+            load_only(UserSettings.user_id, UserSettings.preferences, UserSettings.blur_explicit,
+                      UserSettings.time_format_24h, UserSettings.rpdb_api_key,
+                      UserSettings.radarr_customize_on_add, UserSettings.sonarr_customize_on_add),
+            load_only(GlobalSettings.image_cache_enabled, GlobalSettings.show_anime,
+                      GlobalSettings.enable_logged_out_navigation),
+        )
+    if screen_scores:
+        query = query.add_columns(or_(func.nullif(UserSettings.mdblist_api_key, '').is_not(None),
+                                      func.nullif(GlobalSettings.mdblist_api_key, '').is_not(None)))
+    if include_library_availability or has_library_profile:
+        availability = select(MediaServerConnection.id).where(
+            MediaServerConnection.user_id == User.id,
+            MediaServerConnection.type.in_(('stremio', 'nuvio', 'jellyfin')),
+        ).correlate(User).exists()
+        if not include_library_availability:
+            availability = case((User.username == bindparam('ctx_library_profile', type_=String), availability))
+    else:
+        availability = literal_column('NULL')
+    return query.add_columns(availability)
+
+
+@lru_cache(maxsize=128)
+def _page_context_cached_statement(
+    base_key: tuple[bool, bool, bool, bool],
+    attach_key: tuple | None,
+    include_notifications: bool,
+):
+    from core.notification_feed import notification_source_columns
+
+    query = _page_context_base_query(*base_key)
+    extra_names = None
+    if attach_key is not None:
+        tag = attach_key[0]
+        user_id_param = bindparam('ctx_user_id', type_=Integer)
+        if tag == 'title':
+            from routers import tracking
+            _, episodes, _flags = attach_key
+            query, extra_names = tracking.attach_title_read(
+                query, bindparam('title_media_id', type_=Integer), user_id_param, episodes=episodes,
+            )
+        elif tag == 'game':
+            from core import game_read_model
+            _, include_quote, include_related, local_igdb = attach_key
+            query, extra_names = game_read_model.attach_overview_read(
+                query,
+                bindparam('overview_work_id', type_=Integer),
+                user_id_param,
+                bindparam('overview_quote_region', type_=String),
+                include_related=include_related,
+                include_quote=include_quote,
+                local_igdb=local_igdb,
+            )
+        elif tag == 'profile':
+            from core import profile_overview
+            query, extra_names = profile_overview.attach_overview_read(
+                query, bindparam('overview_username', type_=String), user_id_param, today_param='ctx_today',
+            )
+        elif tag == 'contributor':
+            from core import contributor_career
+            (_, kind, key_namespace, role, include_studio_pages, include_tab_snapshot,
+             check_screen_pref, slice_studio_page1) = attach_key
+            query, extra_names = contributor_career.attach_contributor_read(
+                query, kind, None, user_id_param, role=role, studio_pages=None,
+                include_tab_snapshot=include_tab_snapshot, check_screen_pref=check_screen_pref,
+                key_namespace=key_namespace, include_studio_pages=include_studio_pages,
+                slice_studio_page1=slice_studio_page1,
+            )
+        else:
+            raise ValueError(f'Unknown page-context attach key: {tag}')
+    if include_notifications:
+        query = query.add_columns(*notification_source_columns(
+            bindparam('ctx_user_id', type_=Integer), bindparam('ctx_now', type_=DateTime),
+        ))
+    return query, tuple(extra_names) if extra_names is not None else None
+
+
 @router.get('/page-context/detail/{kind}/{media_id}', response_model=DetailPageContext)
 @reader
 async def detail_page_context(
@@ -492,25 +601,44 @@ async def detail_page_context(
     country: Annotated[str | None, Query(pattern=r'^[A-Za-z]{2}$')] = None,
     include_requirements: bool = True,
 ) -> DetailPageContext:
-    from core import game_access, game_public_detail, game_read_model, related_read_model
+    from core import (game_access, game_offers, game_public_detail, game_read_model,
+                      movie_read_model, related_read_model, series_read_model, series_release_index)
+    from core.game_source_cache import utcnow
     from routers import catalogue, tracking
 
     response.headers['Cache-Control'] = 'private, no-store'
     session = strict_session_claims(token)
-    user_id = session[0]
     use_game_attach = kind == 'game' and game_read_model.enabled()
     use_game_related = use_game_attach and related_read_model.enabled()
+    attach_spec = None
     if kind == 'title':
-        attach = lambda q: tracking.attach_title_read(q, media_id, user_id, episodes=False)
+        title_flags = (
+            series_release_index.enabled(), related_read_model.enabled(),
+            movie_read_model.enabled(), series_read_model.enabled(),
+        )
+        attach_spec = (
+            ('title', False, title_flags),
+            {'title_media_id': media_id, 'title_doc_identity': str(media_id)},
+        )
     elif use_game_attach:
-        attach = lambda q: game_read_model.attach_overview_read(
-            q, media_id, user_id, country, include_related=use_game_related)
-    else:
-        attach = None
+        from core.local_authority import is_local
+        local_igdb = is_local('igdb')
+        detected_country = game_offers.country_code(country) if isinstance(country, str) else None
+        include_quote = country is None or detected_country is not None
+        clock = utcnow()
+        game_params = {
+            'overview_work_id': media_id,
+            'overview_dataset_fresh_since': clock - timedelta(days=2),
+        }
+        if not local_igdb:
+            game_params['overview_edition_clock'] = clock
+        if include_quote:
+            game_params['overview_quote_region'] = detected_country or 'US'
+        attach_spec = (('game', include_quote, use_game_related, local_igdb), game_params)
     context_result = await _page_context(
         db, session, True, kind == 'title', None, True, viewer_revision,
-        screen_scores=kind == 'title', attach=attach)
-    if attach is not None:
+        screen_scores=kind == 'title', attach_spec=attach_spec)
+    if attach_spec is not None:
         context, viewer, _, scores_configured, extra_values, extra_names = context_result
     else:
         context, viewer, _, scores_configured = context_result
@@ -538,11 +666,7 @@ async def detail_page_context(
     except HTTPException as error:
         # A detail failure does not invalidate the already authorized shell.
         detail = DetailPageData(status_code=error.status_code, data=None)
-    # `data` is already a projected read model, especially for Games. Return
-    # the validated envelope directly so FastAPI does not recursively
-    # validate and re-serialize the full pre-projected detail payload again.
-    payload = DetailPageContext(**dict(context), detail=detail)
-    return JSONResponse(content=payload.model_dump(mode='json'))
+    return _json_model_response(DetailPageContext(**dict(context), detail=detail))
 
 
 @router.get('/page-context/contributor/{kind}/{contributor_key}', response_model=ContributorPageContext)
@@ -561,17 +685,16 @@ async def contributor_page_context(
     role: PersonCreditRole | None = None,
     defer_cold: bool = False,
 ) -> ContributorPageContext:
-    from core import contributor_career, contributor_read_model
-    from core.contributor_details import studio_page_slots
+    from core import contributor_career, contributor_evidence as evidence, contributor_read_model
+    from core.contributor_details import contributor_route_key, studio_page_slots
     from core.game_access import allowed
     from routers.tracking import read_contributor_details
 
     response.headers['Cache-Control'] = 'private, no-store'
     session = strict_session_claims(token)
-    user_id = session[0]
     valid_id = int(contributor_key.split(':', 1)[1]) <= 2147483647
     can_attach = valid_id and media_type != 'game' and contributor_read_model.enabled()
-    attach = None
+    attach_spec = None
     if can_attach:
         effective_scope = media_type or 'all'
         provider_timeline = kind == 'studio' and source != 'local' and list_scope != 'in'
@@ -580,12 +703,29 @@ async def contributor_page_context(
         except (ValueError, TypeError):
             can_attach = False
         else:
-            attach = lambda q: contributor_career.attach_contributor_read(
-                q, kind, contributor_key, user_id, role=role, studio_pages=studio_pages,
-                include_tab_snapshot=True, check_screen_pref=media_type is None,
+            key_namespace, raw_id, route_native = contributor_route_key(kind, contributor_key)
+            include_studio_pages = bool(studio_pages)
+            slice_studio_page1 = bool(
+                kind == 'studio' and include_studio_pages and cursor is None
+                and list_scope == 'all' and source != 'local'
+                and effective_scope in ('all', 'movie', 'series')
             )
-    context_result = await _page_context(db, session, True, False, None, True, viewer_revision, attach=attach)
-    if attach is not None:
+            contrib_params = {
+                'contrib_route_key': raw_id,
+                'contrib_route_native': route_native,
+                'contrib_now': evidence.now(),
+            }
+            if include_studio_pages:
+                contrib_params['contrib_timeline_slots'] = list(studio_pages)
+            if slice_studio_page1:
+                contrib_params['contrib_media_type'] = effective_scope
+            attach_spec = (
+                ('contributor', kind, key_namespace, role, include_studio_pages, True,
+                 media_type is None, slice_studio_page1),
+                contrib_params,
+            )
+    context_result = await _page_context(db, session, True, False, None, True, viewer_revision, attach_spec=attach_spec)
+    if attach_spec is not None:
         context, viewer, prefs, _, extra_values, extra_names = context_result
     else:
         context, viewer, prefs, _ = context_result
@@ -604,7 +744,7 @@ async def contributor_page_context(
         contributor = ContributorPageData(status_code=200, data=data)
     except HTTPException as error:
         contributor = ContributorPageData(status_code=error.status_code, data=None)
-    return ContributorPageContext(**dict(context), contributor=contributor)
+    return _json_model_response(ContributorPageContext(**dict(context), contributor=contributor))
 
 
 @router.get('/page-context/profile/{username}', response_model=ProfileOverviewPageContext)
@@ -618,15 +758,18 @@ async def profile_overview_page_context(
     include_library_availability: bool = False,
     viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
 ) -> ProfileOverviewPageContext:
-    from core import profile_overview
+    from core import activity_cards, profile_favorites, profile_overview, profile_overview_summary as summary
 
     response.headers['Cache-Control'] = 'private, no-store'
     session = strict_session_claims(token)
-    user_id = session[0]
+    profile_flags = (summary.enabled(), profile_favorites.enabled(), activity_cards.enabled())
+    profile_params = {'overview_username': username}
+    if profile_flags[2]:
+        profile_params['ctx_today'] = date.today()
     context, viewer, preferences, _, extra_values, extra_names = await _page_context(
         db, session, include_notifications, False,
         username if include_library_availability else None, True, viewer_revision,
-        attach=lambda q: profile_overview.attach_overview_read(q, username, user_id),
+        attach_spec=(('profile', profile_flags), profile_params),
     )
     overview_tasks = BackgroundTasks()
     try:
@@ -647,7 +790,7 @@ async def profile_overview_page_context(
         overview = DetailPageData(status_code=503, data=None)
     else:
         background.tasks.extend(overview_tasks.tasks)
-    return ProfileOverviewPageContext(**dict(context), overview=overview)
+    return _json_model_response(ProfileOverviewPageContext(**dict(context), overview=overview))
 
 
 @router.get('/page-context/statistics/{username}', response_model=StatisticsPageContext)
@@ -691,67 +834,65 @@ async def _page_context(
     db: AsyncSession, session: tuple[int, int], include_notifications: bool,
     include_library_availability: bool, library_profile: str | None,
     reuse_viewer: bool, known_revision: str | None, *, screen_scores: bool = False,
-    attach=None,
+    attach=None, attach_spec: tuple[tuple, dict] | None = None,
 ):
     from core.notification_feed import NotificationSources, notification_feed, notification_source_columns
     from core.profile_images import configured_background_url
     from core.viewer_preferences import preference_data
 
     user_id, session_version = session
-    query = (select(User, UserSettings, TrackingPreferences, GlobalSettings)
-        .outerjoin(User.profile).options(contains_eager(User.profile))
-        .outerjoin(UserSettings, UserSettings.user_id == User.id)
-        .outerjoin(TrackingPreferences, TrackingPreferences.user_id == User.id)
-        .outerjoin(GlobalSettings, GlobalSettings.id == 1)
-        .where(User.id == user_id, User.session_version == session_version))
-    if reuse_viewer:
-        # PostgreSQL row versions let committed edits invalidate reuse without
-        # adding write hooks to settings, profile and tracking preferences.
-        versions = [literal_column(f'{model.__tablename__}.xmin::text')
-                    for model in (UserSettings, TrackingPreferences, UserProfileData, GlobalSettings)]
-        query = query.add_columns(func.md5(func.concat_ws(':', 'viewer-context-v1', User.id, User.session_version,
-                                   *(func.coalesce(version, '-') for version in versions))))
-        query = query.options(
-            load_only(UserSettings.user_id, UserSettings.preferences, UserSettings.blur_explicit,
-                      UserSettings.time_format_24h, UserSettings.rpdb_api_key,
-                      UserSettings.radarr_customize_on_add, UserSettings.sonarr_customize_on_add),
-            load_only(GlobalSettings.image_cache_enabled, GlobalSettings.show_anime,
-                      GlobalSettings.enable_logged_out_navigation),
-        )
-    if screen_scores:
-        query = query.add_columns(or_(func.nullif(UserSettings.mdblist_api_key, '').is_not(None),
-                                      func.nullif(GlobalSettings.mdblist_api_key, '').is_not(None)))
-    if include_library_availability or library_profile is not None:
-        availability = select(MediaServerConnection.id).where(
-            MediaServerConnection.user_id == User.id,
-            MediaServerConnection.type.in_(('stremio', 'nuvio', 'jellyfin')),
-        ).correlate(User).exists()
-        if not include_library_availability:
-            availability = case((User.username == library_profile, availability))
-    else:
-        availability = literal_column('NULL')
-    query = query.add_columns(availability)
-    base_query = query
-    extra_names = None
-    extra_count = 0
-    if attach is not None:
-        query, extra_names = attach(query)
-        extra_count = len(extra_names)
-    sources = None
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    if include_notifications:
-        try:
-            row = (await db.execute(query.add_columns(*notification_source_columns(user_id, now)))).one_or_none()
-        except SQLAlchemyError:
-            logger.exception('Optional notification source checks unavailable')
-            await db.rollback()
-            row = (await db.execute(query)).one_or_none()
+    has_library_profile = library_profile is not None and not include_library_availability
+    base_key = (include_library_availability, has_library_profile, reuse_viewer, screen_scores)
+    base_params = {'ctx_user_id': user_id, 'ctx_session_version': session_version}
+    if has_library_profile:
+        base_params['ctx_library_profile'] = library_profile
+    sources = None
+    has_attach = attach is not None or attach_spec is not None
+    if attach is not None:
+        base_query = _page_context_base_query(*base_key)
+        query, extra_names = attach(base_query)
+        extra_count = len(extra_names)
+        exec_params = dict(base_params)
+        if include_notifications:
+            try:
+                notif_query = query.add_columns(*notification_source_columns(
+                    bindparam('ctx_user_id', type_=Integer), bindparam('ctx_now', type_=DateTime),
+                ))
+                row = (await db.execute(notif_query, {**exec_params, 'ctx_now': now})).one_or_none()
+            except SQLAlchemyError:
+                logger.exception('Optional notification source checks unavailable')
+                await db.rollback()
+                row = (await db.execute(query, exec_params)).one_or_none()
+            else:
+                if row is not None:
+                    *row, source_reviews, source_failures, source_drafts = row
+                    sources = NotificationSources(source_reviews, source_failures, source_drafts)
         else:
-            if row is not None:
-                *row, source_reviews, source_failures, source_drafts = row
-                sources = NotificationSources(source_reviews, source_failures, source_drafts)
+            row = (await db.execute(query, exec_params)).one_or_none()
     else:
-        row = (await db.execute(query)).one_or_none()
+        attach_key, attach_params = attach_spec if attach_spec is not None else (None, {})
+        base_query = _page_context_base_query(*base_key)
+        exec_params = {**base_params, **attach_params}
+        if include_notifications:
+            query, extra_names = _page_context_cached_statement(base_key, attach_key, True)
+            extra_count = len(extra_names) if extra_names else 0
+            try:
+                row = (await db.execute(query, {**exec_params, 'ctx_now': now})).one_or_none()
+            except SQLAlchemyError:
+                logger.exception('Optional notification source checks unavailable')
+                await db.rollback()
+                fallback_query, extra_names = _page_context_cached_statement(base_key, attach_key, False)
+                extra_count = len(extra_names) if extra_names else 0
+                row = (await db.execute(fallback_query, exec_params)).one_or_none()
+            else:
+                if row is not None:
+                    *row, source_reviews, source_failures, source_drafts = row
+                    sources = NotificationSources(source_reviews, source_failures, source_drafts)
+        else:
+            query, extra_names = _page_context_cached_statement(base_key, attach_key, False)
+            extra_count = len(extra_names) if extra_names else 0
+            row = (await db.execute(query, exec_params)).one_or_none()
     if row is None:
         raise invalid_session()
     extra_values = None
@@ -793,11 +934,11 @@ async def _page_context(
             logger.exception('Optional page notifications unavailable')
             await db.rollback()
             extra_values = None
-            current_user = (await db.execute(base_query)).one_or_none()
+            current_user = (await db.execute(base_query, base_params)).one_or_none()
             if current_user is None:
                 raise invalid_session()
             current_user, _, prefs, *_ = current_user
-    if attach is not None:
+    if has_attach:
         return result, current_user, prefs, scores_configured, extra_values, extra_names
     return result, current_user, prefs, scores_configured
 

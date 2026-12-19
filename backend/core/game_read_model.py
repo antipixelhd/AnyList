@@ -107,8 +107,9 @@ def with_overview_quote(query, document, region, *, correlate=()):
     return query.add_columns(direct.c.app, *quote.c).outerjoin(direct, true()).outerjoin(quote, true())
 
 
-def with_overview_editions(query, document, *, clock=None):
+def with_overview_editions(query, document, *, clock=None, local_igdb: bool | None = None):
     from core.game_editions import observed_edition_rows
+    from core.local_authority import is_local
 
     root = aliased(CatalogueIdentity)
     preferred = func.nullif(CatalogueEntity.attributes['igdb_id'].astext, '')
@@ -116,9 +117,44 @@ def with_overview_editions(query, document, *, clock=None):
                            case((and_(preferred.is_(None), func.count() == 1), func.min(root.external_id))))
     binding = select(native.label('native')).where(root.entity_id == CatalogueEntity.id, root.namespace == 'igdb.game',
         document.c.revision.is_not(None)).correlate(CatalogueEntity, document).lateral('overview_native')
+    empty = literal([], type_=JSONB)
+    use_local = is_local('igdb') if local_igdb is None else local_igdb
+    if use_local:
+        rel = aliased(CatalogueRelationship)
+        target = aliased(CatalogueEntity)
+        base_date = func.left(func.coalesce(CatalogueEntity.attributes['release_date'].astext, ''), 10)
+        rel_date = func.left(func.coalesce(target.attributes['release_date'].astext, ''), 10)
+        year_expr = case(
+            (func.left(rel_date, 4).op('~')(r'^[0-9]{4}$'), func.cast(func.left(rel_date, 4), Integer)),
+        )
+        card = func.jsonb_build_object(
+            'id', target.id, 'title', target.name, 'poster', target.image_url, 'year', year_expr,
+        )
+        cards = (
+            select(func.jsonb_agg(aggregate_order_by(card, func.coalesce(year_expr, 0).desc(), target.id.asc())))
+            .select_from(rel)
+            .join(target, target.id == rel.source_id)
+            .where(
+                rel.target_id == CatalogueEntity.id,
+                rel.provider == 'igdb',
+                rel.relation == 'version',
+                rel.attributes['source_active'].astext.is_distinct_from('false'),
+                target.kind == 'game',
+                target.id != CatalogueEntity.id,
+                target.attributes['game_class'].astext.in_(('expanded_game', 'remaster', 'remake')),
+                target.attributes['mobile_only'].astext.is_distinct_from('true'),
+                (base_date == '') | (rel_date == '') | (rel_date > base_date),
+            )
+            .correlate(CatalogueEntity)
+            .scalar_subquery()
+        )
+        ready = and_(document.c.revision.is_not(None), binding.c.native.is_not(None))
+        return query.add_columns(
+            binding.c.native.label('overview_native'),
+            case((ready, func.coalesce(cards, empty))).label('overview_editions'),
+        ).outerjoin(binding, true())
     stamp = literal(clock, type_=DateTime()) if clock is not None else bindparam('overview_edition_clock', type_=DateTime())
     observed = observed_edition_rows(binding.c.native, stamp).correlate(binding).lateral('overview_edition_rows')
-    empty = literal([], type_=JSONB)
     observed_array = func.jsonb_typeof(observed.c.rows) == 'array'
     saved = func.jsonb_array_elements(case((observed_array, observed.c.rows), else_=empty)).table_valued(
         column('value', JSONB), with_ordinality='position').render_derived()
@@ -144,8 +180,8 @@ def key(work_id):
     return DocumentKey('game_detail', str(work_id), 'original', 2)
 
 
-@lru_cache(maxsize=8)
-def overview_query(include_viewer, include_quote, include_related):
+@lru_cache(maxsize=16)
+def overview_query(include_viewer, include_quote, include_related, local_igdb=False):
     from core import game_activity, game_tracking
     from core.game_imdb_enrichment import CREDIT_OBSERVATION
     from core.game_imdb_bindings import DISPLAY_BINDING_FIELDS
@@ -173,7 +209,7 @@ def overview_query(include_viewer, include_quote, include_related):
         query = query.add_columns(case((document.c.revision.is_not(None), summary)).label('overview_friends'))
     if include_quote:
         query = with_overview_quote(query, document, quote_region)
-    query = with_overview_editions(query, document)
+    query = with_overview_editions(query, document, local_igdb=local_igdb)
     observed_dataset = CatalogueEntity.game_refresh_observations[CREDIT_OBSERVATION]['dataset_generation'].astext
     dataset = select(GameMappingGeneration.id).where(GameMappingGeneration.id == observed_dataset,
         GameMappingGeneration.source == 'imdb', GameMappingGeneration.active.is_(True),
@@ -197,7 +233,8 @@ def overview_query(include_viewer, include_quote, include_related):
     return query
 
 
-def attach_overview_read(query, work_id, viewer_id, country, *, include_related: bool, include_quote: bool | None = None):
+def attach_overview_read(query, work_id, viewer_id, country, *, include_related: bool, include_quote: bool | None = None,
+                         local_igdb: bool | None = None):
     """Attach a warm game detail read onto an outer viewer-context query."""
     from core import game_activity, game_offers, game_tracking
     from core.game_imdb_enrichment import CREDIT_OBSERVATION
@@ -249,11 +286,11 @@ def attach_overview_read(query, work_id, viewer_id, country, *, include_related:
         query = query.add_columns(region_expr.label('overview_quote_region_resolved'))
         names.extend(('app', *(col.key for col in game_offers.QUOTE_COLUMNS), 'quote_region'))
     if is_parameterized:
-        query = with_overview_editions(query, document)
+        query = with_overview_editions(query, document, local_igdb=local_igdb)
         fresh_since = bindparam('overview_dataset_fresh_since', type_=DateTime())
     else:
         clock = utcnow()
-        query = with_overview_editions(query, document, clock=clock)
+        query = with_overview_editions(query, document, clock=clock, local_igdb=local_igdb)
         fresh_since = literal(clock - timedelta(days=2), type_=DateTime())
     names.extend(('overview_native', 'overview_editions'))
     observed_dataset = CatalogueEntity.game_refresh_observations[CREDIT_OBSERVATION]['dataset_generation'].astext
@@ -322,12 +359,17 @@ async def unpack_attached_overview(db, values, names, viewer_id: int, *, include
 async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include_related=False):
     from core import game_activity, game_offers, game_tracking
     from core.game_metadata import native_id
+    from core.local_authority import is_local
 
-    query = overview_query(viewer_id is not None, quote_region is not None, include_related)
+    local_igdb = is_local('igdb')
+    query = overview_query(viewer_id is not None, quote_region is not None, include_related, local_igdb)
     clock = utcnow()
-    row = (await db.execute(query, {'overview_work_id': work_id, 'overview_viewer_id': viewer_id,
-        'overview_quote_region': quote_region, 'overview_edition_clock': clock,
-        'overview_dataset_fresh_since': clock - timedelta(days=2)})).one_or_none()
+    params = {'overview_work_id': work_id, 'overview_viewer_id': viewer_id,
+        'overview_quote_region': quote_region,
+        'overview_dataset_fresh_since': clock - timedelta(days=2)}
+    if not local_igdb:
+        params['overview_edition_clock'] = clock
+    row = (await db.execute(query, params)).one_or_none()
     if row is None:
         return OverviewInputs()
     work, bindings, payload, revision = row[:4]
