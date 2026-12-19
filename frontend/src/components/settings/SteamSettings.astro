@@ -4,28 +4,82 @@ import Icon from '../Icon.astro';
 import GameImportLoading from './GameImportLoading.astro';
 import { connectionIconHtml } from '../../lib/connectionIcons';
 ---
-<section data-steam-settings class="steam-settings space-y-4">
-  <div class="steam-section-heading">
-    <div class="steam-brand-mark" set:html={connectionIconHtml('steam')} />
-    <div><p class="steam-eyebrow">Games</p><h2 class="section-headline">Steam</h2><p class="steam-section-description">Connect your public Steam profile to import achievements and playtime into AnyList.</p></div>
-  </div>
-  <div class="steam-connection steam-connection-card space-y-4">
-    <div data-steam-connections class="space-y-4"></div>
-    <form data-steam-connect class="space-y-4">
-      <label class="block text-sm text-zinc-300"><span>Public Steam profile</span>
-        <input name="profile" required maxlength="300" autocomplete="off" placeholder="SteamID64 or profile URL" class="mt-2 w-full rounded-lg bg-zinc-800 px-3 py-2.5 text-zinc-100" />
-      </label>
-      <div class="flex flex-wrap gap-x-6 gap-y-3 text-sm text-zinc-300">
-        <label><input type="checkbox" name="achievements" checked /> Achievement sync</label>
-        <label><input type="checkbox" name="playtime" checked /> Playtime sync</label>
-        <label><input type="checkbox" name="auto-add" /> Automatically add new games</label>
-        <label><input type="checkbox" name="wishlist" /> Wishlist sync</label>
+<div id="games-connections" data-steam-settings class="steam-settings space-y-3 mt-8">
+  <h2 class="section-headline border-b border-zinc-800 pb-2">Games</h2>
+  <div class="steam-card-shell bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
+    <div class="collapsible-header flex items-center justify-between gap-4 px-6 py-4 hover:bg-zinc-900/40 cursor-pointer transition-colors select-none" data-target="steam-body">
+      <div class="flex min-w-0 items-center gap-4 pointer-events-none">
+        <span class="connection-provider-icon steam-brand-tile" aria-hidden="true"><Fragment set:html={connectionIconHtml('steam')} /></span>
+        <div class="flex min-w-0 flex-col gap-0.5">
+          <div class="flex items-center flex-wrap gap-2">
+            <span class="font-medium text-zinc-100">Steam</span>
+            <span data-steam-status-badge class="steam-status-pill">Not connected</span>
+          </div>
+          <span data-steam-subtitle class="text-xs text-zinc-500 truncate">Sync achievements, playtime, and wishlist from your public Steam profile</span>
+        </div>
       </div>
-      <button type="submit" class="steam-primary">Connect Steam</button>
-    </form>
-    <p data-steam-message role="status" class="steam-message" hidden></p>
+      <div class="flex items-center gap-2 shrink-0">
+        <div class="flex items-center gap-2" onclick="event.stopPropagation()">
+          <button data-steam-header-connect type="button" class="steam-header-cta text-sm px-3 py-1.5 rounded-lg transition-colors cursor-pointer">Connect Steam</button>
+          <button data-steam-resume type="button" class="steam-header-cta steam-header-cta-primary text-sm px-3 py-1.5 rounded-lg transition-colors cursor-pointer" hidden>Continue import</button>
+          <a data-steam-header-profile href="#" target="_blank" rel="noopener noreferrer" class="steam-header-link text-sm px-3 py-1.5 rounded-lg transition-colors" hidden>Profile <Icon name="external" /></a>
+        </div>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="collapsible-chevron w-4 h-4 text-zinc-500 transition-transform pointer-events-none ml-1 shrink-0">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
+        </svg>
+      </div>
+    </div>
+
+    <div id="steam-body" class="border-t border-zinc-800 hidden">
+      <div data-steam-connections></div>
+      <form data-steam-connect class="steam-connect-form">
+        <div class="grid md:grid-cols-2 gap-8 px-6 py-6">
+          <div class="space-y-4">
+            <div class="space-y-2">
+              <label for="steam-profile-input" class="block text-sm font-medium text-zinc-300">Public Steam profile</label>
+              <input id="steam-profile-input" name="profile" required maxlength="300" autocomplete="off" placeholder="SteamID64, profile URL, or custom name" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3 text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" />
+              <div class="steam-format-hints">
+                <span>steamcommunity.com/id/name</span>
+                <span>76561198…</span>
+              </div>
+            </div>
+            <div class="steam-privacy-note">
+              <Icon name="info" />
+              <p>Set <strong>Game details</strong> to <strong>Public</strong> in your <a href="https://steamcommunity.com/my/edit/settings" target="_blank" rel="noopener noreferrer">Steam Privacy Settings <Icon name="external" /></a> so AnyList can scan your library and achievements.</p>
+            </div>
+          </div>
+          <div class="space-y-3">
+            <div class="steam-pref-panel">
+              <p class="steam-pref-heading">Steam → AnyList</p>
+              <div class="steam-switch-list">
+                <label class="setting-switch-row steam-switch-row">
+                  <span><strong>Achievement sync</strong><small>Track unlocked achievements and completion progress.</small></span>
+                  <input type="checkbox" name="achievements" checked />
+                </label>
+                <label class="setting-switch-row steam-switch-row">
+                  <span><strong>Playtime sync</strong><small>Keep total hours played updated automatically.</small></span>
+                  <input type="checkbox" name="playtime" checked />
+                </label>
+                <label class="setting-switch-row steam-switch-row">
+                  <span><strong>Automatically add new games</strong><small>Add newly played Steam games to your library on sync.</small></span>
+                  <input type="checkbox" name="auto-add" />
+                </label>
+                <label class="setting-switch-row steam-switch-row">
+                  <span><strong>Wishlist sync</strong><small>Keep your public Steam wishlist synced to Planning.</small></span>
+                  <input type="checkbox" name="wishlist" />
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="border-t border-zinc-800 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+          <button type="submit" class="steam-primary">Connect &amp; scan library</button>
+          <p data-steam-message role="status" class="steam-message" hidden></p>
+        </div>
+      </form>
+      <p data-steam-connected-message role="status" class="steam-message steam-connected-message" hidden></p>
+    </div>
   </div>
-  <button data-steam-resume type="button" class="steam-primary" hidden>Continue Steam import</button>
   <dialog data-steam-dialog class="steam-workflow" data-layout="list" aria-labelledby="steam-import-heading">
     <header class="steam-workflow-header">
       <div><p class="steam-eyebrow">Steam import</p><h2 id="steam-import-heading" tabindex="-1" autofocus>Choose your games</h2></div>
@@ -99,5 +153,5 @@ import { connectionIconHtml } from '../../lib/connectionIcons';
   </dialog>
   <dialog data-steam-exit-dialog class="steam-exit-dialog" aria-labelledby="steam-exit-heading"><h2 id="steam-exit-heading">Leave Steam import?</h2><p>Your choices can be saved for later.</p><p data-steam-exit-error role="alert" hidden></p><div class="steam-exit-actions"><button data-steam-abort type="button" class="steam-abort">Abort import</button><button data-steam-keep-editing type="button" autofocus class="steam-secondary">Keep editing</button><button data-steam-save-exit type="button" class="steam-primary">Save & close</button></div></dialog>
   <template data-steam-date-template><CalendarDateInput id="steam-review-date" name="review_date" label="Completion date" /></template>
-</section>
+</div>
 <script src="../../scripts/steam-settings.ts"></script>

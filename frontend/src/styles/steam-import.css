@@ -1,26 +1,236 @@
 .steam-settings {
-  --steam-accent:var(--blue,#8caef4);
-  --steam-bg:var(--bg,#101c29);
-  --steam-panel:var(--panel,#182838);
-  --steam-field:var(--field,#203448);
-  --steam-text:var(--text,#e0e8f2);
-  --steam-muted:var(--muted,#96a6ba);
+  --steam-accent:var(--blue,#3db4f2);
+  --steam-bg:var(--bg,#0b1622);
+  --steam-panel:var(--panel,#151f2e);
+  --steam-field:var(--field,#0c1723);
+  --steam-text:var(--text,#9fadbd);
+  --steam-muted:var(--muted,#728aa1);
 }
-.steam-section-heading { display:flex; align-items:center; gap:16px; padding:4px 0 8px; }
-.steam-brand-mark { display:grid; place-items:center; width:48px; height:48px; flex:none; }
-.steam-brand-mark svg { width:42px; height:42px; }
-.steam-section-heading .steam-eyebrow { margin:0 0 4px; color:var(--steam-accent); font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.08em; }
-.steam-section-heading .section-headline { margin:0; border:0; padding:0; color:var(--steam-text); }
-.steam-section-description { margin:5px 0 0; color:var(--steam-muted); font-size:13px; line-height:1.45; }
-.steam-connection-card { padding:20px; border-radius:12px; background:var(--steam-panel); }
-.steam-connection-card h3 { margin:0; color:var(--steam-text); font-size:16px; }
-.steam-connection-card label > span { display:block; margin-bottom:8px; color:var(--steam-text); font-weight:600; }
-.steam-connection-card input[name=profile] { min-height:46px; border:1px solid color-mix(in srgb,var(--steam-muted) 20%,transparent); background:var(--steam-field); }
-.steam-connection-card input[name=profile]:focus { border-color:var(--steam-accent); }
+.steam-brand-tile {
+  background: linear-gradient(150deg, #102033, #0b1622) !important;
+  border-color: color-mix(in srgb, #66c0f4 30%, var(--border)) !important;
+}
+.steam-brand-tile svg { width: 28px; height: 28px; }
+.steam-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  background: color-mix(in srgb, var(--border) 60%, var(--field));
+  color: var(--muted);
+}
+.steam-status-pill::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .75;
+}
+.steam-status-pill[data-state="connected"] {
+  background: color-mix(in srgb, #34d399 14%, transparent);
+  color: #6ee7b7;
+}
+.steam-status-pill[data-state="pending"] {
+  background: color-mix(in srgb, #fbbf24 16%, transparent);
+  color: #fcd34d;
+}
+.steam-header-cta {
+  background: color-mix(in srgb, #66c0f4 14%, transparent);
+  color: #8bd5ff;
+  border: 1px solid color-mix(in srgb, #66c0f4 34%, transparent);
+  font-weight: 600;
+}
+.steam-header-cta:hover {
+  background: color-mix(in srgb, #66c0f4 24%, transparent);
+  color: #e6f6ff;
+}
+.steam-header-cta-primary {
+  background: color-mix(in srgb, var(--steam-accent) 82%, #0a1929);
+  color: #fff;
+  border-color: color-mix(in srgb, var(--steam-accent) 55%, transparent);
+}
+.steam-header-cta-primary:hover {
+  background: color-mix(in srgb, var(--steam-accent) 96%, #0a1929);
+  color: #fff;
+}
+.steam-header-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--field);
+  color: var(--text);
+  border: 1px solid var(--border);
+  font-weight: 600;
+}
+.steam-header-link:hover { color: var(--white); border-color: color-mix(in srgb, var(--steam-accent) 45%, var(--border)); }
+.steam-header-link .ui-icon { font-size: 11px; }
+.steam-format-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+.steam-format-hints span {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--steam-field);
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  color: var(--steam-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+.steam-privacy-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 7px;
+  background: color-mix(in srgb, #66c0f4 8%, var(--steam-field));
+  border: 1px solid color-mix(in srgb, #66c0f4 24%, var(--border));
+  color: var(--steam-text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.steam-privacy-note > .ui-icon { color: #66c0f4; margin-top: 2px; font-size: 14px; }
+.steam-privacy-note p { margin: 0; }
+.steam-privacy-note strong { color: var(--white); }
+.steam-privacy-note a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--steam-accent);
+  font-weight: 600;
+}
+.steam-privacy-note a:hover { text-decoration: underline; }
+.steam-privacy-note a .ui-icon { font-size: 10px; }
+.steam-pref-panel {
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--steam-field);
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+.steam-pref-heading {
+  margin: 0 0 12px;
+  color: var(--steam-muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .07em;
+}
+.steam-switch-list { display: grid; }
+.steam-switch-row {
+  padding: 11px 2px;
+  gap: 14px !important;
+}
+.steam-switch-row + .steam-switch-row {
+  border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+.steam-switch-row strong { color: var(--white); font-size: 13.5px; font-weight: 600; }
+.steam-switch-row small { color: var(--steam-muted); font-size: 12px; line-height: 1.4; }
+.steam-account-summary {
+  display: grid;
+  gap: 10px;
+  padding: 18px;
+  border-radius: 8px;
+  background: linear-gradient(155deg, color-mix(in srgb, #66c0f4 10%, var(--steam-field)), var(--steam-field) 65%);
+  border: 1px solid color-mix(in srgb, #66c0f4 26%, var(--border));
+}
+.steam-account-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.steam-account-summary-head strong { color: var(--white); font-size: 14px; }
+.steam-count-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #34d399 16%, transparent);
+  color: #6ee7b7;
+  font-size: 12px;
+  font-weight: 700;
+}
+.steam-account-id {
+  margin: 0;
+  color: var(--steam-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+.steam-account-note {
+  margin: 0;
+  color: var(--steam-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.steam-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+.steam-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 7px 13px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--steam-panel) 80%, var(--steam-field));
+  color: var(--white);
+  font-size: 13px;
+  font-weight: 600;
+}
+.steam-ghost-btn:hover {
+  border-color: color-mix(in srgb, var(--steam-accent) 50%, var(--border));
+  background: color-mix(in srgb, var(--steam-accent) 12%, var(--steam-panel));
+  color: var(--white);
+}
+.steam-disconnect-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 7px 13px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, #f87171 32%, transparent);
+  background: color-mix(in srgb, #ef4444 10%, transparent);
+  color: #fca5a5;
+  font-size: 13px;
+  font-weight: 600;
+}
+.steam-disconnect-btn:hover {
+  background: color-mix(in srgb, #ef4444 20%, transparent);
+  border-color: color-mix(in srgb, #f87171 55%, transparent);
+  color: #fecaca;
+}
+.steam-disconnect-btn.is-confirming {
+  background: #b91c36;
+  border-color: #dc2644;
+  color: #fff;
+}
+.steam-pending-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 20px;
+  padding: 20px 24px;
+}
+.steam-pending-banner strong { display: block; color: var(--white); font-size: 14px; margin-bottom: 4px; }
+.steam-pending-banner p { margin: 0; color: var(--steam-muted); font-size: 13px; }
+.steam-connected-message { padding: 0 24px 16px !important; }
 html:has(.steam-workflow[open]), body:has(.steam-workflow[open]) { overflow:hidden; overscroll-behavior:none; }
 html:has(.steam-workflow[open]) { scrollbar-gutter:stable; }
 .steam-settings :is(button,input,select,summary) { outline:0!important; -webkit-tap-highlight-color:transparent; }
-.steam-settings input[type=checkbox] { accent-color:var(--steam-accent); margin-right:6px; }
+.steam-settings input[type=checkbox]:not(.setting-switch-row input) { accent-color:var(--steam-accent); margin-right:6px; }
+.steam-switch-row input { margin-right:0; }
 .steam-settings [hidden] { display:none!important; }
 .steam-settings :is(button,select,summary) { cursor:pointer; }
 .steam-settings :is(button,select,input,summary) { transition:background .18s,color .18s,opacity .18s; }
@@ -186,8 +396,8 @@ html:has(.steam-workflow[open]) { scrollbar-gutter:stable; }
 .steam-settings .steam-completion { display:flex; align-items:center; min-height:38px; padding:8px 10px; border-radius:6px; background:color-mix(in srgb,var(--steam-text) 8%,var(--steam-panel)); color:var(--white); font-size:13px; }
 .steam-settings .steam-completion:is(:hover,:focus-visible) { background:color-mix(in srgb,var(--steam-text) 14%,var(--steam-panel)); color:var(--white); }
 .steam-settings .steam-import-bar [data-steam-cancel] { min-height:36px; padding:4px 0; color:var(--white); font-size:13px; }
-.steam-settings .steam-primary { background:color-mix(in srgb,var(--steam-accent) 40%,#000); color:#fff; }
-.steam-settings .steam-primary:is(:hover,:focus-visible) { background:color-mix(in srgb,var(--steam-accent) 44%,#000); color:#fff; }
+.steam-settings .steam-primary { background:color-mix(in srgb,var(--steam-accent) 78%,#0a1929); color:#fff; border:1px solid color-mix(in srgb,var(--steam-accent) 55%,transparent); }
+.steam-settings .steam-primary:is(:hover,:focus-visible) { background:color-mix(in srgb,var(--steam-accent) 92%,#0a1929); color:#fff; }
 
 .steam-last-played { margin:0 0 16px; color:var(--steam-muted); font-size:13px; }
 .steam-settings .steam-view-tabs button:focus-visible { color:var(--steam-accent); background:color-mix(in srgb,var(--steam-text) 32%,var(--steam-panel)); }

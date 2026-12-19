@@ -32,6 +32,16 @@ const [settings, me, connections, seasonOverrides, deviceGrants, pullSchedule] =
 ]);
 const {active: activeImport} = await api.auth.getActiveImport(token!);
 const hasTmdbKey = settings.has_effective_tmdb_key;
+const mediaPlayersCount = connections.filter(conn => conn.type !== 'steam').length;
+const steamConnectedCount = connections.filter(conn => conn.type === 'steam').length;
+const trackingConnectedCount = [
+  settings.trakt_connected,
+  settings.simkl_connected,
+  settings.mdblist_connected,
+  settings.bingebase_connected,
+].filter(Boolean).length;
+const managersConnectedCount = [Boolean(settings.radarr_url), Boolean(settings.sonarr_url)].filter(Boolean).length;
+const totalConnectedCount = mediaPlayersCount + (me.can_access_games ? steamConnectedCount : 0) + trackingConnectedCount + managersConnectedCount;
 const AUTO_SYNC_INTERVAL_OPTIONS = [
   { value: 0.25, label: "Every 15m" },
   { value: 0.5, label: "Every 30m" },
@@ -56,26 +66,52 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         ))}
       </section>
       {(['stremio', 'nuvio'] as const).map(service => <template data-connection-import-template={service}><StreamingImport hasTmdbKey={hasTmdbKey} service={service} connectionId={-1} connectionPending={true} /></template>)}
+      <section class="connections-overview" aria-label="Connections overview">
+        <div class="connections-jump-pills">
+          <a href="#media-players-connections" class="connections-jump-pill">
+            <span>Media Players</span>
+            <span class:list={["connections-jump-count", { "is-active": mediaPlayersCount > 0 }]}>{mediaPlayersCount}</span>
+          </a>
+          {me.can_access_games && (
+            <a href="#games-connections" class="connections-jump-pill">
+              <span>Games</span>
+              <span data-connections-games-count class:list={["connections-jump-count", { "is-active": steamConnectedCount > 0 }]}>{steamConnectedCount}</span>
+            </a>
+          )}
+          <a href="#tracking-connections" class="connections-jump-pill">
+            <span>Tracking</span>
+            <span class:list={["connections-jump-count", { "is-active": trackingConnectedCount > 0 }]}>{trackingConnectedCount}</span>
+          </a>
+          <a href="#managers-connections" class="connections-jump-pill">
+            <span>Managers</span>
+            <span class:list={["connections-jump-count", { "is-active": managersConnectedCount > 0 }]}>{managersConnectedCount}</span>
+          </a>
+        </div>
+        <span class="connections-overview-meta">{totalConnectedCount} {totalConnectedCount === 1 ? 'integration' : 'integrations'} active</span>
+      </section>
       {!me.is_admin && <MetadataConnections settings={settings} />}
       <section class="space-y-3">
-        <h2 class="section-headline">Synchronization</h2>
+        <div class="setting-section-heading">
+          <h2 class="section-headline">Synchronization</h2>
+          <p class="setting-description">Run a manual sync or choose how often AnyList pulls updates from your connected players, Steam, and tracking services.</p>
+        </div>
         <div class="flex flex-wrap items-center gap-3">
-          <button type="button" data-action="sync_account" disabled={!hasTmdbKey} data-sync-available={String(hasTmdbKey)} class="js-action-btn bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg cursor-pointer disabled:opacity-50">Sync now</button>
-          <label for="account-pull-interval" class="text-sm text-zinc-400">Sync from services</label>
+          <button type="button" data-action="sync_account" disabled={!hasTmdbKey} data-sync-available={String(hasTmdbKey)} class="js-action-btn button-primary cursor-pointer disabled:opacity-50">Sync now</button>
+          <label for="account-pull-interval" class="text-sm text-zinc-400">Schedule</label>
           <select id="account-pull-interval" class="bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100">
             <option value="" selected={pullSchedule.interval === null}>Disabled</option>
             {AUTO_SYNC_INTERVAL_OPTIONS.map(({ value, label }) => (
               <option value={String(value)} selected={pullSchedule.interval === value}>{label}</option>
             ))}
           </select>
-          <button type="button" data-action="save_pull_schedule" class="js-action-btn text-sm bg-zinc-800 hover:bg-zinc-700 px-4 py-2 rounded-lg cursor-pointer">Save</button>
+          <button type="button" data-action="save_pull_schedule" class="js-action-btn text-sm bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-4 py-2 rounded-lg cursor-pointer">Save</button>
           <span id="account-sync-status" role="status" class="text-sm text-zinc-400"></span>
         </div>
       </section>
       <section>
         <div id="connections-form" class="space-y-6 min-w-0 w-full">
           <!-- ======== SYNC SECTION ======== -->
-          <div class="space-y-3">
+          <div id="media-players-connections" class="space-y-3">
             <h2 class="section-headline border-b border-zinc-800 pb-2">Media Players</h2>
 
             <!-- Connections list (server-side rendered, managed client-side) -->
@@ -536,7 +572,7 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
           {me.can_access_games && <SteamSettings />}
 
           <!-- ======== MEDIA TRACKERS SECTION ======== -->
-          <div class="space-y-3 mt-8">
+          <div id="tracking-connections" class="space-y-3 mt-8">
             <h2 class="section-headline border-b border-zinc-800 pb-2">Tracking services</h2>
 
             <TraktSettings settings={settings} hasTmdbKey={hasTmdbKey} />
@@ -550,16 +586,16 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
                       </div>
 
           <!-- ======== MEDIA MANAGERS SECTION ======== -->
-          <div class="space-y-3 mt-8">
+          <div id="managers-connections" class="space-y-3 mt-8">
             <h2 class="section-headline border-b border-zinc-800 pb-2">Media Managers</h2>
 
             <!-- Radarr collapsible row -->
             <div class="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
               <div class="collapsible-header flex items-center justify-between px-6 py-4 hover:bg-zinc-900/40 cursor-pointer transition-colors select-none" data-target="radarr-body">
                 <div class="flex items-center gap-4 pointer-events-none">
-                  <Fragment set:html={connectionIconHtml("radarr")} />
+                  <span class="connection-provider-icon" aria-hidden="true"><Fragment set:html={connectionIconHtml("radarr")} /></span>
                   <div class="flex flex-col gap-0.5">
-                    <span class="font-medium text-zinc-200">Radarr</span>
+                    <span class="font-medium text-zinc-100">Radarr</span>
                     <span id="radarr-conn-status" class="hidden text-xs font-normal px-1.5 py-0.5 rounded self-start pointer-events-auto"></span>
                   </div>
                 </div>
@@ -633,9 +669,9 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
             <div class="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
               <div class="collapsible-header flex items-center justify-between px-6 py-4 hover:bg-zinc-900/40 cursor-pointer transition-colors select-none" data-target="sonarr-body">
                 <div class="flex items-center gap-4 pointer-events-none">
-                  <Fragment set:html={connectionIconHtml("sonarr")} />
+                  <span class="connection-provider-icon" aria-hidden="true"><Fragment set:html={connectionIconHtml("sonarr")} /></span>
                   <div class="flex flex-col gap-0.5">
-                    <span class="font-medium text-zinc-200">Sonarr</span>
+                    <span class="font-medium text-zinc-100">Sonarr</span>
                     <span id="sonarr-conn-status" class="hidden text-xs font-normal px-1.5 py-0.5 rounded self-start pointer-events-auto"></span>
                   </div>
                 </div>

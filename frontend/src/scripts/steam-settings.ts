@@ -4,6 +4,7 @@ import type { SteamDraft, SteamGame } from '../lib/steam-import';
 import { showDialog, closeDialog } from '../lib/ui-motion';
 import { setupCalendarDateInputs } from '../lib/calendar-date-input';
 import { formatDate } from '../lib/date-time';
+import { showSettingsSaved } from '../lib/settings-feedback';
 
 type Connection = { id: number; steam_id: string; imported: boolean; sync_achievements: boolean; sync_playtime: boolean; auto_add_games: boolean; sync_wishlist: boolean; selected_count: number; generation: number };
 type Review = Connection & { wishlist: SteamGame[]; wishlist_error: string | null; library: SteamGame[]; library_ready?: boolean; draft: Partial<SteamDraft>; job: { status: string; current: number; total: number; error: string | null; warnings: string[] } | null };
@@ -135,8 +136,10 @@ function init() {
   }
   function message(value: string, error = false) {
     if (signal.aborted) return;
-    for (const name of ['message', 'review-message']) {
-      const node = get(name); node.hidden = !value; node.textContent = value;
+    for (const name of ['message', 'review-message', 'connected-message']) {
+      const node = host?.querySelector<HTMLElement>(`[data-steam-${name}]`);
+      if (!node) continue;
+      node.hidden = !value; node.textContent = value;
       node.toggleAttribute('data-error', error);
     }
   }
@@ -451,50 +454,243 @@ function init() {
     }
   }
   async function list() {
+    const headerConnectBtn = host?.querySelector<HTMLButtonElement>('[data-steam-header-connect]');
     const connections = await request<Connection[]>();
     if (signal.aborted) return;
-    get('connections').replaceChildren();
+    const listHost = get('connections');
+    listHost.replaceChildren();
     get('connect').hidden = connections.length > 0;
+    const badge = host?.querySelector<HTMLElement>('[data-steam-status-badge]');
+    const subtitle = host?.querySelector<HTMLElement>('[data-steam-subtitle]');
+    const headerProfile = host?.querySelector<HTMLAnchorElement>('[data-steam-header-profile]');
+    const gamesCountBadge = document.querySelector<HTMLElement>('[data-connections-games-count]');
+    const primary = connections[0];
+    if (gamesCountBadge) {
+      const connectedCount = connections.filter(c => c.imported).length;
+      gamesCountBadge.textContent = String(connectedCount);
+      gamesCountBadge.classList.toggle('is-active', connectedCount > 0);
+    }
+    if (!primary) {
+      if (badge) { badge.textContent = 'Not connected'; badge.dataset.state = 'idle'; }
+      if (subtitle) subtitle.textContent = 'Sync achievements, playtime, and wishlist from your public Steam profile';
+      if (headerConnectBtn) headerConnectBtn.hidden = false;
+      if (headerProfile) headerProfile.hidden = true;
+      get('resume').hidden = true;
+      return;
+    }
+    if (headerConnectBtn) headerConnectBtn.hidden = true;
+    if (primary.imported) {
+      const gameWord = primary.selected_count === 1 ? 'game' : 'games';
+      if (badge) { badge.textContent = `Connected · ${primary.selected_count.toLocaleString()} ${gameWord}`; badge.dataset.state = 'connected'; }
+      if (subtitle) subtitle.textContent = `SteamID ${primary.steam_id} · Syncs automatically on your account schedule`;
+      if (headerProfile) { headerProfile.href = `https://steamcommunity.com/profiles/${primary.steam_id}`; headerProfile.hidden = false; }
+      get('resume').hidden = true;
+    } else {
+      if (badge) { badge.textContent = 'Import in progress'; badge.dataset.state = 'pending'; }
+      if (subtitle) subtitle.textContent = `SteamID ${primary.steam_id} · Finish choosing games to complete setup`;
+      if (headerProfile) headerProfile.hidden = true;
+      get('resume').hidden = false;
+    }
     for (const conn of connections) {
-      const row = document.createElement('div'); row.className = 'space-y-3';
-      const title = document.createElement('a'); title.href = `https://steamcommunity.com/profiles/${conn.steam_id}`;
-      title.textContent = conn.imported ? `${conn.selected_count} games connected` : 'Import in progress'; title.className = 'block text-sm text-zinc-300 hover:text-white';
-      row.append(title);
+      const panel = document.createElement('div');
+      panel.className = 'steam-connected-panel';
+      const profileUrl = `https://steamcommunity.com/profiles/${conn.steam_id}`;
       if (conn.imported) {
-        for (const [field, label] of [['sync_achievements', 'Achievement sync'], ['sync_playtime', 'Playtime sync'], ['auto_add_games', 'Automatically add new games'], ['sync_wishlist', 'Wishlist sync']] as const) {
-          const wrapper = document.createElement('label'); wrapper.className = 'inline-flex items-center mr-6 text-sm text-zinc-300';
-          const input = document.createElement('input'); input.type = 'checkbox'; input.checked = conn[field];
+        const grid = document.createElement('div');
+        grid.className = 'grid md:grid-cols-2 gap-8 px-6 py-6';
+
+        // Left: Connected Steam account summary
+        const left = document.createElement('div');
+        left.className = 'space-y-4';
+        const summaryBox = document.createElement('div');
+        summaryBox.className = 'steam-account-summary';
+        const topRow = document.createElement('div');
+        topRow.className = 'steam-account-summary-head';
+        const accountLabel = document.createElement('strong');
+        accountLabel.textContent = 'Connected Steam profile';
+        const countPill = document.createElement('span');
+        countPill.className = 'steam-count-pill';
+        countPill.textContent = `${conn.selected_count.toLocaleString()} ${conn.selected_count === 1 ? 'game' : 'games'}`;
+        topRow.append(accountLabel, countPill);
+        const idText = document.createElement('p');
+        idText.className = 'steam-account-id';
+        idText.textContent = `SteamID64 · ${conn.steam_id}`;
+        const noteText = document.createElement('p');
+        noteText.className = 'steam-account-note';
+        noteText.textContent = 'Playtime, achievements, and wishlist changes update automatically with your account sync schedule.';
+        const quickActions = document.createElement('div');
+        quickActions.className = 'steam-account-actions';
+        const profileLink = document.createElement('a');
+        profileLink.href = profileUrl;
+        profileLink.target = '_blank';
+        profileLink.rel = 'noopener noreferrer';
+        profileLink.className = 'steam-ghost-btn';
+        profileLink.textContent = 'Open Steam profile ↗';
+        const syncNow = document.createElement('button');
+        syncNow.type = 'button';
+        syncNow.className = 'steam-ghost-btn steam-sync-trigger';
+        syncNow.textContent = 'Sync now';
+        listen(syncNow, 'click', () => {
+          const accountSyncBtn = document.querySelector<HTMLButtonElement>('[data-action="sync_account"]');
+          if (accountSyncBtn && !accountSyncBtn.disabled) {
+            accountSyncBtn.click();
+            showSettingsSaved('Account sync started.');
+          } else {
+            message('Account sync is currently unavailable. Check your TMDB metadata key above.', true);
+          }
+        });
+        quickActions.append(syncNow, profileLink);
+        summaryBox.append(topRow, idText, noteText, quickActions);
+        left.append(summaryBox);
+
+        // Right: Live auto-saving Steam -> AnyList toggles
+        const right = document.createElement('div');
+        right.className = 'steam-pref-panel';
+        const prefHead = document.createElement('p');
+        prefHead.className = 'steam-pref-heading';
+        prefHead.textContent = 'Steam → AnyList';
+        const switchList = document.createElement('div');
+        switchList.className = 'steam-switch-list';
+        const options = [
+          ['sync_achievements', 'Achievement sync', 'Track unlocked achievements and completion progress.'],
+          ['sync_playtime', 'Playtime sync', 'Keep total hours played updated automatically.'],
+          ['auto_add_games', 'Automatically add new games', 'Add newly played Steam games to your library on sync.'],
+          ['sync_wishlist', 'Wishlist sync', 'Keep your public Steam wishlist synced to Planning.'],
+        ] as const;
+        for (const [field, labelText, descText] of options) {
+          const wrapper = document.createElement('label');
+          wrapper.className = 'setting-switch-row steam-switch-row';
+          const textWrap = document.createElement('span');
+          const strong = document.createElement('strong');
+          strong.textContent = labelText;
+          const small = document.createElement('small');
+          small.textContent = descText;
+          textWrap.append(strong, small);
+          const input = document.createElement('input');
+          input.type = 'checkbox';
+          input.checked = conn[field];
           listen(input, 'change', () => {
-            const inputs = row.querySelectorAll<HTMLInputElement>('input');
+            const inputs = switchList.querySelectorAll<HTMLInputElement>('input');
             inputs.forEach(control => { control.disabled = true; });
-            void request(`/${conn.id}`, 'PATCH', { sync_achievements: conn.sync_achievements, sync_playtime: conn.sync_playtime,
-              auto_add_games: conn.auto_add_games, sync_wishlist: conn.sync_wishlist, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, [field]: input.checked })
-              .then(() => { conn[field] = input.checked; message('Steam settings saved.'); })
-              .catch(error => { input.checked = conn[field]; fail(error); }).finally(() => { inputs.forEach(control => { control.disabled = false; }); });
+            void request(`/${conn.id}`, 'PATCH', {
+              sync_achievements: conn.sync_achievements, sync_playtime: conn.sync_playtime,
+              auto_add_games: conn.auto_add_games, sync_wishlist: conn.sync_wishlist,
+              timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, [field]: input.checked,
+            })
+              .then(() => { conn[field] = input.checked; message(''); showSettingsSaved('Steam settings saved.'); })
+              .catch(error => { input.checked = conn[field]; fail(error); })
+              .finally(() => { inputs.forEach(control => { control.disabled = false; }); });
           });
-          wrapper.append(input, label); row.append(wrapper);
+          wrapper.append(textWrap, input);
+          switchList.append(wrapper);
         }
+        right.append(prefHead, switchList);
+        grid.append(left, right);
+
+        // Footer with safe 2-step Disconnect confirmation
+        const footer = document.createElement('div');
+        footer.className = 'border-t border-zinc-800 px-6 py-4 flex flex-wrap items-center justify-between gap-3';
+        const footerNote = document.createElement('span');
+        footerNote.className = 'text-xs text-zinc-500';
+        footerNote.textContent = 'Disconnecting stops future Steam syncs; games already in your AnyList stay intact.';
+        const actionWrap = document.createElement('div');
+        actionWrap.className = 'flex items-center gap-2';
+        let confirming = false;
+        const cancelDisconnect = document.createElement('button');
+        cancelDisconnect.type = 'button';
+        cancelDisconnect.textContent = 'Cancel';
+        cancelDisconnect.className = 'steam-ghost-btn';
+        cancelDisconnect.hidden = true;
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = 'Disconnect Steam';
+        remove.className = 'steam-disconnect-btn';
+        listen(cancelDisconnect, 'click', () => {
+          confirming = false;
+          remove.textContent = 'Disconnect Steam';
+          remove.classList.remove('is-confirming');
+          cancelDisconnect.hidden = true;
+        });
+        listen(remove, 'click', () => {
+          if (!confirming) {
+            confirming = true;
+            remove.textContent = 'Confirm disconnect';
+            remove.classList.add('is-confirming');
+            cancelDisconnect.hidden = false;
+            return;
+          }
+          remove.disabled = true; cancelDisconnect.disabled = true; clearTimeout(timer); reviewEpoch++;
+          void fetch(`/api/proxy/auth/connections/${conn.id}`, { method: 'DELETE', signal }).then(async response => {
+            if (!response.ok) throw new Error('Could not disconnect Steam. Try again.');
+            get('review').hidden = true; get('resume').hidden = true; void closeDialog(dialog); active = undefined;
+            await list();
+            message('');
+            showSettingsSaved('Steam disconnected.');
+          }).catch(fail).finally(() => {
+            confirming = false; remove.disabled = false; cancelDisconnect.disabled = false;
+            remove.textContent = 'Disconnect Steam'; remove.classList.remove('is-confirming'); cancelDisconnect.hidden = true;
+          });
+        });
+        actionWrap.append(cancelDisconnect, remove);
+        footer.append(footerNote, actionWrap);
+        panel.append(grid, footer);
+      } else {
+        const pendingWrap = document.createElement('div');
+        pendingWrap.className = 'steam-pending-banner';
+        const pendingText = document.createElement('div');
+        const heading = document.createElement('strong');
+        heading.textContent = 'Steam library scan ready';
+        const copy = document.createElement('p');
+        copy.textContent = `Choose which games from SteamID ${conn.steam_id} to import into your AnyList library.`;
+        pendingText.append(heading, copy);
+        const pendingActions = document.createElement('div');
+        pendingActions.className = 'flex flex-wrap items-center gap-2';
+        const resumeBtn = document.createElement('button');
+        resumeBtn.type = 'button';
+        resumeBtn.className = 'steam-primary';
+        resumeBtn.textContent = 'Continue Steam import';
+        listen(resumeBtn, 'click', () => get('resume').click());
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'steam-disconnect-btn';
+        cancelBtn.textContent = 'Cancel import';
+        listen(cancelBtn, 'click', () => {
+          cancelBtn.disabled = true; clearTimeout(timer); reviewEpoch++;
+          void fetch(`/api/proxy/auth/connections/${conn.id}`, { method: 'DELETE', signal }).then(async response => {
+            if (!response.ok) throw new Error('Could not cancel Steam import. Try again.');
+            get('review').hidden = true; get('resume').hidden = true; void closeDialog(dialog); active = undefined;
+            await list();
+            showSettingsSaved('Steam import cancelled.');
+          }).catch(fail).finally(() => { cancelBtn.disabled = false; });
+        });
+        pendingActions.append(resumeBtn, cancelBtn);
+        pendingWrap.append(pendingText, pendingActions);
+        panel.append(pendingWrap);
       }
-      const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = conn.imported ? 'Disconnect' : 'Cancel import';
-      remove.className = 'text-sm text-zinc-400 hover:text-red-400';
-      listen(remove, 'click', () => { remove.disabled = true; clearTimeout(timer); reviewEpoch++;
-        void fetch(`/api/proxy/auth/connections/${conn.id}`, { method: 'DELETE', signal }).then(async response => {
-          if (!response.ok) throw new Error('Could not disconnect Steam. Try again.');
-          get('review').hidden = true; get('resume').hidden = true; void closeDialog(dialog); active = undefined; await list(); message('Steam disconnected.');
-        }).catch(fail).finally(() => { remove.disabled = false; });
-      });
-      if (conn.imported) row.append(remove);
-      get('connections').append(row);
+      listHost.append(panel);
       if (!conn.imported) await load(conn.id);
     }
   }
+  function openSteamCard(focusInput = false) {
+    const body = document.getElementById('steam-body');
+    const header = host?.querySelector<HTMLElement>('.collapsible-header[data-target="steam-body"]');
+    if (body && body.classList.contains('hidden')) {
+      if (header) header.click();
+      else body.classList.remove('hidden');
+    }
+    if (focusInput) {
+      requestAnimationFrame(() => host?.querySelector<HTMLInputElement>('input[name="profile"]')?.focus());
+    }
+  }
+  const headerConnectTrigger = host.querySelector<HTMLButtonElement>('[data-steam-header-connect]');
+  if (headerConnectTrigger) listen(headerConnectTrigger, 'click', () => openSteamCard(true));
   listen(get('connect'), 'submit', event => {
     event.preventDefault(); paused=false; loadVersion++; const form = get<HTMLFormElement>('connect'); const submit = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
     submit.disabled = true; submit.textContent = 'Checking Steam…'; message('');
     const values = new FormData(form);
     void request<Connection>('', 'POST', { profile: values.get('profile'), sync_achievements: values.has('achievements'), sync_playtime: values.has('playtime'),
       auto_add_games: values.has('auto-add'), sync_wishlist: values.has('wishlist'), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone })
-      .then(() => list()).catch(fail).finally(() => { submit.disabled = false; submit.textContent = 'Connect Steam'; });
+      .then(() => list()).catch(fail).finally(() => { submit.disabled = false; submit.textContent = 'Connect & scan library'; });
   });
   function setStep(next: 0 | 1 | 2) {
     step = next;

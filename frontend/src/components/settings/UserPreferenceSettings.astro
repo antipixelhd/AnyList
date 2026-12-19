@@ -1,4 +1,5 @@
 ---
+import Icon from '../Icon.astro';
 import ProfileImageSettings from './ProfileImageSettings.astro';
 import StatisticsRefresh from "./StatisticsRefresh.astro";
 import { api } from "../../lib/api";
@@ -157,51 +158,220 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
 
       </div>
       )}
-      {category === "lists" && <div class="settings-stack">
-      <section>
-        <div class="setting-section-heading">
-          <h2 class="section-headline">Media in navigation</h2>
-          <p class="setting-description">Choose which media areas appear in your main navigation. Hidden areas remain available from direct links.</p>
+      {category === "lists" && (() => {
+        const showScreen = trackingPrefs.show_movies_series !== false;
+        const showGames = trackingPrefs.show_games !== false;
+        const combineListsOn = trackingPrefs.combine_lists !== false;
+        const showCountsOn = trackingPrefs.show_list_counts === true;
+        const showAchOn = trackingPrefs.show_game_achievements !== false;
+        const sortValue = trackingPrefs.default_sort || 'title';
+        const watchMode = trackingPrefs.watch_state_sync === 'immediate' ? 'immediate' : 'conservative';
+        const sortChoices = [
+          ['title', 'Title', 'sort', 'A–Z alphabetical'],
+          ['score', 'Score', 'star', 'Highest rated first'],
+          ['progress', 'Progress', 'hourglass', 'Most watched first'],
+          ['updated', 'Recently updated', 'clock', 'Latest activity first'],
+        ] as const;
+        const sortLabels: Record<string, string> = {
+          title: 'Title',
+          score: 'Score',
+          progress: 'Progress',
+          updated: 'Recently updated',
+        };
+        return <div class="settings-stack lists-settings-stack">
+      <!-- Live interactive preview -->
+      <section class="lists-preview-card" aria-label="Live preview of list and navigation settings">
+        <div class="lists-preview-head">
+          <div class="lists-preview-title">
+            <span class="lists-preview-dot" aria-hidden="true"></span>
+            <strong>Live preview</strong>
+          </div>
+          <span class="lists-preview-caption">Updates instantly as you change settings below</span>
         </div>
-        <div class="settings-option-grid">
-          <label class="settings-option" for="show-movies-series"><span><strong>Movies & Series</strong><small>Browse films and television together.</small></span><input id="show-movies-series" type="checkbox" checked={trackingPrefs.show_movies_series}/></label>
-          <label class="settings-option" for="show-games"><span><strong>Games</strong><small>Keep game browsing in the main navigation.</small></span><input id="show-games" type="checkbox" checked={trackingPrefs.show_games}/></label>
+        <div class="lists-preview-stage">
+          <div class="lists-preview-bar" data-lists-preview-nav>
+            <span class="lists-preview-brand" aria-hidden="true">A</span>
+            <div class="lists-preview-links">
+              <span class="lists-preview-link">Home</span>
+              <span class="lists-preview-link is-accent" data-preview-screen-combined hidden={!showScreen || !combineListsOn}>Movie/Series List</span>
+              <span class="lists-preview-link is-accent" data-preview-screen-movies hidden={!showScreen || combineListsOn}>Movies</span>
+              <span class="lists-preview-link is-accent" data-preview-screen-series hidden={!showScreen || combineListsOn}>Series</span>
+              <span class="lists-preview-link is-accent" data-preview-games hidden={!showGames}>Games List</span>
+              <span class="lists-preview-link">Browse</span>
+            </div>
+          </div>
+          <div class="lists-preview-list">
+            <div class="lists-preview-list-left">
+              <span class="lists-preview-status">Watching</span>
+              <span class="lists-preview-count" data-preview-count hidden={!showCountsOn}>12</span>
+              <span class="lists-preview-sort-pill">
+                <Icon name="sort" />
+                <span data-preview-sort-label>{sortLabels[sortValue] || 'Title'}</span>
+              </span>
+            </div>
+            <div class="lists-preview-list-right">
+              <span class="lists-preview-ach-pill" data-preview-achievements hidden={!showAchOn}>
+                <Icon name="star" />
+                <span>24 / 40 achievements</span>
+              </span>
+            </div>
+          </div>
         </div>
       </section>
+
+      <!-- Navigation visibility -->
       <section>
         <div class="setting-section-heading">
-          <h2 class="section-headline">Watch state sync</h2>
-          <p class="setting-description">Control when playback progress changes an item to Watching.</p>
+          <h2 class="section-headline">Navigation visibility</h2>
+          <p class="setting-description">Choose which media areas appear in your top navigation bar. Hidden areas always stay reachable from direct links and your profile.</p>
         </div>
-        <label class="settings-select-card" for="watch-state-sync"><span><strong>Automatically set Watching</strong><small>Conservative waits for a completed episode. Immediate updates as soon as playback progress arrives.</small></span>
-            <select id="watch-state-sync" title="Conservative waits for a completed episode before adding a series. Immediate can add either a movie or a series as soon as playback progress syncs.">
-              <option value="conservative" selected={trackingPrefs.watch_state_sync !== 'immediate'}>Conservative</option>
-              <option value="immediate" selected={trackingPrefs.watch_state_sync === 'immediate'}>Immediate</option>
-            </select>
-        </label>
+        <div class="lists-domain-grid">
+          <label class="setting-switch-row lists-domain-card" for="show-movies-series">
+            <div class="lists-domain-meta">
+              <span class="lists-icon-tile" aria-hidden="true"><Icon name="film" /></span>
+              <span>
+                <strong>Movies &amp; Series</strong>
+                <small>Show films and TV lists in your main navigation.</small>
+              </span>
+            </div>
+            <input id="show-movies-series" type="checkbox" checked={showScreen}/>
+          </label>
+          <label class="setting-switch-row lists-domain-card" for="show-games">
+            <div class="lists-domain-meta">
+              <span class="lists-icon-tile" aria-hidden="true"><Icon name="gamepad" /></span>
+              <span>
+                <strong>Games</strong>
+                <small>Keep your Games List and game browsing in the bar.</small>
+              </span>
+            </div>
+            <input id="show-games" type="checkbox" checked={showGames}/>
+          </label>
+        </div>
+        <p class="lists-inline-hint" data-nav-both-hidden hidden={showScreen || showGames}>
+          <Icon name="info" />
+          <span>Both areas are hidden from the bar. You can still open any list directly from your profile.</span>
+        </p>
       </section>
+
       <!-- List presentation -->
       <section>
         <div class="setting-section-heading">
           <h2 class="section-headline">List presentation</h2>
-          <p class="setting-description">Shape the way your lists are grouped, labelled, and ordered.</p>
+          <p class="setting-description">Control how your lists are grouped, annotated, and ordered by default.</p>
         </div>
-        <div class="settings-option-grid">
-          <label class="settings-option" for="combine-lists"><span><strong>Combine movies and series</strong><small>Use one shared list for films and television.</small></span><input id="combine-lists" type="checkbox" checked={trackingPrefs.combine_lists !== false} /></label>
-          <label class="settings-option" for="show-list-counts"><span><strong>Show list counts</strong><small>Display the number of items in each list.</small></span><input id="show-list-counts" type="checkbox" checked={trackingPrefs.show_list_counts === true}/></label>
-          <label class="settings-option" for="show-game-achievements"><span><strong>Show game achievements</strong><small>Include achievement progress on game lists.</small></span><input id="show-game-achievements" type="checkbox" checked={trackingPrefs.show_game_achievements}/></label>
+        <div class="lists-rows-panel">
+          <label class="setting-switch-row lists-row-item" for="combine-lists">
+            <div class="lists-row-meta">
+              <span class="lists-icon-tile" aria-hidden="true"><Icon name="list" /></span>
+              <span>
+                <strong>Combine movies and series</strong>
+                <small>Use one unified Movie/Series List instead of separate Movies and Series tabs.</small>
+              </span>
+            </div>
+            <input id="combine-lists" type="checkbox" checked={combineListsOn} />
+          </label>
+          <label class="setting-switch-row lists-row-item" for="show-list-counts">
+            <div class="lists-row-meta">
+              <span class="lists-icon-tile" aria-hidden="true"><Icon name="percent" /></span>
+              <span>
+                <strong>Show list counts</strong>
+                <small>Display item totals beside each status section (Watching, Completed, Planning).</small>
+              </span>
+            </div>
+            <input id="show-list-counts" type="checkbox" checked={showCountsOn}/>
+          </label>
+          <label class="setting-switch-row lists-row-item" for="show-game-achievements">
+            <div class="lists-row-meta">
+              <span class="lists-icon-tile" aria-hidden="true"><Icon name="star" /></span>
+              <span>
+                <strong>Show game achievements</strong>
+                <small>Display unlocked achievement counts and completion progress on your Games List.</small>
+              </span>
+            </div>
+            <input id="show-game-achievements" type="checkbox" checked={showAchOn}/>
+          </label>
         </div>
-        <label class="settings-select-card mt-4" for="default-list-sort"><span><strong>Default list sorting</strong><small>Choose the order used when a list opens.</small></span>
-            <select id="default-list-sort">
-              <option value="title" selected={trackingPrefs.default_sort === 'title'}>Title</option>
-              <option value="score" selected={trackingPrefs.default_sort === 'score'}>Score</option>
-              <option value="progress" selected={trackingPrefs.default_sort === 'progress'}>Progress</option>
-              <option value="updated" selected={trackingPrefs.default_sort === 'updated'}>Recently updated</option>
-            </select>
-        </label>
+
+        <div class="lists-subsection">
+          <div class="lists-subsection-head">
+            <label for="default-list-sort" class="lists-subsection-title">Default list sorting</label>
+            <p class="lists-subsection-desc">Applied whenever you open a list without an active sort override.</p>
+          </div>
+          <select id="default-list-sort" data-native-select class="sr-only" tabindex="-1" aria-hidden="true">
+            <option value="title" selected={sortValue === 'title'}>Title</option>
+            <option value="score" selected={sortValue === 'score'}>Score</option>
+            <option value="progress" selected={sortValue === 'progress'}>Progress</option>
+            <option value="updated" selected={sortValue === 'updated'}>Recently updated</option>
+          </select>
+          <div class="lists-sort-grid" role="radiogroup" aria-label="Default list sorting">
+            {sortChoices.map(([value, label, iconName, hint]) => (
+              <button
+                type="button"
+                role="radio"
+                class="lists-sort-option"
+                data-sort-choice={value}
+                aria-checked={String(sortValue === value)}
+              >
+                <span class="lists-sort-option-top">
+                  <Icon name={iconName} />
+                  <strong>{label}</strong>
+                </span>
+                <small>{hint}</small>
+              </button>
+            ))}
+          </div>
+        </div>
       </section>
 
-      </div>}
+      <!-- Watch state sync -->
+      <section>
+        <div class="setting-section-heading">
+          <h2 class="section-headline">Watch state sync</h2>
+          <p class="setting-description">Choose when playback progress from a connected media player automatically moves a title into Watching.</p>
+        </div>
+        <select id="watch-state-sync" data-native-select class="sr-only" tabindex="-1" aria-hidden="true">
+          <option value="conservative" selected={watchMode === 'conservative'}>Conservative</option>
+          <option value="immediate" selected={watchMode === 'immediate'}>Immediate</option>
+        </select>
+        <div class="lists-mode-grid" role="radiogroup" aria-label="Automatically set Watching">
+          <button
+            type="button"
+            role="radio"
+            class="lists-mode-card"
+            data-watch-mode="conservative"
+            aria-checked={String(watchMode === 'conservative')}
+          >
+            <div class="lists-mode-top">
+              <span class="lists-mode-title">
+                <Icon name="circle-check" />
+                <strong>Conservative</strong>
+                <span class="lists-badge">Recommended</span>
+              </span>
+              <span class="lists-radio-indicator" aria-hidden="true"></span>
+            </div>
+            <p>Waits for at least one completed episode before adding a series to Watching. Keeps quick previews and accidental plays off your list.</p>
+          </button>
+          <button
+            type="button"
+            role="radio"
+            class="lists-mode-card"
+            data-watch-mode="immediate"
+            aria-checked={String(watchMode === 'immediate')}
+          >
+            <div class="lists-mode-top">
+              <span class="lists-mode-title">
+                <Icon name="play" />
+                <strong>Immediate</strong>
+              </span>
+              <span class="lists-radio-indicator" aria-hidden="true"></span>
+            </div>
+            <p>Adds a movie or series to Watching the moment playback progress arrives from a connected player.</p>
+          </button>
+        </div>
+      </section>
+
+      </div>;
+      })()}
       {category === "notifications" && <div class="settings-stack">
       <section>
         <div class="setting-section-heading">
@@ -561,19 +731,82 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
             else control.value = savedValue;
             if (field === 'combine_lists') publishCombinePreference(savedValue === 'true');
             if(field.startsWith('show_'))document.dispatchEvent(new CustomEvent('anylist:media-domains-changed',{detail:{[field]:savedValue==='true'}}));
+            syncListsUi();
             showMessage(error instanceof Error ? error.message : 'Could not update your preferences.', 'error');
           }
         }
       });
       trackingChains.set(field, pending);
     }
-    combineLists?.addEventListener('change', () => saveTrackingPreferences({ combine_lists: combineLists.checked }, combineLists, 'combine_lists'));
-    defaultSort?.addEventListener('change', () => saveTrackingPreferences({ default_sort: defaultSort.value }, defaultSort, 'default_sort'));
     const watchStateSync = document.getElementById('watch-state-sync') as HTMLSelectElement | null;
+    const sortChoices = [...page.querySelectorAll<HTMLButtonElement>('[data-sort-choice]')];
+    const watchModeCards = [...page.querySelectorAll<HTMLButtonElement>('[data-watch-mode]')];
+    const sortLabelMap: Record<string, string> = {
+      title: 'Title',
+      score: 'Score',
+      progress: 'Progress',
+      updated: 'Recently updated',
+    };
+    function syncListsUi() {
+      const showScreenEl = document.getElementById('show-movies-series') as HTMLInputElement | null;
+      const showGamesEl = document.getElementById('show-games') as HTMLInputElement | null;
+      const showCountsEl = document.getElementById('show-list-counts') as HTMLInputElement | null;
+      const showAchEl = document.getElementById('show-game-achievements') as HTMLInputElement | null;
+      const showScreen = showScreenEl?.checked ?? true;
+      const showGames = showGamesEl?.checked ?? true;
+      const combined = combineLists?.checked ?? true;
+      const showCounts = showCountsEl?.checked ?? false;
+      const showAch = showAchEl?.checked ?? true;
+      const activeSort = defaultSort?.value || 'title';
+      const activeWatchMode = watchStateSync?.value === 'immediate' ? 'immediate' : 'conservative';
+      for (const btn of sortChoices) {
+        btn.setAttribute('aria-checked', String(btn.dataset.sortChoice === activeSort));
+      }
+      for (const btn of watchModeCards) {
+        btn.setAttribute('aria-checked', String(btn.dataset.watchMode === activeWatchMode));
+      }
+      const toggleEl = (sel: string, hidden: boolean) => {
+        const el = page.querySelector<HTMLElement>(sel);
+        if (el) el.hidden = hidden;
+      };
+      toggleEl('[data-preview-screen-combined]', !showScreen || !combined);
+      toggleEl('[data-preview-screen-movies]', !showScreen || combined);
+      toggleEl('[data-preview-screen-series]', !showScreen || combined);
+      toggleEl('[data-preview-games]', !showGames);
+      toggleEl('[data-preview-count]', !showCounts);
+      toggleEl('[data-preview-achievements]', !showAch);
+      toggleEl('[data-nav-both-hidden]', showScreen || showGames);
+      const sortLabel = page.querySelector<HTMLElement>('[data-preview-sort-label]');
+      if (sortLabel) sortLabel.textContent = sortLabelMap[activeSort] || 'Title';
+    }
+    for (const btn of sortChoices) {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.sortChoice;
+        if (!defaultSort || !val || defaultSort.value === val) return;
+        defaultSort.value = val;
+        syncListsUi();
+        defaultSort.dispatchEvent(new Event('change'));
+      });
+    }
+    for (const btn of watchModeCards) {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.watchMode;
+        if (!watchStateSync || !val || watchStateSync.value === val) return;
+        watchStateSync.value = val;
+        syncListsUi();
+        watchStateSync.dispatchEvent(new Event('change'));
+      });
+    }
+    for (const id of ['show-movies-series', 'show-games', 'combine-lists', 'show-list-counts', 'show-game-achievements']) {
+      document.getElementById(id)?.addEventListener('change', syncListsUi);
+    }
+    combineLists?.addEventListener('change', () => saveTrackingPreferences({ combine_lists: combineLists.checked }, combineLists, 'combine_lists'));
+    defaultSort?.addEventListener('change', () => { syncListsUi(); saveTrackingPreferences({ default_sort: defaultSort.value }, defaultSort, 'default_sort'); });
     if (watchStateSync) {
       watchStateSync.dataset.savedValue = watchStateSync.value;
-      watchStateSync.addEventListener('change', () => saveTrackingPreferences({ watch_state_sync: watchStateSync.value }, watchStateSync, 'watch_state_sync'));
+      watchStateSync.addEventListener('change', () => { syncListsUi(); saveTrackingPreferences({ watch_state_sync: watchStateSync.value }, watchStateSync, 'watch_state_sync'); });
     }
+    syncListsUi();
     removeSpecials?.addEventListener('change', () => saveTrackingPreferences({ remove_specials_seasons: removeSpecials.checked }, removeSpecials, 'remove_specials_seasons'));
 
     // Completion-rating Web Push is enrolled per browser/PWA installation.

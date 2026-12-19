@@ -16,25 +16,25 @@ export const settingsGroups = [
   {
     label: 'Personal',
     links: [
-      { href: '/user-settings', label: 'Profile' },
-      { href: '/settings', label: 'Account' },
-      { href: '/settings/notifications', label: 'Notifications' },
+      { href: '/user-settings', label: 'Profile', icon: 'user' },
+      { href: '/settings', label: 'Account', icon: 'lock' },
+      { href: '/settings/notifications', label: 'Notifications', icon: 'bell' },
     ],
   },
   {
     label: 'Library',
     links: [
-      { href: '/settings/media', label: 'Media' },
-      { href: '/settings/lists', label: 'Lists' },
-      { href: '/connections?section=imports', label: connectionSections.imports },
+      { href: '/settings/media', label: 'Media', icon: 'film' },
+      { href: '/settings/lists', label: 'Lists', icon: 'list' },
+      { href: '/connections?section=imports', label: connectionSections.imports, icon: 'inbox' },
     ],
   },
   {
     label: 'Integrations',
     links: [
-      { href: '/connections', label: connectionSections.connections },
-      { href: '/connections?section=apps', label: connectionSections.apps },
-      { href: '/connections?section=developer', label: connectionSections.developer },
+      { href: '/connections', label: connectionSections.connections, icon: 'plug' },
+      { href: '/connections?section=apps', label: connectionSections.apps, icon: 'display' },
+      { href: '/connections?section=developer', label: connectionSections.developer, icon: 'sliders' },
     ],
   },
 ];

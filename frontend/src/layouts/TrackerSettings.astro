@@ -69,10 +69,10 @@ const pathname = Astro.url.pathname;
           <p class="settings-nav-heading">{group.label}</p>
           {group.links.map(item => {
             const active = isSettingsLinkActive(item.href, Astro.url);
-            return <a href={item.href} class:list={{ active }} aria-current={active ? 'page' : undefined}>{item.label}</a>;
+            return <a href={item.href} class:list={{ active }} aria-current={active ? 'page' : undefined}><Icon name={item.icon} fixedWidth class="settings-nav-icon" /><span>{item.label}</span></a>;
           })}
         </div>)}
-        {user?.is_admin && <div class="settings-nav-group"><p class="settings-nav-heading">Instance</p><a href="/admin" class:list={{ active: pathname === '/admin' || pathname === '/admin/game-runner' }} aria-current={pathname === '/admin' || pathname === '/admin/game-runner' ? 'page' : undefined}>Administration</a><a href="/admin/data-health" class:list={{ active: pathname === '/admin/data-health' }} aria-current={pathname === '/admin/data-health' ? 'page' : undefined}>Data health</a></div>}
+        {user?.is_admin && <div class="settings-nav-group"><p class="settings-nav-heading">Instance</p><a href="/admin" class:list={{ active: pathname === '/admin' || pathname === '/admin/game-runner' }} aria-current={pathname === '/admin' || pathname === '/admin/game-runner' ? 'page' : undefined}><Icon name="gear" fixedWidth class="settings-nav-icon" /><span>Administration</span></a><a href="/admin/data-health" class:list={{ active: pathname === '/admin/data-health' }} aria-current={pathname === '/admin/data-health' ? 'page' : undefined}><Icon name="circle-check" fixedWidth class="settings-nav-icon" /><span>Data health</span></a></div>}
       </nav>
       <main id="settings-content" class="settings-content" aria-labelledby="settings-category-title">
         <h2 id="settings-category-title" class="settings-category-title">{title}</h2>
