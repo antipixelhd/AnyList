@@ -125,11 +125,7 @@ async def has_game_source(db,kind,entity,identities):
 
 
 async def stored_game_modes(db,entity_id,modes):
-    modes = tuple(modes)
-    if not modes:
-        return set()
-    row = (await db.execute(select(*(select(game_credits(entity_id, mode).c.id).exists().label(mode) for mode in modes)))).mappings().one()
-    return {mode for mode in modes if row[mode]}
+    return {mode for mode in modes if await db.scalar(select(select(game_credits(entity_id,mode).c.id).exists()))}
 
 
 def prepared_screen_tabs(career):

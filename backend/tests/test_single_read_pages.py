@@ -452,6 +452,23 @@ class InlineActivityRatingsAndLocalGameStatusTests(unittest.IsolatedAsyncioTestC
         self.assertEqual(roles, set())
         self.assertEqual(db.scalar.await_count, 2)
 
+    async def test_stored_game_modes_compiles_for_both_person_roles(self):
+        from core import contributor_availability
+
+        compiled = []
+
+        async def _fake_scalar(stmt):
+            sql = _compile_pg(stmt)
+            compiled.append(sql)
+            return len(compiled) == 1
+
+        db = MagicMock()
+        db.scalar = AsyncMock(side_effect=_fake_scalar)
+        found = await contributor_availability.stored_game_modes(db, 12345, ('actor', 'staff'))
+        self.assertEqual(found, {'actor'})
+        self.assertEqual(len(compiled), 2)
+        self.assertTrue(all('game_contributor_credits' in sql for sql in compiled))
+
 
 if __name__ == '__main__':
     unittest.main()
