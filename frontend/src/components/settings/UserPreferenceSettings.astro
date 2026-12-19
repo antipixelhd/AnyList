@@ -159,43 +159,46 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       )}
       {category === "lists" && <div class="settings-stack">
       <section>
-        <div class="mb-4 border-b border-zinc-800 pb-2"><h2 class="section-headline" title="Controls navigation and discovery. Saved entries and direct links remain available.">Media in navigation</h2></div>
-        <label class="setting-switch-row" for="show-movies-series"><span><strong>Movies & Series</strong></span><input id="show-movies-series" type="checkbox" checked={trackingPrefs.show_movies_series}/></label>
-        <label class="setting-switch-row" for="show-games"><span><strong>Games</strong></span><input id="show-games" type="checkbox" checked={trackingPrefs.show_games}/></label>
-
+        <div class="setting-section-heading">
+          <h2 class="section-headline">Media in navigation</h2>
+          <p class="setting-description">Choose which media areas appear in your main navigation. Hidden areas remain available from direct links.</p>
+        </div>
+        <div class="settings-option-grid">
+          <label class="settings-option" for="show-movies-series"><span><strong>Movies & Series</strong><small>Browse films and television together.</small></span><input id="show-movies-series" type="checkbox" checked={trackingPrefs.show_movies_series}/></label>
+          <label class="settings-option" for="show-games"><span><strong>Games</strong><small>Keep game browsing in the main navigation.</small></span><input id="show-games" type="checkbox" checked={trackingPrefs.show_games}/></label>
+        </div>
       </section>
       <section>
-        <div class="mb-4 border-b border-zinc-800 pb-2"><h2 class="section-headline">Watch state sync</h2></div>
-        <div class="settings-inline-grid settings-single-column">
-          <label>Automatically set Watching
+        <div class="setting-section-heading">
+          <h2 class="section-headline">Watch state sync</h2>
+          <p class="setting-description">Control when playback progress changes an item to Watching.</p>
+        </div>
+        <label class="settings-select-card" for="watch-state-sync"><span><strong>Automatically set Watching</strong><small>Conservative waits for a completed episode. Immediate updates as soon as playback progress arrives.</small></span>
             <select id="watch-state-sync" title="Conservative waits for a completed episode before adding a series. Immediate can add either a movie or a series as soon as playback progress syncs.">
               <option value="conservative" selected={trackingPrefs.watch_state_sync !== 'immediate'}>Conservative</option>
               <option value="immediate" selected={trackingPrefs.watch_state_sync === 'immediate'}>Immediate</option>
             </select>
-          </label>
-        </div>
+        </label>
       </section>
       <!-- List presentation -->
       <section>
-        <div class="mb-4 border-b border-zinc-800 pb-2">
+        <div class="setting-section-heading">
           <h2 class="section-headline">List presentation</h2>
+          <p class="setting-description">Shape the way your lists are grouped, labelled, and ordered.</p>
         </div>
-        <label class="setting-switch-row" for="combine-lists">
-          <span><strong>Combine movies and series</strong></span>
-          <input id="combine-lists" type="checkbox" checked={trackingPrefs.combine_lists !== false} />
-        </label>
-        <label class="setting-switch-row" for="show-list-counts"><span><strong>Show list counts</strong></span><input id="show-list-counts" type="checkbox" checked={trackingPrefs.show_list_counts === true}/></label>
-        <label class="setting-switch-row" for="show-game-achievements"><span><strong>Show game achievements</strong></span><input id="show-game-achievements" type="checkbox" checked={trackingPrefs.show_game_achievements}/></label>
-        <div class="settings-inline-grid settings-single-column">
-          <label>Default list sorting
+        <div class="settings-option-grid">
+          <label class="settings-option" for="combine-lists"><span><strong>Combine movies and series</strong><small>Use one shared list for films and television.</small></span><input id="combine-lists" type="checkbox" checked={trackingPrefs.combine_lists !== false} /></label>
+          <label class="settings-option" for="show-list-counts"><span><strong>Show list counts</strong><small>Display the number of items in each list.</small></span><input id="show-list-counts" type="checkbox" checked={trackingPrefs.show_list_counts === true}/></label>
+          <label class="settings-option" for="show-game-achievements"><span><strong>Show game achievements</strong><small>Include achievement progress on game lists.</small></span><input id="show-game-achievements" type="checkbox" checked={trackingPrefs.show_game_achievements}/></label>
+        </div>
+        <label class="settings-select-card mt-4" for="default-list-sort"><span><strong>Default list sorting</strong><small>Choose the order used when a list opens.</small></span>
             <select id="default-list-sort">
               <option value="title" selected={trackingPrefs.default_sort === 'title'}>Title</option>
               <option value="score" selected={trackingPrefs.default_sort === 'score'}>Score</option>
               <option value="progress" selected={trackingPrefs.default_sort === 'progress'}>Progress</option>
               <option value="updated" selected={trackingPrefs.default_sort === 'updated'}>Recently updated</option>
             </select>
-          </label>
-        </div>
+        </label>
       </section>
 
       </div>}

@@ -72,6 +72,23 @@ body.settings-app {
 .setting-section-heading { display: grid; gap: 8px; margin-bottom: 20px; }
 .setting-section-heading .section-headline { margin-bottom: 0; }
 .setting-description { max-width: 62ch; margin: 0; color: var(--muted); font-size: var(--type-control-size); line-height: 1.5; }
+.settings-option-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.settings-option, .settings-select-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  min-width: 0;
+  padding: 16px;
+  border-radius: 5px;
+  background: var(--field);
+  cursor: pointer;
+}
+.settings-option > span, .settings-select-card > span { display: grid; gap: 5px; min-width: 0; }
+.settings-option strong, .settings-select-card strong { color: var(--bright); font-size: var(--type-control-size); }
+.settings-option small, .settings-select-card small { color: var(--muted); font-size: var(--type-meta-size); line-height: 1.4; }
+.settings-select-card { align-items: center; }
+.settings-select-card select { width: min(100%, 220px); flex: 0 0 220px; }
 .settings-app .section-headline::before { display: none; }
 .settings-stack > section > div:has(> .section-headline) { border: 0; padding-bottom: 0; margin-bottom: 20px; }
 .settings-stack > section > div > .section-headline { margin-bottom: 0; }
@@ -157,6 +174,7 @@ body.settings-app {
   .settings-shell { grid-template-columns: 160px minmax(0, 1fr); column-gap: var(--content-column-gap); margin-top: 32px; }
   .settings-stack > section { padding: 24px; }
   .settings-app .localization-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-option-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 650px) {
   .settings-shell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; margin-top: 24px; padding: 0 16px; }
@@ -175,5 +193,7 @@ body.settings-app {
   .settings-app .setting-switch-row { flex-direction: row; }
   .settings-app .push-notification-setting > span { flex-basis: 100%; }
   .settings-app #backfill-section > div > .flex { flex-wrap: wrap; }
+  .settings-select-card { align-items: stretch; flex-direction: column; }
+  .settings-select-card select { width: 100%; flex-basis: auto; }
 }
 @media (prefers-reduced-motion: reduce) { .settings-nav a { transition: none; } }
