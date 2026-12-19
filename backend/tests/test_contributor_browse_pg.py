@@ -125,6 +125,9 @@ class ContributorBrowseTests(unittest.IsolatedAsyncioTestCase):
             s2 = CatalogueEntity(kind='organization', name='Local Game Studio')
             db.add_all([p1, p2, p3, s1, s2])
             await db.flush()
+            await db.execute(text("DELETE FROM contributor_rank"))
+            await db.execute(text("DELETE FROM contributor_tab_index"))
+            await db.execute(text("DELETE FROM catalogue_contributor_search"))
             await db.execute(text("""
                 INSERT INTO catalogue_contributor_search
                     (entity_id, kind, name, search_text, work_count, actor_count, staff_count, screen_count, roles,
@@ -135,12 +138,26 @@ class ContributorBrowseTests(unittest.IsolatedAsyncioTestCase):
                     (:p3, 'person', 'Local Game Dev', 'local game dev', 0, 0, 0, 0, '[]'::jsonb, 15, 0, 15, '[["writer","Writer"]]'::jsonb),
                     (:s1, 'organization', 'Local Mega Studio', 'local mega studio', 40, 0, 0, 40, '[]'::jsonb, 0, 0, 0, '[]'::jsonb),
                     (:s2, 'organization', 'Local Game Studio', 'local game studio', 0, 0, 0, 0, '[]'::jsonb, 20, 0, 0, '[]'::jsonb)
+                ON CONFLICT (entity_id) DO UPDATE SET
+                    kind = EXCLUDED.kind,
+                    name = EXCLUDED.name,
+                    search_text = EXCLUDED.search_text,
+                    work_count = EXCLUDED.work_count,
+                    actor_count = EXCLUDED.actor_count,
+                    staff_count = EXCLUDED.staff_count,
+                    screen_count = EXCLUDED.screen_count,
+                    roles = EXCLUDED.roles,
+                    game_work_count = EXCLUDED.game_work_count,
+                    game_actor_count = EXCLUDED.game_actor_count,
+                    game_staff_count = EXCLUDED.game_staff_count,
+                    game_roles = EXCLUDED.game_roles
             """), {'p1': p1.id, 'p2': p2.id, 'p3': p3.id, 's1': s1.id, 's2': s2.id})
             await db.execute(text("""
                 INSERT INTO contributor_rank (entity_id, facts)
                 VALUES
                     (:p1, '{"actor": [12, "2024-01-01", 80, 1000, 95.5], "actor+anime": [12, "2024-01-01", 80, 1000, 95.5]}'::jsonb),
                     (:p2, '{"staff": [8, "2024-01-01", 60, 500, 42.0], "staff+anime": [8, "2024-01-01", 60, 500, 42.0]}'::jsonb)
+                ON CONFLICT (entity_id) DO UPDATE SET facts = EXCLUDED.facts
             """), {'p1': p1.id, 'p2': p2.id})
             await db.execute(text("""
                 INSERT INTO contributor_tab_index (entity_id, movie, series, staff_movie, staff_series)

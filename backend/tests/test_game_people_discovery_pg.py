@@ -5,7 +5,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 import test_game_contributor_search_pg as fixture
 from test_game_imdb_person_pg import credit, page
@@ -51,6 +51,8 @@ class ColdPeopleDiscoveryTests(unittest.IsolatedAsyncioTestCase):
             await connection.run_sync(GameMappingGeneration.__table__.create, checkfirst=True)
             await connection.run_sync(GameMappingReference.__table__.create, checkfirst=True)
         async with self.Session() as db:
+            await db.execute(delete(GameMappingReference))
+            await db.execute(delete(GameMappingGeneration))
             game = CatalogueEntity(kind='game', name='Saved game', attributes={'game_class': 'game'})
             person = CatalogueEntity(kind='person', name='Cold performer')
             db.add_all([game, person])
