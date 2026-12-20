@@ -15,6 +15,13 @@ class Remotes:
         self.items = {}
         self.love = {}
         self.plex = {"ratingKey": "31", "duration": 1200000, "viewCount": 0}
+        self.plex.update(type="movie", title="Fixture Film", Guid=[{"id": f"tmdb://{TMDB}"}])
+        self.jellyfin = {
+            "Id": "41", "Name": "Fixture Film", "Type": "Movie", "ProviderIds": {"Tmdb": str(TMDB)},
+            "RunTimeTicks": 12000000000,
+            "UserData": {"Played": False, "PlayCount": 0, "PlaybackPositionTicks": 0},
+        }
+        self.playback_writes = []
         self.watchlist = set()
         self.cloud = defaultdict(dict)
         self.writes = []
@@ -44,6 +51,7 @@ class Remotes:
             if method == "sync_pull_" + feature:
                 return deepcopy(self.nuvio[feature])
             if method == "sync_push_" + feature:
+                self.playback_writes.append(("nuvio", feature))
                 field = "p_entries" if feature == "watch_progress" else "p_items"
                 self.nuvio[feature] = deepcopy(payload[field])
                 return []
@@ -59,7 +67,10 @@ class Remotes:
             if path == "/api/datastoreGet" and payload["collection"] == "libraryItem":
                 rows = [v for k, v in self.items.items() if payload["all"] or k in payload["ids"]]
                 return httpx.Response(200, json={"result": rows})
+            if path == "/api/datastoreMeta":
+                return httpx.Response(200, json={"result": [[key, value.get("_mtime", "2025-01-02T03:04:05Z")] for key, value in self.items.items()]})
             if path == "/api/datastorePut" and payload["collection"] == "libraryItem":
+                self.playback_writes.append(("stremio", "put"))
                 if not self.ignore_put:
                     for item in payload["changes"]:
                         self.items[item["_id"]] = item
@@ -95,18 +106,43 @@ class Remotes:
             if (method, path) == ("DELETE", "/actions/removeFromWatchlist"):
                 self.watchlist.discard(request.url.params["ratingKey"])
                 return httpx.Response(204)
+        if host == "jellyfin.test":
+            if method == "GET":
+                if path == "/Users/1/Views":
+                    return httpx.Response(200, json={"Items": [{"Id": "movies", "CollectionType": "movies", "Name": "Movies"}]})
+                if path in ("/Items", "/Users/1/Items"):
+                    return httpx.Response(200, json={"Items": [self.jellyfin], "TotalRecordCount": 1})
+                if path == "/Users/1/Items/41":
+                    return httpx.Response(200, json=self.jellyfin)
+            data = self.jellyfin["UserData"]
+            if method == "POST" and path == "/UserItems/41/UserData":
+                data.update(payload)
+            elif path == "/Users/1/PlayedItems/41" and method in ("POST", "DELETE"):
+                played = method == "POST"
+                data.update(Played=played, PlaybackPositionTicks=0, PlayCount=int(played))
+            else:
+                return self.reject()
+            self.playback_writes.append(("jellyfin", path))
+            return httpx.Response(200, json=data)
         if host == "plex.test":
+            if method == "GET" and path == "/library/sections":
+                return httpx.Response(200, json={"MediaContainer": {"Directory": [{"key": "1", "title": "Movies", "type": "movie"}]}})
+            if method == "GET" and path == "/status/sessions/history/all":
+                return httpx.Response(200, json={"MediaContainer": {"Metadata": []}})
             params = request.url.params
             if (method, path) == ("GET", "/"):
                 return httpx.Response(200, json={})
             if method == "GET" and (
-                path == "/library/metadata/31"
+                path in ("/library/metadata/31", "/library/sections/1/all")
                 or path == "/library/all"
                 and params["guid"] == f"tmdb://{TMDB}"
             ):
                 return httpx.Response(200, json={"MediaContainer": {"Metadata": [self.plex]}})
             if params.get("key") == "31":
-                if (method, path) == ("GET", "/:/progress"):
+                self.playback_writes.append(("plex", path))
+                if (method, path) == ("GET", "/:/unscrobble"):
+                    self.plex.update(viewCount=0)
+                elif (method, path) == ("GET", "/:/progress"):
                     self.plex["viewOffset"] = int(params["time"])
                 elif (method, path) == ("GET", "/:/scrobble"):
                     self.plex.update(viewCount=self.plex["viewCount"] + 1, viewOffset=0)
