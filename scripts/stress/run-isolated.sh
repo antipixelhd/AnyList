@@ -117,7 +117,7 @@ else
     if (( baseline && restore_seed )); then
         # A logical restore has no column statistics. Collect the catalogue's
         # ranking statistics before the workload or a background worker starts.
-        "$pg/psql" -X -q -v ON_ERROR_STOP=1 -d anylist_test_stress -c 'ANALYZE media;'
+        "$pg/psql" -X -q -v ON_ERROR_STOP=1 -d anylist_test_stress -c 'ANALYZE;'
     fi
     if (( baseline )) && [[ $# == 0 ]]; then
         "$pg/pg_dump" -Fc -d anylist_test_stress -f "$state/seed.dump"

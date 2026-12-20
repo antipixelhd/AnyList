@@ -20,6 +20,7 @@ import BrowseYearRange from "../components/BrowseYearRange.astro";
 import {browseTabHref,createBrowseTabContext,type BrowseTab} from '../lib/browse-tabs';
 import {
   isCategoryView,
+  hasBrowseFilters,
   browseRequestParams,
   sectionHref,
   browseLayout,
@@ -53,6 +54,44 @@ params.delete("page");
 if (staticBrowse) params.set('page', String(staticPage));
 params.delete("source");
 const categories = isCategoryView(params);
+const minScore = Math.max(0, Math.min(10, Number(params.get("min_score") ?? 0) || 0));
+const preloadFetches: string[] = [];
+if (!staticBrowse && !params.get('q')?.trim()) {
+  if (categories) {
+    preloadFetches.push(`/api/proxy/tracking/browse/sections?${new URLSearchParams({
+      media_type: type,
+      region,
+      min_score: String(minScore),
+    })}&stream=true`);
+  } else {
+    // Match the field order assembled by `browse.ts` so the first fetch reuses
+    // the preload byte-for-byte, including its query-string URL.
+    const initialBrowseValues = new URLSearchParams();
+    for (const name of ['q', 'genres', 'start', 'end', 'status', 'provider', 'region']) {
+      const value = params.get(name)?.trim();
+      if (value) initialBrowseValues.set(name, value);
+    }
+    initialBrowseValues.set('min_score', String(minScore));
+    initialBrowseValues.set('media_type', type);
+    if (type === 'movie' && params.get('cinema') === '1') initialBrowseValues.set('cinema', '1');
+    initialBrowseValues.set('sort', params.get('sort') || 'all');
+    if (view === 'timeline') initialBrowseValues.set('view', 'timeline');
+    initialBrowseValues.set('page', '1');
+    const isDefaultTimeline =
+      view === 'timeline' && !hasBrowseFilters(initialBrowseValues) && initialBrowseValues.get('sort') !== 'upcoming';
+    const initialBrowseParams = browseRequestParams(initialBrowseValues);
+    preloadFetches.push(
+      `/api/proxy/tracking/browse?${initialBrowseParams}${isDefaultTimeline ? '&with_facets=true' : ''}`,
+    );
+    if (!isDefaultTimeline) {
+      preloadFetches.push(`/api/proxy/tracking/browse/facets?${new URLSearchParams({
+        media_type: type,
+        region,
+        genres: params.get('genres') || '',
+      })}`);
+    }
+  }
+}
 let sections: any[] = [];
 let payload: any = { results: [], has_more: false, page: 1, source: "" },
   facets: any = { genres: [], providers: [] },
@@ -125,7 +164,6 @@ if (!regions.some(([id]) => id === region)) regions.push([region, new Intl.Displ
 const signedIn = !!Astro.locals.user;
 const firstYear = Math.min(1900, Number(params.get("start")?.slice(0, 4)) || 1900, Number(params.get("end")?.slice(0, 4)) || 1900);
 const lastYear = Math.max(new Date().getFullYear() + 3, Number(params.get("start")?.slice(0, 4)) || 0, Number(params.get("end")?.slice(0, 4)) || 0);
-const minScore = Math.max(0, Math.min(10, Number(params.get("min_score") ?? 0) || 0));
 const hasSort = !categories;
 const resultsSort = hasSort ? browseRequestParams(params).get('sort') : 'all';
 const sortOptions = [
@@ -158,7 +196,7 @@ if(params.has('cinema'))initialChips.push(cinemaLabel);
 
 ---
 
-<Tracker title="Browse">
+<Tracker title="Browse" preloadFetches={preloadFetches}>
 
   <div data-browse-shell>
   <div class="page-width browse-page" data-browse-page data-browse-screen-enabled={String(domains.show_movies_series)} data-browse-view={view} data-browse-sorted={hasSort ? '' : undefined} data-browse-chips={initialChips.length ? '' : undefined}>

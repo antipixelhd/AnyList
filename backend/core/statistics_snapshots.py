@@ -78,7 +78,7 @@ async def compute(claim, factory=AsyncSessionLocal):
         revision = await metadata_revision(db)
         source_revision = state.source_revision
         facts, coverage = await load_facts(db, state.user_id)
-        payload = build_overviews(facts, coverage)
+        payload = await asyncio.to_thread(build_overviews, facts, coverage)
         return {"payload": payload, "source_revision": source_revision, "metadata_revision": revision}
 
 
@@ -153,11 +153,11 @@ async def scheduler():
             if not prepared:
                 await prepare_startup()
                 prepared = True
-            completed = await run_due()
-            if completed == 4:
-                # Drain deployment backlogs in bounded batches without a 30s
-                # pause between every four accounts.
-                await asyncio.sleep(0)
+            completed = await run_due(limit=2)
+            if completed == 2:
+                # Drain deployment backlogs in bounded batches while yielding
+                # cleanly between batches so foreground API requests stay fast.
+                await asyncio.sleep(1.5)
                 continue
         except asyncio.CancelledError:
             raise

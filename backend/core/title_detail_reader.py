@@ -4,7 +4,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from fastapi import HTTPException
-from sqlalchemy import String, bindparam, case, column, func, select, text as sql_text
+from sqlalchemy import String, bindparam, case, column, func, or_, select, text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased, undefer
 
@@ -13,9 +13,13 @@ from core.catalog_search import result_filter_values
 from core.episode_release import EpisodeRelease
 from core.tracking_access import catalog_access
 from core.tracking_rules import effective_score
-from models import Follow, Media, User, UserProfileData, WatchEvent
-from models.base import MediaType, PrivacyLevel
+from models import (
+    Collection, CollectionFile, Follow, GlobalSettings, Media, User, UserProfileData,
+    UserSettings, WatchEvent,
+)
+from models.base import CollectionSource, MediaType, PrivacyLevel
 from models.tracking import MediaFavorite, TrackedEntry
+from models.streaming_library import StreamingLibraryIntent
 
 
 async def detail_seasons(
@@ -94,6 +98,16 @@ def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool):
         )
         query = query.add_columns(case((Media.id.is_not(None), friends)).label('title_friends'))
         names.append('title_friends')
+        observed = select(Collection.media_id).join(CollectionFile, CollectionFile.collection_id == Collection.id).where(
+            Collection.user_id == viewer_id, Collection.media_id == Media.id,
+            (CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)) |
+             CollectionFile.library_member.is_(True)), CollectionFile.connection_id.is_not(None),
+        ).correlate(Media).exists()
+        desired = select(StreamingLibraryIntent.desired).where(
+            StreamingLibraryIntent.user_id == viewer_id, StreamingLibraryIntent.media_id == Media.id,
+        ).correlate(Media).scalar_subquery()
+        query = query.add_columns(func.coalesce(desired, observed).label('library_desired'))
+        names.append('library_desired')
 
     clauses = []
     params = {}
@@ -132,17 +146,20 @@ def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool):
 
 def attach_title_read(query, media_id, viewer_id, *, episodes: bool = False):
     """Attach a warm movie/series detail read onto an outer viewer-context query."""
-    from models import GlobalSettings
-
+    tvdb_configured = func.coalesce(
+        or_(func.nullif(UserSettings.tvdb_api_key, '').is_not(None),
+            func.nullif(GlobalSettings.tvdb_api_key, '').is_not(None)),
+        False,
+    ).label('tvdb_configured')
     query = (
         query.outerjoin(Media, (Media.id == media_id) & Media.media_type.in_((MediaType.movie, MediaType.series)))
         .options(undefer(Media.screen_character_observation))
         .outerjoin(TrackedEntry, (TrackedEntry.media_id == Media.id) & (TrackedEntry.user_id == viewer_id))
         .outerjoin(MediaFavorite, (MediaFavorite.media_id == Media.id) & (MediaFavorite.user_id == viewer_id))
         .add_columns(Media, TrackedEntry, MediaFavorite.media_id.label('favorite_media_id'),
-                     GlobalSettings.show_anime.label('show_anime'))
+                     GlobalSettings.show_anime.label('show_anime'), tvdb_configured)
     )
-    names = ['Media', 'TrackedEntry', 'favorite_media_id', 'show_anime']
+    names = ['Media', 'TrackedEntry', 'favorite_media_id', 'show_anime', 'tvdb_configured']
     query, detail_names = _attach_title_detail_joins(query, media_id, viewer_id, episodes=episodes)
     return query, [*names, *detail_names]
 
@@ -157,6 +174,7 @@ def unpack_attached_title(values, names):
 async def read_title(
     db, media_id, viewer, background_tasks, episodes, *, profile_loaded=False,
     scores_configured: bool | None = None, prefetched=None,
+    tvdb_configured: bool | None = None, has_streaming_library: bool | None = None,
 ):
     await catalog_access(db, viewer)
     from core import movie_read_model, related_read_model, series_read_model, series_release_index
@@ -173,7 +191,19 @@ async def read_title(
             select(Media)
             .where(Media.id == media_id, Media.media_type.in_((MediaType.movie, MediaType.series)))
             .options(undefer(Media.screen_character_observation))
-            .add_columns(select(GlobalSettings.show_anime).where(GlobalSettings.id == 1).scalar_subquery().label('show_anime'))
+            .add_columns(
+                select(GlobalSettings.show_anime).where(GlobalSettings.id == 1).scalar_subquery().label('show_anime'),
+                or_(
+                    select(UserSettings.id).where(
+                        UserSettings.user_id == (viewer.id if viewer else -1),
+                        func.nullif(UserSettings.tvdb_api_key, '').is_not(None),
+                    ).exists(),
+                    select(GlobalSettings.id).where(
+                        GlobalSettings.id == 1,
+                        func.nullif(GlobalSettings.tvdb_api_key, '').is_not(None),
+                    ).exists(),
+                ).label('tvdb_configured'),
+            )
         )
         if viewer:
             query = query.add_columns(TrackedEntry, MediaFavorite.media_id.label('favorite_media_id')).outerjoin(
@@ -187,6 +217,9 @@ async def read_title(
     if row is None:
         raise HTTPException(404, "Title not found")
     media = row.Media
+    if tvdb_configured is None:
+        tvdb_configured = getattr(row, 'tvdb_configured', None)
+    library_desired = getattr(row, 'library_desired', None)
     show_anime = bool(row.show_anime)
     if tracking_projection.is_anime(media) and not show_anime:
         raise HTTPException(404, "Title not found")
@@ -273,6 +306,11 @@ async def read_title(
     details.update(screen_images(media, details))
     # Keep backdrop URLs and readiness from the same observation on the media row.
     details.update({field: artwork[field] for field in ('poster', 'artwork_preview') if field in artwork})
+    preview_status = details.get('preview_status')
+    if isinstance(preview_status, dict) and preview_status.get('state') == 'pending' and tvdb_configured is False:
+        from core.config import settings as app_settings
+        if not app_settings.tvdb_api_key:
+            details['preview_status'] = {'state': 'unavailable'}
     details['character_status'] = character_readiness(media, details.get('catalogue_id'))
     from core.external_scores import effective_mdblist_key, scores_are_fresh
 
@@ -287,10 +325,13 @@ async def read_title(
     if not document:
         movie_read_model.schedule(background_tasks, db.bind, media.id, media.media_type)
     media_fields = tracking_projection.media_data(media)
-    return {
+    result = {
         **media_fields, **details, **primary, **progress,
         'tmdb_score': media_fields['tmdb_score'] or primary.get('tmdb_score'),
         'primary': primary, 'primary_status': primary_status, "favorite": favorite, "entry": editor_entry,
         "seasons": seasons, 'episodes_loaded': episodes, "friends": friends,
         "friends_average": sum(f["score"] for f in friends) / len(friends) if friends else None,
     }
+    if has_streaming_library is not None and viewer is not None:
+        result['editor_library'] = {'available': bool(has_streaming_library), 'desired': bool(library_desired)}
+    return result

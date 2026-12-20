@@ -744,7 +744,7 @@ async def scheduler():
             except Exception:
                 log.exception('Automatic game runner will retry')
                 worked=False
-            if worked:await asyncio.sleep(0)
+            if worked:await asyncio.sleep(0.5)
             else:
                 await waiter.wait(30)
     finally:

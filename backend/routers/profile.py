@@ -33,9 +33,10 @@ from models.follows import Follow
 from models.global_settings import GlobalSettings
 from core.config import settings
 from core.backup import AVATAR_WRITE_LOCK_SQL
+from core.fast_json import FastJSONRoute
 import schemas
 
-router = APIRouter()
+router = APIRouter(route_class=FastJSONRoute)
 
 
 @router.get("/public-access-status")

@@ -1,12 +1,13 @@
 """Read one authorized movie-list window and its live viewer overlay."""
 from datetime import datetime
+from types import SimpleNamespace
 
 from sqlalchemy import text
 
 from core import list_categories, screen_list, screen_list_resident, tracking_projection
 from core.tracking_access import SCREEN_WINDOW_AUTHORITY, authorized_screen_window_header
 from core.tracking_editor import apply_editor_context
-from models import Media, MediaType, TrackedEntry
+from models import MediaType
 
 
 MOVIE_MEMBERS = """
@@ -100,8 +101,18 @@ async def window(db, username, viewer, *, status, sort, q, genre, year, favorite
     header = authorized_screen_window_header(row, viewer)
     results = []
     for card in row.cards or []:
-        media = Media(media_type=MediaType.movie, **card['media'])
-        entry = TrackedEntry(**card['entry'])
+        # These cards are already fully projected by the SQL statement. ORM
+        # construction here only added instrumentation overhead to every row.
+        media_values = {
+            'overview': None, 'runtime': None, 'tmdb_rating': None, 'imdb_rating': None,
+            'rt_critic_score': None, 'rt_audience_score': None,
+            'external_scores_updated_at': None, 'adult': False,
+            'status': None, 'tmdb_id': None, 'tvdb_id': None, 'is_anime': False,
+            **card['media'],
+        }
+        media = SimpleNamespace(media_type=MediaType.movie, **media_values)
+        entry_values = {'favorite': False, 'start_date': None, 'finish_date': None, **card['entry']}
+        entry = SimpleNamespace(**entry_values)
         if entry.updated_at:
             entry.updated_at = datetime.fromisoformat(entry.updated_at)
         if entry.manual_score is not None:
