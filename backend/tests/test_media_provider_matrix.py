@@ -12,6 +12,7 @@ os.environ.setdefault("SECRET_KEY", "local-tests-only")
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://127.0.0.1:1/anylist_test")
 
 import test_tracking_api as fixture
+from routers.history import router as history_router
 from core import (
     server_sync,
     stream_actions,
@@ -40,11 +41,22 @@ class MatrixCase:
     async def asyncSetUp(self):
         await fixture.TrackingApiTests.asyncSetUp(self)
         self.addAsyncCleanup(fixture.TrackingApiTests.asyncTearDown, self)
+        self.app.include_router(history_router, prefix="/history")
         self.uid = self.owner.id
         self.movie.tmdb_id, self.movie.imdb_id = TMDB, IMDB
         self.settings = UserSettings(user_id=self.uid, tmdb_api_key="fixture")
         self.db.add(self.settings)
         await self.db.commit()
+
+    async def check_continue_watching(self, expected_seconds):
+        response = await self.client.get("/history/continue-watching")
+        self.assertEqual(response.status_code, 200)
+        positions = [
+            item["progress_seconds"]
+            for item in response.json()["continue_watching"]
+            if item["media"]["id"] == self.movie.id
+        ]
+        self.assertEqual(positions, [] if expected_seconds is None else [expected_seconds])
 
     async def connect(self, provider, **values):
         defaults = dict(
@@ -183,6 +195,9 @@ class ProviderReadback(MatrixCase, unittest.IsolatedAsyncioTestCase):
             await self.db.scalar(select(PlaybackProgress.progress_seconds).filter_by(**values)), 300
         )
         self.assertIsNone(await self.db.scalar(select(WatchEvent).filter_by(**values, completed=True)))
+        await self.check_continue_watching(300)
+        self.viewer = self.friend
+        await self.check_continue_watching(None)
 
     async def test_pull_trakt(self):
         from core import trakt_sync
@@ -409,6 +424,7 @@ class ProviderReadback(MatrixCase, unittest.IsolatedAsyncioTestCase):
             select(PlaybackProgress).filter_by(user_id=self.uid, media_id=self.movie.id)
         )
         self.assertEqual(progress.progress_seconds, 300)
+        await self.check_continue_watching(300)
         record = {
             "content_id": IMDB,
             "content_type": "movie",

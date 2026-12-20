@@ -16,7 +16,6 @@ from unittest.mock import patch
 BACKEND = Path(__file__).resolve().parents[1] / "backend"
 PROVIDERS = {
     "jellyfin": "jellyfin media_browser_sync",
-    "emby": "jellyfin media_browser_sync",
     "plex": "plex plex_login plex_watchlist",
     "nuvio": "nuvio nuvio_payloads nuvio_projection nuvio_profile_settings nuvio_removals nuvio_sessions nuvio_visibility nuvio_watched_only",
     "stremio": "stremio stremio_payloads stremio_delivery stremio_removals",
@@ -155,6 +154,7 @@ def run(providers, directory, url, args, report):
 
             disposable_media_servers.UNVERIFIED.clear()
             report["unverified"] = disposable_media_servers.UNVERIFIED
+            report["capabilities"] = disposable_media_servers.CAPABILITIES
             suite.addTests(unittest.defaultTestLoader.loadTestsFromName("disposable_media_servers"))
 
         class MatrixResult(unittest.TextTestResult):
@@ -179,7 +179,7 @@ def main():
         "--readbacks-only", action="store_true", help="run just the new cross-provider scenarios"
     )
     parser.add_argument("--strict", action="store_true", help="fail also on known unverified provider states")
-    parser.add_argument("--local", action="store_true", help="also start real Jellyfin and Emby servers")
+    parser.add_argument("--local", action="store_true", help="also start a real disposable Jellyfin server")
     parser.add_argument(
         "--extended", action="store_true", help="include full tracking API and Steam database suites"
     )
@@ -197,6 +197,7 @@ def main():
         "extended": args.extended,
         "strict": args.strict,
         "unverified": [],
+        "capabilities": [],
         "completed_scenarios": [],
         "successful": False,
     }

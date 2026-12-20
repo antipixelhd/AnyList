@@ -16,7 +16,7 @@ from the backend. No personal server, hosted account or AnyList login is needed.
 - Omit `--local` for the default CI suite. It runs the simulated scenarios and
   existing provider, delivery, reconciliation and webhook tests.
 - Use `--readbacks-only` for just the cross-provider scenarios. Combine it with
-  `--local` for the three real-server cases too. Manual CI runs also run these.
+  `--local` for the disposable Jellyfin cases too. Manual CI runs also run these.
 - Repeat `--provider trakt --provider simkl` to select provider unit suites.
   Shared integration scenarios always run, including peers outside the selection.
 - `--extended` adds the full tracking API and Steam database suites.
@@ -29,9 +29,9 @@ from the backend. No personal server, hosted account or AnyList login is needed.
 
 | Environment | Checks |
 | --- | --- |
-| Disposable Jellyfin 10.11.6 and Emby 4.9.3.0 | Generate a movie with NFO IDs, authenticate a new viewer, read resume ticks and the Resume list, pull progress into AnyList, toggle favorites and played state, then check completion removes the movie from Resume. |
+| Disposable Jellyfin 10.11.6 | Generate a movie with NFO IDs, authenticate a new viewer, read resume ticks and the Resume list, pull progress into AnyList, verify AnyList Continue Watching visibility and user isolation, toggle favorites, library membership and played state, then check completion removes the movie from both Continue Watching and Resume. |
 | Jellyfin | Add and remove private Library playlist entries. Verify the numeric user rating on the server and after import. |
-| Jellyfin → AnyList → Emby | Start with a mapped destination file. Import a dated watch and a favorite, read both servers, pull again and check for a single watch, its original UTC time and no extra plays. |
+| Jellyfin → AnyList | Import a dated watch and a favorite, read the disposable server, pull again and check for a single watch, its original UTC time and no extra plays. |
 | Simulated Trakt, Simkl and MDBList | Pull history and ratings twice per source, check AnyList and peer ratings, detect source echoes, and check outbound history, rating, collection, watchlist and favorite changes where applicable. |
 | Simulated Arvio, Plex, Stremio and Nuvio | Pull Arvio profile progress, exercise resume writes, read Plex item and Discover watchlist state, verify Stremio and Nuvio library and resume imports, playback visibility, favorites where supported and preservation of unrelated titles. Reject a successful Stremio write whose readback stayed stale. |
 | Bingebase, Kodi and Steam | Check Bingebase webhook payloads, Kodi webhook handling and Steam game import logic. A webhook receipt alone cannot establish the remote account state. |
@@ -41,16 +41,16 @@ exercise selected combinations using a movie fixture. They cannot establish
 hosted service behavior or client UI rendering. The neighboring unit suites
 also cover episodes, seasons, conflicts and failure paths.
 
-**Unverified numeric rating on Emby**. The pinned server accepted an 8/10
-write but omitted the rating in user item data. The local run records this
-under `unverified`. A returned wrong score or a rejected write fails in all modes.
+The automated matrix intentionally excludes Emby. Existing Emby runtime code
+and stored connections remain untouched until a separate product-removal
+migration is requested.
 
 ## Dedicated accounts for a later live run
 
 These are proposed test-only names for the repository root's ignored `.env`.
 The current runner never uses them. Supply only dedicated disposable accounts
 and a Plex server with a test library. Keep values out of chat and Git.
-Jellyfin, Emby and the AnyList database are provisioned automatically.
+Jellyfin and the AnyList database are provisioned automatically.
 
 ```dotenv
 ANYLIST_TEST_TRAKT_CLIENT_ID=

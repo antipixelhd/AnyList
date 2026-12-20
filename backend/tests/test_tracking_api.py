@@ -113,6 +113,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides[get_current_user_or_api_key]=lambda:self.viewer
         app.dependency_overrides[get_optional_user]=lambda:self.viewer
         app.dependency_overrides[get_optional_user_or_api_key]=lambda:self.viewer
+        self.app = app
         self.client=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test')
 
         from core.streaming_library import dispatch_library_deliveries

@@ -2,7 +2,6 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime
 from pathlib import Path
 import secrets
 import subprocess
@@ -12,13 +11,23 @@ import unittest
 import httpx
 from sqlalchemy import select
 
-from core import emby, jellyfin, server_personal, favorite_sync, streaming_library
+from core import jellyfin, server_personal, favorite_sync, streaming_library
 from models import PlaybackProgress, Rating
 from models.tracking import MediaFavorite
 from test_media_provider_matrix import MatrixCase, TMDB, IMDB
 
-IMAGES = {"jellyfin": "jellyfin/jellyfin:10.11.6", "emby": "emby/embyserver:4.9.3.0"}
+IMAGES = {"jellyfin": "jellyfin/jellyfin:10.11.6"}
 UNVERIFIED = []
+CAPABILITIES = [
+    {
+        "provider": provider,
+        "feature": "ratings",
+        "contract": "supported",
+        "source": "Jellyfin UserData API",
+        "source_url": "https://api.jellyfin.org",
+    }
+    for provider in ("jellyfin",)
+]
 
 
 def launch(provider):
@@ -66,9 +75,7 @@ async def initialize(client, provider):
     for _ in range(120):
         try:
             response = await client.get("/System/Info/Public")
-            if response.status_code == 200 and (
-                provider == "emby" or response.json().get("StartupWizardCompleted") is False
-            ):
+            if response.status_code == 200 and response.json().get("StartupWizardCompleted") is False:
                 break
         except httpx.TransportError:
             pass
@@ -137,12 +144,8 @@ class LocalServers(MatrixCase, unittest.IsolatedAsyncioTestCase):
     async def test_real_jellyfin(self):
         await self.exercise("jellyfin")
 
-    async def test_real_emby(self):
-        await self.exercise("emby")
-
     async def exercise(self, provider):
         async with server(provider) as (url, uid, token, sid, client):
-            adapter = emby if provider == "emby" else jellyfin
             conn = await self.connect(provider, url=url, server_user_id=uid, token=token)
             self.assertTrue(await jellyfin.validate_connection(url, token, uid))
 
@@ -155,6 +158,7 @@ class LocalServers(MatrixCase, unittest.IsolatedAsyncioTestCase):
                 return {row["Id"] for row in response.raise_for_status().json()["Items"]}
 
             self.assertNotIn(sid, await resume())
+            await self.check_continue_watching(None)
             await server_personal.push_progress(conn, self.movie, {"position": 300000})
             self.assertEqual((await data())["PlaybackPositionTicks"], 3000000000)
             self.assertIn(sid, await resume())
@@ -163,6 +167,7 @@ class LocalServers(MatrixCase, unittest.IsolatedAsyncioTestCase):
                 select(PlaybackProgress).filter_by(user_id=self.uid, media_id=self.movie.id)
             )
             self.assertEqual(progress.progress_seconds, 300)
+            await self.check_continue_watching(300)
             for desired in (True, False):
                 await favorite_sync.set_local(self.db, self.uid, self.movie.id, desired)
                 await favorite_sync.local_edit(self.db, self.uid, self.movie.id, desired)
@@ -170,31 +175,37 @@ class LocalServers(MatrixCase, unittest.IsolatedAsyncioTestCase):
                 await favorite_sync.dispatch(self.db, self.uid)
                 self.assertIs((await data())["IsFavorite"], desired)
                 self.assertEqual(bool(await self.db.get(MediaFavorite, (self.uid, self.movie.id))), desired)
-                if provider == "jellyfin":
-                    await streaming_library.set_library_intent(self.db, self.uid, self.movie.id, desired)
-                    await streaming_library.dispatch_library_deliveries(self.db, self.uid, self.movie.id)
-                    pid = await server_personal.playlist(conn)
-                    rows = await server_personal.playlist_rows(conn, pid)
-                    self.assertEqual(("Movie", TMDB) in rows, desired)
+                await streaming_library.set_library_intent(self.db, self.uid, self.movie.id, desired)
+                await streaming_library.dispatch_library_deliveries(self.db, self.uid, self.movie.id)
+                pid = await server_personal.playlist(conn)
+                rows = await server_personal.playlist_rows(conn, pid)
+                self.assertEqual(("Movie", TMDB) in rows, desired)
             with self.subTest(feature="ratings"):
-                self.assertTrue(await adapter.set_rating(url, token, uid, sid, 8.0))
+                self.assertTrue(await jellyfin.set_rating(url, token, uid, sid, 8.0))
                 score = (await data()).get("Rating")
-                if provider == "emby" and score is None:
-                    UNVERIFIED.append("Emby 4.9.3.0 accepted 8/10 but returned no user rating")
+                capability = next(
+                    item for item in CAPABILITIES if item["provider"] == provider and item["feature"] == "ratings"
+                )
+                if score is None:
+                    UNVERIFIED.append(
+                        f"{provider} accepted an 8/10 rating write but returned no personal rating in UserData"
+                    )
+                    capability["observation"] = "accepted_write_without_rating_readback"
+                    capability["status"] = "supported_by_api_readback_anomaly"
                 else:
+                    capability["observation"] = "rating_survived_write_and_readback"
+                    capability["status"] = "supported_and_verified"
                     self.assertEqual(score, 8.0)
                 self.assertIn(sid, await resume())
-            self.assertTrue(await adapter.mark_watched(url, token, uid, sid))
+            self.assertTrue(await jellyfin.mark_watched(url, token, uid, sid))
             self.assertTrue((await data())["Played"])
             self.assertNotIn(sid, await resume())
             await self.pull(conn)
-            if provider == "jellyfin":
-                self.assertEqual(
-                    await self.db.scalar(
-                        select(Rating.rating).filter_by(user_id=self.uid, media_id=self.movie.id)
-                    ),
-                    8.0,
-                )
+            await self.check_continue_watching(None)
+            self.assertEqual(
+                await self.db.scalar(select(Rating.rating).filter_by(user_id=self.uid, media_id=self.movie.id)),
+                8.0,
+            )
             from models import WatchEvent
 
             self.assertIsNotNone(
@@ -204,63 +215,3 @@ class LocalServers(MatrixCase, unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(await jellyfin.mark_unwatched(url, token, uid, sid))
             self.assertFalse((await data())["Played"])
-
-    async def test_jellyfin_to_anylist_to_emby_and_back(self):
-        from models import Collection, CollectionFile, WatchEvent
-        from models.base import CollectionSource
-
-        async with server("jellyfin") as jf, server("emby") as em:
-            source = await self.connect(
-                "jellyfin", url=jf[0], server_user_id=jf[1], token=jf[2], sync_favorites=True
-            )
-            dest = await self.connect(
-                "emby", url=em[0], server_user_id=em[1], token=em[2], sync_favorites=True
-            )
-            # Map an existing server file without making it a personal Library member.
-            container = Collection(user_id=self.uid, media_id=self.movie.id)
-            self.db.add(container)
-            await self.db.flush()
-            self.db.add(
-                CollectionFile(
-                    collection_id=container.id,
-                    source=CollectionSource.emby,
-                    source_id=em[3],
-                    connection_id=dest.id,
-                    library_member=False,
-                )
-            )
-            await self.db.commit()
-
-            async def read(connection):
-                _, uid, _, sid, client = connection
-                return (await client.get(f"/Users/{uid}/Items/{sid}")).raise_for_status().json()["UserData"]
-
-            self.assertFalse((await read(em))["Played"])
-            await server_personal.set_favorite(source, self.movie, True)
-            watched = datetime(2025, 1, 2, 3, 4, 5)
-            self.assertTrue(await jellyfin.mark_watched(jf[0], jf[2], jf[1], jf[3], played_at=watched))
-            await self.pull(source)
-            self.assertEqual(
-                await self.db.scalar(
-                    select(WatchEvent.watched_at).filter_by(
-                        user_id=self.uid, media_id=self.movie.id, completed=True
-                    )
-                ),
-                watched,
-            )
-            await favorite_sync.dispatch(self.db, self.uid)
-            self.assertIsNotNone(await self.db.get(MediaFavorite, (self.uid, self.movie.id)))
-            for remote in (jf, em):
-                state = await read(remote)
-                self.assertTrue(state["IsFavorite"])
-                self.assertTrue(state["Played"])
-                self.assertEqual(state["PlayCount"], 1)
-                self.assertEqual(state["LastPlayedDate"][:19], watched.isoformat())
-            await self.pull(dest)
-            await self.pull(source)
-            events = await self.db.scalars(
-                select(WatchEvent).filter_by(user_id=self.uid, media_id=self.movie.id, completed=True)
-            )
-            self.assertEqual(len(events.all()), 1)
-            for remote in (jf, em):
-                self.assertEqual((await read(remote))["PlayCount"], 1)

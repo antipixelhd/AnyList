@@ -1289,8 +1289,20 @@ async def sync_items(
                     watch_state = extract_watch_state(item, source)
                     if sync_playback:
                         from core.server_personal import import_progress
-                        await import_progress(db, user_id, media_id_for_watch, item, source.value,
-                                              watch_state["last_played"])
+                        if watch_state["completed"]:
+                            # Media servers may retain the previous playback
+                            # tick after marking an item played. Completion is
+                            # authoritative for Continue Watching, so never
+                            # recreate a progress row from that stale tick.
+                            await db.execute(
+                                delete(PlaybackProgress).where(
+                                    PlaybackProgress.user_id == user_id,
+                                    PlaybackProgress.media_id == media_id_for_watch,
+                                )
+                            )
+                        else:
+                            await import_progress(db, user_id, media_id_for_watch, item, source.value,
+                                                  watch_state["last_played"])
                     if sync_watched and watch_state["completed"]:
                         from core.sync_reconciliation import collect_watch
                         collect_watch(media_id_for_watch, watch_state["last_played"])
