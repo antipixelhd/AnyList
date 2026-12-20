@@ -18,9 +18,9 @@ class StatisticsSchedulerTests(unittest.IsolatedAsyncioTestCase):
         async def prepare():
             calls.append('prepare')
 
-        async def run():
-            calls.append('run')
-            return 4 if calls.count('run') == 1 else 0
+        async def run(*, limit):
+            calls.append(('run', limit))
+            return limit if len(calls) == 2 else 0
 
         async def sleep(delay):
             calls.append(delay)
@@ -30,7 +30,7 @@ class StatisticsSchedulerTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(snapshots, 'prepare_startup', prepare), patch.object(snapshots, 'run_due', run), patch.object(snapshots.asyncio, 'sleep', sleep):
             with self.assertRaises(asyncio.CancelledError):
                 await snapshots.scheduler()
-        self.assertEqual(calls, ['prepare', 'run', 0, 'run', 30])
+        self.assertEqual(calls, ['prepare', ('run', 2), 1.5, ('run', 2), 30])
 
     async def test_startup_database_failure_retries_preparation(self):
         prepare = AsyncMock(side_effect=[RuntimeError('database restarting'), None])
@@ -40,4 +40,4 @@ class StatisticsSchedulerTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await snapshots.scheduler()
         self.assertEqual(prepare.await_count, 2)
-        run.assert_awaited_once()
+        run.assert_awaited_once_with(limit=2)

@@ -23,10 +23,13 @@ from models.tracking import TrackedEntry
 @unittest.skipUnless(fixture.URL, "Requires explicit disposable statistics PostgreSQL")
 class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
     async def test_owner_membership_reuses_one_snapshot_for_people_studios_and_browse(self):
+        from migrations.versions import mt156_screen_search_fast
+
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
                 mt116_movie_list_read_model.upgrade()
                 mt117_profile_list_inputs.upgrade()
+                mt156_screen_search_fast.upgrade()
         async with self.engine.begin() as conn:
             await conn.run_sync(migrate)
         async with self.Session.begin() as db:

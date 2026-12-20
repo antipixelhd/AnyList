@@ -242,6 +242,9 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         combined_path = f'/auth/page-context/detail/title/{self.movie.id}'
         self.statements.clear()
         context, title = await self.get(context_path), await self.get(title_path)
+        # Only the combined route includes the viewer's editor library snapshot.
+        self.assertNotIn('editor_library', title)
+        title = {**title, 'editor_library': {'available': False, 'desired': False}}
         split = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
         self.statements.clear()
         response = await self.client.get(combined_path)
