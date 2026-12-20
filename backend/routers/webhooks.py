@@ -845,7 +845,12 @@ async def _handle_jellyfin_webhook(request: Request, db: AsyncSession, api_key: 
             # finished before this stop event is built, silently dropping a
             # genuine completion under the 5% floor below otherwise (#206).
             progress_percent = 1.0
-        if (not conn or conn.sync_watched) and progress_percent > 0.05:
+        # A partial stop is still a playback update. Respect the connection's
+        # playback toggle here just as PlaybackProgress does above, without
+        # touching Continue Watching state owned by other providers.
+        if (not conn or conn.sync_watched) and progress_percent > 0.05 and (
+            not conn or conn.sync_playback or progress_percent >= 0.90
+        ):
             for m in media_list:
                 await _write_watch_event(db, user.id, m.id, progress_percent, progress_seconds, progress_percent >= 0.90, window_minutes)
         await db.commit()

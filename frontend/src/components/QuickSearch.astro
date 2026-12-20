@@ -43,7 +43,6 @@ const { combineLists = true, hideTrigger = false,showMoviesSeries=true,showGames
 <template data-search-add-icon><span class="ui-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" /></svg></span></template>
 
 <script>
-import {mountQuickSearch} from '../lib/quick-search';
-mountQuickSearch();
-document.addEventListener('astro:page-load',mountQuickSearch);
+import {bootstrapQuickSearch} from '../lib/quick-search-bootstrap';
+bootstrapQuickSearch();
 </script>

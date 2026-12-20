@@ -33,6 +33,7 @@ from models.scrobble_connection import ScrobbleConnection
 from models.email_activation import EmailActivation
 from models.password_reset import PasswordResetToken
 from models.oauth_device import OAuthDeviceGrant
+from core.fast_json import FastJSONRoute
 
 
 class JellyfinQuickConnectStart(BaseModel):
@@ -76,7 +77,7 @@ def _generate_backup_code() -> str:
     return f"{chars[:4]}-{chars[4:]}"
 
 
-router = APIRouter()
+router = APIRouter(route_class=FastJSONRoute)
 
 
 def _prevent_sensitive_response_caching(response: Response) -> None:
@@ -464,6 +465,7 @@ class ContributorPageContext(PageContext):
 
 
 @router.get('/page-context', response_model=PageContext)
+@reader
 async def page_context(
     db: Annotated[AsyncSession, Depends(get_db, scope='function')],
     token: Annotated[str, Depends(oauth2_scheme)],
@@ -646,6 +648,8 @@ async def detail_page_context(
             data = await title_detail_reader.read_title(
                 db, media_id, viewer, background, episodes=False, profile_loaded=True,
                 scores_configured=scores_configured, prefetched=prefetched,
+                tvdb_configured=getattr(prefetched[0], 'tvdb_configured', None) if prefetched else None,
+                has_streaming_library=context.has_streaming_library,
             )
         elif game_access.allowed(viewer):
             prefetched = ((await game_read_model.unpack_attached_overview(
@@ -670,6 +674,7 @@ async def detail_page_context(
 
 
 @router.get('/page-context/contributor/{kind}/{contributor_key}', response_model=ContributorPageContext)
+@reader
 async def contributor_page_context(
     kind: Literal['person', 'studio'],
     contributor_key: Annotated[str, Path(pattern=r'^(catalogue|tmdb):[1-9][0-9]{0,9}$')],
@@ -747,6 +752,7 @@ async def contributor_page_context(
 
 
 @router.get('/page-context/profile/{username}', response_model=ProfileOverviewPageContext)
+@reader
 async def profile_overview_page_context(
     username: str,
     db: Annotated[AsyncSession, Depends(get_db, scope='function')],
@@ -793,6 +799,7 @@ async def profile_overview_page_context(
 
 
 @router.get('/page-context/statistics/{username}', response_model=StatisticsPageContext)
+@reader
 async def statistics_page_context(
     username: str,
     db: Annotated[AsyncSession, Depends(get_db, scope='function')],

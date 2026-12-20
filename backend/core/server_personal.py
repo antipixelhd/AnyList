@@ -145,6 +145,11 @@ async def import_progress(db, user_id, media_id, item, provider, watched_at=None
         PlaybackProgress.user_id == user_id, PlaybackProgress.media_id == media_id))
     if row and row.updated_at and watched_at and row.updated_at >= watched_at:
         return
+    # An undated echo of the same resume must not advance the playback
+    # clock past a completion still in transit from a slower provider.
+    if (row and not watched_at and 5 <= percent < 90 and row.progress_seconds == seconds
+            and abs(row.progress_percent - percent / 100) < 1e-6):
+        return
     now = watched_at or datetime.utcnow()
     if percent >= 90 or percent < 5:
         if row:

@@ -44,8 +44,19 @@ async def _run_build(engine, identity, game):
         return
     _pending.add(slot)
     try:
-        async with asyncio.timeout(5):
-            await build(engine, identity, game=game)
+        for attempt in range(3):
+            try:
+                async with asyncio.timeout(5):
+                    await build(engine, identity, game=game)
+                return
+            except SQLAlchemyError as error:
+                sqlstate = getattr(getattr(error, 'orig', None), 'sqlstate', None) or getattr(
+                    getattr(error, 'orig', None), 'pgcode', None
+                )
+                if sqlstate == '40001' and attempt < 2:
+                    await asyncio.sleep(0.025 * (attempt + 1))
+                    continue
+                raise
     except (TimeoutError, SQLAlchemyError) as error:
         logger.warning('Related detail projection deferred for %s (%s)', identity, type(error).__name__)
     finally:

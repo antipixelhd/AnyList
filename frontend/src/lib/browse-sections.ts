@@ -1,7 +1,7 @@
 /** One private request, independently delivered shelves in stable page slots. */
 export async function readBrowseSections<T, Page = unknown, Filters = unknown>(path:string, signal:AbortSignal,
   paint:(index:number, section:T, notice?:string)=>void, fetcher:typeof fetch=fetch) {
-  const response=await fetcher(`/api/proxy/tracking/${path}&stream=true`,{signal});
+  const response=await fetcher(`/api/proxy/tracking/${path}&stream=true`,{credentials:'include',signal});
   if(!response.ok||!response.body)throw new Error('Unable to load titles. Try again.');
   const reader=response.body.getReader(), decoder=new TextDecoder();
   const sections=new Map<number,T>();

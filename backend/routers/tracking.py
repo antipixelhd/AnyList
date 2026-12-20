@@ -46,8 +46,9 @@ from core.title_detail_reader import (
     unpack_attached_title as unpack_attached_title,
 )
 from core.tracking_access import catalog_access, profile_access, anime_is_visible, require_catalog_access
+from core.fast_json import FastJSONRoute
 
-router = APIRouter()
+router = APIRouter(route_class=FastJSONRoute)
 CategoryDB = Annotated[AsyncSession, Depends(get_db, scope="function")]
 CategoryViewer = Annotated[User, Depends(get_current_user)]
 
@@ -925,6 +926,7 @@ class LibraryIntentPatch(BaseModel):
 
 
 @router.get("/library/{media_id}")
+@reader
 async def get_library_state(media_id: int, db: AsyncSession = Depends(get_db, scope="function"), viewer: User = Depends(get_current_user)):
     media = await db.get(Media, media_id)
     if not media or media.media_type not in (MediaType.movie, MediaType.series):

@@ -197,7 +197,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       const snapshot=reuse&&!editorStore.hasPendingWrites()?viewerMembership.screen(owner,scope):undefined;
       if(snapshot)url.searchParams.set('membership_revision',snapshot.revision);
       else url.searchParams.delete('membership_revision');
-      const response = await fetch(url, options);
+      const response = await fetch(url, {credentials: 'include', ...options});
       const body = await response.json().catch(() => ({}));
       if (!response.ok)
         throw new Error(typeof body.detail === "string" ? body.detail : "Unable to load titles. Try again.");

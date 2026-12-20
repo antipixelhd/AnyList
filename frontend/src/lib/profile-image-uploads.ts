@@ -1,5 +1,6 @@
 import {editProfileImage} from './profile-image-editor';
 import {PROFILE_BACKGROUND_ASPECT} from './profile-crop-geometry';
+import {publishProfileImageChange} from './profile-image-sync';
 
 export function mountProfileImageUploads(root:HTMLElement) {
   const controller=new AbortController(),{signal}=controller;
@@ -9,7 +10,7 @@ export function mountProfileImageUploads(root:HTMLElement) {
     const preview=section.querySelector<HTMLElement>('[data-profile-preview]')!,image=section.querySelector<HTMLImageElement>('[data-profile-preview-image]')!;
     const error=section.querySelector<HTMLElement>('[data-profile-image-error]')!;
     const report=(message='')=>{error.textContent=message;error.hidden=!message;};
-    const paint=(url:string|null)=>{preview.hidden=!url;if(url){image.style.objectPosition='center';image.style.transform='';image.style.transformOrigin='';image.src=url;if(avatar){const appbar=document.querySelector('[data-appbar-avatar]');if(appbar){const next=document.createElement('img');next.src=url;next.alt='';appbar.replaceChildren(next);}}}else{image.removeAttribute('src');if(avatar){const appbar=document.querySelector('[data-appbar-avatar]');if(appbar)appbar.textContent=(root.closest<HTMLElement>('[data-preference-settings]')?.dataset.username||'?').slice(0,1).toUpperCase();}}};
+    const paint=(url:string|null)=>{preview.hidden=!url;if(url){image.style.objectPosition='center';image.style.transform='';image.style.transformOrigin='';image.src=url;}else image.removeAttribute('src');};
     const upload=async(file:File)=>{
       report();
       if(!['image/jpeg','image/png','image/webp'].includes(file.type)){report('Choose a JPEG, PNG or WebP image.');return;}
@@ -20,7 +21,8 @@ export function mountProfileImageUploads(root:HTMLElement) {
         const response=await fetch(`/api/proxy/profile/me/${kind}`,{method:'POST',signal:editorSignal,body});
         const data=await response.json();if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:'Upload failed.');
         const stored=avatar?`/api/proxy${data.avatar_url}`:data.background_url;
-        paint(`${stored}${stored.includes('?')?'&':'?'}v=${Date.now()}`);
+        const fresh=`${stored}${stored.includes('?')?'&':'?'}v=${Date.now()}`;
+        paint(fresh);publishProfileImageChange(avatar?'avatar':'background',fresh);
       });}catch(cause){if(!signal.aborted)report((cause as Error).message);}
       finally{URL.revokeObjectURL(url);zone.disabled=false;input.value='';}
     };
@@ -30,7 +32,7 @@ export function mountProfileImageUploads(root:HTMLElement) {
     for(const event of ['dragleave','drop'])zone.addEventListener(event,e=>{e.preventDefault();delete zone.dataset.drag;},{signal});
     zone.addEventListener('drop',event=>{if(!zone.disabled&&event.dataTransfer?.files[0])void upload(event.dataTransfer.files[0]);},{signal});
     section.querySelector('[data-profile-remove]')!.addEventListener('click',async()=>{
-      try{const response=await fetch(`/api/proxy/profile/me/${kind}`,{method:'DELETE',signal});if(!response.ok)throw new Error('Could not remove image.');paint(null);}
+      try{const response=await fetch(`/api/proxy/profile/me/${kind}`,{method:'DELETE',signal});if(!response.ok)throw new Error('Could not remove image.');paint(null);publishProfileImageChange(avatar?'avatar':'background',null);}
       catch(cause){if(!signal.aborted)report((cause as Error).message);}
     },{signal});
   }

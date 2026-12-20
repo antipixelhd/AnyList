@@ -33,6 +33,7 @@ from core.episode_order import (
     normalize_order_key,
     is_aired_order,
 )
+from core.fast_json import FastJSONRoute
 from core import tmdb
 from core.principal_credits import remote_person_kind
 from core.identity import find_media
@@ -47,7 +48,7 @@ from dependencies import get_current_user, get_current_user_or_api_key, get_opti
 from models.users import User, UserSettings
 from models.show import Show as ShowModel
 
-router = APIRouter()
+router = APIRouter(route_class=FastJSONRoute)
 _PLAYABLE_COLLECTION_SOURCES = {
     CollectionSource.jellyfin,
     CollectionSource.emby,

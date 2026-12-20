@@ -517,9 +517,15 @@ async def scan_libraries(url: str, token: str) -> bool:
 PUSH_TIMEOUT = httpx.Timeout(15.0)  # shorter timeout for bulk push operations
 
 async def mark_watched(url: str, token: str, user_id: str, item_id: str, client: httpx.AsyncClient | None = None, played_at: datetime | None = None) -> bool:
-    """Mark a Jellyfin/Emby item as played, optionally stamped with the original watch date (naive UTC)."""
+    """Mark a Jellyfin item as played, optionally stamped with the original watch date (naive UTC)."""
+    date = played_at.strftime("%Y-%m-%dT%H:%M:%SZ") if played_at else None
+    return await _post_played_item(url, token, user_id, item_id, client, date)
+
+
+async def _post_played_item(url: str, token: str, user_id: str, item_id: str,
+                            client: httpx.AsyncClient | None, date: str | None) -> bool:
     headers = _auth_headers(token)
-    params = {"DatePlayed": played_at.strftime("%Y-%m-%dT%H:%M:%SZ")} if played_at else None
+    params = {"DatePlayed": date} if date else None
     try:
         if client:
             r = await client.post(f"{url.rstrip('/')}/Users/{user_id}/PlayedItems/{item_id}", headers=headers, params=params)

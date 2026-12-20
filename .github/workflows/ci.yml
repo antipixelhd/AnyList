@@ -14,6 +14,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  media-provider-matrix:
+    name: media provider matrix
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v10.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install backend test dependencies
+        working-directory: backend
+        run: uv sync --frozen --group dev
+      - name: Run disposable media provider matrix
+        run: >-
+          uv run --directory backend --no-sync python ../scripts/run_media_provider_matrix.py
+          --json ../ci-results/media-provider-matrix.json
+      - name: Check real Jellyfin and Emby servers on manual runs
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          uv run --directory backend --no-sync python ../scripts/run_media_provider_matrix.py \
+            --readbacks-only --local --json ../ci-results/media-provider-local.json
+      - name: Upload provider matrix report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: media-provider-matrix
+          path: ci-results/media-provider-*.json
+          if-no-files-found: error
+          retention-days: 7
+
   backend-tests:
     name: backend tests (${{ matrix.shard }})
     runs-on: ubuntu-latest
