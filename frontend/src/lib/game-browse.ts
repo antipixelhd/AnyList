@@ -273,7 +273,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       const placeholders = [...cards.children];
       shelf.payload=page;
       const rendered = render(page.results,cards);
-      handoffBrowseSkeletons(cards,rendered.map(card => card.querySelector<HTMLElement>('.browse-card-body')!));
+      handoffBrowseSkeletons(cards,rendered.map(card => card.querySelector<HTMLElement>('.browse-card-body')!),{painted:timing.painted});
       placeholders.forEach(slot => slot.remove());
       paintSource(shelf);
       if(!page.results.length){const text=document.createElement('p');text.className='browse-category-empty';text.textContent=page.has_more?'No verified matches in this source segment. Use View all to continue.':'No games available from this source.';cards.append(text);}
@@ -292,7 +292,8 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   async function load(append=false,delay=0,typing=false){
     if(signal.aborted||append&&(loading||presentedCategories||!payload.has_more))return;
     const config=updateControls(),current=config.current,path=gameBrowseRequest(current,24,append?payload.cursor:null);
-    const cachedSearch=typing&&current.has('q')&&!!cache.get(path);
+    const cached=!!cache.get(path);
+    const cachedSearch=typing&&current.has('q')&&cached;
     if(append&&activeValues!==current.toString())return;
     request?.abort();request=new AbortController();const currentRequest=request,epoch=++generation;
     loading=true;retryAppend=append;error.hidden=true;empty.hidden=true;demand.reset(scrollY);
@@ -300,7 +301,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       setBrowsePanelUrl(root,gameBrowseHref(current));
       grid.hidden=!(payload.verification_pending&&activeValues===current.toString());sections.hidden=true;
       if(config.category){sections.hidden=false;loadingView.finish();}
-      else if(cachedSearch) loadingView.finish();
+      else if(cached) loadingView.finish();
       else if(grid.hidden) loadingView.show("replace",false,config.timeline);
     }
     region.setAttribute('aria-busy',String(!config.category));footer();
@@ -313,10 +314,11 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
             clear(grid);seen.clear();
             grid.className='browse-grid';
             const cards=render(rows,grid,false,true);
+            grid.hidden=false;
             loadingView.handoff(cards.map(card=>card.querySelector<HTMLElement>('.browse-card-body')!));
             loadingView.finish();
             notice.textContent='';
-            presentedCategories=false;paintedTimeline=false;grid.hidden=false;
+            presentedCategories=false;paintedTimeline=false;
             previewed=true;
           });
       }else if(delay&&!cachedSearch)await waitForBrowseRequest(delay,currentRequest.signal);
@@ -345,12 +347,12 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
         }
         grid.className=config.timeline?'browse-timeline':'browse-grid';
         const cards = render(result.results,grid,config.timeline,true,current.get('status')==='upcoming');
+        sections.hidden=true;grid.hidden=false;
         loadingView.handoff(cards.map(card => card.querySelector<HTMLElement>('.browse-card-body')!));
         painted=true;
         if(!result.verification_pending&&!result.verification_error)payload=result;
         presentedCategories=false;paintedTimeline=config.timeline;activeValues=current.toString();
         if(result.results.length||!result.verification_pending)loadingView.finish();
-        sections.hidden=true;grid.hidden=false;
         notice.textContent=!result.verification_pending&&current.has('min_metacritic')&&result.partial?'Some games have no verified critic score.':'';
       },currentRequest.signal);
     }catch(cause){

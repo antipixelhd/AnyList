@@ -5,8 +5,8 @@ const inheritedSkeletons = new WeakSet<HTMLElement>();
 const visibilityCallbacks = new WeakMap<Element, () => void>();
 let visibilityObserver: IntersectionObserver | undefined;
 
-export function trackBrowseSkeleton(element: HTMLElement) {
-  let paintedAt: number | undefined;
+export function trackBrowseSkeleton(element: HTMLElement, initialPaintedAt?: number) {
+  let paintedAt: number | undefined = initialPaintedAt;
   let stopped = false;
   const mark = () => {
     if (stopped) return;
@@ -16,7 +16,7 @@ export function trackBrowseSkeleton(element: HTMLElement) {
       visibilityCallbacks.delete(element);
     }
   };
-  if (typeof IntersectionObserver === 'function') {
+  if (paintedAt === undefined && typeof IntersectionObserver === 'function') {
     visibilityObserver ??= new IntersectionObserver(entries => {
       for (const entry of entries) {
         if (entry.isIntersecting && entry.intersectionRect.width && entry.intersectionRect.height) {
@@ -27,7 +27,7 @@ export function trackBrowseSkeleton(element: HTMLElement) {
     visibilityCallbacks.set(element, mark);
     visibilityObserver.observe(element);
   }
-  const frame = typeof requestAnimationFrame === 'function' && requestAnimationFrame(() => {
+  const frame = paintedAt === undefined && typeof requestAnimationFrame === 'function' && requestAnimationFrame(() => {
     if (!element.isConnected) return;
     const bounds = element.getBoundingClientRect();
     if (bounds.width && bounds.height && bounds.top < innerHeight && bounds.bottom > 0) mark();
@@ -42,6 +42,7 @@ export function trackBrowseSkeleton(element: HTMLElement) {
   };
   return {
     get painted() { return paintedAt !== undefined; },
+    get paintedAt() { return paintedAt; },
     stop,
     settle(signal: AbortSignal) {
       stop();
@@ -60,7 +61,7 @@ export function trackBrowseSkeleton(element: HTMLElement) {
   };
 }
 
-export function handoffBrowseSkeletons(source: HTMLElement, cards: Iterable<HTMLElement>) {
+export function handoffBrowseSkeletons(source: HTMLElement, cards: Iterable<HTMLElement>, options: { painted?: boolean } = {}) {
   const slots = [...source.querySelectorAll<HTMLElement>('.browse-skeleton-body')];
   const shimmer=source.querySelector<HTMLElement>('.browse-skeleton-poster')?.getAnimations()
     .find(animation => (animation as CSSAnimation).animationName === 'skeleton-shimmer');
@@ -83,15 +84,17 @@ export function handoffBrowseSkeletons(source: HTMLElement, cards: Iterable<HTML
     if (entrance?.playState === 'running' && effect && entrance.startTime != null && typeof card.animate === 'function') {
       const continuation = card.animate(effect.getKeyframes(), {...effect.getTiming(), fill: 'none'});
       continuation.startTime = entrance.startTime;
-    } else if (!entrance && slot.hasAttribute('data-browse-initial-entrance')) {
-      // The initial SSR skeleton can hand off before its first paint frame,
-      // before the CSS entrance animation has started. Carry the entrance onto
-      // streamed placeholders or start it directly on real cards.
+    } else if (!entrance && !options.painted && slot.hasAttribute('data-browse-initial-entrance')) {
+      // Only carry or start the initial entrance when the skeleton handed off
+      // before its first paint frame. Once painted, the skeleton already ran
+      // its entrance and settled, so real cards must not replay or flash it.
       if (card.classList?.contains?.('browse-skeleton-body')) {
         card.setAttribute('data-browse-initial-entrance', '');
       } else if (typeof card.animate === 'function' &&
           !card.ownerDocument?.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        card.animate(scaleEntranceFrames, {duration: scaleEntranceDuration, easing: 'linear', fill: 'none'});
+        const animation = card.animate(scaleEntranceFrames, {duration: scaleEntranceDuration, easing: 'linear', fill: 'none'});
+        const startTime = card.ownerDocument?.timeline?.currentTime;
+        if (startTime != null) animation.startTime = startTime;
       }
     }
   }
@@ -177,11 +180,17 @@ export function createBrowseLoading(region: HTMLElement, skeleton: HTMLElement) 
         timing = trackBrowseSkeleton(active);
       }
     },
+    get painted() {
+      return !!timing?.painted;
+    },
+    get paintedAt() {
+      return timing?.paintedAt;
+    },
     settle(signal: AbortSignal) {
       return timing?.settle(signal);
     },
     handoff(cards: Iterable<HTMLElement>) {
-      if (!skeleton.hidden) handoffBrowseSkeletons(active, cards);
+      if (!skeleton.hidden) handoffBrowseSkeletons(active, cards, { painted: !!timing?.painted });
     },
     finish() {
       timing?.stop();

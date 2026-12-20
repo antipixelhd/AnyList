@@ -11,7 +11,7 @@ import {
   sectionHref,
 } from "./browse-view";
 import {createBrowseCard,retainBrowsePrefix} from "./browse-card-render";
-import { createBrowseLoading, handoffBrowseSkeletons, prepareBrowsePoster } from "./browse-loading";
+import { createBrowseLoading, handoffBrowseSkeletons, prepareBrowsePoster, trackBrowseSkeleton } from "./browse-loading";
 import { initializeBrowseRanges } from "./browse-ranges";
 import { createBrowsePaginationDemand } from "./browse-pagination";
 import { initializeMobileBrowseFilters } from "./browse-mobile-filters";
@@ -471,6 +471,8 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     let expanded = false;
     let streamed = false;
     let previewed = false;
+    const sectionPublications: Promise<void>[] = [];
+    let sectionTimings: ReturnType<typeof trackBrowseSkeleton>[] = [];
     empty.hidden = true;
     region.setAttribute("aria-busy", "true");
     updateFooter();
@@ -485,7 +487,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       root.dataset.browseView = view;
       grid.className = view === 'timeline' ? 'browse-timeline' : 'browse-grid';
       notice.textContent = "";
-      if (typing && cached && values.has('q')) loadingView.finish();
+      if (cached) loadingView.finish();
       else loadingView.show("replace", categoryView, field('view').value==='timeline');
     } else {
       loadingView.show("append", false, field('view').value==='timeline');
@@ -504,9 +506,9 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
               displayedCategories = false;
               payload = { results: rows, has_more: false, page: 1, source: "local" };
               const cards = render(rows);
+              grid.hidden = false;
               loadingView.handoff(cards.map(card => card.querySelector<HTMLElement>('.browse-card-body')!));
               loadingView.finish();
-              grid.hidden = false;
               previewed = true;
             });
         } else await waitForBrowseRequest(debounce, current.signal);
@@ -524,15 +526,25 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
             slot.removeAttribute('data-browse-appeared');
             slot.classList.remove('browse-scroll-reveal');
           });
+          const inheritedPaintedAt = loadingView.paintedAt;
+          sections.hidden=false;
           loadingView.handoff(placeholders);
-          loadingView.finish();sections.hidden=false;
+          loadingView.finish();
+          sectionTimings = slots.map(slot => trackBrowseSkeleton(slot, inheritedPaintedAt));
           response=await readBrowseSections<Section, Payload, Facets>(path,current.signal,(index,section,message)=>{
-            if(current.signal.aborted||signal.aborted||request!==current||epoch!==generation)return;
-            const container=renderSection(section);
-            handoffBrowseSkeletons(slots[index],container.querySelectorAll<HTMLElement>('.browse-card-body'));
-            slots[index].replaceWith(container);
-            if(message)notice.textContent=message;
+            sectionPublications.push((async () => {
+              const timing = sectionTimings[index];
+              const wait = timing.settle(current.signal);
+              if (wait) await wait;
+              if(current.signal.aborted||signal.aborted||request!==current||epoch!==generation)return;
+              const container=renderSection(section);
+              slots[index].after(container);
+              handoffBrowseSkeletons(slots[index],container.querySelectorAll<HTMLElement>('.browse-card-body'),{painted:timing.painted});
+              slots[index].remove();
+              if(message)notice.textContent=message;
+            })());
           });
+          await Promise.all(sectionPublications);
         }else {
           const includeFacets = !append && defaultTimeline(values) && !facets.genres.length;
           response=await json(includeFacets ? path + '&with_facets=true' : path,{signal:current.signal}) as Payload;
@@ -561,7 +573,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         return response;
       }
       if (!append && response && 'results' in response) {
-        response = await fillViewport(response, values);
+        if (!cached) response = await fillViewport(response, values);
         if (!response.window_incomplete) responseCache.set(path, response, !cached);
         if (shouldBroadenSearch(values, response) && automaticExpansion.allowed(values)) {
           const broad = broadSearchParams(values);
@@ -588,7 +600,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       if (!expanded && !('window_incomplete' in response! && response.window_incomplete)) {
         responseCache.set(path, response!, !cached);
       }
-      const wait = typing || append ? loadingView.settle(current.signal) : undefined;
+      const wait = loadingView.settle(current.signal);
       if (wait) await wait;
       if (request !== current || epoch !== generation || signal.aborted) return;
       if (expanded) automaticExpansion.activate(values);
@@ -611,13 +623,19 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         void loadFacets(response.facets);
         if(!streamed) {
           renderSections(response.sections);
+          sections.hidden = false;
+          grid.hidden = true;
           loadingView.handoff(sections.querySelectorAll<HTMLElement>('.browse-card-body'));
+          loadingView.finish();
         }
         payload = { results: [], has_more: false, page: 1, source: "" };
       } else {
         if (!append && defaultTimeline(values) && !facets.genres.length) void loadFacets(response.facets);
         const cards = render(response.results);
+        grid.hidden = false;
+        sections.hidden = true;
         loadingView.handoff(cards.map(card => card.querySelector<HTMLElement>('.browse-card-body')!));
+        loadingView.finish();
         payload = response;
       }
       notice.textContent = response.notice || "";
@@ -628,6 +646,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       if (cached && !justPrepared) void refreshViewerContext([...items.values()], current);
 
     } catch (cause) {
+      await Promise.allSettled(sectionPublications);
       const wait = loadingView.settle(current.signal);
       if (wait) await wait;
       if (current.signal.aborted || request !== current || signal.aborted)
@@ -652,6 +671,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         payload = { results: [], has_more: false, page: 0, source: "" };
       }
     } finally {
+      sectionTimings.forEach(timing => timing.stop());
       if (request === current && epoch === generation && !signal.aborted) {
         currentPath = undefined;
         loading = false;
