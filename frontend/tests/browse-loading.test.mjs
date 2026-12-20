@@ -147,6 +147,36 @@ test('a poster continues its skeleton entrance from the same timeline position',
   assert.equal(continuation.startTime,120);
 });
 
+test('pre-paint handoff preserves initial entrance on placeholders and starts it on real cards', () => {
+  const skeleton = {
+    hasAttribute: name => name === 'data-browse-appeared' || name === 'data-browse-initial-entrance',
+    getAnimations: () => [],
+  };
+  const placeholderAttrs = new Set();
+  const placeholder = {
+    setAttribute: name => placeholderAttrs.add(name),
+    removeAttribute: name => placeholderAttrs.delete(name),
+    classList: { remove() {}, contains: name => name === 'browse-skeleton-body' },
+    querySelector: () => null,
+  };
+  handoffBrowseSkeletons({ querySelector: () => null, querySelectorAll: () => [skeleton] }, [placeholder]);
+  assert.equal(placeholderAttrs.has('data-browse-initial-entrance'), true);
+
+  const started = [];
+  const card = {
+    setAttribute() {},
+    removeAttribute() {},
+    classList: { remove() {}, contains: () => false },
+    querySelector: () => null,
+    ownerDocument: { defaultView: { matchMedia: () => ({ matches: false }) } },
+    animate: (frames, timing) => { started.push({ frames, timing }); return {}; },
+  };
+  handoffBrowseSkeletons({ querySelector: () => null, querySelectorAll: () => [skeleton] }, [card]);
+  assert.equal(started.length, 1);
+  assert.equal(started[0].frames[0].scale, '0.92');
+  assert.equal(started[0].timing.duration, 300);
+});
+
 test('streamed placeholders and loading posters continue the visible shimmer phase', () => {
   const shimmer={animationName:'skeleton-shimmer',currentTime:480,effect:{getTiming:()=>({delay:-120,duration:1500})}};
   const slot={hasAttribute:()=>true,getAnimations:()=>[]};

@@ -52,16 +52,19 @@ function setup(){
     const view=tab==='game'?initializeGameBrowse(root,panelSignal):initializeBrowse(root,panelSignal);
     applyContext.set(root,view.applyContext);
     captures.set(root,view.capture);
+    const skeleton=root.querySelector<HTMLElement>('[data-browse-skeleton]');
     for (const slot of root.querySelectorAll<HTMLElement>('[data-browse-initial-entrance]')) {
       const bounds=slot.getBoundingClientRect();
       if (root!==first || !bounds.height || bounds.top>=innerHeight || bounds.bottom<=0) {
         slot.removeAttribute('data-browse-initial-entrance');
       }
     }
+    const animateInitial = root===first && !restoring && !document.body.dataset.returnView && !!skeleton?.hidden;
     const motion = initializeScrollMotion(root, panelSignal, '.browse-card-body, .browse-skeleton-body', 'browse-scroll-reveal', {
       // Initial placeholders enter during document paint. Reuse that entrance
-      // when the shell mounts and keep the normal animation for later views.
-      animateInitial: false, deferHidden: true, downwardOnly: true, scaleEntrance: true,
+      // when the shell mounts; if cached results already replaced the skeleton
+      // synchronously on a fresh entry, animate those cards directly.
+      animateInitial, deferHidden: true, downwardOnly: true, scaleEntrance: true,
       once: true, appearedAttribute: 'data-browse-appeared',
     });
     if (motion) posterMotion.set(root, motion);

@@ -58,13 +58,17 @@ if (data && !hasMediaChoice && params.get('media_type')!=='game' && domains.show
     !params.has('cursor') && !params.has('page') && !params.has('source')) {
   const gameRole=data.kind==='studio'?undefined:defaultContributorGameRole(data.tab_roles,data.kind,!!explicitRole);
   if (data.kind==='studio'?defaultsToContributorGames(data.tab_domains):gameRole) {
-    const gameParams=new URLSearchParams(params);
-    gameParams.set('media_type','game');
-    if(gameRole)gameParams.set('role',gameRole);
-    const gamePage=await loadPage(gameParams).catch(()=>null);
-    if(gamePage?.known_works){
-      data=gamePage;
-      params.set('media_type','game');
+    if (deferCold) {
+      data = null;
+    } else {
+      const gameParams=new URLSearchParams(params);
+      gameParams.set('media_type','game');
+      if(gameRole)gameParams.set('role',gameRole);
+      const gamePage=await loadPage(gameParams).catch(()=>null);
+      if(gamePage?.known_works){
+        data=gamePage;
+        params.set('media_type','game');
+      }
     }
   }
 }

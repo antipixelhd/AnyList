@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import BigInteger, Boolean, DateTime, String, and_, bindparam, case, cast, column, false, func, literal, literal_column, or_, select, text, true, tuple_
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, aggregate_order_by
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import aliased
 
@@ -975,8 +975,8 @@ async def build(db, kind, entity_id, native):
                 if timeline:
                     payload['timeline'] = timeline
             return await read_models.publish(conn, key, dependencies, payload)
-    except DBAPIError as error:
-        if getattr(error.orig, 'sqlstate', None) == '40001':
+    except SQLAlchemyError as error:
+        if isinstance(error, DBAPIError) and getattr(error.orig, 'sqlstate', None) == '40001':
             return False
         log.warning('Screen career publication failed', exc_info=True)
         return False

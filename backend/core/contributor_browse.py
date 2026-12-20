@@ -249,7 +249,7 @@ async def local_ranked_page(db, kind, domains, sort, page, day, job, show_anime)
                        e.attributes->>'known_for_department' AS department
                 FROM catalogue_contributor_search s
                 JOIN catalogue_entities e ON e.id = s.entity_id
-                WHERE s.kind = 'person' AND s.game_work_count > 0{job_sql}
+                WHERE s.kind = 'person' AND e.canonical_person_id IS NULL AND s.game_work_count > 0{job_sql}
                 ORDER BY s.game_work_count DESC, lower(s.name), s.entity_id
                 OFFSET :offset LIMIT :limit
             """
@@ -263,6 +263,7 @@ async def local_ranked_page(db, kind, domains, sort, page, day, job, show_anime)
                 JOIN catalogue_contributor_search s ON s.entity_id = r.entity_id AND s.kind = 'person'
                 JOIN catalogue_entities e ON e.id = s.entity_id
                 WHERE ({pop_expr}) > 0::double precision
+                  AND e.canonical_person_id IS NULL
                   AND {domain_sql}{job_sql}
                 ORDER BY ({pop_expr}) DESC, r.entity_id
                 OFFSET :offset LIMIT :limit
@@ -292,8 +293,9 @@ async def local_ranked_page(db, kind, domains, sort, page, day, job, show_anime)
                    CASE WHEN s.work_count = 0 AND s.game_work_count > 0 THEN 'game' ELSE NULL END AS domain,
                    NULL AS department
             FROM catalogue_contributor_search s
+            JOIN catalogue_entities e ON e.id = s.entity_id
             {tab_join}
-            WHERE s.kind = 'organization' AND {domain_sql}{tab_where}
+            WHERE s.kind = 'organization' AND e.canonical_company_id IS NULL AND {domain_sql}{tab_where}
             ORDER BY {order_sql}
             OFFSET :offset LIMIT :limit
         """

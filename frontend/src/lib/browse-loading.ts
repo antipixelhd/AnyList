@@ -1,3 +1,5 @@
+import { scaleEntranceDuration, scaleEntranceFrames } from './scroll-motion.ts';
+
 const MINIMUM_SKELETON_MS = 350;
 const inheritedSkeletons = new WeakSet<HTMLElement>();
 const visibilityCallbacks = new WeakMap<Element, () => void>();
@@ -74,13 +76,23 @@ export function handoffBrowseSkeletons(source: HTMLElement, cards: Iterable<HTML
     const cover = card.querySelector<HTMLElement>('.browse-cover');
     if (cover) inheritedSkeletons.add(cover);
     if (phase) (cover ?? card).style.setProperty('--skeleton-delay', `-${phase}ms`);
-    const entrance = slot.getAnimations().find(animation => animation.playState === 'running' &&
-      ((animation as CSSAnimation).animationName === 'browse-initial-entrance' ||
-        (animation.effect as KeyframeEffect | null)?.getKeyframes().some(frame => frame.scale === '0.92')));
+    const entrance = slot.getAnimations().find(animation =>
+      (animation as CSSAnimation).animationName === 'browse-initial-entrance' ||
+      (animation.effect as KeyframeEffect | null)?.getKeyframes().some(frame => frame.scale === '0.92'));
     const effect = entrance?.effect as KeyframeEffect | undefined;
-    if (effect && entrance?.startTime != null) {
+    if (entrance?.playState === 'running' && effect && entrance.startTime != null && typeof card.animate === 'function') {
       const continuation = card.animate(effect.getKeyframes(), {...effect.getTiming(), fill: 'none'});
       continuation.startTime = entrance.startTime;
+    } else if (!entrance && slot.hasAttribute('data-browse-initial-entrance')) {
+      // The initial SSR skeleton can hand off before its first paint frame,
+      // before the CSS entrance animation has started. Carry the entrance onto
+      // streamed placeholders or start it directly on real cards.
+      if (card.classList?.contains?.('browse-skeleton-body')) {
+        card.setAttribute('data-browse-initial-entrance', '');
+      } else if (typeof card.animate === 'function' &&
+          !card.ownerDocument?.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        card.animate(scaleEntranceFrames, {duration: scaleEntranceDuration, easing: 'linear', fill: 'none'});
+      }
     }
   }
 }

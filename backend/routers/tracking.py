@@ -1764,6 +1764,7 @@ async def catalog_preview(
     db: Annotated[AsyncSession, Depends(get_db, scope="function")],
     viewer: Annotated[User | None, Depends(get_optional_user_or_api_key)],
 ):
+    from httpx import HTTPStatusError
     from core import tmdb
     from core.browse import GENRES
     from core.screen_local_search import mirrored_title
@@ -1775,6 +1776,10 @@ async def catalog_preview(
     response.headers['Cache-Control'] = 'private, no-store'
     try:
         raw = raw or await (tmdb.get_movie_light if media_type == 'movie' else tmdb.get_show_light)(tmdb_id, api_key=key)
+    except HTTPStatusError as error:
+        if error.response.status_code == 404:
+            raise HTTPException(404, 'This title is no longer available on TMDB.') from None
+        raise HTTPException(502, 'Title metadata is temporarily unavailable') from None
     except Exception:
         raise HTTPException(502, 'Title metadata is temporarily unavailable') from None
     if raw.get('id') != tmdb_id or raw.get('adult') or (
@@ -1791,6 +1796,8 @@ async def catalog_preview(
 
 @router.post("/catalog/{media_type}/{tmdb_id}")
 async def import_catalog_title(media_type: Literal['movie','series'], tmdb_id: Annotated[int, Path(gt=0, le=2147483647)], db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
+    from httpx import HTTPStatusError
+    from core import tmdb
     from core.enrichment import create_media_safely, enrich_media
     from core.screen_local_search import mirrored_title
     await catalog_access(db, viewer)
@@ -1800,6 +1807,15 @@ async def import_catalog_title(media_type: Literal['movie','series'], tmdb_id: A
         raw = await mirrored_title(db, media_type, tmdb_id)
         if raw is None and not key:
             raise HTTPException(409, 'A TMDB key is required to load this title')
+        if raw is None:
+            try:
+                raw = await (tmdb.get_movie if media_type == 'movie' else tmdb.get_show)(tmdb_id, api_key=key)
+            except HTTPStatusError as error:
+                if error.response.status_code == 404:
+                    raise HTTPException(404, 'This title is no longer available on TMDB.') from None
+                raise HTTPException(502, 'Unable to load title metadata; try again later') from None
+            except Exception:
+                raise HTTPException(502, 'Unable to load title metadata; try again later') from None
         try:
             media, created = await create_media_safely(db, tmdb_id, MediaType(media_type), title='')
             if created:
