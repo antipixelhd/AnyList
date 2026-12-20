@@ -2,7 +2,6 @@
 import os
 import unittest
 from datetime import date, datetime, timedelta, timezone
-from unittest.mock import patch
 
 from sqlalchemy import event, literal_column, select
 

@@ -62,7 +62,7 @@ async def detail_seasons(
 
 
 def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool):
-    from core import movie_read_model, related_read_model, series_read_model, series_release_index
+    from core import movie_read_model, related_read_model, series_release_index
 
     names = []
     if viewer_id is not None:

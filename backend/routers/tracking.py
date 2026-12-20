@@ -724,7 +724,6 @@ async def people_favorites(
     game_offset: Annotated[int, Query(ge=0)] = 0,
 ):
     from core.profile_favorites import read_prepared
-    from core.tracking_access import profile_header
 
     response.headers['Cache-Control'] = 'private, no-store'
     return await read_prepared(db, background, username, viewer, show_screen, show_games, game_offset)

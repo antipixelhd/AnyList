@@ -91,8 +91,6 @@ def attach_overview_read(query, username, viewer_id, *, today_param: str | None 
         'image_cache_enabled', 'show_anime', 'following', 'follows_you', 'combined',
         'preferences', 'activity_display_name',
     ]
-    prepared = True
-    favorites_prepared = True
     shared_enabled = True
 
     screen_sql = '(coalesce(tracking_preferences.show_movies_series, true) OR overview_user.id <> users.id)'

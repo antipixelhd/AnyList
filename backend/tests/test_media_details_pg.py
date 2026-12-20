@@ -703,7 +703,6 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prepared_screen_relations_apply_current_policy_and_new_local_bindings(self):
         from core import related_read_model
-        from core.config import settings
         from models.catalogue import CatalogueLegacyLink
 
         await self.install_related_read_model()
@@ -763,7 +762,6 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prepared_relationships_reuse_current_document_without_a_deadline(self):
         from core import related_read_model
-        from core.config import settings
         from core.read_models import DocumentKey, Source, observe_sources, publish
 
         await self.install_related_read_model()

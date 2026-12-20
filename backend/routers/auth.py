@@ -602,7 +602,6 @@ async def detail_page_context(
     include_requirements: bool = True,
 ) -> DetailPageContext:
     from core import (catalogue_detail_reader, game_access, game_offers, game_public_detail, game_read_model,
-                      movie_read_model, related_read_model, series_read_model, series_release_index,
                       title_detail_reader)
     from core.game_source_cache import utcnow
 
@@ -686,7 +685,7 @@ async def contributor_page_context(
     role: PersonCreditRole | None = None,
     defer_cold: bool = False,
 ) -> ContributorPageContext:
-    from core import contributor_career, contributor_evidence as evidence, contributor_read_model
+    from core import contributor_career, contributor_evidence as evidence
     from core.contributor_details import contributor_route_key, read_contributor_details, studio_page_slots
     from core.game_access import allowed
 

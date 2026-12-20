@@ -12,8 +12,7 @@ from sqlalchemy import event, select, update
 from core import movie_read_model
 from core.media_images import BACKGROUND_POLICY_VERSION
 from core.read_models import read_document
-from dependencies import get_current_user
-from models import CatalogueCredit, CatalogueEntity, CatalogueLegacyLink, GlobalSettings, Media
+from models import CatalogueCredit, CatalogueEntity, CatalogueLegacyLink, Media
 from models.catalogue import CatalogueIdentity, MetadataSnapshot
 from models.tracking import MediaFavorite, TrackedEntry
 import test_statistics_pg as fixture
