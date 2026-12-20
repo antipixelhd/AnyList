@@ -72,13 +72,12 @@ if (staticBrowse) {
       }
       return first;
     })(),
-    categories ? Promise.resolve(null) : tracker(`browse/facets?${new URLSearchParams({ media_type: type, region, genres: params.get('genres') || '' })}`, Astro.locals.token),
+    tracker(`browse/facets?${new URLSearchParams({ media_type: type, region, genres: params.get('genres') || '' })}`, Astro.locals.token),
   ]);
   if (responses[0].status === 'fulfilled') {
     if (categories) {
       sections = responses[0].value.sections;
       payload.notice = responses[0].value.notice;
-      if (responses[0].value.facets) facets = responses[0].value.facets;
     } else payload = responses[0].value;
   } else error = 'Unable to load titles. Check your filters and try again.';
   if (responses[1].status === 'fulfilled') facets = responses[1].value;

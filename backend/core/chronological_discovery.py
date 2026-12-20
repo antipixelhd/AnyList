@@ -240,7 +240,7 @@ async def close():
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def page(media_type, key, filters, *, offset=0, show_anime=True, size=24, term='', preview=False, cached_only=False):
+async def page(media_type, key, filters, *, offset=0, show_anime=True, size=24, term='', preview=False, cached_only=False, persist=False):
     upcoming = upcoming_request(filters)
     window_index, position = divmod(max(offset, 0), CURSOR_STRIDE)
     upper = filters.get('end')
@@ -305,7 +305,8 @@ async def page(media_type, key, filters, *, offset=0, show_anime=True, size=24, 
                     if not task.cancelled(): task.exception()
                     if first.done() and not first.cancelled(): first.exception()
                 entry[0].add_done_callback(finished)
-            entry[4] = entry[4] or preview
+            # Direct first-page reads need the same durable continuation as shelves.
+            entry[4] = entry[4] or preview or persist
             entry[1] += 1
             try:
                 selected = stale if stale is not None else await asyncio.shield(entry[2] if preview else entry[0])
@@ -326,5 +327,6 @@ async def page(media_type, key, filters, *, offset=0, show_anime=True, size=24, 
     return {'has_more': has_more, 'scan_next': next_offset, 'partial': selected['partial'],
             'event_keys': [row['release_event'] for row in selected['rows']],
             'window_has_more': more_rows, 'more_windows': more_windows,
+            'incomplete': bool(selected.get('incomplete')),
             'window_lower': lower, 'window_upper': upper,
             'notice': None}, rows

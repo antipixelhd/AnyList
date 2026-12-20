@@ -34,3 +34,16 @@ test('truncated or failed streams retain delivered shelves and reject incomplete
     await assert.rejects(complete);assert.deepEqual(painted,[0]);
   }
 });
+
+test('one section stream delivers usable filters and the full cursor-bearing Timeline',async()=>{
+  const results=Array.from({length:24},(_,id)=>({id}));
+  const timeline={results,page:1,source:'remote',has_more:true,cursor:'next'};
+  const facets={genres:[{id:18,name:'Drama'}],providers:[{id:8,name:'Service'}]};
+  const body=[2,1,3,0].map(index=>JSON.stringify({index,section:{results:results.slice(0,6)},
+    timeline:index===1?timeline:undefined,facets:index===0?facets:undefined})).join('\n');
+  const response=await readBrowseSections('browse/sections?media_type=movie',new AbortController().signal,
+    ()=>{},async()=>new Response(body));
+  assert.deepEqual(response.timeline,timeline);
+  assert.deepEqual(response.facets,facets);
+  assert.equal(response.sections[1].results.length,6);
+});

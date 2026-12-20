@@ -26,7 +26,6 @@ log = logging.getLogger(__name__)
 async def cached_highlights(db, *, key, mdblist_key, show_anime, region='US'):
     """Use the same default shelves without spending quota on a second feed."""
     settings = await result_filters(db, None)
-    from core import browse_snapshot_cache
     specs = browse.section_specs()
     sections = {}
     for kind in ('movie', 'series'):
@@ -49,16 +48,6 @@ async def cached_highlights(db, *, key, mdblist_key, show_anime, region='US'):
                 source='' if prefetched is not None else 'local', prefetched=prefetched,
                 show_anime=show_anime, key=key, mdblist_key=mdblist_key, attach_context=False, **filters)
             sections[kind, sort] = page['results'][:HIGHLIGHT_COUNT]
-            if sort == 'newest':
-                # Persist the complete public timeline page. The request path
-                # adds private list state after this shared read.
-                cache_key = browse_snapshot_cache.identity(media_type=kind, filters={
-                    'term': '', 'media_type': kind, 'page': 1, 'source': '',
-                    'cursor': None, 'event_view': True,
-                    **filters}, show_anime=show_anime, key=key,
-                    mdblist_key=mdblist_key, timeline=True)
-                await browse_snapshot_cache._files.write(cache_key, page)
-                browse_snapshot_cache._memory.set(cache_key, page, browse_snapshot_cache.TTL)
             await db.commit()
     return sections
 
@@ -151,6 +140,31 @@ async def refresh_highlights(db, providers, *, mdblist_key, show_anime):
         f'{kind}:{sort}': len(cards) for (kind, sort), cards in sections.items()}, 'careers': careers}
 
 
+async def prepare_browse(db, key, mdblist_key, show_anime):
+    # Bound the regional fanout and release the connection between provider reads.
+    from core import browse_snapshot_cache
+    from core.catalog_search import browse_result_filters
+    from models.profile import UserProfileData
+    country = UserProfileData.country
+    regions = await db.scalars(select(country).where(country.op('~')('^[A-Z]{2}$'))
+        .group_by(country).order_by(func.count().desc(), country).limit(2))
+    await db.commit()
+    # Cover the UI's region menu even before the first visitor. Process one
+    # page at a time, prioritizing the most common account countries.
+    menu = ('US', 'GB', 'CA', 'AU', 'DE', 'FR', 'IT', 'ES', 'NL', 'BR', 'MX', 'JP', 'IN', 'KR')
+    for region in dict.fromkeys(['US', *regions, *menu]):
+        for kind in ('movie', 'series'):
+            options = dict(media_type=kind, region=region, key=key, mdblist_key=mdblist_key,
+                           show_anime=show_anime, **browse_result_filters(None, None, surface='popular'))
+            try:
+                async for _ in browse_snapshot_cache.stream(db, None, options, refresh=True):
+                    pass
+                await db.commit()
+            except Exception as error:
+                await db.rollback()
+                log.warning('Browse preparation deferred (%s)', type(error).__name__)
+
+
 async def scheduler():
     await asyncio.sleep(30)
     while True:
@@ -168,6 +182,8 @@ async def scheduler():
                         async with ProviderHTTP.open_client() as client:
                             providers = CatalogueProviders(
                                 ProviderHTTP(client, session_factory=AsyncSessionLocal), tmdb_key=key, tvdb_key=tvdb_key)
+                            if settings and settings.mdblist_api_key:
+                                await prepare_browse(db, key, settings.mdblist_api_key, settings.show_anime)
                             counts = await refresh_highlights(db, providers,
                                 mdblist_key=settings.mdblist_api_key if settings else None,
                                 show_anime=settings.show_anime if settings else True)

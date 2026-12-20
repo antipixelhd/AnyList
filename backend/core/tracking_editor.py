@@ -44,7 +44,7 @@ def editor_window(viewer_id, media_on, *, source=None):
         .outerjoin(intent, and_(account.c.library_available, intent.user_id == viewer_id, intent.media_id == media.id)))
 
 
-async def attach_contributor_editor_context(db, viewer, results, *, summary=None, bindings=None, local_only=False):
+async def attach_contributor_editor_context(db, viewer, results, *, summary=None, bindings=None, local_only=False, include_background=False):
     if not viewer or (not results and summary is None):
         return
     ids = {work['id'] for work in results if work.get('id')}
@@ -68,7 +68,7 @@ async def attach_contributor_editor_context(db, viewer, results, *, summary=None
         if matched is None and not local_only:
             matched = by_external.get((work['type'], work.get('tmdb_id')))
         cached, entry, favorite, desired = matched or (None, None, False, False)
-        apply_editor_context(work, cached, entry, favorite, available=available, desired=desired, include_background=False)
+        apply_editor_context(work, cached, entry, favorite, available=available, desired=desired, include_background=include_background)
     if summary is not None:
         return rows[0].list_count
 

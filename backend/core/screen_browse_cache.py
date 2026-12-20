@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 
+from core.config import settings
 from core.discovery_policy import BROWSE_POLICY_VERSION
 from core.mdblist_discovery import feed_identity
 from core.release_snapshots import ReleaseSnapshots

@@ -148,6 +148,7 @@ async def browse_sections(
 async def iter_browse_sections(
     db, viewer, *, media_type, region, show_anime, key, mdblist_key=None,
     min_score=0, min_runtime=0, excluded_genres=(), min_votes=0, min_popularity=0, require_release=False, require_poster=False, unfiltered=False, progressive=False,
+    full_newest=False, include_rereleases=False, refresh=False,
 ):
     specs = section_specs()
     filters = [section_filters(region, min_score, min_runtime, excluded_genres,
@@ -155,6 +156,16 @@ async def iter_browse_sections(
         require_poster=require_poster, **values) for _, values in specs]
     for values in filters:
         values.update(screen_thresholds(values['sort'], unfiltered=unfiltered))
+        if values['sort'] == 'newest':
+            values['include_rereleases'] = include_rereleases
+    timeline_key = None
+    prepared = None
+    if full_newest:
+        from core import browse_snapshot_cache
+        timeline_key = browse_snapshot_cache.identity(dict(filters[1], page=1, key=key,
+            media_type=media_type, show_anime=show_anime, audience_curation=not unfiltered), timeline=True)
+        if not refresh:
+            prepared = await browse_snapshot_cache.read_saved(timeline_key)
     # The feeds use the resolved policy values while the request waits.
     await db.commit()
     # Fetch remote feeds concurrently, but use the shared database session sequentially.
@@ -163,6 +174,11 @@ async def iter_browse_sections(
     async def prefetch(index, values):
         async with semaphore:
             try:
+                if timeline_key and values['sort'] == 'newest':
+                    if prepared:
+                        return index, None
+                    from core.chronological_discovery import page as release_page
+                    return index, await release_page(media_type, key, values, show_anime=show_anime, persist=True)
                 if progressive and values['sort'] == 'newest' and key:
                     from core.chronological_discovery import page as release_page
                     remote = await release_page(media_type, key, values, show_anime=show_anime, size=6, preview=True)
@@ -178,7 +194,8 @@ async def iter_browse_sections(
         for ready in asyncio.as_completed(tasks):
             index, remote = await ready
             title, values = specs[index]
-            page = await browse_page(
+            newest = full_newest and values['sort'] == 'newest'
+            page = prepared if newest and prepared else await browse_page(
                 db,
                 viewer,
                 term="",
@@ -194,13 +211,16 @@ async def iter_browse_sections(
                 ranked_limit=6,
                 **filters[index],
             )
+            if newest and not prepared:
+                await browse_snapshot_cache.save(timeline_key, page)
             section = {"title": title, "filters": {**values, "min_score": f'{min_score:g}'}, "results": page["results"][:6]}
             # The session is used sequentially; only the ready shelf gets private state.
             from core.tracking_editor import attach_editor_context
             if progressive:
                 await attach_editor_context(db, viewer, section['results'])
             await db.commit()
-            yield {'index': index, 'section': section, 'notice': page.get('notice')}
+            yield {'index': index, 'section': section, 'notice': page.get('notice'),
+                   **({'timeline': page} if newest and timeline_key and browse_snapshot_cache.valid_payload(page) else {})}
     finally:
         for task in tasks:
             if not task.done(): task.cancel()

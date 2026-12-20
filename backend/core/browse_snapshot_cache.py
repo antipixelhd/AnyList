@@ -1,91 +1,157 @@
-"""Prepared public Browse payloads with a viewer overlay applied at read time."""
-
+"""Public first pages only. Apply live account state to a fresh copy on every read."""
 import asyncio
 import copy
 import hashlib
-import json
+from datetime import date
 
+from fastapi.encoders import jsonable_encoder
+
+from core import browse, tmdb
 from core.config import settings
 from core.discovery_policy import BROWSE_POLICY_VERSION
+from core.mdblist_discovery import feed_identity
 from core.release_snapshots import ReleaseSnapshots
-from core.tmdb import _TTLCache
 
-TTL = 60 * 60
-MAX_AGE = 6 * 60 * 60
-
-
-def valid_payload(payload):
-    if not isinstance(payload, dict):
-        return False
-    if isinstance(payload.get('results'), list):
-        return isinstance(payload.get('page'), int) and all(isinstance(row, dict) for row in payload['results'])
-    sections = payload.get('sections')
-    return (isinstance(sections, list) and len(sections) == 4
-            and all(isinstance(section, dict) and isinstance(section.get('results'), list)
-                    for section in sections))
+# The hourly job refreshes before expiry. Every identity also rolls at midnight.
+TTL = 75 * 60
 
 
-_memory = _TTLCache(maxsize=64)
-_files = ReleaseSnapshots(lambda: settings.data_dir / 'browse-snapshots', accept=valid_payload, max_age=MAX_AGE)
-_pending = {}
-
-
-def identity(*, media_type, filters, show_anime, key, mdblist_key=None, timeline=False):
-    """Return a stable key without persisting provider credentials."""
-    defaults = {
-        'genres': [], 'start': None, 'end': None, 'status': '', 'provider': None,
-        'region': 'US', 'sort': 'popular', 'min_score': 0, 'min_runtime': 0,
-        'excluded_genres': [], 'min_votes': 0, 'min_popularity': 0,
-        'require_release': False, 'require_poster': False, 'unfiltered': False,
-        'audience_curation': True, 'include_returning': True,
-        'include_rereleases': False, 'cinema': False, 'cinema_country': None,
-    }
-    options = {name: filters.get(name, default) for name, default in defaults.items()}
-    for field in ('genres', 'excluded_genres'):
-        options[field] = sorted(options.get(field, ()), key=str)
-    options['policy'] = BROWSE_POLICY_VERSION
-    options['timeline'] = bool(timeline)
-    options['tmdb'] = hashlib.sha256((key or '').encode()).hexdigest()
-    options['mdblist'] = hashlib.sha256((mdblist_key or '').encode()).hexdigest()
-    return ('browse', media_type, bool(show_anime), json.dumps(options, sort_keys=True, default=str))
-
-
-async def get_or_build(cache_key, loader):
-    cached = _memory.get(cache_key)
-    if cached is not None:
-        return cached
-    saved = await read_saved(cache_key)
-    if saved:
-        return saved
-
-    task = warm(cache_key, loader)
-    return copy.deepcopy(await asyncio.shield(task))
-
-
-async def read_saved(cache_key):
-    cached = _memory.get(cache_key)
-    if cached is not None:
-        return cached
-    saved = await _files.read(cache_key)
-    if not saved:
+def identity(options, *, timeline=False):
+    """Only unfiltered-by-URL default shelves and today's Newest share a page."""
+    if (not options['key'] or options.get('min_score') or options.get('unfiltered')
+            or not options.get('audience_curation', True)):
         return None
-    payload, age = saved
-    _memory.set(cache_key, payload, max(1, TTL - age))
-    return copy.deepcopy(payload)
+    day = date.today().isoformat()
+    kind = options['media_type']
+    if timeline:
+        if (options.get('sort') != 'newest' or options.get('end') != day
+                or options.get('page') != 1 or not options.get('include_returning', True)
+                or any(options.get(f) for f in ('term', 'source', 'cursor', 'genres', 'start',
+                                                'status', 'provider', 'cinema'))):
+            return None
+        scope = 'timeline'
+    else:
+        if not options.get('mdblist_key'):
+            return None
+        scope = feed_identity(kind, 'popular', options['mdblist_key'])
+    return ('display-v3', BROWSE_POLICY_VERSION, day, scope, kind, options['region'],
+            options['show_anime'], options['min_runtime'], tuple(sorted(options['excluded_genres'])),
+            options.get('min_votes', 0), options.get('min_popularity', 0),
+            bool(options.get('require_release')), bool(options.get('require_poster')),
+            bool(options.get('include_rereleases')), hashlib.sha256(options['key'].encode()).digest())
 
 
-def warm(cache_key, loader):
-    flight_key = asyncio.get_running_loop(), cache_key
-    entry = _pending.get(flight_key)
-    if entry is None:
-        async def run():
-            payload = await loader()
-            if valid_payload(payload):
-                _memory.set(cache_key, payload, TTL)
-                await _files.write(cache_key, payload)
-            return payload
-        task = asyncio.create_task(run())
-        entry = _pending[flight_key] = task
-        task.add_done_callback(lambda done: _pending.pop(flight_key, None)
-                               if _pending.get(flight_key) is done else None)
-    return entry
+def valid_payload(value):
+    if not isinstance(value, dict) or value.get('notice') or value.get('incomplete'):
+        return False
+    if 'sections' in value:
+        shelves = value['sections']
+        return (isinstance(value.get('facets'), dict) and valid_payload(value.get('timeline'))
+                and isinstance(shelves, list) and len(shelves) == 4 and
+                all(isinstance(s, dict) and s.get('filters', {}).get('sort') == spec['sort']
+                    and valid_cards(s.get('results'), 6)
+                    for s, (_, spec) in zip(shelves, browse.section_specs())))
+    return (value.get('page') == 1 and value.get('source') == 'remote'
+            and isinstance(value.get('has_more'), bool)
+            and (not value['has_more'] or bool(value.get('cursor')))
+            and valid_cards(value.get('results'), browse.PAGE_SIZE))
+
+
+def valid_cards(rows, limit):
+    return isinstance(rows, list) and 0 < len(rows) <= limit and all(
+        isinstance(row, dict) and row.get('type') in ('movie', 'series') and row.get('title')
+        and not row.get('adult') and not row.get('score') and not row.get('list_status')
+        and not {'entry', 'editor_library', 'favorite', 'notes'}.intersection(row) for row in rows)
+
+
+_memory = tmdb._TTLCache(maxsize=64)
+_files = ReleaseSnapshots(lambda: settings.data_dir / 'browse-snapshots', accept=valid_payload, max_age=TTL)
+
+
+async def read_saved(key):
+    if key is None:
+        return None
+    value = _memory.get(key)
+    if value is not None:
+        return value
+    saved = await _files.read(key)
+    if saved:
+        value, age = saved
+        _memory.set(key, value, TTL - age)
+        return value
+
+
+async def save(key, value):
+    if key is None or not valid_payload(value):
+        return
+    # Local cards can include timestamps. Never let a private overlay mutate a
+    # pending disk write or a later request, including requests on other workers.
+    public = jsonable_encoder(value)
+    _memory.set(key, public, TTL)
+    await _files.write(key, public)
+
+
+async def provider_options(media_type, region, key):
+    if not key:
+        return [], 'A TMDB key is needed to load streaming services.'
+    try:
+        kind = 'movie' if media_type == 'movie' else 'tv'
+        data = await tmdb._get(f"{tmdb.TMDB_BASE}/watch/providers/{kind}",
+                               headers=tmdb.get_headers(key), params={'watch_region': region})
+        return [{'id': p['provider_id'], 'name': p['provider_name']} for p in data.get('results', [])], None
+    except Exception:
+        return [], 'Streaming services are temporarily unavailable.'
+
+
+async def facets(db, media_type, region, providers, genres=()):
+    services, notice = providers
+    allowed = browse.MOVIE_GENRES if media_type == 'movie' else browse.TV_GENRES
+    options = [{'id': i, 'name': browse.GENRES[i]} for i in sorted(allowed, key=browse.GENRES.get)]
+    options.extend({'id': value, 'name': value[5:]} for value in genres if isinstance(value, str))
+    return {'genres': options, 'providers': services or await browse.local_providers(db, region), 'notice': notice}
+
+
+async def stream(db, viewer, options, *, refresh=False):
+    """On a miss, keep the ranked shelves progressive while Newest finalizes."""
+    from core.tracking_editor import attach_contributor_editor_context
+    key = identity(options)
+    cached = None if refresh else await read_saved(key)
+    if cached:
+        rows = [row for shelf in cached['sections'] for row in shelf['results']]
+        rows.extend(cached['timeline']['results'])
+        await attach_contributor_editor_context(db, viewer, rows, include_background=True)
+        for index, shelf in enumerate(cached['sections']):
+            yield {'index': index, 'section': shelf, 'notice': None,
+                   **({'facets': cached['facets']} if index == 0 else {}),
+                   **({'timeline': cached['timeline']} if index == 1 else {})}
+        return
+
+    services = asyncio.create_task(provider_options(options['media_type'], options['region'], options['key']))
+    shelves = [None] * 4
+    page = None
+    notice = None
+    try:
+        async for update in browse.iter_browse_sections(db, None, **options, full_newest=True, refresh=refresh):
+            index, shelf = update['index'], update['section']
+            shelves[index] = shelf
+            notice = notice or update.get('notice')
+            result = dict(update)
+            if 'timeline' in update:
+                page = update['timeline']
+            # Keep cached rows detached from all mutations by the account overlay.
+            if viewer:
+                result = copy.deepcopy(update)
+                rows = result['section']['results']
+                if 'timeline' in result:
+                    rows = result['timeline']['results']
+                await attach_contributor_editor_context(db, viewer, rows, include_background=True)
+                await db.commit()
+            if all(shelves):
+                filters = await facets(db, options['media_type'], options['region'], await services)
+                result['facets'] = filters
+                if page and not filters['notice']:
+                    await save(key, {'sections': shelves, 'timeline': page, 'notice': notice, 'facets': filters})
+            yield result
+    finally:
+        services.cancel()
+        await asyncio.gather(services, return_exceptions=True)

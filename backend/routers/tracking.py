@@ -1580,31 +1580,11 @@ async def browse_facets(response: Response, media_type: Literal['movie', 'series
     settings = await settings_store.screen_discovery_settings(db, viewer)
     require_catalog_access(viewer, settings.allow_guests)
     response.headers['Cache-Control'] = 'private, no-store'
-    return await _browse_facets_payload(db, viewer, settings, media_type, region, genres)
-
-
-async def _browse_facets_payload(db, viewer, settings, media_type, region, genres):
-    from core.browse import GENRES, MOVIE_GENRES, TV_GENRES, local_providers
-    from core import tmdb
+    from core import browse_snapshot_cache as snapshots
     region = region or settings.country or 'US'
-    key = settings.tmdb_key
-    providers = []
-    notice = None
-    if key:
-        try:
-            data = await tmdb._get(f"{tmdb.TMDB_BASE}/watch/providers/{'movie' if media_type == 'movie' else 'tv'}", headers=tmdb.get_headers(key), params={'watch_region': region})
-            providers = [{'id': p['provider_id'], 'name': p['provider_name']} for p in data.get('results', [])]
-        except Exception:
-            notice = 'Streaming services are temporarily unavailable.'
-    else:
-        notice = 'A TMDB key is needed to load streaming services.'
-    if not providers:
-        providers = await local_providers(db, region)
-    allowed = MOVIE_GENRES if media_type == 'movie' else TV_GENRES
-    options = [{'id': i, 'name': GENRES[i]} for i in sorted(allowed, key=lambda i: GENRES[i])]
-    options.extend({'id': value, 'name': value[5:]} for value in browse_genres(genres) if isinstance(value, str))
-    return {'genres': options, 'providers': providers, 'notice': notice,
-        'cinema_country':settings.country}
+    services = await snapshots.provider_options(media_type, region, settings.tmdb_key)
+    return {**await snapshots.facets(db, media_type, region, services, browse_genres(genres)),
+            'cinema_country': settings.country}
 
 
 def browse_genres(value: str) -> list[int | str]:
@@ -1636,7 +1616,6 @@ def browse_ids(value: str) -> list[int]:
 async def browse_sections(response: Response, media_type: Literal['movie', 'series'] = 'movie', region: str | None = Query(None, pattern='^[A-Z]{2}$'), min_score: Annotated[float, Query(ge=0, le=10)] = 0, unfiltered: Annotated[bool, Query()] = False, stream: Annotated[bool, Query()] = False, db: AsyncSession = Depends(get_db, scope="request"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from core.browse import browse_sections as sections
     from core import browse_snapshot_cache
-    from core.tracking_editor import attach_editor_context
     settings = await settings_store.screen_discovery_settings(db, viewer)
     require_catalog_access(viewer, settings.allow_guests)
     response.headers['Cache-Control'] = 'private, no-store'
@@ -1645,46 +1624,19 @@ async def browse_sections(response: Response, media_type: Literal['movie', 'seri
                               **browse_result_filters(settings.minimum_runtime, settings.excluded_categories,
                                                       surface='popular', unfiltered=unfiltered),
                               unfiltered=unfiltered, min_score=min_score)
-    cache_key = browse_snapshot_cache.identity(media_type=media_type, filters={
-        name: value for name, value in options.items() if name not in ('key', 'mdblist_key')},
-        show_anime=options['show_anime'], key=options['key'], mdblist_key=options['mdblist_key'])
-    async def build_public_sections():
-        from db import AsyncSessionLocal
-        async with AsyncSessionLocal() as prep_db:
-            payload = await sections(prep_db, None, **options)
-            payload['facets'] = await _browse_facets_payload(
-                prep_db, None, settings, media_type, region, '')
-            return payload
-    async def local_sections():
-        payload = await sections(db, None, **{**options, 'key': None, 'mdblist_key': None})
-        payload['facets'] = await _browse_facets_payload(db, viewer, settings, media_type, region, '')
-        return payload
-    async def viewer_sections():
-        payload = await browse_snapshot_cache.read_saved(cache_key)
-        if payload is None:
-            browse_snapshot_cache.warm(cache_key, build_public_sections)
-            payload = await local_sections()
-        # Facets travel with the prepared category read so the browser does
-        # not start a second request during page initialization.
-        if 'facets' not in payload:
-            payload['facets'] = await _browse_facets_payload(db, viewer, settings, media_type, region, '')
-        if viewer:
-            rows = [row for section in payload['sections'] for row in section['results']]
-            await attach_editor_context(db, viewer, rows)
-        return payload
+    options['include_rereleases'] = settings.include_rereleases
     if stream:
         async def updates():
             try:
-                payload = await viewer_sections()
-                for index, section in enumerate(payload['sections']):
-                    yield json.dumps(jsonable_encoder({'index': index, 'section': section,
-                        'notice': payload.get('notice'), 'facets': payload.get('facets') if index == 0 else None}), separators=(',', ':')) + '\n'
+                async for update in browse_snapshot_cache.stream(db, viewer, options):
+                    yield json.dumps(jsonable_encoder(update), separators=(',', ':')) + '\n'
             except Exception:
                 yield json.dumps({'error': 'Unable to load titles. Try again.'}) + '\n'
         return StreamingResponse(updates(), media_type='application/x-ndjson',
             headers={'Cache-Control': 'private, no-store', 'X-Accel-Buffering': 'no'})
     try:
-        return await viewer_sections()
+        # The no-JS route uses its existing non-streaming contract.
+        return await sections(db, viewer, **options)
     except Exception:
         raise HTTPException(502, 'Unable to load titles. Try again.')
 
@@ -1702,6 +1654,7 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
                  include_returning: Annotated[bool, Query(include_in_schema=False)] = True,
                  include_rereleases: Annotated[bool | None, Query()] = None,
                  timeline: Annotated[bool, Query()] = False,
+                 with_facets: Annotated[bool, Query()] = False,
                  cursor: Annotated[str | None, Query(max_length=160)] = None,
                  window_target: Annotated[int | None, Query(ge=24, le=96)] = None,
                  preview: bool = False,
@@ -1743,25 +1696,28 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
             min_score=min_score, cinema=cinema and media_type=='movie', audience_curation=not unfiltered,
             include_returning=include_returning, include_rereleases=include_rereleases,
             cinema_country=country if cinema and media_type=='movie' else None)
-        if timeline and not q.strip() and page == 1 and not cursor and source == '':
-            from core import browse_snapshot_cache
-            from core.tracking_editor import attach_editor_context
-            cache_key = browse_snapshot_cache.identity(media_type=media_type, filters=options,
-                show_anime=settings.show_anime, key=settings.tmdb_key,
-                mdblist_key=settings.mdblist_key, timeline=True)
-            async def build_public_timeline():
-                from db import AsyncSessionLocal
-                async with AsyncSessionLocal() as prep_db:
-                    return await browse_page(prep_db, None, **options, attach_context=False)
-            result = await browse_snapshot_cache.read_saved(cache_key)
-            if result is None:
-                browse_snapshot_cache.warm(cache_key, build_public_timeline)
-                result = await browse_page(db, None, **{**options, 'key': None, 'mdblist_key': None}, attach_context=False)
-            if viewer:
-                await attach_editor_context(db, viewer, result['results'])
-            return result
         if preview:
             return await browse_page(db, viewer, **options, preview=True)
+        if timeline or sort == 'newest':
+            from core import browse_snapshot_cache as snapshots
+            cache_key = snapshots.identity(options, timeline=True)
+            if cache_key:
+                from core.tracking_editor import attach_contributor_editor_context
+                # Prepared category reads already contain the complete first page.
+                bundle = await snapshots.read_saved(snapshots.identity(options)) if with_facets else None
+                if bundle:
+                    result = {**bundle['timeline'], 'facets': bundle['facets']}
+                else:
+                    result = await snapshots.read_saved(cache_key)
+                    if result is None:
+                        result = await browse_page(db, None, **options, attach_context=False)
+                        await snapshots.save(cache_key, result)
+                    if with_facets:
+                        await db.commit()
+                        services = await snapshots.provider_options(media_type, region, settings.tmdb_key)
+                        result['facets'] = await snapshots.facets(db, media_type, region, services)
+                await attach_contributor_editor_context(db, viewer, result['results'], include_background=True)
+                return result
         if window_target is not None and options['term'] and page == 1 and not cursor:
             result = await browse_window(db, viewer, target=window_target, disconnected=request.is_disconnected, **options)
             return result if result is not None else Response(status_code=499)

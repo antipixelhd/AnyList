@@ -24,6 +24,28 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await discovery.close()
 
+    async def test_default_display_identity_and_publication_guards(self):
+        from core import browse_snapshot_cache as cache
+        options = dict(media_type='movie', key='fixture', mdblist_key='ranked', region='DE',
+                       show_anime=True, min_runtime=30, excluded_genres=[99, 10770], min_score=0)
+        timeline = dict(options, sort='newest', end=date.today().isoformat(), page=1)
+        key = cache.identity(timeline, timeline=True)
+        self.assertIsNotNone(key)
+        self.assertEqual(key, cache.identity(dict(timeline, min_score=0.0, excluded_genres=[10770,99]), timeline=True))
+        self.assertEqual(cache.identity(options), cache.identity(timeline))
+        for changes in (dict(region='FR'), dict(include_rereleases=True), dict(show_anime=False),
+                        dict(excluded_genres=[]), dict(media_type='series'), dict(key='other')):
+            self.assertNotEqual(key, cache.identity({**timeline, **changes}, timeline=True))
+        for changes in (dict(page=2), dict(term='test'), dict(genres=[18]), dict(cursor=(1,2,3)),
+                        dict(end='2000-01-01'), dict(provider=8), dict(audience_curation=False)):
+            self.assertIsNone(cache.identity({**timeline, **changes}, timeline=True))
+        card = {'title':'Public movie', 'type':'movie'}
+        value = dict(results=[card], page=1, source='remote', has_more=True, cursor='next')
+        self.assertTrue(cache.valid_payload(value))
+        for changes in (dict(incomplete=True), dict(source='local'), dict(notice='unavailable'),
+                        dict(cursor=None), dict(results=[dict(card, entry={'notes':'private'})])):
+            self.assertFalse(cache.valid_payload({**value, **changes}))
+
     async def test_six_card_preview_leaves_complete_window_for_timeline_without_duplicate_acquisition(self):
         await self.exercise_shared_preview()
 
@@ -243,16 +265,23 @@ class BrowseStreamDatabaseTests(unittest.IsolatedAsyncioTestCase):
             raw=dict(id=1000,title='Shared movie',name='Shared series',popularity=80,vote_count=500,
                 release_date=date.today().isoformat(),first_air_date=date.today().isoformat(),genre_ids=[18],runtime=100)
             async def provider(client,url,headers,params,retries):
+                if '/watch/providers/' in url:
+                    return {'results': [{'provider_id': 1, 'provider_name': 'Service'}]}
                 if '/discover/' in url:
                     return {'results':[raw],'total_pages':1}
                 if '/tv/' in url:
                     return {**raw, 'seasons': [{'season_number':1, 'name':'First Arc',
                                                'air_date':raw['first_air_date']}]}
                 return raw
-            async def provider_key(db,viewer_id):return f'key-for-{viewer_id}'
-            with patch('core.tmdb._request',AsyncMock(side_effect=provider)) as read, \
-                 patch('core.settings_store.get_user_tmdb_key',side_effect=provider_key), \
-                 patch('core.external_scores.effective_mdblist_key',AsyncMock(return_value='fixture')), \
+            from core import browse_snapshot_cache as snapshots, screen_browse_cache
+            from core.settings_store import ScreenDiscoverySettings
+            from core.config import settings
+            policy = ScreenDiscoverySettings(True, True, 'DE', None, None, False, 'fixture', 'fixture')
+            with patch.object(settings, 'data_dir', Path(directory)), \
+                 patch.object(snapshots, '_memory', tmdb._TTLCache(8)), \
+                 patch.object(screen_browse_cache, '_pages', tmdb._TTLCache(8)), \
+                 patch('core.tmdb._request',AsyncMock(side_effect=provider)) as read, \
+                 patch('core.settings_store.screen_discovery_settings', AsyncMock(return_value=policy)), \
                  patch('core.mdblist_discovery.ranked_rows',AsyncMock(return_value=([raw],False))):
                 for kind in ('movie','series'):
                     fixture.viewer=owner
@@ -261,7 +290,12 @@ class BrowseStreamDatabaseTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(updates),4,response.text)
                     owned=[row for update in updates for row in update['section']['results']]
                     self.assertTrue(any(row['score'] in (7,8) for row in owned))
+                    newest = next(update for update in updates if update['index'] == 1)
+                    self.assertTrue(newest['timeline']['results'])
+                    self.assertEqual(next(u['facets'] for u in updates if 'facets' in u)['providers'][0]['name'], 'Service')
                     calls=read.await_count;self.assertGreater(calls,0)
+                    snapshots._memory._store.clear()
+                    self.assertTrue(list((Path(directory) / 'browse-snapshots').glob('*.json')))
                     discovery._cache._store.clear()  # Also prove durable, worker-independent reuse.
                     fixture.viewer=other
                     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=fixture.app),base_url='http://other-client') as client:
@@ -269,6 +303,20 @@ class BrowseStreamDatabaseTests(unittest.IsolatedAsyncioTestCase):
                     updates=[json.loads(line) for line in response.text.splitlines()]
                     self.assertEqual(len(updates),4,response.text)
                     self.assertEqual(read.await_count,calls)
+                    self.assertTrue(all(not row.get('entry') for update in updates
+                                        for row in update.get('timeline', {}).get('results', [])))
+                    with patch.object(browse, 'browse_page', side_effect=AssertionError('recomposed page')):
+                        timeline = await fixture.client.get('/tracking/browse', params={'media_type':kind,
+                            'region':'DE','timeline':'true','sort':'newest','end':date.today().isoformat()})
+                        bundled = await fixture.client.get('/tracking/browse', params={'media_type':kind,
+                            'region':'DE','timeline':'true','sort':'newest','end':date.today().isoformat(),
+                            'with_facets':'true'})
+                    self.assertEqual(bundled.json()['facets']['providers'][0]['name'], 'Service')
+                    self.assertEqual(bundled.json()['results'], timeline.json()['results'])
+                    self.assertEqual(timeline.status_code, 200, timeline.text)
+                    self.assertEqual(timeline.json()['cursor'], newest['timeline']['cursor'])
+                    self.assertEqual([row['release_event'] for row in timeline.json()['results']],
+                                     [row['release_event'] for row in newest['timeline']['results']])
                     rows=[row for update in updates for row in update['section']['results']]
                     self.assertTrue(rows)
                     self.assertTrue(all(row['score'] is None and row['list_status'] is None for row in rows))
@@ -292,8 +340,7 @@ class BrowseStreamDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 media=await db.get(Media,fixture.media_id)
                 media.tmdb_data={**media.tmdb_data,'popularity':80,'vote_count':500}
                 await db.commit()
-            with patch('core.settings_store.get_user_tmdb_key',AsyncMock(return_value=None)), \
-                 patch('core.external_scores.effective_mdblist_key',AsyncMock(return_value=None)):
+            with patch('core.settings_store.get_server_tmdb_key', return_value=None):
                 owner=await fixture.client.get('/tracking/browse/sections?stream=true')
                 self.assertEqual(owner.status_code,200,owner.text)
                 self.assertEqual(owner.headers['cache-control'],'private, no-store')
