@@ -204,6 +204,9 @@ class MovieReadModelTests(unittest.IsolatedAsyncioTestCase):
         original = movie_read_model.screen_primary
 
         async def hold(*args, **kwargs):
+            if started.is_set():
+                # The retry must start without publishing the obsolete snapshot.
+                self.assertIsNone(await self.document())
             result = await original(*args, **kwargs)
             started.set()
             await resume.wait()
@@ -219,7 +222,7 @@ class MovieReadModelTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 resume.set()
             await asyncio.wait_for(first, 5)
-        self.assertIsNone(await self.document())
+        self.assertEqual((await self.document()).payload['primary']['title'], 'Corrected')
         self.assertEqual((await self.hit())['title'], 'Corrected')
         self.assertEqual((await self.document()).payload['primary']['title'], 'Corrected')
         self.assertEqual((await self.client.get('/tracking/title/2147483647')).status_code, 404)

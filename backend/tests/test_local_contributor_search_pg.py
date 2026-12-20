@@ -278,7 +278,15 @@ class LocalContributorTests(unittest.IsolatedAsyncioTestCase):
         from core.catalog_search import browse_result_filters
         from core.game_local_browse import local_search
         from core.quick_local import game_cards, title_candidates
+        from migrations.versions import mt156_screen_search_fast
         from models.base import MediaType
+
+        def migrate(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                mt156_screen_search_fast.upgrade()
+
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
 
         async with self.Session.begin() as db:
             async def add(kind, native, name, **attrs):
