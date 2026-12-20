@@ -231,7 +231,6 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get('/auth/page-context')).headers['cache-control'], 'private, no-store')
 
     async def test_detail_context_preserves_title_and_reuses_authenticated_profile(self):
-        from core.config import settings
         from models.profile import UserProfileData
 
         profile = await self.db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.owner.id))
@@ -242,33 +241,31 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         context_path = '/auth/page-context?reuse_viewer=true&include_library_availability=true'
         title_path = f'/tracking/title/{self.movie.id}?episodes=false'
         combined_path = f'/auth/page-context/detail/title/{self.movie.id}'
-        with patch.object(settings, 'movie_detail_read_model', False), patch('core.related_read_model.enabled', return_value=False):
-            self.statements.clear()
-            context, title = await self.get(context_path), await self.get(title_path)
-            split = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
-            self.statements.clear()
-            response = await self.client.get(combined_path)
-            combined = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
-            self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.headers['cache-control'], 'private, no-store')
-            actual = response.json()
-            self.assertEqual(actual.pop('detail'), {'status_code': 200, 'data': title})
-            self.assertEqual(actual, context)
-            self.assertLessEqual(len(combined), len(split) - 1)
-            self.assertEqual(sum('FROM users ' in sql for sql in combined), 1)
-            self.assertTrue(any('LEFT OUTER JOIN user_profiles' in sql for sql in split if 'FROM media ' in sql))
-            self.assertFalse(any('LEFT OUTER JOIN user_profiles' in sql for sql in combined if 'FROM media ' in sql))
-            reused = await self.get(f'{combined_path}?viewer_revision={context["viewer_revision"]}')
-            self.assertIsNone(reused['profile'])
-            self.assertEqual(reused['detail']['data'], title)
+        self.statements.clear()
+        context, title = await self.get(context_path), await self.get(title_path)
+        split = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
+        self.statements.clear()
+        response = await self.client.get(combined_path)
+        combined = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers['cache-control'], 'private, no-store')
+        actual = response.json()
+        self.assertEqual(actual.pop('detail'), {'status_code': 200, 'data': title})
+        self.assertEqual(actual, context)
+        self.assertLessEqual(len(combined), len(split) - 1)
+        self.assertEqual(sum('FROM users ' in sql for sql in combined), 1)
+        self.assertTrue(any('LEFT OUTER JOIN user_profiles' in sql for sql in split if 'FROM media ' in sql))
+        self.assertFalse(any('LEFT OUTER JOIN user_profiles' in sql for sql in combined if 'FROM media ' in sql))
+        reused = await self.get(f'{combined_path}?viewer_revision={context["viewer_revision"]}')
+        self.assertIsNone(reused['profile'])
+        self.assertEqual(reused['detail']['data'], title)
 
         self.assertEqual((await self.get('/auth/page-context/detail/title/2147483647'))['detail'],
                          {'status_code': 404, 'data': None})
         self.client.headers.pop('Authorization')
         self.client.headers['X-Api-Key'] = self.owner.api_key
         self.assertEqual((await self.client.get(combined_path)).status_code, 401)
-        with patch.object(settings, 'movie_detail_read_model', False), patch('core.related_read_model.enabled', return_value=False):
-            self.assertEqual((await self.get(title_path))['entry']['notes'], 'Mine')
+        self.assertEqual((await self.get(title_path))['entry']['notes'], 'Mine')
         self.client.headers['Authorization'] = 'Bearer ' + create_access_token(
             self.owner.id, extra_claims={'type': 'device', 'scope': 'tracking:write'})
         self.assertEqual((await self.client.get(combined_path)).status_code, 403)
@@ -310,7 +307,6 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
                 known_revision = payload['viewer_revision']
 
     async def test_seasons_fragment_uses_only_current_specials_policy_and_private_watch_state(self):
-        from core.config import settings
         from core.tracking_episode_loading import fresh
         from models import User
 
@@ -332,38 +328,37 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         await self.db.commit()
         self.assertTrue(fresh(self.show))
         path = f'/tracking/title/{self.show.id}/seasons'
-        with patch.object(settings, 'series_detail_read_model', False):
-            self.statements.clear()
-            await self.get('/auth/page-context?reuse_viewer=true')
-            original = await self.get(path)
-            split = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
-            self.statements.clear()
-            actual = await self.get(path + '-fragment')
-            combined = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
-            self.assertLessEqual(len(combined), len(split) - 1)
-            self.assertEqual(sum('FROM users ' in sql for sql in combined), 1)
-            self.assertNotIn('users.password_hash', combined[0])
-            self.assertNotIn('user_profiles', combined[0])
-            self.assertEqual(actual['seasons'], original['seasons'])
-            self.assertTrue(actual['seasons'][1]['episodes'][0]['watched'])
-            self.assertTrue(actual['signed_in'])
-            self.assertFalse(actual['remove_specials'])
-            self.assertNotIn('overview', actual)
-            self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.friend)
-            visitor = await self.get(path + '-fragment')
-            self.assertTrue(visitor['remove_specials'])
-            self.assertFalse(visitor['seasons'][1]['episodes'][0]['watched'])
-            await self.db.execute(User.__table__.update().where(User.id == self.friend.id).values(session_version=1))
-            await self.db.commit()
-            self.assertEqual((await self.client.get(path + '-fragment')).status_code, 401)
-            self.client.headers.pop('Authorization')
-            self.assertEqual((await self.client.get(path + '-fragment')).status_code, 401)
-            global_settings = await self.db.get(GlobalSettings, 1)
-            global_settings.enable_logged_out_navigation = True
-            await self.db.commit()
-            visitor = await self.get(path + '-fragment')
-            self.assertFalse(visitor['signed_in'])
-            self.assertFalse(visitor['seasons'][1]['episodes'][0]['watched'])
+        self.statements.clear()
+        await self.get('/auth/page-context?reuse_viewer=true')
+        original = await self.get(path)
+        split = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
+        self.statements.clear()
+        actual = await self.get(path + '-fragment')
+        combined = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
+        self.assertLessEqual(len(combined), len(split) - 1)
+        self.assertEqual(sum('FROM users ' in sql for sql in combined), 1)
+        self.assertNotIn('users.password_hash', combined[0])
+        self.assertNotIn('user_profiles', combined[0])
+        self.assertEqual(actual['seasons'], original['seasons'])
+        self.assertTrue(actual['seasons'][1]['episodes'][0]['watched'])
+        self.assertTrue(actual['signed_in'])
+        self.assertFalse(actual['remove_specials'])
+        self.assertNotIn('overview', actual)
+        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.friend)
+        visitor = await self.get(path + '-fragment')
+        self.assertTrue(visitor['remove_specials'])
+        self.assertFalse(visitor['seasons'][1]['episodes'][0]['watched'])
+        await self.db.execute(User.__table__.update().where(User.id == self.friend.id).values(session_version=1))
+        await self.db.commit()
+        self.assertEqual((await self.client.get(path + '-fragment')).status_code, 401)
+        self.client.headers.pop('Authorization')
+        self.assertEqual((await self.client.get(path + '-fragment')).status_code, 401)
+        global_settings = await self.db.get(GlobalSettings, 1)
+        global_settings.enable_logged_out_navigation = True
+        await self.db.commit()
+        visitor = await self.get(path + '-fragment')
+        self.assertFalse(visitor['signed_in'])
+        self.assertFalse(visitor['seasons'][1]['episodes'][0]['watched'])
 
     async def test_feed_matches_inbox_reviews_retention_priority_and_empty_delivery_boundary(self):
         now = datetime.utcnow()

@@ -11,10 +11,11 @@ from routers.tracking import title_people
 class DetailPeopleLoadingTests(unittest.IsolatedAsyncioTestCase):
     async def test_actor_response_returns_credits_without_character_provider_work(self):
         media = Media(id=7, media_type=MediaType.movie, tmdb_data={})
-        db = SimpleNamespace(get=AsyncMock(return_value=media))
+        db = SimpleNamespace(get=AsyncMock(return_value=media), refresh=AsyncMock())
         people = [{'id':1, 'kind':'actor'}]
         with (patch('core.screen_primary.screen_primary', AsyncMock(return_value=({}, {'pending':False}))),
               patch('core.tracking_projection.is_anime', return_value=False),
+              patch('core.movie_read_model.read', AsyncMock(return_value=None)),
               patch('core.media_credits.fill_screen_credits', AsyncMock(return_value='updated')) as credits,
               patch('core.screen_character_art.fill_character_art', AsyncMock(side_effect=AssertionError('optional provider called'))) as characters,
               patch('core.media_details.screen_work', AsyncMock(return_value=object())),
@@ -28,9 +29,10 @@ class DetailPeopleLoadingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_character_demand_keeps_existing_enrichment_and_status(self):
         media = Media(id=7, media_type=MediaType.movie, tmdb_data={})
-        db = SimpleNamespace(get=AsyncMock(return_value=media))
+        db = SimpleNamespace(get=AsyncMock(return_value=media), refresh=AsyncMock())
         with (patch('core.screen_primary.screen_primary', AsyncMock(return_value=({}, {'pending':False}))),
               patch('core.tracking_projection.is_anime', return_value=False),
+              patch('core.movie_read_model.read', AsyncMock(return_value=None)),
               patch('core.media_credits.fill_screen_credits', AsyncMock(return_value='cached')),
               patch('core.screen_character_art.fill_character_art', AsyncMock(return_value={'state':'partial','pending':True,'retry_after':60})) as characters,
               patch('core.media_details.screen_work', AsyncMock(return_value=object())),

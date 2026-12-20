@@ -898,7 +898,7 @@ async def background_jobs():
     from core.series_changes import scheduler as series_changes
 
     catalogue = (run_catalogue_worker,) if settings.catalogue_worker_mode == "embedded" else (worker_signals.listen_loop,)
-    activity = (activity_cards.scheduler,) if activity_cards.enabled() else ()
+    activity = (activity_cards.scheduler,)
     async with running_jobs(
         *catalogue,
         *activity,

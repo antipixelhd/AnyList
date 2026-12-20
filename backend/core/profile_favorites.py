@@ -1,14 +1,12 @@
 """Compact Favorites projections, including independent and legacy screen favorites."""
 
 import json
-import os
 
 from sqlalchemy import case, cast, func, select, true
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import profile_documents, read_models
-from core.config import settings
 from core.media_images import IMAGE_POLICY_VERSION
 from core.tracking_access import authorize_profile_context, profile_context_query
 from models import Media, User
@@ -23,8 +21,7 @@ MAX_BYTES = 256 * 1024
 
 
 def enabled():
-    return settings.profile_favorites_read_model is True or (
-        settings.profile_favorites_read_model is None and os.getenv('PREVIEW_SLOT') == 'beta')
+    return True
 
 
 async def screen_cards(db: AsyncSession, user_id: int, show_anime: bool, *, prepare=False) -> list[dict] | None:

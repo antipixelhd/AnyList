@@ -721,7 +721,7 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
             db.add_all([CatalogueRelationship(source_id=work, target_id=target.id, relation='recommendation',
                 provider='tmdb') for target in targets])
         path = f'/tracking/title/{self.media_id}?episodes=false'
-        with patch.object(settings, 'related_detail_read_model', True):
+        with patch.object(related_read_model, 'enabled', return_value=True):
             cold = (await self.client.get(path)).raise_for_status().json()
             self.assertEqual([row['title'] for row in cold['similar']], ['Recommendation 12'])
             self.assertTrue(cold['relations'][0]['url'].startswith('https://thetvdb.com/'))
@@ -775,7 +775,7 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
             }))
 
         path = f'/tracking/title/{self.media_id}?episodes=false'
-        with patch.object(settings, 'related_detail_read_model', True):
+        with patch.object(related_read_model, 'enabled', return_value=True):
             first = (await self.client.get(path)).raise_for_status().json()
             self.assertEqual(first['similar'], [])
             async with self.Session.begin() as db:
@@ -822,7 +822,7 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
 
         self.app.dependency_overrides[get_optional_user_or_api_key] = lambda: self.viewer
         path = f'/catalogue/entities/{game_id}/details'
-        with patch.object(settings, 'game_detail_read_model', True), patch.object(settings, 'related_detail_read_model', True):
+        with patch.object(game_read_model, 'enabled', return_value=True), patch.object(related_read_model, 'enabled', return_value=True):
             cold = (await self.client.get(path)).raise_for_status().json()
             self.assertEqual([row['title'] for row in cold['relations']], ['Collection member'])
             self.assertEqual([row['title'] for row in cold['similar']], ['Similar game'])

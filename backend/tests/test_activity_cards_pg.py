@@ -189,7 +189,7 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         path = '/tracking/home/activity'
         self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.owner)
-        with patch.object(activity_cards.settings, 'activity_cards_read_model', True):
+        with patch.object(activity_cards, 'enabled', return_value=True):
             statements = []
             def observe(conn, cursor, statement, params, execution_context, executemany):
                 if not statement.startswith(('SAVEPOINT', 'RELEASE SAVEPOINT', 'ROLLBACK TO SAVEPOINT')):
@@ -253,7 +253,7 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
         profile = f'/tracking/games/users/{self.friend.username}/activity'
         title = f'/tracking/games/works/{child.id}/social'
         home = '/tracking/home/activity?screen=false'
-        with patch.object(activity_cards.settings, 'activity_cards_read_model', True):
+        with patch.object(activity_cards, 'enabled', return_value=True):
             for path, field in ((home, 'results'), (profile, 'results'), (title, 'following_activities')):
                 response = await self.client.get(path)
                 self.assertEqual(response.status_code, 200, response.text)
@@ -303,7 +303,7 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 200, response.text)
             return response.json()['results']
 
-        with patch.object(activity_cards.settings, 'activity_cards_read_model', True):
+        with patch.object(activity_cards, 'enabled', return_value=True):
             movie, series = await home()
             event_row.score = 9
             await self.db.flush()
@@ -382,7 +382,7 @@ class ActivityCardsTests(unittest.IsolatedAsyncioTestCase):
         while await activity_cards.scan_history(self.db, 'screen'):
             pass
         await self.drain()
-        with patch.object(activity_cards.settings, 'activity_cards_read_model', True):
+        with patch.object(activity_cards, 'enabled', return_value=True):
             candidate = await self.client.get(path)
             self.assertEqual(candidate.status_code, 200, candidate.text)
             self.assertEqual(candidate.json(), reference)

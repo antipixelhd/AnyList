@@ -654,7 +654,7 @@ async def remote_page(
             return await imdb_page(media_type, key, filters, page, mdblist_key=mdblist_key,
                                    show_anime=show_anime, feed_offset=feed_offset)
 
-        if (screen_browse_cache.enabled() and mdblist_key and not filters.get('require_release')
+        if (mdblist_key and not filters.get('require_release')
                 and not filters.get('status')):
             offset = feed_offset if feed_offset is not None and feed_offset >= 0 else (page - 1) * PAGE_SIZE
             return await screen_browse_cache.ranked_page(media_type, filters, offset, mdblist_key, show_anime, load_ranked)

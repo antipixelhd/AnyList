@@ -648,7 +648,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     canonical_facts, prepared_profile, profile_pending = None, None, False
     provider_timeline = kind == 'studio' and not games and source != 'local' and list_scope != 'in' and not status
     studio_pages = studio_page_slots(media_type, cursor) if provider_timeline else []
-    use_career = not games and not sharing and contributor_read_model.enabled()
+    use_career = not games and not sharing
     prepared = None
     if use_career:
         if prefetched_career is not None:
@@ -713,7 +713,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                         from core.contributor_availability import movie_domains
                         await movie_domains(db, viewer, 'person', native, ())
                         await db.commit()
-    prepare_person = contributor_read_model.enabled() and native and kind != 'studio' and not games
+    prepare_person = native and kind != 'studio' and not games
     if career is None and not games and kind == 'studio' and (entity or native):
         canonical_facts, prepared_profile, profile_pending = await contributor_read_model.studio_inputs(
             db, entity.id if entity else None, native, viewer, refresh=not sharing)
@@ -758,7 +758,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             legacy = await db.scalar(select(Media).where(Media.media_type == MediaType.person, Media.tmdb_id == native).order_by(Media.id).limit(1))
     if legacy:
         attrs = {**(legacy.tmdb_data or {}), **attrs}
-    prepare_studio = contributor_read_model.enabled() and native and kind == 'studio' and not games
+    prepare_studio = native and kind == 'studio' and not games
     # A provider-only URL still needs a synchronous way to resolve its identity.
     profile_pending = profile_pending and bool(entity or legacy or local)
     profile = prepared_profile or {}

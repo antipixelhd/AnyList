@@ -3,9 +3,7 @@ import asyncio
 import copy
 import hashlib
 import json
-import os
 
-from core.config import settings
 from core.discovery_policy import BROWSE_POLICY_VERSION
 from core.mdblist_discovery import feed_identity
 from core.release_snapshots import ReleaseSnapshots
@@ -34,8 +32,7 @@ _pending = {}
 
 
 def enabled():
-    override = settings.screen_browse_read_model
-    return override if override is not None else os.getenv('PREVIEW_SLOT') == 'beta'
+    return True
 
 
 async def ranked_page(media_type, filters, offset, credential, show_anime, loader):

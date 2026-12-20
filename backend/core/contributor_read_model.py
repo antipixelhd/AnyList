@@ -1,6 +1,5 @@
 """Shared contributor inputs with no account settings or editor state."""
 
-import os
 
 from sqlalchemy import BigInteger, String, and_, case, column, func, literal, or_, select, table, true, tuple_
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by, insert
@@ -20,7 +19,7 @@ _WORK_KINDS = read_models.Source('screen_contributor_work_kinds', 0)
 
 
 def enabled():
-    return os.getenv('CONTRIBUTOR_DETAIL_READ_MODEL', 'true').lower() != 'false'
+    return True
 
 
 async def studio_inputs(db, entity_id, native, viewer, *, refresh):

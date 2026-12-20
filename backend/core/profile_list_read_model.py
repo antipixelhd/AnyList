@@ -3,14 +3,13 @@
 import asyncio
 import json
 import logging
-import os
+
 from datetime import datetime
 
 from sqlalchemy import literal, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from core import game_profile_list, read_models, screen_list, screen_membership
-from core.config import settings
 from core.game_source_cache import session_factory
 from models import GlobalSettings, MediaType, User
 
@@ -27,13 +26,11 @@ logger = logging.getLogger(__name__)
 
 
 def enabled():
-    return settings.profile_list_read_model is True or (
-        settings.profile_list_read_model is None and os.getenv('PREVIEW_SLOT') == 'beta')
+    return True
 
 
 def indexed_enabled():
-    return enabled() and (settings.profile_indexed_placements is True or (
-        settings.profile_indexed_placements is None and os.getenv('PREVIEW_SLOT') == 'beta'))
+    return True
 
 
 def movie_key(owner_id):

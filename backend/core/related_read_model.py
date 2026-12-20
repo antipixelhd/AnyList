@@ -2,11 +2,10 @@
 
 import asyncio
 import logging
-import os
+
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from core.config import settings
 from core.game_source_cache import session_factory
 from core.media_details import screen_work
 from core.media_related import catalogue_related, screen_related_candidates
@@ -22,8 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 def enabled():
-    override = settings.related_detail_read_model
-    return override if override is not None else os.getenv('PREVIEW_SLOT') == 'beta'
+    return True
 
 
 def document_key(game, identity):
