@@ -93,7 +93,7 @@ const mobileNavigation = appMobileNavigation({profile, pathname, signedIn: !!use
     <div class="account-nav">
       {user ? <>
         <button class="appbar-icon-link quick-search-trigger" type="button" aria-label="Fast search" aria-haspopup="dialog" data-quick-search-open><Icon name="search"/></button>
-        <a class:list={{'profile-action': true, active: pathname.startsWith('/user/')}} href={profile} aria-label={`Open ${user.display_name || user.username}'s profile`} data-appbar-avatar>
+        <a class:list={{'profile-action': true, active: pathname.startsWith('/user/')}} href={profile} aria-label={`Open ${user.display_name || user.username}'s profile`} data-appbar-avatar data-profile-avatar-fallback={(user.display_name || user.username).slice(0,1).toUpperCase()}>
           {avatarUrl
             ? <img src={avatarUrl} alt="" />
             : <span aria-hidden="true">{(user.display_name || user.username).slice(0,1).toUpperCase()}</span>}
@@ -142,11 +142,13 @@ const mobileNavigation = appMobileNavigation({profile, pathname, signedIn: !!use
   });
 </script>}
 <script>
+  import {mountProfileImageSync} from '../lib/profile-image-sync';
   import {pageScrollPosition} from '../lib/page-scroll-position';
   import {carryAppbarAppearance} from '../lib/appbar-appearance';
   import {mediaDomains,domainListLinks,type MediaDomains} from '../lib/media-domains';
   import {mountBrowseNavigation,syncBrowseNavigation} from '../lib/browse-navigation';
   let appbarListeners: AbortController;
+  mountProfileImageSync();
   let browseNavigation: {nav: HTMLElement; lifetime: AbortController; close: ReturnType<typeof mountBrowseNavigation>} | undefined;
   let cursorTransitionId = 0;
   let cursorTransitionActive = false;

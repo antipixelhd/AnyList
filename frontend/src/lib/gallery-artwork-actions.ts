@@ -2,6 +2,7 @@ import {editProfileImage} from './profile-image-editor';
 import {showToast} from './toasts';
 import {artworkIdentity,responsiveArtwork} from './responsive-artwork';
 import {PROFILE_BACKGROUND_ASPECT} from './profile-crop-geometry';
+import {publishProfileImageChange} from './profile-image-sync';
 
 export function mountGalleryArtworkActions(viewer:HTMLDialogElement,info:any,signal:AbortSignal,
   selected:()=>{url?:string;artworkId?:string;artwork:boolean},pinned:(url:string|null,artworkId?:string)=>void) {
@@ -40,6 +41,8 @@ export function mountGalleryArtworkActions(viewer:HTMLDialogElement,info:any,sig
         const response=await fetch('/api/proxy/profile/me/background',{method:'PUT',signal:editorSignal,
           headers:{'Content-Type':'application/json'},body:JSON.stringify({image,crop})});
         if(!response.ok)throw new Error('Unable to save background. Please try again.');
+        const data=await response.json() as {background_url?:string|null};
+        publishProfileImageChange('background',data.background_url||image,crop);
         showToast('Profile background saved.','success');
       });
   },{signal});
