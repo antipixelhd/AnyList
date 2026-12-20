@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from sqlalchemy import select, true
 from sqlalchemy.orm import aliased
 
-from core import activity_cards, activity_feed, profile_favorites, profile_overview_activity as activity, profile_overview_summary as summary
+from core import activity_feed, profile_favorites, profile_overview_activity as activity, profile_overview_summary as summary
 from core.game_access import allowed
 from core.tracking_access import authorize_profile_context, profile_context_query
 from models import GlobalSettings, Media, User, UserProfileData, UserSettings
@@ -91,23 +91,16 @@ def attach_overview_read(query, username, viewer_id, *, today_param: str | None 
         'image_cache_enabled', 'show_anime', 'following', 'follows_you', 'combined',
         'preferences', 'activity_display_name',
     ]
-    prepared = summary.enabled()
-    favorites_prepared = profile_favorites.enabled()
-    shared_enabled = activity_cards.enabled()
+    shared_enabled = True
 
     screen_sql = '(coalesce(tracking_preferences.show_movies_series, true) OR overview_user.id <> users.id)'
     games_sql = '((coalesce(users.is_admin, false) OR coalesce(users.games_access, false)) AND (coalesce(tracking_preferences.show_games, true) OR overview_user.id <> users.id))'
     allowed_sql = "(overview_user.id = users.id OR overview_profile.privacy_level = 'public')"
 
     doc_clauses = []
-    if prepared:
-        doc_clauses.append(f"({screen_sql} AND d.namespace = 'profile_overview' AND d.variant = 'summary' AND d.schema_version = {summary.VERSION})")
-        if not shared_enabled:
-            doc_clauses.append(f"({screen_sql} AND d.namespace = 'profile_overview' AND d.variant = 'screen_activity' AND d.schema_version = {activity.VERSION})")
-            doc_clauses.append(f"({games_sql} AND d.namespace = 'profile_overview' AND d.variant = 'game_activity' AND d.schema_version = {activity.VERSION})")
-    if favorites_prepared:
-        doc_clauses.append(f"({screen_sql} AND d.namespace = 'profile_favorites' AND d.variant = 'screen' AND d.schema_version = {IMAGE_POLICY_VERSION})")
-        doc_clauses.append(f"({games_sql} AND d.namespace = 'profile_favorites' AND d.variant = 'game' AND d.schema_version = {IMAGE_POLICY_VERSION})")
+    doc_clauses.append(f"({screen_sql} AND d.namespace = 'profile_overview' AND d.variant = 'summary' AND d.schema_version = {summary.VERSION})")
+    doc_clauses.append(f"({screen_sql} AND d.namespace = 'profile_favorites' AND d.variant = 'screen' AND d.schema_version = {IMAGE_POLICY_VERSION})")
+    doc_clauses.append(f"({games_sql} AND d.namespace = 'profile_favorites' AND d.variant = 'game' AND d.schema_version = {IMAGE_POLICY_VERSION})")
     if doc_clauses:
         docs_sub = sql_text(f"""
             SELECT jsonb_object_agg(d.namespace || ':' || d.variant, d.payload) AS docs
@@ -161,9 +154,9 @@ async def read(db, background, username, viewer, show_screen, show_games, prefet
     games_allowed = allowed(viewer)
     screen_join = true() if show_screen or viewer is None else User.id != viewer.id
     game_join = true() if show_games or viewer is None else User.id != viewer.id
-    prepared = summary.enabled()
-    favorites_prepared = profile_favorites.enabled()
-    shared_enabled = activity_cards.enabled()
+    prepared = True
+    favorites_prepared = True
+    shared_enabled = True
     if prefetched is not None:
         row = prefetched[0]
     else:

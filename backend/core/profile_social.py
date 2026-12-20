@@ -1,14 +1,12 @@
 """Prepared follow membership with live profile visibility and viewer relationships."""
 
 import logging
-import os
 
 from sqlalchemy import Integer, Text, bindparam, case, delete, func, literal, or_, select, text, true
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from core import profile_documents, read_models
-from core.config import settings
 from core.tracking_access import authorize_profile_context, profile_context_query
 from models import Follow, GlobalSettings, User, UserProfileData
 from models.base import PrivacyLevel
@@ -22,8 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 def enabled():
-    return settings.profile_social_read_model is True or (
-        settings.profile_social_read_model is None and os.getenv('PREVIEW_SLOT') == 'beta')
+    return True
 
 
 def document():
@@ -68,15 +65,14 @@ def with_counts(query, payload):
 
 async def read(db, background, username, viewer, *, counts=False):
     query = profile_context_query(username, viewer, include_preferences=False)
-    prepared = enabled()
+    prepared = True
     payload = literal(None, JSONB)
     fallback = ''
-    if prepared:
-        projection = document()
-        payload = projection.c.payload
-        query = query.outerjoin(projection, true())
-        fallback = "AND (social_document.payload -> 'members') IS NULL"
-    membership = _LIVE_EDGES.format(fallback=fallback) + (_PREPARED_EDGES if prepared else '')
+    projection = document()
+    payload = projection.c.payload
+    query = query.outerjoin(projection, true())
+    fallback = "AND (social_document.payload -> 'members') IS NULL"
+    membership = _LIVE_EDGES.format(fallback=fallback) + _PREPARED_EDGES
     people = text(_PEOPLE.format(membership=membership)).columns(people=JSONB).scalar_subquery()
     public = UserProfileData.privacy_level == PrivacyLevel.public
     allowed = or_(public, User.id == viewer.id) if viewer else public & GlobalSettings.enable_logged_out_navigation
@@ -96,10 +92,9 @@ async def read(db, background, username, viewer, *, counts=False):
 async def counts_for_profile(db, user_id):
     query = select().select_from(User).where(User.id == user_id)
     payload = literal(None, JSONB)
-    if enabled():
-        membership = document()
-        query = query.outerjoin(membership, true())
-        payload = membership.c.payload
+    membership = document()
+    query = query.outerjoin(membership, true())
+    payload = membership.c.payload
     row = (await db.execute(with_counts(query, payload))).one_or_none()
     return (row.follower_count, row.following_count) if row else (0, 0)
 
@@ -160,12 +155,9 @@ _STORED = text("""
 
 async def commit_follow(db, background, mutation, actor, target):
     warmed = ()
-    if enabled():
-        changed = mutation.returning(Follow.id).cte()
-        warmed = (await db.scalars(select(_STORED.c.identity)
-            .where(_STORED.c.identity.in_((str(actor), str(target))), select(changed.c.id).exists()))).all()
-    else:
-        await db.execute(mutation)
+    changed = mutation.returning(Follow.id).cte()
+    warmed = (await db.scalars(select(_STORED.c.identity)
+        .where(_STORED.c.identity.in_((str(actor), str(target))), select(changed.c.id).exists()))).all()
     await db.commit()
     if warmed:
         background.add_task(build, db.bind, tuple(map(int, warmed)))

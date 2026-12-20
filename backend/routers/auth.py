@@ -602,20 +602,16 @@ async def detail_page_context(
     include_requirements: bool = True,
 ) -> DetailPageContext:
     from core import (catalogue_detail_reader, game_access, game_offers, game_public_detail, game_read_model,
-                      movie_read_model, related_read_model, series_read_model, series_release_index,
                       title_detail_reader)
     from core.game_source_cache import utcnow
 
     response.headers['Cache-Control'] = 'private, no-store'
     session = strict_session_claims(token)
-    use_game_attach = kind == 'game' and game_read_model.enabled()
-    use_game_related = use_game_attach and related_read_model.enabled()
+    use_game_attach = kind == 'game'
+    use_game_related = use_game_attach
     attach_spec = None
     if kind == 'title':
-        title_flags = (
-            series_release_index.enabled(), related_read_model.enabled(),
-            movie_read_model.enabled(), series_read_model.enabled(),
-        )
+        title_flags = (True, True, True, True)
         attach_spec = (
             ('title', False, title_flags),
             {'title_media_id': media_id, 'title_doc_identity': str(media_id)},
@@ -689,14 +685,14 @@ async def contributor_page_context(
     role: PersonCreditRole | None = None,
     defer_cold: bool = False,
 ) -> ContributorPageContext:
-    from core import contributor_career, contributor_evidence as evidence, contributor_read_model
+    from core import contributor_career, contributor_evidence as evidence
     from core.contributor_details import contributor_route_key, read_contributor_details, studio_page_slots
     from core.game_access import allowed
 
     response.headers['Cache-Control'] = 'private, no-store'
     session = strict_session_claims(token)
     valid_id = int(contributor_key.split(':', 1)[1]) <= 2147483647
-    can_attach = valid_id and media_type != 'game' and contributor_read_model.enabled()
+    can_attach = valid_id and media_type != 'game'
     attach_spec = None
     if can_attach:
         effective_scope = media_type or 'all'
@@ -761,11 +757,11 @@ async def profile_overview_page_context(
     include_library_availability: bool = False,
     viewer_revision: Annotated[str | None, Query(max_length=64)] = None,
 ) -> ProfileOverviewPageContext:
-    from core import activity_cards, profile_favorites, profile_overview, profile_overview_summary as summary
+    from core import profile_overview
 
     response.headers['Cache-Control'] = 'private, no-store'
     session = strict_session_claims(token)
-    profile_flags = (summary.enabled(), profile_favorites.enabled(), activity_cards.enabled())
+    profile_flags = (True, True, True)
     profile_params = {'overview_username': username}
     if profile_flags[2]:
         profile_params['ctx_today'] = date.today()

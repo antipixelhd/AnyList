@@ -203,6 +203,7 @@ async def enrich_media(
     tvdb_lang: str | None = None,
     bypass_cache: bool = False,
     *, mirrored_data: dict | None = None,
+    raise_not_found: bool = False,
 ) -> None:
     """Fetch TMDB metadata and update the media record in place.
 
@@ -389,6 +390,8 @@ async def enrich_media(
         )
         if isinstance(e, HTTPStatusError) and e.response.status_code == 404:
             print(f"  TMDB enrich SKIPPED for {media.title!r} (tmdb_id={media.tmdb_id!r}): not found on TMDB [{context}]")
+            if raise_not_found:
+                raise
         else:
             import traceback
             print(f"  TMDB enrich FAILED for {media.title!r} (tmdb_id={media.tmdb_id!r}): {e} [{context}]")

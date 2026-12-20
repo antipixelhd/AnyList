@@ -35,7 +35,12 @@ async def cached_highlights(db, *, key, mdblist_key, show_anime, region='US'):
                 **screen_thresholds(sort))
             if sort == 'newest':
                 prefetched = await chronological_discovery.page(
-                    kind, key, filters, show_anime=show_anime, size=browse.PAGE_SIZE, cached_only=True)
+                    # Build the same public chronological selection used by
+                    # Browse while the low-priority warmup is running.  A
+                    # cached-only read never creates a snapshot, which left
+                    # the first Timeline visit waiting for the full provider
+                    # scan despite the Newest shelf being prepared.
+                    kind, key, filters, show_anime=show_anime, size=browse.PAGE_SIZE, preview=True)
             else:
                 prefetched = await browse.imdb_page(
                     kind, key, filters, 1, mdblist_key=mdblist_key, show_anime=show_anime, cached_only=True)
@@ -135,6 +140,31 @@ async def refresh_highlights(db, providers, *, mdblist_key, show_anime):
         f'{kind}:{sort}': len(cards) for (kind, sort), cards in sections.items()}, 'careers': careers}
 
 
+async def prepare_browse(db, key, mdblist_key, show_anime):
+    # Bound the regional fanout and release the connection between provider reads.
+    from core import browse_snapshot_cache
+    from core.catalog_search import browse_result_filters
+    from models.profile import UserProfileData
+    country = UserProfileData.country
+    regions = await db.scalars(select(country).where(country.op('~')('^[A-Z]{2}$'))
+        .group_by(country).order_by(func.count().desc(), country).limit(2))
+    await db.commit()
+    # Cover the UI's region menu even before the first visitor. Process one
+    # page at a time, prioritizing the most common account countries.
+    menu = ('US', 'GB', 'CA', 'AU', 'DE', 'FR', 'IT', 'ES', 'NL', 'BR', 'MX', 'JP', 'IN', 'KR')
+    for region in dict.fromkeys(['US', *regions, *menu]):
+        for kind in ('movie', 'series'):
+            options = dict(media_type=kind, region=region, key=key, mdblist_key=mdblist_key,
+                           show_anime=show_anime, **browse_result_filters(None, None, surface='popular'))
+            try:
+                async for _ in browse_snapshot_cache.stream(db, None, options, refresh=True):
+                    pass
+                await db.commit()
+            except Exception as error:
+                await db.rollback()
+                log.warning('Browse preparation deferred (%s)', type(error).__name__)
+
+
 async def scheduler():
     await asyncio.sleep(30)
     while True:
@@ -152,6 +182,8 @@ async def scheduler():
                         async with ProviderHTTP.open_client() as client:
                             providers = CatalogueProviders(
                                 ProviderHTTP(client, session_factory=AsyncSessionLocal), tmdb_key=key, tvdb_key=tvdb_key)
+                            if settings and settings.mdblist_api_key:
+                                await prepare_browse(db, key, settings.mdblist_api_key, settings.show_anime)
                             counts = await refresh_highlights(db, providers,
                                 mdblist_key=settings.mdblist_api_key if settings else None,
                                 show_anime=settings.show_anime if settings else True)

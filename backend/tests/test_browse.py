@@ -268,6 +268,10 @@ class FilterTests(unittest.TestCase):
 
 
 class RemotePagingTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from core import screen_browse_cache, tmdb
+        self.enterContext(patch.object(screen_browse_cache, '_pages', tmdb._TTLCache(8)))
+
     async def test_optional_light_season_reads_preserve_ranked_rows_on_provider_failure(self):
         rows = [{'id': None, 'tmdb_id': 10}, {'id': None, 'tmdb_id': 20}]
         db = AsyncMock()
@@ -1468,7 +1472,7 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                 response=await self.client.get('/tracking/browse',params={'q':'Silo','media_type':'series',
                     'sort':'upcoming','timeline':'true','include_returning':'false'})
                 self.assertEqual(response.json()['results'],[])
-        self.assertEqual(search.await_count,2)  # Independent include-returning policy; same raw provider cache in production.
+        self.assertEqual(search.await_count, 1)  # One raw search feeds both return policies.
         self.assertEqual(metadata.await_count,2)
 
     async def test_invalid_filters_are_rejected(self):

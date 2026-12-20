@@ -318,9 +318,12 @@ async def hydrate_tracking_episodes(db, media, api_key=None, tvdb_api_key=None, 
     air_metadata = {key: details[key] for key in ('status', 'last_episode_to_air', 'next_episode_to_air') if key in details}
     if migrate:
         by_native = {episode['id']: (number, episode) for number, episode in fetched}
+        by_position = {(number, episode['episode_number']): (number, episode) for number, episode in fetched}
         for key in ('last_episode_to_air', 'next_episode_to_air'):
             pointer = details.get(key) or {}
-            if candidate := by_native.get(pointer.get('id')):
+            candidate = (by_native.get(pointer.get('id')) if pointer.get('id') is not None
+                         else by_position.get((pointer.get('season_number'), pointer.get('episode_number'))))
+            if candidate:
                 number, episode = candidate
                 air_metadata[key] = {**pointer, 'season_number': number,
                     'episode_number': episode['episode_number'], 'air_date': episode.get('air_date')}

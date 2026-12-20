@@ -42,7 +42,9 @@ async def page(db, viewer, *, media_type, filters, key, show_anime, page_number,
             if isinstance(prefetched, BaseException):
                 raise prefetched
             remote, provider = prefetched or await chronological_discovery.page(
-                media_type, key, filters, offset=feed_offset, show_anime=show_anime, size=size, term=term)
+                media_type, key, filters, offset=feed_offset, show_anime=show_anime, size=size, term=term,
+                persist=not term and not cursor and not upcoming and not filters.get('genres')
+                    and not filters.get('provider') and not filters.get('start') and page_number == 1)
         except Exception:
             if source == 'remote' or page_number > 1:
                 raise
@@ -137,4 +139,5 @@ async def page(db, viewer, *, media_type, filters, key, show_anime, page_number,
     return {'results': rows, 'has_more': has_more, 'page': page_number,
             'cursor': encode_search_cursor(1, local_next, feed_next) if has_more else None,
             'source': 'remote' if remote else 'local', 'partial': bool(remote and remote['partial']),
-            'notice': remote.get('notice') if remote else notice}
+            'notice': remote.get('notice') if remote else notice,
+            **({'incomplete': True} if remote and remote.get('incomplete') else {})}

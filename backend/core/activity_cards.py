@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import os
 from collections import defaultdict
 from datetime import date
 from types import SimpleNamespace
@@ -11,7 +10,6 @@ from types import SimpleNamespace
 from sqlalchemy import func, select, text, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 
-from core.config import settings
 from core.game_activity import PUBLIC_FIELDS
 from core.season_releases import parse_release_day
 from core.tracking_projection import group_screen_activity
@@ -39,8 +37,7 @@ log = logging.getLogger(__name__)
 
 
 def enabled():
-    override = settings.activity_cards_read_model
-    return override if override is not None else os.getenv('PREVIEW_SLOT') == 'beta'
+    return True
 
 
 async def scan_history(db, domain, *, limit=500):

@@ -23,7 +23,7 @@ async def detail_seasons(
 ):
     from core import series_read_model
 
-    if media.media_type == MediaType.series and series_read_model.enabled():
+    if media.media_type == MediaType.series:
         return await series_read_model.seasons(
             db, media, viewer, include_episodes=include_episodes,
             background_tasks=background_tasks, season_inputs=season_inputs, release=release,
@@ -62,7 +62,7 @@ async def detail_seasons(
 
 
 def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool):
-    from core import movie_read_model, related_read_model, series_read_model, series_release_index
+    from core import movie_read_model, related_read_model, series_release_index
 
     names = []
     if viewer_id is not None:
@@ -103,22 +103,19 @@ def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool):
     else:
         bind_specs.append(bindparam('title_doc_identity', type_=String))
     sample_id = media_id if isinstance(media_id, int) else 0
-    if not episodes and series_release_index.enabled():
+    if not episodes:
         rkey = series_release_index.key(sample_id)
         clauses.append("(media.media_type = 'series' AND d.namespace = :sr_ns AND d.variant = :sr_var AND d.schema_version = :sr_ver)")
         params.update(sr_ns=rkey.namespace, sr_var=rkey.variant, sr_ver=rkey.schema_version)
-    if related_read_model.enabled():
-        rel_key = related_read_model.document_key(False, sample_id)
-        clauses.append("(d.namespace = :rel_ns AND d.variant = :rel_var AND d.schema_version = :rel_ver)")
-        params.update(rel_ns=rel_key.namespace, rel_var=rel_key.variant, rel_ver=rel_key.schema_version)
-    if movie_read_model.enabled():
-        mkey = movie_read_model.screen_key(sample_id, MediaType.movie)
-        clauses.append("(media.media_type = 'movie' AND d.namespace = :md_ns AND d.variant = :md_var AND d.schema_version = :md_ver)")
-        params.update(md_ns=mkey.namespace, md_var=mkey.variant, md_ver=mkey.schema_version)
-    if series_read_model.enabled():
-        skey = movie_read_model.screen_key(sample_id, MediaType.series)
-        clauses.append("(media.media_type = 'series' AND d.namespace = :sd_ns AND d.variant = :sd_var AND d.schema_version = :sd_ver)")
-        params.update(sd_ns=skey.namespace, sd_var=skey.variant, sd_ver=skey.schema_version)
+    rel_key = related_read_model.document_key(False, sample_id)
+    clauses.append("(d.namespace = :rel_ns AND d.variant = :rel_var AND d.schema_version = :rel_ver)")
+    params.update(rel_ns=rel_key.namespace, rel_var=rel_key.variant, rel_ver=rel_key.schema_version)
+    mkey = movie_read_model.screen_key(sample_id, MediaType.movie)
+    clauses.append("(media.media_type = 'movie' AND d.namespace = :md_ns AND d.variant = :md_var AND d.schema_version = :md_ver)")
+    params.update(md_ns=mkey.namespace, md_var=mkey.variant, md_ver=mkey.schema_version)
+    skey = movie_read_model.screen_key(sample_id, MediaType.series)
+    clauses.append("(media.media_type = 'series' AND d.namespace = :sd_ns AND d.variant = :sd_var AND d.schema_version = :sd_ver)")
+    params.update(sd_ns=skey.namespace, sd_var=skey.variant, sd_ver=skey.schema_version)
     if clauses:
         docs_sub = sql_text(f"""
             SELECT jsonb_object_agg(d.namespace, jsonb_build_object('payload', d.payload, 'revision', d.revision)) AS docs
@@ -167,8 +164,8 @@ async def read_title(
     from core.screen_character_art import character_readiness
     from models import GlobalSettings
 
-    use_release_index = not episodes and series_release_index.enabled()
-    use_related = related_read_model.enabled()
+    use_release_index = not episodes
+    use_related = True
     if prefetched is not None:
         row = prefetched[0]
     else:
@@ -232,15 +229,11 @@ async def read_title(
             release_rows = series_release_index.PreparedReleaseRows(media, release_entry['payload'])
         else:
             series_release_index.schedule(background_tasks, db.bind, media.id)
-    use_prepared = model.enabled()
-    if use_prepared:
-        if model.read is not model._DEFAULT_READ:
-            document = await model.read(db, media.id, lambda: catalog_access(db, viewer))
-        else:
-            doc_entry = title_docs.get('movie_detail' if model is movie_read_model else 'series_detail')
-            document = Document(doc_entry['payload'], doc_entry['revision'], False) if doc_entry is not None else None
+    if model.read is not model._DEFAULT_READ:
+        document = await model.read(db, media.id, lambda: catalog_access(db, viewer))
     else:
-        document = None
+        doc_entry = title_docs.get('movie_detail' if model is movie_read_model else 'series_detail')
+        document = Document(doc_entry['payload'], doc_entry['revision'], False) if doc_entry is not None else None
     artwork = {}
     if document:
         credit_readiness = document.payload['credit_readiness']
@@ -255,7 +248,7 @@ async def read_title(
         primary, primary_status = await screen_primary(db, media, work, release_rows=release_rows)
         # The signed-in page already loads People progressively. A local
         # title and its artwork can paint before that projection completes.
-        include_people = not (model is movie_read_model and use_prepared and viewer and not episodes)
+        include_people = not (model is movie_read_model and viewer and not episodes)
         details = await work_details(db, work, include_people=include_people, include_related=False)
         credit_readiness = await credit_delivery(db, media, work) if viewer and include_people else {}
     cutoff = credit_readiness.get('ready_until')
@@ -291,7 +284,7 @@ async def read_title(
     from core.tracking_editor import progress_context
 
     progress = await progress_context(db, media, editor_entry, release_rows=release_rows) if not episodes else {}
-    if use_prepared and not document:
+    if not document:
         movie_read_model.schedule(background_tasks, db.bind, media.id, media.media_type)
     media_fields = tracking_projection.media_data(media)
     return {

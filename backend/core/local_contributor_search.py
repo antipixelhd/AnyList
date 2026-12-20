@@ -20,7 +20,7 @@ def prefix_bounds(term):
 
 
 @lru_cache(maxsize=128)
-def name_query(kind, domain, size, mode, branded, preview):
+def name_query(kind, domain, size, mode, branded, preview, multiword=False):
     """Bound each indexed source before fetching roles, images and identities."""
     branches = []
     kinds = ('person', 'organization') if kind == 'all' else ('organization' if kind == 'studio' else 'person',)
@@ -35,25 +35,32 @@ def name_query(kind, domain, size, mode, branded, preview):
             where = f"kind='{entity_kind}' AND {count}>0"
             if kind in ('actor', 'staff'):
                 where += f' AND {role}>0'
-            def branch(predicate, limit, order=''):
+            def branch(predicate, limit, order='', *, ordered_by_count=False):
+                # Only branches whose matching index leads with {count} DESC may
+                # sort directly on {count}; otherwise PostgreSQL 16 can pick a
+                # full-table {count} DESC browse index instead of the name/trgm index.
+                order_count = count if ordered_by_count else f'({count} + 0)'
                 branches.append(f"""(SELECT entity_id FROM catalogue_contributor_search
                     WHERE {where} AND {predicate}
-                    ORDER BY {order}{count} DESC,entity_id LIMIT {limit})""")
+                    ORDER BY {order}{order_count} DESC,entity_id LIMIT {limit})""")
             if mode == 'contains':
                 branch("search_text ILIKE :pattern ESCAPE '!'", 24)
             elif mode == 'similar':
                 branch("search_text %>> :term", 16, 'strict_word_similarity(:term,search_text) DESC,')
             else:
                 if mode == 'literal':
-                    branch('lower(name)=:term', 4)
-                    if entity_kind == 'person' and size >= 4:
-                        branch("lower(split_part(name,' ',-1))=:term", 5 if preview else 12)
+                    # Explicit pattern bounds use ix_contributor_short_name (text_pattern_ops)
+                    # on PostgreSQL 16+ without falling back to a full {count} DESC scan.
+                    branch('lower(name) ~>=~ :term AND lower(name) ~<=~ :term', 4)
+                    if entity_kind == 'person' and size >= 4 and not multiword:
+                        branch("lower(split_part(name,' ',-1))=:term", 5 if preview else 12, ordered_by_count=True)
                 prefix = f'left(lower(name),{min(size,4)})=:bucket'
                 if size > 4:
                     # Explicit pattern operators retain index bounds even after
                     # PostgreSQL switches to a generic prepared plan.
                     prefix = 'lower(name) ~>=~ :term AND lower(name) ~<~ :upper'
-                branch(prefix, (7 if preview else 16) if mode == 'literal' else (14 if preview else 32))
+                branch(prefix, (7 if preview else 16) if mode == 'literal' else (14 if preview else 32),
+                       ordered_by_count=size <= 4)
     if branded:
         branches.append("""SELECT entity_id FROM catalogue_identities WHERE namespace='tmdb.company'
             AND external_id=ANY(CAST(:members AS text[]))""")
@@ -79,7 +86,7 @@ async def indexed_names(db, term, kind, domain, *, preview=False):
         branded = mode == 'literal' and bool(members)
         value, upper = prefix_bounds(value)
         pattern = value.replace('!', '!!').replace('%', '!%').replace('_', '!_')
-        sql = name_query(kind, domain, min(5,len(value)), mode, branded, preview)
+        sql = name_query(kind, domain, min(5, len(value)), mode, branded, preview, ' ' in value)
         return (await db.execute(sql, dict(term=value, bucket=value[:4], upper=upper,
             pattern='%'+pattern+'%', members=[str(i) for i in members]))).all()
 
@@ -91,6 +98,10 @@ async def indexed_names(db, term, kind, domain, *, preview=False):
 
     async with _local_search_slots:
         rows = await lookup(term, 'literal')
+        if not rows:
+            trimmed = term.rstrip('.')
+            if trimmed != term and len(trimmed) >= 2:
+                rows = await lookup(trimmed, 'literal')
         if rows or len(term) < 3:
             return rows
         fuzzy = len(term) >= 5 and normalized(term)

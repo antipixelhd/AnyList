@@ -150,6 +150,10 @@ class ContributorBrowseTests(unittest.IsolatedAsyncioTestCase):
             s2 = CatalogueEntity(kind='organization', name='Local Game Studio')
             db.add_all([p1, p2, p3, s1, s2])
             await db.flush()
+            alias_person = CatalogueEntity(kind='person', name='Merged Alias Star', canonical_person_id=p1.id)
+            alias_studio = CatalogueEntity(kind='organization', name='Merged Alias Studio', canonical_company_id=s1.id)
+            db.add_all([alias_person, alias_studio])
+            await db.flush()
             await db.execute(text("DELETE FROM contributor_rank"))
             await db.execute(text("DELETE FROM contributor_tab_index"))
             await db.execute(text("DELETE FROM catalogue_contributor_search"))
@@ -159,9 +163,11 @@ class ContributorBrowseTests(unittest.IsolatedAsyncioTestCase):
                      game_work_count, game_actor_count, game_staff_count, game_roles)
                 VALUES
                     (:p1, 'person', 'Local Star', 'local star', 12, 12, 0, 12, '[["actor","Actor"]]'::jsonb, 0, 0, 0, '[]'::jsonb),
+                    (:ap, 'person', 'Merged Alias Star', 'merged alias star', 15, 15, 0, 15, '[["actor","Actor"]]'::jsonb, 18, 0, 18, '[["writer","Writer"]]'::jsonb),
                     (:p2, 'person', 'Local Composer', 'local composer', 8, 0, 8, 8, '[["contributor","Original Music Composer"]]'::jsonb, 0, 0, 0, '[]'::jsonb),
                     (:p3, 'person', 'Local Game Dev', 'local game dev', 0, 0, 0, 0, '[]'::jsonb, 15, 0, 15, '[["writer","Writer"]]'::jsonb),
                     (:s1, 'organization', 'Local Mega Studio', 'local mega studio', 40, 0, 0, 40, '[]'::jsonb, 0, 0, 0, '[]'::jsonb),
+                    (:as1, 'organization', 'Merged Alias Studio', 'merged alias studio', 50, 0, 0, 50, '[]'::jsonb, 0, 0, 0, '[]'::jsonb),
                     (:s2, 'organization', 'Local Game Studio', 'local game studio', 0, 0, 0, 0, '[]'::jsonb, 20, 0, 0, '[]'::jsonb)
                 ON CONFLICT (entity_id) DO UPDATE SET
                     kind = EXCLUDED.kind,
@@ -176,14 +182,15 @@ class ContributorBrowseTests(unittest.IsolatedAsyncioTestCase):
                     game_actor_count = EXCLUDED.game_actor_count,
                     game_staff_count = EXCLUDED.game_staff_count,
                     game_roles = EXCLUDED.game_roles
-            """), {'p1': p1.id, 'p2': p2.id, 'p3': p3.id, 's1': s1.id, 's2': s2.id})
+            """), {'p1': p1.id, 'ap': alias_person.id, 'p2': p2.id, 'p3': p3.id, 's1': s1.id, 'as1': alias_studio.id, 's2': s2.id})
             await db.execute(text("""
                 INSERT INTO contributor_rank (entity_id, facts)
                 VALUES
                     (:p1, '{"actor": [12, "2024-01-01", 80, 1000, 95.5], "actor+anime": [12, "2024-01-01", 80, 1000, 95.5]}'::jsonb),
+                    (:ap, '{"actor": [15, "2024-01-01", 90, 1500, 120.0], "actor+anime": [15, "2024-01-01", 90, 1500, 120.0]}'::jsonb),
                     (:p2, '{"staff": [8, "2024-01-01", 60, 500, 42.0], "staff+anime": [8, "2024-01-01", 60, 500, 42.0]}'::jsonb)
                 ON CONFLICT (entity_id) DO UPDATE SET facts = EXCLUDED.facts
-            """), {'p1': p1.id, 'p2': p2.id})
+            """), {'p1': p1.id, 'ap': alias_person.id, 'p2': p2.id})
             await db.execute(text("""
                 INSERT INTO contributor_tab_index (entity_id, movie, series, staff_movie, staff_series)
                 VALUES (:s1, true, false, false, false)

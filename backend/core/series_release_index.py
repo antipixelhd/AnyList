@@ -8,7 +8,6 @@ from datetime import timedelta
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from core.config import settings
 from core.episode_release import EpisodeRelease
 from core.game_source_cache import session_factory
 from core.read_models import DocumentKey, Source, observe_sources, publish, read_document
@@ -24,9 +23,7 @@ _scheduled = set()
 
 
 def enabled():
-    from core.series_read_model import enabled as series_enabled
-
-    return settings.series_release_read_model is not False and series_enabled()
+    return True
 
 
 def key(media_id):

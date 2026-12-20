@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from httpx import HTTPStatusError
 from sqlalchemy import BigInteger, String, case, cast, exists, func, literal, or_, select, tuple_, union_all
 from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased, load_only
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -648,7 +649,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     canonical_facts, prepared_profile, profile_pending = None, None, False
     provider_timeline = kind == 'studio' and not games and source != 'local' and list_scope != 'in' and not status
     studio_pages = studio_page_slots(media_type, cursor) if provider_timeline else []
-    use_career = not games and not sharing and contributor_read_model.enabled()
+    use_career = not games and not sharing
     prepared = None
     if use_career:
         if prefetched_career is not None:
@@ -666,6 +667,8 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     entity, native, identities = resolved
     # Decide from the same authorized read that supplies warm pages. The
     # skeleton's follow-up runs the normal acquisition and publication path.
+    if defer_cold and games and not sharing and page == 1 and not cursor:
+        raise ContributorCold
     defer_cold = defer_cold and use_career and page == 1 and not cursor
     if defer_cold and prepared is None:
         raise ContributorCold
@@ -713,7 +716,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                         from core.contributor_availability import movie_domains
                         await movie_domains(db, viewer, 'person', native, ())
                         await db.commit()
-    prepare_person = contributor_read_model.enabled() and native and kind != 'studio' and not games
+    prepare_person = native and kind != 'studio' and not games
     if career is None and not games and kind == 'studio' and (entity or native):
         canonical_facts, prepared_profile, profile_pending = await contributor_read_model.studio_inputs(
             db, entity.id if entity else None, native, viewer, refresh=not sharing)
@@ -758,7 +761,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             legacy = await db.scalar(select(Media).where(Media.media_type == MediaType.person, Media.tmdb_id == native).order_by(Media.id).limit(1))
     if legacy:
         attrs = {**(legacy.tmdb_data or {}), **attrs}
-    prepare_studio = contributor_read_model.enabled() and native and kind == 'studio' and not games
+    prepare_studio = native and kind == 'studio' and not games
     # A provider-only URL still needs a synchronous way to resolve its identity.
     profile_pending = profile_pending and bool(entity or legacy or local)
     profile = prepared_profile or {}
@@ -793,7 +796,11 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             status_code = error.response.status_code if isinstance(error, HTTPStatusError) else None
             retry_profile = status_code not in (401, 403) and not (prepare_studio and status_code == 404)
             if (prepare_person or prepare_studio) and not sharing and retry_profile:
-                await contributor_read_model.queue_profile(db, native, viewer, studio=bool(prepare_studio))
+                try:
+                    await contributor_read_model.queue_profile(db, native, viewer, studio=bool(prepare_studio))
+                except SQLAlchemyError:
+                    log.warning('Failed to queue contributor profile refresh', exc_info=True)
+                    await db.rollback()
     if kind!='studio' and native and profile and not prepared_profile and not sharing:
         from core.person_identities import verified_tmdb_person
         from core.catalogue import IdentityConflict
@@ -811,11 +818,23 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                     attrs=dict(entity.attributes or {})
                     if not games:local=await known_works(db,entity,native,kind,viewer)
                     await db.commit()
-            except IdentityConflict:pass  # Useful profile/works survive conflicting identifiers.
+            except IdentityConflict:
+                pass  # Useful profile/works survive conflicting identifiers.
+            except SQLAlchemyError:
+                log.warning('Failed to persist verified TMDB person identity', exc_info=True)
+                await db.rollback()
     if prepare_person and profile and not prepared_profile and not sharing:
-        await contributor_read_model.remember_person_profile(db, native, profile)
+        try:
+            await contributor_read_model.remember_person_profile(db, native, profile)
+        except SQLAlchemyError:
+            log.warning('Failed to persist person profile evidence', exc_info=True)
+            await db.rollback()
     if prepare_studio and profile and not prepared_profile and not sharing:
-        await contributor_read_model.remember_company_profile(db, native, profile)
+        try:
+            await contributor_read_model.remember_company_profile(db, native, profile)
+        except SQLAlchemyError:
+            log.warning('Failed to persist company profile evidence', exc_info=True)
+            await db.rollback()
     if use_career and not cursor and native and not prepared_profile and (profile or entity and career is None):
         if await contributor_career.build(db, kind, entity.id if entity else None, native) and studio_pages:
             saved_pages = saved_pages or {}

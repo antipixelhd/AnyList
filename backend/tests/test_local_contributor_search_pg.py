@@ -134,9 +134,59 @@ class LocalContributorTests(unittest.IsolatedAsyncioTestCase):
                     response = await search.search_contributors(db,self.viewer,term,'studio','movies_series')
                     self.assertEqual([r['key'] for r in response['results']['studio']], ['tmdb:429'])
                 remote.assert_not_awaited()
-                await search.search_contributors(db,self.viewer,'Unknown Studio','studio','movies_series')
+                empty = await search.search_contributors(db,self.viewer,'Unknown Studio','studio','movies_series')
+                self.assertEqual(empty['results']['studio'], [])
+                self.assertFalse(empty['verification_pending'])
+                remote.assert_not_awaited()
                 await search.search_contributors(db,self.viewer,'DC Comics','studio','movies_series',expand=True)
-                self.assertEqual(remote.await_count, 2)
+                self.assertEqual(remote.await_count, 1)
+
+    async def test_multiword_person_and_studio_miss_stay_local_and_indexed(self):
+        from core.local_contributor_search import name_query
+        from migrations.versions import mt155_contributor_search_fast as fast_migration
+
+        # Verify generated SQL avoids PG 16 {count} DESC full-index-scan traps and
+        # impossible split_part lookups on multi-word queries.
+        sql_text = name_query('people', 'all', 5, 'literal', False, False, multiword=True).text
+        self.assertIn('lower(name) ~>=~ :term AND lower(name) ~<=~ :term', sql_text)
+        self.assertIn('(work_count + 0) DESC', sql_text)
+        self.assertIn('(game_work_count + 0) DESC', sql_text)
+        self.assertNotIn('split_part', sql_text)
+
+        def migrate_fast(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                fast_migration.upgrade()
+                fast_migration.downgrade()
+                fast_migration.upgrade()
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate_fast)
+
+        async with self.Session.begin() as db:
+            title = await db.scalar(select(CatalogueEntity).where(CatalogueEntity.kind == 'movie'))
+            person = CatalogueEntity(kind='person', name='Robert Downey Jr', attributes={'known_for_department': 'Acting'})
+            db.add(person)
+            await db.flush()
+            db.add(CatalogueCredit(work_id=title.id, contributor_id=person.id, provider='tmdb',
+                role='actor', source_key='rdj', attributes={'popularity': 42.0}))
+        self.assertGreater(await drain(self.Session), 0)
+
+        self.viewer.games_access = True
+        with patch.object(search.settings_store, 'get_user_tmdb_key', AsyncMock(side_effect=AssertionError())), \
+             patch.object(search, 'discover_people', AsyncMock(side_effect=AssertionError())), \
+             patch.object(search, 'discover_companies', AsyncMock(side_effect=AssertionError())), \
+             patch.object(search.tmdb, 'search_company', AsyncMock(side_effect=AssertionError())):
+            people_res = await self.client.get('/tracking/quick-search/contributors',
+                params={'q': 'Robert Downey Jr.', 'kind': 'people', 'group_people': 'true', 'search_id': 'abcdefghijklmnop'})
+            self.assertEqual(people_res.status_code, 200, people_res.text)
+            self.assertEqual(people_res.json()['results']['people'][0]['name'], 'Robert Downey Jr')
+            self.assertFalse(people_res.json()['verification_pending'])
+
+            studio_res = await self.client.get('/tracking/quick-search/contributors',
+                params={'q': 'Robert Downey Jr.', 'kind': 'studio', 'search_id': 'abcdefghijklmnop'})
+            self.assertEqual(studio_res.status_code, 200, studio_res.text)
+            self.assertEqual(studio_res.json()['results']['studio'], [])
+            self.assertFalse(studio_res.json()['verification_pending'])
+            self.assertFalse(studio_res.json()['section_pending']['studio'])
 
     async def test_popularity_changes_aliases_and_identity_merge(self):
         async with self.Session() as db:

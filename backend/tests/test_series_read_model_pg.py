@@ -10,7 +10,6 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import delete, event, select, text
 
-from core.config import settings
 from core.movie_read_model import screen_key
 from core.read_models import DocumentKey, read_document
 from core import series_changes, series_read_model, series_release_index
@@ -58,8 +57,8 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
             self.series_id, self.first_id = series.id, first.id
             db.add(WatchEvent(user_id=self.user_id, media_id=first.id, completed=True))
         self.addCleanup(patch.stopall)
-        patch.object(settings, 'series_detail_read_model', True).start()
-        patch.object(settings, 'series_release_read_model', True).start()
+        patch.object(series_read_model, 'enabled', return_value=True).start()
+        patch.object(series_release_index, 'enabled', return_value=True).start()
         self.app.dependency_overrides[get_current_user] = lambda: self.viewer
         self.path = f'/tracking/title/{self.series_id}'
 
@@ -73,24 +72,6 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
         key = DocumentKey('series_season', str(self.show_id), str(number), 1)
         async with self.Session() as db:
             return await read_document(db, key)
-
-    async def test_cold_and_warm_routes_match_and_viewer_history_stays_private(self):
-        with patch.object(settings, 'series_detail_read_model', False):
-            original = await self.get('?episodes=false')
-            original_seasons = await self.get('/seasons')
-        self.assertEqual(await self.get('?episodes=false'), original)
-        self.assertEqual(await self.get('/seasons'), original_seasons)
-        with (patch('core.media_details._work_credits', side_effect=AssertionError('Warm credits were rebuilt')),
-              patch('core.series_read_model._episode_rows', side_effect=AssertionError('Warm season was rebuilt'))):
-            self.assertEqual(await self.get('?episodes=false'), original)
-            self.assertEqual(await self.get('/seasons'), original_seasons)
-        self.assertIsNone(await self.season_document(0))
-        payload = (await self.season_document(1)).payload['episodes'][0]
-        self.assertEqual(payload['air_date'], '2024-02-29')
-        self.assertNotIn('watched', payload)
-        self.assertTrue(original_seasons['seasons'][1]['episodes'][0]['watched'])
-        self.viewer = None
-        self.assertFalse((await self.get('/seasons'))['seasons'][1]['episodes'][0]['watched'])
 
     async def test_clock_only_check_keeps_documents_and_late_still_refreshes_one_season(self):
         await self.get('?episodes=false')
@@ -152,22 +133,14 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
 
         event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
         try:
-            with patch.object(settings, 'series_release_read_model', False):
-                previous = await self.get('?episodes=false')
-                previous_seasons = await self.get('/seasons')
-            reference = list(statements)
-            statements.clear()
             overview = await self.get('?episodes=false')
             seasons = await self.get('/seasons')
         finally:
             event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
-        self.assertGreaterEqual(sum('media.show_id =' in sql for sql in reference), 2)
         self.assertFalse(any('media.show_id =' in sql or 'FROM shows' in sql for sql in statements))
-        self.assertEqual(len(reference) - len(statements), 3)
-        self.assertEqual(previous, overview)
-        self.assertEqual(previous_seasons, seasons)
         self.assertEqual(overview['series_airing']['air_date'], future)
         self.assertEqual(overview['progress_positions'], ['S1E1', 'S9E1'])
+        self.assertEqual(len(seasons['seasons'][0]['episodes']), 2)
 
     async def test_prepared_release_crosses_airtime_and_date_boundaries_without_publication(self):
         today = datetime.now(timezone.utc).date()
@@ -204,7 +177,7 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
     async def test_overview_co_loads_distinct_release_and_related_keys(self):
         from core import related_read_model
 
-        with patch.object(settings, 'related_detail_read_model', True):
+        with patch.object(related_read_model, 'enabled', return_value=True):
             expected = await self.get('?episodes=false')
             with (patch.object(related_read_model, 'schedule', side_effect=AssertionError('Related document was missed')),
                   patch('core.tracking_metadata.released_episodes', side_effect=AssertionError('Release index was missed'))):

@@ -1828,3 +1828,32 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(data['works']), 1)
             self.assertNotIn('private key', data['notice'])
             self.assertEqual((await self.request('studio', f'catalogue:{self.studio_id}', cursor='{}', source='provider')).status_code, 502)
+
+    async def test_game_defer_cold_and_opportunistic_persistence_errors_do_not_break_contributor_pages(self):
+        from sqlalchemy.exc import IntegrityError
+
+        self.viewer.games_access = True
+        game_cold = await self.request('person', f'catalogue:{self.person_id}', media_type='game', defer_cold=True)
+        self.assertEqual(game_cold.status_code, 202)
+        studio_game_cold = await self.request('studio', f'catalogue:{self.studio_id}', media_type='game', defer_cold=True)
+        self.assertEqual(studio_game_cold.status_code, 202)
+        missing_game = await self.request('person', 'catalogue:2147483647', media_type='game', defer_cold=True)
+        self.assertEqual(missing_game.status_code, 404)
+
+        self.key_mock.return_value = 'fixture'
+        profile = {
+            'id': 910001, 'name': 'Cold Person', 'imdb_id': 'nm9100001',
+            'known_for_department': 'Acting', 'biography': 'Bio text.',
+            'combined_credits': {
+                'cast': [{'id': 910101, 'media_type': 'movie', 'title': 'Cold Movie', 'release_date': '2020-01-01', 'character': 'Lead', 'genre_ids': [18]}],
+                'crew': [],
+            },
+        }
+        db_err = IntegrityError('stmt', {}, Exception('boom'))
+        with patch('core.contributor_details.tmdb.get_person', AsyncMock(return_value=profile)), \
+             patch('core.person_identities.verified_tmdb_person', AsyncMock(side_effect=db_err)), \
+             patch('core.contributor_read_model.remember_person_profile', AsyncMock(side_effect=db_err)):
+            res = await self.request('person', 'tmdb:910001')
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()['name'], 'Cold Person')
+        self.assertEqual([w['title'] for w in res.json()['works']], ['Cold Movie'])

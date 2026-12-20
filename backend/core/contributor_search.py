@@ -102,7 +102,7 @@ async def _local_matches(db, term, kind):
         summary.work_count > 0, count > 0,
     )
     ordering = (case((func.lower(summary.name) == term.casefold(), 0), else_=1),
-                count.desc(), func.lower(summary.name), summary.entity_id)
+                (count + 0).desc(), func.lower(summary.name), summary.entity_id)
     matches = await name_candidates(db, statement,
         or_(summary.search_text.ilike(pattern, escape='\\'), summary.entity_id.in_(branded_ids) if members else False),
         ordering, term, recover_typos=kind in ('people', 'actor', 'staff'))
@@ -141,7 +141,7 @@ async def game_matches(db, term, kind, *, candidate_ids=(), recover_typos=True):
         summary.game_work_count > 0, count > 0,
     )
     ordering = (case((func.lower(summary.name) == term.casefold(), 0), else_=1),
-                count.desc(), func.lower(summary.name), summary.entity_id)
+                (count + 0).desc(), func.lower(summary.name), summary.entity_id)
     async with _local_search_slots:
         rows = await name_candidates(db, statement, or_(summary.search_text.ilike(pattern, escape='\\'),
             summary.entity_id.in_(candidate_ids) if candidate_ids else False), ordering, term,
@@ -460,6 +460,18 @@ async def search_contributors(db, viewer, term, kind='all', work_domain='all', *
         local = await local_results(db, viewer, term, kind, work_domain, group_people)
         if local is not None:
             return local
+        if kind == 'studio':
+            # Every studio eligible for Quick Search (released popularity >= 14 or IGDB game)
+            # is already in the local mirror. Avoid slow TMDB /search/company calls and
+            # background verification polling on non-studio searches (e.g. people/titles).
+            return {
+                'results': {section: [] for section in KINDS},
+                'partial': False,
+                'unavailable': False,
+                'verification_pending': False,
+                'section_pending': {section: False for section in KINDS},
+                **({'game_coverage': 'saved_credits'} if work_domain != 'movies_series' else {}),
+            }
     demand = await search_demand.begin(db, viewer.id, search_id, search_generation, term, work_domain) if search_id else None
     with search_demand.context(demand):
         return await provider_results(db, viewer, term, kind, work_domain, group_people)

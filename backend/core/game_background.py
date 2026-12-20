@@ -54,7 +54,13 @@ async def feed_lock(db):
 
 async def state(db):
     await db.execute(insert(GameMapperState).values(id=1,enabled=True,payload={}).on_conflict_do_nothing())
-    return await db.get(GameMapperState,1,populate_existing=True)
+    runner = await db.get(GameMapperState,1,populate_existing=True)
+    # Local IGDB data is authoritative, so the mapper's persisted control flag
+    # must never leave it enabled. The worker still runs for IMDb and
+    # contributor enrichment below.
+    if is_local('igdb') and runner.enabled:
+        runner.enabled = False
+    return runner
 
 
 async def add_items(db, kind, values):
@@ -591,7 +597,7 @@ class GameBackground:
             if not acquired:return False
             async with self.sessions() as db:
                 runner=await state(db)
-                if not runner.enabled:return False
+                if not runner.enabled and not is_local('igdb'):return False
                 runner.heartbeat=now()
                 runner.lease_token=uuid.uuid4().hex;runner.lease_until=now()+timedelta(minutes=2)
                 seeded=await self.seed_lists(db,runner)
@@ -696,8 +702,10 @@ async def summary(db):
             current_name=await db.scalar(select(CatalogueEntity.name).join(CatalogueIdentity,
                 CatalogueIdentity.entity_id==CatalogueEntity.id).where(
                     CatalogueIdentity.namespace==namespace,CatalogueIdentity.external_id==native).limit(1))
-    return {'enabled':runner.enabled,'available':settings.game_background_mapper_enabled,
-        'state':'disabled' if not settings.game_background_mapper_enabled else 'stopped' if not runner.enabled else 'running' if active else 'idle',
+    available = settings.game_background_mapper_enabled and not is_local('igdb')
+    enabled = runner.enabled if available else False
+    return {'enabled':enabled,'available':available,
+        'state':'disabled' if not available else 'stopped' if not enabled else 'running' if active else 'idle',
         'heartbeat':runner.heartbeat.isoformat()+'Z' if runner.heartbeat else None,
         'current':current,'current_name':current_name,
         'queued_games':sum(games.values()),'categories':games,
@@ -725,7 +733,10 @@ async def scheduler():
                 async with AsyncSessionLocal() as db:
                     runner=await state(db)
                     enabled=bool(runner.enabled)
-                if not enabled:
+                    local = is_local('igdb')
+                    if local:
+                        await db.commit()
+                if not enabled and not local:
                     await waiter.wait(60)
                     continue
                 worked=await service.tick()

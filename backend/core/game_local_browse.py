@@ -1,8 +1,8 @@
 """Local PostgreSQL reads for game browse, search, and hydration when IGDB is local."""
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import Boolean, Float, Integer, cast, func, or_, select, text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import Boolean, Float, Integer, String, bindparam, cast, func, or_, select, text
+from sqlalchemy.dialects.postgresql import ARRAY, insert as pg_insert
 
 from core.catalogue_providers import ProviderError
 from core.catalog_search import title_substring
@@ -808,28 +808,37 @@ async def local_catalogue_feed(
     if genres:
         clauses.append(
             text(
-                "EXISTS (SELECT 1 FROM jsonb_each_text(COALESCE(catalogue_entities.attributes->'genre_filters', '{}'::jsonb)) gf "
-                "WHERE gf.value = ANY(:genre_vals))"
-            ).bindparams(genre_vals=sorted(genre_set))
+                "jsonb_path_query_array(COALESCE(catalogue_entities.attributes->'genre_filters', '{}'::jsonb), '$.*') "
+                "?| :genre_vals"
+            ).bindparams(bindparam('genre_vals', sorted(genre_set), type_=ARRAY(String)))
         )
     if platforms:
-        clauses.append(
-            text(
-                "EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(catalogue_entities.attributes->'platforms', '[]'::jsonb)) pl "
-                "WHERE (pl->>'id') = ANY(:plat_vals))"
-            ).bindparams(plat_vals=[str(p) for p in sorted(set(platforms))])
-        )
+        plat_ids = sorted(set(platforms))
+        if len(plat_ids) <= 20:
+            clauses.append(
+                or_(
+                    *(CatalogueEntity.attributes['platforms'].contains([{'id': str(p)}]) for p in plat_ids),
+                    *(CatalogueEntity.attributes['platforms'].contains([{'id': int(p)}]) for p in plat_ids),
+                )
+            )
+        else:
+            clauses.append(
+                text(
+                    "EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(catalogue_entities.attributes->'platforms', '[]'::jsonb)) pl "
+                    "WHERE (pl->>'id') = ANY(:plat_vals))"
+                ).bindparams(plat_vals=[str(p) for p in plat_ids])
+            )
     if cutoff:
         clauses.append(rel_expr.is_not(None))
-        clauses.append(func.left(rel_expr, 10) <= cutoff)
+        clauses.append(rel_expr <= cutoff)
     if first:
         clauses.append(rel_expr.is_not(None))
         # Conservative year floor so year-precision dates overlapping `first` survive SQL,
         # while earlier years are filtered out before LIMIT/OFFSET.
-        clauses.append(func.left(rel_expr, 4) >= f'{first.year:04d}')
+        clauses.append(rel_expr >= f'{first.year:04d}')
     if last:
         clauses.append(rel_expr.is_not(None))
-        clauses.append(func.left(rel_expr, 4) <= f'{last.year:04d}')
+        clauses.append(rel_expr < f'{last.year + 1:04d}')
 
     stmt = (
         select(CatalogueEntity, CatalogueIdentity.external_id)

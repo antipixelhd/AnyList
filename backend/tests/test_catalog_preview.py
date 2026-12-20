@@ -74,6 +74,28 @@ class CatalogPreviewTests(unittest.IsolatedAsyncioTestCase):
         with patch('core.tmdb.get_movie_light', AsyncMock(side_effect=OSError('offline'))):
             response = await self.client.get('/tracking/catalog/movie/123/preview')
             self.assertEqual(response.status_code, 502)
+        not_found = httpx.HTTPStatusError(
+            'Not Found',
+            request=httpx.Request('GET', 'https://api.themoviedb.org/3/movie/1728565'),
+            response=httpx.Response(404),
+        )
+        with patch('core.tmdb.get_movie_light', AsyncMock(side_effect=not_found)):
+            response = await self.client.get('/tracking/catalog/movie/1728565/preview')
+            self.assertEqual(response.status_code, 404)
+            self.assertIn('no longer available', response.json()['detail'])
+        from models.base import MediaType
+        self.db.execute.return_value = SimpleNamespace(scalar_one_or_none=lambda: None)
+        stub = SimpleNamespace(
+            id=None, title='', media_type=MediaType.movie, tmdb_id=1728565, tmdb_data=None,
+            season_number=None, episode_number=None, show_id=None,
+        )
+        with patch('core.screen_local_search.mirrored_title', AsyncMock(return_value=None)), \
+             patch('core.enrichment.create_media_safely', AsyncMock(return_value=(stub, True))), \
+             patch('core.tmdb.get_movie', AsyncMock(side_effect=not_found)):
+            response = await self.client.post('/tracking/catalog/movie/1728565')
+            self.assertEqual(response.status_code, 404)
+            self.assertIn('no longer available', response.json()['detail'])
+            self.db.rollback.assert_awaited()
 
     async def test_provider_key_and_catalogue_access_are_required(self):
         from fastapi import HTTPException

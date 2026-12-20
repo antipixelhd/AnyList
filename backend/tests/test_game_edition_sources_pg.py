@@ -201,7 +201,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
 
         with (patch.object(GameMetadata, 'ensure', AsyncMock(return_value=({'primary_ready': True}, False))) as ensure,
               patch('core.game_background.observe_work', AsyncMock()) as mapper,
-              patch.object(settings, 'game_detail_read_model', True), patch.object(settings, 'related_detail_read_model', True),
+              patch.object(game_read_model, 'enabled', return_value=True), patch.object(related_read_model, 'enabled', return_value=True),
               patch.object(settings, 'itad_api_key', 'fixture-itad-key')):
             first = await overview()
             settled = first['game_credit_status']
@@ -322,7 +322,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(GameMetadata, 'ensure', AsyncMock(return_value=({'primary_ready': True}, False))),
             patch('core.game_background.observe_work', AsyncMock()),
-            patch.object(settings, 'game_detail_read_model', True),
+            patch.object(game_read_model, 'enabled', return_value=True),
             patch.object(settings, 'itad_api_key', 'fixture-itad-key'),
         ):
             await self.client.get(path)

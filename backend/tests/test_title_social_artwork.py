@@ -48,7 +48,9 @@ class DetailOptionalReadsTests(unittest.IsolatedAsyncioTestCase):
                 (friend_entry, friend, SimpleNamespace(display_name='Friend', avatar_path=None))]
         db = SimpleNamespace(get=AsyncMock(return_value=movie),
             execute=AsyncMock(side_effect=[Result(rows), Result([]), Result([])]))
-        result = await title_social(1, db, me)
+        with (patch('core.activity_feed.read', AsyncMock(return_value=([], None))),
+              patch('core.activity_feed.screen_title_sources', AsyncMock(return_value=[]))):
+            result = await title_social(1, db, me)
         self.assertEqual([person['username'] for person in result['people']], ['me', 'friend'])
         self.assertTrue(result['people'][0]['self'])
         self.assertEqual(result['people'][0]['score'], 7)
@@ -66,7 +68,9 @@ class DetailOptionalReadsTests(unittest.IsolatedAsyncioTestCase):
                 for i, (status, score) in enumerate(cases)]
         db = SimpleNamespace(get=AsyncMock(return_value=movie),
             execute=AsyncMock(side_effect=[Result(rows), Result([]), Result([])]))
-        result = await title_social(1, db, viewer)
+        with (patch('core.activity_feed.read', AsyncMock(return_value=([], None))),
+              patch('core.activity_feed.screen_title_sources', AsyncMock(return_value=[]))):
+            result = await title_social(1, db, viewer)
         self.assertEqual([(person['status'], person['score']) for person in result['people']],
             [('completed', 9), ('completed', 4), ('completed', None),
              ('watching', 10), ('paused', 10), ('dropped', 10), ('planning', 10)])

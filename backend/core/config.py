@@ -63,18 +63,6 @@ class Settings(BaseSettings):
     game_background_mapper_enabled: bool = True
     catalogue_worker_mode: Literal["embedded", "external"] = "embedded"
     api_read_workers: int = Field(default=0, ge=0, le=8)
-    movie_detail_read_model: Optional[bool] = None
-    series_detail_read_model: Optional[bool] = None
-    series_release_read_model: Optional[bool] = None
-    game_detail_read_model: Optional[bool] = None
-    screen_browse_read_model: Optional[bool] = None
-    related_detail_read_model: Optional[bool] = None
-    profile_list_read_model: Optional[bool] = None
-    profile_favorites_read_model: Optional[bool] = None
-    profile_overview_read_model: Optional[bool] = None
-    profile_social_read_model: Optional[bool] = None
-    profile_indexed_placements: Optional[bool] = None
-    activity_cards_read_model: Optional[bool] = None
     local_igdb_available: bool = False
     local_screen_search_enabled: bool = False
     local_contributor_search_enabled: bool = False

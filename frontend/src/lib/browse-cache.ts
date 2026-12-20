@@ -1,8 +1,9 @@
 const BROWSE_STORAGE_KEYS = {
-  results: 'anylist:browse:v3:results',
+  results: 'anylist:browse:v4:results',
   facets: 'anylist:browse:v2:facets',
 };
 const LEGACY_RESULTS_KEY = 'anylist:browse:v2:results';
+const LOCAL_ONLY_RESULTS_KEY = 'anylist:browse:v3:results';
 
 const MINUTE = 60_000;
 
@@ -67,6 +68,7 @@ export function createBrowseSharedRequests<T>(fetcher: (key: string, signal: Abo
 export function clearStoredBrowseCache(storage: Storage) {
   try {
     storage.removeItem(LEGACY_RESULTS_KEY);
+    storage.removeItem(LOCAL_ONLY_RESULTS_KEY);
     for (const key of Object.values(BROWSE_STORAGE_KEYS)) storage.removeItem(key);
   } catch { /* Storage is optional. */ }
 }
@@ -77,7 +79,10 @@ export function createBrowseCache<T>(now = () => Date.now(), ttl: number | ((key
   const entries = new Map<string, {value: T; expires: number}>();
   const storageKey = persistence && BROWSE_STORAGE_KEYS[persistence.name];
   try {
-    if (persistence?.name === 'results') persistence.storage.removeItem(LEGACY_RESULTS_KEY);
+    if (persistence?.name === 'results') {
+      persistence.storage.removeItem(LEGACY_RESULTS_KEY);
+      persistence.storage.removeItem(LOCAL_ONLY_RESULTS_KEY);
+    }
     const saved = storageKey && persistence?.storage.getItem(storageKey);
     const data = saved && JSON.parse(saved);
     if (data?.viewer === persistence?.viewer && Array.isArray(data.entries)) {

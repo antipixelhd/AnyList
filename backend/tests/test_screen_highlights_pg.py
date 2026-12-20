@@ -40,7 +40,8 @@ class ScreenHighlightsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all([card['tmdb_id'] for card in shelf] == list(range(1,11)) for shelf in sections.values()))
         self.assertEqual(ranked.await_count, 6)
         self.assertEqual(newest.await_count, 2)
-        self.assertTrue(all(call.kwargs['cached_only'] for call in [*ranked.await_args_list,*newest.await_args_list]))
+        self.assertTrue(all(call.kwargs['cached_only'] for call in ranked.await_args_list))
+        self.assertTrue(all(call.kwargs['preview'] for call in newest.await_args_list))
         self.assertTrue(all(call.kwargs['source'] == ('local' if call.kwargs['sort']=='newest' else '')
                             for call in pages.await_args_list))
 

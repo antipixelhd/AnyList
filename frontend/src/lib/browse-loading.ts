@@ -1,10 +1,12 @@
+import { scaleEntranceDuration, scaleEntranceFrames } from './scroll-motion.ts';
+
 const MINIMUM_SKELETON_MS = 350;
 const inheritedSkeletons = new WeakSet<HTMLElement>();
 const visibilityCallbacks = new WeakMap<Element, () => void>();
 let visibilityObserver: IntersectionObserver | undefined;
 
-export function trackBrowseSkeleton(element: HTMLElement) {
-  let paintedAt: number | undefined;
+export function trackBrowseSkeleton(element: HTMLElement, initialPaintedAt?: number) {
+  let paintedAt: number | undefined = initialPaintedAt;
   let stopped = false;
   const mark = () => {
     if (stopped) return;
@@ -14,7 +16,7 @@ export function trackBrowseSkeleton(element: HTMLElement) {
       visibilityCallbacks.delete(element);
     }
   };
-  if (typeof IntersectionObserver === 'function') {
+  if (paintedAt === undefined && typeof IntersectionObserver === 'function') {
     visibilityObserver ??= new IntersectionObserver(entries => {
       for (const entry of entries) {
         if (entry.isIntersecting && entry.intersectionRect.width && entry.intersectionRect.height) {
@@ -25,7 +27,7 @@ export function trackBrowseSkeleton(element: HTMLElement) {
     visibilityCallbacks.set(element, mark);
     visibilityObserver.observe(element);
   }
-  const frame = typeof requestAnimationFrame === 'function' && requestAnimationFrame(() => {
+  const frame = paintedAt === undefined && typeof requestAnimationFrame === 'function' && requestAnimationFrame(() => {
     if (!element.isConnected) return;
     const bounds = element.getBoundingClientRect();
     if (bounds.width && bounds.height && bounds.top < innerHeight && bounds.bottom > 0) mark();
@@ -40,6 +42,7 @@ export function trackBrowseSkeleton(element: HTMLElement) {
   };
   return {
     get painted() { return paintedAt !== undefined; },
+    get paintedAt() { return paintedAt; },
     stop,
     settle(signal: AbortSignal) {
       stop();
@@ -58,7 +61,7 @@ export function trackBrowseSkeleton(element: HTMLElement) {
   };
 }
 
-export function handoffBrowseSkeletons(source: HTMLElement, cards: Iterable<HTMLElement>) {
+export function handoffBrowseSkeletons(source: HTMLElement, cards: Iterable<HTMLElement>, options: { painted?: boolean } = {}) {
   const slots = [...source.querySelectorAll<HTMLElement>('.browse-skeleton-body')];
   const shimmer=source.querySelector<HTMLElement>('.browse-skeleton-poster')?.getAnimations()
     .find(animation => (animation as CSSAnimation).animationName === 'skeleton-shimmer');
@@ -74,13 +77,25 @@ export function handoffBrowseSkeletons(source: HTMLElement, cards: Iterable<HTML
     const cover = card.querySelector<HTMLElement>('.browse-cover');
     if (cover) inheritedSkeletons.add(cover);
     if (phase) (cover ?? card).style.setProperty('--skeleton-delay', `-${phase}ms`);
-    const entrance = slot.getAnimations().find(animation => animation.playState === 'running' &&
-      ((animation as CSSAnimation).animationName === 'browse-initial-entrance' ||
-        (animation.effect as KeyframeEffect | null)?.getKeyframes().some(frame => frame.scale === '0.92')));
+    const entrance = slot.getAnimations().find(animation =>
+      (animation as CSSAnimation).animationName === 'browse-initial-entrance' ||
+      (animation.effect as KeyframeEffect | null)?.getKeyframes().some(frame => frame.scale === '0.92'));
     const effect = entrance?.effect as KeyframeEffect | undefined;
-    if (effect && entrance?.startTime != null) {
+    if (entrance?.playState === 'running' && effect && entrance.startTime != null && typeof card.animate === 'function') {
       const continuation = card.animate(effect.getKeyframes(), {...effect.getTiming(), fill: 'none'});
       continuation.startTime = entrance.startTime;
+    } else if (!entrance && !options.painted && slot.hasAttribute('data-browse-initial-entrance')) {
+      // Only carry or start the initial entrance when the skeleton handed off
+      // before its first paint frame. Once painted, the skeleton already ran
+      // its entrance and settled, so real cards must not replay or flash it.
+      if (card.classList?.contains?.('browse-skeleton-body')) {
+        card.setAttribute('data-browse-initial-entrance', '');
+      } else if (typeof card.animate === 'function' &&
+          !card.ownerDocument?.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const animation = card.animate(scaleEntranceFrames, {duration: scaleEntranceDuration, easing: 'linear', fill: 'none'});
+        const startTime = card.ownerDocument?.timeline?.currentTime;
+        if (startTime != null) animation.startTime = startTime;
+      }
     }
   }
 }
@@ -165,11 +180,17 @@ export function createBrowseLoading(region: HTMLElement, skeleton: HTMLElement) 
         timing = trackBrowseSkeleton(active);
       }
     },
+    get painted() {
+      return !!timing?.painted;
+    },
+    get paintedAt() {
+      return timing?.paintedAt;
+    },
     settle(signal: AbortSignal) {
       return timing?.settle(signal);
     },
     handoff(cards: Iterable<HTMLElement>) {
-      if (!skeleton.hidden) handoffBrowseSkeletons(active, cards);
+      if (!skeleton.hidden) handoffBrowseSkeletons(active, cards, { painted: !!timing?.painted });
     },
     finish() {
       timing?.stop();

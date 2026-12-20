@@ -89,22 +89,30 @@ function paintClock(t) {
   };
 }
 
-test('only a painted placeholder holds a result, and abort releases the wait', async t => {
+test('only a painted placeholder holds a result, inherited paint time is preserved, and abort releases the wait', async t => {
   const clock = paintClock(t);
   const controller = new AbortController();
   const unpainted = trackBrowseSkeleton(clock.element);
   assert.equal(unpainted.settle(controller.signal), undefined);
   const painted = trackBrowseSkeleton(clock.element);
   clock.paint();
+  assert.equal(painted.painted, true);
+  assert.equal(painted.paintedAt, 0);
   clock.advance(20);
+  const inherited = trackBrowseSkeleton(clock.element, painted.paintedAt);
+  assert.equal(inherited.painted, true);
+  let inheritedResolved = false;
+  const inheritedWaiting = inherited.settle(controller.signal).then(() => { inheritedResolved = true; });
   let resolved = false;
   const waiting = painted.settle(controller.signal).then(() => { resolved = true; });
   clock.advance(329);
   await Promise.resolve();
   assert.equal(resolved, false);
+  assert.equal(inheritedResolved, false);
   controller.abort();
-  await waiting;
+  await Promise.all([waiting, inheritedWaiting]);
   assert.equal(resolved, true);
+  assert.equal(inheritedResolved, true);
 });
 
 test('a poster arriving during a painted skeleton holds it for 350 ms before fading in', async t => {
@@ -145,6 +153,41 @@ test('a poster continues its skeleton entrance from the same timeline position',
   handoffBrowseSkeletons({querySelector:()=>null,querySelectorAll:()=>[skeleton]},[card]);
   assert.deepEqual(attributes,['data-browse-appeared']);
   assert.equal(continuation.startTime,120);
+});
+
+test('pre-paint handoff preserves initial entrance on placeholders and starts it on real cards, while painted handoff never replays it', () => {
+  const skeleton = {
+    hasAttribute: name => name === 'data-browse-appeared' || name === 'data-browse-initial-entrance',
+    getAnimations: () => [],
+  };
+  const placeholderAttrs = new Set();
+  const placeholder = {
+    setAttribute: name => placeholderAttrs.add(name),
+    removeAttribute: name => placeholderAttrs.delete(name),
+    classList: { remove() {}, contains: name => name === 'browse-skeleton-body' },
+    querySelector: () => null,
+  };
+  handoffBrowseSkeletons({ querySelector: () => null, querySelectorAll: () => [skeleton] }, [placeholder], { painted: false });
+  assert.equal(placeholderAttrs.has('data-browse-initial-entrance'), true);
+
+  const started = [];
+  const card = {
+    setAttribute() {},
+    removeAttribute() {},
+    classList: { remove() {}, contains: () => false },
+    querySelector: () => null,
+    ownerDocument: { defaultView: { matchMedia: () => ({ matches: false }) }, timeline: { currentTime: 42 } },
+    animate: (frames, timing) => { const anim = { frames, timing, startTime: 0 }; started.push(anim); return anim; },
+  };
+  handoffBrowseSkeletons({ querySelector: () => null, querySelectorAll: () => [skeleton] }, [card], { painted: false });
+  assert.equal(started.length, 1);
+  assert.equal(started[0].frames[0].scale, '0.92');
+  assert.equal(started[0].timing.duration, 300);
+  assert.equal(started[0].startTime, 42);
+
+  // Once a skeleton has actually painted and settled, do not replay or flash the entrance animation.
+  handoffBrowseSkeletons({ querySelector: () => null, querySelectorAll: () => [skeleton] }, [card], { painted: true });
+  assert.equal(started.length, 1);
 });
 
 test('streamed placeholders and loading posters continue the visible shimmer phase', () => {

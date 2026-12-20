@@ -56,10 +56,10 @@ async def read_media_detail(
     from core.tracking_access import catalog_access
 
     await catalog_access(db, current_user)
-    prepared = games_allowed(current_user) and game_read_model.enabled()
+    prepared = games_allowed(current_user)
     viewer_id = current_user.id if current_user else None
     inputs = game_read_model.OverviewInputs()
-    use_related = prepared and related_read_model.enabled()
+    use_related = prepared
     if prepared:
         quote_region = game_offers.overview_region(current_user, country)
         inputs = (

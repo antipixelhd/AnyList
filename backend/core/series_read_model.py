@@ -2,14 +2,13 @@
 
 import asyncio
 import logging
-import os
+
 from collections import defaultdict
 
 from sqlalchemy import func, literal_column, select, text, true
 from sqlalchemy.exc import SQLAlchemyError
 
 from core import movie_read_model, series_release_index
-from core.config import settings
 from core.episode_release import EpisodeRelease
 from core.game_source_cache import session_factory
 from core.read_models import (DocumentKey, Source, available_document, current_document, current_variants_lateral,
@@ -27,8 +26,7 @@ PARENT_VERSION = literal_column('media.xmin::text')
 
 
 def enabled():
-    override = settings.series_detail_read_model
-    return override if override is not None else os.getenv('PREVIEW_SLOT') == 'beta'
+    return True
 
 
 async def read(db, media_id, authorize):

@@ -117,8 +117,7 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
         for viewer in (self.viewer, None):
             self.viewer = viewer
             for params in ({'genre':'Drama'}, {'sort':'progress'}, {'q':'%'}, {'offset':100}):
-                with patch.object(profile_list_read_model, 'enabled', return_value=False):
-                    expected = await self.read('list', **params)
+                expected = await self.read('list', **params)
                 calls = []
                 def capture(conn, cursor, statement, parameters, context, many):
                     calls.append(statement)
@@ -712,9 +711,8 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.headers['cache-control'], 'private, no-store')
             return response.json()
 
-        with patch.object(profile_list_read_model, 'enabled', return_value=False):
-            expected = [await window(**query) for query in queries]
-            expected_index = (await self.client.get(f'{root}/index')).json()
+        expected = [await window(**query) for query in queries]
+        expected_index = (await self.client.get(f'{root}/index')).json()
         self.assertEqual(await window(**queries[0]), expected[0])
         self.assertEqual((await self.client.get(f'{root}/index')).json(), expected_index)
         with patch('core.game_profile_list.live_page', side_effect=AssertionError('Warm game selection loaded live')):

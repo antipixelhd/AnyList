@@ -10,11 +10,9 @@ from alembic.operations import Operations
 from sqlalchemy import event, select, update
 
 from core import movie_read_model
-from core.config import settings
 from core.media_images import BACKGROUND_POLICY_VERSION
 from core.read_models import read_document
-from dependencies import get_current_user
-from models import CatalogueCredit, CatalogueEntity, CatalogueLegacyLink, GlobalSettings, Media
+from models import CatalogueCredit, CatalogueEntity, CatalogueLegacyLink, Media
 from models.catalogue import CatalogueIdentity, MetadataSnapshot
 from models.tracking import MediaFavorite, TrackedEntry
 import test_statistics_pg as fixture
@@ -43,7 +41,7 @@ class MovieReadModelTests(unittest.IsolatedAsyncioTestCase):
                                            .where(CatalogueLegacyLink.media_id == self.media_id))
             self.person_id = await db.scalar(select(CatalogueEntity.id).where(CatalogueEntity.kind == 'person'))
         self.addCleanup(patch.stopall)
-        patch.object(settings, 'movie_detail_read_model', True).start()
+        patch.object(movie_read_model, 'enabled', return_value=True).start()
         self.path = f'/tracking/title/{self.media_id}?episodes=false'
 
     async def asyncTearDown(self):
@@ -97,36 +95,6 @@ class MovieReadModelTests(unittest.IsolatedAsyncioTestCase):
     async def document(self, *, allow_stale=True):
         async with self.Session() as db:
             return await read_document(db, movie_read_model.movie_key(self.media_id), allow_stale=allow_stale)
-
-    async def test_cold_then_warm_route_retains_live_parity_and_private_entry(self):
-        with patch.object(settings, 'movie_detail_read_model', False):
-            previous = await self.hit()
-        self.assertIsNone(await self.document())
-        first = await self.hit()
-        for field in ('id', 'title', 'overview', 'poster', 'backdrop', 'entry', 'sources'):
-            self.assertEqual(first[field], previous[field], field)
-        self.assertFalse(first['people'])
-        self.assertTrue(previous['people'])
-        with patch('core.media_details._work_credits', side_effect=AssertionError('Warm lookup rebuilt credits')):
-            warm = await self.hit()
-            self.assertEqual(warm, previous)
-        self.app.dependency_overrides[get_current_user] = lambda: self.viewer
-        people_url = f'/tracking/title/{self.media_id}/people'
-        with patch('core.media_credits.fill_screen_credits', return_value='cached'):
-            with patch.object(settings, 'movie_detail_read_model', False):
-                original_people = (await self.client.get(people_url)).raise_for_status().json()
-            with patch('core.media_details._work_credits', side_effect=AssertionError('Warm People rebuilt credits')):
-                current_people = (await self.client.get(people_url)).raise_for_status().json()
-            self.assertEqual(current_people, original_people)
-        prepared = await self.document()
-        self.assertEqual(prepared.revision, 1)
-        self.assertNotIn('entry', prepared.payload)
-        self.assertNotIn('friends', prepared.payload)
-        self.viewer = None
-        self.assertIsNone((await self.hit())['entry'])
-        async with self.Session.begin() as db:
-            await db.execute(update(GlobalSettings).values(enable_logged_out_navigation=False))
-        self.assertEqual((await self.client.get(self.path)).status_code, 401)
 
     async def test_credit_and_snapshot_writes_invalidate_only_the_movie(self):
         await self.hit()

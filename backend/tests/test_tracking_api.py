@@ -3596,9 +3596,18 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
              patch('core.settings_store.get_user_tvdb_key', new=AsyncMock(return_value='tvdb-key')), \
              patch('core.tvdb.get_series', new=AsyncMock(return_value=series)), \
              patch('core.tvdb.get_series_episodes', new=AsyncMock(return_value=episodes)):
-            rejected = await self.client.post(f'/tracking/title/{self.show.id}/refresh-episodes')
-        self.assertEqual(rejected.status_code, 409, rejected.text)
-        self.assertIn('history was preserved', rejected.json()['detail'])
+            reconciled = await self.client.post(f'/tracking/title/{self.show.id}/refresh-episodes')
+        self.assertEqual(reconciled.status_code, 200, reconciled.text)
+        refreshed = (await self.db.execute(select(Media).where(
+            Media.show_id == canonical.id, Media.media_type == MediaType.episode,
+        ).order_by(Media.season_number, Media.episode_number))).scalars().all()
+        self.assertEqual([(row.tvdb_id, row.season_number, row.episode_number) for row in refreshed], [
+            (7101, 1, 1), (7102, 1, 2),
+        ])
+        result = (await self.client.get(
+            f'/tracking/profile/{self.owner.username}/series'
+        )).json()['entries'][0]
+        self.assertEqual(result['season_position'], 'S1E2')
 
     async def test_stream_push_requires_review_and_blocks_unresolved_conflicts(self):
         from core.tracking_snapshot import require_stream_reconciliation

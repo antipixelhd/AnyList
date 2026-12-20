@@ -58,10 +58,13 @@ function setup(){
         slot.removeAttribute('data-browse-initial-entrance');
       }
     }
+    const hasInitialEntrance = !!root.querySelector('[data-browse-initial-entrance]');
+    const animateInitial = root===first && !restoring && !document.body.dataset.returnView && !hasInitialEntrance;
     const motion = initializeScrollMotion(root, panelSignal, '.browse-card-body, .browse-skeleton-body', 'browse-scroll-reveal', {
       // Initial placeholders enter during document paint. Reuse that entrance
-      // when the shell mounts and keep the normal animation for later views.
-      animateInitial: false, deferHidden: true, downwardOnly: true, scaleEntrance: true,
+      // when the shell mounts; if cached results already replaced the skeleton
+      // synchronously on a fresh entry, animate those cards directly.
+      animateInitial, deferHidden: true, downwardOnly: true, scaleEntrance: true,
       once: true, appearedAttribute: 'data-browse-appeared',
     });
     if (motion) posterMotion.set(root, motion);
@@ -114,8 +117,9 @@ function setup(){
   // The first panel already passed middleware and owns the current document.
   prepare(first,initial,location.pathname+location.search);tabs.set(initial,first);
   capture();updateNav(initial);
-  if(document.body.dataset.returnView&&!restoring&&!location.hash&&first.dataset.returnScroll){
-    window.scrollTo(0,Number(first.dataset.returnScroll)||0);
+  if(document.body.dataset.returnView&&!restoring){
+    if(!location.hash&&first.dataset.returnScroll)window.scrollTo(0,Number(first.dataset.returnScroll)||0);
+    posterMotion.get(first)?.replayVisible();
   }
   const returnedAt=Number(first.dataset.returnCheckedAt);
   if(returnedAt&&(document.body.dataset.returnView==='dirty'||Date.now()-returnedAt>=returnViewFreshness)){

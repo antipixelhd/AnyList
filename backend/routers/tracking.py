@@ -723,18 +723,10 @@ async def people_favorites(
     show_games: bool = True,
     game_offset: Annotated[int, Query(ge=0)] = 0,
 ):
-    from core.game_access import allowed as games_allowed
-    from core.profile_favorites import enabled, game_cards, read_prepared, screen_cards
-    from core.tracking_access import profile_header
+    from core.profile_favorites import read_prepared
 
     response.headers['Cache-Control'] = 'private, no-store'
-    if enabled():
-        return await read_prepared(db, background, username, viewer, show_screen, show_games, game_offset)
-    user, owner = await profile_access(db, username, viewer)
-    profile = await profile_header(db, user, owner, viewer)
-    screen = await screen_cards(db, user.id, await anime_is_visible(db)) if show_screen or not owner else []
-    games = await game_cards(db, user.id, game_offset) if games_allowed(viewer) and (show_games or not owner) else None
-    return {'profile': profile, 'screen': screen, 'games': games}
+    return await read_prepared(db, background, username, viewer, show_screen, show_games, game_offset)
 
 
 @router.get("/people/{username}")
@@ -1232,16 +1224,15 @@ async def home_progress(db: ScreenListDB, viewer: Annotated[User, Depends(get_cu
 @reader
 async def home_activity(db: ScreenListDB, token: Annotated[str, Depends(oauth2_scheme)], response: Response,
                         screen: bool = True, games: bool = True) -> dict:
-    from core import activity_cards, activity_feed, game_activity
+    from core import activity_feed, game_activity
     from core.game_access import allowed
 
     response.headers['Cache-Control'] = 'private, no-store'
     viewer_id, version = strict_session_claims(token)
-    if activity_cards.enabled():
-        cards, (screen, games) = await activity_feed.read(
-            db, viewer_id=viewer_id, version=version, screen=screen, games=games, home=True)
-        if cards is not None:
-            return {'results': activity_feed.home_cards(cards), 'unavailable': []}
+    cards, (screen, games) = await activity_feed.read(
+        db, viewer_id=viewer_id, version=version, screen=screen, games=games, home=True)
+    if cards is not None:
+        return {'results': activity_feed.home_cards(cards), 'unavailable': []}
     viewer = await get_current_user(db=db, token=token)
     reads = {}
     if screen:
@@ -1281,7 +1272,7 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
         include_local_filters: bool = False, include_resident_list: bool = False):
     from core import list_categories, profile_list_read_model, screen_list
     from core.tracking_access import screen_window_context
-    if media_type == 'movie' and profile_list_read_model.enabled():
+    if media_type == 'movie':
         from core import movie_profile_window
         response.headers['Cache-Control'] = 'private, no-store'
         return await movie_profile_window.window(db, username, viewer, status=status, sort=sort, q=q, genre=genre,
@@ -1292,7 +1283,7 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
     filters = dict(status=status, sort=sort, q=q, genre=genre, year=year, favorites=favorites, offset=offset, limit=limit)
     prepared = None
     active = False
-    if profile_list_read_model.indexed_enabled() and media_type != 'movie':
+    if media_type != 'movie':
         from core import indexed_profile_placements
         header, presentation, show_anime, active, prepared = await indexed_profile_placements.select_page(
             db, username, viewer, media_type, include_resident_list=include_resident_list, **filters)
@@ -1305,11 +1296,8 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
     if prepared is not None:
         return {**prepared, 'profile': header, 'category_presentation': presentation}
     placements = {}
-    if profile_list_read_model.enabled():
-        show_anime, members = await profile_list_read_model.screen_members(db, background_tasks, user_id, media_type,
-            progress=sort == 'progress', placements=placements, show_anime=show_anime, schedule_build=not active)
-    else:
-        members = None
+    show_anime, members = await profile_list_read_model.screen_members(db, background_tasks, user_id, media_type,
+        progress=sort == 'progress', placements=placements, show_anime=show_anime, schedule_build=not active)
     if members is None:
         members = await screen_list.members(db, user_id, media_type, progress=sort == 'progress', placements=placements,
             show_anime=show_anime)
@@ -1328,14 +1316,10 @@ async def profile_list_index(username: str, media_type: ScreenListScope, db: Scr
     from core import list_categories, profile_list_read_model, screen_membership
     from core.screen_list import members
     user, owner = await profile_access(db, username, viewer)
-    prepared = profile_list_read_model.enabled()
-    canonical = screen_membership.Snapshot(media_type) if owner and prepared else None
+    canonical = screen_membership.Snapshot(media_type) if owner else None
     response.headers['Cache-Control'] = 'private, no-store'
-    if prepared:
-        show_anime, result = await profile_list_read_model.screen_members(db, background_tasks, user.id, media_type,
-            progress=True, cap=10000, canonical=canonical)
-    else:
-        show_anime, result = await anime_is_visible(db), None
+    show_anime, result = await profile_list_read_model.screen_members(db, background_tasks, user.id, media_type,
+        progress=True, cap=10000, canonical=canonical)
     if result is None:
         result = await members(db, user.id, media_type, progress=True, cap=10000, show_anime=show_anime, canonical=canonical)
     return {'complete': result is not None, 'results': [row.index_row() for row in result or []],
@@ -1592,30 +1576,14 @@ async def contributor_directory(
 @router.get('/browse/facets')
 @reader
 async def browse_facets(response: Response, media_type: Literal['movie', 'series'] = 'movie', region: str | None = Query(None, pattern='^[A-Z]{2}$'), genres: Annotated[str, Query(max_length=200)] = '', db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
-    from core.browse import GENRES, MOVIE_GENRES, TV_GENRES, local_providers
-    from core import tmdb
     settings = await settings_store.screen_discovery_settings(db, viewer)
     require_catalog_access(viewer, settings.allow_guests)
     response.headers['Cache-Control'] = 'private, no-store'
+    from core import browse_snapshot_cache as snapshots
     region = region or settings.country or 'US'
-    key = settings.tmdb_key
-    providers = []
-    notice = None
-    if key:
-        try:
-            data = await tmdb._get(f"{tmdb.TMDB_BASE}/watch/providers/{'movie' if media_type == 'movie' else 'tv'}", headers=tmdb.get_headers(key), params={'watch_region': region})
-            providers = [{'id': p['provider_id'], 'name': p['provider_name']} for p in data.get('results', [])]
-        except Exception:
-            notice = 'Streaming services are temporarily unavailable.'
-    else:
-        notice = 'A TMDB key is needed to load streaming services.'
-    if not providers:
-        providers = await local_providers(db, region)
-    allowed = MOVIE_GENRES if media_type == 'movie' else TV_GENRES
-    options = [{'id': i, 'name': GENRES[i]} for i in sorted(allowed, key=lambda i: GENRES[i])]
-    options.extend({'id': value, 'name': value[5:]} for value in browse_genres(genres) if isinstance(value, str))
-    return {'genres': options, 'providers': providers, 'notice': notice,
-        'cinema_country':settings.country}
+    services = await snapshots.provider_options(media_type, region, settings.tmdb_key)
+    return {**await snapshots.facets(db, media_type, region, services, browse_genres(genres)),
+            'cinema_country': settings.country}
 
 
 def browse_genres(value: str) -> list[int | str]:
@@ -1646,6 +1614,7 @@ def browse_ids(value: str) -> list[int]:
 @reader
 async def browse_sections(response: Response, media_type: Literal['movie', 'series'] = 'movie', region: str | None = Query(None, pattern='^[A-Z]{2}$'), min_score: Annotated[float, Query(ge=0, le=10)] = 0, unfiltered: Annotated[bool, Query()] = False, stream: Annotated[bool, Query()] = False, db: AsyncSession = Depends(get_db, scope="request"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from core.browse import browse_sections as sections
+    from core import browse_snapshot_cache
     settings = await settings_store.screen_discovery_settings(db, viewer)
     require_catalog_access(viewer, settings.allow_guests)
     response.headers['Cache-Control'] = 'private, no-store'
@@ -1654,17 +1623,18 @@ async def browse_sections(response: Response, media_type: Literal['movie', 'seri
                               **browse_result_filters(settings.minimum_runtime, settings.excluded_categories,
                                                       surface='popular', unfiltered=unfiltered),
                               unfiltered=unfiltered, min_score=min_score)
+    options['include_rereleases'] = settings.include_rereleases
     if stream:
-        from core.browse import iter_browse_sections
         async def updates():
             try:
-                async for update in iter_browse_sections(db, viewer, progressive=True, **options):
+                async for update in browse_snapshot_cache.stream(db, viewer, options):
                     yield json.dumps(jsonable_encoder(update), separators=(',', ':')) + '\n'
             except Exception:
                 yield json.dumps({'error': 'Unable to load titles. Try again.'}) + '\n'
         return StreamingResponse(updates(), media_type='application/x-ndjson',
             headers={'Cache-Control': 'private, no-store', 'X-Accel-Buffering': 'no'})
     try:
+        # The no-JS route uses its existing non-streaming contract.
         return await sections(db, viewer, **options)
     except Exception:
         raise HTTPException(502, 'Unable to load titles. Try again.')
@@ -1683,6 +1653,7 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
                  include_returning: Annotated[bool, Query(include_in_schema=False)] = True,
                  include_rereleases: Annotated[bool | None, Query()] = None,
                  timeline: Annotated[bool, Query()] = False,
+                 with_facets: Annotated[bool, Query()] = False,
                  cursor: Annotated[str | None, Query(max_length=160)] = None,
                  window_target: Annotated[int | None, Query(ge=24, le=96)] = None,
                  preview: bool = False,
@@ -1726,6 +1697,26 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
             cinema_country=country if cinema and media_type=='movie' else None)
         if preview:
             return await browse_page(db, viewer, **options, preview=True)
+        if timeline or sort == 'newest':
+            from core import browse_snapshot_cache as snapshots
+            cache_key = snapshots.identity(options, timeline=True)
+            if cache_key:
+                from core.tracking_editor import attach_contributor_editor_context
+                # Prepared category reads already contain the complete first page.
+                bundle = await snapshots.read_saved(snapshots.identity(options)) if with_facets else None
+                if bundle:
+                    result = {**bundle['timeline'], 'facets': bundle['facets']}
+                else:
+                    result = await snapshots.read_saved(cache_key)
+                    if result is None:
+                        result = await browse_page(db, None, **options, attach_context=False)
+                        await snapshots.save(cache_key, result)
+                    if with_facets:
+                        await db.commit()
+                        services = await snapshots.provider_options(media_type, region, settings.tmdb_key)
+                        result['facets'] = await snapshots.facets(db, media_type, region, services, genre_ids)
+                await attach_contributor_editor_context(db, viewer, result['results'], include_background=True)
+                return result
         if window_target is not None and options['term'] and page == 1 and not cursor:
             result = await browse_window(db, viewer, target=window_target, disconnected=request.is_disconnected, **options)
             return result if result is not None else Response(status_code=499)
@@ -1772,6 +1763,7 @@ async def catalog_preview(
     db: Annotated[AsyncSession, Depends(get_db, scope="function")],
     viewer: Annotated[User | None, Depends(get_optional_user_or_api_key)],
 ):
+    from httpx import HTTPStatusError
     from core import tmdb
     from core.browse import GENRES
     from core.screen_local_search import mirrored_title
@@ -1783,6 +1775,10 @@ async def catalog_preview(
     response.headers['Cache-Control'] = 'private, no-store'
     try:
         raw = raw or await (tmdb.get_movie_light if media_type == 'movie' else tmdb.get_show_light)(tmdb_id, api_key=key)
+    except HTTPStatusError as error:
+        if error.response.status_code == 404:
+            raise HTTPException(404, 'This title is no longer available on TMDB.') from None
+        raise HTTPException(502, 'Title metadata is temporarily unavailable') from None
     except Exception:
         raise HTTPException(502, 'Title metadata is temporarily unavailable') from None
     if raw.get('id') != tmdb_id or raw.get('adult') or (
@@ -1799,6 +1795,7 @@ async def catalog_preview(
 
 @router.post("/catalog/{media_type}/{tmdb_id}")
 async def import_catalog_title(media_type: Literal['movie','series'], tmdb_id: Annotated[int, Path(gt=0, le=2147483647)], db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
+    from httpx import HTTPStatusError
     from core.enrichment import create_media_safely, enrich_media
     from core.screen_local_search import mirrored_title
     await catalog_access(db, viewer)
@@ -1811,10 +1808,15 @@ async def import_catalog_title(media_type: Literal['movie','series'], tmdb_id: A
         try:
             media, created = await create_media_safely(db, tmdb_id, MediaType(media_type), title='')
             if created:
-                await enrich_media(media, api_key=key, **({'mirrored_data': raw} if raw else {}))
+                await enrich_media(media, api_key=key, raise_not_found=True, **({'mirrored_data': raw} if raw else {}))
             if not media.title:
                 raise ValueError('No title returned')
             await db.commit()
+        except HTTPStatusError as error:
+            await db.rollback()
+            if error.response.status_code == 404:
+                raise HTTPException(404, 'This title is no longer available on TMDB.') from None
+            raise HTTPException(502, 'Unable to load title metadata; try again later') from None
         except Exception:
             await db.rollback()
             raise HTTPException(502, 'Unable to load title metadata; try again later')
@@ -1890,8 +1892,8 @@ async def read_title_seasons(db, media_id, viewer, background_tasks, revision, *
     from core.tracking_metadata import SeriesReleaseRows, airtime_cache_needs_refresh, native_show_query
 
     await catalog_access(db, viewer)
-    prepared = series_release_index.enabled()
-    media, version = await _season_parent(db, media_id, prepared=prepared)
+    prepared = True
+    media, version = await _season_parent(db, media_id, prepared=True)
     if fresh(media):
         status = {'state': 'ready', 'ready': True, 'pending': False}
     else:
@@ -1914,8 +1916,13 @@ async def read_title_seasons(db, media_id, viewer, background_tasks, revision, *
         if season_inputs is None:
             # Reload all catalogue inputs in one snapshot before mixing live
             # positions with season documents and any missing live episode rows.
+            from sqlalchemy.exc import InvalidRequestError
+
             await db.commit()
-            await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+            try:
+                await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+            except InvalidRequestError:
+                pass
             await catalog_access(db, viewer)
             media, _ = await _season_parent(db, media_id, prepared=True)
             if complete(media):
@@ -2007,7 +2014,7 @@ async def title_episode_images(media_id: Annotated[int, Path(gt=0)],
 async def title_social(media_id: Annotated[int, Path(gt=0)],
                        db: Annotated[AsyncSession, Depends(get_db, scope="function")],
                        viewer: Annotated[User, Depends(get_current_user)]) -> dict:
-    from core import activity_cards, activity_feed
+    from core import activity_feed
     from core.activity_ratings import attach_series_ratings
 
     media = await db.get(Media, media_id)
@@ -2030,13 +2037,12 @@ async def title_social(media_id: Annotated[int, Path(gt=0)],
     status_rank = {status: rank for rank, status in enumerate(('completed', 'watching', 'paused', 'dropped', 'planning'))}
     people.sort(key=lambda person: (status_rank.get(person['status'], len(status_rank)), person['score'] is None, -(person['score'] or 0), not person['self'], (person['display_name'] or person['username']).casefold()))
     activities = None
-    if activity_cards.enabled():
-        activities, _ = await activity_feed.read(db, viewer_id=viewer.id, owner_id=viewer.id,
+    activities, _ = await activity_feed.read(db, viewer_id=viewer.id, owner_id=viewer.id,
             screen=True, games=False, title=(media.media_type.value, media_id), limit=30, ratings=False)
-        if activities:
-            details = tracking_projection.media_data(media)
-            for card in activities:
-                card['media'] = {**details, 'poster': card['media']['poster']}
+    if activities:
+        details = tracking_projection.media_data(media)
+        for card in activities:
+            card['media'] = {**details, 'poster': card['media']['poster']}
     if activities is None:
         activity_rows = (await db.execute(select(TrackingActivity, Media, User, UserProfileData)
             .join(Media, Media.id == TrackingActivity.media_id)
@@ -2046,7 +2052,7 @@ async def title_social(media_id: Annotated[int, Path(gt=0)],
             .order_by(TrackingActivity.created_at.desc(), TrackingActivity.id.desc()).limit(60))).all()
         activities = tracking_projection.activity_data(activity_rows, include_user=True, limit=30)
     following_rows = await activity_feed.screen_title_sources(db, viewer_id=viewer.id,
-        kind=media.media_type.value, media_id=media_id) if activity_cards.enabled() else None
+        kind=media.media_type.value, media_id=media_id)
     if following_rows is None:
         # Keep at most three candidates per person: later status changes must
         # neither hide a season milestone nor drown it in episode/rating traffic.
@@ -2096,9 +2102,8 @@ async def title_people(media_id: Annotated[int, Path(gt=0)], db: Annotated[Async
     from core import movie_read_model, series_read_model
     from core.screen_primary import screen_primary, snapshot_status
     model = movie_read_model if media.media_type == MediaType.movie else series_read_model
-    use_prepared = model.enabled()
     authorize = lambda: catalog_access(db, viewer)
-    document = await model.read(db, media_id, authorize) if use_prepared else None
+    document = await model.read(db, media_id, authorize)
     observation = document.payload['credit_readiness'] if document else {}
     cutoff = observation.get('ready_until')
     extension_cutoff = observation.get('extension_ready_until')
@@ -2106,7 +2111,7 @@ async def title_people(media_id: Annotated[int, Path(gt=0)], db: Annotated[Async
         (not observation.get('extension') or
          extension_cutoff and not snapshot_status(datetime.fromisoformat(extension_cutoff))['pending']))
     credits = 'cached' if credits_current else await fill_screen_credits(db, media, viewer.id)
-    if credits == 'updated' and use_prepared:
+    if credits == 'updated':
         await db.refresh(media, attribute_names=['screen_character_observation'])
         document = await model.read(db, media_id, authorize)
     status = None
@@ -2115,7 +2120,7 @@ async def title_people(media_id: Annotated[int, Path(gt=0)], db: Annotated[Async
         status = character_readiness(media, work_id)
         if status['pending']:
             status = await fill_character_art(db, media, viewer.id)
-            document = await model.read(db, media_id, authorize) if use_prepared else None
+            document = await model.read(db, media_id, authorize)
     if document:
         if model is series_read_model:
             details, primary, readiness, _ = await series_read_model.unpack(db, media, document)
@@ -2125,7 +2130,7 @@ async def title_people(media_id: Annotated[int, Path(gt=0)], db: Annotated[Async
         work = await screen_work(db, media)
         details = await work_details(db, work, extras=False)
         primary, readiness = await screen_primary(db, media, work)
-        if use_prepared and background_tasks is not None:
+        if background_tasks is not None:
             movie_read_model.schedule(background_tasks, db.bind, media_id, media.media_type)
     primary_status = ({'state': 'deferred', 'pending': True, 'error': 'unavailable', 'retry_after': 60}
         if credits in ('failed', 'deferred') or (readiness['pending'] and credits != 'unavailable')
@@ -2207,7 +2212,6 @@ async def title_images(media_id: Annotated[int, Path(gt=0)], db: Annotated[Async
 
 @router.post('/title/{media_id}/refresh-episodes')
 async def refresh_episodes(media_id: int, db: AsyncSession = Depends(get_db, scope="function"), viewer: User = Depends(get_current_user)):
-    from core.series_read_model import enabled
     from core.tracking_metadata import hydrate_tracking_episodes
     media = await db.get(Media, media_id)
     if not media or media.media_type != MediaType.series:
@@ -2217,7 +2221,7 @@ async def refresh_episodes(media_id: int, db: AsyncSession = Depends(get_db, sco
     if not key and not tvdb_key:
         raise HTTPException(409, 'Add a metadata provider key in Settings, or ask your administrator, to load episodes')
     try:
-        count = await hydrate_tracking_episodes(db, media, key, tvdb_key, force=enabled())
+        count = await hydrate_tracking_episodes(db, media, key, tvdb_key, force=True)
         await db.commit()
     except ValueError as exc:
         await db.rollback()

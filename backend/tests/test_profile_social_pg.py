@@ -32,9 +32,6 @@ class ProfileSocialTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.engine.begin() as conn:
             await conn.run_sync(setup)
-        patcher = patch.object(profile_social.settings, 'profile_social_read_model', True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         if minimum is not None:
             threshold = patch.object(profile_social, 'MIN_VISIBLE_MEMBERS', minimum)
             threshold.start()

@@ -1,12 +1,10 @@
 """Compact inputs and display metrics for the profile Overview shelves."""
 
-import os
 from collections import Counter
 
 from sqlalchemy import case, or_, select, true
 
 from core import profile_documents
-from core.config import settings
 from core.read_models import DocumentKey, Source, current_profile_document
 from core.tracking_access import authorize_profile_context, profile_context_query
 from core.tracking_projection import media_genres
@@ -22,18 +20,15 @@ MAX_DEPENDENCIES = 20_000
 
 
 def enabled():
-    return settings.profile_overview_read_model is True or (
-        settings.profile_overview_read_model is None and os.getenv('PREVIEW_SLOT') == 'beta')
+    return True
 
 
 async def read(db, background, username, viewer):
-    prepared = enabled()
     query = profile_context_query(username, viewer)
-    if prepared:
-        query = with_summary(query, true())
+    query = with_summary(query, true())
     row = (await db.execute(query)).one_or_none()
     authorize_profile_context(row, viewer)
-    return await resolve(db, background, row, prepared)
+    return await resolve(db, background, row, True)
 
 
 def with_summary(query, include, *, identity_sql='CAST(users.id AS text)'):

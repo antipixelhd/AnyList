@@ -717,20 +717,6 @@ class BackgroundMappingTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue({f'person:nm{index}' for index in range(1,9)}<=keys)
             self.assertNotIn('person:nm9',keys)
 
-    async def test_admin_control_requires_admin_and_returns_compact_status(self):
-        from routers.admin_game_runner import router
-        self.client._transport.app.include_router(router)
-        self.assertEqual((await self.client.get('/admin/game-runner')).status_code,403)
-        async with self.Session() as db:
-            user=await db.get(type(self.user),self.user.id);user.is_admin=True;await db.commit()
-        self.viewer.is_admin=True
-        response=await self.client.patch('/admin/game-runner',json={'enabled':False})
-        self.assertEqual(response.status_code,200,response.text)
-        self.assertEqual(response.json()['state'],'stopped')
-        self.assertEqual(response.json()['categories'],{'1':0,'2':0,'3':0})
-        self.assertNotIn('payload',response.json())
-        self.assertIn('no-store',response.headers['cache-control'])
-
     async def test_cancellation_during_admitted_http_closes_slot_and_removes_ticket(self):
         from core.game_work import _lock_key
         entered=asyncio.Event()

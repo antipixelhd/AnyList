@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-import os
+
 from datetime import timedelta
 from functools import lru_cache
 from typing import NamedTuple
@@ -12,7 +12,6 @@ from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
 
-from core.config import settings
 from core.game_children import has_children
 from core.game_source_cache import session_factory, utcnow
 from core.media_details import game_releases, primary_details, work_details
@@ -172,8 +171,7 @@ def with_overview_editions(query, document, *, clock=None, local_igdb: bool | No
 
 
 def enabled():
-    override = settings.game_detail_read_model
-    return override if override is not None else os.getenv('PREVIEW_SLOT') == 'beta'
+    return True
 
 
 def key(work_id):

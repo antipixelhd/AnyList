@@ -3,12 +3,10 @@
 import asyncio
 from datetime import datetime
 import logging
-import os
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from core.config import settings
 from core.game_source_cache import session_factory
 from core.media_credits import credit_delivery
 from core.media_details import screen_work, work_details
@@ -25,8 +23,7 @@ _TRY_LOCK = text('SELECT pg_try_advisory_xact_lock(:namespace, :id)')
 
 
 def enabled():
-    override = settings.movie_detail_read_model
-    return override if override is not None else os.getenv('PREVIEW_SLOT') == 'beta'
+    return True
 
 
 def movie_key(media_id):

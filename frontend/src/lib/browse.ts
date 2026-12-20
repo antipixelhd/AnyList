@@ -38,6 +38,7 @@ type Payload = {
   cursor?: string | null;
   notice?: string;
   partial?: boolean;
+  facets?: Facets;
   windowed?: boolean;
   window_incomplete?: boolean;
   curation_expanded?: boolean;
@@ -47,7 +48,8 @@ type Section = {
   filters: Record<string, string>;
   results: Item[];
 };
-type SectionsPayload = { sections: Section[]; notice?: string };
+type Facets = {genres: Facet[]; providers: Facet[]; notice?: string};
+type SectionsPayload = { sections: Section[]; notice?: string; facets?: Facets; timeline?: Payload };
 type Facet = { id: number | string; name: string };
 export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   root.dataset.enhanced = "";
@@ -88,7 +90,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   let completedSections: Section[] = initial.sections || [];
   let payload: Payload = initial.payload;
   let displayedCategories = initial.pending ? initial.categories : !sections.hidden;
-  let facets: { genres: Facet[]; providers: Facet[] } = initial.facets;
+  let facets: Facets = initial.facets;
   let storage: Storage | undefined;
   try { storage = window.sessionStorage; } catch { /* Continue with a page-local cache. */ }
   const viewer = document.body.dataset.cacheUser || 'anonymous';
@@ -98,6 +100,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   const facetCache = createBrowseCache<typeof facets>(undefined, BROWSE_FACET_TTL, undefined,
     storage && {storage, name: 'facets', viewer});
   let contextRevision = 0;
+  let preparedTimeline: {path:string; revision:number; at:number} | undefined;
   document.addEventListener('anylist:editor-state', () => { contextRevision++; }, {signal});
   document.addEventListener('anylist:cache-invalidated',()=>{
     contextRevision++;
@@ -147,6 +150,8 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   };
   if (payload.curation_expanded) automaticExpansion.activate(params());
   const categoryMode = (values: URLSearchParams) => !values.has('unfiltered') && isCategoryView(values);
+  const defaultTimeline = (values: URLSearchParams) =>
+    values.get('view') === 'timeline' && !values.has('unfiltered') && !hasBrowseFilters(values) && values.get('sort') !== 'upcoming';
   const viewportTarget = () => Math.min(96, Math.max(24,
     Math.max(3, Math.floor(region.clientWidth / 160)) * (Math.ceil(innerHeight / 260) + 1)));
   const requestPath = (values: URLSearchParams) => {
@@ -482,7 +487,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       root.dataset.browseView = view;
       grid.className = view === 'timeline' ? 'browse-timeline' : 'browse-grid';
       notice.textContent = "";
-      if (typing && cached && values.has('q')) loadingView.finish();
+      if (cached) loadingView.finish();
       else loadingView.show("replace", categoryView, field('view').value==='timeline');
     } else {
       loadingView.show("append", false, field('view').value==='timeline');
@@ -501,9 +506,9 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
               displayedCategories = false;
               payload = { results: rows, has_more: false, page: 1, source: "local" };
               const cards = render(rows);
+              grid.hidden = false;
               loadingView.handoff(cards.map(card => card.querySelector<HTMLElement>('.browse-card-body')!));
               loadingView.finish();
-              grid.hidden = false;
               previewed = true;
             });
         } else await waitForBrowseRequest(debounce, current.signal);
@@ -521,26 +526,34 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
             slot.removeAttribute('data-browse-appeared');
             slot.classList.remove('browse-scroll-reveal');
           });
+          const inheritedPaintedAt = loadingView.paintedAt;
+          sections.hidden=false;
           loadingView.handoff(placeholders);
-          loadingView.finish();sections.hidden=false;
-          sectionTimings = slots.map(trackBrowseSkeleton);
-          response=await readBrowseSections<Section>(path,current.signal,(index,section,message)=>{
+          loadingView.finish();
+          sectionTimings = slots.map(slot => trackBrowseSkeleton(slot, inheritedPaintedAt));
+          response=await readBrowseSections<Section, Payload, Facets>(path,current.signal,(index,section,message)=>{
             sectionPublications.push((async () => {
-              const wait = sectionTimings[index].settle(current.signal);
+              const timing = sectionTimings[index];
+              const wait = timing.settle(current.signal);
               if (wait) await wait;
               if(current.signal.aborted||signal.aborted||request!==current||epoch!==generation)return;
               const container=renderSection(section);
-              handoffBrowseSkeletons(slots[index],container.querySelectorAll<HTMLElement>('.browse-card-body'));
-              slots[index].replaceWith(container);
+              slots[index].after(container);
+              handoffBrowseSkeletons(slots[index],container.querySelectorAll<HTMLElement>('.browse-card-body'),{painted:timing.painted});
+              slots[index].remove();
               if(message)notice.textContent=message;
             })());
           });
           await Promise.all(sectionPublications);
-        }else response=await json(path,{signal:current.signal}) as Payload;
+        }else {
+          const includeFacets = !append && defaultTimeline(values) && !facets.genres.length;
+          response=await json(includeFacets ? path + '&with_facets=true' : path,{signal:current.signal}) as Payload;
+        }
         if (current.signal.aborted || signal.aborted || request !== current) return;
       }
       async function fillViewport(first: Payload, requestValues: URLSearchParams): Promise<Payload> {
-        if (first.windowed) return first;
+        // Publish the first chronological page immediately. Scroll demand owns page two.
+        if (first.windowed || (requestValues.get('view') === 'timeline' && first.results.length)) return first;
         let response = first;
         const merged = new Map(response.results.map(item => [key(item), item]));
         const target = viewportTarget();
@@ -560,7 +573,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         return response;
       }
       if (!append && response && 'results' in response) {
-        response = await fillViewport(response, values);
+        if (!cached) response = await fillViewport(response, values);
         if (!response.window_incomplete) responseCache.set(path, response, !cached);
         if (shouldBroadenSearch(values, response) && automaticExpansion.allowed(values)) {
           const broad = broadSearchParams(values);
@@ -572,6 +585,17 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
           if (!response.window_incomplete) responseCache.set(broadPath, response, !cachedBroad);
           expanded = true;
         }
+      }
+      if ('sections' in response && response.timeline && !cached) {
+        const next = new URLSearchParams(values);
+        next.set('view', 'timeline');
+        // Keep one editable copy under the exact demand path, including the UTC end date.
+        const target = requestPath(next);
+        if (new URLSearchParams(target.split('?')[1]).get('end') === response.sections[1].filters.end) {
+          responseCache.set(target, response.timeline);
+          preparedTimeline = {path:target, revision:contextRevision, at:Date.now()};
+        }
+        delete response.timeline;
       }
       if (!expanded && !('window_incomplete' in response! && response.window_incomplete)) {
         responseCache.set(path, response!, !cached);
@@ -596,20 +620,30 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       displayedCategories = categoryView;
       if ("sections" in response) {
         completedSections=response.sections;
+        void loadFacets(response.facets);
         if(!streamed) {
           renderSections(response.sections);
+          sections.hidden = false;
+          grid.hidden = true;
           loadingView.handoff(sections.querySelectorAll<HTMLElement>('.browse-card-body'));
+          loadingView.finish();
         }
         payload = { results: [], has_more: false, page: 1, source: "" };
       } else {
+        if (!append && defaultTimeline(values) && !facets.genres.length) void loadFacets(response.facets);
         const cards = render(response.results);
+        grid.hidden = false;
+        sections.hidden = true;
         loadingView.handoff(cards.map(card => card.querySelector<HTMLElement>('.browse-card-body')!));
+        loadingView.finish();
         payload = response;
       }
       notice.textContent = response.notice || "";
       const complete=new URLSearchParams(params());complete.set('page','1');
       completedPath=requestPath(complete);
-      if (cached) void refreshViewerContext([...items.values()], current);
+      const justPrepared = preparedTimeline?.path === path && preparedTimeline.revision === contextRevision &&
+        Date.now() - preparedTimeline.at < 60_000;
+      if (cached && !justPrepared) void refreshViewerContext([...items.values()], current);
 
     } catch (cause) {
       await Promise.allSettled(sectionPublications);
@@ -617,6 +651,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       if (wait) await wait;
       if (current.signal.aborted || request !== current || signal.aborted)
         return;
+      if (categoryView || !facets.genres.length) void loadFacets();
       suspended = true;
       error.hidden = false;
       error.querySelector("span")!.textContent = (cause as Error).message;
@@ -684,14 +719,14 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     syncGenres();
     changed();
   }
-  async function loadFacets() {
+  async function loadFacets(included?: Facets) {
     facetRequest?.abort();
     const current = new AbortController();
     facetRequest = current;
     const cacheKey = `${field('type').value}:${field('region').value}:${field('genres').value}`;
     try {
       const cachedFacets = facetCache.get(cacheKey);
-      const result = cachedFacets ?? await json(
+      const result = included ?? cachedFacets ?? await json(
         `browse/facets?${new URLSearchParams({ media_type: field("type").value, region: field("region").value, genres: field("genres").value })}`,
         { signal: current.signal },
       );
@@ -781,7 +816,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         return;
       if (target.name === "region") {
         document.cookie = `${STREAMING_REGION_COOKIE}=manual.${target.value}; Path=/; Max-Age=31536000; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`;
-        void loadFacets();
+        if (!categoryMode(params())) void loadFacets();
       }
       changed(event);
     },
@@ -869,7 +904,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     }
   }
   if (initial.pending) {
-    void loadFacets();
+    if (!categoryMode(params()) && !defaultTimeline(params())) void loadFacets();
     void load();
   } else if (!restored && !displayedCategories && payload.has_more && error.hidden && sentinel.getBoundingClientRect().top < innerHeight + 260) void load(false);
   if (error.hidden === false) suspended = true;
@@ -914,7 +949,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     form.querySelectorAll<HTMLInputElement>('[name=genre]').forEach(input=>input.checked=genres.includes(input.value));
     find('#browse-genres-value').textContent = genreSelectionLabel(field('genres').value, facets.genres);
     searchClear.hidden = !field('q').value;
-    if (oldFacets !== facetSelection()) void loadFacets();
+    if (oldFacets !== facetSelection() && !categoryMode(params())) void loadFacets();
     void load();
   };
   return {applyContext, capture(target:HTMLElement) {

@@ -16,7 +16,7 @@ STRONG_MATCH_SCORE = 35
 async def candidates(term, media_type, api_key, page=1):
     if page > 500:
         return {'results': [], 'page': page, 'total_pages': 500}, []
-    if screen_browse_cache.enabled() and api_key:
+    if api_key:
         return await screen_browse_cache.search_page(term, media_type, page, api_key,
             lambda: load_candidates(term, media_type, api_key, page))
     data, rows, _ = await load_candidates(term, media_type, api_key, page)

@@ -798,8 +798,7 @@ async def game_list_index(username: str, db: DB, viewer: Viewer, response: Respo
     limit: Annotated[int, Query(ge=1, le=10000)] = 10000) -> GameListIndexOut:
     user, _ = await profile_access(db, username, viewer)
     response.headers['Cache-Control'] = 'private, no-store'
-    rows = (await profile_list_read_model.game_members(db, background_tasks, user.id)
-            if profile_list_read_model.enabled() else None)
+    rows = await profile_list_read_model.game_members(db, background_tasks, user.id)
     if rows is None:
         rows = await game_profile_list.index_rows(db, user.id, limit)
     complete = rows is not None and len(rows) <= limit
@@ -833,7 +832,7 @@ async def user_list(username: str, db: DB, viewer: Viewer, response: Response, b
                     include_resident_list: bool = False,
                     offset: Annotated[int, Query(ge=0)] = 0,
                     limit: Annotated[int, Query(ge=1, le=200)] = 50) -> GameListOut:
-    if profile_list_read_model.enabled() and not complete:
+    if not complete:
         from core import game_profile_window
         response.headers['Cache-Control'] = 'private, no-store'
         return await game_profile_window.window(db, username, viewer, status=status, sort=sort, q=q,
@@ -844,8 +843,7 @@ async def user_list(username: str, db: DB, viewer: Viewer, response: Response, b
     window = dict(status=status, sort=sort, genre=genre, year=year, favorites=favorites,
         complete=complete, grouped=grouped, offset=offset, limit=limit)
     # Text search keeps the catalogue's PostgreSQL collation and literal matching rules.
-    members = (await profile_list_read_model.game_members(db, background_tasks, user.id)
-               if profile_list_read_model.enabled() and not q.strip() else None)
+    members = await profile_list_read_model.game_members(db, background_tasks, user.id) if not q.strip() else None
     if members is None:
         ids, summary = await game_profile_list.live_page(db, user.id, q=q, **window)
     else:
@@ -896,29 +894,27 @@ async def following_activity(db: DB, viewer: Reader) -> dict:
 @reader
 async def profile_activity(username: str, db: DB, viewer: Viewer,
                            limit: Annotated[int, Query(ge=1, le=60)] = 12) -> dict:
-    from core import activity_cards, activity_feed, game_activity
+    from core import activity_feed, game_activity
     user, _ = await profile_access(db, username, viewer)
-    if activity_cards.enabled():
-        cards, _ = await activity_feed.read(db, viewer_id=viewer.id, owner_id=user.id,
-                                            screen=False, games=True, limit=limit)
-        if cards is not None:
-            return {'results': cards}
+    cards, _ = await activity_feed.read(db, viewer_id=viewer.id, owner_id=user.id,
+                                        screen=False, games=True, limit=limit)
+    if cards is not None:
+        return {'results': cards}
     return {'results': await game_activity.rows(db, [user.id], limit=limit)}
 
 
 @approved_router.get('/works/{work_id}/social')
 @reader
 async def game_social(work_id: WorkId, db: DB, viewer: Reader) -> dict:
-    from core import activity_cards, activity_feed, game_activity
+    from core import activity_feed, game_activity
     work=await tracking.work(db, work_id)
     people = await game_activity.social_people(db, viewer.id, work_id)
     activities = following = None
-    if activity_cards.enabled():
-        title = ('game', work_id)
-        activities, _ = await activity_feed.read(db, viewer_id=viewer.id, owner_id=viewer.id,
-                                                 screen=False, games=True, title=title, limit=30)
-        following, _ = await activity_feed.read(db, viewer_id=viewer.id,
-                                                screen=False, games=True, title=title, limit=30)
+    title = ('game', work_id)
+    activities, _ = await activity_feed.read(db, viewer_id=viewer.id, owner_id=viewer.id,
+                                             screen=False, games=True, title=title, limit=30)
+    following, _ = await activity_feed.read(db, viewer_id=viewer.id,
+                                            screen=False, games=True, title=title, limit=30)
     if activities is None:
         activities = await game_activity.rows(db, [viewer.id], limit=30, work_id=work_id)
     if following is None:

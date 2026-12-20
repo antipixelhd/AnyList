@@ -1,9 +1,12 @@
 """Shared contributor inputs with no account settings or editor state."""
 
-import os
+import logging
 
 from sqlalchemy import BigInteger, String, and_, case, column, func, literal, or_, select, table, true, tuple_
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by, insert
+from sqlalchemy.exc import SQLAlchemyError
+
+log = logging.getLogger(__name__)
 
 from core import contributor_evidence as evidence
 from core import read_models
@@ -20,7 +23,7 @@ _WORK_KINDS = read_models.Source('screen_contributor_work_kinds', 0)
 
 
 def enabled():
-    return os.getenv('CONTRIBUTOR_DETAIL_READ_MODEL', 'true').lower() != 'false'
+    return True
 
 
 async def studio_inputs(db, entity_id, native, viewer, *, refresh):
@@ -137,8 +140,12 @@ async def credit_facts(db, contributor_ids, *, studio, key, revisions):
         payload = {'works': works}
         if studio:
             payload['contributor_ids'] = contributor_ids
-        await read_models.publish(db, key, revisions, payload)
-        await db.commit()
+        try:
+            await read_models.publish(db, key, revisions, payload)
+            await db.commit()
+        except SQLAlchemyError:
+            log.warning('Failed to publish contributor credit facts', exc_info=True)
+            await db.rollback()
     return works
 
 
