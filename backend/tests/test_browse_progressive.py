@@ -394,3 +394,178 @@ class BrowseStreamDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await fixture.client.get('/tracking/browse/sections?stream=true')).status_code,401)
         finally:
             await fixture.asyncTearDown()
+
+    async def test_local_tmdb_snapshots_hydrate_timeline_seasons_facets_and_oldest_title_browse(self):
+        from datetime import datetime, timedelta, timezone
+        from core import browse_snapshot_cache as snapshots, tmdb
+        from core.browse_series_seasons import attach_ranked_seasons
+        from core.config import settings
+        from core.settings_store import ScreenDiscoverySettings
+        from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
+        from test_statistics_pg import StatisticsDatabaseTests
+
+        fixture = StatisticsDatabaseTests(methodName='runTest')
+        directory = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(discovery, '_snapshots', ReleaseSnapshots(lambda: Path(directory))))
+        self.enterContext(patch.object(tmdb, '_cache', tmdb._TTLCache()))
+        discovery._cache._store.clear()
+        await fixture.asyncSetUp()
+        try:
+            today = date.today().isoformat()
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            future_exp = now + timedelta(days=30)
+            expired_exp = now - timedelta(days=1)
+
+            async with fixture.Session() as db:
+                # Seed mirrored movie + series snapshots and CatalogueEntity rows for local oldest/title Browse.
+                e_old = CatalogueEntity(
+                    kind='movie', name='Alpha Classic', image_url='/alpha.jpg',
+                    attributes={
+                        'release_date': '1979-05-25', 'popularity': 60.0, 'vote_count': 1200,
+                        'vote_average': 8.4, 'runtime': 117, 'adult': False, 'source_active': True,
+                        'genres': [{'id': 28, 'name': 'Action'}, {'id': 878, 'name': 'Science Fiction'}],
+                        'genre_ids': [28, 878], 'original_language': 'en',
+                    },
+                )
+                e_mid = CatalogueEntity(
+                    kind='movie', name='Beta Modern', image_url='/beta.jpg',
+                    attributes={
+                        'release_date': '2024-06-01', 'popularity': 70.0, 'vote_count': 900,
+                        'vote_average': 7.5, 'runtime': 110, 'adult': False, 'source_active': True,
+                        'genres': [{'id': 28, 'name': 'Action'}],
+                        'genre_ids': [28], 'original_language': 'en',
+                    },
+                )
+                e_adult = CatalogueEntity(
+                    kind='movie', name='Aaa Hidden Adult', image_url='/adult.jpg',
+                    attributes={
+                        'release_date': '1970-01-01', 'popularity': 90.0, 'vote_count': 2000,
+                        'vote_average': 8.0, 'runtime': 100, 'adult': True, 'source_active': True,
+                        'genres': [{'id': 28, 'name': 'Action'}], 'genre_ids': [28],
+                    },
+                )
+                e_series = CatalogueEntity(
+                    kind='series', name='Chrono Show', image_url='/show.jpg',
+                    attributes={
+                        'first_air_date': today, 'popularity': 75.0, 'vote_count': 500,
+                        'vote_average': 8.2, 'adult': False, 'source_active': True,
+                        'genres': [{'id': 18, 'name': 'Drama'}], 'genre_ids': [18], 'original_language': 'en',
+                    },
+                )
+                db.add_all([e_old, e_mid, e_adult, e_series])
+                await db.flush()
+                db.add_all([
+                    CatalogueIdentity(entity_id=e_old.id, namespace='tmdb.movie', external_id='880001', source='tmdb'),
+                    CatalogueIdentity(entity_id=e_mid.id, namespace='tmdb.movie', external_id='880002', source='tmdb'),
+                    CatalogueIdentity(entity_id=e_adult.id, namespace='tmdb.movie', external_id='880003', source='tmdb'),
+                    CatalogueIdentity(entity_id=e_series.id, namespace='tmdb.series', external_id='990001', source='tmdb'),
+                    MetadataSnapshot(
+                        provider='tmdb', kind='movie', external_id='880002', entity_id=e_mid.id,
+                        fetched_at=now, expires_at=future_exp,
+                        payload={
+                            'id': 880002, 'title': 'Beta Modern', 'release_date': today,
+                            'status': 'Released', 'adult': False, 'runtime': 110,
+                            'popularity': 10.0, 'vote_count': 900, 'vote_average': 7.5,
+                            'genres': [{'id': 28, 'name': 'Action'}], 'poster_path': '/beta.jpg',
+                            'release_dates': {'results': [{'iso_3166_1': 'DE', 'release_dates': [{'type': 3, 'release_date': f'{today}T00:00:00.000Z'}]}]},
+                            'watch/providers': {'results': {'DE': {'flatrate': [{'provider_id': 8, 'provider_name': 'Netflix'}]}}},
+                        },
+                    ),
+                    MetadataSnapshot(
+                        provider='tmdb', kind='movie', external_id='880004', entity_id=None,
+                        fetched_at=expired_exp, expires_at=expired_exp,
+                        payload={'id': 880004, 'title': 'Expired Snap', 'release_dates': {'results': []}, 'watch/providers': {'results': {}}},
+                    ),
+                    MetadataSnapshot(
+                        provider='tmdb', kind='series', external_id='990001', entity_id=e_series.id,
+                        fetched_at=now, expires_at=future_exp,
+                        payload={
+                            'id': 990001, 'name': 'Chrono Show', 'first_air_date': today,
+                            'status': 'Returning Series', 'adult': False,
+                            'popularity': 75.0, 'vote_count': 500, 'vote_average': 8.2,
+                            'genres': [{'id': 18, 'name': 'Drama'}], 'poster_path': '/show.jpg',
+                            'number_of_seasons': 2,
+                            'seasons': [
+                                {'season_number': 1, 'name': 'Arc One', 'air_date': '2024-01-01'},
+                                {'season_number': 2, 'name': 'Arc Two', 'air_date': today},
+                            ],
+                            'networks': [{'origin_country': 'DE'}],
+                            'watch/providers': {'results': {'DE': {'flatrate': [{'provider_id': 8, 'provider_name': 'Netflix'}]}}},
+                        },
+                    ),
+                ])
+                await db.commit()
+
+            # 1) chronological_discovery uses local MetadataSnapshot for mirrored IDs and remote TMDB only for misses/expired.
+            remote_detail_ids = []
+            async def fake_tmdb_get(url, headers=None, params=None, cache_ttl=None):
+                if '/discover/movie' in url:
+                    return {
+                        'total_pages': 1,
+                        'results': [
+                            {'id': 880002, 'title': 'Beta Modern', 'release_date': today, 'popularity': 70.0, 'vote_count': 900, 'genre_ids': [28]},
+                            {'id': 880004, 'title': 'Expired Snap', 'release_date': today, 'popularity': 70.0, 'vote_count': 500, 'genre_ids': [28]},
+                        ],
+                    }
+                if '/movie/880004' in url:
+                    remote_detail_ids.append(880004)
+                    return {
+                        'id': 880004, 'title': 'Expired Snap', 'release_date': today, 'runtime': 95,
+                        'popularity': 70.0, 'vote_count': 500, 'genres': [{'id': 28, 'name': 'Action'}],
+                        'release_dates': {'results': [{'iso_3166_1': 'DE', 'release_dates': [{'type': 3, 'release_date': f'{today}T00:00:00.000Z'}]}]},
+                        'watch/providers': {'results': {'DE': {'flatrate': [{'provider_id': 8}]}}},
+                    }
+                raise AssertionError(f'Unexpected remote TMDB call: {url}')
+
+            with patch.object(settings, 'local_screen_search_enabled', True), \
+                 patch('db.AsyncSessionLocal', fixture.Session), \
+                 patch('core.tmdb._get', AsyncMock(side_effect=fake_tmdb_get)):
+                _, timeline_rows = await discovery.page(
+                    'movie', 'fixture',
+                    dict(genres=[28], start=None, end=today, status='', provider=None, region='DE', sort='newest', min_popularity=25),
+                    show_anime=True,
+                )
+            self.assertEqual({row['id'] for row in timeline_rows}, {880002, 880004})
+            self.assertEqual(remote_detail_ids, [880004])  # 880002 hydrated locally, 880004 expired -> fetched remotely
+
+            # 2) attach_ranked_seasons hydrates series_season from local MetadataSnapshot with 0 remote TMDB calls.
+            season_rows = [{'id': None, 'tmdb_id': 990001, 'type': 'series', 'title': 'Chrono Show'}]
+            with patch.object(settings, 'local_screen_search_enabled', True), \
+                 patch('core.tmdb.get_show_light', AsyncMock(side_effect=AssertionError('should not hit TMDB'))):
+                async with fixture.Session() as db:
+                    await attach_ranked_seasons(db, season_rows, {}, {}, 'fixture')
+            self.assertEqual(season_rows[0]['series_season'], {'number': 2, 'name': 'Arc Two', 'date': today})
+
+            # 3) provider_options persists durably across in-memory cache clears.
+            with patch.object(settings, 'data_dir', Path(directory)), \
+                 patch.object(snapshots, '_provider_memory', tmdb._TTLCache(8)), \
+                 patch('core.tmdb._get', AsyncMock(return_value={'results': [{'provider_id': 8, 'provider_name': 'Netflix'}]})) as prov_get:
+                first_provs, notice1 = await snapshots.provider_options('movie', 'DE', 'fixture')
+                self.assertEqual(first_provs, [{'id': 8, 'name': 'Netflix'}])
+                self.assertIsNone(notice1)
+                self.assertEqual(prov_get.await_count, 1)
+                snapshots._provider_memory._store.clear()
+                second_provs, notice2 = await snapshots.provider_options('movie', 'DE', 'fixture')
+                self.assertEqual(second_provs, first_provs)
+                self.assertIsNone(notice2)
+                self.assertEqual(prov_get.await_count, 1)
+
+            # 4) Curated oldest/title Browse reads CatalogueEntity locally with 0 TMDB calls and honors multi-genre AND + adult exclusion.
+            policy = ScreenDiscoverySettings(True, True, 'DE', None, None, False, 'fixture', 'fixture')
+            with patch.object(settings, 'local_screen_search_enabled', True), \
+                 patch('core.settings_store.screen_discovery_settings', AsyncMock(return_value=policy)), \
+                 patch('core.tmdb._get', AsyncMock(side_effect=AssertionError('local oldest/title should not call TMDB'))):
+                oldest = (await fixture.client.get('/tracking/browse', params={
+                    'media_type': 'movie', 'sort': 'oldest', 'genres': '28',
+                })).raise_for_status().json()
+                self.assertEqual(oldest['source'], 'local')
+                self.assertEqual([r['tmdb_id'] for r in oldest['results']], [880001, 880002])
+                multi = (await fixture.client.get('/tracking/browse', params={
+                    'media_type': 'movie', 'sort': 'title', 'genres': '28,878',
+                })).raise_for_status().json()
+                self.assertEqual(multi['source'], 'local')
+                self.assertEqual([r['tmdb_id'] for r in multi['results']], [880001])
+        finally:
+            await discovery.close()
+            await tmdb.close()
+            await fixture.asyncTearDown()

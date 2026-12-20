@@ -7,6 +7,7 @@ provider search on native, localized, and alternate titles with zero provider ca
 zero DB writes on read, zero extra DB connections, full anime & adult visibility
 enforcement across both CatalogueEntity and legacy Media, and zero sequential scans.
 """
+from datetime import datetime
 from sqlalchemy import Boolean, Float, Integer, func, or_, select, text
 from sqlalchemy.orm import load_only
 
@@ -169,6 +170,103 @@ async def mirrored_title(db, kind: str, native: int, *, preview=False):
                         or (kind == 'series' and not isinstance(data.get('seasons'), list))):
         return None
     return data
+
+
+_MOVIE_DISCOVERY_SNAPSHOT_FIELDS = (
+    'id', 'title', 'original_title', 'status', 'adult', 'runtime',
+    'popularity', 'vote_count', 'vote_average', 'original_language',
+    'origin_country', 'production_countries', 'poster_path', 'genres',
+    'release_date', 'release_dates', 'watch/providers',
+)
+_SERIES_DISCOVERY_SNAPSHOT_FIELDS = (
+    'id', 'name', 'original_name', 'status', 'adult',
+    'popularity', 'vote_count', 'vote_average', 'original_language',
+    'origin_country', 'production_countries', 'poster_path', 'genres',
+    'first_air_date', 'seasons', 'number_of_seasons',
+    'next_episode_to_air', 'last_episode_to_air', 'networks', 'watch/providers',
+)
+_SERIES_SEASON_SNAPSHOT_FIELDS = (
+    'id', 'first_air_date', 'status', 'number_of_seasons',
+    'seasons', 'last_episode_to_air', 'next_episode_to_air',
+)
+
+
+async def local_tmdb_discovery_snapshots(
+    db,
+    media_type: str,
+    tmdb_ids,
+    *,
+    fresh_since: datetime | None = None,
+) -> dict[int, dict]:
+    """Batch-load compact TMDB discovery/event fields from local MetadataSnapshot rows."""
+    from core.config import settings
+
+    if not settings.local_screen_search_enabled or media_type not in ('movie', 'series'):
+        return {}
+    ids = sorted({int(i) for i in tmdb_ids if isinstance(i, int) and not isinstance(i, bool) and i > 0})
+    if not ids:
+        return {}
+    s = MetadataSnapshot
+    fields = _MOVIE_DISCOVERY_SNAPSHOT_FIELDS if media_type == 'movie' else _SERIES_DISCOVERY_SNAPSHOT_FIELDS
+    projected = func.jsonb_strip_nulls(func.jsonb_build_object(
+        *(arg for key in fields for arg in (text(f"'{key}'"), s.payload[key]))
+    ))
+    clauses = [
+        s.provider == 'tmdb',
+        s.kind == media_type,
+        s.external_id.in_([str(i) for i in ids]),
+        s.payload.is_not(None),
+        or_(s.expires_at.is_(None), s.expires_at > func.timezone('UTC', func.now())),
+    ]
+    if fresh_since is not None:
+        clauses.append(s.fetched_at >= fresh_since)
+    rows = (await db.execute(select(s.external_id, projected).where(*clauses))).all()
+    result = {}
+    for ext_id, data in rows:
+        if not ext_id.isdigit() or not isinstance(data, dict):
+            continue
+        native = int(ext_id)
+        if data.get('id') != native:
+            continue
+        if not isinstance(data.get('watch/providers'), dict):
+            continue
+        if media_type == 'movie' and not isinstance(data.get('release_dates'), dict):
+            continue
+        if media_type == 'series' and not isinstance(data.get('seasons'), list):
+            continue
+        result[native] = data
+    return result
+
+
+async def local_tmdb_season_snapshots(db, tmdb_ids) -> dict[int, dict]:
+    """Batch-load compact TMDB season fields from local MetadataSnapshot rows."""
+    from core.config import settings
+
+    if not settings.local_screen_search_enabled:
+        return {}
+    ids = sorted({int(i) for i in tmdb_ids if isinstance(i, int) and not isinstance(i, bool) and i > 0})
+    if not ids:
+        return {}
+    s = MetadataSnapshot
+    projected = func.jsonb_strip_nulls(func.jsonb_build_object(
+        *(arg for key in _SERIES_SEASON_SNAPSHOT_FIELDS for arg in (text(f"'{key}'"), s.payload[key]))
+    ))
+    rows = (await db.execute(
+        select(s.external_id, projected).where(
+            s.provider == 'tmdb',
+            s.kind == 'series',
+            s.external_id.in_([str(i) for i in ids]),
+            s.payload.is_not(None),
+            or_(s.expires_at.is_(None), s.expires_at > func.timezone('UTC', func.now())),
+        )
+    )).all()
+    result = {}
+    for ext_id, data in rows:
+        if ext_id.isdigit() and isinstance(data, dict):
+            native = int(ext_id)
+            if data.get('id') == native and isinstance(data.get('seasons'), list):
+                result[native] = data
+    return result
 
 
 async def authoritative_catalogue_visibility(db, media_type: str, tmdb_ids: set[int]) -> dict[int, dict]:
@@ -614,3 +712,137 @@ async def local_screen_candidates(
             continue
         items.append(item)
     return items, saturated
+
+
+async def local_screen_browse_candidates(
+    db,
+    media_type: str,
+    *,
+    sort: str,
+    filters: dict,
+    show_anime: bool,
+    offset: int = 0,
+    limit: int = 24,
+) -> tuple[list[dict], int, bool]:
+    """Page curated Movies/Series Browse sorts ('oldest', 'title') directly from local CatalogueEntity."""
+    from core.browse import anime_visible, matches
+    from core.browse_programming import wrestling_program
+
+    if media_type not in ('movie', 'series') or sort not in ('oldest', 'title'):
+        return [], offset, False
+
+    rel_expr = func.coalesce(
+        CatalogueEntity.attributes['release_date'].astext,
+        CatalogueEntity.attributes['first_air_date'].astext,
+    )
+    clauses = [
+        CatalogueEntity.kind == media_type,
+        CatalogueIdentity.namespace == f'tmdb.{media_type}',
+        *_sql_viewer_filter_clauses(
+            kinds=[media_type],
+            min_runtime=filters.get('min_runtime', 0),
+            min_popularity=filters.get('min_popularity', 0.0),
+            min_votes=filters.get('min_votes', 0),
+            min_score=filters.get('min_score', 0.0),
+            start=filters.get('start'),
+            end=filters.get('end'),
+            apply_popularity_floor=True,
+        ),
+    ]
+    # Multi-genre Browse uses AND semantics (every chosen genre must match).
+    for idx, gid in enumerate(g for g in (filters.get('genres') or ()) if isinstance(g, int)):
+        pname = f'req_browse_genre_{idx}'
+        clauses.append(
+            text(
+                f"(EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(catalogue_entities.attributes->'genre_ids', '[]'::jsonb)) gid "
+                f"WHERE gid = :{pname}) "
+                f"OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(catalogue_entities.attributes->'genres', '[]'::jsonb)) gobj "
+                f"WHERE (gobj->>'id') = :{pname}))"
+            ).bindparams(**{pname: str(gid)})
+        )
+    if sort == 'oldest' or filters.get('require_release'):
+        clauses.append(rel_expr.is_not(None))
+        clauses.append(rel_expr != '')
+    if filters.get('require_poster'):
+        clauses.append(CatalogueEntity.image_url.is_not(None))
+        clauses.append(CatalogueEntity.image_url != '')
+
+    stmt = (
+        select(CatalogueEntity, CatalogueIdentity.external_id)
+        .options(load_only(
+            CatalogueEntity.id, CatalogueEntity.name, CatalogueEntity.kind,
+            CatalogueEntity.image_url, CatalogueEntity.attributes,
+        ))
+        .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+        .where(*clauses)
+    )
+    if sort == 'oldest':
+        stmt = stmt.order_by(rel_expr.asc().nullslast(), CatalogueEntity.id.asc())
+    else:
+        stmt = stmt.order_by(func.lower(CatalogueEntity.name).asc(), CatalogueEntity.id.asc())
+
+    predicate = {k: v for k, v in filters.items() if k != 'sort'}
+    items, seen = [], set()
+    consumed = max(0, offset)
+    batch_size = max(limit * 2, 60)
+    exhausted = False
+    for _ in range(4):
+        raw_rows = (await db.execute(stmt.offset(consumed).limit(batch_size + 1))).all()
+        if not raw_rows:
+            exhausted = True
+            break
+        batch = raw_rows[:batch_size]
+        batch_has_more = len(raw_rows) > batch_size
+        for entity, ext_id in batch:
+            consumed += 1
+            if not ext_id.isdigit():
+                continue
+            tid = int(ext_id)
+            if tid in seen:
+                continue
+            attrs = entity.attributes or {}
+            if attrs.get('adult') is True or attrs.get('source_active') is False:
+                continue
+            genre_ids = list(attrs.get('genre_ids') or [])
+            if not genre_ids:
+                genre_ids = [
+                    g['id'] for g in attrs.get('genres') or []
+                    if isinstance(g, dict) and isinstance(g.get('id'), int) and g.get('slug') != 'awards-show'
+                ]
+            item = {
+                'id': tid,
+                'poster_path': entity.image_url,
+                'popularity': float(attrs.get('popularity') or 0.0),
+                'vote_count': int(attrs.get('vote_count') or 0),
+                'vote_average': attrs.get('vote_average'),
+                'genres': attrs.get('genres') or [],
+                'genre_ids': genre_ids,
+                'runtime': attrs.get('runtime'),
+                'original_language': attrs.get('original_language'),
+                'origin_country': _normalize_origin_countries(attrs),
+                'production_countries': _normalize_production_countries(attrs),
+                'adult': False,
+                '_local_catalogue': True,
+            }
+            rel = attrs.get('release_date') or attrs.get('first_air_date')
+            if media_type == 'series':
+                item['name'] = entity.name
+                item['original_name'] = attrs.get('original_title') or attrs.get('original_name') or entity.name
+                item['first_air_date'] = rel
+            else:
+                item['title'] = entity.name
+                item['original_title'] = attrs.get('original_title') or attrs.get('original_name') or entity.name
+                item['release_date'] = rel
+            if wrestling_program(item) or not anime_visible(item, show_anime):
+                continue
+            if not matches(item, media_type=media_type, **predicate):
+                continue
+            seen.add(tid)
+            items.append(item)
+            if len(items) == limit + 1:
+                consumed -= 1  # Keep lookahead item unconsumed for the next page.
+                return items[:limit], consumed, True
+        if not batch_has_more:
+            exhausted = True
+            break
+    return items[:limit], consumed, not exhausted

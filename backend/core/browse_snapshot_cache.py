@@ -71,6 +71,18 @@ def valid_cards(rows, limit):
 
 _memory = tmdb._TTLCache(maxsize=128)
 _files = ReleaseSnapshots(lambda: settings.data_dir / 'browse-snapshots', accept=valid_payload, max_age=TTL)
+PROVIDER_TTL = 24 * 3600
+
+
+def _valid_providers(value):
+    return (isinstance(value, list) and all(
+        isinstance(item, dict) and type(item.get('id')) is int and isinstance(item.get('name'), str)
+        for item in value))
+
+
+_provider_memory = tmdb._TTLCache(maxsize=64)
+_provider_files = ReleaseSnapshots(
+    lambda: settings.data_dir / 'browse-provider-facets', accept=_valid_providers, max_age=PROVIDER_TTL)
 
 
 async def read_saved(key):
@@ -99,11 +111,24 @@ async def save(key, value):
 async def provider_options(media_type, region, key):
     if not key:
         return [], 'A TMDB key is needed to load streaming services.'
+    cache_key = ('providers-v1', media_type, region)
+    cached = _provider_memory.get(cache_key)
+    if cached is not None:
+        return cached, None
+    saved = await _provider_files.read(cache_key)
+    if saved:
+        items, age = saved
+        _provider_memory.set(cache_key, items, PROVIDER_TTL - age)
+        return items, None
     try:
         kind = 'movie' if media_type == 'movie' else 'tv'
         data = await tmdb._get(f"{tmdb.TMDB_BASE}/watch/providers/{kind}",
                                headers=tmdb.get_headers(key), params={'watch_region': region})
-        return [{'id': p['provider_id'], 'name': p['provider_name']} for p in data.get('results', [])], None
+        items = [{'id': p['provider_id'], 'name': p['provider_name']} for p in data.get('results', [])]
+        if items:
+            _provider_memory.set(cache_key, items, PROVIDER_TTL)
+            await _provider_files.write(cache_key, items)
+        return items, None
     except Exception:
         return [], 'Streaming services are temporarily unavailable.'
 

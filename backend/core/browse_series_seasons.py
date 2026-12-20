@@ -122,6 +122,26 @@ async def attach_ranked_seasons(db, rows, local_by_id, remote_by_tmdb, key):
 
     if not pending:
         return
+    from core.config import settings
+    if settings.local_screen_search_enabled and db is not None:
+        from core.screen_local_search import local_tmdb_season_snapshots
+        try:
+            snapshots = await local_tmdb_season_snapshots(db, [row['tmdb_id'] for row, _ in pending])
+        except Exception:
+            snapshots = {}
+        if snapshots:
+            still_pending = []
+            for row, stored in pending:
+                snapshot = snapshots.get(row['tmdb_id'])
+                if snapshot is not None:
+                    context = ranked_season(snapshot, stored, today=today)
+                    if context:
+                        row['series_season'] = context
+                else:
+                    still_pending.append((row, stored))
+            pending = still_pending
+            if not pending:
+                return
     # Optional context never holds a database connection or blocks discovery on
     # a failed provider. Use the same light response cache as title details.
     await db.commit()

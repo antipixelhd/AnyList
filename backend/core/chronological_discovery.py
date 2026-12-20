@@ -8,7 +8,7 @@ The same bounded public task completes the window independently of the viewer.
 """
 import asyncio
 import hashlib
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from core import tmdb
 from core.browse_programming import wrestling_program
@@ -152,8 +152,38 @@ async def _selection(media_type, key, filters, lower, upper, show_anime, term=''
     candidates = pool(batches)
     gate = asyncio.Semaphore(6)
     failed = False
+    local_details = {}
+    local_checked = set()
+
+    async def load_local(items):
+        if not settings.local_screen_search_enabled:
+            return
+        ids = [item['id'] for item in items if item['id'] not in local_checked]
+        if not ids:
+            return
+        local_checked.update(ids)
+        try:
+            from core.screen_local_search import local_tmdb_discovery_snapshots
+            from db import AsyncSessionLocal
+            fresh_since = (
+                datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=2)
+                if upcoming else None
+            )
+            async with AsyncSessionLocal() as db:
+                local_details.update(await local_tmdb_discovery_snapshots(
+                    db, media_type, ids, fresh_since=fresh_since))
+        except Exception:
+            pass  # Fall back to remote TMDB evidence cleanly if local read is unavailable.
+
     async def detail(item):
         nonlocal failed
+        cached = local_details.get(item['id'])
+        if cached is not None:
+            # Keep live /discover popularity/votes alongside local regional/event evidence.
+            return {
+                **cached,
+                **{k: item[k] for k in ('popularity', 'vote_count', 'vote_average') if item.get(k) is not None},
+            }
         async with gate:
             try:
                 raw = await tmdb._get(f'{tmdb.TMDB_BASE}/{kind}/{item["id"]}', headers=tmdb.get_headers(key),
@@ -210,7 +240,9 @@ async def _selection(media_type, key, filters, lower, upper, show_anime, term=''
         if tails is not None:
             # The first six checks overlap the remaining discover pages. Full
             # chronology still waits for the identical complete candidate pool.
-            await hydrate(ordered(candidates.values())[:6])
+            first_six = ordered(candidates.values())[:6]
+            await load_local(first_six)
+            await hydrate(first_six)
             preview()
             following = await tails
             # Keep the original feed/page order: duplicate summaries previously
@@ -222,6 +254,7 @@ async def _selection(media_type, key, filters, lower, upper, show_anime, term=''
             candidates = pool(groups)
             collect(candidates.values())
         remaining = ordered(item for item in candidates.values() if item['id'] not in hydrated)
+        await load_local(remaining)
         for start in range(0, len(remaining), 6):
             await hydrate(remaining[start:start+6])
             preview()
