@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 async def cached_highlights(db, *, key, mdblist_key, show_anime, region='US'):
     """Use the same default shelves without spending quota on a second feed."""
     settings = await result_filters(db, None)
+    from core import browse_snapshot_cache
     specs = browse.section_specs()
     sections = {}
     for kind in ('movie', 'series'):
@@ -48,6 +49,16 @@ async def cached_highlights(db, *, key, mdblist_key, show_anime, region='US'):
                 source='' if prefetched is not None else 'local', prefetched=prefetched,
                 show_anime=show_anime, key=key, mdblist_key=mdblist_key, attach_context=False, **filters)
             sections[kind, sort] = page['results'][:HIGHLIGHT_COUNT]
+            if sort == 'newest':
+                # Persist the complete public timeline page. The request path
+                # adds private list state after this shared read.
+                cache_key = browse_snapshot_cache.identity(media_type=kind, filters={
+                    'term': '', 'media_type': kind, 'page': 1, 'source': '',
+                    'cursor': None, 'event_view': True,
+                    **filters}, show_anime=show_anime, key=key,
+                    mdblist_key=mdblist_key, timeline=True)
+                await browse_snapshot_cache._files.write(cache_key, page)
+                browse_snapshot_cache._memory.set(cache_key, page, browse_snapshot_cache.TTL)
             await db.commit()
     return sections
 

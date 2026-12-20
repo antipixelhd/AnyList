@@ -114,21 +114,6 @@ function setup(){
   // The first panel already passed middleware and owns the current document.
   prepare(first,initial,location.pathname+location.search);tabs.set(initial,first);
   capture();updateNav(initial);
-  // Start one sibling panel when the browser is idle.  A tab switch otherwise
-  // waits for a complete HTML shell and a second Browse request even though
-  // both panels share the same viewer and filters.  The tab's own in-flight
-  // request is retained, so an early click simply joins this warmup.
-  const idleWarm = (window as Window & {requestIdleCallback?: (callback: () => void, options?: {timeout: number}) => number}).requestIdleCallback;
-  const warmSibling = async () => {
-    if (signal.aborted || !predictionAllowed()) return;
-    const next = [...nav.querySelectorAll<HTMLAnchorElement>('[data-browse-type]')]
-      .map(link => link.dataset.browseType as BrowseTab)
-      .find(tab => tab && tab !== active && !tabs.peek(tab));
-    if (!next) return;
-    await tabs.get(next).catch(() => {});
-  };
-  if (idleWarm) idleWarm(() => { void warmSibling(); }, {timeout: 2000});
-  else setTimeout(() => { void warmSibling(); }, 1200);
   if(document.body.dataset.returnView&&!restoring&&!location.hash&&first.dataset.returnScroll){
     window.scrollTo(0,Number(first.dataset.returnScroll)||0);
   }
@@ -176,8 +161,6 @@ function setup(){
       window.scrollTo(0,positions.get(tab)||0);
       posterMotion.get(root)?.replayVisible();
       root.dispatchEvent(new Event('anylist:browse-active'));
-      if (idleWarm) idleWarm(() => { void warmSibling(); }, {timeout: 2000});
-      else setTimeout(() => { void warmSibling(); }, 1200);
     };
     const ready=tabs.peek(tab);if(ready){activate(ready);return;}
     // Keep real content in place until the destination's own shell/skeleton is ready.

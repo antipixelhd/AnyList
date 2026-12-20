@@ -5,7 +5,7 @@ export async function readBrowseSections<T>(path:string, signal:AbortSignal,
   if(!response.ok||!response.body)throw new Error('Unable to load titles. Try again.');
   const reader=response.body.getReader(), decoder=new TextDecoder();
   const sections=new Map<number,T>();
-  let pending='', notice:string|undefined;
+  let pending='', notice:string|undefined, facets:any;
   const consume=(line:string)=>{
     if(!line.trim())return;
     if(signal.aborted)throw new DOMException('Aborted','AbortError');
@@ -14,6 +14,7 @@ export async function readBrowseSections<T>(path:string, signal:AbortSignal,
     if(!Number.isInteger(update.index)||update.index<0||update.index>3||!update.section||sections.has(update.index))throw new Error('Invalid Browse response.');
     sections.set(update.index,update.section);
     notice ||= update.notice;
+    if (update.facets) facets = update.facets;
     paint(update.index,update.section,update.notice);
   };
   try{
@@ -27,7 +28,7 @@ export async function readBrowseSections<T>(path:string, signal:AbortSignal,
     }
     consume(pending);
     if(sections.size!==4)throw new Error('Incomplete Browse response. Try again.');
-    return {sections:[0,1,2,3].map(index=>sections.get(index)!),notice};
+    return {sections:[0,1,2,3].map(index=>sections.get(index)!),notice,facets};
   }finally{
     await reader.cancel().catch(()=>{});
     reader.releaseLock();

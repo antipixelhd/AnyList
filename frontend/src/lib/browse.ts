@@ -119,7 +119,6 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   let loading = false,
     suspended = false;
   let generation = 0;
-  let timelineWarmupScheduled = false;
   const paginationDemand = createBrowsePaginationDemand(scrollY);
   const titleKey = (item: Item) => `${item.type}:${item.tmdb_id || item.id}`;
   const key = (item: Item) => item.release_event || titleKey(item);
@@ -159,21 +158,6 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       request.set('window_target', String(viewportTarget()));
     }
     return `browse?${request}`;
-  };
-  const scheduleTimelineWarmup = () => {
-    if (timelineWarmupScheduled || field('view').value === 'timeline' || signal.aborted || !predictionAllowed()) return;
-    timelineWarmupScheduled = true;
-    const warm = () => {
-      if (signal.aborted || !browsePanelActive(root) || field('view').value === 'timeline') return;
-      const values = params();
-      values.set('view', 'timeline');
-      values.set('page', '1');
-      const path = requestPath(values);
-      if (!responseCache.get(path) && !prediction.has(path)) prediction.prefetch(path);
-    };
-    const idle = (window as Window & {requestIdleCallback?: (callback: () => void, options?: {timeout: number}) => number}).requestIdleCallback;
-    if (idle) idle(warm, {timeout: 1500});
-    else setTimeout(warm, 900);
   };
   const initialValues = params();
   initialValues.set('page', '1');
@@ -551,6 +535,11 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
               if(message)notice.textContent=message;
             })());
           });
+          const streamedFacets = (response as SectionsPayload & {facets?: typeof facets}).facets;
+          if (streamedFacets) {
+            facets = streamedFacets;
+            facetCache.set(`${field('type').value}:${field('region').value}:${field('genres').value}`, facets);
+          }
           await Promise.all(sectionPublications);
         }else response=await json(path,{signal:current.signal}) as Payload;
         if (current.signal.aborted || signal.aborted || request !== current) return;
@@ -662,7 +651,6 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         sections.hidden = !displayedCategories;
         region.setAttribute("aria-busy", "false");
         updateFooter();
-        if (!append && categoryView && error.hidden) scheduleTimelineWarmup();
       }
     }
   }
@@ -886,7 +874,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     }
   }
   if (initial.pending) {
-    void loadFacets();
+    if (!categoryMode(params())) void loadFacets();
     void load();
   } else if (!restored && !displayedCategories && payload.has_more && error.hidden && sentinel.getBoundingClientRect().top < innerHeight + 260) void load(false);
   if (error.hidden === false) suspended = true;
