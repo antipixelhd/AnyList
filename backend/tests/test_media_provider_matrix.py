@@ -12,6 +12,8 @@ os.environ.setdefault("SECRET_KEY", "local-tests-only")
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://127.0.0.1:1/anylist_test")
 
 import test_tracking_api as fixture
+from routers import webhooks
+from core import watch_delivery
 from routers.history import router as history_router
 from core import (
     server_sync,
@@ -126,7 +128,10 @@ class ProviderReadback(MatrixCase, unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
+        self.app.include_router(webhooks.router, prefix="/webhooks")
         self.remote = Remotes()
+        self.enterContext(patch.object(arvio, "refresh_session", AsyncMock(return_value=arvio.ArvioSession("fixture", "fixture", 3600))))
+        self.enterContext(patch("core.tmdb.find_by_external_id", AsyncMock(return_value={"movie_results": [{"id": TMDB}]})))
         client = httpx.AsyncClient
         transport = httpx.MockTransport(self.remote.request)
         self.enterContext(patch.object(httpx, "AsyncClient", lambda **kw: client(transport=transport, **kw)))
@@ -163,6 +168,122 @@ class ProviderReadback(MatrixCase, unittest.IsolatedAsyncioTestCase):
         self.settings.bingebase_webhook_url = "https://bingebase.test/webhook"
         self.settings.bingebase_push_watched = True
         await self.db.commit()
+
+    async def check_playback(self, seconds, watches=0):
+        scope = dict(user_id=self.uid, media_id=self.movie.id)
+        positions = await self.db.scalars(select(PlaybackProgress.progress_seconds).filter_by(**scope))
+        self.assertEqual(positions.all(), [] if seconds is None else [seconds])
+        await self.check_continue_watching(seconds)
+        events = (await self.db.execute(select(WatchEvent.id, WatchEvent.watched_at, WatchEvent.provisional,
+            WatchEvent.completed).filter_by(**scope))).all()
+        self.assertEqual([event.completed for event in events], [True] * watches)
+        if watches:
+            return events[0]
+
+    def seed_resume(self):
+        self.remote.plex["viewOffset"] = 300000
+        self.remote.jellyfin["UserData"]["PlaybackPositionTicks"] = 3000000000
+        self.remote.items[IMDB] = {
+            "_id": IMDB, "type": "movie", "name": self.movie.title, "_mtime": "2025-01-02T03:04:05Z",
+            "state": {"timeOffset": 300000, "duration": 1200000, "lastWatched": 1735787045000},
+        }
+        self.remote.nuvio["watch_progress"] = [dict(content_id=IMDB, content_type="movie",
+            title=self.movie.title, position=300000, duration=1200000, progress_key=IMDB,
+            last_watched=1735787045000, updated_at="2025-01-02T03:04:05Z")]
+
+    async def check_pull_toggle(self, provider):
+        source = await self.connect(provider, sync_playback=False, sync_watched=True)
+        self.seed_resume()
+        await self.pull(source)
+        await self.check_playback(None)
+        source.sync_playback = True
+        if provider == "stremio":
+            self.remote.items[IMDB]["_mtime"] = "2027-01-03T03:04:05Z"
+            self.remote.items[IMDB]["state"]["lastWatched"] = 1798945445000
+        await self.db.commit()
+        await self.pull(source)
+        await self.check_playback(300)
+
+    async def test_plex_pull_toggle(self):
+        await self.check_pull_toggle("plex")
+
+    async def test_jellyfin_pull_toggle(self):
+        await self.check_pull_toggle("jellyfin")
+
+    async def test_arvio_pull_toggle(self):
+        await self.check_pull_toggle("arvio")
+
+    async def test_nuvio_pull_toggle(self):
+        await self.check_pull_toggle("nuvio")
+
+    async def test_stremio_pull_toggle(self):
+        await self.check_pull_toggle("stremio")
+
+    async def webhook(self, conn, event, seconds=0, **extra):
+        response = await self.client.post(f"/webhooks/jellyfin/{conn.id}", params={"api_key": self.owner.api_key},
+            json=dict(NotificationType=event, ItemType="Movie", ItemId="41", Provider_tmdb=str(TMDB),
+                Name=self.movie.title, RunTimeTicks=12000000000, PlaybackPositionTicks=seconds * 10000000, **extra))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "ok")
+
+    async def test_jellyfin_disabled_progress_and_partial_stop(self):
+        conn = await self.connect("jellyfin", sync_playback=False, sync_watched=True)
+        await self.webhook(conn, "PlaybackProgress", 300)
+        await self.check_playback(None)
+        await self.webhook(conn, "PlaybackStop", 300)
+        await self.check_playback(None)
+        await self.webhook(conn, "PlaybackStop", PlayedToCompletion=True)
+        await self.check_playback(None, 1)
+
+    async def test_jellyfin_webhook_then_scheduled_pull(self):
+        conn = await self.connect("jellyfin")
+        data = self.remote.jellyfin["UserData"]
+        data["PlaybackPositionTicks"] = 3000000000
+        await self.webhook(conn, "PlaybackProgress", 300)
+        await self.check_playback(300)
+        await self.pull(conn)
+        await self.check_playback(300)
+        with patch.object(webhooks.scrobble_delivery, "forward", AsyncMock()) as forward:
+            await self.webhook(conn, "PlaybackStop", 1080)
+            forward.assert_awaited_once()
+            self.assertEqual(forward.await_args.args[2:], ("stop", 0.9))
+        event = await self.check_playback(None, 1)
+        self.assertTrue(event.provisional)
+        authoritative = event.watched_at
+        data.update(Played=True, PlayCount=1, LastPlayedDate=authoritative.isoformat()+"Z")
+        for _ in range(2):
+            await self.pull(conn)
+            confirmed = await self.check_playback(None, 1)
+            self.assertEqual((confirmed.id, confirmed.provisional), (event.id, False))
+        self.assertEqual(self.remote.playback_writes, [])
+
+    async def map_files(self, *connections):
+        collection = Collection(user_id=self.uid, media_id=self.movie.id)
+        self.db.add(collection)
+        await self.db.flush()
+        for conn in connections:
+            self.db.add(CollectionFile(collection_id=collection.id, connection_id=conn.id,
+                source=CollectionSource(conn.type), source_id="41" if conn.type=="jellyfin" else "31"))
+        await self.db.commit()
+
+    async def test_jellyfin_push_echo_and_unwatch(self):
+        conn = await self.connect("jellyfin")
+        peer = await self.connect("plex")
+        await self.map_files(conn, peer)
+        self.db.add(WatchEvent(user_id=self.uid, media_id=self.movie.id, completed=True, watched_at=datetime(2025,1,1)))
+        await self.db.commit()
+        with patch.object(webhooks.scrobble_delivery, "forward", AsyncMock()) as forward:
+            await watch_delivery.push_watch_state(self.db, self.uid, [self.movie.id], watched=True, exclude_connection_id=peer.id)
+            self.assertTrue(self.remote.jellyfin["UserData"]["Played"])
+            await self.webhook(conn, "UserDataSaved", SaveReason="TogglePlayed", Played=True)
+            await self.check_playback(None, 1)
+            forward.assert_not_awaited()
+        self.remote.plex["viewCount"] = 1
+        self.remote.playback_writes.clear()
+        await self.webhook(conn, "UserDataSaved", SaveReason="TogglePlayed", Played=False)
+        await self.check_playback(None)
+        self.assertEqual(self.remote.plex["viewCount"], 0)
+        self.assertEqual(self.remote.playback_writes, [("plex", "/:/unscrobble")])
 
     async def test_stremio_library_and_resume_pull(self):
         source = await self.connect("stremio", sync_collection=True)

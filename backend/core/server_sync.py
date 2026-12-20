@@ -1334,6 +1334,18 @@ async def sync_items(
                         # once the server later reports it - only a record that's
                         # ALREADY completed counts as nothing new to do here.
                         needs_completion = watch_state["completed"] and media_id_for_watch not in existing_completed
+                        # A completion webhook may have inserted a provisional
+                        # event before the scheduled provider pull supplied its
+                        # authoritative play date. Reconcile that row in place.
+                        if watch_state["completed"] and watch_state["last_played"] is not None:
+                            provisional = (await db.execute(select(WatchEvent).where(
+                                WatchEvent.user_id == user_id, WatchEvent.media_id == media_id_for_watch,
+                                WatchEvent.completed.is_(True), WatchEvent.provisional.is_(True),
+                            ).order_by(WatchEvent.watched_at.desc()).limit(1))).scalar_one_or_none()
+                            if provisional is not None:
+                                provisional.watched_at = watch_state["last_played"]
+                                provisional.provisional = False
+                                continue
                         if not already_recorded or rewatch_eligible or needs_completion:
                             # Keep the estimate replaceable if a later pull
                             # supplies the server's actual play date.
