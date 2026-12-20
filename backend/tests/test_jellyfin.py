@@ -1,13 +1,30 @@
 import json
 import unittest
+from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from core import jellyfin
+from core import emby, jellyfin
 
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
+
+
+class PlayedDateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_each_server_receives_its_own_utc_format(self):
+        requests = []
+
+        def capture(request):
+            requests.append(request.url.params.get("DatePlayed"))
+            return httpx.Response(200)
+
+        async with _REAL_ASYNC_CLIENT(transport=httpx.MockTransport(capture)) as client:
+            for adapter in (emby, jellyfin):
+                for date in (datetime(2025, 1, 2, 3, 4, 5), None):
+                    self.assertTrue(await adapter.mark_watched(
+                        "https://server.test", "fixture", "viewer", "movie", client, date))
+        self.assertEqual(requests, ["20250102030405", None, "2025-01-02T03:04:05Z", None])
 
 
 class JellyfinEpisodeQueryTests(unittest.IsolatedAsyncioTestCase):

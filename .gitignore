@@ -93,8 +93,10 @@ test.py
 
 # --- Planning files ---
 docs/*
+!docs/media-provider-testing.md
 !docs/games-implementation-checklists/
 docs/tvdb-first-class-plan.md
 
 # Local working copies and verification artifacts
+/ci-results/media-provider-*.json
 /tmp/
