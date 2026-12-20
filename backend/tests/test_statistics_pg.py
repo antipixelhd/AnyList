@@ -105,8 +105,10 @@ class StatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
             with Operations.context(MigrationContext.configure(conn)):
                 for name in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation',
                              'mt116_movie_list_read_model', 'mt117_profile_list_inputs',
-                             'mt148_read_model_push_all', 'mt150_read_model_field_scopes'):
+                             'mt118_profile_placement_sources', 'mt148_read_model_push_all',
+                             'mt134_movie_list_facts', 'mt150_read_model_field_scopes'):
                     importlib.import_module('migrations.versions.' + name).upgrade()
+                importlib.import_module('migrations.versions.mt118_profile_placement_sources').activate_capture()
 
         async with self.engine.begin() as conn:
             await conn.run_sync(migrate)

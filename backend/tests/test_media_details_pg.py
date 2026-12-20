@@ -174,7 +174,10 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
             with Operations.context(MigrationContext.configure(conn)):
                 for name in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation',
                              'mt109_movie_detail_sources', 'mt110_series_detail_sources',
-                             'mt127_series_release_sources', 'mt150_read_model_field_scopes'):
+                             'mt127_series_release_sources', 'mt111_game_detail_sources',
+                             'mt112_game_detail_dlc', 'mt113_game_dlc_cards',
+                             'mt114_related_detail_sources', 'mt115_related_vote_sources',
+                             'mt150_read_model_field_scopes'):
                     importlib.import_module('migrations.versions.' + name).upgrade()
 
         async with self.engine.begin() as conn:
@@ -696,19 +699,7 @@ class MediaDetailsTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await work_details(db,book))['relations'][0]['reverse'])
 
     async def install_related_read_model(self, *, game=False):
-        names = []
-        if game:
-            names += ['mt111_game_detail_sources', 'mt112_game_detail_dlc', 'mt113_game_dlc_cards']
-        names += ['mt114_related_detail_sources', 'mt115_related_vote_sources',
-                  'mt150_read_model_field_scopes']
-
-        def migrate(conn):
-            with Operations.context(MigrationContext.configure(conn)):
-                for name in names:
-                    importlib.import_module('migrations.versions.' + name).upgrade()
-
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
+        return None
 
     async def test_prepared_screen_relations_apply_current_policy_and_new_local_bindings(self):
         from core import related_read_model

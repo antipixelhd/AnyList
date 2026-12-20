@@ -1917,9 +1917,13 @@ async def read_title_seasons(db, media_id, viewer, background_tasks, revision, *
         if season_inputs is None:
             # Reload all catalogue inputs in one snapshot before mixing live
             # positions with season documents and any missing live episode rows.
+            from sqlalchemy.exc import InvalidRequestError
+
             await db.commit()
-            if not db.in_transaction() and getattr(getattr(db.bind, 'dialect', None), 'name', None) == 'postgresql':
+            try:
                 await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+            except InvalidRequestError:
+                pass
             await catalog_access(db, viewer)
             media, _ = await _season_parent(db, media_id, prepared=True)
             if complete(media):
