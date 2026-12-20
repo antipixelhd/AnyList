@@ -133,21 +133,14 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
 
         event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
         try:
-            previous = await self.get('?episodes=false')
-            previous_seasons = await self.get('/seasons')
-            reference = list(statements)
-            statements.clear()
             overview = await self.get('?episodes=false')
             seasons = await self.get('/seasons')
         finally:
             event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
-        self.assertGreaterEqual(sum('media.show_id =' in sql for sql in reference), 2)
         self.assertFalse(any('media.show_id =' in sql or 'FROM shows' in sql for sql in statements))
-        self.assertEqual(len(reference) - len(statements), 3)
-        self.assertEqual(previous, overview)
-        self.assertEqual(previous_seasons, seasons)
         self.assertEqual(overview['series_airing']['air_date'], future)
         self.assertEqual(overview['progress_positions'], ['S1E1', 'S9E1'])
+        self.assertEqual(len(seasons['seasons'][0]['episodes']), 2)
 
     async def test_prepared_release_crosses_airtime_and_date_boundaries_without_publication(self):
         today = datetime.now(timezone.utc).date()

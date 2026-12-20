@@ -1797,7 +1797,6 @@ async def catalog_preview(
 @router.post("/catalog/{media_type}/{tmdb_id}")
 async def import_catalog_title(media_type: Literal['movie','series'], tmdb_id: Annotated[int, Path(gt=0, le=2147483647)], db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from httpx import HTTPStatusError
-    from core import tmdb
     from core.enrichment import create_media_safely, enrich_media
     from core.screen_local_search import mirrored_title
     await catalog_access(db, viewer)
@@ -1807,22 +1806,18 @@ async def import_catalog_title(media_type: Literal['movie','series'], tmdb_id: A
         raw = await mirrored_title(db, media_type, tmdb_id)
         if raw is None and not key:
             raise HTTPException(409, 'A TMDB key is required to load this title')
-        if raw is None:
-            try:
-                raw = await (tmdb.get_movie if media_type == 'movie' else tmdb.get_show)(tmdb_id, api_key=key)
-            except HTTPStatusError as error:
-                if error.response.status_code == 404:
-                    raise HTTPException(404, 'This title is no longer available on TMDB.') from None
-                raise HTTPException(502, 'Unable to load title metadata; try again later') from None
-            except Exception:
-                raise HTTPException(502, 'Unable to load title metadata; try again later') from None
         try:
             media, created = await create_media_safely(db, tmdb_id, MediaType(media_type), title='')
             if created:
-                await enrich_media(media, api_key=key, **({'mirrored_data': raw} if raw else {}))
+                await enrich_media(media, api_key=key, raise_not_found=True, **({'mirrored_data': raw} if raw else {}))
             if not media.title:
                 raise ValueError('No title returned')
             await db.commit()
+        except HTTPStatusError as error:
+            await db.rollback()
+            if error.response.status_code == 404:
+                raise HTTPException(404, 'This title is no longer available on TMDB.') from None
+            raise HTTPException(502, 'Unable to load title metadata; try again later') from None
         except Exception:
             await db.rollback()
             raise HTTPException(502, 'Unable to load title metadata; try again later')
@@ -1923,7 +1918,8 @@ async def read_title_seasons(db, media_id, viewer, background_tasks, revision, *
             # Reload all catalogue inputs in one snapshot before mixing live
             # positions with season documents and any missing live episode rows.
             await db.commit()
-            await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+            if not db.in_transaction() and getattr(getattr(db.bind, 'dialect', None), 'name', None) == 'postgresql':
+                await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
             await catalog_access(db, viewer)
             media, _ = await _season_parent(db, media_id, prepared=True)
             if complete(media):
