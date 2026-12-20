@@ -27,6 +27,11 @@ class Remotes:
         self.writes = []
         self.unexpected = []
         self.nuvio = defaultdict(list)
+        # Keep each Nuvio profile's state independent.  Profile 1 remains the
+        # default fixture used by the existing matrix, while overlap tests can
+        # exercise a second profile backed by the same Jellyfin account.
+        self.nuvio_profiles = {1: self.nuvio, 2: defaultdict(list)}
+        self.profile_writes = []
         self.blobs = {}
         self.ignore_put = False
 
@@ -38,22 +43,32 @@ class Remotes:
     async def rpc(self, client, url, access, method, payload=None):
         payload = payload or {}
         if method == "sync_pull_profiles":
-            return [{"profile_index": 1, "profile_name": "Fixture"}]
-        if payload["p_profile_id"] != 1:
+            return [
+                {"profile_index": 1, "profile_name": "Fixture"},
+                {"profile_index": 2, "profile_name": "Jellyfin-backed Fixture"},
+            ]
+        profile_id = int(payload["p_profile_id"])
+        if profile_id not in (1, 2):
             raise ValueError("Wrong Nuvio profile")
+        state = self.nuvio_profiles[profile_id]
+        if method.startswith(("sync_push_", "sync_delete_")):
+            self.profile_writes.append(profile_id)
+        if method == "sync_delete_watch_progress":
+            state["watch_progress"] = [r for r in state["watch_progress"] if r["progress_key"] not in payload["p_keys"]]
+            return []
         if method == "sync_pull_profile_settings_blob":
-            blob = self.blobs.get(payload["p_platform"])
+            blob = self.blobs.get((profile_id, payload["p_platform"]))
             return [{"settings_json": deepcopy(blob)}] if blob else []
         if method == "sync_push_profile_settings_blob":
-            self.blobs[payload["p_platform"]] = deepcopy(payload["p_settings_json"])
+            self.blobs[profile_id, payload["p_platform"]] = deepcopy(payload["p_settings_json"])
             return []
         for feature in ("watch_progress", "library", "watched_items"):
             if method == "sync_pull_" + feature:
-                return deepcopy(self.nuvio[feature])
+                return deepcopy(state[feature])
             if method == "sync_push_" + feature:
                 self.playback_writes.append(("nuvio", feature))
                 field = "p_entries" if feature == "watch_progress" else "p_items"
-                self.nuvio[feature] = deepcopy(payload[field])
+                state[feature] = deepcopy(payload[field])
                 return []
         self.unexpected.append(method)
         raise ValueError(method)

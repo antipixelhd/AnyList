@@ -2626,6 +2626,7 @@ async def _apply_nuvio_watch_history(
     include_unknown_dates: bool = False,
     dedupe_by_media_id_only: bool = False,
     episode_state_only: bool = False,
+    sync_playback: bool = False,
 ) -> set[int]:
     # Only movies are "standalone" watch targets. A show-level row (no
     # season/episode) is a rollup of its episodes and is skipped below, so it
@@ -2752,6 +2753,22 @@ async def _apply_nuvio_watch_history(
         # caught, or it'd create a second WatchEvent for it in one sync run.
         existing_by_media.setdefault(media.id, []).append(event.watched_at)
         added_media_ids.add(media.id)
+    # A watched-only delta can arrive without a final progress row. Clear
+    # only resumes covered by a dated completion, preserving later rewatches.
+    if sync_playback and new_events:
+        await db.flush()
+        ids = list(added_media_ids)
+        for offset in range(0, len(ids), _MAX_IN_PARAMS):
+            await db.execute(delete(PlaybackProgress).where(
+                PlaybackProgress.user_id == user_id,
+                PlaybackProgress.media_id.in_(ids[offset:offset + _MAX_IN_PARAMS]),
+                select(WatchEvent.id).where(
+                    WatchEvent.user_id == user_id, WatchEvent.completed.is_(True),
+                    WatchEvent.media_id == PlaybackProgress.media_id,
+                    WatchEvent.watched_at >= PlaybackProgress.updated_at,
+                    WatchEvent.date_inferred.is_(False),
+                ).exists(),
+            ).execution_options(synchronize_session=False))
     await db.commit()
     for event in new_events:
         await record_rewatch_progress(db, user_id, event.media_id, event.id)
@@ -2842,6 +2859,18 @@ async def _apply_nuvio_progress(
     )
     existing = {progress.media_id: progress for progress in existing_rows}
 
+    # Completion removes the resume row and its clock. A slower stream
+    # provider may still return the old position, even on an approved pull.
+    completed_at = {}
+    ids = list(media_ids)
+    for offset in range(0, len(ids), _MAX_IN_PARAMS):
+        completed_at.update((await db.execute(
+            select(WatchEvent.media_id, func.max(WatchEvent.watched_at)).where(
+                WatchEvent.user_id == user_id, WatchEvent.completed.is_(True),
+                WatchEvent.media_id.in_(ids[offset:offset + _MAX_IN_PARAMS]),
+            ).group_by(WatchEvent.media_id)
+        )).all())
+
     for row, media in media_rows:
         if baseline:
             key = (str(row.get('content_id')), row.get('season'), row.get('episode'))
@@ -2871,6 +2900,9 @@ async def _apply_nuvio_progress(
             if provider_at and progress.updated_at and provider_at <= progress.updated_at:
                 continue
         if 0.05 <= progress_percent < 0.90:
+            finished = completed_at.get(media.id)
+            if finished and (not provider_at or provider_at <= finished):
+                continue
             updated_at = provider_at or datetime.utcnow()
             if progress:
                 progress.progress_percent = progress_percent
@@ -3191,6 +3223,7 @@ async def _run_nuvio_sync(
                         show_map,
                         tmdb_ids,
                         include_unknown_dates=True,
+                        sync_playback=conn.sync_playback,
                         episode_state_only=not full_resync,
                     )
                 )
@@ -3805,6 +3838,7 @@ async def _run_stremio_sync(
                         show_map,
                         tmdb_ids,
                         include_unknown_dates=True,
+                        sync_playback=conn.sync_playback,
                         dedupe_by_media_id_only=True,
                     )
                 )

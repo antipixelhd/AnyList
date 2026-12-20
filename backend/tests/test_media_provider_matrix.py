@@ -296,6 +296,68 @@ class ProviderReadback(MatrixCase, unittest.IsolatedAsyncioTestCase):
         await self.pull(source)
         await self.check_playback(None, 1)
 
+    async def overlap_connections(self):
+        direct = await self.connect("jellyfin")
+        await self.map_files(direct)
+        # An independently connected pull-only profile must receive no writes.
+        empty = await self.connect("nuvio", server_user_id="1", push_collection=False,
+                                   push_watched=False, push_playback=False, push_favorites=False)
+        backed = await self.connect("nuvio", server_user_id="2")
+        await self.pull(empty)
+        self.seed_resume()
+        profile = self.remote.nuvio_profiles[2]
+        profile["watch_progress"] = self.remote.nuvio.pop("watch_progress")
+        self.remote.jellyfin["UserData"]["PlaybackPositionTicks"] = 0
+        return direct, backed, empty, profile
+
+    async def check_empty_profile(self, empty):
+        await self.pull(empty)
+        self.assertNotIn(1, self.remote.profile_writes)
+        self.assertFalse(any(self.remote.nuvio.values()))
+        await self.check_playback(None, 1)
+
+    async def test_nuvio_jellyfin_backed_overlap_with_direct_jellyfin_and_profile_isolation(self):
+        direct, backed, empty, profile = await self.overlap_connections()
+        stale = profile["watch_progress"]
+        data = self.remote.jellyfin["UserData"]
+        data.update(PlaybackPositionTicks=3000000000)
+        await self.pull(direct)
+        await self.check_playback(300)
+        data.update(Played=True, PlayCount=1, PlaybackPositionTicks=0, LastPlayedDate="2025-01-02T03:20:00Z")
+        await self.pull(direct)
+        event = await self.check_playback(None, 1)
+        profile.update(watch_progress=stale, watched_items=[])
+        before = list(self.remote.playback_writes)
+        await self.pull(backed)
+        self.assertEqual(await self.check_playback(None, 1), event)
+        self.assertEqual(self.remote.playback_writes, before)
+        await self.check_empty_profile(empty)
+
+    async def test_nuvio_completion_propagates_once_to_direct_jellyfin(self):
+        direct, backed, empty, profile = await self.overlap_connections()
+        self.db.add(TrackedEntry(user_id=self.uid, media_id=self.movie.id, status="watching",
+                                 status_changed_at=datetime(2020, 1, 1)))
+        await self.db.commit()
+        await self.pull(backed)
+        await self.check_playback(300)
+        data = self.remote.jellyfin["UserData"]
+        self.assertEqual(data["PlaybackPositionTicks"], 3000000000)
+        await self.pull(direct)
+        await self.check_playback(300)
+        profile.update(watch_progress=[], watched_items=[dict(
+            content_id=IMDB, content_type="movie", title=self.movie.title, watched_at=1735788000000)])
+        await self.pull(backed)
+        self.assertTrue(data["Played"])
+        self.assertEqual(self.remote.playback_writes, [
+            ("jellyfin", "/UserItems/41/UserData"), ("jellyfin", "/Users/1/PlayedItems/41")])
+        event = await self.check_playback(None, 1)
+        before = list(self.remote.playback_writes)
+        await self.pull(direct)
+        await self.pull(backed)
+        self.assertEqual(await self.check_playback(None, 1), event)
+        self.assertEqual(self.remote.playback_writes, before)
+        await self.check_empty_profile(empty)
+
     async def test_jellyfin_webhook_then_scheduled_pull(self):
         conn = await self.connect("jellyfin")
         data = self.remote.jellyfin["UserData"]

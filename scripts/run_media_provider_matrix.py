@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import os
 import secrets
 import subprocess
@@ -9,11 +10,12 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend"
+REPO_ROOT = BACKEND.parent
 PROVIDERS = {
     "jellyfin": "jellyfin media_browser_sync",
     "plex": "plex plex_login plex_watchlist",
@@ -88,7 +90,11 @@ def disposable_database():
             raise RuntimeError("The disposable PostgreSQL instance did not start")
         yield f"postgresql+asyncpg://postgres:{password}@127.0.0.1:{int(port)}/anylist_test"
     finally:
-        subprocess.run(["docker", "stop", "-t", "1", container], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(
+            ["docker", "stop", "-t", "1", container],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
 
 
 def run(providers, directory, url, args, report):
@@ -100,6 +106,8 @@ def run(providers, directory, url, args, report):
     original = httpx.AsyncHTTPTransport.handle_async_request
 
     async def isolated(transport, request):
+        if args.live and request.url.scheme == "https":
+            return await original(transport, request)
         if args.local and request.url.host == "127.0.0.1":
             return await original(transport, request)
         raise AssertionError("Unexpected external request")
@@ -133,6 +141,11 @@ def run(providers, directory, url, args, report):
     ):
         if key in os.environ:
             config[key] = os.environ[key]
+    if args.live:
+        config.update(parse_live_env(args.env_file))
+        if not url:
+            config["DATABASE_URL"] = "postgresql+asyncpg://127.0.0.1:1/anylist_test"
+            del config["TRACKING_TEST_DATABASE_URL"], config["GAMES_TEST_DATABASE_URL"]
     with (
         patch.dict(os.environ, config, clear=True),
         patch("dotenv.load_dotenv", return_value=False),
@@ -142,7 +155,12 @@ def run(providers, directory, url, args, report):
         patch("urllib.request.OpenerDirector.open", reject),
         patch("http.client.HTTPSConnection.connect", reject),
     ):
-        command.upgrade(Config("alembic.ini"), "head")
+        if url:
+            command.upgrade(Config("alembic.ini"), "head")
+        if args.live:
+            import live_media_providers
+
+            return live_media_providers.run_live_checks(report, bool(url))
         modules = {"media_provider_matrix"} if args.readbacks_only else set(SHARED.split())
         if args.extended:
             modules.update(("tracking_api", "steam_pg"))
@@ -160,10 +178,50 @@ def run(providers, directory, url, args, report):
         class MatrixResult(unittest.TextTestResult):
             def addSuccess(self, test):
                 super().addSuccess(test)
-                if test.__class__.__module__ in {"test_media_provider_matrix", "disposable_media_servers"}:
+                if test.__class__.__module__ in {
+                    "test_media_provider_matrix",
+                    "disposable_media_servers",
+                }:
                     report["completed_scenarios"].append(test.id())
 
         return unittest.TextTestRunner(buffer=True, resultclass=MatrixResult).run(suite)
+
+
+def parse_live_env(path: Path) -> dict[str, str]:
+    """Read only the explicitly supported live-test variables."""
+    allowed = {
+        "ANYLIST_TEST_STREMIO_EMAIL",
+        "ANYLIST_TEST_STREMIO_PASSWORD",
+        "ANYLIST_TEST_NUVIO_EMAIL",
+        "ANYLIST_TEST_NUVIO_PASSWORD",
+        "ANYLIST_TEST_NUVIO_EMPTY_PROFILE_INDEX",
+        "ANYLIST_TEST_NUVIO_JELLYFIN_PROFILE_INDEX",
+        "ANYLIST_TEST_ARVIO_EMAIL",
+        "ANYLIST_TEST_ARVIO_PASSWORD",
+        "ANYLIST_TEST_JELLYFIN_URL",
+        "ANYLIST_TEST_JELLYFIN_USER_ID",
+        "ANYLIST_TEST_JELLYFIN_PASSWORD",
+        "ANYLIST_TEST_MDBLIST_API_KEY",
+        "ANYLIST_TEST_TRAKT_CLIENT_ID",
+        "ANYLIST_TEST_TRAKT_ACCESS_TOKEN",
+        "ANYLIST_TEST_SIMKL_CLIENT_ID",
+        "ANYLIST_TEST_SIMKL_ACCESS_TOKEN",
+    }
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for raw in path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key in allowed:
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            values[key] = value
+    return values
 
 
 def main():
@@ -176,20 +234,49 @@ def main():
     )
     parser.add_argument("--json", type=Path)
     parser.add_argument(
-        "--readbacks-only", action="store_true", help="run just the new cross-provider scenarios"
+        "--live",
+        action="store_true",
+        help="opt in to live provider checks using the ignored .env.test",
     )
-    parser.add_argument("--strict", action="store_true", help="fail also on known unverified provider states")
-    parser.add_argument("--local", action="store_true", help="also start a real disposable Jellyfin server")
     parser.add_argument(
-        "--extended", action="store_true", help="include full tracking API and Steam database suites"
+        "--env-file",
+        type=Path,
+        default=REPO_ROOT / ".env.test",
+        help="live credentials file, used only with --live (default: repository .env.test)",
+    )
+    parser.add_argument(
+        "--readbacks-only",
+        action="store_true",
+        help="run just the new cross-provider scenarios",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="fail also on known unverified provider states",
+    )
+    parser.add_argument(
+        "--local",
+        action="store_true",
+        help="also start a real disposable Jellyfin server",
+    )
+    parser.add_argument(
+        "--extended",
+        action="store_true",
+        help="include full tracking API and Steam database suites",
     )
     args = parser.parse_args()
     output = args.json.resolve() if args.json else None
+    if args.live:
+        args.env_file = args.env_file.resolve()
+        if output == args.env_file:
+            parser.error("Choose a report path separate from the credentials file")
     os.chdir(BACKEND)
     sys.path[:0] = [str(BACKEND), str(BACKEND / "tests")]
     if args.readbacks_only and (args.provider or args.extended):
         parser.error("--readbacks-only cannot be combined with --provider or --extended")
-    providers = [] if args.readbacks_only else sorted(set(args.provider or PROVIDERS))
+    if args.live and (args.readbacks_only or args.provider or args.extended or args.local):
+        parser.error("--live cannot be combined with --readbacks-only, --provider, --extended or --local")
+    providers = [] if args.readbacks_only or args.live else sorted(set(args.provider or PROVIDERS))
     started = time.monotonic()
     report = {
         "provider_suites": providers,
@@ -202,7 +289,24 @@ def main():
         "successful": False,
     }
     try:
-        with disposable_database() as url, tempfile.TemporaryDirectory() as directory:
+        with ExitStack() as stack:
+            directory = stack.enter_context(tempfile.TemporaryDirectory())
+            if args.live:
+                report["live"] = True
+                # Provider libraries may include credentials in exception chains,
+                # HTTP logs and stdout. Emit only the structured results below.
+                sink = stack.enter_context(open(os.devnull, "w"))
+                stack.enter_context(redirect_stdout(sink))
+                stack.enter_context(redirect_stderr(sink))
+                stack.callback(logging.disable, logging.root.manager.disable)
+                logging.disable(logging.CRITICAL)
+                try:
+                    url = stack.enter_context(disposable_database())
+                except (OSError, subprocess.CalledProcessError, RuntimeError):
+                    report["unverified"].append("docker: unavailable, skipping AnyList database overlap")
+                    url = None
+            else:
+                url = stack.enter_context(disposable_database())
             result = run(providers, directory, url, args, report)
         report.update(
             tests_run=result.testsRun,
@@ -213,6 +317,10 @@ def main():
             and not result.skipped
             and not (args.strict and report["unverified"]),
         )
+    except Exception as exc:
+        if not args.live:
+            raise
+        report["unverified"].append(f"live setup or teardown failed ({type(exc).__name__})")
     finally:
         report["seconds"] = round(time.monotonic() - started, 2)
         data = json.dumps(report, indent=2)
