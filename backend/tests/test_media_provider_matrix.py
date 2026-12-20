@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from datetime import datetime, timezone
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from provider_remotes import IMDB, TMDB, Remotes
 
 os.environ.setdefault("SECRET_KEY", "local-tests-only")
@@ -31,7 +31,7 @@ from core import (
 )
 from core.pull_propagation import propagate_cloud_pull, propagate_media_server_pull
 from models import Collection, CollectionFile, Rating, WatchEvent, PlaybackProgress
-from models.tracking import CloudBaseline, MediaFavorite
+from models.tracking import CloudBaseline, MediaFavorite, TrackedEntry, StreamAction
 from models import MediaServerConnection, UserSettings
 from models.base import CollectionSource
 from models.sync import SyncJob, SyncStatus
@@ -228,11 +228,72 @@ class ProviderReadback(MatrixCase, unittest.IsolatedAsyncioTestCase):
 
     async def test_jellyfin_disabled_progress_and_partial_stop(self):
         conn = await self.connect("jellyfin", sync_playback=False, sync_watched=True)
+        self.db.add(PlaybackProgress(
+            user_id=self.uid, media_id=self.movie.id, progress_percent=0.15,
+            progress_seconds=180,
+        ))
+        await self.db.commit()
         await self.webhook(conn, "PlaybackProgress", 300)
-        await self.check_playback(None)
+        await self.check_playback(180)
         await self.webhook(conn, "PlaybackStop", 300)
-        await self.check_playback(None)
+        await self.check_playback(180)
         await self.webhook(conn, "PlaybackStop", PlayedToCompletion=True)
+        await self.check_playback(None, 1)
+
+    async def test_mixed_playback_toggles_and_completion_across_simultaneous_providers(self):
+        source = await self.connect("stremio", sync_playback=True)
+        enabled_peer = await self.connect("plex", push_playback=True, push_watched=True)
+        disabled_peer = await self.connect("jellyfin", push_playback=False, push_watched=False)
+        await self.map_files(source, enabled_peer, disabled_peer)
+        self.remote.items[IMDB] = {
+            "_id": IMDB, "type": "movie", "name": self.movie.title,
+            "_mtime": "2025-01-02T03:04:05Z",
+            "state": {"timeOffset": 300000, "duration": 1200000, "lastWatched": 1735787045000},
+        }
+        await self.pull(source)
+        await self.check_playback(300)
+
+        record = {
+            "content_id": IMDB, "content_type": "movie", "position": 301000,
+            "duration": 1200000, "modified_at": "2025-01-03T03:04:05Z",
+        }
+        self.db.add(TrackedEntry(user_id=self.uid, media_id=self.movie.id, status="watching"))
+        await self.db.commit()
+        # Exercise the provider delivery boundary with the mixed destination
+        # settings. The disabled destination must remain untouched.
+        await stream_actions.queue_progress_update(self.db, source, self.movie, record)
+        actions = await self.db.scalars(select(StreamAction).filter_by(
+            user_id=self.uid, media_id=self.movie.id, action="upsert", state="pending",
+        ))
+        queued_connections = {action.connection_id for action in actions}
+        self.assertIn(enabled_peer.id, queued_connections)
+        self.assertNotIn(disabled_peer.id, queued_connections)
+        await stream_actions.dispatch_stream_actions(self.db, self.uid)
+        self.assertEqual(self.remote.plex.get("viewOffset"), 301000)
+        self.assertEqual(self.remote.jellyfin["UserData"].get("PlaybackPositionTicks", 0), 0)
+
+        self.db.add(WatchEvent(
+            user_id=self.uid, media_id=self.movie.id, completed=True,
+            watched_at=datetime(2025, 1, 2, 3, 5),
+        ))
+        await self.db.execute(
+            delete(PlaybackProgress).where(
+                PlaybackProgress.user_id == self.uid, PlaybackProgress.media_id == self.movie.id,
+            )
+        )
+        await self.db.commit()
+        await watch_delivery.push_watch_state(
+            self.db, self.uid, [self.movie.id], watched=True, exclude_connection_id=source.id,
+        )
+        self.assertEqual(self.remote.plex["viewCount"], 1)
+        self.assertFalse(self.remote.jellyfin["UserData"]["Played"])
+        self.assertEqual(await self.db.scalar(select(PlaybackProgress).filter_by(
+            user_id=self.uid, media_id=self.movie.id,
+        )), None)
+
+        self.remote.items[IMDB]["state"].update(timesWatched=1, timeOffset=300000)
+        self.remote.items[IMDB]["_mtime"] = "2025-01-03T03:04:05Z"
+        await self.pull(source)
         await self.check_playback(None, 1)
 
     async def test_jellyfin_webhook_then_scheduled_pull(self):
