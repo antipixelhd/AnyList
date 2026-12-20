@@ -54,12 +54,27 @@ async def get_or_build(cache_key, loader):
     cached = _memory.get(cache_key)
     if cached is not None:
         return cached
-    saved = await _files.read(cache_key)
+    saved = await read_saved(cache_key)
     if saved:
-        payload, age = saved
-        _memory.set(cache_key, payload, max(1, TTL - age))
-        return copy.deepcopy(payload)
+        return saved
 
+    task = warm(cache_key, loader)
+    return copy.deepcopy(await asyncio.shield(task))
+
+
+async def read_saved(cache_key):
+    cached = _memory.get(cache_key)
+    if cached is not None:
+        return cached
+    saved = await _files.read(cache_key)
+    if not saved:
+        return None
+    payload, age = saved
+    _memory.set(cache_key, payload, max(1, TTL - age))
+    return copy.deepcopy(payload)
+
+
+def warm(cache_key, loader):
     flight_key = asyncio.get_running_loop(), cache_key
     entry = _pending.get(flight_key)
     if entry is None:
@@ -73,4 +88,4 @@ async def get_or_build(cache_key, loader):
         entry = _pending[flight_key] = task
         task.add_done_callback(lambda done: _pending.pop(flight_key, None)
                                if _pending.get(flight_key) is done else None)
-    return copy.deepcopy(await asyncio.shield(entry))
+    return entry

@@ -1649,13 +1649,21 @@ async def browse_sections(response: Response, media_type: Literal['movie', 'seri
         name: value for name, value in options.items() if name not in ('key', 'mdblist_key')},
         show_anime=options['show_anime'], key=options['key'], mdblist_key=options['mdblist_key'])
     async def build_public_sections():
-        payload = await sections(db, None, **options)
-        payload['facets'] = await _browse_facets_payload(
-            db, None, settings, media_type, region, '')
+        from db import AsyncSessionLocal
+        async with AsyncSessionLocal() as prep_db:
+            payload = await sections(prep_db, None, **options)
+            payload['facets'] = await _browse_facets_payload(
+                prep_db, None, settings, media_type, region, '')
+            return payload
+    async def local_sections():
+        payload = await sections(db, None, **{**options, 'key': None, 'mdblist_key': None})
+        payload['facets'] = await _browse_facets_payload(db, viewer, settings, media_type, region, '')
         return payload
     async def viewer_sections():
-        payload = await browse_snapshot_cache.get_or_build(
-            cache_key, build_public_sections)
+        payload = await browse_snapshot_cache.read_saved(cache_key)
+        if payload is None:
+            browse_snapshot_cache.warm(cache_key, build_public_sections)
+            payload = await local_sections()
         # Facets travel with the prepared category read so the browser does
         # not start a second request during page initialization.
         if 'facets' not in payload:
@@ -1741,8 +1749,14 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
             cache_key = browse_snapshot_cache.identity(media_type=media_type, filters=options,
                 show_anime=settings.show_anime, key=settings.tmdb_key,
                 mdblist_key=settings.mdblist_key, timeline=True)
-            result = await browse_snapshot_cache.get_or_build(
-                cache_key, lambda: browse_page(db, None, **options, attach_context=False))
+            async def build_public_timeline():
+                from db import AsyncSessionLocal
+                async with AsyncSessionLocal() as prep_db:
+                    return await browse_page(prep_db, None, **options, attach_context=False)
+            result = await browse_snapshot_cache.read_saved(cache_key)
+            if result is None:
+                browse_snapshot_cache.warm(cache_key, build_public_timeline)
+                result = await browse_page(db, None, **{**options, 'key': None, 'mdblist_key': None}, attach_context=False)
             if viewer:
                 await attach_editor_context(db, viewer, result['results'])
             return result
