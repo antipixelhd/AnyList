@@ -35,6 +35,7 @@ from the backend. No personal server, hosted account or AnyList login is needed.
 | Simulated Trakt, Simkl and MDBList | Pull history and ratings twice per source, check AnyList and peer ratings, detect source echoes, and check outbound history, rating, collection, watchlist and favorite changes where applicable. |
 | Simulated Arvio, Plex, Stremio and Nuvio | Exercise progress pull with playback enabled and disabled, resume writes, completion clearing, mixed destination behavior, read Plex item and Discover watchlist state, verify Stremio and Nuvio library and resume imports, playback visibility, favorites where supported and preservation of unrelated titles. Reject a successful Stremio write whose readback stayed stale. |
 | Jellyfin webhook and scheduled pull | Verify progress and completion webhooks under both playback toggles, provisional-watch reconciliation during scheduled pull, echo suppression, unwatch propagation, and Continue Watching removal. |
+| Mixed playback toggles | Pull a resume with simultaneous enabled and disabled destinations, verify only the enabled peer receives progress, propagate completion to watched-enabled peers, and reject stale resume resurrection or duplicate watch events. |
 | Bingebase, Kodi and Steam | Check Bingebase webhook payloads, Kodi webhook handling and Steam game import logic. A webhook receipt alone cannot establish the remote account state. |
 
 The simulated providers keep independent state in memory. These scenarios
