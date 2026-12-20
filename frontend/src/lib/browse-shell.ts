@@ -1,6 +1,5 @@
 import {preparePanelStyles} from './panel-readiness';
 import {initializeBrowse} from './browse';
-import {initializeGameBrowse} from './game-browse';
 import {initializeScrollMotion} from './scroll-motion';
 import {bindPredictionIntent,predictionAllowed,predictionManifest} from './predictive-loading';
 import {browseTab,browseTabHref,createBrowseTabContext,createBrowseTabs,scopeBrowseIds,type ApplyBrowseTabContext,type BrowseTab} from './browse-tabs';
@@ -13,7 +12,7 @@ const documentNavigation = performance.getEntriesByType('navigation')[0] as Perf
 let restoring = documentNavigation?.name === location.href &&
   (documentNavigation.type === 'reload' || documentNavigation.type === 'back_forward');
 
-function setup(){
+async function setup(){
   if(mounted?.isConnected)return;
   session?.abort();
   const initialRoot=document.querySelector<HTMLElement>('[data-browse-page]');if(!initialRoot)return;
@@ -42,14 +41,16 @@ function setup(){
   }
   const target=(tab:BrowseTab)=>browseTabHref(tab,context.forTab(tab).values,tabs.peek(tab)?.dataset.browseUrl);
 
-  function prepare(root:HTMLElement,tab:BrowseTab,url:string,panelSignal=signal){
+  async function prepare(root:HTMLElement,tab:BrowseTab,url:string,panelSignal=signal){
     root.dataset.browseTab=tab;root.dataset.browseUrl=url;
     root.addEventListener('anylist:browse-url',()=>{if(root===shown)capture();updateNav(wanted);},{signal:panelSignal});
     scopeBrowseIds(root,tab);
     const oldNav=root.querySelector('.browse-types')!;
     const slot=document.createElement('span');slot.dataset.browseTabSlot='';oldNav.replaceWith(slot);
     if (root===first) slot.append(nav);
-    const view=tab==='game'?initializeGameBrowse(root,panelSignal):initializeBrowse(root,panelSignal);
+    const view=tab==='game'
+      ? (await import('./game-browse')).initializeGameBrowse(root,panelSignal)
+      : initializeBrowse(root,panelSignal);
     applyContext.set(root,view.applyContext);
     captures.set(root,view.capture);
     for (const slot of root.querySelectorAll<HTMLElement>('[data-browse-initial-entrance]')) {
@@ -111,11 +112,11 @@ function setup(){
     const lifetime=new AbortController();
     signal.addEventListener('abort',()=>lifetime.abort(),{once:true});
     root.hidden=true;root.inert=true;host.append(root);
-    try{prepare(root,tab,url,lifetime.signal);warmImages(root,lifetime.signal);return root;}
+    try{await prepare(root,tab,url,lifetime.signal);warmImages(root,lifetime.signal);return root;}
     catch(error){lifetime.abort();root.remove();throw error;}
   },signal);
   // The first panel already passed middleware and owns the current document.
-  prepare(first,initial,location.pathname+location.search);tabs.set(initial,first);
+  await prepare(first,initial,location.pathname+location.search);tabs.set(initial,first);
   capture();updateNav(initial);
   if(document.body.dataset.returnView&&!restoring){
     if(!location.hash&&first.dataset.returnScroll)window.scrollTo(0,Number(first.dataset.returnScroll)||0);
@@ -191,8 +192,9 @@ function setup(){
   });
 }
 
-document.addEventListener('astro:page-load',setup);
+document.addEventListener('astro:page-load',()=>{void setup();});
 document.addEventListener('astro:before-swap',event=>{
   restoring=event.navigationType==='traverse';session?.abort();mounted=undefined;
 });
-setup();
+void setup();
+

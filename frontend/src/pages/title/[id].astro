@@ -20,8 +20,18 @@ else {
   if (media && Astro.locals.user) {
     canUseLibrary = await connection;
     if (canUseLibrary) {
-      try { library = await tracker(`library/${id}`,Astro.locals.token); }
-      catch (cause) { libraryError = (cause as Error).message; }
+      if (media?.editor_library) {
+        library = {
+          desired: media.editor_library.desired,
+          in_library: media.editor_library.desired,
+          available: true,
+          pending: false,
+          connections: media.editor_library.available ? [{}] : [],
+        };
+      } else {
+        try { library = await tracker(`library/${id}`,Astro.locals.token); }
+        catch (cause) { libraryError = (cause as Error).message; }
+      }
     }
   }
 }

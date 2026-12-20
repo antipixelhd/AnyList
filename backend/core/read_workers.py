@@ -6,8 +6,10 @@ import socket
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 
+import aiohttp
 import httpx
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse
+from yarl import URL
 
 from core.api_roles import ApiRole, ReaderRoutes
 
@@ -67,12 +69,11 @@ class ReadWorkerPool:
         self.readers = []
         self.cursor = 0
         self.context = multiprocessing.get_context("spawn")
-        self.client = httpx.AsyncClient(
-            trust_env=False, timeout=httpx.Timeout(60, connect=1, pool=5),
-            limits=httpx.Limits(max_connections=200, max_keepalive_connections=100),
-        )
+        self.client = None
 
     async def start_reader(self):
+        if self.client is None:
+            raise RuntimeError("Read worker client is not started")
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen(2048)
@@ -84,10 +85,13 @@ class ReadWorkerPool:
                 async with asyncio.timeout(30):
                     while process.is_alive():
                         try:
-                            if (await self.client.get(origin + "/health", timeout=1)).status_code == 200:
+                            response = await self.client.get(origin + "/health", timeout=1)
+                            status = response.status
+                            response.release()
+                            if status == 200:
                                 log.info("Started API reader %s", process.pid)
                                 return reader
-                        except httpx.HTTPError:
+                        except (aiohttp.ClientError, asyncio.TimeoutError):
                             pass
                         await asyncio.sleep(.1)
                     raise RuntimeError("API reader exited during startup")
@@ -96,6 +100,12 @@ class ReadWorkerPool:
                 raise
 
     async def start(self):
+        self.client = aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(limit=200, keepalive_timeout=60),
+            timeout=aiohttp.ClientTimeout(total=60, connect=1),
+            auto_decompress=False,
+            trust_env=False,
+        )
         try:
             for _ in range(self.count):
                 self.readers.append(await self.start_reader())
@@ -127,7 +137,9 @@ class ReadWorkerPool:
 
     async def close(self):
         await asyncio.gather(*(self.stop_reader(reader) for reader in self.readers))
-        await self.client.aclose()
+        if self.client is not None:
+            await self.client.close()
+            self.client = None
 
     def choose(self):
         available = [reader for reader in self.readers if reader.process.is_alive()]
@@ -180,13 +192,23 @@ class ReadWorkerMiddleware:
         raw_path = scope.get("raw_path", scope["path"].encode())
         if scope.get("query_string"):
             raw_path += b"?" + scope["query_string"]
-        url = httpx.URL(reader.origin).copy_with(raw_path=raw_path)
         headers = [(name, value) for name, value in proxy_headers(scope['headers'])
                    if name.lower() not in (b'forwarded', b'x-forwarded-for', b'x-forwarded-proto')]
         if scope.get('client'):
             headers.append((b'x-forwarded-for', scope['client'][0].encode('ascii')))
         headers.append((b'x-forwarded-proto', scope.get('scheme', 'http').encode('ascii')))
-        request = httpx.Request("GET", url, headers=headers)
+        # Keep a small httpx compatibility path for test doubles and callers
+        # that inject an httpx client. Production pools use aiohttp below.
+        if isinstance(pool.client, httpx.AsyncClient) or (
+            hasattr(pool.client, "send") and not hasattr(pool.client, "request")
+        ):
+            url = httpx.URL(reader.origin).copy_with(raw_path=raw_path)
+            request = httpx.Request("GET", url, headers=headers)
+        else:
+            request = (
+                URL(f"{reader.origin}{raw_path.decode('latin-1')}", encoded=True),
+                [(name.decode('latin-1'), value.decode('latin-1')) for name, value in headers],
+            )
         # These provider-backed reads can run in another process. Hold primary
         # background TMDB acquisition until the proxied read has finished.
         from core.tmdb import foreground_read
@@ -201,7 +223,11 @@ class ReadWorkerMiddleware:
             while (await receive())['type'] != 'http.disconnect':
                 pass
 
-        pending = asyncio.create_task(client.send(request, stream=True))
+        if isinstance(request, httpx.Request):
+            pending = asyncio.create_task(client.send(request, stream=True))
+        else:
+            url, headers = request
+            pending = asyncio.create_task(client.request("GET", url, headers=headers))
         disconnect = asyncio.create_task(watch_disconnect())
         upstream = None
         try:
@@ -214,24 +240,74 @@ class ReadWorkerMiddleware:
                 if not task.done():
                     task.cancel()
             discarded, _ = await asyncio.gather(pending, disconnect, return_exceptions=True)
-            if upstream is None and isinstance(discarded, httpx.Response):
-                await discarded.aclose()
+            if upstream is None:
+                if isinstance(discarded, httpx.Response):
+                    await discarded.aclose()
+                elif isinstance(discarded, aiohttp.ClientResponse):
+                    discarded.close()
 
     async def proxy(self, pool, request, scope, receive, send):
         try:
-            if scope['path'] == '/tracking/browse' and 'window_target' in request.url.params:
+            is_httpx = isinstance(request, httpx.Request)
+            has_window_target = (
+                'window_target' in request.url.params
+                if is_httpx else 'window_target' in scope.get('query_string', b'').decode('ascii', 'ignore')
+            )
+            if scope['path'] == '/tracking/browse' and has_window_target:
                 upstream = await self.window_upstream(pool.client, request, receive)
                 if upstream is None:
                     return
             else:
-                upstream = await pool.client.send(request, stream=True)
-        except (httpx.NetworkError, httpx.RemoteProtocolError):
-            return await self.app(scope, receive, send)
-        except httpx.TimeoutException:
+                if is_httpx:
+                    upstream = await pool.client.send(request, stream=True)
+                else:
+                    upstream = await pool.client.request("GET", request[0], headers=request[1])
+        except (httpx.TimeoutException, asyncio.TimeoutError, aiohttp.ServerTimeoutError):
             return await JSONResponse({"detail": "API read timed out"}, status_code=504)(scope, receive, send)
+        except (httpx.NetworkError, httpx.RemoteProtocolError, aiohttp.ClientError, ConnectionError):
+            return await self.app(scope, receive, send)
+        completed = False
         try:
-            response = StreamingResponse(upstream.aiter_raw(), status_code=upstream.status_code)
-            response.raw_headers = proxy_headers(upstream.headers.raw)
-            await response(scope, receive, send)
+            if is_httpx:
+                status_code = upstream.status_code
+                raw_headers = proxy_headers(upstream.headers.raw)
+                await send({
+                    "type": "http.response.start",
+                    "status": status_code,
+                    "headers": raw_headers,
+                })
+                async for chunk in upstream.aiter_raw():
+                    await send({
+                        "type": "http.response.body",
+                        "body": chunk,
+                        "more_body": True,
+                    })
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+                completed = True
+            else:
+                status_code = upstream.status
+                raw_headers = [(name.lower(), value) for name, value in proxy_headers(upstream.raw_headers)]
+                await send({
+                    "type": "http.response.start",
+                    "status": status_code,
+                    "headers": raw_headers,
+                })
+                if upstream.content_length is not None:
+                    body = await upstream.read()
+                    await send({"type": "http.response.body", "body": body, "more_body": False})
+                else:
+                    async for chunk in upstream.content.iter_any():
+                        await send({
+                            "type": "http.response.body",
+                            "body": chunk,
+                            "more_body": True,
+                        })
+                    await send({"type": "http.response.body", "body": b"", "more_body": False})
+                completed = True
         finally:
-            await upstream.aclose()
+            if is_httpx:
+                await upstream.aclose()
+            elif completed:
+                upstream.release()
+            else:
+                upstream.close()

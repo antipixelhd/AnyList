@@ -1,9 +1,11 @@
 """Paged discovery with matching local filters and private viewer list state."""
 
 import asyncio
+import time
 from datetime import date, timedelta
 
-from sqlalchemy import Boolean, Float, and_, case, func, inspect, literal, or_, select, text, type_coerce
+from sqlalchemy import Boolean, Enum as SAEnum, Float, Integer, String, Text, and_, case, column, func, inspect, literal, or_, select, table, text, type_coerce
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import JSONB
 
 from core import mdblist_discovery, tmdb, tracking_projection
@@ -12,6 +14,7 @@ from core.browse_series_seasons import attach_ranked_seasons, shows_seasons
 from core.catalog_search import matches_result_filters, apply_result_filters, exact_title_match, has_release, release_clause, enrich_release_evidence
 from core.cinema_releases import theatrical_dates, theatrical_country_dates, has_cinema_release
 from core.discovery_policy import DiscoveryPolicy, screen_thresholds
+from core.result_categories import AWARDS_SHOW, CATEGORY_ALIASES
 from models import Media
 from models.base import MediaType
 
@@ -62,6 +65,23 @@ TV_GENRES = {
     10767,
     10768,
 }
+
+# This deliberately remains a lightweight SQL table expression. The migration
+# owns the physical read model, while local-query tests and older databases can
+# continue using the original Media JSONB path when the optimization is not
+# requested.
+MEDIA_SEARCH_FACTS = table(
+    'media_search_facts',
+    column('id', Integer), column('media_type', SAEnum(MediaType, name='mediatype')), column('adult', Boolean),
+    column('is_anime', Boolean), column('title', String), column('original_title', String),
+    column('title_lower', String), column('original_title_lower', String),
+    column('release_date', String), column('status', String), column('runtime', Float),
+    column('tmdb_popularity', Float), column('tmdb_vote_count', Float),
+    column('tmdb_vote_average', Float), column('imdb_votes', Float), column('imdb_rank', Float),
+    column('imdb_rating', Float), column('genre_ids', ARRAY(Integer)),
+    column('genre_names', ARRAY(Text)), column('has_awards_show', Boolean),
+    column('has_release', Boolean),
+)
 MOVIE_GENRES = set(GENRES) - (TV_GENRES - {16, 35, 80, 99, 18, 10751, 9648, 37})
 STATUSES = {
     "airing": ["Returning Series"],
@@ -324,62 +344,70 @@ def local_query(
     mdblist_key=None,
     min_score=0, min_runtime=0, excluded_genres=(), cinema=False, cinema_country=None,
     min_votes=0, min_popularity=0, require_release=False, require_poster=False, audience_curation=True, include_returning=True, include_rereleases=False,
+    ids_only=False, fuzzy=True, use_facts=None,
 ):
-    query = select(Media).where(
-        Media.media_type == MediaType(media_type), Media.adult.is_(False)
+    use_facts = (
+        bool(term) and not provider and not cinema and not mdblist_key
+        and status not in ('airing', 'returning')
+        if use_facts is None else bool(use_facts)
     )
+    facts = MEDIA_SEARCH_FACTS.alias('msf') if use_facts else None
+    if facts is not None and ids_only:
+        query = select(facts.c.id).select_from(facts).where(
+            facts.c.media_type == MediaType(media_type), facts.c.adult.is_(False),
+        )
+    elif facts is not None:
+        query = select(Media).select_from(facts).join(Media, Media.id == facts.c.id).where(
+            facts.c.media_type == MediaType(media_type), facts.c.adult.is_(False),
+        )
+    else:
+        query = select(Media).where(Media.media_type == MediaType(media_type), Media.adult.is_(False))
     if not term:
         query = exclude_wrestling_programs(query, Media)
     data = Media.tmdb_data
     if require_release:
-        query = query.where(release_clause(data, media_type))
+        query = query.where(facts.c.has_release.is_(True) if facts is not None else release_clause(data, media_type))
     if min_votes or min_popularity:
-        audience = DiscoveryPolicy(min_votes, min_popularity).sql_clause(data)
+        audience = (or_(facts.c.tmdb_vote_count >= min_votes if min_votes else literal(False),
+                        facts.c.tmdb_popularity >= min_popularity if min_popularity else literal(False))
+                    if facts is not None else DiscoveryPolicy(min_votes, min_popularity).sql_clause(data))
         if term:
             normalized = term.lower()
-            audience = or_(audience, func.lower(Media.title) == normalized, func.lower(Media.original_title) == normalized)
+            audience = or_(audience,
+                facts.c.title_lower == normalized if facts is not None else func.lower(Media.title) == normalized,
+                facts.c.original_title_lower == normalized if facts is not None else func.lower(Media.original_title) == normalized)
         query = query.where(audience)
     if sort == 'upcoming':
-        query = query.where(Media.release_date > date.today().isoformat())
+        query = query.where((facts.c.release_date if facts is not None else Media.release_date) > date.today().isoformat())
     elif sort == 'newest' and not end:
-        query = query.where(Media.release_date <= date.today().isoformat())
+        query = query.where((facts.c.release_date if facts is not None else Media.release_date) <= date.today().isoformat())
     if cinema and media_type=='movie':
         dates=data['theatrical_release_dates_by_country'][cinema_country] if cinema_country else data['theatrical_release_dates']
         query=query.where(dates[0].astext > date.today().isoformat() if status == 'upcoming' or sort == 'upcoming' else dates[0].astext <= date.today().isoformat())
-    if not show_anime:
-        animated = or_(
-            data['genre_ids'].contains([16]),
-            data['genres'].contains([{'id': 16}]),
-            data["genres"].contains(["Animation"]),
-            data["genres"].contains([{"name": "Animation"}]),
-        )
-        japanese = or_(
-            data["original_language"].astext == "ja",
-            data["origin_country"].contains(["JP"]),
-            data["production_countries"].contains([{"iso_3166_1": "JP"}]),
-        )
-        query = query.where(~func.coalesce(and_(animated, japanese), False))
+    if not show_anime and facts is not None:
+        query = query.where(facts.c.is_anime.is_(False))
+    elif not show_anime:
+        query = query.where(Media.is_anime.is_(False))
     for genre in genres:
         if isinstance(genre, str):
-            query = query.where(or_(data["genres"].contains([genre[5:]]), data["genres"].contains([{"name": genre[5:]}])))
+            label = genre[5:]
+            query = query.where(facts.c.genre_names.contains([label]) if facts is not None else
+                                or_(data["genres"].contains([label]), data["genres"].contains([{"name": label}])))
             continue
-        query = query.where(
-            or_(
-                data["genres"].contains([GENRES[genre]]),
-                data["genres"].contains([{"id": genre}]),
-                data["genres"].contains([{"name": GENRES[genre]}]),
-            )
-        )
+        query = query.where(or_(facts.c.genre_ids.contains([genre]), facts.c.genre_names.contains([GENRES[genre]]))
+                            if facts is not None else or_(data["genres"].contains([GENRES[genre]]),
+                                data["genres"].contains([{"id": genre}]), data["genres"].contains([{"name": GENRES[genre]}])))
     if start:
-        query = query.where(Media.release_date >= start)
+        query = query.where((facts.c.release_date if facts is not None else Media.release_date) >= start)
     if end:
-        query = query.where(Media.release_date <= end)
+        query = query.where((facts.c.release_date if facts is not None else Media.release_date) <= end)
     if status:
         if media_type == "movie":
+            rel_col = facts.c.release_date if facts is not None else Media.release_date
             query = query.where(
-                Media.release_date > date.today().isoformat()
+                rel_col > date.today().isoformat()
                 if status == "upcoming"
-                else Media.release_date <= date.today().isoformat()
+                else rel_col <= date.today().isoformat()
             )
         elif status in ('airing', 'returning'):
             active = series_airing_clause()
@@ -387,15 +415,23 @@ def local_query(
                                 active if status == 'airing' else ~active,
                                 Media.release_date <= date.today().isoformat())
         elif status == 'upcoming':
-            query = query.where(or_(Media.release_date > date.today().isoformat(),
-                                    Media.status.in_(STATUSES[status]), data['status'].astext.in_(STATUSES[status])))
+            if facts is not None:
+                query = query.where(or_(facts.c.release_date > date.today().isoformat(),
+                                        facts.c.status.in_(STATUSES[status])))
+            else:
+                query = query.where(or_(Media.release_date > date.today().isoformat(),
+                                        Media.status.in_(STATUSES[status]),
+                                        data['status'].astext.in_(STATUSES[status])))
         else:
-            query = query.where(
-                or_(
-                    Media.status.in_(STATUSES[status]),
-                    data["status"].astext.in_(STATUSES[status]),
+            if facts is not None:
+                query = query.where(facts.c.status.in_(STATUSES[status]))
+            else:
+                query = query.where(
+                    or_(
+                        Media.status.in_(STATUSES[status]),
+                        data["status"].astext.in_(STATUSES[status]),
+                    )
                 )
-            )
     if provider:
         providers = data["watch_providers"][region]
         query = query.where(
@@ -407,29 +443,38 @@ def local_query(
             )
         )
     if term:
-        similarity = func.greatest(
-            func.similarity(Media.title, term),
-            func.similarity(func.coalesce(Media.original_title, ""), term),
+        title_column = facts.c.title if facts is not None else Media.title
+        original_column = facts.c.original_title if facts is not None else Media.original_title
+        similarity = case(
+            (or_(original_column.is_(None), original_column == title_column), func.similarity(title_column, term)),
+            else_=func.greatest(func.similarity(title_column, term), func.similarity(original_column, term)),
         )
         escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        query = query.where(
-            or_(
-                Media.title.ilike(f"%{escaped}%", escape="\\"),
-                Media.original_title.ilike(f"%{escaped}%", escape="\\"),
-                Media.title.op('%')(term),
-                Media.original_title.op('%')(term),
-            )
-        )
-        exact = or_(func.lower(Media.title) == term.lower(), func.lower(Media.original_title) == term.lower())
-        prefix = or_(Media.title.ilike(f'{escaped}%', escape='\\'), Media.original_title.ilike(f'{escaped}%', escape='\\'))
-        substring = or_(Media.title.ilike(f'%{escaped}%', escape='\\'), Media.original_title.ilike(f'%{escaped}%', escape='\\'))
-        query = query.order_by(case((exact, 0), (prefix, 1), (substring, 2), else_=3), similarity.desc())
+        title_matches = [
+            title_column.ilike(f"%{escaped}%", escape="\\"),
+            and_(original_column.is_not(None), original_column != title_column,
+                 original_column.ilike(f"%{escaped}%", escape="\\")),
+        ]
+        if fuzzy:
+            title_matches.extend((
+                title_column.op('%')(term),
+                and_(original_column.is_not(None), original_column != title_column,
+                     original_column.op('%')(term)),
+            ))
+        query = query.where(or_(*title_matches))
+        exact = or_(facts.c.title_lower == term.lower() if facts is not None else func.lower(Media.title) == term.lower(),
+                    facts.c.original_title_lower == term.lower() if facts is not None else func.lower(Media.original_title) == term.lower())
+        prefix = or_(title_column.ilike(f'{escaped}%', escape='\\'), original_column.ilike(f'{escaped}%', escape='\\'))
+        substring = or_(title_column.ilike(f'%{escaped}%', escape='\\'), original_column.ilike(f'%{escaped}%', escape='\\'))
+        query = query.order_by(case((exact, 0), (prefix, 1), (substring, 2), else_=3))
+        if fuzzy:
+            query = query.order_by(similarity.desc())
     ordering = {
-        "score": Media.imdb_rating.desc().nulls_last(),
-        "newest": Media.release_date.desc().nulls_last(),
-        "oldest": Media.release_date.asc().nulls_last(),
-        "upcoming": Media.release_date.asc().nulls_last(),
-        "title": Media.title.asc(),
+        "score": (facts.c.imdb_rating if facts is not None else Media.imdb_rating).desc().nulls_last(),
+        "newest": (facts.c.release_date if facts is not None else Media.release_date).desc().nulls_last(),
+        "oldest": (facts.c.release_date if facts is not None else Media.release_date).asc().nulls_last(),
+        "upcoming": (facts.c.release_date if facts is not None else Media.release_date).asc().nulls_last(),
+        "title": facts.c.title.asc() if facts is not None else Media.title.asc(),
     }
     imdb_id = func.coalesce(Media.imdb_id, data["external_ids"]["imdb_id"].astext)
     cached = (
@@ -438,9 +483,9 @@ def local_query(
         else []
     )
     from core.browse_metrics import ImdbVotes, ImdbRank
-    votes = ImdbVotes(data)
-    rank = ImdbRank(data)
-    score = Media.imdb_rating
+    votes = facts.c.imdb_votes if facts is not None else ImdbVotes(data)
+    rank = facts.c.imdb_rank if facts is not None else ImdbRank(data)
+    score = facts.c.imdb_rating if facts is not None else Media.imdb_rating
     if cached:
         # One JSON parameter per mapping keeps broad feeds below PostgreSQL's
         # bind-parameter limit, even for catalogues containing 10,000 titles.
@@ -474,9 +519,20 @@ def local_query(
         trending=rank.asc().nulls_last(),
     )
     if min_score:
-        query = query.where(func.coalesce(data["vote_average"].astext.cast(Float), Media.tmdb_rating, 0) >= min_score)
-    query = apply_result_filters(query, data, media_type, min_runtime=min_runtime,
-                                 excluded_genres=excluded_genres, runtime=Media.runtime)
+        query = query.where((func.coalesce(facts.c.tmdb_vote_average, 0) if facts is not None else
+                             func.coalesce(data["vote_average"].astext.cast(Float), Media.tmdb_rating, 0)) >= min_score)
+    if facts is not None:
+        if media_type == 'movie' and min_runtime:
+            query = query.where(or_(facts.c.runtime.is_(None), facts.c.runtime >= min_runtime))
+        if excluded_genres:
+            excluded_names = [name for native in excluded_genres for name in (GENRES.get(native), *CATEGORY_ALIASES.get(native, ())) if name]
+            excluded = [facts.c.genre_ids.overlap(list(excluded_genres)), facts.c.genre_names.overlap(excluded_names)]
+            if AWARDS_SHOW in excluded_genres:
+                excluded.append(facts.c.has_awards_show.is_(True))
+            query = query.where(~or_(*excluded))
+    else:
+        query = apply_result_filters(query, data, media_type, min_runtime=min_runtime,
+                                     excluded_genres=excluded_genres, runtime=Media.runtime)
     if not term and status != 'upcoming':
         if sort == "score":
             query = query.where(score > 0)
@@ -484,7 +540,72 @@ def local_query(
             query = query.where(votes > 0)
         elif sort == "trending":
             query = query.where(rank > 0)
-    return query.order_by(ordering['upcoming' if status == 'upcoming' and sort in ('popular', 'trending', 'newest') else sort], Media.id)
+    return query.order_by(ordering['upcoming' if status == 'upcoming' and sort in ('popular', 'trending', 'newest') else sort], facts.c.id if facts is not None else Media.id)
+
+
+async def fetch_local_rows(db, media_type, *, term, show_anime, mdblist_key=None, offset=0, limit=PAGE_SIZE + 1, **filters):
+    """Rank compact search facts first so PostgreSQL never joins or sorts wide Media rows."""
+    dialect = getattr(getattr(db, 'bind', None), 'dialect', None)
+    use_facts = (bool(term) and not filters.get('provider') and not filters.get('cinema')
+                 and not mdblist_key and filters.get('status', '') not in ('airing', 'returning')
+                 and (dialect is None or dialect.name == 'postgresql'))
+    if not use_facts:
+        query = local_query(media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key,
+                            use_facts=False, **filters)
+        if offset:
+            query = query.offset(offset)
+        return (await db.execute(query.limit(limit))).scalars().all()
+    id_query = local_query(media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key,
+                           ids_only=True, fuzzy=offset != 0, use_facts=True, **filters)
+    if offset:
+        id_query = id_query.offset(offset)
+        ids = (await db.execute(id_query.limit(limit))).scalars().all()
+    else:
+        # The substring/prefix stage can use the existing GIN indexes without
+        # evaluating similarity for every row. Only fill the remainder with a
+        # bounded KNN scan over the partial GiST indexes.
+        stage1_ids = (await db.execute(id_query.limit(limit))).scalars().all()
+        ids = list(stage1_ids)
+        if len(ids) < limit:
+            need = limit - len(ids)
+            knn_limit = max(60, need * 4)
+            title_facts = MEDIA_SEARCH_FACTS.alias('msf_knn_title')
+            original_facts = MEDIA_SEARCH_FACTS.alias('msf_knn_original')
+            title_knn = select(title_facts.c.id).where(
+                title_facts.c.media_type == MediaType(media_type),
+                title_facts.c.adult.is_(False),
+            ).order_by(title_facts.c.title.op('<->')(term)).limit(knn_limit)
+            original_knn = select(original_facts.c.id).where(
+                original_facts.c.media_type == MediaType(media_type),
+                original_facts.c.adult.is_(False),
+                original_facts.c.original_title.is_not(None),
+                original_facts.c.original_title != original_facts.c.title,
+            ).order_by(original_facts.c.original_title.op('<->')(term)).limit(knn_limit)
+            candidates = title_knn.union_all(original_knn).subquery('screen_search_knn')
+            stage2 = local_query(
+                media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key,
+                ids_only=True, fuzzy=True, use_facts=True, **filters,
+            )
+            fact_from = stage2.get_final_froms()[0]
+            stage2 = stage2.where(fact_from.c.id.in_(select(candidates.c.id)))
+            if stage1_ids:
+                stage2 = stage2.where(~fact_from.c.id.in_(stage1_ids))
+            title_column = fact_from.c.title
+            original_column = fact_from.c.original_title
+            similarity = case(
+                (or_(original_column.is_(None), original_column == title_column),
+                 func.similarity(title_column, term)),
+                else_=func.greatest(func.similarity(title_column, term),
+                                    func.similarity(original_column, term)),
+            )
+            stage2 = stage2.order_by(
+                None,
+            ).order_by(similarity.desc(), fact_from.c.imdb_votes.desc().nulls_last(), fact_from.c.id).limit(need)
+            ids.extend((await db.execute(stage2)).scalars().all())
+    if not ids:
+        return []
+    by_id = {row.id: row for row in (await db.execute(select(Media).where(Media.id.in_(ids)))).scalars().all()}
+    return [by_id[row_id] for row_id in ids if row_id in by_id]
 
 
 def matches(item, *, media_type, genres, start, end, status, provider, region, min_score=0, min_runtime=0, excluded_genres=(), cinema=False, cinema_country=None, min_votes=0, min_popularity=0, require_release=False, require_poster=False, audience_curation=True, include_returning=True, include_rereleases=False):
@@ -886,8 +1007,8 @@ async def _unified_local_screen_search(
     # The complete page also searches legacy-only titles and owns pagination.
     legacy_all = []
     if not preview:
-        legacy_q = local_query(media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key, **filters)
-        legacy_all = (await db.execute(legacy_q.limit(FIXED_CANDIDATE_WINDOW + 1))).scalars().all()
+        legacy_all = await fetch_local_rows(db, media_type, term=term, show_anime=show_anime,
+                                            mdblist_key=mdblist_key, limit=FIXED_CANDIDATE_WINDOW + 1, **filters)
     legacy_partial = len(legacy_all) > FIXED_CANDIDATE_WINDOW
     legacy_rows = legacy_all[:FIXED_CANDIDATE_WINDOW]
 
@@ -1252,21 +1373,9 @@ async def browse_page(
         )
     if remote is None:
         # A feed may have been cached even when a metadata lookup failed.
-        query = local_query(
-            media_type,
-            term=term,
-            show_anime=show_anime,
-            mdblist_key=mdblist_key,
-            **filters,
-        )
-        rows = (
-            (
-                await db.execute(
-                    query.offset((page - 1) * PAGE_SIZE).limit(PAGE_SIZE + 1)
-                )
-            )
-            .scalars()
-            .all()
+        rows = await fetch_local_rows(
+            db, media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key,
+            offset=(page - 1) * PAGE_SIZE, limit=PAGE_SIZE + 1, **filters,
         )
         has_more = len(rows) > PAGE_SIZE
         page_rows = rows[:PAGE_SIZE]
@@ -1305,8 +1414,8 @@ async def browse_page(
         # matches or force the entire cached catalogue into one response.
         local = []
         if term and local_position >= 0:
-            query = local_query(media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key, **filters)
-            local = (await db.execute(query.offset(local_position).limit(PAGE_SIZE+1))).scalars().all()
+            local = await fetch_local_rows(db, media_type, term=term, show_anime=show_anime,
+                                           mdblist_key=mdblist_key, offset=local_position, limit=PAGE_SIZE + 1, **filters)
         local_more = len(local) > PAGE_SIZE
         local = local[:PAGE_SIZE]
         if local:
@@ -1359,7 +1468,10 @@ async def browse_page(
                 }
             )
         if not ranked:
-            known_titles = await known_screen_titles(db, media_type, {r["tmdb_id"] for r in results if r.get("tmdb_id")})
+            known_titles = {m.tmdb_id: m for m in local if m.tmdb_id}
+            missing_ids = {r["tmdb_id"] for r in results if r.get("tmdb_id")} - known_titles.keys()
+            if missing_ids:
+                known_titles.update(await known_screen_titles(db, media_type, missing_ids))
         known = list(known_titles.values())
         remote_metadata = {item['id']: item for item in items}
         from core.catalog_search import known_result_visible
@@ -1481,15 +1593,35 @@ async def browse_window(db, viewer, *, target, disconnected, membership_current=
 
 
 async def local_providers(db, region):
-    rows = await db.execute(
-        text("""
-        SELECT DISTINCT (provider->>'provider_id')::integer AS id, provider->>'provider_name' AS name
-        FROM media, LATERAL jsonb_path_query(tmdb_data, CAST(:path AS jsonpath)) AS provider
-        WHERE provider->>'provider_id' ~ '^[0-9]+$' AND provider->>'provider_name' IS NOT NULL
-        ORDER BY name
-    """),
-        {
-            "path": f"$.watch_providers.{region}.** ? (@.provider_id != null && @.provider_name != null)"
-        },
-    )
-    return [dict(row) for row in rows.mappings()]
+    now = time.monotonic()
+    cached = _LOCAL_PROVIDER_CACHE.get(region)
+    if cached and cached[0] > now:
+        return [dict(row) for row in cached[1]]
+    lock = _LOCAL_PROVIDER_LOCKS.setdefault(region, asyncio.Lock())
+    if lock.locked():
+        await db.commit()
+    async with lock:
+        now = time.monotonic()
+        cached = _LOCAL_PROVIDER_CACHE.get(region)
+        if cached and cached[0] > now:
+            return [dict(row) for row in cached[1]]
+        rows = await db.execute(
+            text("""
+            SELECT DISTINCT (provider->>'provider_id')::integer AS id, provider->>'provider_name' AS name
+            FROM media, LATERAL jsonb_path_query(tmdb_data, CAST(:path AS jsonpath)) AS provider
+            WHERE provider->>'provider_id' ~ '^[0-9]+$' AND provider->>'provider_name' IS NOT NULL
+            ORDER BY name
+        """),
+            {"path": f"$.watch_providers.{region}.** ? (@.provider_id != null && @.provider_name != null)"},
+        )
+        result = [dict(row) for row in rows.mappings()]
+        _LOCAL_PROVIDER_CACHE[region] = (now + 60, result)
+        return [dict(row) for row in result]
+
+
+_LOCAL_PROVIDER_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_LOCAL_PROVIDER_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def clear_local_providers_cache() -> None:
+    _LOCAL_PROVIDER_CACHE.clear()

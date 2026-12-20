@@ -64,7 +64,18 @@ def schedule(background_tasks, engine, media_id, kind=MediaType.movie):
 
 async def _run_build(engine, media_id, kind=MediaType.movie):
     try:
-        await asyncio.wait_for(build(engine, media_id, kind), timeout=5)
+        for attempt in range(3):
+            try:
+                await asyncio.wait_for(build(engine, media_id, kind), timeout=5)
+                return
+            except SQLAlchemyError as error:
+                sqlstate = getattr(getattr(error, 'orig', None), 'sqlstate', None) or getattr(
+                    getattr(error, 'orig', None), 'pgcode', None
+                )
+                if sqlstate == '40001' and attempt < 2:
+                    await asyncio.sleep(0.025 * (attempt + 1))
+                    continue
+                raise
     except (asyncio.TimeoutError, SQLAlchemyError) as error:
         logger.warning('%s detail projection deferred for %s (%s)', kind.value, media_id, type(error).__name__)
     finally:

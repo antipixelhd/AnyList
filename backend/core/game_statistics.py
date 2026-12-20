@@ -198,6 +198,6 @@ async def scheduler():
         except asyncio.CancelledError:raise
         except Exception:log.warning('Game statistics queue is temporarily unavailable')
         if completed>=2:
-            await asyncio.sleep(0)
+            await asyncio.sleep(2.0)
             continue
         await waiter.wait(30)

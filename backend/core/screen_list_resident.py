@@ -2,7 +2,15 @@
 
 import json
 
-from fastapi.encoders import jsonable_encoder
+
+def _json_default(value):
+    isoformat = getattr(value, 'isoformat', None)
+    if isoformat is not None:
+        return isoformat()
+    enum_value = getattr(value, 'value', None)
+    if enum_value is not None:
+        return enum_value
+    return str(value)
 
 
 RESIDENT_LIMIT = 160
@@ -79,6 +87,6 @@ def attach(response, results, index, limit):
         return response
     payload = {**response, 'resident_rows': results[limit:],
                'local_filter_index': {'complete': True, 'results': index}}
-    if len(json.dumps(jsonable_encoder(payload), ensure_ascii=False, separators=(',', ':')).encode()) <= RESIDENT_BYTES:
+    if len(json.dumps(payload, ensure_ascii=False, separators=(',', ':'), default=_json_default).encode()) <= RESIDENT_BYTES:
         return payload
     return response
