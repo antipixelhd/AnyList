@@ -1715,7 +1715,7 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
                     if with_facets:
                         await db.commit()
                         services = await snapshots.provider_options(media_type, region, settings.tmdb_key)
-                        result['facets'] = await snapshots.facets(db, media_type, region, services)
+                        result['facets'] = await snapshots.facets(db, media_type, region, services, genre_ids)
                 await attach_contributor_editor_context(db, viewer, result['results'], include_background=True)
                 return result
         if window_target is not None and options['term'] and page == 1 and not cursor:

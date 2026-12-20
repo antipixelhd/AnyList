@@ -17,21 +17,26 @@ TTL = 75 * 60
 
 
 def identity(options, *, timeline=False):
-    """Only unfiltered-by-URL default shelves and today's Newest share a page."""
+    """Public first pages: default category shelves and today's Newest/Timeline (including genres)."""
     if (not options['key'] or options.get('min_score') or options.get('unfiltered')
             or not options.get('audience_curation', True)):
         return None
     day = date.today().isoformat()
     kind = options['media_type']
     if timeline:
-        if (options.get('sort') != 'newest' or options.get('end') != day
+        genres = options.get('genres') or ()
+        if (options.get('sort') != 'newest' or options.get('end') not in (None, day)
                 or options.get('page') != 1 or not options.get('include_returning', True)
-                or any(options.get(f) for f in ('term', 'source', 'cursor', 'genres', 'start',
+                or any(type(value) is not int for value in genres)
+                or any(options.get(f) for f in ('term', 'source', 'cursor', 'start',
                                                 'status', 'provider', 'cinema'))):
             return None
-        scope = 'timeline'
+        scope = ('timeline', tuple(sorted(genres))) if genres else 'timeline'
     else:
-        if not options.get('mdblist_key'):
+        if (not options.get('mdblist_key')
+                or options.get('end') not in (None, day)
+                or any(options.get(f) for f in ('term', 'source', 'cursor', 'genres', 'start',
+                                                'status', 'provider', 'cinema'))):
             return None
         scope = feed_identity(kind, 'popular', options['mdblist_key'])
     return ('display-v3', BROWSE_POLICY_VERSION, day, scope, kind, options['region'],
@@ -64,7 +69,7 @@ def valid_cards(rows, limit):
         and not {'entry', 'editor_library', 'favorite', 'notes'}.intersection(row) for row in rows)
 
 
-_memory = tmdb._TTLCache(maxsize=64)
+_memory = tmdb._TTLCache(maxsize=128)
 _files = ReleaseSnapshots(lambda: settings.data_dir / 'browse-snapshots', accept=valid_payload, max_age=TTL)
 
 
@@ -130,6 +135,7 @@ async def stream(db, viewer, options, *, refresh=False):
     shelves = [None] * 4
     page = None
     notice = None
+    filters = None
     try:
         async for update in browse.iter_browse_sections(db, None, **options, full_newest=True, refresh=refresh):
             index, shelf = update['index'], update['section']
@@ -146,11 +152,11 @@ async def stream(db, viewer, options, *, refresh=False):
                     rows = result['timeline']['results']
                 await attach_contributor_editor_context(db, viewer, rows, include_background=True)
                 await db.commit()
-            if all(shelves):
+            if filters is None and (services.done() or all(shelves)):
                 filters = await facets(db, options['media_type'], options['region'], await services)
                 result['facets'] = filters
-                if page and not filters['notice']:
-                    await save(key, {'sections': shelves, 'timeline': page, 'notice': notice, 'facets': filters})
+            if all(shelves) and page and filters and not filters['notice']:
+                await save(key, {'sections': shelves, 'timeline': page, 'notice': notice, 'facets': filters})
             yield result
     finally:
         services.cancel()

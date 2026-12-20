@@ -32,11 +32,17 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         key = cache.identity(timeline, timeline=True)
         self.assertIsNotNone(key)
         self.assertEqual(key, cache.identity(dict(timeline, min_score=0.0, excluded_genres=[10770,99]), timeline=True))
+        self.assertEqual(key, cache.identity(dict(timeline, end=None), timeline=True))
         self.assertEqual(cache.identity(options), cache.identity(timeline))
+        genre_key = cache.identity(dict(timeline, genres=[28, 18]), timeline=True)
+        self.assertIsNotNone(genre_key)
+        self.assertEqual(genre_key, cache.identity(dict(timeline, genres=[18, 28]), timeline=True))
+        self.assertNotEqual(key, genre_key)
+        self.assertIsNone(cache.identity(dict(timeline, genres=[18])))
         for changes in (dict(region='FR'), dict(include_rereleases=True), dict(show_anime=False),
                         dict(excluded_genres=[]), dict(media_type='series'), dict(key='other')):
             self.assertNotEqual(key, cache.identity({**timeline, **changes}, timeline=True))
-        for changes in (dict(page=2), dict(term='test'), dict(genres=[18]), dict(cursor=(1,2,3)),
+        for changes in (dict(page=2), dict(term='test'), dict(genres=['name:Custom']), dict(cursor=(1,2,3)),
                         dict(end='2000-01-01'), dict(provider=8), dict(audience_curation=False)):
             self.assertIsNone(cache.identity({**timeline, **changes}, timeline=True))
         card = {'title':'Public movie', 'type':'movie'}
@@ -308,15 +314,31 @@ class BrowseStreamDatabaseTests(unittest.IsolatedAsyncioTestCase):
                     with patch.object(browse, 'browse_page', side_effect=AssertionError('recomposed page')):
                         timeline = await fixture.client.get('/tracking/browse', params={'media_type':kind,
                             'region':'DE','timeline':'true','sort':'newest','end':date.today().isoformat()})
+                        implicit_end = await fixture.client.get('/tracking/browse', params={'media_type':kind,
+                            'region':'DE','sort':'newest'})
                         bundled = await fixture.client.get('/tracking/browse', params={'media_type':kind,
                             'region':'DE','timeline':'true','sort':'newest','end':date.today().isoformat(),
                             'with_facets':'true'})
                     self.assertEqual(bundled.json()['facets']['providers'][0]['name'], 'Service')
                     self.assertEqual(bundled.json()['results'], timeline.json()['results'])
+                    self.assertEqual(implicit_end.json()['results'], timeline.json()['results'])
                     self.assertEqual(timeline.status_code, 200, timeline.text)
                     self.assertEqual(timeline.json()['cursor'], newest['timeline']['cursor'])
                     self.assertEqual([row['release_event'] for row in timeline.json()['results']],
                                      [row['release_event'] for row in newest['timeline']['results']])
+                    # Genre-filtered Timeline caches its own public snapshot without colliding with the unfiltered bundle.
+                    genre_cold = await fixture.client.get('/tracking/browse', params={'media_type':kind,
+                        'region':'DE','timeline':'true','sort':'newest','genres':'18','with_facets':'true'})
+                    self.assertEqual(genre_cold.status_code, 200, genre_cold.text)
+                    self.assertTrue(genre_cold.json()['results'])
+                    self.assertEqual(genre_cold.json()['facets']['providers'][0]['name'], 'Service')
+                    genre_calls = read.await_count
+                    with patch.object(browse, 'browse_page', side_effect=AssertionError('recomposed genre timeline')):
+                        genre_warm = await fixture.client.get('/tracking/browse', params={'media_type':kind,
+                            'region':'DE','timeline':'true','sort':'newest','genres':'18'})
+                    self.assertEqual(genre_warm.status_code, 200, genre_warm.text)
+                    self.assertEqual(genre_warm.json()['results'], genre_cold.json()['results'])
+                    self.assertEqual(read.await_count, genre_calls)
                     rows=[row for update in updates for row in update['section']['results']]
                     self.assertTrue(rows)
                     self.assertTrue(all(row['score'] is None and row['list_status'] is None for row in rows))
