@@ -35,7 +35,12 @@ async def cached_highlights(db, *, key, mdblist_key, show_anime, region='US'):
                 **screen_thresholds(sort))
             if sort == 'newest':
                 prefetched = await chronological_discovery.page(
-                    kind, key, filters, show_anime=show_anime, size=browse.PAGE_SIZE, cached_only=True)
+                    # Build the same public chronological selection used by
+                    # Browse while the low-priority warmup is running.  A
+                    # cached-only read never creates a snapshot, which left
+                    # the first Timeline visit waiting for the full provider
+                    # scan despite the Newest shelf being prepared.
+                    kind, key, filters, show_anime=show_anime, size=browse.PAGE_SIZE, preview=True)
             else:
                 prefetched = await browse.imdb_page(
                     kind, key, filters, 1, mdblist_key=mdblist_key, show_anime=show_anime, cached_only=True)

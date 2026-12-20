@@ -17,7 +17,7 @@ import { createBrowsePaginationDemand } from "./browse-pagination";
 import { initializeMobileBrowseFilters } from "./browse-mobile-filters";
 import { BROWSE_FACET_TTL, browseResultTtl, createBrowseCache, waitForBrowseRequest, waitWithBrowsePreview } from "./browse-cache";
 import { refreshBrowseContextBatches } from './browse-context';
-import {createPrediction, paginationPosition} from "./predictive-loading";
+import {createPrediction, paginationPosition, predictionAllowed} from "./predictive-loading";
 import { initializeBrowseSort } from "./browse-sort";
 import { createBrowseOverride } from './browse-override';
 import {createSearchExpansion, shouldBroadenSearch, broadSearchParams} from './search-fallback';
@@ -119,6 +119,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   let loading = false,
     suspended = false;
   let generation = 0;
+  let timelineWarmupScheduled = false;
   const paginationDemand = createBrowsePaginationDemand(scrollY);
   const titleKey = (item: Item) => `${item.type}:${item.tmdb_id || item.id}`;
   const key = (item: Item) => item.release_event || titleKey(item);
@@ -158,6 +159,21 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       request.set('window_target', String(viewportTarget()));
     }
     return `browse?${request}`;
+  };
+  const scheduleTimelineWarmup = () => {
+    if (timelineWarmupScheduled || field('view').value === 'timeline' || signal.aborted || !predictionAllowed()) return;
+    timelineWarmupScheduled = true;
+    const warm = () => {
+      if (signal.aborted || !browsePanelActive(root) || field('view').value === 'timeline') return;
+      const values = params();
+      values.set('view', 'timeline');
+      values.set('page', '1');
+      const path = requestPath(values);
+      if (!responseCache.get(path) && !prediction.has(path)) prediction.prefetch(path);
+    };
+    const idle = (window as Window & {requestIdleCallback?: (callback: () => void, options?: {timeout: number}) => number}).requestIdleCallback;
+    if (idle) idle(warm, {timeout: 1500});
+    else setTimeout(warm, 900);
   };
   const initialValues = params();
   initialValues.set('page', '1');
@@ -646,6 +662,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         sections.hidden = !displayedCategories;
         region.setAttribute("aria-busy", "false");
         updateFooter();
+        if (!append && categoryView && error.hidden) scheduleTimelineWarmup();
       }
     }
   }
