@@ -40,7 +40,7 @@ class FakeConnection:
         self.closed = False
         self.avatar_locked = False
 
-    async def fetch(self, query):
+    async def fetch(self, query, *args):
         if "pg_tables" in query:
             return [{"tablename": "user_profiles"}]
         if "avatar_path IS NOT NULL" in query:

@@ -21,6 +21,7 @@ from core.config import settings
 from core.game_work import GameWorkMiddleware
 from core.limiter import GlobalRateLimitMiddleware, limiter
 from core.read_workers import ReadOnlyApp, ReadWorkerMiddleware, read_workers
+from core.sequence_health import REPAIR_PRIMARY_KEYS
 from db import Base, async_sessionmaker, engine
 from dependencies import require_admin
 from models.playback_session import PlaybackSession
@@ -70,6 +71,8 @@ async def initialize_primary():
     # lifespan readiness so health can bind without waiting on old-job cleanup.
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.exec_driver_sql("SET LOCAL lock_timeout = '3s'")
+        await conn.exec_driver_sql(REPAIR_PRIMARY_KEYS)
 
 
 async def post_boot_housekeeping():

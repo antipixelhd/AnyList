@@ -61,3 +61,25 @@ sudo journalctl -u 'anylist-production-job-*' --no-pager
 
 Only startup deployment health is monitored here; later failures use Docker's
 existing restart policy and the VPS monitoring system.
+
+## Catalogue sync on the VPS
+
+The separately installed `anylist-production-catalogue-sync.service` copies explicit
+IDs from beta. An interrupted run can commit rows before the final sequence reset.
+`catalogue-sync.patch` streams COPY in 64 KiB blocks and repairs each affected
+sequence in the same transaction as its merge. Publishing the app image does
+not install this patch.
+
+With the service idle, check and apply the reviewed patch on the VPS from a
+Linux checkout of this repository:
+
+```sh
+sudo git -C /opt/anylist-production-mirror apply --check - < ops/production/catalogue-sync.patch
+sudo git -C /opt/anylist-production-mirror apply - < ops/production/catalogue-sync.patch
+```
+
+Verify the next scheduled run with
+`systemctl show anylist-production-catalogue-sync.service -p Result -p ExecMainStatus`.
+Expect `Result=success` and `ExecMainStatus=0`. The patch preserves the existing
+shared-ID mapping policy. It does not resolve conflicting assignments of the
+same ID in the two databases.
