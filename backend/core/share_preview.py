@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import literal, select, text
+from sqlalchemy import func, literal, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from core.config import settings
@@ -22,13 +22,17 @@ from core.read_models import DocumentKey, Source, SourceRevision, current_docume
 from models.base import MediaType
 from models.global_settings import GlobalSettings
 from models.media import Media
+from models.games import GameEntry
+from models.tracking import TrackingPreferences
 
 _images = OrderedDict()
+_image_owners = {}
 _pending = {}
 _slots = asyncio.Semaphore(2)
 MAX_IMAGES = 64
 MAX_BYTES = 16 * 1024 * 1024
 MAX_ART_BYTES = 4_000_000
+PROFILE_CARD_REVISION = '2026-12-21-profile-card'
 _PRIMARY_BACKGROUND_TIMEOUT = 1.5
 _BUILD_LOCK = text('SELECT pg_try_advisory_xact_lock(:namespace, :id)')
 
@@ -117,18 +121,41 @@ def game_card(data):
     return card
 
 
-def profile_card(user, overview):
+def profile_card(user, overview, game_stats=None):
     formats = {row['key']:row['titles'] for row in (overview or {}).get('formats', [])}
-    stats = [] if overview is None else [
-        {'value':str(formats.get('movie', 0)), 'label':'Movies watched'},
-        {'value':str(formats.get('series', 0)), 'label':'Series watched'},
-        {'value':f"{overview['totals']['watch_days']:.1f}", 'label':'Days watched'},
-    ]
+    screen = []
+    if overview is not None:
+        movies, series = formats.get('movie', 0), formats.get('series', 0)
+        if movies: screen.append({'value':str(movies), 'label':'Movies'})
+        if series: screen.append({'value':str(series), 'label':'Series'})
+        days = overview.get('totals', {}).get('watch_days', 0)
+        if days and days > 0: screen.append({'value':f'{days:.1f}', 'label':'Days watched'})
+        if screen and not game_stats:
+            screen = [dict(stat, label={'Movies':'Movies watched', 'Series':'Series watched'}.get(stat['label'], stat['label'])) for stat in screen]
+    groups = [group for group in (screen, game_stats or []) if group]
+    stats = [stat for group in groups for stat in group]
     background=user.profile.background_url if user.profile else None
     local=bool(getattr(user,'id',None) and background==f'/api/proxy/profile/background/{user.id}')
-    return dict(kind='profile', title=user.display_name or user.username, eyebrow=f'@{user.username}', subtitle='',
-                stats=stats, primary=None, background=background,
+    title = (getattr(user.profile, 'display_name', None) if user.profile else None) or getattr(user, 'display_name', None) or user.username
+    return dict(kind='profile', title=title, eyebrow=f'@{user.username}', subtitle='',
+                stats=stats, stat_groups=groups, primary=None, profile_user_id=getattr(user, 'id', None), background=background,
+                background_crop=getattr(user.profile, 'background_crop', None) if user.profile else None,
                 **({'background_upload_user_id':user.id} if local else {}))
+
+
+def card_revision(card):
+    if card.get('kind') != 'profile':
+        return None
+    payload = dict(card)
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    return f'{PROFILE_CARD_REVISION}-{digest[:12]}'
+
+
+def invalidate_profile_share_cache(user_id: int):
+    for key, owner in list(_image_owners.items()):
+        if owner == user_id:
+            _images.pop(key, None)
+            _image_owners.pop(key, None)
 
 
 async def _live_screen_card(db, media, *, include_sources=False):
@@ -227,7 +254,22 @@ async def card_data(db, path):
         state = await db.get(UserStatsState, user.id)
         snapshot = await db.get(UserStatsSnapshot, state.active_snapshot_id) if state and state.active_snapshot_id else None
         overview = snapshot.payload.get('all') if snapshot and snapshot.contract_version == CONTRACT_VERSION else None
-        card = profile_card(user, overview)
+        game_stats = []
+        show_games = await db.scalar(select(TrackingPreferences.show_games).where(TrackingPreferences.user_id == user.id))
+        if user.can_access_games and show_games is not False:
+            total, completed, seconds = (await db.execute(select(
+                func.count(GameEntry.id),
+                func.count(GameEntry.id).filter(GameEntry.status == 'completed'),
+                func.coalesce(func.sum(GameEntry.total_seconds), 0),
+            ).where(GameEntry.user_id == user.id))).one()
+            if total:
+                game_stats.append({'value': str(completed) if completed else str(total),
+                                   'label': 'Games completed' if completed else 'Games'})
+                hours = float(seconds or 0) / 3600
+                if hours > 0:
+                    game_stats.append({'value': f'{hours:.1f}' if hours < 10 and hours % 1 else f'{int(round(hours)):,}',
+                                       'label': 'Hours played'})
+        card = profile_card(user, overview, game_stats)
         if card.get('background_upload_user_id'):
             background = settings.data_dir / 'avatars' / f'{user.id}.banner.webp'
             if not background.is_symlink():
@@ -310,7 +352,8 @@ async def fetch_image(url):
 
 
 async def image_bytes(card, avatar=None):
-    key = hashlib.sha256(json.dumps(card, sort_keys=True).encode()).hexdigest()
+    cache_payload = {'template_revision': PROFILE_CARD_REVISION, 'card': card} if card.get('kind') == 'profile' else card
+    key = hashlib.sha256(json.dumps(cache_payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     cached = _images.get(key)
     if cached and monotonic() - cached[0] < 300:
         _images.move_to_end(key)
@@ -356,8 +399,11 @@ async def image_bytes(card, avatar=None):
                     pass
             result = await asyncio.to_thread(render_card, card, primary, background)
             _images[key] = (monotonic(), result)
+            if card.get('kind') == 'profile' and type(card.get('profile_user_id')) is int:
+                _image_owners[key] = card['profile_user_id']
             while len(_images) > MAX_IMAGES or sum(len(row[1]) for row in _images.values()) > MAX_BYTES:
-                _images.popitem(last=False)
+                evicted, _ = _images.popitem(last=False)
+                _image_owners.pop(evicted, None)
             return result
 
     task = _pending[key] = asyncio.create_task(build())

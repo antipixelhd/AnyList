@@ -69,7 +69,10 @@ def render_profile_card(card, portrait, backdrop):
     image = Image.new('RGB', SIZE, '#1c2938')
     banner = Image.new('RGBA', (1200, 430), '#242538')
     if backdrop:
-        banner = Image.alpha_composite(banner, ImageOps.fit(backdrop, banner.size, method=Image.Resampling.LANCZOS))
+        crop = card.get('background_crop') or {}
+        center = (max(0, min(100, float(crop.get('x', 50)))) / 100,
+                  max(0, min(100, float(crop.get('y', 50)))) / 100)
+        banner = Image.alpha_composite(banner, ImageOps.fit(backdrop, banner.size, centering=center, method=Image.Resampling.LANCZOS))
         shade = Image.new('RGBA', banner.size)
         gradient = ImageDraw.Draw(shade)
         for y in range(430):
@@ -88,10 +91,33 @@ def render_profile_card(card, portrait, backdrop):
         draw.rounded_rectangle((54, 260, 304, 510), radius=14, fill='#23394e')
         draw.text((124, 313), card['title'][:1].upper(), font=font(100, True), fill='#d9e5ef')
     text_block(draw, card['title'], (350, 335), 795, 58, 1)
-    for index, stat in enumerate(card.get('stats', [])[:3]):
-        x = 350 + index * 270
-        draw.text((x, 469), str(stat['value']), font=font(46, True), fill='#b6d9ed')
-        draw.text((x, 529), stat['label'], font=font(23), fill='#d1dce5')
+    groups = card.get('stat_groups') or ([card.get('stats', [])] if card.get('stats') else [])
+    if groups:
+        groups = [group for group in groups if group]
+        value_size, label_size = ((40, 19) if len(groups) == 2 and sum(len(g) for g in groups) >= 5 else (46, 23))
+        total_width = 800
+        item_gap = 34 if len(groups) == 2 else 64
+        divider_gap = 48 if len(groups) == 2 else 0
+        while True:
+            value_face, label_face = font(value_size, True), font(label_size)
+            columns = [[max(draw.textlength(str(s['value']), font=value_face), draw.textlength(s['label'], font=label_face)) for s in group] for group in groups]
+            total = sum(sum(widths) + item_gap * max(0, len(widths) - 1) for widths in columns) + divider_gap
+            if total <= total_width or value_size <= 32:
+                break
+            value_size -= 2
+            label_size -= 1
+            item_gap = max(18, item_gap - 4)
+        x = 350
+        for gi, group in enumerate(groups):
+            for index, stat in enumerate(group):
+                sx = x
+                draw.text((sx, 469), str(stat['value']), font=value_face, fill='#b6d9ed')
+                draw.text((sx, 529), stat['label'], font=label_face, fill='#d1dce5')
+                x += columns[gi][index] + (item_gap if index < len(group) - 1 else 0)
+            if gi < len(groups) - 1:
+                divider_x = x + divider_gap / 2
+                draw.line((divider_x, 468, divider_x, 556), fill='#374d63', width=1)
+                x += divider_gap
     result = BytesIO()
     image.save(result, format='JPEG', quality=88, optimize=True)
     return result.getvalue()

@@ -18,8 +18,8 @@ const generalPages: Record<string, string> = {
 
 /** Bump when rendering or preview delivery changes invalidate messenger images. */
 export const SHARE_IMAGE_REVISION = '2026-10-22-game-contributors';
-export function shareImagePath(path: string): string {
-  const revision = /^\/games\/\d+$/.test(path) ? '2026-12-04-game-hero-thumbnail' : SHARE_IMAGE_REVISION;
+export function shareImagePath(path: string, version?: string | null): string {
+  const revision = typeof version === 'string' && version.trim() ? version : (/^\/games\/\d+$/.test(path) ? '2026-12-04-game-hero-thumbnail' : SHARE_IMAGE_REVISION);
   return `/api/proxy/sharing/image?${new URLSearchParams({path, v: revision})}`;
 }
 
@@ -47,7 +47,7 @@ export function loginShareIdentity(next: string | null): string | null {
   return sharePath(split < 0 ? next : next.slice(0,split),split < 0 ? '' : next.slice(split));
 }
 
-export async function shareMetadata(path: string, fetcher = fetch): Promise<{title: string; description: string} | null> {
+export async function shareMetadata(path: string, fetcher = fetch): Promise<{title: string; description: string; image_version?: string} | null> {
   const split = path.indexOf('?');
   const identity = sharePath(split < 0 ? path : path.slice(0,split),split < 0 ? '' : path.slice(split));
   if (!identity) return null;
@@ -71,7 +71,7 @@ export async function crawlerShareResponse(url: URL, userAgent: string, origin: 
   if (!metadata) return null;
   const escape = (value: string) => value.replace(/[&<>"']/g, char => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[char]!));
   const canonical = new URL(sharePagePath(url.pathname, url.search), origin).href;
-  const image = new URL(shareImagePath(path), origin).href;
+  const image = new URL(shareImagePath(path, metadata.image_version), origin).href;
   const tags: Record<string, string> = {'og:site_name':'AnyList', 'og:type':'website',
     'og:title':metadata.title, 'og:description':metadata.description, 'og:url':canonical,
     'og:image':image, 'og:image:type':'image/jpeg', 'og:image:width':'1200', 'og:image:height':'630',

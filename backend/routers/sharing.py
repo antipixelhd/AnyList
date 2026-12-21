@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.share_preview import card_data, description, image_bytes
+from core.share_preview import card_data, card_revision, description, image_bytes
 from db import get_db
 
 router = APIRouter(prefix='/sharing', tags=['sharing'])
@@ -24,7 +24,10 @@ async def metadata(
         card, _ = await card_data(db, path)
     except TimeoutError:
         raise HTTPException(503, 'Preview temporarily unavailable') from None
-    return {'title':card['title'], 'description':description(card)}
+    result = {'title':card['title'], 'description':description(card)}
+    if revision := card_revision(card):
+        result['image_version'] = revision
+    return result
 
 
 @router.get('/image')
