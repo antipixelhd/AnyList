@@ -38,7 +38,7 @@ class SchedulerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         names = (
             "_auto_sync_scheduler", "_stream_action_retry_scheduler",
             "_rating_push_scheduler", "_watchlist_poller", "_manual_session_completer",
-            "_emby_progress_poller", "_show_metadata_refresher",
+            "_emby_progress_poller", "_show_metadata_refresher", "_person_identity_refresher",
         )
         stack = ExitStack()
         for index, name in enumerate(names):
@@ -58,7 +58,7 @@ class SchedulerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         with self.job_patches(started, stopped):
             async with scheduler.background_jobs():
                 await asyncio.sleep(0)
-                self.assertEqual(len(started), 7)
+                self.assertEqual(len(started), 8)
                 self.assertEqual(stopped, set())
         self.assertEqual(stopped, started)
 
@@ -69,7 +69,7 @@ class SchedulerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 async with scheduler.background_jobs():
                     await asyncio.sleep(0)
                     raise ValueError("startup failed")
-        self.assertEqual(len(stopped), 7)
+        self.assertEqual(len(stopped), 8)
 
     async def test_job_failure_is_reported_after_all_jobs_are_cleaned_up(self):
         started, stopped = set(), set()
@@ -77,4 +77,4 @@ class SchedulerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, "job failed"):
                 async with scheduler.background_jobs():
                     await asyncio.sleep(0)
-        self.assertEqual(len(stopped), 7)
+        self.assertEqual(len(stopped), 8)

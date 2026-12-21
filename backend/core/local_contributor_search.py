@@ -33,6 +33,12 @@ def name_query(kind, domain, size, mode, branded, preview, multiword=False):
         for count in counts:
             role = ('game_' if count == 'game_work_count' else '') + kind + '_count'
             where = f"kind='{entity_kind}' AND {count}>0"
+            if entity_kind == 'person':
+                # Probe the root's covering index before LIMIT so broad
+                # prefixes can stop early on the ordered name index.
+                where += ''' AND (SELECT 1 FROM catalogue_identities i
+                    WHERE i.entity_id=catalogue_contributor_search.entity_id
+                      AND i.namespace IN ('tmdb.person','imdb.person') LIMIT 1) IS NOT NULL'''
             if kind in ('actor', 'staff'):
                 where += f' AND {role}>0'
             def branch(predicate, limit, order='', *, ordered_by_count=False):

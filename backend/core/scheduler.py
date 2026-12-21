@@ -485,6 +485,55 @@ async def _emby_progress_poller():
             log.error(f"Emby progress poller: {e}")
 
 
+async def _tvdb_key(db, gs):
+    from core import tvdb
+    from models.users import User, UserSettings
+    key, pin = settings_store.get_server_tvdb_credentials(gs)
+    if not key:
+        row = (await db.execute(select(UserSettings.tvdb_api_key, UserSettings.tvdb_subscriber_pin)
+            .join(User, User.id == UserSettings.user_id).where(UserSettings.tvdb_api_key.isnot(None))
+            .order_by(User.is_admin.desc(), User.id).limit(1))).first()
+        if row:
+            key, pin = row
+    if key:
+        tvdb.set_subscriber_pin(key, pin)
+    return key
+
+
+async def _person_identity_refresher():
+    import logging
+    from core.catalogue_providers import ProviderHTTP
+    from core.person_identity_backfill import backfill_person_identities
+    from db import AsyncSessionLocal
+    from models.catalogue import CatalogueIdentity
+
+    log = logging.getLogger('uvicorn.error')
+    http = ProviderHTTP(session_factory=AsyncSessionLocal)
+    after = None
+    await asyncio.sleep(120)
+    while True:
+        delay = 15 * 60
+        try:
+            async with AsyncSessionLocal() as db:
+                key = await _tvdb_key(db, await settings_store.get_global_settings(db))
+                if key:
+                    # Walk the namespace index in windows. Keep draining a
+                    # window until fewer than a batch remain, then advance.
+                    boundary = select(CatalogueIdentity.external_id).where(CatalogueIdentity.namespace == 'tvdb.person')
+                    if after:
+                        boundary = boundary.where(CatalogueIdentity.external_id > after)
+                    through = await db.scalar(boundary.order_by(CatalogueIdentity.external_id).offset(999).limit(1))
+                    result = await backfill_person_identities(db, key, limit=50, after=after, through=through, http=http)
+                    if result['examined'] < 50:
+                        after = through
+                        if through and not result['examined']:
+                            delay = 60  # Catch up over completed windows after a restart.
+                    log.info('Verified person identity backfill: %s', result)
+        except Exception as exc:
+            log.error('Person identity backfill failed: %s', type(exc).__name__)
+        await asyncio.sleep(delay)
+
+
 async def _show_metadata_refresher():
     """Keeps every TMDB-backed show's stored metadata (status plus the
     tmdb_data snapshot: seasons, last/next_episode_to_air, refreshed_at) at
@@ -568,7 +617,6 @@ async def _show_metadata_refresher():
                     select(GlobalSettings).where(GlobalSettings.id == 1)
                 )).scalar_one_or_none()
                 api_key = settings_store.get_server_tmdb_key(gs)
-                tvdb_key, tvdb_pin = settings_store.get_server_tvdb_credentials(gs)
                 if not settings_store.check_tmdb_key(api_key):
                     api_key = (await db.execute(
                         select(UserSettings.tmdb_api_key)
@@ -582,26 +630,7 @@ async def _show_metadata_refresher():
                         .where(UserSettings.tmdb_api_key.isnot(None))
                         .limit(1)
                     )).scalar_one_or_none()
-                if not tvdb_key:
-                    tvdb_row = (await db.execute(
-                        select(UserSettings.tvdb_api_key, UserSettings.tvdb_subscriber_pin)
-                        .join(User, User.id == UserSettings.user_id)
-                        .where(UserSettings.tvdb_api_key.isnot(None), User.is_admin.is_(True))
-                        .limit(1)
-                    )).first()
-                    if tvdb_row:
-                        tvdb_key, tvdb_pin = tvdb_row
-                if not tvdb_key:
-                    tvdb_row = (await db.execute(
-                        select(UserSettings.tvdb_api_key, UserSettings.tvdb_subscriber_pin)
-                        .where(UserSettings.tvdb_api_key.isnot(None))
-                        .limit(1)
-                    )).first()
-                    if tvdb_row:
-                        tvdb_key, tvdb_pin = tvdb_row
-                if tvdb_key:
-                    from core import tvdb as tvdb_client
-                    tvdb_client.set_subscriber_pin(tvdb_key, tvdb_pin)
+                tvdb_key = await _tvdb_key(db, gs)
                 from core.runtime_backfill import backfill_history_runtimes
                 runtime_coverage = await backfill_history_runtimes(db, api_key, tvdb_api_key=tvdb_key)
                 log.info("Historical runtime backfill: %s", runtime_coverage)
@@ -622,9 +651,6 @@ async def _show_metadata_refresher():
                     ProviderHTTP(session_factory=AsyncSessionLocal), tmdb_key=api_key, tvdb_key=tvdb_key,
                 ))
                 log.info("Actor metadata backfill: %s", actor_coverage)
-                from core.person_identity_backfill import backfill_person_identities
-                person_identities = await backfill_person_identities(db, tvdb_key, limit=50)
-                log.info('Verified person identity backfill: %s', person_identities)
                 from core.character_backfill import backfill_screen_characters, backfill_tvmaze_images
                 character_coverage = await backfill_screen_characters(db)
                 character_images = await backfill_tvmaze_images(db, CatalogueProviders(
@@ -911,6 +937,7 @@ async def background_jobs():
         _manual_session_completer,
         _emby_progress_poller,
         _show_metadata_refresher,
+        _person_identity_refresher,
         series_changes,
         screen_highlights,
     ):

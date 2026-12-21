@@ -38,6 +38,9 @@ class LocalContributorTests(unittest.IsolatedAsyncioTestCase):
         async with self.engine.begin() as conn:
             await conn.run_sync(migrate)
         async with self.Session() as db:
+            actor = await db.scalar(select(CatalogueEntity.id).where(CatalogueEntity.name == 'Fixture Actor'))
+            db.add(CatalogueIdentity(entity_id=actor, namespace='tmdb.person', external_id='900004', source='tmdb'))
+            await db.commit()
             for label in ('work', 'credit'):
                 last = 0
                 while last is not None:
@@ -51,6 +54,28 @@ class LocalContributorTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await fixture.StatisticsDatabaseTests.asyncTearDown(self)
+
+    async def test_only_linked_roots_compete_for_name_slots(self):
+        from core.local_contributor_search import indexed_names
+        async with self.Session() as db:
+            title = await db.scalar(select(CatalogueEntity).where(CatalogueEntity.kind == 'movie'))
+            people = [CatalogueEntity(kind='person', name='Shared Name', attributes={}) for _ in range(20)]
+            db.add_all(people)
+            await db.flush()
+            for person in people:
+                db.add(CatalogueIdentity(entity_id=person.id, namespace='tvdb.person',
+                    external_id=str(person.id), source='tvdb'))
+                db.add(CatalogueCredit(work_id=title.id, contributor_id=person.id, provider='tvdb',
+                    role='actor', source_key=str(person.id)))
+            db.add(CatalogueIdentity(entity_id=people[-2].id, namespace='imdb.person', external_id='nm123', source='imdb'))
+            db.add(CatalogueIdentity(entity_id=people[-1].id, namespace='tmdb.person', external_id='123', source='tmdb'))
+            await db.flush()
+            expected = {p.id for p in people[-2:]}
+            for kind in ('people', 'actor', 'all'):
+                rows = await indexed_names(db, 'Shared Name', kind, 'movies_series', preview=True)
+                self.assertEqual({row.entity_id for row in rows}, expected)
+                groups = await search.local_matches(db, 'Shared Name', kind)
+                self.assertEqual({row['key'] for row in groups['actor']}, {f'catalogue:{i}' for i in expected})
 
     async def test_authenticated_hit_needs_no_providers_or_filmography(self):
         self.viewer.games_access = True
@@ -166,6 +191,7 @@ class LocalContributorTests(unittest.IsolatedAsyncioTestCase):
             person = CatalogueEntity(kind='person', name='Robert Downey Jr', attributes={'known_for_department': 'Acting'})
             db.add(person)
             await db.flush()
+            db.add(CatalogueIdentity(entity_id=person.id, namespace='tmdb.person', external_id='900005', source='tmdb'))
             db.add(CatalogueCredit(work_id=title.id, contributor_id=person.id, provider='tmdb',
                 role='actor', source_key='rdj', attributes={'popularity': 42.0}))
         self.assertGreater(await drain(self.Session), 0)
@@ -195,6 +221,8 @@ class LocalContributorTests(unittest.IsolatedAsyncioTestCase):
                       for last in ('North','South')]
             db.add_all(people)
             await db.flush()
+            db.add_all(CatalogueIdentity(entity_id=p.id, namespace='tmdb.person', external_id=str(p.id), source='tmdb')
+                       for p in people)
             credits = [CatalogueCredit(work_id=title.id, contributor_id=p.id, provider='tmdb',
                 role='actor', source_key=p.name, attributes={'popularity':i+1}) for i,p in enumerate(people)]
             db.add_all(credits)

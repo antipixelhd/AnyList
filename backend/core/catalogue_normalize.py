@@ -281,6 +281,7 @@ def normalize_tmdb(raw, kind):
 
 
 def normalize_tvdb(raw, kind="series"):
+    from core.person_identities import tvdb_person_ids
     release = raw.get("firstAired") or raw.get("first_release") or raw.get("releaseDate")
     if isinstance(release, dict):
         release = release.get("date")
@@ -322,9 +323,9 @@ def normalize_tvdb(raw, kind="series"):
             {"id": pid, "name": p.get("personName")},
             artwork=p.get("personImgURL"),
         )
-        for external in (raw.get("_people") or {}).get(str(pid), {}).get("remoteIds") or []:
-            if external.get("sourceName") == "TheMovieDB.com" and str(external.get("id", "")).isdecimal():
-                person["identities"].append(identity("tmdb.person", external["id"]))
+        profile = (raw.get("_people") or {}).get(str(pid)) or {}
+        if str(profile.get('id', pid)) == str(pid):
+            person["identities"].extend(identity(ns, value) for ns, value in tvdb_person_ids(profile).items())
         doc["credits"].append(
             {
                 "contributor": person,

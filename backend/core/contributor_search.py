@@ -78,6 +78,14 @@ def credit_kind(person, credit):
     return 'actor' if is_actor(credit) else 'staff'
 
 
+def searchable_contributor(summary):
+    identity = select(1).where(
+        CatalogueIdentity.entity_id == summary.entity_id,
+        CatalogueIdentity.namespace.in_(('tmdb.person', 'imdb.person')),
+    ).limit(1).scalar_subquery()
+    return or_(summary.kind == 'organization', identity.is_not(None))
+
+
 async def local_matches(db, term, kind):
     async with _local_search_slots:
         return await _local_matches(db, term, kind)
@@ -99,7 +107,7 @@ async def _local_matches(db, term, kind):
             CatalogueIdentity.namespace == case((summary.kind == 'organization', 'tmdb.company'), else_='tmdb.person'))
             .order_by(CatalogueIdentity.external_id).limit(1).scalar_subquery().label('tmdb_id')).where(
         summary.kind.in_(('organization',) if kind == 'studio' else ('person',) if kind != 'all' else ('person', 'organization')),
-        summary.work_count > 0, count > 0,
+        summary.work_count > 0, count > 0, searchable_contributor(summary),
     )
     ordering = (case((func.lower(summary.name) == term.casefold(), 0), else_=1),
                 (count + 0).desc(), func.lower(summary.name), summary.entity_id)
@@ -138,7 +146,7 @@ async def game_matches(db, term, kind, *, candidate_ids=(), recover_typos=True):
         select(CatalogueIdentity.external_id).where(CatalogueIdentity.entity_id==summary.entity_id,
             CatalogueIdentity.namespace=='tmdb.person').limit(1).scalar_subquery().label('tmdb_id')).where(
         summary.kind.in_(('organization',) if kind == 'studio' else ('person',) if kind != 'all' else ('person','organization')),
-        summary.game_work_count > 0, count > 0,
+        summary.game_work_count > 0, count > 0, searchable_contributor(summary),
     )
     ordering = (case((func.lower(summary.name) == term.casefold(), 0), else_=1),
                 (count + 0).desc(), func.lower(summary.name), summary.entity_id)

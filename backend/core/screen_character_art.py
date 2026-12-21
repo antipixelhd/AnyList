@@ -264,13 +264,17 @@ async def fill_character_art(db, media, user_id=None, *, providers=None, person_
             for credit in normalize_tvdb({**(raw or {}), '_people': payload['people']}, work.kind)['credits'] if raw else []:
                 if credit['role'] != 'actor' or not credit['attributes']['principal'] or not credit.get('character_image_url'):
                     continue
-                roots = {mapping.entity_id for identity in credit['contributor']['identities']
+                # Artwork uses the existing TVDB/TMDB match (including the
+                # verified IMDb lookup above). Leave IMDb ownership and any
+                # required canonical merges to person reconciliation.
+                artwork_ids = [i for i in credit['contributor']['identities'] if i['namespace'] != 'imdb.person']
+                roots = {mapping.entity_id for identity in artwork_ids
                          if (mapping := await catalogue.resolve_identity(db, identity['namespace'], identity['external_id']))}
                 if len(roots) != 1 or not roots <= actor_ids:
                     unmatched+=1
                     continue
                 actor_id = next(iter(roots))
-                for identity in credit['contributor']['identities']:
+                for identity in artwork_ids:
                     await catalogue.bind_identity(db, actor_id, identity['namespace'], identity['external_id'], 'tvdb',
                         {'basis': 'verified_person_remote_ids'})
                 old = await db.scalar(select(CatalogueCredit).where(CatalogueCredit.work_id == work.id,
