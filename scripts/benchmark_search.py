@@ -154,6 +154,8 @@ async def main(args):
             await conn.run_sync(contributor_setup)
         async with fixture.Session() as db:
             if preview:
+                actor = await db.scalar(select(CatalogueEntity.id).where(CatalogueEntity.name == 'Fixture Actor'))
+                db.add(CatalogueIdentity(entity_id=actor, namespace='tmdb.person', external_id='900004', source='tmdb'))
                 work = await db.scalar(select(CatalogueEntity).where(CatalogueEntity.name == 'Fixture movie'))
                 work.attributes = {'popularity':80, 'release_date':'2020-01-01', 'vote_count':500}
                 db.add(CatalogueIdentity(entity_id=work.id, namespace='tmdb.movie', external_id='900005', source='tmdb'))

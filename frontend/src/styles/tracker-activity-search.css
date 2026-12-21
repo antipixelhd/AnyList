@@ -94,53 +94,7 @@
   border:0;
   box-shadow:none
 }
-.quick-search-meta {
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:12px;
-  max-width:660px;
-  min-height:28px;
-  margin:8px auto 0;
-}
-.quick-search-hint { margin:0 0 0 auto; color:var(--muted); font-size:11px; line-height:16px; text-align:right; }
-.quick-search-show-all {
-  display:inline-flex;
-  align-items:center;
-  justify-content:center;
-  min-height:28px;
-  min-width:28px;
-  padding:0 12px;
-  border:0;
-  border-radius:999px;
-  background:color-mix(in srgb,var(--blue) 12%,var(--panel));
-  color:var(--text);
-  font-size:12px;
-  font-weight:600;
-  line-height:1;
-  white-space:nowrap;
-  cursor:pointer;
-  -webkit-tap-highlight-color:transparent;
-  transition:background-color .16s ease,color .16s ease,opacity .16s ease;
-}
-.quick-search-show-all:is(:hover,:focus-visible) {
-  outline:none;
-  background:color-mix(in srgb,var(--blue) 22%,var(--panel));
-  color:var(--bright);
-}
-.quick-search-show-all[aria-pressed="true"] {
-  background:var(--blue);
-  color:#fff;
-}
-.quick-search-show-all[aria-pressed="true"]:is(:hover,:focus-visible) {
-  background:color-mix(in srgb,var(--blue) 88%,#fff);
-  color:#fff;
-}
-.quick-search-show-all:disabled {
-  opacity:.55;
-  cursor:wait;
-}
-.quick-search-show-all[hidden] { display:none!important; }
+.quick-search-hint { max-width:660px; margin:6px auto 0; color:var(--muted); font-size:11px; line-height:16px; text-align:right; }
 .quick-search-dialog .quick-search-bar {
   grid-template-columns:46px minmax(0,1fr) 46px;
   gap:0;
@@ -282,10 +236,7 @@
 }
 .quick-search-dialog .quick-search-add:is(:hover,:focus-visible) { border:0; background:transparent; color:var(--blue); }
 .quick-search-dialog .quick-search-result:is(:hover,:focus-within) :is(.quick-search-result-link,.quick-search-add,small) { color:#fff; }
-@media(hover:none),(pointer:coarse) {
-  .quick-search-dialog .quick-search-add { min-width:44px; min-height:44px; }
-  .quick-search-show-all { min-height:44px; padding:0 16px; }
-}
+@media(hover:none),(pointer:coarse) { .quick-search-dialog .quick-search-add { min-width:44px; min-height:44px; } }
 .quick-search-state {
   position:static;
   transform:none;
@@ -299,33 +250,9 @@
   white-space:normal
 }
 .quick-search-dialog[data-search-phone] .quick-search-hint { display:none; }
-.quick-search-dialog[data-search-phone] .quick-search-meta {
-  order:4;
-  flex:none;
-  width:100%;
-  max-width:none;
-  min-height:0;
-  margin:10px 0 0;
-}
-.quick-search-dialog[data-search-phone] .quick-search-meta:not(:has(.quick-search-show-all:not([hidden]))) { display:none; }
-.quick-search-dialog[data-search-phone] .quick-search-show-all {
-  width:100%;
-  min-height:44px;
-  padding:0 16px;
-  border-radius:6px;
-  background:var(--panel);
-  color:var(--blue);
-  font-size:13px;
-}
-.quick-search-dialog[data-search-phone] .quick-search-show-all:is(:hover,:focus-visible) {
-  background:color-mix(in srgb,var(--blue) 14%,var(--panel));
-  color:var(--bright);
-}
-.quick-search-dialog[data-search-phone] .quick-search-show-all[aria-pressed="true"] {
-  background:var(--blue);
-  color:#fff;
-}
 .quick-search-dialog[data-search-phone] .quick-search-add { min-width:44px; min-height:44px; opacity:1; pointer-events:auto; }
+.quick-search-dialog[data-search-phone],
+.quick-search-dialog[data-search-phone]::backdrop { touch-action:pan-y pinch-zoom; }
 .quick-search-dialog[data-search-phone] {
   inset:max(16px,env(safe-area-inset-top)) 0 auto;
   width:min(660px,calc(100vw - 28px));
@@ -401,7 +328,6 @@
 .quick-search-dialog[data-search-phone] .quick-search-state { flex:none; margin-top:10px; }
 @media(prefers-reduced-motion:reduce) {
   .quick-search-dialog .quick-search-bar,
-  .quick-search-show-all,
   .quick-search-dialog[data-search-phone] :is(.quick-search-mobile-tabs > button,.quick-search-tab-markers span) { transition:none; }
 }
 
@@ -475,5 +401,5 @@
 }
 @media (min-width:651px) and (max-width:724px) {
   .quick-search-dialog[data-quick-search]:where(:not([data-search-phone])) .quick-search-bar { width:calc(100% - 64px); }
-  .quick-search-dialog[data-quick-search]:where(:not([data-search-phone])) .quick-search-meta { margin-inline:32px; }
+  .quick-search-dialog[data-quick-search]:where(:not([data-search-phone])) .quick-search-hint { margin-inline:32px; }
 }

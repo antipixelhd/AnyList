@@ -67,8 +67,10 @@ class CreditAccessTests(unittest.IsolatedAsyncioTestCase):
                     migration.downgrade(); migration.upgrade()
             await conn.run_sync(migrate)
         async with self.Session() as db:
-            self.assertEqual(len((await local_matches(db,'Fixture','actor'))['actor']),1)
             person=await db.scalar(select(CatalogueEntity.id).where(CatalogueEntity.name=='Fixture Actor'))
+            db.add(CatalogueIdentity(entity_id=person, namespace='tmdb.person', external_id='996001', source='tmdb'))
+            await db.flush()
+            self.assertEqual(len((await local_matches(db,'Fixture','actor'))['actor']),1)
             works=[CatalogueEntity(kind='movie',name=f'Concurrent {i}',attributes={}) for i in range(2)]
             db.add_all(works);await db.commit()
             work_ids=[w.id for w in works]

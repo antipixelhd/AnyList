@@ -406,12 +406,15 @@ class CatalogueDatabaseTests(unittest.IsolatedAsyncioTestCase):
         first = normalize_tmdb({"id": 42, "title": "Film", "credits": {"cast": [{"id": 123, "name": "Actor", "character": "Alice", "credit_id": "tmdb-role"}]}}, "movie")
         raw = {"id": 84, "name": "Film", "remoteIds": [{"sourceName": "TheMovieDB.com", "id": "42"}],
             "characters": [{"id": 1, "peopleId": 9, "personName": "Actor", "name": "Alice", "type": 3, "image": "https://artworks.thetvdb.com/role.jpg"}],
-            "_people": {"9": {"remoteIds": [{"sourceName": "TheMovieDB.com", "id": "123"}]}}}
+            "_people": {"9": {"id": 9, "remoteIds": [{"sourceName": "TheMovieDB.com", "id": "123"},
+                {"sourceName": "IMDB", "id": "nm123"}]}}}
         async with self.Session() as db:
             work = await catalogue.ingest_document(db, first, "tmdb")
             enriched = await catalogue.ingest_document(db, normalize_tvdb(raw, "movie"), "tvdb")
             self.assertEqual(work.id, enriched.id)
             self.assertEqual((await catalogue.resolve_identity(db, "tvdb.movie", "84")).entity_id, work.id)
+            self.assertEqual((await catalogue.resolve_identity(db, 'imdb.person', 'nm123')).entity_id,
+                             (await catalogue.resolve_identity(db, 'tmdb.person', '123')).entity_id)
             raw["characters"][0]["image"] = None
             await catalogue.ingest_document(db, normalize_tvdb(raw, "movie"), "tvdb")
             await db.flush()

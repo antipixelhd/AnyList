@@ -310,6 +310,7 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             person = await db.get(CatalogueEntity, self.person_id)
             person.name = 'Search Person'
+            db.add(CatalogueIdentity(entity_id=person.id, namespace='tmdb.person', external_id='777', source='tmdb'))
             alias = CatalogueEntity(kind='person', name='Search Old Name', canonical_person_id=person.id, attributes={})
             db.add(alias); await db.flush()
             work = await db.scalar(select(CatalogueEntity).where(CatalogueEntity.kind == 'movie'))
@@ -341,12 +342,14 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             director = await db.get(CatalogueEntity, self.person_id)
             director.name = 'Christopher Nolan'
+            db.add(CatalogueIdentity(entity_id=director.id, namespace='tmdb.person', external_id='777', source='tmdb'))
             director.attributes = {'known_for_department': 'Directing'}
             alias = CatalogueEntity(kind='person', name='Christopher Nolan', canonical_person_id=director.id)
             actor = CatalogueEntity(kind='person', name='Christopher Nolan', attributes={'known_for_department': 'Acting'})
             db.add_all([alias, actor])
             await db.flush()
             actor_id = actor.id
+            db.add(CatalogueIdentity(entity_id=actor_id, namespace='tmdb.person', external_id='778', source='tmdb'))
             work = await db.scalar(select(CatalogueEntity).where(CatalogueEntity.kind == 'movie'))
             db.add_all([
                 CatalogueCredit(work_id=work.id, contributor_id=alias.id, provider='tmdb',
@@ -447,7 +450,10 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         from core.screen_characters import project_characters
         async with self.Session() as db:
             person = await db.get(CatalogueEntity, self.person_id)
-            alias = CatalogueEntity(kind='person', name=person.name, attributes={'birthday':'1970-01-01'},
+            alias = CatalogueEntity(kind='person', name=person.name,
+                # Exercise the generation bump that retries profiles inspected
+                # before TVDB exposed their authoritative remote IDs.
+                attributes={'birthday':'1970-01-01', 'person_identity_version':1},
                 protected_fields=['attributes.birthday'])
             db.add(alias); await db.flush()
             alias_id = alias.id
@@ -475,6 +481,71 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(old['key'], f'catalogue:{self.person_id}')
         self.assertEqual(old['works'], canonical['works'])
         self.assertEqual(old['works'][0]['roles'], ['Director'])
+
+    async def test_scheduled_tvdb_bridge_uses_provider_lane_and_commits(self):
+        from contextlib import asynccontextmanager
+        from core import scheduler
+        async with self.Session() as db:
+            db.add(CatalogueIdentity(entity_id=self.person_id, namespace='tvdb.person', external_id='88', source='tvdb'))
+            await db.commit()
+
+        @asynccontextmanager
+        async def lane(provider):
+            self.assertEqual(provider, 'tvdb')
+            yield
+
+        raw = {'id':88, 'remoteIds':[{'sourceName':'IMDB','id':'nm77'}]}
+        with patch('db.AsyncSessionLocal', self.Session), patch.object(scheduler, '_tvdb_key', AsyncMock(return_value='fixture')), \
+                patch('core.catalogue_providers.ProviderHTTP.lane', side_effect=lane) as admission, \
+                patch('core.person_identity_backfill.tvdb.get_person', AsyncMock(return_value=raw)), \
+                patch.object(scheduler, 'asyncio') as clock:
+            clock.sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+            with self.assertRaises(asyncio.CancelledError):
+                await scheduler._person_identity_refresher()
+            self.assertEqual([call.args[0] for call in clock.sleep.await_args_list], [120, 900])
+            admission.assert_called_once_with('tvdb')
+        async with self.Session() as db:
+            self.assertEqual(await db.scalar(select(CatalogueIdentity.entity_id).where(
+                CatalogueIdentity.namespace == 'imdb.person')), self.person_id)
+
+    async def test_backfill_prioritizes_namesakes_within_window_without_merging_by_name(self):
+        from core.person_identity_backfill import backfill_person_identities
+        async with self.Session() as db:
+            root = await db.get(CatalogueEntity, self.person_id)
+            db.add(CatalogueIdentity(entity_id=root.id, namespace='tmdb.person', external_id='77', source='tmdb'))
+            for native, name in [('10', 'Unrelated'), ('20', root.name.upper()), ('30', 'Later')]:
+                person = CatalogueEntity(kind='person', name=name, attributes={'person_identity_version': 2})
+                db.add(person)
+                await db.flush()
+                db.add(CatalogueIdentity(entity_id=person.id, namespace='tvdb.person', external_id=native, source='tvdb'))
+            await db.commit()
+            with patch('core.person_identity_backfill.tvdb.get_person', AsyncMock(return_value={'id':20})) as fetch:
+                result = await backfill_person_identities(db, 'fixture', limit=1, through='20')
+                fetch.assert_awaited_once_with(20, 'fixture')
+                self.assertEqual((result['unavailable'], result['aliases']), (1, 0))
+                fetch.return_value = None
+                self.assertEqual((await backfill_person_identities(db, 'fixture', after='20'))['failed'], 1)
+                fetch.assert_awaited_with(30, 'fixture')
+                self.assertEqual((await backfill_person_identities(db, 'fixture', after='10'))['examined'], 0)
+
+    async def test_tvdb_imdb_bridge_and_unclaimed_conflict(self):
+        from core.person_identity_backfill import backfill_person_identities
+        async with self.Session() as db:
+            alias = CatalogueEntity(kind='person', name='Alternate spelling', attributes={})
+            db.add(alias)
+            await db.flush()
+            db.add_all([CatalogueIdentity(entity_id=alias.id, namespace='tvdb.person', external_id='88', source='tvdb'),
+                        CatalogueIdentity(entity_id=self.person_id, namespace='imdb.person', external_id='nm77', source='imdb')])
+            await db.commit()
+            raw = {'id':88, 'remoteIds':[{'sourceName':'IMDB','id':'nm77'}]}
+            with patch('core.person_identity_backfill.tvdb.get_person', AsyncMock(return_value=raw)):
+                result = await backfill_person_identities(db, 'fixture')
+                self.assertEqual((result['bridged'], result['aliases']), (1, 1))
+                await db.refresh(alias)
+                self.assertEqual(alias.canonical_person_id, self.person_id)
+                raw['remoteIds'][0]['id'] = 'nm99'
+                self.assertEqual((await backfill_person_identities(db, 'fixture', native=88))['failed'], 1)
+                self.assertIsNone(await db.scalar(select(CatalogueIdentity.id).where(CatalogueIdentity.external_id=='nm99')))
 
     async def test_person_backfill_rejects_mismatched_provider_ids_and_contradictory_links(self):
         from core.person_identity_backfill import backfill_person_identities

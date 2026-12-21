@@ -30,7 +30,13 @@ class GameContributorSearchTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.people_discovery_patch.stop)
 
     asyncTearDown = fixture.GameContributorTests.asyncTearDown
-    seed = fixture.GameContributorTests.seed
+
+    async def seed(self, count=30):
+        rows = await fixture.GameContributorTests.seed(self, count)
+        async with self.Session() as db:
+            db.add(CatalogueIdentity(entity_id=self.person_id, namespace='imdb.person', external_id='nm1', source='imdb'))
+            await db.commit()
+        return rows
 
     async def summary(self, identifier=None):
         async with self.Session() as db:
@@ -48,9 +54,6 @@ class GameContributorSearchTests(unittest.IsolatedAsyncioTestCase):
         from core.game_work import Priority,job_key
         from models.game_runner import GameWorkDemand
         await self.seed(1)
-        async with self.Session() as db:
-            db.add(CatalogueIdentity(entity_id=self.person_id,namespace='imdb.person',external_id='nm1',source='imdb'))
-            await db.commit()
         service=GamePeopleDiscovery(self.Session)
         service.source.people_candidates=AsyncMock(return_value=[{'id':'nm1','name':'Fixture person','image':None}])
         with patch('core.game_people_presence.presence',AsyncMock(side_effect=AssertionError('Saved eligible credits qualify'))):
@@ -121,6 +124,14 @@ class GameContributorSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.query('Game company','studio','movies_series'))['results']['studio'])
         self.assertFalse((await self.query('%','actor','game'))['results']['actor'])
 
+    async def test_game_search_excludes_unlinked_tvdb_people(self):
+        await fixture.GameContributorTests.seed(self, 1)
+        async with self.Session() as db:
+            db.add(CatalogueIdentity(entity_id=self.person_id, namespace='tvdb.person', external_id='123', source='tvdb'))
+            await db.commit()
+        self.assertEqual((await self.summary()).game_actor_count, 1)
+        self.assertFalse((await self.query('Fixture', 'actor', 'game'))['results']['actor'])
+
     async def test_game_search_recovers_misspelled_person_alias(self):
         await self.seed(1)
         result = await self.query('Verifed alias', 'people', 'game')
@@ -189,6 +200,7 @@ class GameContributorSearchTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             person=CatalogueEntity(kind='person',name='Only thanked person')
             db.add(person);await db.flush();native=person.id
+            db.add(CatalogueIdentity(entity_id=native, namespace='imdb.person', external_id='nm2', source='imdb'))
             db.add(CatalogueCredit(work_id=games[0].id,contributor_id=native,provider='imdb',
                 source_key='thanks',role='thanks',role_label='Special thanks',attributes={'source_active':True}))
             await db.commit()

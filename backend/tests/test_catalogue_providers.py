@@ -278,19 +278,29 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         studio=next(c for c in doc['credits'] if c['contributor']['kind']=='organization')
         self.assertIn({'namespace':'tmdb.company','external_id':'99'},studio['contributor']['identities'])
 
+    def test_ambiguous_tvdb_person_ids_cannot_bridge(self):
+        from core.person_identities import tvdb_person_ids
+        imdb = {'sourceName':'IMDB', 'id':'nm77'}
+        self.assertEqual(tvdb_person_ids({'remoteIds':[imdb, imdb, None, {'sourceName':'IMDB','id':'tt88'}]}),
+                         {'imdb.person':'nm77'})
+        self.assertEqual(tvdb_person_ids({'remoteIds':[imdb, {'sourceName':'IMDB','id':'nm88'},
+            {'sourceName':'TheMovieDB.com','id':'99'}]}), {})
+
     async def test_tvdb_principal_staff_and_cast_receive_verified_person_cross_references(self):
         from core import tvdb
         raw={'id':1,'name':'Movie','characters':[
             {'id':1,'peopleId':88,'personName':'Director','peopleType':'Director','type':1,'sort':1},
             {'id':2,'peopleId':89,'personName':'Actor','peopleType':'Actor','type':3,'sort':2}]}
         async def profile(native,key):
-            return {'id':native,'remoteIds':[{'sourceName':'TheMovieDB.com','id':str(native+100)}]}
+            return {'id':native,'remoteIds':[{'sourceName':'TheMovieDB.com','id':str(native+100)},
+                {'sourceName':'IMDB','id':f'nm{native}'}]}
         adapter=providers.CatalogueProviders(providers.ProviderHTTP(),tvdb_key='fixture')
         with patch.object(tvdb,'get_movie',AsyncMock(return_value=raw)), patch.object(tvdb,'get_person',AsyncMock(side_effect=profile)) as fetch:
             doc,_=await adapter.detail('tvdb','movie','1')
             self.assertEqual(fetch.await_count,2)
             self.assertEqual({tuple((i['namespace'],i['external_id']) for i in c['contributor']['identities']) for c in doc['credits']},
-                {(('tvdb.person','88'),('tmdb.person','188')), (('tvdb.person','89'),('tmdb.person','189'))})
+                {(('tvdb.person','88'),('tmdb.person','188'),('imdb.person','nm88')),
+                 (('tvdb.person','89'),('tmdb.person','189'),('imdb.person','nm89'))})
         with patch.object(tvdb,'get_movie',AsyncMock(return_value=raw)), patch.object(tvdb,'get_person',AsyncMock(return_value={'id':999,'remoteIds':[{'sourceName':'TheMovieDB.com','id':'525'}]})):
             doc,_=await adapter.detail('tvdb','movie','1')
             self.assertTrue(all(len(c['contributor']['identities'])==1 for c in doc['credits']))

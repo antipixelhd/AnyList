@@ -107,14 +107,13 @@ export function createQuickSearchReader(lifetime: AbortSignal, fetcher: typeof f
     },
   };
 }
-export function quickSearchRequests(query:string,region?:string,showMoviesSeries=true,showGames=true,gameCredits=showGames,unfiltered=false): SearchRequest[] {
-  const requests:SearchRequest[] = (showMoviesSeries?['movie','series'] as const:[]).map(kind=>({kind,url:`/api/proxy/tracking/catalog?${new URLSearchParams({media_type:kind,q:query,scan_empty:'true',...(region?{region}:{}),...(unfiltered?{unfiltered:'true'}:{})})}`}));
+export function quickSearchRequests(query:string,region?:string,showMoviesSeries=true,showGames=true,gameCredits=showGames): SearchRequest[] {
+  const requests:SearchRequest[] = (showMoviesSeries?['movie','series'] as const:[]).map(kind=>({kind,url:`/api/proxy/tracking/catalog?${new URLSearchParams({media_type:kind,q:query,scan_empty:'true',...(region?{region}:{})})}`}));
   if(showGames)requests.push({kind:'game',url:`/api/proxy/tracking/games/search?${new URLSearchParams({q:query})}`});
   const work_domain=showGames&&gameCredits?(showMoviesSeries?'all':'game'):'movies_series';
   for(const scope of ['people','studio'] as const) {
     const params=new URLSearchParams({q:query,kind:scope,work_domain});
     if(scope==='people')params.set('group_people','true');
-    if(unfiltered)params.set('unfiltered','true');
     requests.push({kind:'contributors',scope,url:`/api/proxy/tracking/quick-search/contributors?${params}`});
   }
   return requests;
@@ -139,9 +138,8 @@ export async function readQuickTitles<T>(requests: SearchRequest[], signal: Abor
     return {pages, failed};
   }
   let result = await batch(titles);
-  const alreadyUnfiltered = titles.some(request => new URLSearchParams(request.url.split('?')[1] || '').get('unfiltered') === 'true');
   const expandable = result.pages.map(page => !!page && verifiedEmptySearch(page));
-  const allTitlesEmpty = !alreadyUnfiltered && !result.failed && titles.length > 0 && expandable.every(Boolean);
+  const allTitlesEmpty = !result.failed && titles.length > 0 && expandable.every(Boolean);
   const expand = allTitlesEmpty && (!shouldBroaden || await shouldBroaden()) ? titles : [];
   signal.throwIfAborted();
   if (expand.length) {
@@ -181,8 +179,8 @@ export function mergeContributorResults<T>(current:Record<ContributorScope,T[]>,
 export function quickSearchTabOrder(combined:boolean,showMoviesSeries=true,showGames=true):SearchSection[] {
   return [...(showMoviesSeries?(combined ? ['all' as const] : ['movie' as const,'series' as const]):[]),...(showGames?['game' as const]:[]),'people','studio'];
 }
-export function availableQuickSearchTabs(order: SearchSection[], counts: Partial<Record<SearchSection, number>>, pending: ReadonlySet<SearchSection>): SearchSection[] {
-  return order.filter(kind => (counts[kind] ?? 0) > 0 || pending.has(kind));
+export function availableQuickSearchTabs(order: SearchSection[], counts: Partial<Record<SearchSection, number>>, pending: ReadonlySet<SearchSection>, selected?: SearchSection): SearchSection[] {
+  return order.filter(kind => (counts[kind] ?? 0) > 0 || pending.has(kind) || kind === selected);
 }
 export function resolvedQuickSearchTab(selected:SearchSection, available:SearchSection[]):SearchSection {
   return available.includes(selected)?selected:available[0]??'all';

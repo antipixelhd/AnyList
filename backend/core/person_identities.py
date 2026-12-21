@@ -4,11 +4,22 @@ from sqlalchemy import select, update
 from models.catalogue import CatalogueEntity, CatalogueIdentity
 
 
-def tvdb_tmdb_person(raw):
-    ids = {str(row.get('id')) for row in raw.get('remoteIds') or []
-           if row.get('sourceName') == 'TheMovieDB.com' and str(row.get('id', '')).isdecimal()
-           and 0 < int(row['id']) <= 2147483647}
-    return next(iter(ids)) if len(ids) == 1 else None
+def tvdb_person_ids(raw):
+    # Reject ambiguous profiles, even if a different namespace looks usable.
+    ids = {}
+    for row in raw.get('remoteIds') or ():
+        if not isinstance(row, dict):
+            continue
+        source, native = row.get('sourceName'), str(row.get('id', ''))
+        if source == 'TheMovieDB.com' and re.fullmatch(r'[0-9]{1,10}', native) and 0 < int(native) <= 2147483647:
+            namespace, native = 'tmdb.person', str(int(native))
+        elif source in ('IMDB', 'IMDb') and re.fullmatch(r'nm[0-9]{1,198}', native):
+            namespace = 'imdb.person'
+        else:
+            continue
+        if ids.setdefault(namespace, native) != native:
+            return {}
+    return ids
 
 
 async def canonical_people(db, people, *, lightweight=False):
@@ -42,7 +53,35 @@ async def reconcile_person_identities(db, identities, source):
             await merge_contributor_alias(db,await db.get(CatalogueEntity,imdb.entity_id),
                 await db.get(CatalogueEntity,tmdb.entity_id),'tmdb','person','canonical_person_id')
         return
-    await reconcile_contributor_identities(db, identities, source, 'person', 'person', 'canonical_person_id')
+    if source == 'tvdb' and len(identities) > 1:
+        await reconcile_tvdb_person(db, identities)
+
+
+async def reconcile_tvdb_person(db, identities):
+    from core import catalogue
+    from sqlalchemy import tuple_
+
+    pairs = {item['namespace']: catalogue.validate_identity(item['namespace'], item['external_id'], 'person')
+             for item in identities}
+    if (len(pairs) != len(identities) or 'tvdb.person' not in pairs
+            or not pairs.keys() <= {'tvdb.person', 'tmdb.person', 'imdb.person'}):
+        raise catalogue.IdentityConflict('Invalid TVDB person bridge')
+    await catalogue.write_lock(db)
+    mappings = {row.namespace: row.entity_id for row in await db.scalars(select(CatalogueIdentity).where(
+        tuple_(CatalogueIdentity.namespace, CatalogueIdentity.external_id).in_(list(pairs.items()))))}
+    if not mappings:
+        return
+    # An unclaimed remote ID can still contradict an existing binding.
+    priority = ('tmdb.person', 'imdb.person', 'tvdb.person')
+    for row in await db.scalars(select(CatalogueIdentity).where(
+            CatalogueIdentity.entity_id.in_(set(mappings.values())), CatalogueIdentity.namespace.in_(priority))):
+        if pairs.setdefault(row.namespace, row.external_id) != row.external_id:
+            raise catalogue.IdentityConflict('TVDB profile contradicts an existing person identifier')
+        mappings[row.namespace] = row.entity_id
+    root_id = next(mappings[key] for key in priority if key in mappings)
+    for alias_id in set(mappings.values()) - {root_id}:
+        await merge_contributor_alias(db, await db.get(CatalogueEntity, alias_id),
+            await db.get(CatalogueEntity, root_id), 'tvdb', 'person', 'canonical_person_id')
 
 
 async def reconcile_company_identities(db, identities, source):
@@ -113,7 +152,7 @@ async def merge_contributor_alias(db,alias,root,source,kind,alias_field):
     values = {field: getattr(alias, field) for field in ('description', 'image_url') if not catalogue.has_value(getattr(root, field))}
     values['attributes'] = {key: value for key, value in (alias.attributes or {}).items() if not catalogue.has_value((root.attributes or {}).get(key))}
     catalogue.merge_fields(root, values, source)
-    if (kind == 'organization' or source=='wikidata') and 'attributes.also_known_as' not in (root.protected_fields or []):
+    if (kind == 'organization' or source in ('wikidata', 'tvdb')) and 'attributes.also_known_as' not in (root.protected_fields or []):
         root.attributes = {**(root.attributes or {}), 'also_known_as': sorted(set(
             [alias.name, *(alias.attributes or {}).get('also_known_as', []),
              *(root.attributes or {}).get('also_known_as', [])]))}
@@ -125,17 +164,23 @@ async def merge_contributor_alias(db,alias,root,source,kind,alias_field):
 
 async def verified_tvdb_person(db, native, raw):
     from core import catalogue
-    if str(raw.get('id')) != str(native):
+    if not isinstance(raw, dict) or str(raw.get('id')) != str(native):
         raise catalogue.IdentityConflict('Provider person identity mismatch')
-    tmdb = tvdb_tmdb_person(raw)
-    if not tmdb:
+    remote = tvdb_person_ids(raw)
+    if not remote:
         return False
-    identities = [{'namespace': 'tvdb.person', 'external_id': str(native)}, {'namespace': 'tmdb.person', 'external_id': tmdb}]
-    await reconcile_person_identities(db, identities, 'tvdb')
+    identities = [{'namespace': 'tvdb.person', 'external_id': str(native)}]
+    identities.extend({'namespace': ns, 'external_id': value} for ns, value in remote.items())
+    await catalogue.write_lock(db)
     mapping = await catalogue.resolve_identity(db, 'tvdb.person', str(native))
-    if mapping:
-        await catalogue.bind_identity(db, mapping.entity_id, 'tmdb.person', tmdb, 'tvdb', {'tvdb_person': str(native)})
-    return bool(mapping)
+    if not mapping:
+        return False
+    async with db.begin_nested():
+        await reconcile_tvdb_person(db, identities)
+        await db.refresh(mapping)
+        for namespace, value in remote.items():
+            await catalogue.bind_identity(db, mapping.entity_id, namespace, value, 'tvdb', {'tvdb_person': str(native)})
+    return True
 
 
 async def verified_tmdb_person(db,native,raw):
