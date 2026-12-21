@@ -1,0 +1,100 @@
+--- a/sync.py
++++ b/sync.py
+@@ -62,22 +62,50 @@
+     )
+-    data, _ = dump.communicate()
+-    if dump.returncode != 0:
+-        raise RuntimeError(f"beta COPY failed for {table}")
+-    if not data:
+-        return 0
+-    row_count = data.count(b"\n")
+-    load_sql = (
+-        f"BEGIN;\n"
+-        f"CREATE TEMP TABLE _stage (LIKE {table}) ON COMMIT DROP;\n"
+-        f"COPY _stage ({col_list}) FROM STDIN;\n"
+-    ).encode("utf-8") + data + (
+-        f"\\.\n"
+-        f"{merge_sql}\n"
+-        f"COMMIT;\n"
+-    ).encode("utf-8")
+-    proc = subprocess.run(
++    # Stream COPY in bounded blocks. EOF before COMMIT rolls back this stage.
++    with dump, dump.stdout, subprocess.Popen(
+         ["docker", "exec", "-i", PROD_CONTAINER, "sh", "-ec",
+          'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -q'],
+-        input=load_sql, check=True,
+-    )
++        stdin=subprocess.PIPE,
++    ) as load:
++        with load.stdin as pipe:
++            pipe.write((
++                f"BEGIN;\n"
++                f"CREATE TEMP TABLE _stage (LIKE {table}) ON COMMIT DROP;\n"
++                f"COPY _stage ({col_list}) FROM STDIN;\n"
++            ).encode())
++            row_count = 0
++            while block := dump.stdout.read(65536):
++                pipe.write(block)
++                row_count += block.count(b"\n")
++            if dump.wait():
++                raise RuntimeError(f"beta COPY failed for {table}")
++            pipe.write(b"\\.\n")
++            if row_count:
++                # The shared IDs and their allocator must become visible together.
++                # Snapshots omit id and already use the production default.
++                explicit = "id" in cols and table != "catalogue_metadata_snapshots"
++                if explicit:
++                    pipe.write(f"LOCK TABLE public.{table} IN SHARE ROW EXCLUSIVE MODE;\n".encode())
++                pipe.write(f"{merge_sql}\n".encode())
++                if explicit:
++                    pipe.write(f"""
++                        DO $$
++                        DECLARE
++                            seq regclass := pg_get_serial_sequence('public.{table}', 'id');
++                            high bigint;
++                            allocated bigint;
++                            called boolean;
++                        BEGIN
++                            IF seq IS NOT NULL THEN
++                                SELECT max(id) INTO high FROM public.{table};
++                                EXECUTE format('SELECT last_value, is_called FROM %s', seq)
++                                    INTO allocated, called;
++                                IF high > allocated OR (high = allocated AND NOT called) THEN
++                                    EXECUTE format('ALTER SEQUENCE %s RESTART WITH %s', seq, high + 1);
++                                END IF;
++                            END IF;
++                        END $$;
++                    """.encode())
++            pipe.write(b"COMMIT;\n")
++        if load.wait():
++            raise RuntimeError(f"production merge failed for {table}")
+     return row_count
+@@ -283,28 +311,2 @@
+
+-    # 7. Keep sequences ahead of promoted IDs
+-    if any(v > 0 for v in totals.values()):
+-        prod_exec("""
+-            DO $$
+-            DECLARE rec RECORD; max_id BIGINT;
+-            BEGIN
+-              FOR rec IN
+-                SELECT t.table_name, c.column_name
+-                FROM information_schema.tables t
+-                JOIN information_schema.columns c ON c.table_schema=t.table_schema AND c.table_name=t.table_name
+-                WHERE t.table_schema='public' AND c.column_default LIKE 'nextval%'
+-                  AND t.table_name IN (
+-                    'catalogue_entities','catalogue_identities','catalogue_screen_characters',
+-                    'catalogue_character_appearances','catalogue_credits','catalogue_character_performances',
+-                    'catalogue_relationships','catalogue_game_releases','catalogue_metadata_snapshots',
+-                    'catalogue_steam_prices','game_achievements','screen_actor_appearances'
+-                  )
+-              LOOP
+-                EXECUTE format('SELECT MAX(%I) FROM %I', rec.column_name, rec.table_name) INTO max_id;
+-                IF max_id IS NOT NULL THEN
+-                  EXECUTE format('SELECT setval(pg_get_serial_sequence(%L, %L), GREATEST(currval_safe, %s), true) FROM (SELECT last_value AS currval_safe FROM ' || pg_get_serial_sequence(rec.table_name, rec.column_name) || ') s', rec.table_name, rec.column_name, max_id);
+-                END IF;
+-              END LOOP;
+-            END $$;
+-        """)
+-
+     save_state(state)

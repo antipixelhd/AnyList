@@ -173,22 +173,9 @@ async def restore_backup(content: bytes) -> None:
                 for table in ordered:
                     await conn.copy_to_table(table, source=io.BytesIO(table_data[table]), format="binary")
 
-            seq_rows = await conn.fetch(
-                """
-                SELECT s.relname AS seq, a.attname AS col, c.relname AS tbl
-                FROM pg_class s
-                JOIN pg_depend d ON d.objid = s.oid
-                JOIN pg_class c ON c.oid = d.refobjid
-                JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.refobjsubid
-                JOIN pg_namespace n ON n.oid = s.relnamespace
-                WHERE s.relkind = 'S' AND n.nspname = 'public'
-                """
-            )
-            for row in seq_rows:
-                await conn.execute(
-                    f'SELECT setval($1, COALESCE((SELECT MAX("{row["col"]}") FROM "{row["tbl"]}"), 1), true)',
-                    row["seq"],
-                )
+                # Keep TRUNCATE's locks until copied IDs and their sequences
+                # are consistent. Never rewind tables omitted from the backup.
+                await restore_sequences(conn, ordered)
             avatars_dir = settings.data_dir / "avatars"
             previous_avatars = temporary_dir / "old"
             if avatars_dir.exists():
@@ -201,3 +188,20 @@ async def restore_backup(content: bytes) -> None:
                 raise
         finally:
             await conn.close()
+
+
+async def restore_sequences(conn: asyncpg.Connection, tables: list[str]) -> None:
+    rows = await conn.fetch("""
+        SELECT format('SELECT setval(%L::regclass, max(%I), true) FROM %I.%I',
+                      s.seqrelid::regclass::text, a.attname, n.nspname, c.relname) AS statement
+        FROM pg_sequence s
+        JOIN pg_depend d ON d.objid = s.seqrelid AND d.classid = 'pg_class'::regclass
+            AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+        JOIN pg_class c ON c.oid = d.refobjid
+        JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.refobjsubid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relname = ANY($1::text[])
+        """, tables)
+    for row in rows:
+        # setval is strict. An empty table retains RESTART IDENTITY's initial value.
+        await conn.execute(row["statement"])
