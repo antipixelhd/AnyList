@@ -48,6 +48,15 @@
 .media-detail episode-countdown { font-variant-numeric:tabular-nums; }
 .media-detail .lab-game-times dl { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin:0; }
 .media-detail .media-tracking { display:flex; flex-direction:column; gap:17px; }
+.media-detail .media-tracking .media-login-cta {
+  width:100%; min-height:var(--media-control-height); box-sizing:border-box;
+}
+.media-detail .media-tracking .media-login-cta:focus-visible {
+  outline:2px solid var(--blue); outline-offset:3px;
+}
+@media (prefers-reduced-motion:reduce) {
+  .media-detail .media-tracking .media-login-cta { transition:none; transform:none; }
+}
 .media-action-row { display:flex; align-items:stretch; gap:6px; min-width:0; }
 @media (min-width:651px) {
   /* Balance the poster's 16px + 16px spacing with the 17px rating gap,
@@ -326,6 +335,8 @@ body.tracker .media-detail :is(.lab-public-score,.lab-game-offer,.game-newer-edi
   .media-detail.concept-marquee .lab-layout { padding-top:24px; }
   .media-detail .lab-sidebar { container-type:inline-size; }
   .media-detail .media-tracking { display:grid; grid-template-columns:minmax(0,180px) var(--media-control-height); grid-template-areas:'status favorite' 'rating library'; justify-content:start; align-items:center; gap:15px 6px; padding-bottom:28px; }
+  .media-detail .media-tracking:has(.media-login-cta) { display:flex; gap:17px; }
+  .media-detail .media-tracking:has(.media-login-cta) .media-login-cta { flex:0 0 auto; }
   .media-detail.concept-marquee .media-tracking :is(.media-action-row,.media-rating-row) { display:contents; }
   .media-detail .media-tracking .status-control { grid-area:status; }
   .media-detail.concept-marquee .media-tracking .lab-rating-field { grid-area:rating; min-width:0; }
