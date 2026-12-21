@@ -44,6 +44,35 @@ class DeploymentTests(unittest.TestCase):
                         self.events.index(['start', DIGEST]))
         self.assertEqual(self.events[-3:], [['start', DIGEST], ['cleanup'], ['discard', OLD]])
 
+    def test_matching_heads_recreate_without_stopping_or_dumping(self):
+        with patch.object(production, 'candidate_heads', return_value=['head']), \
+             patch.object(production, 'current_database_heads', return_value=['head']):
+            production.deploy(SHA)
+        self.assertFalse(any(e[:3] == production.COMPOSE[:3] and 'stop' in e for e in self.events))
+        self.assertFalse(any('pg_dump' in ' '.join(e) for e in self.events))
+        self.assertIn(['start', DIGEST], self.events)
+        transaction = json.loads((self.state / 'transaction.json').read_text())
+        self.assertFalse(transaction['restore_database'])
+
+    def test_matching_heads_failure_rolls_back_without_database_restore(self):
+        def start(image):
+            self.events.append(['start', image])
+            if image == DIGEST:
+                raise RuntimeError('unhealthy')
+        production.start.side_effect = start
+        with patch.object(production, 'candidate_heads', return_value=['head']), \
+             patch.object(production, 'current_database_heads', return_value=['head']), \
+             self.assertRaisesRegex(production.DeploymentError, 'restored and healthy'):
+            production.deploy(SHA)
+        self.assertIn(['start', OLD], self.events)
+        self.assertFalse(any('pg_restore' in ' '.join(e) for e in self.events))
+
+    def test_candidate_heads_reads_oci_label(self):
+        with patch.object(production, 'output') as output:
+            self.assertEqual(production.candidate_heads({'Config': {'Labels': {
+                'org.anylist.alembic_heads': 'z_head,a_head'}}}, 'candidate'), ['a_head', 'z_head'])
+            output.assert_not_called()
+
     def test_failed_candidate_restores_database_before_starting_previous(self):
         def start(image):
             self.events.append(['start', image])

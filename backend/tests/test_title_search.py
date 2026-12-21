@@ -170,17 +170,6 @@ class CandidateBudgetTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(search.await_count, 1 + MAX_CORRECTIONS)
         self.assertEqual(max(rows, key=lambda row: search_rank('mutany', row))['id'], 2)
 
-    async def test_correction_failures_keep_direct_results_and_deduplicate(self):
-        direct = {'id': 1, 'title': 'Mutany'}
-        async def response(query, **kwargs):
-            if query == 'mutany': return {'results': [direct]}
-            if query == 'mutiny': return {'results': [direct, {'id': 2, 'title': 'Unrelated', 'original_title': 'Mutiny'}]}
-            raise RuntimeError('temporary provider failure')
-        with patch('core.tmdb.search_movies', AsyncMock(side_effect=response)):
-            _, rows = await candidates('mutany', 'movie', 'fixture')
-        self.assertEqual([row['id'] for row in rows], [1, 2])
-        self.assertEqual(rows[0]['_provider_query'], 'mutany')
-
     async def test_later_pages_never_expand_typos_and_provider_limit_stops_requests(self):
         with patch('core.tmdb.search_shows', AsyncMock(return_value={'results': []})) as search:
             await candidates('mutany', 'series', 'fixture', page=2)

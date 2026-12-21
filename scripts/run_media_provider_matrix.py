@@ -49,12 +49,15 @@ def disposable_database():
             "--publish",
             "127.0.0.1::5432",
             "--tmpfs",
-            "/var/lib/postgresql/data",
+            "/var/lib/postgresql/data:rw,size=256m",
             "-e",
             "POSTGRES_PASSWORD",
             "-e",
             "POSTGRES_DB=anylist_test",
             "postgres:16-alpine",
+            "-c", "fsync=off",
+            "-c", "synchronous_commit=off",
+            "-c", "full_page_writes=off",
         ],
         env=dict(os.environ, POSTGRES_PASSWORD=password),
         text=True,
@@ -65,7 +68,7 @@ def disposable_database():
             .strip()
             .split(":")[-1]
         )
-        for _ in range(60):
+        for _ in range(40):
             if (
                 subprocess.call(
                     [
@@ -85,7 +88,7 @@ def disposable_database():
                 == 0
             ):
                 break
-            time.sleep(0.5)
+            time.sleep(0.25)
         else:
             raise RuntimeError("The disposable PostgreSQL instance did not start")
         yield f"postgresql+asyncpg://postgres:{password}@127.0.0.1:{int(port)}/anylist_test"

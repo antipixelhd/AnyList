@@ -26,4 +26,15 @@ const server = http.createServer((request, response) => {
   }
   handler(request, response);
 });
+let shuttingDown = false;
+const shutdown = (signal) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`AnyList frontend received ${signal}, shutting down`);
+  server.close(() => process.exit(0));
+  server.closeIdleConnections?.();
+  setTimeout(() => process.exit(0), 2000).unref();
+};
+process.once('SIGTERM', () => shutdown('SIGTERM'));
+process.once('SIGINT', () => shutdown('SIGINT'));
 server.listen(port, host, () => console.log(`AnyList frontend listening on ${host}:${port}`));

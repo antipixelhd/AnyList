@@ -51,6 +51,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "aiosqlite>=0.22.1",
+    "ruff==0.16.8",
 ]
 
 [tool.ruff.lint]

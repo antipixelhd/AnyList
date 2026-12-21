@@ -1,0 +1,32 @@
+{
+  "default": 1.0,
+  "modules": {
+    "test_contributor_details_pg": 3.8,
+    "test_profile_list_read_model_pg": 3.5,
+    "test_media_details_pg": 3.4,
+    "test_data_health_pg": 3.2,
+    "test_game_contributor_works_pg": 3.1,
+    "test_contributor_evidence_pg": 3.0,
+    "test_media_credits_pg": 3.0,
+    "test_tracking_api": 2.8,
+    "test_sync_concurrency_pg": 2.8,
+    "test_statistics_pg": 2.8,
+    "test_read_models_pg": 2.8,
+    "test_local_contributor_search_pg": 2.7,
+    "test_share_preview_pg": 2.7,
+    "test_series_read_model_pg": 2.7,
+    "test_game_statistics_pg": 2.5,
+    "test_credit_access_pg": 2.5,
+    "test_profile_social_pg": 2.5,
+    "test_sync_season_activity": 2.4,
+    "test_editor_date_intent": 2.4
+  },
+  "tests": {
+    "test_statistics_pg.StatisticsDatabaseTests.test_incompatible_snapshot_retained_without_serving_invalid_shape": 4.863,
+    "test_sync_concurrency_pg.SyncConcurrencyTests.test_cached_batch_boundary_retains_valid_files_without_empty_failed_memberships": 4.621,
+    "test_read_models_pg.ReadModelTests.test_rollback_and_source_deletion_never_expose_partial_publication": 4.524,
+    "test_share_preview_pg.ShareDatabaseTests.test_screen_card_reuses_published_detail_then_tracks_source_changes": 5.014,
+    "test_media_credits_pg.MediaCreditTests.test_complete_tmdb_title_never_fetches_secondary_provider": 4.83,
+    "test_contributor_details_pg.ContributorDetailsTests.test_studio_share_uses_known_public_works_from_a_parked_search_sample": 4.817
+  }
+}
