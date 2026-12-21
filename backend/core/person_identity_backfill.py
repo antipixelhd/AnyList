@@ -5,7 +5,7 @@ from sqlalchemy import case, exists, func, or_, select
 from sqlalchemy.orm import aliased
 from core import catalogue, tvdb
 from core.person_identities import verified_tvdb_person
-from models.catalogue import CatalogueContributorSearch, CatalogueEntity, CatalogueIdentity
+from models.catalogue import ContributorSearch, CatalogueEntity, CatalogueIdentity
 
 # Version 2 retries profiles that were inspected before TVDB exposed their
 # authoritative cross-provider IDs.  This is deliberately a generation bump,
@@ -18,7 +18,7 @@ async def backfill_person_identities(db, api_key, *, limit=50, native=None):
     attrs = CatalogueEntity.attributes
     other_person = aliased(CatalogueEntity)
     other_identity = aliased(CatalogueIdentity)
-    other_search = aliased(CatalogueContributorSearch)
+    other_search = aliased(ContributorSearch)
     collision = exists(select(1).select_from(other_person).join(
         other_identity, other_identity.entity_id == other_person.id).join(
         other_search, other_search.entity_id == other_person.id).where(
