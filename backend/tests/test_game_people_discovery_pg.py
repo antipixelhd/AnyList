@@ -16,6 +16,7 @@ from core.game_imdb_enrichment import now, snapshot
 from core.game_imdb_person import GameIMDbPersonEnrichment, COMPONENT, JOB
 from core.game_imdb_source import IMDbGameSource
 from core.game_people_discovery import GamePeopleDiscovery
+from core.game_person_identity import JOB as IDENTITY_JOB
 from models.catalogue import CatalogueCredit, CatalogueEntity, CatalogueIdentity, MetadataSnapshot
 from models.game_mapping import GameMappingGeneration, GameMappingReference
 
@@ -106,12 +107,12 @@ class ColdPeopleDiscoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fresh_actor_and_crew_search_discovers_games_without_any_detail_visit(self):
         self.assertEqual(await self.count(CatalogueIdentity, CatalogueIdentity.namespace == 'imdb.person'), 0)
-        with patch('core.game_people_discovery.request_identity', AsyncMock()) as bridge:
-            cold = await self.query('Cold performer', 'people', 'game')
-            bridge.assert_awaited_once()
-            self.assertEqual(bridge.await_args.args[0], 'nm1')
-            self.assertIsInstance(bridge.await_args.args[1], int)
-            self.assertIsNone(bridge.await_args.args[2])
+        cold = await self.query('Cold performer', 'people', 'game')
+        async with self.Session() as db:
+            person = await catalogue.resolve_identity(db, 'imdb.person', 'nm1')
+            bridge = await db.scalar(snapshot(IDENTITY_JOB, 'nm1'))
+            self.assertEqual(bridge.entity_id, person.entity_id)
+            self.assertIsNotNone(bridge.next_attempt_at)
         self.assertTrue(cold['verification_pending'])
         self.assertFalse(cold['results']['actor'])
         self.assertFalse(cold['results']['staff'])
@@ -153,6 +154,7 @@ class ColdPeopleDiscoveryTests(unittest.IsolatedAsyncioTestCase):
             db.add_all([game, composer])
             await db.flush()
             db.add_all([
+                CatalogueIdentity(entity_id=composer.id, namespace='imdb.person', external_id='nm2', source='imdb'),
                 CatalogueIdentity(entity_id=game.id, namespace='igdb.game', external_id='10', source='igdb'),
                 CatalogueIdentity(entity_id=game.id, namespace='imdb.title', external_id='tt1', source='reviewed',
                     evidence={'title_type': 'videoGame', 'igdb_id': '10'}),
