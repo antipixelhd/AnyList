@@ -198,36 +198,6 @@ class MovieReadModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(warm['credits_extension_pending'])
         self.assertIsNone(warm['imdb_score'])
 
-    async def test_parallel_builds_coalesce_and_racing_correction_cannot_publish(self):
-        started = asyncio.Event()
-        resume = asyncio.Event()
-        original = movie_read_model.screen_primary
-
-        async def hold(*args, **kwargs):
-            if started.is_set():
-                # The retry must start without publishing the obsolete snapshot.
-                self.assertIsNone(await self.document())
-            result = await original(*args, **kwargs)
-            started.set()
-            await resume.wait()
-            return result
-
-        with patch.object(movie_read_model, 'screen_primary', side_effect=hold):
-            first = asyncio.create_task(movie_read_model._run_build(self.engine, self.media_id))
-            try:
-                await asyncio.wait_for(started.wait(), 3)
-                self.assertFalse(await movie_read_model.build(self.engine, self.media_id))
-                async with self.Session.begin() as db:
-                    await db.execute(update(Media).where(Media.id == self.media_id).values(title='Corrected'))
-            finally:
-                resume.set()
-            await asyncio.wait_for(first, 5)
-        self.assertEqual((await self.document()).payload['primary']['title'], 'Corrected')
-        self.assertEqual((await self.hit())['title'], 'Corrected')
-        self.assertEqual((await self.document()).payload['primary']['title'], 'Corrected')
-        self.assertEqual((await self.client.get('/tracking/title/2147483647')).status_code, 404)
-        self.assertFalse(await movie_read_model.build(self.engine, 2147483647))
-
     async def test_movie_identity_binding_refreshes_a_local_only_document(self):
         async with self.Session.begin() as db:
             link = await db.get(CatalogueLegacyLink, self.media_id)

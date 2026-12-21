@@ -32,9 +32,13 @@ Deployments serialize both in Actions and with a VPS file lock. The root gateway
 starts a systemd job, so runner cancellation/disconnection cannot interrupt it.
 The existing database service and other VPS containers are never recreated.
 
-The controller stops the old app before dumping the production database, then
-starts the replacement. This creates a short maintenance window. Docker backend
-health and an HTTP response from the frontend must both remain good for 15 seconds,
+Before stopping the app, the controller compares the candidate Alembic heads with
+`alembic_version` in the live database. When they match, it pins the candidate digest
+and force-recreates only the app without `pg_dump`, so the database remains online and
+rollback only restarts the previous image. When heads differ or cannot be confirmed,
+it stops the app with a five-second bound, writes an uncompressed custom-format
+(`pg_dump -Fc -Z 0`) backup, then starts the candidate. Docker backend health and an
+HTTP response from the frontend must both remain good for five continuous seconds,
 within a 180-second timeout. The candidate's entrypoint applies migrations normally.
 
 On failure the controller stops the candidate, recreates **only the AnyList

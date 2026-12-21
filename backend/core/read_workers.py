@@ -3,6 +3,7 @@ import asyncio
 import logging
 import multiprocessing
 import socket
+import time
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 
@@ -126,17 +127,26 @@ class ReadWorkerPool:
                     log.exception("API reader restart failed; primary API continues serving")
 
     @staticmethod
-    async def stop_reader(reader):
+    async def stop_reader(reader, deadline=None, signalled=False):
         process = reader.process
-        if process.is_alive():
+        if process.is_alive() and not signalled:
             process.terminate()
-        await asyncio.to_thread(process.join, 12)
+        # A caller may provide one shared deadline for the whole pool. This
+        # prevents N workers from multiplying the shutdown wait.
+        remaining = max(0.0, (deadline - time.monotonic()) if deadline is not None else 2.0)
+        await asyncio.to_thread(process.join, remaining)
         if process.is_alive():
             process.kill()
-            await asyncio.to_thread(process.join)
+            await asyncio.to_thread(process.join, 0.5)
+
 
     async def close(self):
-        await asyncio.gather(*(self.stop_reader(reader) for reader in self.readers))
+        deadline = time.monotonic() + 2.0
+        # Signal every child before waiting on any one of them.
+        for reader in self.readers:
+            if reader.process.is_alive():
+                reader.process.terminate()
+        await asyncio.gather(*(self.stop_reader(reader, deadline, True) for reader in self.readers))
         if self.client is not None:
             await self.client.close()
             self.client = None

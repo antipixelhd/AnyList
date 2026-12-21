@@ -20,11 +20,42 @@ def flatten(suite):
             yield test
 
 
+def _timing_data():
+    path = Path(__file__).with_name("backend_ci_timings.json")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"default": 1.0, "modules": {}, "tests": {}}
+
+
+def _test_weight(test, timings):
+    test_id = test if isinstance(test, str) else test.id()
+    exact = timings.get("tests", {}).get(test_id)
+    if exact is not None:
+        return float(exact)
+    module = test_id.split(".", 1)[0]
+    return float(timings.get("modules", {}).get(module, timings.get("default", 1.0)))
+
+
 def partition(tests, index, count):
     if count < 1 or not 0 <= index < count:
         raise ValueError('Shard index must be in 0..count-1')
-    # Interleave expensive fixture families, retaining their existing test order.
-    return tests[index::count]
+    # Longest-processing-time first bin packing keeps all assignments stable while
+    # balancing measured fixture costs instead of relying on test count alone.
+    timings = _timing_data()
+    bins = [[] for _ in range(count)]
+    loads = [0.0] * count
+    weighted = sorted(
+        enumerate(tests),
+        key=lambda item: (-_test_weight(item[1], timings), item[0]),
+    )
+    for position, test in weighted:
+        target = min(range(count), key=lambda shard: (loads[shard], shard))
+        bins[target].append((position, test))
+        loads[target] += _test_weight(test, timings)
+    for bucket in bins:
+        bucket.sort(key=lambda item: item[0])
+    return [test for _, test in bins[index]]
 
 
 def run_suite(tests, index, count, manifest, runner=None):
