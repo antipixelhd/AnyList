@@ -107,6 +107,22 @@ test('share images change URL by revision without changing the underlying identi
   const url = new URL(shareImagePath('/title/102'), 'https://anylist.test');
   assert.equal(url.searchParams.get('path'), '/title/102');
   assert.equal(url.searchParams.get('v'), SHARE_IMAGE_REVISION);
+  const versioned = new URL(shareImagePath('/user/alex', '2026-12-21-profile-card-abc123def456'), 'https://anylist.test');
+  assert.equal(versioned.searchParams.get('path'), '/user/alex');
+  assert.equal(versioned.searchParams.get('v'), '2026-12-21-profile-card-abc123def456');
+  const blank = new URL(shareImagePath('/user/alex', '   '), 'https://anylist.test');
+  assert.equal(blank.searchParams.get('v'), SHARE_IMAGE_REVISION);
+});
+
+test('crawler share responses propagate per-profile image_version into og:image and twitter:image', async () => {
+  const response = await crawlerShareResponse(new URL('https://anylist.test/user/alex'),
+    'Mozilla/5.0 (compatible; Discordbot/2.0)', 'https://anylist.test', async () =>
+      Response.json({title: 'Alex', description: '@alex · 24 Games completed', image_version: '2026-12-21-profile-card-deadbeef1234'}));
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  const expected = 'https://anylist.test/api/proxy/sharing/image?path=%2Fuser%2Falex&amp;v=2026-12-21-profile-card-deadbeef1234';
+  assert.ok(html.includes(`property="og:image" content="${expected}"`));
+  assert.ok(html.includes(`name="twitter:image" content="${expected}"`));
 });
 
 test('share identities discard profile sections and reject URLs and query credentials', () => {

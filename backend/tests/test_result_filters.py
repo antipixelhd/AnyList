@@ -10,7 +10,9 @@ from types import SimpleNamespace
 os.environ.setdefault('SECRET_KEY', 'results-filter-tests')
 os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://test:test@localhost/test')
 
-from core.catalog_search import matches_result_filters, search_rank, has_streaming_offer, enrich_search_evidence, media_search_rank
+from core.catalog_search import (matches_result_filters, search_rank, has_streaming_offer,
+                                  enrich_search_evidence, enrich_search_categories,
+                                  media_search_rank, title_ends_with_world_premiere)
 from core.cinema_releases import theatrical_dates
 from core.browse import remote_params, remote_page
 from core import tmdb
@@ -21,6 +23,22 @@ from pydantic import ValidationError
 
 
 class ResultPolicyTests(unittest.TestCase):
+    def test_world_premiere_suffix_is_case_insensitive_and_allows_trailing_punctuation(self):
+        for value in ('Pilot World Premiere', 'Pilot world premiere  ', 'Pilot WORLD PREMIERE!!!'):
+            self.assertTrue(title_ends_with_world_premiere({'title': value}))
+            self.assertFalse(matches_result_filters({'title': value}, 'movie', excluded_genres=[]))
+        for value in ('World Premiere Redux', 'World Premieres', 'World Premiere 2026'):
+            self.assertFalse(title_ends_with_world_premiere({'name': value}))
+            self.assertTrue(matches_result_filters({'name': value}, 'series', excluded_genres=[]))
+
+    def test_remote_tv_type_is_category_evidence(self):
+        self.assertFalse(matches_result_filters({'name': 'The Hour', 'type': 'Talk Show'},
+                                                'series', excluded_genres=[10767]))
+        self.assertTrue(matches_result_filters({'name': 'The Hour', 'type': 'Talk Show'},
+                                               'series', excluded_genres=[]))
+        self.assertTrue(matches_result_filters({'name': 'The Hour', 'type': 'Scripted'},
+                                               'series', excluded_genres=[10767]))
+
     def test_category_defaults_enable_all_without_overriding_explicit_empty_selection(self):
         expected = [AWARDS_SHOW, 99, 10402, 10763, 10764, 10766, 10767, 10770]
         self.assertEqual(UserProfileResponse().excluded_categories, expected)
@@ -111,6 +129,37 @@ class ResultPolicyTests(unittest.TestCase):
 
 
 class ProviderFilterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_category_enrichment_is_bounded_cached_and_keeps_failures_unknown(self):
+        from core.catalog_search import _category_evidence, _category_retry
+        _category_evidence._store.clear()
+        _category_retry._store.clear()
+        items = [{'id': 42, 'name': 'The Hour'}]
+        with patch('core.tmdb.get_show_light', AsyncMock(return_value={'type': 'Talk Show'})) as read:
+            await enrich_search_categories(items, 'series', 'fixture', [10767])
+            await enrich_search_categories(items, 'series', 'fixture', [10767])
+        read.assert_awaited_once_with(42, api_key='fixture')
+        self.assertFalse(matches_result_filters(items[0], 'series', excluded_genres=[10767]))
+
+        _category_evidence._store.clear()
+        _category_retry._store.clear()
+        failed = [{'id': 43, 'name': 'Offline'}]
+        with patch('core.tmdb.get_show_light', AsyncMock(side_effect=OSError('offline'))) as read:
+            await enrich_search_categories(failed, 'series', 'fixture', [10767])
+            await enrich_search_categories(failed, 'series', 'fixture', [10767])
+            self.assertEqual(read.await_count, 1)
+            await enrich_search_categories(failed, 'series', 'other-key', [10767])
+            self.assertEqual(read.await_count, 2)
+        self.assertTrue(matches_result_filters(failed[0], 'series', excluded_genres=[10767]))
+
+    def test_local_query_uses_postgres_word_boundary_for_world_premiere(self):
+        from core.browse import local_query
+        from sqlalchemy.dialects import postgresql
+        compiled = local_query('movie', term='avengers', genres=[], start=None, end=None, status='',
+                               provider=None, region='US', sort='score', show_anime=True).compile(
+            dialect=postgresql.dialect())
+        self.assertIn(r'\yworld\s+premiere[^[:alnum:]_]*$', compiled.params.values())
+        self.assertNotIn(r'\bworld\s+premiere[^[:alnum:]_]*$', compiled.params.values())
+
     async def test_missing_profile_excludes_all_but_saved_empty_selection_is_respected(self):
         result = MagicMock()
         result.first.return_value = None
@@ -191,6 +240,21 @@ class ProviderFilterTests(unittest.IsolatedAsyncioTestCase):
             {'id':4,'genre_ids':[18],'popularity':80,'release_date':today}]})):
             _, rows=await remote_page('', 'movie', 'fixture', filters, 1)
         self.assertEqual({row['id'] for row in rows},{3,4})
+
+    async def test_remote_text_search_enriches_genreless_tv_before_filtering(self):
+        filters = dict(genres=[], start=None, end=None, status='', provider=None, region='US', sort='score',
+                       min_runtime=0, excluded_genres=[10767], min_votes=0, min_popularity=0,
+                       require_release=False, require_poster=False, audience_curation=False,
+                       include_returning=True, include_rereleases=False, cinema=False, cinema_country=None)
+        payload = {'page': 1, 'total_pages': 1, 'results': [
+            {'id': 51, 'name': 'Talk Hour', 'popularity': 10},
+            {'id': 52, 'name': 'Drama Hour', 'genre_ids': [18], 'popularity': 9},
+        ]}
+        with patch('core.title_search.candidates', AsyncMock(return_value=(payload, payload['results']))), \
+             patch('core.tmdb.get_show_light', AsyncMock(return_value={'type': 'Talk Show'})) as details:
+            _, rows = await remote_page('hour', 'series', 'fixture', filters, 1)
+        self.assertEqual([row['id'] for row in rows], [52])
+        details.assert_awaited_once_with(51, api_key='fixture')
 
     async def test_studio_discovery_filters_at_provider_without_extra_detail_calls(self):
         with patch('core.tmdb._get', AsyncMock(return_value={'results':[]})) as fetch:

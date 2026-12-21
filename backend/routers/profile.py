@@ -157,6 +157,9 @@ async def update_profile(
 
     await db.commit()
     await db.refresh(profile)
+    if {'display_name', 'background_url', 'background_crop'} & values.keys():
+        from core.share_preview import invalidate_profile_share_cache
+        invalidate_profile_share_cache(current_user.id)
     resp = schemas.UserProfileResponse.model_validate(profile)
     return resp
 
@@ -196,6 +199,8 @@ async def save_profile_upload(kind,file,crop,current_user,db):
     if kind=='avatar':profile.avatar_path=profile_images.filename(current_user.id,kind)
     else:profile.background_url=profile_images.background_route(current_user.id);profile.background_crop=None
     await db.commit()
+    from core.share_preview import invalidate_profile_share_cache
+    invalidate_profile_share_cache(current_user.id)
     return {'avatar_url':f'/profile/avatar/{current_user.id}'} if kind=='avatar' else {'background_url':profile.background_url,'background_crop':None}
 
 
@@ -226,6 +231,8 @@ async def select_background(body:schemas.ProfileBackgroundSource,background_task
     if profile is None:profile=UserProfileData(user_id=current_user.id);db.add(profile)
     profile.background_url=body.image;profile.background_crop=body.crop.model_dump()
     await db.commit()
+    from core.share_preview import invalidate_profile_share_cache
+    invalidate_profile_share_cache(current_user.id)
     config=await settings_store.get_global_settings(db)
     if config and config.image_cache_enabled:background_tasks.add_task(cache_profile_background,size,path,config.image_cache_limit_gb)
     from core.profile_images import background_url
@@ -247,6 +254,8 @@ async def delete_background(db:Annotated[AsyncSession,Depends(get_db, scope="fun
         from core.profile_images import filename
         await asyncio.to_thread((settings.data_dir/'avatars'/filename(current_user.id,'background')).unlink,missing_ok=True)
         await db.commit()
+        from core.share_preview import invalidate_profile_share_cache
+        invalidate_profile_share_cache(current_user.id)
     return {'background_url':None,'background_crop':None}
 
 
@@ -285,6 +294,8 @@ async def delete_avatar(
             (avatars_dir/f"{current_user.id}.{ext}").unlink(missing_ok=True)
         profile.avatar_path = None
         await db.commit()
+        from core.share_preview import invalidate_profile_share_cache
+        invalidate_profile_share_cache(current_user.id)
     return {"status": "ok"}
 
 

@@ -362,6 +362,10 @@ def local_query(
         )
     else:
         query = select(Media).where(Media.media_type == MediaType(media_type), Media.adult.is_(False))
+    # Keep the presentation exclusion indexed with the other local filters so
+    # discarded premiere rows do not consume a page slot.
+    title_exclusion_column = facts.c.title if facts is not None else Media.title
+    query = query.where(~title_exclusion_column.op('~*')(r'\yworld\s+premiere[^[:alnum:]_]*$'))
     if not term:
         query = exclude_wrestling_programs(query, Media)
     data = Media.tmdb_data
@@ -857,6 +861,8 @@ async def remote_page(
         return {'page': candidate_limit, 'provider_more': False, 'has_more': False,
                 'feed_next': -1, 'partial': True}, []
     data, items = await candidates(term, media_type, key, page)
+    from core.catalog_search import enrich_search_categories
+    await enrich_search_categories(items, media_type, key, filters.get('excluded_genres', ()), term=term)
     data = {**data, 'page': page,
             'provider_more': page < min(data.get('total_pages', 1), candidate_limit),
             'partial': data.get('total_pages', 1) > candidate_limit, 'feed_next': -1}

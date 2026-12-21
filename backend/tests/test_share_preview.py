@@ -46,6 +46,79 @@ class ShareProjectionTests(unittest.TestCase):
         self.assertNotIn('profile_color', card)
         self.assertEqual(preview.profile_card(user, None)['stats'], [])
 
+    def test_profile_card_adapts_screen_games_and_empty_states(self):
+        user = SimpleNamespace(id=7, username='alex', display_name='Alex',
+            profile=SimpleNamespace(background_url='https://example.com/banner.jpg', background_crop={'x': 20, 'y': 80}))
+        overview = {'formats': [{'key': 'movie', 'titles': 40}, {'key': 'series', 'titles': 11}], 'totals': {'watch_days': 91.3}}
+        games = [{'value': '24', 'label': 'Games completed'}, {'value': '412', 'label': 'Hours played'}]
+
+        both = preview.profile_card(user, overview, games)
+        self.assertEqual(both['stat_groups'], [
+            [{'value': '40', 'label': 'Movies'}, {'value': '11', 'label': 'Series'}, {'value': '91.3', 'label': 'Days watched'}],
+            games,
+        ])
+        self.assertEqual(preview.description(both), '@alex · 40 Movies · 11 Series · 91.3 Days watched · 24 Games completed · 412 Hours played')
+
+        games_only = preview.profile_card(user, {'formats': [], 'totals': {'watch_days': 0}}, games)
+        self.assertEqual(games_only['stat_groups'], [games])
+        self.assertEqual(preview.description(games_only), '@alex · 24 Games completed · 412 Hours played')
+
+        movies_only = preview.profile_card(user, {'formats': [{'key': 'movie', 'titles': 5}, {'key': 'series', 'titles': 0}], 'totals': {'watch_days': 0.5}}, [])
+        self.assertEqual(movies_only['stat_groups'], [[{'value': '5', 'label': 'Movies watched'}, {'value': '0.5', 'label': 'Days watched'}]])
+
+        empty = preview.profile_card(user, {'formats': [], 'totals': {'watch_days': 0}}, [])
+        self.assertEqual(empty['stat_groups'], [])
+        self.assertEqual(empty['stats'], [])
+        self.assertEqual(preview.description(empty), '@alex')
+
+    def test_card_revision_is_profile_only_and_tracks_changes(self):
+        self.assertIsNone(preview.card_revision({'kind': 'media', 'title': 'Film'}))
+        user = SimpleNamespace(id=7, username='alex', display_name='Alex',
+            profile=SimpleNamespace(background_url='https://example.com/a.jpg', background_crop={'x': 50, 'y': 50}))
+        base = preview.profile_card(user, None, [])
+        rev_a = preview.card_revision(base)
+        self.assertTrue(rev_a.startswith(preview.PROFILE_CARD_REVISION + '-'))
+        self.assertEqual(rev_a, preview.card_revision(dict(base)))
+
+        for mutation in [
+            {'title': 'Alex Updated'},
+            {'avatar_revision': 12345},
+            {'background_revision': 67890},
+            {'background_crop': {'x': 10, 'y': 90}},
+            {'stats': [{'value': '1', 'label': 'Games'}]},
+        ]:
+            self.assertNotEqual(rev_a, preview.card_revision({**base, **mutation}))
+
+    def test_profile_card_renders_empty_bottom_and_crop_and_two_groups(self):
+        user = SimpleNamespace(id=7, username='alex', display_name='Alex', profile=None)
+        empty = preview.profile_card(user, None, [])
+        empty_jpeg = render_card(empty)
+        with Image.open(BytesIO(empty_jpeg)) as img:
+            self.assertEqual(img.size, (1200, 630))
+            # Bottom panel to the right of avatar stays uniform #1c2938 (28, 41, 56).
+            pixel = img.getpixel((500, 520))
+            self.assertTrue(all(abs(a - b) <= 3 for a, b in zip(pixel, (28, 41, 56))))
+
+        backdrop_img = Image.new('RGB', (1200, 1200))
+        for y in range(1200):
+            color = (220, 40, 40) if y < 600 else (40, 220, 40)
+            for x in range(1200):
+                backdrop_img.putpixel((x, y), color)
+        buf = BytesIO()
+        backdrop_img.save(buf, format='PNG')
+        raw_backdrop = buf.getvalue()
+
+        top_crop = render_card({**empty, 'background_crop': {'x': 50, 'y': 0}}, background=raw_backdrop)
+        bot_crop = render_card({**empty, 'background_crop': {'x': 50, 'y': 100}}, background=raw_backdrop)
+        self.assertNotEqual(top_crop, bot_crop)
+
+        full = preview.profile_card(user,
+            {'formats': [{'key': 'movie', 'titles': 40}, {'key': 'series', 'titles': 11}], 'totals': {'watch_days': 91.3}},
+            [{'value': '24', 'label': 'Games completed'}, {'value': '412', 'label': 'Hours played'}])
+        full_jpeg = render_card(full)
+        with Image.open(BytesIO(full_jpeg)) as img:
+            self.assertEqual(img.size, (1200, 630))
+
     def test_media_creators_exclude_specialist_director_jobs(self):
         people=[{'name':role,'kind':'staff','roles':[role]} for role in
                 ('Director of Photography','Casting Director','Art Director','Director','Creator','Author','Developer','Showrunner','Head Writer')]
@@ -124,3 +197,14 @@ class ShareAsyncTests(unittest.IsolatedAsyncioTestCase):
             for title in ['A','B','C']:
                 await preview.image_bytes({'kind':'media','title':title})
             self.assertEqual(len(preview._images), 2)
+
+    async def test_invalidate_profile_share_cache_evicts_only_target_user(self):
+        with patch.object(preview, 'fetch_image', AsyncMock(return_value=None)), patch.object(preview, 'render_card', return_value=b'jpeg'):
+            await preview.image_bytes({'kind': 'profile', 'title': 'A', 'profile_user_id': 1})
+            await preview.image_bytes({'kind': 'profile', 'title': 'B', 'profile_user_id': 2})
+            await preview.image_bytes({'kind': 'media', 'title': 'M'})
+            self.assertEqual(len(preview._images), 3)
+            preview.invalidate_profile_share_cache(1)
+            self.assertEqual(len(preview._images), 2)
+            self.assertNotIn(1, preview._image_owners.values())
+            self.assertIn(2, preview._image_owners.values())

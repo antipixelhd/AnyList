@@ -14,6 +14,17 @@ from core import tmdb
 # This is retry scheduling, never evidence that a title fails the runtime rule.
 _runtime_retry = tmdb._TTLCache(maxsize=512)
 _RUNTIME_RETRY_SECONDS = 30
+_category_retry = tmdb._TTLCache(maxsize=512)
+_CATEGORY_RETRY_SECONDS = 30
+_category_evidence = tmdb._TTLCache(maxsize=512)
+_CATEGORY_EVIDENCE_SECONDS = 1800
+
+
+def title_ends_with_world_premiere(item: dict) -> bool:
+    """Return true for a title/name whose final words are World Premiere."""
+    # TMDB occasionally appends punctuation or whitespace to display names.
+    return any(re.search(r"\bworld\s+premiere[^\w]*$", str(item.get(field) or ""), re.IGNORECASE)
+               for field in ("title", "name"))
 
 
 async def result_filters(db, viewer):
@@ -156,6 +167,8 @@ def has_streaming_offer(item: dict, region: str | None = None) -> bool:
 
 def matches_result_filters(item, media_type, *, min_runtime=0, excluded_genres=()):
     from core.browse import GENRES
+    if title_ends_with_world_premiere(item):
+        return False
     runtime = title_runtime(item)
     if media_type == 'movie' and runtime is not None and runtime < min_runtime:
         return False
@@ -169,8 +182,64 @@ def matches_result_filters(item, media_type, *, min_runtime=0, excluded_genres=(
             genre = genre.get('name')
         if isinstance(genre, str):
             names.add(genre.casefold())
+    item_type = item.get('type')
+    if isinstance(item_type, str):
+        names.add(item_type.casefold())
     return not any(native in ids or any(label.casefold() in names for label in
                    (GENRES.get(native, ''), *CATEGORY_ALIASES.get(native, ()))) for native in excluded_genres)
+
+
+async def enrich_search_categories(items: list[dict], media_type: str, api_key: str | None,
+                                   excluded_genres=(), *, term='', limit=8, timeout=.7) -> None:
+    """Fill missing category evidence for a small remote text-search prefix.
+
+    Search rows normally carry genre IDs. Only genreless rows are enriched, and
+    TMDB's shared light-detail cache makes repeated searches request-free. A
+    failed lookup remains unknown and is retried after a short cooldown.
+    """
+    if not api_key or not excluded_genres:
+        return
+    candidates = [item for item in items if not title_ends_with_world_premiere(item)
+                  and not item.get('genre_ids') and not item.get('genres')]
+    if not candidates:
+        return
+    candidates = sorted(candidates, key=lambda item: (not exact_title_match(term, item),
+                                                       -(item.get('popularity') or 0)))[:limit]
+    semaphore = asyncio.Semaphore(4)
+    kind = 'movie' if media_type == 'movie' else 'show'
+    credential = hashlib.sha256(api_key.encode()).hexdigest()
+
+    async def load(item):
+        evidence_key = (kind, str(item['id']))
+        retry_key = (credential, *evidence_key)
+        cached = _category_evidence.get(evidence_key)
+        if cached is not None:
+            item.update(cached)
+            return
+        if _category_retry.get(retry_key):
+            return
+        async with semaphore:
+            try:
+                loader = tmdb.get_movie_light if media_type == 'movie' else tmdb.get_show_light
+                data = await loader(item['id'], api_key=api_key)
+                if isinstance(data, dict):
+                    for field in ('genres', 'genre_ids', 'type'):
+                        if field in data:
+                            item[field] = data[field]
+                    _category_evidence.set(evidence_key, {field: item[field] for field in ('genres', 'genre_ids', 'type')
+                                                          if field in item}, _CATEGORY_EVIDENCE_SECONDS)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _category_retry.set(retry_key, {'deferred': True}, _CATEGORY_RETRY_SECONDS)
+
+    try:
+        await asyncio.wait_for(asyncio.gather(*(load(item) for item in candidates)), timeout=timeout)
+    except TimeoutError:
+        for item in candidates:
+            evidence_key = (kind, str(item['id']))
+            if _category_evidence.get(evidence_key) is None:
+                _category_retry.set((credential, *evidence_key), {'deferred': True}, _CATEGORY_RETRY_SECONDS)
 
 
 def apply_result_filters(query, data, media_type, *, min_runtime=0, excluded_genres=(), runtime=None):
