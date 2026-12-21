@@ -73,6 +73,22 @@ used up, the REST limit is separate and usually still has room. Use
 `gh api repos/<owner>/<repo>/pulls/<n>` to read a PR, and
 `gh api repos/<owner>/<repo>/commits/<sha>/check-runs` for checks.
 
+## CI failures
+
+Only apply this workflow when a CI check actually fails.
+
+- **Fix the root cause first, then tests.** Read the failing logs and determine
+  whether the failure is an infrastructure flake, a real production bug, or an
+  outdated test/fixture. Always fix the root cause in production code first when
+  applicable; do not weaken or revert intended production behavior just to make
+  an existing test pass. Only update or delete tests after confirming the
+  production behavior is intentional and the test itself is stale or wrong.
+- **Shift verification left before pushing again.** Do not iterate through
+  repeated CI push-and-fail loops. Reproduce the failure locally—spinning up
+  any required local dependency (such as Postgres for `*_pg` tests)—run the
+  full failing test file or related suite to surface all failures in one pass,
+  and verify everything passes locally before pushing.
+
 ## Reviews
 
 Only act on checks and comments newer than the latest push. Verify every bot
