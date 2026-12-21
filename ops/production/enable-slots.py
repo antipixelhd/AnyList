@@ -42,6 +42,7 @@ def install():
     backup.mkdir(mode=0o700)
     deploy.atomic(backup / 'compose.override.yaml', pins.read_text())
     deploy.atomic(backup / 'Caddyfile', original)
+    gateway_written = False
     recreated = False
     try:
         control.mkdir(mode=0o755)
@@ -56,16 +57,19 @@ def install():
         recreated = True
         deploy.start(image, 'blue')
         gateway.write_config(updated)
+        gateway_written = True
         gateway.reload_gateway()
         deploy.verify_public('blue')
     except BaseException:
-        gateway.write_config(original)
-        gateway.reload_gateway()
+        if gateway_written:
+            gateway.write_config(original)
+            gateway.reload_gateway()
         deploy.atomic(pins, (backup / 'compose.override.yaml').read_text())
         overlay.unlink(missing_ok=True)
         for name in ('workers.lock', 'active'):
             (control / name).unlink(missing_ok=True)
-        control.rmdir()
+        if control.exists():
+            control.rmdir()
         if recreated:
             deploy.start(image)
         raise

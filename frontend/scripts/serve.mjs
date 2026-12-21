@@ -10,7 +10,7 @@ const allowEdgeCdn = !process.env.PREVIEW_SLOT;
 const server = http.createServer((request, response) => {
   if (process.env.ANYLIST_SLOT) {
     response.setHeader('X-AnyList-Slot', process.env.ANYLIST_SLOT);
-    response.setHeader('X-AnyList-Version', process.env.APP_VERSION);
+    if (process.env.APP_VERSION) response.setHeader('X-AnyList-Version', process.env.APP_VERSION);
   }
   // Compression is handled by the edge proxy. Keeping it out of this Node
   // process avoids a second gzip pass and leaves CPU for SSR work.

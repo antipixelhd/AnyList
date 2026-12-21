@@ -148,14 +148,14 @@ class DeploymentTests(unittest.TestCase):
         production.retire.assert_called_once_with('green')
         self.assertEqual((self.state / 'active').read_text(), 'blue')
 
-    def test_failed_public_check_restores_route_and_owner_before_retirement(self):
+    def test_failed_public_check_retires_candidate_before_waiting_for_old_owner(self):
         self.slots()
         production.verify_public.side_effect = [RuntimeError('wrong version'), None]
         with self.assertRaises(production.DeploymentError):
             production.deploy(SHA)
         self.assertEqual((self.state / 'active').read_text(), 'blue')
-        self.assertEqual(self.events[-4:], [['route', 'blue'], ['wait_owner', 'blue'],
-                                            ['retire', 'green'], ['cleanup']])
+        self.assertEqual(self.events[-4:], [['route', 'blue'], ['retire', 'green'],
+                                            ['wait_owner', 'blue'], ['cleanup']])
         self.assertFalse(any('pg_restore' in ' '.join(event) for event in self.events if event[0] != 'start'))
 
     def test_interrupted_switch_recovers_from_journal(self):
@@ -187,6 +187,14 @@ class DeploymentTests(unittest.TestCase):
             services['green']['volumes'][0]['read_only'] = False
             with self.assertRaises(production.DeploymentError):
                 production.validate_slots()
+
+    def test_public_check_identifies_deploy_probe(self):
+        with patch.object(production.urllib.request, 'urlopen') as fetch:
+            response = fetch.return_value.__enter__.return_value
+            response.status = 200
+            response.headers = {'X-AnyList-Slot': 'blue', 'X-AnyList-Version': SHA}
+            production.verify_public('blue', SHA)
+        self.assertEqual(fetch.call_args.args[0].get_header('User-agent'), 'AnyList-Deploy-Check/1.0')
 
     def test_bad_slot_config_fails_before_pull_or_backup(self):
         self.slots()
@@ -256,6 +264,7 @@ class AvailabilityTests(unittest.TestCase):
         with patch('builtins.print') as report:
             monitor.monitor(lambda: fetch.call_count == 4, clock=iter([0, .1, .5, .6, 1, 1.1, 1.5, 2]).__next__,
                             sleep=lambda _: None, fetch=fetch)
+        self.assertEqual(fetch.call_args.args[0].get_header('User-agent'), 'AnyList-Deploy-Check/1.0')
         self.assertIn('estimated outage 1.50s, longest 1.00s (still down', report.call_args.args[0])
 
 

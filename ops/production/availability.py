@@ -12,7 +12,7 @@ def monitor(stopping, clock=time.monotonic, sleep=time.sleep, fetch=urllib.reque
     while True:
         started = clock()
         request = urllib.request.Request('https://anylist.win/login?availability=' + str(time.time_ns()),
-                                         headers={'Cache-Control': 'no-cache'})
+                                         headers={'Cache-Control': 'no-cache', 'User-Agent': 'AnyList-Deploy-Check/1.0'})
         try:
             with fetch(request, timeout=2) as response:
                 ok = response.status == 200 and bool(response.read(1))

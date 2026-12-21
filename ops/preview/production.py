@@ -246,7 +246,7 @@ def verify_public(slot, sha=None):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         request = urllib.request.Request('https://anylist.win/login?deploy=' + str(time.time_ns()),
-                                         headers={'Cache-Control': 'no-cache'})
+                                         headers={'Cache-Control': 'no-cache', 'User-Agent': 'AnyList-Deploy-Check/1.0'})
         try:
             with urllib.request.urlopen(request, timeout=4) as response:
                 if (response.status == 200 and response.headers.get('X-AnyList-Slot') == slot
@@ -291,9 +291,11 @@ def rollback_slot(transaction):
         healthy(container(old))
         route(old)
         atomic(CONTROL / 'active', old, 0o644)
+    # Closing the candidate releases its lease even if its event loop is wedged.
+    retire(new)
+    if transaction.get('switching'):
         wait_owner(old)
         verify_public(old)
-    retire(new)
     (CONTROL / 'handover').unlink(missing_ok=True)
     cleanup()
 
