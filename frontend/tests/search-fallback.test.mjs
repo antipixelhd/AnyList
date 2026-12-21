@@ -72,9 +72,9 @@ function fixture(responder) {
   return {
     calls,
     controller,
-    run: (query = 'Specific title', combined = true, shouldBroaden, unfiltered = false) =>
+    run: (query = 'Specific title', combined = true, shouldBroaden) =>
       readQuickTitles(
-        quickSearchRequests(query, undefined, true, true, true, unfiltered),
+        quickSearchRequests(query),
         controller.signal,
         reader.read,
         combined,
@@ -95,17 +95,10 @@ test('quick search auto-broadening relaxes floors via broaden=true without turni
   assert.equal(params.get('page'), '1');
 });
 
-test('explicit Show all passes unfiltered=true to movies, series, and contributors without a redundant retry', async () => {
-  const requests = quickSearchRequests('Countdown to Doomsday', 'DE', true, true, true, true);
-  for (const request of requests) {
-    const params = new URL(request.url, 'https://anylist.test').searchParams;
-    if (request.kind === 'game') assert.equal(params.get('unfiltered'), null);
-    else assert.equal(params.get('unfiltered'), 'true', request.kind);
+test('quick search never requests unfiltered results in any category', () => {
+  for (const request of quickSearchRequests('Countdown to Doomsday', 'DE')) {
+    assert.equal(new URL(request.url, 'https://anylist.test').searchParams.has('unfiltered'), false);
   }
-  const f = fixture(() => empty);
-  assert.deepEqual(await f.run('Countdown to Doomsday', false, undefined, true), {movie: [], series: [], failed: 0, incomplete: false});
-  assert.equal(f.calls.length, 2, 'explicit Show all does not trigger a second auto-broadening pass');
-  assert.ok(f.calls.every(row => row.unfiltered && !row.broad));
 });
 
 test('movie/series opt-out skips the entire fallback batch while Games and shared contributors remain independent',async()=>{
