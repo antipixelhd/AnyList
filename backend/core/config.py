@@ -121,6 +121,7 @@ class Settings(BaseSettings):
 
     # File storage root — override with DATA_DIR env var in production / Docker
     data_dir: Path = Path(__file__).parent.parent / "data"
+    tmdb_daily_export_path: Optional[Path] = None
 
     model_config = {
         "env_file": (

@@ -18,7 +18,7 @@ from sqlalchemy.orm import aliased, defer
 
 from core import person_portrait, settings_store, tmdb
 from core.browse import anime_visible
-from core.catalog_search import apply_result_filters, matches_result_filters
+from core.catalog_search import apply_result_filters, matches_result_filters, title_ends_with_world_premiere
 from core.credit_roles import work_credit
 from core.studio_groups import studio_companies, studio_root
 from db import AsyncSessionLocal
@@ -59,7 +59,8 @@ def company_profile_key(native):
 
 
 def eligible_work(raw, kind, filters, show_anime, *, released=False):
-    if not raw.get('id') or raw.get('adult') or kind not in ('movie', 'series'):
+    if (not raw.get('id') or raw.get('adult') or kind not in ('movie', 'series')
+            or title_ends_with_world_premiere(raw)):
         return False
     if released and not '0000' < (raw.get('release_date') or raw.get('first_air_date') or '') <= date.today().isoformat():
         return False

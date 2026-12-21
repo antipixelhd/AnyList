@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased, undefer
 
 from core import tracking_projection
-from core.catalog_search import result_filter_values
+from core.catalog_search import media_is_world_premiere, result_filter_values
 from core.episode_release import EpisodeRelease
 from core.tracking_access import catalog_access
 from core.tracking_rules import effective_score
@@ -221,7 +221,7 @@ async def read_title(
         tvdb_configured = getattr(row, 'tvdb_configured', None)
     library_desired = getattr(row, 'library_desired', None)
     show_anime = bool(row.show_anime)
-    if tracking_projection.is_anime(media) and not show_anime:
+    if media_is_world_premiere(media) or (tracking_projection.is_anime(media) and not show_anime):
         raise HTTPException(404, "Title not found")
     # First render reads local metadata only. Optional provider enrichment is
     # requested separately after the page becomes interactive.

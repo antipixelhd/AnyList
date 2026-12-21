@@ -10,7 +10,7 @@ from sqlalchemy import func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 
 from core.catalogue_normalize import image
-from core.catalog_search import title_vote_count, matches_result_filters
+from core.catalog_search import title_ends_with_world_premiere, title_vote_count, matches_result_filters
 from core.game_release_bundles import EDITION_TYPE as RELEASE_BUNDLE_EDITION, original_ids as release_original_ids
 from core.read_models import Source
 from models import Media
@@ -131,7 +131,9 @@ async def catalogue_related(db, work_id, kind, *, edges=None, projection_sources
 
     def card(target):
         if (target.kind not in ('movie', 'series', 'game', 'book') or target.id == work_id
-                or target.id in adult_targets or (target.attributes or {}).get('adult')):
+                or target.id in adult_targets or (target.attributes or {}).get('adult')
+                or (target.kind in ('movie', 'series') and title_ends_with_world_premiere(
+                    {**(target.attributes or {}), 'title': target.name, 'name': target.name}))):
             return None
         if kind=='game' and target.kind=='game':
             from core.game_content import erotic_game
@@ -232,10 +234,13 @@ async def screen_related_candidates(db, media, details, *, projection_sources=No
     def card(raw):
         native = raw.get('id')
         actual_kind = {'tv':'series', 'movie':'movie', 'series':'series'}.get(raw.get('media_type'), kind)
-        if not isinstance(native, int) or native <= 0 or native == media.tmdb_id or raw.get('adult') or actual_kind != kind:
+        if (not isinstance(native, int) or native <= 0 or native == media.tmdb_id or raw.get('adult')
+                or actual_kind != kind or title_ends_with_world_premiere(raw)):
             return None
         local = local_rows.get(native)
-        if local and (local.adult or (local.tmdb_data or {}).get('adult')):
+        if (local and (local.adult or (local.tmdb_data or {}).get('adult')
+                      or title_ends_with_world_premiere({**(local.tmdb_data or {}), 'title': local.title,
+                                                         'original_title': local.original_title}))):
             return None
         row = {'id':locals_.get(native), 'tmdb_id':native, 'type':kind, 'title':raw.get('title') or raw.get('name') or '',
             'poster':tmdb_image(raw.get('poster_path')), 'year':str(raw.get('release_date') or raw.get('first_air_date') or '')[:4],

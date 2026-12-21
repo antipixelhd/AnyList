@@ -1,5 +1,5 @@
 import {createBrowseCache} from './browse-cache.ts';
-import {verifiedEmptySearch, broadSearchParams, type SearchPage} from './search-fallback.ts';
+import {verifiedEmptySearch, quickBroadenParams, type SearchPage} from './search-fallback.ts';
 export type SearchSection = 'all' | 'movie' | 'series' | 'game' | 'people' | 'studio';
 export type ContributorScope = 'people' | 'studio';
 export type SearchRequest = {kind:'movie'|'series'|'game'|'contributors';url:string;scope?:ContributorScope};
@@ -107,21 +107,25 @@ export function createQuickSearchReader(lifetime: AbortSignal, fetcher: typeof f
     },
   };
 }
-export function quickSearchRequests(query:string,region?:string,showMoviesSeries=true,showGames=true,gameCredits=showGames): SearchRequest[] {
-  const requests:SearchRequest[] = (showMoviesSeries?['movie','series'] as const:[]).map(kind=>({kind,url:`/api/proxy/tracking/catalog?${new URLSearchParams({media_type:kind,q:query,scan_empty:'true',...(region?{region}:{})})}`}));
+export function quickSearchRequests(query:string,region?:string,showMoviesSeries=true,showGames=true,gameCredits=showGames,unfiltered=false): SearchRequest[] {
+  const requests:SearchRequest[] = (showMoviesSeries?['movie','series'] as const:[]).map(kind=>({kind,url:`/api/proxy/tracking/catalog?${new URLSearchParams({media_type:kind,q:query,scan_empty:'true',...(region?{region}:{}),...(unfiltered?{unfiltered:'true'}:{})})}`}));
   if(showGames)requests.push({kind:'game',url:`/api/proxy/tracking/games/search?${new URLSearchParams({q:query})}`});
   const work_domain=showGames&&gameCredits?(showMoviesSeries?'all':'game'):'movies_series';
   for(const scope of ['people','studio'] as const) {
     const params=new URLSearchParams({q:query,kind:scope,work_domain});
     if(scope==='people')params.set('group_people','true');
+    if(unfiltered)params.set('unfiltered','true');
     requests.push({kind:'contributors',scope,url:`/api/proxy/tracking/quick-search/contributors?${params}`});
   }
   return requests;
 }
 
-/** Keep the curated pair atomic. Only two verified empty title scopes broaden. */
+/** Auto-broaden only when every title scope (and optional sibling scopes) are verified empty.
+ * Automatic broadening relaxes only popularity/vote floors; category exclusions stay enforced. */
 export async function readQuickTitles<T>(requests: SearchRequest[], signal: AbortSignal,
-  read: (request: SearchRequest, signal: AbortSignal, onResult: (data: any) => void) => Promise<void>, combined = true) {
+  read: (request: SearchRequest, signal: AbortSignal, onResult: (data: any) => void) => Promise<void>,
+  _combined = true,
+  shouldBroaden?: () => boolean | Promise<boolean>) {
   const titles = requests.filter(request => request.kind === 'movie' || request.kind === 'series');
   async function batch(values: SearchRequest[]) {
     let failed = 0;
@@ -135,14 +139,15 @@ export async function readQuickTitles<T>(requests: SearchRequest[], signal: Abor
     return {pages, failed};
   }
   let result = await batch(titles);
+  const alreadyUnfiltered = titles.some(request => new URLSearchParams(request.url.split('?')[1] || '').get('unfiltered') === 'true');
   const expandable = result.pages.map(page => !!page && verifiedEmptySearch(page));
-  const expand = titles.filter((_, index) => combined
-    ? !result.failed && titles.length === 2 && expandable.every(Boolean)
-    : expandable[index]);
+  const allTitlesEmpty = !alreadyUnfiltered && !result.failed && titles.length > 0 && expandable.every(Boolean);
+  const expand = allTitlesEmpty && (!shouldBroaden || await shouldBroaden()) ? titles : [];
+  signal.throwIfAborted();
   if (expand.length) {
     const broad = await batch(expand.map(request => {
       const [path, query] = request.url.split('?');
-      return {...request, url: `${path}?${broadSearchParams(new URLSearchParams(query))}`};
+      return {...request, url: `${path}?${quickBroadenParams(new URLSearchParams(query))}`};
     }));
     result.failed += broad.failed;
     expand.forEach((request, index) => { result.pages[titles.indexOf(request)] = broad.pages[index]; });
