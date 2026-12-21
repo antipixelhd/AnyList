@@ -1,4 +1,4 @@
-
+import {bindSearchSwipe, createMobileSearchTabs} from './quick-search-mobile';
 import { editorStore, type EditorTitle } from './editor-store';
 import { showDialog, closeDialog } from './ui-motion';
 import { responsiveArtwork } from './responsive-artwork';
@@ -61,7 +61,6 @@ export function mountQuickSearch() {
       kind: panel.dataset.searchSection as SearchSection, rows: new Map<string, HTMLElement>()};
   });
   const state = dialog?.querySelector<HTMLElement>('[data-search-state]');
-  const showAllButton = dialog?.querySelector<HTMLButtonElement>('[data-search-show-all]');
   const announcement = dialog?.querySelector<HTMLElement>('[data-search-announcement]');
   const progress = dialog.querySelector<HTMLElement>('[data-search-progress]')!;
   const addIcon = document.querySelector<HTMLTemplateElement>('[data-search-add-icon]');
@@ -79,9 +78,6 @@ export function mountQuickSearch() {
   let contributors:Record<'people'|'studio',ContributorResult[]>={people:[],studio:[]};
   let failed = false;
   let partialCoverage = false;
-  let showAll = false;
-  let searchSettled = false;
-  let showAllToggling = false;
   const pending = new Set<SearchSection>();
   const exits = new Map<HTMLElement, Animation>();
   const skeletonExits = new Map<HTMLElement, Animation>();
@@ -91,7 +87,13 @@ export function mountQuickSearch() {
     input!.placeholder = mobile.matches ? 'Search titles, people, studios…' : 'Search titles, people and studios…';
   };
   const resultCounts=()=>({all:latest.all.length,movie:latest.movie.length,series:latest.series.length,game:latest.game.length,people:contributors.people.length,studio:contributors.studio.length});
-  const availableTabs=()=>revealed ? availableQuickSearchTabs(panelOrder(),resultCounts(),pending) : panelOrder();
+  const mobileTabs = createMobileSearchTabs();
+  function availableTabs() {
+    const order = panelOrder();
+    if (!revealed) return order;
+    // A manually selected pending category may settle empty. Keep it until the user moves on.
+    return availableQuickSearchTabs(order, resultCounts(), pending, mobile.matches ? mobileTabs.selected : undefined);
+  }
   const tabNav=dialog.querySelector<HTMLElement>('[data-search-tabs]')!;
   function updateTabs(available=availableTabs()) {
     activeTab=resolvedQuickSearchTab(activeTab,available);
@@ -178,15 +180,6 @@ export function mountQuickSearch() {
     if(item.roles.length){const meta=document.createElement('small');meta.textContent=item.roles.join(' · ');copy.append(meta);}
     link.append(copy);row.append(link);return row;
   }
-  function syncShowAllButton() {
-    if (!showAllButton) return;
-    const query = input?.value.trim() || '';
-    const canShow = query.length >= 2 && (showAll || showAllToggling || (revealed && searchSettled));
-    showAllButton.hidden = !canShow;
-    showAllButton.setAttribute('aria-pressed', String(showAll));
-    showAllButton.textContent = showAll ? 'Showing all' : 'Show all';
-    showAllButton.disabled = (showAll || showAllToggling) && !searchSettled;
-  }
   function showState(message: string) {
     if (!state) return;
     if (state.textContent !== message) state.textContent = message;
@@ -260,11 +253,13 @@ export function mountQuickSearch() {
     const wasStale = resultShell.inert;
     const animateChange = !wasStale && !reducedMotion.matches;
     const previousTab = activeTab;
-    if (mobile.matches && !available.includes(activeTab)) {
-      activeTab = available.find(kind => counts[kind]) ?? activeTab;
+    if (mobile.matches) {
+      activeTab = mobileTabs.best(available, kind => kind === 'people' || kind === 'studio'
+        ? contributors[kind][0]?.name : latest[kind][0]?.title) ?? activeTab;
     }
     updateTabs(available);
-    const visible = mobile.matches ? available.filter(kind => kind === activeTab) : available;
+    const visible = mobile.matches
+      ? available.filter(kind => kind === activeTab && (counts[kind] || pending.has(kind))) : available;
     updateLayout(() => {
       resultShell.inert = false;
       tabNav.inert = false;
@@ -277,8 +272,7 @@ export function mountQuickSearch() {
     const message = pending.size || exits.size ? '' : failed
       ? available.length ? 'Some search results are unavailable.' : 'Search is unavailable. Try again.'
       : available.length ? '' : partialCoverage ? 'Some matches could not be verified.' : 'No matching results.';
-    showState(message);
-    syncShowAllButton();
+    showState(message || (mobile.matches && available.length && !visible.length ? 'No matching results in this section.' : ''));
     const summary = visible.filter(kind => counts[kind]).map(kind => {
       const count = counts[kind];
       const category = kind === 'all' ? 'movie and series' : kind === 'people' && count === 1 ? 'person' : kind;
@@ -290,6 +284,7 @@ export function mountQuickSearch() {
   function setActiveTab(next:SearchSection,direction?:number) {
     if (next===activeTab || tabNav.inert) return;
     direction??=tabs.findIndex(tab=>tab.kind===next)>tabs.findIndex(tab=>tab.kind===activeTab)?1:-1;
+    mobileTabs.select(next);
     activeTab=next;
     resultShell.scrollTop = 0;
     if (revealed) render();
@@ -324,18 +319,12 @@ export function mountQuickSearch() {
     tabAnimations.forEach(control => control.cancel());
     tabAnimations = [];
   }
-  function prepareSearch(retainResults = true, keepShowAll = false) {
+  function prepareSearch(retainResults = true) {
     stopSearch();
     latest = {all: [], movie: [], series: [], game: []};
     contributors = {people: [], studio: []};
     failed = false;
     partialCoverage = false;
-    searchSettled = false;
-    if (!keepShowAll) {
-      showAll = false;
-      showAllToggling = false;
-    }
-    syncShowAllButton();
     const query = input?.value.trim() || '';
     // Preserve desktop panel placement during debounce while disabling links from the previous query.
     const keepLayout = !mobile.matches && retainResults && query.length >= 2 && !resultShell.hidden;
@@ -371,7 +360,7 @@ export function mountQuickSearch() {
       if (isCurrent()) progress.classList.add('visible');
     }, PROGRESS_DELAY_MS);
 
-    const requests = quickSearchRequests(query, undefined, showMoviesSeries(), showGames(), document.body.dataset.gamesApproved==='true', showAll);
+    const requests = quickSearchRequests(query, undefined, showMoviesSeries(), showGames(), document.body.dataset.gamesApproved==='true');
     const titleSections = order.filter(kind => kind === 'all' || kind === 'movie' || kind === 'series');
     const siblingRequests = requests.filter(request => request.kind === 'contributors' || request.kind === 'game');
     const siblingFirstResponses: Promise<void>[] = [];
@@ -441,14 +430,12 @@ export function mountQuickSearch() {
 
     await Promise.all([titles, ...siblings]);
     if (!isCurrent()) return;
-    searchSettled = true;
-    showAllToggling = false;
     clearTimeout(progressTimer);
     progress.classList.remove('visible');
     if (!revealed) reveal();
-    else syncShowAllButton();
   }
   function open() {
+    mobileTabs.reset();
     activeTab=combined()?'all':'movie';
     if (input) input.value = '';
     prepareSearch();
@@ -459,14 +446,6 @@ export function mountQuickSearch() {
   }
   openButton?.addEventListener('click', open,{signal:pageListeners.signal});
   closeButton?.addEventListener('click', () => { if (dialog) void closeDialog(dialog); },{signal:pageListeners.signal});
-  showAllButton?.addEventListener('click', () => {
-    const query = input?.value.trim() || '';
-    if (query.length < 2) return;
-    showAll = !showAll;
-    showAllToggling = true;
-    prepareSearch(true, true);
-    void search();
-  }, {signal: pageListeners.signal});
   resultShell?.addEventListener('click', async event => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-search-add]');
     if (!button || button.disabled) return;
@@ -525,6 +504,7 @@ export function mountQuickSearch() {
   dialog.addEventListener('close', () => { if (!dialog.open) stopSearch(); }, {signal:pageListeners.signal});
   input?.addEventListener('input', () => {
     const query = prepareSearch();
+    mobileTabs.reset(query);
     if (query.length < 2) return;
     // Only the complete search (including possible provider misses) waits for typing to settle.
     timer = window.setTimeout(search, SEARCH_DEBOUNCE_MS);
@@ -551,31 +531,19 @@ export function mountQuickSearch() {
     else updateTabs();
   }
   document.addEventListener('anylist:quick-search-policy-changed',refreshPolicy,{signal:pageListeners.signal});
-  tabButtons.forEach(button=>button.addEventListener('click',()=>{
-    const direction=Number(button.dataset.searchTabStep);
-    const next=steppedQuickSearchTab(activeTab,availableTabs(),direction);
-    if(next)setActiveTab(next,direction);
-  },{signal:pageListeners.signal}));
-  let touchStart: Touch | undefined;
-  dialog.addEventListener('touchstart',event=>{
-    const surface = (event.target as Element).closest('[data-search-tabs], .quick-search-results');
-    touchStart = mobile.matches && !tabNav.inert && surface && event.touches.length === 1 ? event.changedTouches[0] : undefined;
-  },{passive:true,signal:pageListeners.signal});
-  dialog.addEventListener('touchend',event=>{
-    const start = touchStart;
-    touchStart = undefined;
-    if (!start || !mobile.matches || tabNav.inert) return;
-    const touch = Array.from(event.changedTouches).find(touch => touch.identifier === start.identifier);
-    if (!touch) return;
-    const dx=touch.clientX-start.clientX,dy=touch.clientY-start.clientY;
-    if(Math.abs(dx)<45||Math.abs(dx)<Math.abs(dy)*1.25)return;
-    const direction=dx<0?1:-1;
-    const next=steppedQuickSearchTab(activeTab,availableTabs(),direction);
-    if(next){event.preventDefault();setActiveTab(next,direction);}
-  },{passive:false,signal:pageListeners.signal});
-  dialog.addEventListener('touchcancel',()=>{touchStart=undefined;},{signal:pageListeners.signal});
+  function stepTab(direction: number) {
+    const next = steppedQuickSearchTab(activeTab, availableTabs(), direction);
+    if (next) setActiveTab(next, direction);
+  }
+  tabButtons.forEach(button => button.addEventListener('click', () => {
+    stepTab(Number(button.dataset.searchTabStep));
+  }, {signal: pageListeners.signal}));
+  const resetSwipe = bindSearchSwipe(dialog, input, () => mobile.matches && !tabNav.inert, direction => {
+    pointerStartedOnBackdrop = false;
+    stepTab(direction);
+  }, pageListeners.signal);
   mobile.addEventListener('change',()=>{
-    touchStart = undefined;
+    resetSwipe();
     updateViewport();
     if (!dialog.open) return;
     if (mobile.matches && resultShell.inert) {
