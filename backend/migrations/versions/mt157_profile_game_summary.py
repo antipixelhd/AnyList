@@ -5,7 +5,7 @@ from alembic import op
 from migrations.versions.mt114_related_detail_sources import _EVENTS, _changes
 
 
-revision = 'mt157_profile_game_summary_sources'
+revision = 'mt157_profile_game_summary'
 down_revision = 'mt156_screen_search_fast'
 branch_labels = None
 depends_on = None
