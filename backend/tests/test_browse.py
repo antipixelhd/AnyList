@@ -578,13 +578,17 @@ class BrowseFilterApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_quick_search_broadening_only_relaxes_personal_curation(self):
         with patch('core.browse.browse_page', AsyncMock(return_value={'results': [], 'has_more': False})) as browse, \
-             patch('routers.tracking.result_filters', AsyncMock(return_value={'min_runtime': 30, 'excluded_genres': [99]})), \
+             patch('routers.tracking.result_filters', AsyncMock(return_value={'min_runtime': 30, 'excluded_genres': [99, 10767]})), \
              patch('routers.tracking.anime_is_visible', AsyncMock(return_value=False)):
             await self.client.get('/tracking/catalog', params={'q': 'Specific', 'region': 'DE'})
             curated = browse.await_args.kwargs
+            await self.client.get('/tracking/catalog', params={'q': 'Specific', 'region': 'DE', 'broaden': 'true'})
+            auto_broad = browse.await_args.kwargs
             await self.client.get('/tracking/catalog', params={'q': 'Specific', 'region': 'DE', 'unfiltered': 'true'})
             broad = browse.await_args.kwargs
-        self.assertEqual((curated['min_runtime'], curated['excluded_genres'], curated['min_popularity']), (30, [99], 14))
+        self.assertEqual((curated['min_runtime'], curated['excluded_genres'], curated['min_popularity']), (30, [99, 10767], 14))
+        self.assertEqual((auto_broad['min_runtime'], auto_broad['excluded_genres'], auto_broad['min_popularity'], auto_broad['min_votes']), (30, [99, 10767], 0, 0))
+        self.assertTrue(auto_broad['audience_curation'])
         self.assertEqual((broad['min_runtime'], broad['excluded_genres'], broad['min_popularity']), (0, [], 0))
         self.assertFalse(broad['audience_curation'])
         self.assertFalse(broad['show_anime'])
@@ -1010,6 +1014,27 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
             ) = previous
             self.db.info.clear()
             await self.db.flush()
+
+    async def test_world_premiere_titles_are_blocked_from_preview_import_editor_and_detail(self):
+        existing = Media(title='Special World Premiere', media_type=MediaType.movie, tmdb_id=987655, tmdb_data={'title': 'Special World Premiere'})
+        self.db.add(existing)
+        await self.db.flush()
+        self.assertEqual((await self.client.get(f'/tracking/editor/{existing.id}')).status_code, 404)
+        self.assertEqual((await self.client.get(f'/tracking/title/{existing.id}')).status_code, 404)
+
+        wp = {'id': 987654, 'title': 'Avengers: Doomsday World Premiere', 'genres': [], 'adult': False}
+        async with self.discovery_settings(tmdb_key='fixture'):
+            with patch('core.tmdb.get_movie_light', AsyncMock(return_value=wp)):
+                preview = await self.client.get('/tracking/catalog/movie/987654/preview')
+            self.assertEqual(preview.status_code, 404, preview.text)
+            # Commit the test savepoint before testing import rollback so shared setup rows remain intact.
+            await self.db.commit()
+            with patch('core.tmdb.get_movie', AsyncMock(return_value=wp)):
+                imported = await self.client.post('/tracking/catalog/movie/987654')
+            self.assertEqual(imported.status_code, 404, imported.text)
+            from sqlalchemy import select
+            persisted = (await self.db.execute(select(Media).where(Media.tmdb_id == 987654))).scalar_one_or_none()
+            self.assertIsNone(persisted)
 
     async def asyncTearDown(self):
         self.env_tmdb_patch.stop()

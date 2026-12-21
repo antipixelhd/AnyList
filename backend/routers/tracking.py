@@ -1733,6 +1733,7 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
 async def catalog(q: str = "", media_type: Literal["movie", "series"] = "movie",
                   region: str | None = Query(None, pattern='^[A-Z]{2}$'),
                   unfiltered: Annotated[bool, Query()] = False,
+                  broaden: Annotated[bool, Query()] = False,
                   scan_empty: Annotated[bool, Query()] = False,
                   db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from core.browse import browse_page
@@ -1743,7 +1744,7 @@ async def catalog(q: str = "", media_type: Literal["movie", "series"] = "movie",
         genres=[], start=None, end=None, status='', provider=None, region=region or 'US',
         sort='popular' if term else 'title', audience_curation=not unfiltered,
         **({'min_runtime': 0, 'excluded_genres': []} if unfiltered else await result_filters(db, viewer)),
-        **screen_thresholds('search', unfiltered=unfiltered))
+        **screen_thresholds('search', unfiltered=unfiltered or broaden))
     result = await browse_page(db, viewer, page=1, source='' if term else 'local', **filters)
     if scan_empty and term:
         from core.browse_cursor import decode_search_cursor
@@ -1783,7 +1784,8 @@ async def catalog_preview(
         raise HTTPException(502, 'Title metadata is temporarily unavailable') from None
     except Exception:
         raise HTTPException(502, 'Title metadata is temporarily unavailable') from None
-    if raw.get('id') != tmdb_id or raw.get('adult') or (
+    from core.catalog_search import title_ends_with_world_premiere
+    if raw.get('id') != tmdb_id or raw.get('adult') or title_ends_with_world_premiere(raw) or (
         not await anime_is_visible(db) and tracking_projection.is_anime(
             type('Candidate', (), {'tmdb_data': raw})())
     ):
@@ -1798,13 +1800,18 @@ async def catalog_preview(
 @router.post("/catalog/{media_type}/{tmdb_id}")
 async def import_catalog_title(media_type: Literal['movie','series'], tmdb_id: Annotated[int, Path(gt=0, le=2147483647)], db: AsyncSession = Depends(get_db, scope="function"), viewer: User | None = Depends(get_optional_user_or_api_key)):
     from httpx import HTTPStatusError
+    from core.catalog_search import media_is_world_premiere, title_ends_with_world_premiere
     from core.enrichment import create_media_safely, enrich_media
     from core.screen_local_search import mirrored_title
     await catalog_access(db, viewer)
     key = await settings_store.get_user_tmdb_key(db, viewer.id if viewer else None)
     media = (await db.execute(select(Media).where(Media.tmdb_id == tmdb_id, Media.media_type == MediaType(media_type)))).scalar_one_or_none()
+    if media is not None and media_is_world_premiere(media):
+        raise HTTPException(404, 'Title not found')
     if media is None:
         raw = await mirrored_title(db, media_type, tmdb_id)
+        if raw is not None and title_ends_with_world_premiere(raw):
+            raise HTTPException(404, 'Title not found')
         if raw is None and not key:
             raise HTTPException(409, 'A TMDB key is required to load this title')
         try:
@@ -1813,7 +1820,12 @@ async def import_catalog_title(media_type: Literal['movie','series'], tmdb_id: A
                 await enrich_media(media, api_key=key, raise_not_found=True, **({'mirrored_data': raw} if raw else {}))
             if not media.title:
                 raise ValueError('No title returned')
+            if media_is_world_premiere(media):
+                await db.rollback()
+                raise HTTPException(404, 'Title not found')
             await db.commit()
+        except HTTPException:
+            raise
         except HTTPStatusError as error:
             await db.rollback()
             if error.response.status_code == 404:
@@ -1829,8 +1841,11 @@ async def import_catalog_title(media_type: Literal['movie','series'], tmdb_id: A
 @router.get("/editor/{media_id}")
 async def editor_context(media_id: int, db: Annotated[AsyncSession, Depends(get_db, scope="function")],
                          viewer: Annotated[User, Depends(get_current_user)]) -> dict:
+    from core.catalog_search import media_is_world_premiere
     media = await db.get(Media, media_id)
     if not media or media.media_type not in (MediaType.movie, MediaType.series):
+        raise HTTPException(404, "Title not found")
+    if media_is_world_premiere(media):
         raise HTTPException(404, "Title not found")
     if tracking_projection.is_anime(media) and not await anime_is_visible(db):
         raise HTTPException(404, "Title not found")

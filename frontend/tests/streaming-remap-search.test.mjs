@@ -18,7 +18,7 @@ function fixture(responder) {
 
 test('import remapping shares combined fallback and retains localized title queries', async () => {
   const movie = {tmdb_id: 1493, title: 'Miss Congeniality'};
-  const f = fixture(params => ({results: params.get('unfiltered') && params.get('media_type') === 'movie' ? [movie] : []}));
+  const f = fixture(params => ({results: params.get('broaden') && params.get('media_type') === 'movie' ? [movie] : []}));
   const result = await f.run();
   assert.deepEqual(result.movie, [movie]);
   assert.equal(f.calls.length, 4);
@@ -26,7 +26,7 @@ test('import remapping shares combined fallback and retains localized title quer
 });
 
 test('a curated hit prevents combined remap expansion; series-only remapping expands its own scope', async () => {
-  const f = fixture(params => ({results: params.get('media_type') === 'movie' || params.get('unfiltered') ? [{tmdb_id: 1}] : []}));
+  const f = fixture(params => ({results: params.get('media_type') === 'movie' || params.get('broaden') ? [{tmdb_id: 1}] : []}));
   await f.run();
   assert.equal(f.calls.length, 2);
   f.calls.length = 0;
@@ -47,7 +47,7 @@ test('remapping never treats failed or degraded searches as verified empty', asy
 
 test('closing the remap dialog during fallback cancels publication', async () => {
   const f = fixture(params => {
-    if (params.get('unfiltered')) f.controller.abort();
+    if (params.get('broaden')) f.controller.abort();
     return {results: []};
   });
   await assert.rejects(f.run(), {name: 'AbortError'});
