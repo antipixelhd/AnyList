@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { genreColor, overviewGenres, overviewDays } from '../src/lib/profile-overview.ts';
+import { genreColor, overviewGenres, overviewDays, overviewHours } from '../src/lib/profile-overview.ts';
 
 test('movie and series genre counts combine without changing genre colors', () => {
   const genres = overviewGenres([
@@ -23,6 +23,11 @@ test('documented watch minutes convert to days with at most one decimal', () => 
   assert.equal(overviewDays(1440), '1');
   assert.equal(overviewDays(176112), '122.3');
   assert.equal(overviewDays(120), '0.1');
+});
+
+test('recorded game minutes convert to played hours with at most one decimal', () => {
+  assert.equal(overviewHours(60), '1');
+  assert.equal(overviewHours(90), '1.5');
 });
 
 test('equivalent genre names combine before sorting the complete bar by count', () => {

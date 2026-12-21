@@ -16,4 +16,6 @@ export function paintHomeGameProgress(shelf:HTMLElement,title:EditorTitle) {
     if(label)label.textContent=[progress.hours,shelf.dataset.showAchievements!=='false'?progress.achievement:null,
       title.entry?.score?`${scoreLabel(title.entry.score)} / 10`:null].filter(Boolean).join(' · ');
   }
+  const cards=[...shelf.querySelectorAll<HTMLElement>('[data-game-playing-card]')];
+  if(cards.length>0)shelf.hidden=cards.every(card=>card.hidden);
 }

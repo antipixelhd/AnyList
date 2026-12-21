@@ -98,7 +98,7 @@ def attach_overview_read(query, username, viewer_id, *, today_param: str | None 
     allowed_sql = "(overview_user.id = users.id OR overview_profile.privacy_level = 'public')"
 
     doc_clauses = []
-    doc_clauses.append(f"({screen_sql} AND d.namespace = 'profile_overview' AND d.variant = 'summary' AND d.schema_version = {summary.VERSION})")
+    doc_clauses.append(f"(({screen_sql} OR {games_sql}) AND d.namespace = 'profile_overview' AND d.variant = 'summary' AND d.schema_version = {summary.VERSION})")
     doc_clauses.append(f"({screen_sql} AND d.namespace = 'profile_favorites' AND d.variant = 'screen' AND d.schema_version = {IMAGE_POLICY_VERSION})")
     doc_clauses.append(f"({games_sql} AND d.namespace = 'profile_favorites' AND d.variant = 'game' AND d.schema_version = {IMAGE_POLICY_VERSION})")
     if doc_clauses:
@@ -154,6 +154,7 @@ async def read(db, background, username, viewer, show_screen, show_games, prefet
     games_allowed = allowed(viewer)
     screen_join = true() if show_screen or viewer is None else User.id != viewer.id
     game_join = true() if show_games or viewer is None else User.id != viewer.id
+    summary_join = true() if (show_screen or (games_allowed and show_games) or viewer is None) else User.id != viewer.id
     prepared = True
     favorites_prepared = True
     shared_enabled = True
@@ -164,7 +165,7 @@ async def read(db, background, username, viewer, show_screen, show_games, prefet
             UserProfileData.display_name.label('activity_display_name'),
         )
         if prepared:
-            query = summary.with_summary(query, screen_join)
+            query = summary.with_summary(query, summary_join)
         if shared_enabled:
             query = query.add_columns(activity_feed.profile_projection(viewer_id=viewer.id if viewer else None,
                 screen=show_screen, games=show_games, games_allowed=games_allowed))
@@ -193,9 +194,10 @@ async def read(db, background, username, viewer, show_screen, show_games, prefet
                     del card[field]
                 result['screen_activity'].append(card)
     prepared_activity = prepared and not shared_enabled
-    if screen_visible:
+    if screen_visible or games_visible:
         result['summaries'] = await optional(db, prepared and row.summary is not None,
                                              lambda: summary.resolve(db, background, row, prepared))
+    if screen_visible:
         if result['summaries'] is None:
             profile['counts'] = await optional(db, False, lambda: legacy_counts(db, row))
         result['screen_favorites'] = await profile_favorites.resolve_screen(db, background, row, favorites_prepared)
