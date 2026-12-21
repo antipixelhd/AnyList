@@ -572,7 +572,10 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         from core.screen_characters import project_characters
         async with self.Session() as db:
             person = await db.get(CatalogueEntity, self.person_id)
-            alias = CatalogueEntity(kind='person', name=person.name, attributes={'birthday':'1970-01-01'},
+            alias = CatalogueEntity(kind='person', name=person.name,
+                # Exercise the generation bump that retries profiles inspected
+                # before TVDB exposed their authoritative remote IDs.
+                attributes={'birthday':'1970-01-01', 'person_identity_version':1},
                 protected_fields=['attributes.birthday'])
             db.add(alias); await db.flush()
             alias_id = alias.id
