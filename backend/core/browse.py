@@ -1002,12 +1002,24 @@ async def _unified_local_screen_search(
         media_type,
         min_runtime=filters.get('min_runtime', 0),
         excluded_genres=filters.get('excluded_genres'),
-        tier1_only=True,
+        tier1_only=bool(filters.get('min_popularity') or filters.get('min_votes')),
         predicate=_local_visible,
         sql_filters=sql_filters, preview=preview,
     )
+    verified_no_uningested = False
     if not cat_items and keyset_bound is None:
-        return None
+        if preview:
+            return None
+        from core.tmdb_daily_export import has_uningested_candidates
+        uningested = await has_uningested_candidates(
+            db,
+            term,
+            media_type,
+            min_popularity=float(filters.get('min_popularity') or 0.0),
+        )
+        if uningested is not False:
+            return None
+        verified_no_uningested = True
 
     # The first response only needs legacy visibility for the indexed candidates.
     # The complete page also searches legacy-only titles and owns pagination.
@@ -1125,6 +1137,27 @@ async def _unified_local_screen_search(
         unified[ident] = (row, media, None)
 
     if not unified and keyset_bound is None:
+        if preview:
+            return None
+        if not verified_no_uningested:
+            from core.tmdb_daily_export import has_uningested_candidates
+            uningested = await has_uningested_candidates(
+                db,
+                term,
+                media_type,
+                min_popularity=float(filters.get('min_popularity') or 0.0),
+            )
+            verified_no_uningested = uningested is False
+        if verified_no_uningested:
+            return {
+                "results": [],
+                "page": page,
+                "cursor": None,
+                "has_more": False,
+                "source": "local",
+                "notice": None,
+                "partial": False,
+            }
         return None
 
     entries = sorted(unified.values(), key=lambda entry: entry[0]['_k'], reverse=True)
@@ -1444,9 +1477,11 @@ async def browse_page(
         local_ids = {m.tmdb_id for m in local if m.tmdb_id}
         results = [tracking_projection.media_data(m) for m in local]
         seen = set(local_ids)
+        from core.catalog_search import title_ends_with_world_premiere
         for item in items:
             if (
                 item.get("adult")
+                or title_ends_with_world_premiere(item)
                 or (item.get('release_event') or item['id']) in seen
                 or not anime_visible(item, show_anime)
             ):

@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     services:
       postgres:
         image: postgres:16-alpine
@@ -69,13 +69,15 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U anylist -d anylist_test"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+          --health-interval 1s
+          --health-timeout 2s
+          --health-retries 20
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=512m
     env:
       SECRET_KEY: test-only-secret
       DATABASE_URL: postgresql+asyncpg://anylist:test-only-password@127.0.0.1:5432/anylist_test
       TRACKING_TEST_DATABASE_URL: postgresql+asyncpg://anylist:test-only-password@127.0.0.1:5432/anylist_test
+      PGOPTIONS: "-c synchronous_commit=off"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v5
@@ -108,7 +110,7 @@ jobs:
       - name: Lint backend
         if: ${{ strategy.job-index == 0 }}
         working-directory: backend
-        run: uvx ruff==0.16.8 check .
+        run: uv run --no-sync ruff check .
 
   backend:
     if: ${{ always() }}
@@ -120,6 +122,11 @@ jobs:
           RESULT: ${{ needs.backend-tests.result }}
         run: test "$RESULT" = success
       - uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            scripts/backend_ci.py
+            scripts/backend_ci_timings.json
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v7
         with:
           pattern: backend-tests-*
@@ -140,12 +147,16 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
-      - name: Check frontend types
+      - name: Check, build, and test frontend in parallel
         working-directory: frontend
-        run: npm run check
-      - name: Build frontend
-        working-directory: frontend
-        run: npm run build
-      - name: Run frontend tests
-        working-directory: frontend
-        run: npm test
+        shell: bash
+        run: |
+          set -o errexit -o nounset -o pipefail
+          (npm run check && npm run build) &
+          pid_build=$!
+          npm test &
+          pid_test=$!
+          status=0
+          wait "$pid_build" || status=1
+          wait "$pid_test" || status=1
+          exit "$status"

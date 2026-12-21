@@ -14,7 +14,7 @@ spec.loader.exec_module(ci)
 
 def reports(inventory, count):
     return [dict(index=index, count=count, inventory=inventory,
-                 selected=inventory[index::count], tests_run=len(inventory[index::count]),
+                 selected=ci.partition(inventory, index, count), tests_run=len(ci.partition(inventory, index, count)),
                  skipped=0, successful=True) for index in range(count)]
 
 

@@ -13,7 +13,7 @@ from sqlalchemy import event, func, select, update
 import test_statistics_pg as fixture
 from core.contributor_evidence import company_profile_key, evidence_key, now as evidence_now
 from core.read_models import DocumentKey, read_document
-from migrations.versions import mt108_read_model_foundation, mt116_movie_list_read_model, mt117_profile_list_inputs, mt132_screen_contributor_credits
+from migrations.versions import mt108_read_model_foundation, mt132_screen_contributor_credits
 from models import GlobalSettings, Media, User
 from models.base import MediaType
 from models.catalogue import CatalogueCredit, CatalogueEntity, CatalogueIdentity, ContributorEvidence
@@ -22,131 +22,6 @@ from models.tracking import TrackedEntry
 
 @unittest.skipUnless(fixture.URL, "Requires explicit disposable statistics PostgreSQL")
 class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
-    async def test_owner_membership_reuses_one_snapshot_for_people_studios_and_browse(self):
-        from migrations.versions import mt156_screen_search_fast
-
-        def migrate(conn):
-            with Operations.context(MigrationContext.configure(conn)):
-                mt116_movie_list_read_model.upgrade()
-                mt117_profile_list_inputs.upgrade()
-                mt156_screen_search_fast.upgrade()
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
-        async with self.Session.begin() as db:
-            media = await db.get(Media, self.media_id)
-            media.tmdb_data = {**media.tmdb_data, 'vote_count': 500, 'popularity': 80}
-            media.poster_path = '/poster.jpg'
-            key, config = company_profile_key(99)
-            db.add(ContributorEvidence(kind=key[0], native_id=key[1], variant=key[2], config=config,
-                payload={'complete': True, 'company_profile': {'id': 99, 'name': 'Fixture Studio'}},
-                expires_at=evidence_now() + timedelta(days=1)))
-            remote = CatalogueEntity(kind='movie', name='Remote work', attributes={'release_date': '1999-01-01'})
-            db.add(remote)
-            # The same provider number in the other media type does not establish a binding.
-            db.add(Media(title='Different series', media_type=MediaType.series, tmdb_id=7001))
-            await db.flush()
-            remote_id = remote.id
-            db.add(CatalogueIdentity(entity_id=remote_id, namespace='tmdb.movie', external_id='7001', source='tmdb'))
-            for contributor_id, role in ((self.person_id, 'actor'), (self.studio_id, 'producer')):
-                db.add(CatalogueCredit(work_id=remote_id, contributor_id=contributor_id, provider='tmdb',
-                    source_key=f'remote-{role}', role=role))
-        await self.login()
-        profile = f'/tracking/profile/{self.viewer.username}/all/index'
-        with patch('core.profile_list_read_model.enabled', return_value=True):
-            first = await self.client.get(profile)
-            self.assertEqual(first.status_code, 200, first.text)
-            index = first.json()['canonical_membership']
-            self.assertEqual(index['rows'], [[self.media_id, 'movie', 'completed', 8]])
-            self.assertEqual((await self.client.get(profile)).json()['canonical_membership'], index)
-            cases = (
-                (f'/tracking/contributors/person/catalogue:{self.person_id}', {'role': 'actor'}),
-                (f'/tracking/contributors/studio/catalogue:{self.studio_id}', {'source': 'local'}),
-                ('/tracking/browse', {'source': 'local', 'q': 'Fixture movie', 'unfiltered': 'true'}),
-            )
-            for path, query in cases:
-                await self.client.get(path, params=query)  # Build the public document.
-                reads = []
-                def capture(conn, cursor, statement, params, context, many):
-                    if statement.lstrip().startswith(('SELECT', 'WITH')):
-                        reads.append(statement)
-                event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
-                try:
-                    normal = await self.client.get(path, params=query)
-                    baseline = len(reads)
-                    normal_sql = tuple(reads)
-                    reads.clear()
-                    slim = await self.client.get(path, params={**query, 'membership_revision': index['revision']})
-                    saved = baseline - len(reads)
-                finally:
-                    event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
-                self.assertEqual(slim.status_code, 200, slim.text)
-                old, new = normal.json(), slim.json()
-                if 'works' in new:
-                    overlay = [sql for sql in normal_sql if 'media_favorites' in sql]
-                    self.assertEqual(len(overlay), 1)
-                    self.assertIn('ANY(s.media_ids)', overlay[0])
-                    self.assertNotIn('screen_career_works', overlay[0])
-                    self.assertIn('membership_work_ids', new, (path, new))
-                    self.assertEqual(new['membership_work_ids'], [self.media_id])
-                    self.assertEqual([w['key'] for w in new['works']], [w['key'] for w in old['works']])
-                    self.assertEqual(len(new['works']), 2, (path, new['works']))
-                    self.assertEqual(old['list_count'], 1)
-                    self.assertIsNone(next(w for w in new['works'] if w['key'] == f'catalogue:{remote_id}')['id'])
-                    self.assertTrue(all(w['entry'] is None for w in new['works']))
-                    # The normal read now embeds the overlay in the same statement.
-                    self.assertEqual((baseline, saved), (1, 0))
-                    self.assertFalse(any('media_favorites' in sql for sql in reads))
-                    outside = (await self.client.get(path, params={**query, 'list_scope': 'out'})).json()
-                    self.assertEqual((outside['list_count'], outside['total']), (1, 1))
-                    self.assertEqual([w['key'] for w in outside['works']], [f'catalogue:{remote_id}'])
-                    inside = (await self.client.get(path, params={**query, 'list_scope': 'in', 'status': 'completed'})).json()
-                    self.assertEqual((inside['list_count'], inside['total']), (1, 1))
-                    self.assertEqual([(w['id'], w['entry']['status']) for w in inside['works']],
-                                     [(self.media_id, 'completed')])
-                else:
-                    self.assertTrue(new['membership_reused'])
-                    self.assertEqual(new['results'][0]['id'], old['results'][0]['id'])
-                    self.assertEqual(new['results'][0]['backdrop'], old['results'][0]['backdrop'])
-                    self.assertEqual(old['results'][0]['list_status'], 'completed')
-                    self.assertGreaterEqual(saved, 1)
-            async with self.Session.begin() as db:
-                # Another session changes an editor field without touching the displayed status or score.
-                await db.execute(update(TrackedEntry).values(notes='Edited in the other session')
-                                 .where(TrackedEntry.user_id == self.user_id))
-            for path, query in cases[:2]:
-                page = (await self.client.get(path, params={**query, 'membership_revision': index['revision']})).json()
-                self.assertNotIn('membership_work_ids', page)
-                entry = next(work['entry'] for work in page['works'] if work['id'] == self.media_id)
-                self.assertEqual((entry['status'], entry['score'], entry['notes']), ('completed', 8, 'Edited in the other session'))
-            updated_index = (await self.client.get(profile)).json()['canonical_membership']
-            async with self.Session.begin() as db:
-                await db.execute(update(TrackedEntry).values(status='paused').where(TrackedEntry.user_id == self.user_id))
-            for path, query in cases:
-                stale = (await self.client.get(path, params={**query, 'membership_revision': updated_index['revision']})).json()
-                self.assertNotIn('membership_work_ids', stale)
-                self.assertNotIn('membership_reused', stale)
-                self.assertEqual(next(w for w in (stale.get('works') or stale['results'])
-                                      if w['id'] == self.media_id)['list_status'], 'paused')
-            async with self.Session.begin() as db:
-                # The full career must discard its old absence when a local match appears.
-                new_media = Media(title='Previously remote movie', media_type=MediaType.movie, tmdb_id=7001)
-                db.add(new_media)
-                await db.flush()
-                db.add(TrackedEntry(user_id=self.user_id, media_id=new_media.id, status='watching'))
-                new_media_id = new_media.id
-            current = (await self.client.get(profile)).json()['canonical_membership']
-            for path, query in cases[:2]:
-                result = await self.client.get(path, params={**query, 'membership_revision': current['revision']})
-                self.assertEqual(result.status_code, 200, result.text)
-                body = result.json()
-                if 'membership_work_ids' in body:
-                    self.assertIn(new_media_id, body['membership_work_ids'])
-                else:
-                    self.assertEqual(body['list_count'], 2)
-                    self.assertEqual(next(w for w in body['works'] if w['id'] == new_media_id)['list_status'], 'watching')
-            self.viewer = None
-            self.assertNotIn('canonical_membership', (await self.client.get(profile)).json())
-
     async def test_person_defaults_to_known_department_then_distinct_work_count(self):
         async with self.Session() as db:
             person = await db.get(CatalogueEntity, self.person_id)

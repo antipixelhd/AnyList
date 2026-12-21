@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createSearchExpansion, shouldBroadenSearch, broadSearchParams} from '../src/lib/search-fallback.ts';
+import {createSearchExpansion, shouldBroadenSearch, broadSearchParams, quickBroadenParams} from '../src/lib/search-fallback.ts';
 import {readQuickTitles, quickSearchRequests, createQuickSearchReader} from '../src/lib/quick-search-data.ts';
 
 const empty = {results: [], has_more: false};
@@ -60,19 +60,52 @@ function fixture(responder) {
   const controller = new AbortController();
   const reader = createQuickSearchReader(new AbortController().signal, async url => {
     const params = new URL(url, 'https://anylist.test').searchParams;
-    const call = {type: params.get('media_type'), broad: params.get('unfiltered') === 'true', q: params.get('q')};
+    const call = {
+      type: params.get('media_type'),
+      broad: params.get('broaden') === 'true',
+      unfiltered: params.get('unfiltered') === 'true',
+      q: params.get('q'),
+    };
     calls.push(call);
     return {ok: true, json: () => responder(call)};
   });
-  return {calls, controller, run: (query = 'Specific title', combined = true) =>
-    readQuickTitles(quickSearchRequests(query), controller.signal, reader.read, combined)};
+  return {
+    calls,
+    controller,
+    run: (query = 'Specific title', combined = true, shouldBroaden, unfiltered = false) =>
+      readQuickTitles(
+        quickSearchRequests(query, undefined, true, true, true, unfiltered),
+        controller.signal,
+        reader.read,
+        combined,
+        shouldBroaden,
+      ),
+  };
 }
 
-test('combined quick search expands both title scopes only after both curated scopes are empty', async () => {
+test('quick search auto-broadening relaxes floors via broaden=true without turning off category exclusions', async () => {
   const f = fixture(({type, broad}) => ({...empty, results: broad ? [type] : []}));
   assert.deepEqual(await f.run(), {movie: ['movie'], series: ['series'], failed: 0, incomplete: false});
   assert.deepEqual(f.calls.map(row => row.broad), [false, false, true, true]);
+  assert.ok(f.calls.every(row => !row.unfiltered), 'auto-broadening never sets unfiltered=true');
   assert.equal(f.calls.length, 4, 'people/studio requests are not retried');
+  const params = quickBroadenParams(new URLSearchParams({q: 'Doomsday', media_type: 'series', unfiltered: 'true', page: '3'}));
+  assert.equal(params.get('broaden'), 'true');
+  assert.equal(params.get('unfiltered'), null);
+  assert.equal(params.get('page'), '1');
+});
+
+test('explicit Show all passes unfiltered=true to movies, series, and contributors without a redundant retry', async () => {
+  const requests = quickSearchRequests('Countdown to Doomsday', 'DE', true, true, true, true);
+  for (const request of requests) {
+    const params = new URL(request.url, 'https://anylist.test').searchParams;
+    if (request.kind === 'game') assert.equal(params.get('unfiltered'), null);
+    else assert.equal(params.get('unfiltered'), 'true', request.kind);
+  }
+  const f = fixture(() => empty);
+  assert.deepEqual(await f.run('Countdown to Doomsday', false, undefined, true), {movie: [], series: [], failed: 0, incomplete: false});
+  assert.equal(f.calls.length, 2, 'explicit Show all does not trigger a second auto-broadening pass');
+  assert.ok(f.calls.every(row => row.unfiltered && !row.broad));
 });
 
 test('movie/series opt-out skips the entire fallback batch while Games and shared contributors remain independent',async()=>{
@@ -93,14 +126,15 @@ test('movie/series broadening never requests Games or changes its query or acces
   assert.ok(calls.every(url=>new URL(url,'https://anylist.test').searchParams.get('region')==='DE'));
 });
 
-test('one curated hit prevents broadening in combined mode but separate categories expand independently', async () => {
+test('one curated hit prevents broadening in both combined and separate-tab modes, and sibling hits also prevent broadening', async () => {
   const f = fixture(({type, broad}) => ({...empty, results: type === 'series' || broad ? [type] : []}));
   assert.deepEqual(await f.run(), {movie: [], series: ['series'], failed: 0, incomplete: false});
   assert.equal(f.calls.length, 2);
-  assert.deepEqual(await f.run('Specific title', false), {movie: ['movie'], series: ['series'], failed: 0, incomplete: false});
-  assert.equal(f.calls.length, 3);
-  // Recombining starts with the curated pair, never the expanded movie cache.
-  assert.deepEqual(await f.run(), {movie: [], series: ['series'], failed: 0, incomplete: false});
+  assert.deepEqual(await f.run('Specific title', false), {movie: [], series: ['series'], failed: 0, incomplete: false});
+  assert.equal(f.calls.length, 2, 'cached curated pair reused without broadening empty movie tab');
+  const siblingHit = fixture(({broad}) => ({...empty, results: broad ? ['broad'] : []}));
+  assert.deepEqual(await siblingHit.run('Elden Ring', false, () => false), {movie: [], series: [], failed: 0, incomplete: false});
+  assert.equal(siblingHit.calls.length, 2, 'game/contributor hits prevent title auto-broadening');
 });
 
 test('failed, pending and unscanned curated scopes are never treated as a verified negative', async () => {

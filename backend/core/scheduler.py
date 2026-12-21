@@ -889,6 +889,7 @@ async def catalogue_jobs():
     from core.game_metadata import scheduler as game_metadata
     from core.game_achievements import scheduler as game_achievements
     from core.game_mapping_scheduler import scheduler as game_mapping_index
+    from core.tmdb_daily_export import scheduler as tmdb_daily_export
 
     async with running_jobs(
         contributor_verification,
@@ -907,6 +908,7 @@ async def catalogue_jobs():
         game_metadata,
         game_achievements,
         game_mapping_index,
+        tmdb_daily_export,
         game_background,
     ):
         yield

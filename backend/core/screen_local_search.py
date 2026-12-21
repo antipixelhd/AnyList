@@ -11,7 +11,12 @@ from datetime import datetime
 from sqlalchemy import Boolean, Float, Integer, func, or_, select, text
 from sqlalchemy.orm import load_only
 
-from core.catalog_search import matches_result_filters, search_rank, title_substring
+from core.catalog_search import (
+    matches_result_filters,
+    search_rank,
+    title_ends_with_world_premiere,
+    title_substring,
+)
 from core.game_search import normalized
 from core.result_categories import default_excluded_categories
 from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
@@ -141,14 +146,14 @@ async def mirrored_title(db, kind: str, native: int, *, preview=False):
     if not settings.local_screen_search_enabled:
         return None
     s, i, e = MetadataSnapshot, CatalogueIdentity, CatalogueEntity
-    fields = ('id', 'title', 'name', 'original_language', 'origin_country', 'production_countries',
+    fields = ('id', 'title', 'name', 'original_title', 'original_name', 'original_language', 'origin_country', 'production_countries',
               'overview', 'genres', 'poster_path', 'backdrop_path', 'release_date', 'first_air_date',
               'adult', 'runtime', 'vote_average')
     payload = (func.jsonb_strip_nulls(func.jsonb_build_object(
         *(arg for key in fields for arg in (text(f"'{key}'"), s.payload[key]))
     )) if preview else s.payload)
     row = (await db.execute(
-        select(e.attributes, payload).select_from(i)
+        select(e.name, e.attributes, payload).select_from(i)
         .join(e, e.id == i.entity_id)
         .outerjoin(s, (s.entity_id == i.entity_id) & (s.provider == 'tmdb') &
                    (s.kind == kind) & (s.external_id == i.external_id) &
@@ -157,12 +162,19 @@ async def mirrored_title(db, kind: str, native: int, *, preview=False):
     )).one_or_none()
     if not row:
         return None
-    attrs, data = row
-    if attrs.get('adult') or attrs.get('source_active') is False:
+    entity_name, attrs, data = row
+    if (
+        attrs.get('adult')
+        or attrs.get('source_active') is False
+        or title_ends_with_world_premiere({
+            'title': entity_name,
+            'original_title': attrs.get('original_title') or attrs.get('original_name'),
+        })
+    ):
         raise HTTPException(404, 'Title not found')
     if not isinstance(data, dict) or data.get('id') != native:
         return None
-    if data.get('adult'):
+    if data.get('adult') or title_ends_with_world_premiere(data):
         raise HTTPException(404, 'Title not found')
     if not data.get('title' if kind == 'movie' else 'name') or not isinstance(data.get('genres'), list):
         return None
@@ -277,7 +289,7 @@ async def authoritative_catalogue_visibility(db, media_type: str, tmdb_ids: set[
     ns = f'tmdb.{media_type}'
     rows = (
         await db.execute(
-            select(CatalogueIdentity.external_id, CatalogueEntity.attributes)
+            select(CatalogueIdentity.external_id, CatalogueEntity.name, CatalogueEntity.attributes)
             .join(CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id)
             .where(
                 CatalogueIdentity.namespace == ns,
@@ -287,10 +299,12 @@ async def authoritative_catalogue_visibility(db, media_type: str, tmdb_ids: set[
         )
     ).all()
     result = {}
-    for ext_id, attrs in rows:
+    for ext_id, entity_name, attrs in rows:
         if ext_id.isdigit():
             a = attrs or {}
             result[int(ext_id)] = {
+                'title': entity_name,
+                'original_title': a.get('original_title') or a.get('original_name'),
                 'adult': a.get('adult') is True,
                 'source_active': a.get('source_active') is not False,
                 'genres': a.get('genres') or [],
@@ -319,6 +333,7 @@ def _sql_viewer_filter_clauses(
     clauses = [
         func.coalesce(CatalogueEntity.attributes['adult'].astext.cast(Boolean), False).is_(False),
         func.coalesce(CatalogueEntity.attributes['source_active'].astext.cast(Boolean), True).is_(True),
+        ~CatalogueEntity.name.op('~*')(r'\yworld\s+premiere[^[:alnum:]_]*$'),
     ]
     if 'movie' in kinds and min_runtime:
         rt_expr = CatalogueEntity.attributes['runtime'].astext.cast(Float)
@@ -584,6 +599,8 @@ async def _ranked_screen_catalogue(
         if tier1_only and not exact and pop < TIER1_MIN_POPULARITY and votes < TIER1_MIN_VOTES:
             continue
         item_meta = {
+            'title': entity.name,
+            'original_title': attrs.get('original_title') or attrs.get('original_name'),
             'genres': attrs.get('genres') or [],
             'genre_ids': attrs.get('genre_ids') or [],
             'runtime': attrs.get('runtime'),

@@ -52,10 +52,9 @@ const seed = (entries: any[]) => JSON.stringify(entries).replaceAll('<','\\u003c
       </article>;
     })}</div> : <p class="series-progress-empty" data-upcoming-empty>Tracked series with confirmed upcoming season dates will appear here.</p>}
 </section> : <template data-home-panel="upcoming" />)}
-{games && (viewer.show_playing ? <section class="home-playing-games" data-home-panel="games" data-playing-games data-show-achievements={String(viewer.show_achievements)}>
-  <div class="section-heading"><h2>{viewer.playing_label}</h2>{(panels.playing?.total ?? 0)>0&&<a href={`${profile}/games?status=playing`}>View all</a>}</div>
+{games && (viewer.show_playing && (panels.playing === null || playing.length > 0) ? <section class="home-playing-games" data-home-panel="games" data-playing-games data-show-achievements={String(viewer.show_achievements)}>
+  <div class="section-heading"><h2>Games in progress</h2>{(panels.playing?.total ?? 0)>0&&<a href={`${profile}/games?status=playing`}>View all</a>}</div>
   {panels.playing === null ? <p class="series-progress-empty" role="status">Games are temporarily unavailable.</p>
-    : playing.length ? <div class="series-progress-grid">{playing.map(entry => <GameProgressCard entry={entry} playingLabel={viewer.playing_label} showAchievements={viewer.show_achievements} />)}</div>
-    : <p class="series-progress-empty">Games you mark as {viewer.playing_label} will appear here.</p>}
+    : <div class="series-progress-grid">{playing.map(entry => <GameProgressCard entry={entry} playingLabel={viewer.playing_label} showAchievements={viewer.show_achievements} />)}</div>}
   {playing.length>0&&<script id="list-editor-entries" type="application/json" set:html={seed(playing.map(gameListEditorTitle))} />}
 </section> : <template data-home-panel="games" />)}

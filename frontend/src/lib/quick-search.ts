@@ -61,6 +61,7 @@ export function mountQuickSearch() {
       kind: panel.dataset.searchSection as SearchSection, rows: new Map<string, HTMLElement>()};
   });
   const state = dialog?.querySelector<HTMLElement>('[data-search-state]');
+  const showAllButton = dialog?.querySelector<HTMLButtonElement>('[data-search-show-all]');
   const announcement = dialog?.querySelector<HTMLElement>('[data-search-announcement]');
   const progress = dialog.querySelector<HTMLElement>('[data-search-progress]')!;
   const addIcon = document.querySelector<HTMLTemplateElement>('[data-search-add-icon]');
@@ -78,6 +79,9 @@ export function mountQuickSearch() {
   let contributors:Record<'people'|'studio',ContributorResult[]>={people:[],studio:[]};
   let failed = false;
   let partialCoverage = false;
+  let showAll = false;
+  let searchSettled = false;
+  let showAllToggling = false;
   const pending = new Set<SearchSection>();
   const exits = new Map<HTMLElement, Animation>();
   const skeletonExits = new Map<HTMLElement, Animation>();
@@ -174,6 +178,15 @@ export function mountQuickSearch() {
     if(item.roles.length){const meta=document.createElement('small');meta.textContent=item.roles.join(' · ');copy.append(meta);}
     link.append(copy);row.append(link);return row;
   }
+  function syncShowAllButton() {
+    if (!showAllButton) return;
+    const query = input?.value.trim() || '';
+    const canShow = query.length >= 2 && (showAll || showAllToggling || (revealed && searchSettled));
+    showAllButton.hidden = !canShow;
+    showAllButton.setAttribute('aria-pressed', String(showAll));
+    showAllButton.textContent = showAll ? 'Showing all' : 'Show all';
+    showAllButton.disabled = (showAll || showAllToggling) && !searchSettled;
+  }
   function showState(message: string) {
     if (!state) return;
     if (state.textContent !== message) state.textContent = message;
@@ -265,6 +278,7 @@ export function mountQuickSearch() {
       ? available.length ? 'Some search results are unavailable.' : 'Search is unavailable. Try again.'
       : available.length ? '' : partialCoverage ? 'Some matches could not be verified.' : 'No matching results.';
     showState(message);
+    syncShowAllButton();
     const summary = visible.filter(kind => counts[kind]).map(kind => {
       const count = counts[kind];
       const category = kind === 'all' ? 'movie and series' : kind === 'people' && count === 1 ? 'person' : kind;
@@ -310,12 +324,18 @@ export function mountQuickSearch() {
     tabAnimations.forEach(control => control.cancel());
     tabAnimations = [];
   }
-  function prepareSearch(retainResults = true) {
+  function prepareSearch(retainResults = true, keepShowAll = false) {
     stopSearch();
     latest = {all: [], movie: [], series: [], game: []};
     contributors = {people: [], studio: []};
     failed = false;
     partialCoverage = false;
+    searchSettled = false;
+    if (!keepShowAll) {
+      showAll = false;
+      showAllToggling = false;
+    }
+    syncShowAllButton();
     const query = input?.value.trim() || '';
     // Preserve desktop panel placement during debounce while disabling links from the previous query.
     const keepLayout = !mobile.matches && retainResults && query.length >= 2 && !resultShell.hidden;
@@ -351,12 +371,58 @@ export function mountQuickSearch() {
       if (isCurrent()) progress.classList.add('visible');
     }, PROGRESS_DELAY_MS);
 
-    const requests = quickSearchRequests(query, undefined, showMoviesSeries(), showGames(), document.body.dataset.gamesApproved==='true');
+    const requests = quickSearchRequests(query, undefined, showMoviesSeries(), showGames(), document.body.dataset.gamesApproved==='true', showAll);
     const titleSections = order.filter(kind => kind === 'all' || kind === 'movie' || kind === 'series');
+    const siblingRequests = requests.filter(request => request.kind === 'contributors' || request.kind === 'game');
+    const siblingFirstResponses: Promise<void>[] = [];
+    const siblings = siblingRequests.map(request => {
+      let resolveFirst!: () => void;
+      siblingFirstResponses.push(new Promise<void>(resolve => { resolveFirst = resolve; }));
+      return (async () => {
+        const sections: SearchSection[] = request.kind === 'game' ? ['game'] : [request.scope ?? 'people'];
+        let unavailable = false, incomplete = false, settledFirst = false;
+        const markFirst = () => { if (!settledFirst) { settledFirst = true; resolveFirst(); } };
+        try {
+          await searchReader.read(request, current.signal, data => {
+            if (!isCurrent()) return;
+            unavailable = !!(data.notice || (data.unavailable ?? data.partial));
+            incomplete = !!data.partial;
+            if (request.kind === 'game') latest.game = unique(data.results || []) as GameSearchResult[];
+            else {
+              contributors = mergeContributorResults(contributors, data.results || {}, request.scope);
+              if (data.section_pending) sections.forEach(kind => {
+                if (data.section_pending[kind]) pending.add(kind);
+                else pending.delete(kind);
+              });
+              if (data.verification_pending) render();
+            }
+            markFirst();
+          });
+        } catch {
+          unavailable = true;
+        } finally {
+          markFirst();
+          if (isCurrent()) {
+            failed ||= unavailable;
+            partialCoverage ||= incomplete;
+            sections.forEach(kind => pending.delete(kind));
+            if (!revealed && sections.some(kind => resultCounts()[kind])) reveal();
+            else render();
+          }
+        }
+      })();
+    });
+    const shouldBroadenTitles = async () => {
+      if (siblingFirstResponses.length) await Promise.all(siblingFirstResponses);
+      if (!isCurrent()) return false;
+      return latest.game.length === 0 && contributors.people.length === 0 && contributors.studio.length === 0;
+    };
     const titles = (async () => {
       if (!titleSections.length) return;
       try {
-        const result = await readQuickTitles<MediaSearchResult>(requests, current.signal, searchReader.read, combined());
+        const result = await readQuickTitles<MediaSearchResult>(
+          requests, current.signal, searchReader.read, combined(), shouldBroadenTitles,
+        );
         if (!isCurrent()) return;
         latest.movie = unique(result.movie);
         latest.series = unique(result.series);
@@ -373,40 +439,14 @@ export function mountQuickSearch() {
       }
     })();
 
-    await Promise.all([titles, ...requests.filter(request => request.kind === 'contributors' || request.kind === 'game').map(async request => {
-      const sections: SearchSection[] = request.kind === 'game' ? ['game'] : [request.scope ?? 'people'];
-      let unavailable = false, incomplete = false;
-      try {
-        await searchReader.read(request, current.signal, data => {
-          if (!isCurrent()) return;
-          unavailable = !!(data.notice || (data.unavailable ?? data.partial));
-          incomplete = !!data.partial;
-          if (request.kind === 'game') latest.game = unique(data.results || []) as GameSearchResult[];
-          else {
-            contributors = mergeContributorResults(contributors, data.results || {}, request.scope);
-            if (data.section_pending) sections.forEach(kind => {
-              if (data.section_pending[kind]) pending.add(kind);
-              else pending.delete(kind);
-            });
-            if (data.verification_pending) render();
-          }
-        });
-      } catch {
-        unavailable = true;
-      } finally {
-        if (isCurrent()) {
-          failed ||= unavailable;
-          partialCoverage ||= incomplete;
-          sections.forEach(kind => pending.delete(kind));
-          if (!revealed && sections.some(kind => resultCounts()[kind])) reveal();
-          else render();
-        }
-      }
-    })]);
+    await Promise.all([titles, ...siblings]);
     if (!isCurrent()) return;
+    searchSettled = true;
+    showAllToggling = false;
     clearTimeout(progressTimer);
     progress.classList.remove('visible');
     if (!revealed) reveal();
+    else syncShowAllButton();
   }
   function open() {
     activeTab=combined()?'all':'movie';
@@ -419,6 +459,14 @@ export function mountQuickSearch() {
   }
   openButton?.addEventListener('click', open,{signal:pageListeners.signal});
   closeButton?.addEventListener('click', () => { if (dialog) void closeDialog(dialog); },{signal:pageListeners.signal});
+  showAllButton?.addEventListener('click', () => {
+    const query = input?.value.trim() || '';
+    if (query.length < 2) return;
+    showAll = !showAll;
+    showAllToggling = true;
+    prepareSearch(true, true);
+    void search();
+  }, {signal: pageListeners.signal});
   resultShell?.addEventListener('click', async event => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-search-add]');
     if (!button || button.disabled) return;

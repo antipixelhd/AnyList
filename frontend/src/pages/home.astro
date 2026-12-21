@@ -255,11 +255,11 @@ function initializeHomeProgress() {
   });
   homePanelsRefresh = startVisibleRefresh({
     intervalMs:60_000, wakeIntervalMs:60_000,
-    refresh: () => sidebar.querySelector('section[data-home-panel]') ? refreshPanels() : undefined,
+    refresh: () => refreshPanels(),
   });
   document.addEventListener('anylist:data-changed', () => {
     progressRevision++;
-    if (!document.hidden && sidebar.querySelector('section[data-home-panel]')) void refreshPanels();
+    if (!document.hidden) void refreshPanels();
   }, {signal});
   document.addEventListener('anylist:editor-committed', () => {
     progressRevision++;

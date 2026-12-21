@@ -1,6 +1,8 @@
 """Compose the API without creating an application when imported by workers."""
 
 from contextlib import asynccontextmanager
+import asyncio
+import logging
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -60,30 +62,33 @@ from routers import (
 )
 
 install_access_log_redaction()
+log = logging.getLogger(__name__)
 
 
 async def initialize_primary():
+    # Keep fresh-database boot compatibility. Housekeeping is scheduled after
+    # lifespan readiness so health can bind without waiting on old-job cleanup.
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    await netflix_sessions.cleanup_expired_netflix_imports()
 
-    # Clean up stuck sync jobs and orphaned playback sessions on startup
-    async_session = async_sessionmaker(
-        engine, expire_on_commit=False, class_=AsyncSession
-    )
-    async with async_session() as db:
-        await db.execute(
-            update(SyncJob)
-            .where(SyncJob.status.in_([SyncStatus.pending, SyncStatus.running]))
-            .values(
-                status=SyncStatus.failed, error_message="Aborted due to server restart"
+async def post_boot_housekeeping():
+    try:
+        await netflix_sessions.cleanup_expired_netflix_imports()
+        async_session = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+        async with async_session() as db:
+            await db.execute(
+                update(SyncJob)
+                .where(SyncJob.status.in_([SyncStatus.pending, SyncStatus.running]))
+                .values(status=SyncStatus.failed, error_message="Aborted due to server restart")
             )
-        )
-        await db.execute(delete(PlaybackSession))
-        await db.commit()
-
-    await netflix_sessions.resume_incomplete_netflix_imports()
+            await db.execute(delete(PlaybackSession))
+            await db.commit()
+        await netflix_sessions.resume_incomplete_netflix_imports()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("Post-boot housekeeping failed")
 
 
 @asynccontextmanager
@@ -93,16 +98,17 @@ async def lifespan(app: FastAPI):
     try:
         if app.state.role == ApiRole.PRIMARY:
             await initialize_primary()
-        if settings.local_screen_search_enabled or settings.local_contributor_search_enabled:
-            from core.quick_local import prepare_search
-            from db import AsyncSessionLocal
-            await prepare_search(AsyncSessionLocal)
         if app.state.role == ApiRole.PRIMARY:
             async with (
                 scheduler.background_jobs(),
                 read_workers(app, settings.api_read_workers),
             ):
-                yield
+                housekeeping = asyncio.create_task(post_boot_housekeeping())
+                try:
+                    yield
+                finally:
+                    housekeeping.cancel()
+                    await asyncio.gather(housekeeping, return_exceptions=True)
         else:
             yield
     finally:

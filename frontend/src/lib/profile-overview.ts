@@ -50,3 +50,7 @@ export function overviewGenres(summaries: (ProfileOverviewSummary | null)[]) {
 export function overviewDays(minutes: number) {
   return new Intl.NumberFormat('en', { maximumFractionDigits: 1 }).format(minutes / 1440);
 }
+
+export function overviewHours(minutes: number) {
+  return new Intl.NumberFormat('en', { maximumFractionDigits: 1 }).format(minutes / 60);
+}

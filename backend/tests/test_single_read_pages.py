@@ -469,6 +469,59 @@ class InlineActivityRatingsAndLocalGameStatusTests(unittest.IsolatedAsyncioTestC
         self.assertEqual(len(compiled), 2)
         self.assertTrue(all('game_contributor_credits' in sql for sql in compiled))
 
+    async def test_profile_overview_summary_totals_include_all_statuses_and_games(self):
+        from core import profile_overview_summary
+
+        def _entry(mid, kind, status, score=None, anime=False):
+            return SimpleNamespace(
+                id=mid, media_type=kind, tmdb_id=mid, tvdb_id=None, is_anime=anime,
+                status=status, rating_mode='manual', manual_score=score, season_scores=None,
+                _mapping={'genres': []},
+            )
+
+        entries = [
+            _entry(1, MediaType.movie, 'completed', score=8.0),
+            _entry(2, MediaType.movie, 'dropped', score=4.0),
+            _entry(3, MediaType.movie, 'planning'),
+            _entry(4, MediaType.movie, 'paused', anime=True),
+            _entry(5, MediaType.series, 'watching', score=9.0),
+            _entry(6, MediaType.series, 'paused', score=7.0),
+            _entry(7, MediaType.series, 'planning'),
+        ]
+        games = [
+            SimpleNamespace(status='completed', score=9.0, total_seconds=7200),
+            SimpleNamespace(status='dropped', score=5.0, total_seconds=1800),
+            SimpleNamespace(status='paused', score=None, total_seconds=None),
+            SimpleNamespace(status='planning', score=None, total_seconds=0),
+        ]
+        visible = profile_overview_summary.project(entries, [], [], games, show_anime=True)
+        self.assertEqual(visible['movie']['current']['total'], 4)
+        self.assertEqual(visible['series']['current']['total'], 3)
+        self.assertEqual(visible['game']['current']['total'], 4)
+        self.assertEqual(visible['game']['viewing']['estimated_watch_minutes'], 150.0)
+        self.assertEqual(visible['game']['scores']['average'], 7.0)
+
+        filtered = profile_overview_summary.project(entries, [], [], games, show_anime=False)
+        self.assertEqual(filtered['movie']['current']['total'], 3)
+        self.assertEqual(filtered['game']['current']['total'], 4)
+
+    async def test_profile_overview_games_only_authenticated_viewer_compiles(self):
+        viewer = SimpleNamespace(id=7, is_admin=False, games_access=True)
+        db = MagicMock()
+        compiled = []
+
+        async def _fake_execute(stmt):
+            compiled.append(_compile_pg(stmt))
+            result = MagicMock()
+            result.one_or_none.return_value = None
+            return result
+
+        db.execute = AsyncMock(side_effect=_fake_execute)
+        with self.assertRaises(Exception):
+            await profile_overview.read(db, MagicMock(), 'alice', viewer, show_screen=False, show_games=True)
+        self.assertEqual(len(compiled), 1)
+        self.assertIn('read_model_documents', compiled[0])
+
 
 if __name__ == '__main__':
     unittest.main()

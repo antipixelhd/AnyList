@@ -19,6 +19,17 @@ export function broadSearchParams(values: URLSearchParams): URLSearchParams {
   return next;
 }
 
+/** Auto-broadening relaxes only popularity/vote floors; category exclusions stay enforced. */
+export function quickBroadenParams(values: URLSearchParams): URLSearchParams {
+  const next = new URLSearchParams(values);
+  next.set('broaden', 'true');
+  next.set('page', '1');
+  next.delete('unfiltered');
+  next.delete('source');
+  next.delete('cursor');
+  return next;
+}
+
 /** Only automatic expansion follows this exact query/filter/layout context. */
 export function createSearchExpansion() {
   let identity = '', active = false, suppressed = false;

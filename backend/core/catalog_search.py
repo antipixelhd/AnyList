@@ -24,7 +24,18 @@ def title_ends_with_world_premiere(item: dict) -> bool:
     """Return true for a title/name whose final words are World Premiere."""
     # TMDB occasionally appends punctuation or whitespace to display names.
     return any(re.search(r"\bworld\s+premiere[^\w]*$", str(item.get(field) or ""), re.IGNORECASE)
-               for field in ("title", "name"))
+               for field in ("title", "name", "original_title", "original_name"))
+
+
+def media_is_world_premiere(media) -> bool:
+    """Return true when a stored Media row represents a disallowed World Premiere."""
+    if media is None:
+        return False
+    tmdb_data = getattr(media, 'tmdb_data', None) or {}
+    return title_ends_with_world_premiere({
+        'title': getattr(media, 'title', None),
+        'original_title': getattr(media, 'original_title', None),
+    }) or (isinstance(tmdb_data, dict) and title_ends_with_world_premiere(tmdb_data))
 
 
 async def result_filters(db, viewer):

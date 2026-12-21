@@ -1,6 +1,9 @@
 #!/usr/bin/python3
 """Root-owned, fixed-target production transaction; never accepts Docker options."""
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows syntax/test environments
+    fcntl = None
 import json
 import os
 from pathlib import Path
@@ -14,6 +17,8 @@ import urllib.request
 ROOT = Path('/opt/anylist')
 STATE = Path('/var/lib/anylist-production')
 IMAGE = 'ghcr.io/antipixelhd/anylist'
+_selected_image = None
+
 COMPOSE = ['docker', 'compose', '--project-directory', str(ROOT), '--env-file',
            str(ROOT / '.env.production'), '-f', str(ROOT / 'compose.yaml'),
            '-f', str(ROOT / 'compose.override.yaml')]
@@ -64,7 +69,9 @@ def atomic(path, value):
 
 
 def select(image):
+    global _selected_image
     atomic(ROOT / 'compose.override.yaml', 'services:\n  app:\n    image: ' + image + '\n')
+    _selected_image = image
 
 
 def healthy(container, timeout=180):
@@ -81,12 +88,45 @@ def healthy(container, timeout=180):
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
         if ready:
             stable_since = stable_since or time.monotonic()
-            if time.monotonic() - stable_since >= 15:
+            if time.monotonic() - stable_since >= 5:
                 return
         else:
             stable_since = None
-        time.sleep(3)
+        time.sleep(1)
     raise RuntimeError('AnyList health check timed out')
+
+
+def _heads(value):
+    if not isinstance(value, str):
+        return None
+    heads = sorted({part.strip() for line in value.splitlines() for part in line.split(',')
+                    if part.strip() and re.fullmatch(r'[A-Za-z0-9_]+', part.strip())})
+    return heads or None
+
+
+def candidate_heads(info, image):
+    labels = info.get("Config", {}).get("Labels") or info.get("Labels") or {}
+    heads = _heads(labels.get("org.anylist.alembic_heads"))
+    if heads:
+        return heads
+    # Older images have no OCI label. Reading the image file is offline and
+    # leaves the live container untouched. Any failure deliberately means
+    # unknown, which selects the backup-safe deployment path.
+    try:
+        return _heads(output(["docker", "run", "--rm", "--entrypoint", "cat", image,
+                              "/app/backend/.alembic-heads"]))
+    except Exception:
+        return None
+
+
+def current_database_heads():
+    try:
+        value = output(['docker', 'exec', database(), 'sh', '-ec',
+                        'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c '
+                        '"SELECT version_num FROM alembic_version"'])
+    except Exception:
+        return None
+    return _heads(value)
 
 
 def database():
@@ -95,7 +135,9 @@ def database():
 
 
 def start(image):
-    select(image)
+    global _selected_image
+    if _selected_image != image:
+        select(image)
     run(COMPOSE + ['up', '-d', '--no-deps', '--pull', 'never', '--force-recreate', 'app'])
     healthy(output(COMPOSE + ['ps', '-q', 'app']))
 
@@ -155,19 +197,33 @@ def deploy(sha):
         return True
     run(['docker', 'image', 'tag', old, 'anylist-rollback:previous'])
     transaction = {'previous': old, 'restore_database': False, 'sha': sha}
+    candidate_revision_heads = candidate_heads(info, candidate)
+    live_revision_heads = current_database_heads()
+    schema_unchanged = bool(candidate_revision_heads and live_revision_heads and
+                            candidate_revision_heads == live_revision_heads)
     atomic(pending, json.dumps(transaction))
     try:
-        # Stop writes before the snapshot so rollback does not lose pre-deploy writes.
-        run(COMPOSE + ['stop', 'app'])
-        with (STATE / 'database.dump').open('wb') as backup:
-            os.chmod(backup.name, 0o600)
-            run(['docker', 'exec', database(), 'sh', '-ec',
-                 'exec pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"'], stdout=backup)
-            backup.flush()
-            os.fsync(backup.fileno())
-        transaction['restore_database'] = True
-        atomic(pending, json.dumps(transaction))
-        start(digest)
+        if schema_unchanged:
+            # The live database already matches the candidate. Pin the digest
+            # before recreating the app so a crash remains recoverable.
+            if ROOT.exists():
+                select(digest)
+            start(digest)
+        else:
+            # Unknown or pending migrations require a transactional snapshot.
+            # Stop writes before the snapshot so rollback cannot lose writes.
+            if ROOT.exists():
+                select(digest)
+            run(COMPOSE + ['stop', '-t', '5', 'app'])
+            with (STATE / 'database.dump').open('wb') as backup:
+                os.chmod(backup.name, 0o600)
+                run(['docker', 'exec', database(), 'sh', '-ec',
+                     'exec pg_dump -Fc -Z 0 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'], stdout=backup)
+                backup.flush()
+                os.fsync(backup.fileno())
+            transaction['restore_database'] = True
+            atomic(pending, json.dumps(transaction))
+            start(digest)
     except Exception as failure:
         try:
             recover(transaction)
@@ -187,6 +243,8 @@ def main():
     os.umask(0o077)
     STATE.mkdir(mode=0o700, exist_ok=True)
     with (STATE / 'deploy.lock').open('w') as lock:
+        if fcntl is None:
+            raise RuntimeError('This controller requires Linux file locking')
         fcntl.flock(lock, fcntl.LOCK_EX)
         print('ANYLIST_DEPLOYMENT_CONTROLLER_STARTED', flush=True)
         if not (ROOT / 'compose.override.yaml').exists():

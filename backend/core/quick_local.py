@@ -8,7 +8,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from core.browse import anime_visible, matches
-from core.catalog_search import known_result_visible, media_search_rank, result_filter_values
+from core.catalog_search import (known_result_visible, media_search_rank, result_filter_values,
+                                 title_ends_with_world_premiere)
 from core.config import settings
 from core.contributor_evidence import verification_policy
 from core.discovery_policy import screen_thresholds
@@ -85,7 +86,8 @@ def screen_cards(term, kind, rows, policy, saved):
     visible = []
     for r in rows:
         attrs = r.attributes or {}
-        if attrs.get('source_active') is False or attrs.get('adult'):
+        if (attrs.get('source_active') is False or attrs.get('adult')
+                or title_ends_with_world_premiere({**attrs, 'title': r.name, 'name': r.name})):
             continue
         item = {**attrs, 'title' if kind == 'movie' else 'name': r.name,
                 'origin_country': _normalize_origin_countries(attrs),

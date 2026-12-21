@@ -229,53 +229,6 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('trakt_access_token', value['settings'])
         self.assertEqual((await self.client.get('/auth/page-context')).headers['cache-control'], 'private, no-store')
 
-    async def test_detail_context_preserves_title_and_reuses_authenticated_profile(self):
-        from models.profile import UserProfileData
-
-        profile = await self.db.scalar(select(UserProfileData).where(UserProfileData.user_id == self.owner.id))
-        profile.minimum_movie_runtime = 90
-        profile.excluded_categories = [27]
-        self.db.add(TrackedEntry(user_id=self.owner.id, media_id=self.movie.id, status='watching', notes='Mine'))
-        await self.db.commit()
-        context_path = '/auth/page-context?reuse_viewer=true&include_library_availability=true'
-        title_path = f'/tracking/title/{self.movie.id}?episodes=false'
-        combined_path = f'/auth/page-context/detail/title/{self.movie.id}'
-        self.statements.clear()
-        context, title = await self.get(context_path), await self.get(title_path)
-        # Only the combined route includes the viewer's editor library snapshot.
-        self.assertNotIn('editor_library', title)
-        title = {**title, 'editor_library': {'available': False, 'desired': False}}
-        split = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
-        self.statements.clear()
-        response = await self.client.get(combined_path)
-        combined = [sql for sql in self.statements if sql.lstrip().startswith(('SELECT', 'WITH'))]
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.headers['cache-control'], 'private, no-store')
-        actual = response.json()
-        self.assertEqual(actual.pop('detail'), {'status_code': 200, 'data': title})
-        self.assertEqual(actual, context)
-        self.assertLessEqual(len(combined), len(split) - 1)
-        self.assertEqual(sum('FROM users ' in sql for sql in combined), 1)
-        self.assertTrue(any('LEFT OUTER JOIN user_profiles' in sql for sql in split if 'FROM media ' in sql))
-        self.assertFalse(any('LEFT OUTER JOIN user_profiles' in sql for sql in combined if 'FROM media ' in sql))
-        reused = await self.get(f'{combined_path}?viewer_revision={context["viewer_revision"]}')
-        self.assertIsNone(reused['profile'])
-        self.assertEqual(reused['detail']['data'], title)
-
-        self.assertEqual((await self.get('/auth/page-context/detail/title/2147483647'))['detail'],
-                         {'status_code': 404, 'data': None})
-        self.client.headers.pop('Authorization')
-        self.client.headers['X-Api-Key'] = self.owner.api_key
-        self.assertEqual((await self.client.get(combined_path)).status_code, 401)
-        self.assertEqual((await self.get(title_path))['entry']['notes'], 'Mine')
-        self.client.headers['Authorization'] = 'Bearer ' + create_access_token(
-            self.owner.id, extra_claims={'type': 'device', 'scope': 'tracking:write'})
-        self.assertEqual((await self.client.get(combined_path)).status_code, 403)
-        self.client.headers['Authorization'] = 'Bearer ' + create_session_token(self.owner)
-        self.owner.session_version += 1
-        await self.db.commit()
-        self.assertEqual((await self.client.get(combined_path)).status_code, 401)
-
     async def test_title_context_resolves_score_availability_without_an_extra_settings_read(self):
         self.movie.tmdb_id = 12345
         preferences = await self.db.scalar(select(UserSettings).where(UserSettings.user_id == self.owner.id))

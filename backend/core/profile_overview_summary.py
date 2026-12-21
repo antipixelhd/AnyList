@@ -10,12 +10,13 @@ from core.tracking_access import authorize_profile_context, profile_context_quer
 from core.tracking_projection import media_genres
 from core.tracking_rules import effective_score
 from models import GlobalSettings, Media, Show, WatchEvent
+from models.games import GameEntry
 from models.base import MediaType
 from models.tracking import TrackedEntry
 
 
 NAMESPACE = 'profile_overview'
-VERSION = 1
+VERSION = 2
 MAX_DEPENDENCIES = 20_000
 
 
@@ -85,13 +86,16 @@ async def inputs(db, owner_id):
     shows = (await db.execute(select(Show.id, Show.tmdb_id, Show.tvdb_id).where(
         or_(Show.tmdb_id.in_(tmdb_ids), Show.tvdb_id.in_(tvdb_ids)),
     ))).all() if tmdb_ids or tvdb_ids else []
+    games = (await db.execute(select(GameEntry.status, GameEntry.score, GameEntry.total_seconds).where(
+        GameEntry.user_id == owner_id,
+    ))).all()
     sources = {Source('media', row.id) for row in entries + events}
     sources.update(Source('profile_summary_tmdb_show', identifier) for identifier in tmdb_ids)
     sources.update(Source('profile_summary_tvdb_show', identifier) for identifier in tvdb_ids)
-    return (entries, events, shows), sources
+    return (entries, events, shows, games), sources
 
 
-def project(entries, events, shows, *, show_anime):
+def project(entries, events, shows, games, *, show_anime):
     if not show_anime:
         entries = [row for row in entries if not row.is_anime]
     result = {}
@@ -109,10 +113,17 @@ def project(entries, events, shows, *, show_anime):
                       if row.media_type == watched_kind and (
                           row.id not in excluded_titles if kind == MediaType.movie else row.show_id not in excluded_shows))
         result[kind.value] = {
-            'current': {'total': len(listed)},
+            'current': {'total': len([row for row in entries if row.media_type == kind])},
             'viewing': {'estimated_watch_minutes': minutes},
             'scores': {'average': round(sum(scores) / len(scores), 1) if scores else None},
             'genres': [{'genre': genre, 'count': count}
                        for genre, count in sorted(genres.items(), key=lambda item: (-item[1], item[0]))],
         }
+    scores = [float(row.score) for row in games if row.score]
+    result['game'] = {
+        'current': {'total': len(games)},
+        'viewing': {'estimated_watch_minutes': sum(row.total_seconds or 0 for row in games) / 60},
+        'scores': {'average': round(sum(scores) / len(scores), 1) if scores else None},
+        'genres': [],
+    }
     return result

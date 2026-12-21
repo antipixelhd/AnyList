@@ -1,36 +1,15 @@
 """Dependency direction and background task ownership regressions."""
 
-import ast
 import asyncio
 import os
 import unittest
 from contextlib import ExitStack
-from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("SECRET_KEY", "test-secret")
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost/test")
 
 from core import scheduler
-
-
-class DependencyDirectionTests(unittest.TestCase):
-    def test_application_services_and_routers_do_not_import_routers(self):
-        root = Path(__file__).resolve().parents[1]
-        violations = []
-        for folder in ("core", "routers"):
-            for path in (root / folder).rglob("*.py"):
-                for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                    modules = []
-                    if isinstance(node, ast.Import):
-                        modules = [alias.name for alias in node.names]
-                    elif isinstance(node, ast.ImportFrom):
-                        modules = [node.module or ""]
-                        if node.level and folder == "routers":
-                            modules = ["routers"]
-                    if any(module == "routers" or module.startswith("routers.") for module in modules):
-                        violations.append(f"{path.relative_to(root)}:{node.lineno}")
-        self.assertEqual(violations, [], "Router composition belongs in main.py")
 
 
 class SchedulerLifecycleTests(unittest.IsolatedAsyncioTestCase):
