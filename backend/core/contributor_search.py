@@ -6,8 +6,8 @@ import unicodedata
 from collections import defaultdict
 from types import SimpleNamespace
 
-from sqlalchemy import case, func, or_, select
-from sqlalchemy.orm import load_only
+from sqlalchemy import case, exists, func, or_, select
+from sqlalchemy.orm import aliased, load_only
 
 from core import settings_store, tmdb
 from core.config import settings as app_settings
@@ -79,11 +79,11 @@ def credit_kind(person, credit):
 
 
 def searchable_contributor(summary):
-    identity = select(1).where(
-        CatalogueIdentity.entity_id == summary.entity_id,
-        CatalogueIdentity.namespace.in_(('tmdb.person', 'imdb.person')),
-    ).limit(1).scalar_subquery()
-    return or_(summary.kind == 'organization', identity.is_not(None))
+    identity = aliased(CatalogueIdentity)
+    return or_(summary.kind == 'organization', exists(select(1).where(
+        identity.entity_id == summary.entity_id,
+        identity.namespace.in_(('tmdb.person', 'imdb.person')),
+    )))
 
 
 async def local_matches(db, term, kind):
@@ -146,7 +146,7 @@ async def game_matches(db, term, kind, *, candidate_ids=(), recover_typos=True):
         select(CatalogueIdentity.external_id).where(CatalogueIdentity.entity_id==summary.entity_id,
             CatalogueIdentity.namespace=='tmdb.person').limit(1).scalar_subquery().label('tmdb_id')).where(
         summary.kind.in_(('organization',) if kind == 'studio' else ('person',) if kind != 'all' else ('person','organization')),
-        summary.game_work_count > 0, count > 0, searchable_contributor(summary),
+        summary.game_work_count > 0, count > 0,
     )
     ordering = (case((func.lower(summary.name) == term.casefold(), 0), else_=1),
                 (count + 0).desc(), func.lower(summary.name), summary.entity_id)
