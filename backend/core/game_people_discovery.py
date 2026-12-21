@@ -21,6 +21,7 @@ from core.game_imdb_enrichment import now, request as admit
 from core.game_imdb_person import JOB, COMPONENT, VERSION as PERSON_VERSION
 from core.game_imdb_source import IMDbGameSource
 from core.game_imdb_snapshot import DATASET, FALLBACK_ERRORS, fresh_principal_generation, people_samples
+from core.game_person_identity import request as request_identity
 from core.game_source_cache import session_factory
 from core.game_work import job_key
 from db import AsyncSessionLocal
@@ -108,6 +109,13 @@ class GamePeopleDiscovery:
                 person = await catalogue.upsert_entity(db, {'kind': 'person', 'name': raw['name'],
                     'identities': [{'namespace': 'imdb.person', 'external_id': raw['id']}],
                     **({'image_url': raw['image']} if raw.get('image') else {})}, DATASET if raw.get('snapshot') else 'imdb')
+                # IMDb suggestions can create an IMDb-only root before the
+                # screen catalogue sees the same person.  Admit the existing
+                # identity bridge immediately so a verified TMDB/Wikidata
+                # match can reconcile that root before combined search shows
+                # two cards.  This only creates bounded background work and
+                # never guesses from a name.
+                await request_identity(db, raw['id'], person.id, None, enqueue=True)
                 if qualified.get(raw['id'],{}).get('established') or samples.get(raw['id'], {}).get('snapshot'):
                     from core.game_work import work_context, Priority
                     from core.search_demand import context

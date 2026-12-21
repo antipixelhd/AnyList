@@ -106,7 +106,12 @@ class ColdPeopleDiscoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fresh_actor_and_crew_search_discovers_games_without_any_detail_visit(self):
         self.assertEqual(await self.count(CatalogueIdentity, CatalogueIdentity.namespace == 'imdb.person'), 0)
-        cold = await self.query('Cold performer', 'people', 'game')
+        with patch('core.game_people_discovery.request_identity', AsyncMock()) as bridge:
+            cold = await self.query('Cold performer', 'people', 'game')
+            bridge.assert_awaited_once()
+            self.assertEqual(bridge.await_args.args[0], 'nm1')
+            self.assertIsInstance(bridge.await_args.args[1], int)
+            self.assertIsNone(bridge.await_args.args[2])
         self.assertTrue(cold['verification_pending'])
         self.assertFalse(cold['results']['actor'])
         self.assertFalse(cold['results']['staff'])
