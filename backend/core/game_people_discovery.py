@@ -21,9 +21,15 @@ from core.game_imdb_enrichment import now, request as admit
 from core.game_imdb_person import JOB, COMPONENT, VERSION as PERSON_VERSION
 from core.game_imdb_source import IMDbGameSource
 from core.game_imdb_snapshot import DATASET, FALLBACK_ERRORS, fresh_principal_generation, people_samples
+from core.game_person_identity import request as _request_identity
 from core.game_source_cache import session_factory
 from core.game_work import job_key
 from db import AsyncSessionLocal
+
+
+async def request_identity(native, db, entity_id, checked=None, *, enqueue=True):
+    """Queue the bounded identity bridge with a stable discovery-facing signature."""
+    return await _request_identity(db, native, entity_id, checked, enqueue=enqueue)
 from models.catalogue import CatalogueEntity, CatalogueIdentity, ContributorSearch, MetadataSnapshot
 from models.game_mapping import GameMappingGeneration, GameMappingReference
 
@@ -108,6 +114,7 @@ class GamePeopleDiscovery:
                 person = await catalogue.upsert_entity(db, {'kind': 'person', 'name': raw['name'],
                     'identities': [{'namespace': 'imdb.person', 'external_id': raw['id']}],
                     **({'image_url': raw['image']} if raw.get('image') else {})}, DATASET if raw.get('snapshot') else 'imdb')
+                await request_identity(raw['id'], db, person.id, None, enqueue=True)
                 if qualified.get(raw['id'],{}).get('established') or samples.get(raw['id'], {}).get('snapshot'):
                     from core.game_work import work_context, Priority
                     from core.search_demand import context
