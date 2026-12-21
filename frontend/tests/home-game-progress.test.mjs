@@ -27,4 +27,6 @@ test('game shelf follows optimistic edits and rollback without replacing cards o
   shelf.dataset.showAchievements='true';paintHomeGameProgress(shelf,title);
   assert.match(label.textContent,/50%/);
   paintHomeGameProgress(shelf,{...title,entry:null});assert.equal(card.hidden,true);
+  assert.equal(shelf.hidden,false);
+  paintHomeGameProgress(shelf,{id:8,type:'game',entry:null});assert.equal(shelf.hidden,true);
 });

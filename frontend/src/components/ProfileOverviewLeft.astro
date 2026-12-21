@@ -4,14 +4,15 @@ import { renderProfileBio } from '../lib/profile-markdown';
 import { responsiveArtwork } from '../lib/responsive-artwork';
 import { scoreLabel,trackedWorkHref } from '../lib/tracker';
 import type {MediaDomains} from '../lib/media-domains';
-import { overviewDays, overviewGenres, type ProfileOverviewSummary } from '../lib/profile-overview';
-interface Props { profile: any; movieStats: ProfileOverviewSummary | null; seriesStats: ProfileOverviewSummary | null; domains:MediaDomains;gameFavorites:any[]|null; }
-const { profile, movieStats, seriesStats,domains,gameFavorites } = Astro.props;
+import { overviewDays, overviewGenres, overviewHours, type ProfileOverviewSummary } from '../lib/profile-overview';
+interface Props { profile: any; movieStats: ProfileOverviewSummary | null; seriesStats: ProfileOverviewSummary | null; gameStats: ProfileOverviewSummary | null; domains:MediaDomains;gameFavorites:any[]|null; }
+const { profile, movieStats, seriesStats, gameStats,domains,gameFavorites } = Astro.props;
 const base = `/user/${encodeURIComponent(profile.username)}`;
 const cards = domains.show_movies_series?[
   { label: 'Movies', total: movieStats?.current.total ?? profile.counts?.movies ?? 0, data: movieStats },
   { label: 'Series', total: seriesStats?.current.total ?? profile.counts?.series ?? 0, data: seriesStats },
 ]:[];
+const gameCard = domains.show_games ? { label: 'Games', total: gameStats?.current.total, data: gameStats } : null;
 const genres = movieStats && seriesStats ? overviewGenres([movieStats, seriesStats]) : [];
 const genreTotal = genres.reduce((total, item) => total + item.count, 0);
 const favoriteSections=[...(domains.show_movies_series?[{heading:'Favorite Movies & Series',items:profile.favorites||[],type:'movies_series'}]:[]),...(domains.show_games?[{heading:'Favorite games',items:gameFavorites||[],type:'game'}]:[])];
@@ -27,13 +28,13 @@ const favoriteSections=[...(domains.show_movies_series?[{heading:'Favorite Movie
       </> : <p class="overview-card-empty">{movieStats && seriesStats ? 'No genres yet' : 'Genre statistics unavailable'}</p>}
     </div>
   </section>}
-  {domains.show_movies_series&&<section class="overview-summary" aria-label="Movie and series overview">
-    {cards.map(card => <article aria-labelledby={`overview-${card.label.toLowerCase()}`}>
+  {(domains.show_movies_series||domains.show_games)&&<section class="overview-summary" aria-label={domains.show_movies_series&&domains.show_games?'Movie, series, and game overview':domains.show_games?'Game overview':'Movie and series overview'}>
+    {[...cards, ...(gameCard ? [gameCard] : [])].map(card => <article aria-labelledby={`overview-${card.label.toLowerCase()}`}>
       <div class="section-heading"><h2 id={`overview-${card.label.toLowerCase()}`}>{card.label}</h2></div>
       <div class="overview-media-card">
         <dl class="overview-media-metrics">
-          <div><dt>Total {card.label.toLowerCase()}</dt><dd>{card.total.toLocaleString('en')}</dd></div>
-          <div><dt title="Estimated from documented viewing dates and known runtimes">Days watched</dt><dd>{card.data ? overviewDays(card.data.viewing.estimated_watch_minutes) : '—'}</dd></div>
+          <div><dt>Total {card.label.toLowerCase()}</dt><dd>{card.total == null ? '—' : card.total.toLocaleString('en')}</dd></div>
+          <div><dt title={card.label === 'Games' ? 'Total recorded playtime' : 'Estimated from documented viewing dates and known runtimes'}>{card.label === 'Games' ? 'Hours played' : 'Days watched'}</dt><dd>{card.data ? (card.label === 'Games' ? overviewHours(card.data.viewing.estimated_watch_minutes) : overviewDays(card.data.viewing.estimated_watch_minutes)) : '—'}</dd></div>
           <div><dt>Mean score</dt><dd>{scoreLabel(card.data?.scores.average ?? null)}</dd></div>
         </dl>
         {!card.data && <p class="overview-card-empty">Statistics unavailable</p>}
