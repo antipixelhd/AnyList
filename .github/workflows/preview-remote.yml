@@ -181,8 +181,24 @@ jobs:
           if [[ "$OPERATION" == provision ]]; then
             tailscale ssh "anylist-preview-ci@$HOST" preview sync-config beta
           fi
+          if [[ "$OPERATION" == production-deploy ]]; then
+            python3 ops/production/availability.py > availability.log &
+            probe=$!
+          fi
           result=0
           tailscale ssh "anylist-preview-ci@$HOST" "${args[@]}" | tee preview-result.log || result=$?
+          if [[ "$OPERATION" == production-deploy ]]; then
+            kill "$probe" 2>/dev/null || true
+            wait "$probe" || echo 'Public availability probe failed' > availability.log
+            {
+              echo '### Production availability and controller timings'
+              cat availability.log
+              echo
+              echo '```text'
+              grep -E '^ANYLIST_(PATH|PHASE|REVISION) ' preview-result.log | awk '!seen[$0]++' || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           {
             printf '### Deployment %s — %s\n\n' "$SLOT" "$OPERATION"
             printf '```text\n'

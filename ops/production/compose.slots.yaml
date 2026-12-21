@@ -1,0 +1,15 @@
+services:
+  app:
+    environment:
+      ANYLIST_SLOT: blue
+    volumes:
+      - /opt/anylist/slots:/run/anylist:ro
+  green:
+    extends:
+      file: compose.yaml
+      service: app
+    environment:
+      ANYLIST_SLOT: green
+    volumes:
+      - /opt/anylist/slots:/run/anylist:ro
+    ports: !reset []

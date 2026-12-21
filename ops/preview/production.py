@@ -4,6 +4,7 @@ try:
     import fcntl
 except ImportError:  # Windows syntax/test environments
     fcntl = None
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,44 @@ import urllib.request
 ROOT = Path('/opt/anylist')
 STATE = Path('/var/lib/anylist-production')
 IMAGE = 'ghcr.io/antipixelhd/anylist'
-_selected_image = None
+SLOTS = {'blue': 'app', 'green': 'green'}
+CONTROL = ROOT / 'slots'
+
+
+@contextmanager
+def phase(name):
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        print(f'ANYLIST_PHASE {name} seconds={time.monotonic() - started:.3f}', flush=True)
+
+
+def active_slot():
+    if not (ROOT / 'compose.slots.yaml').exists():
+        if (CONTROL / 'active').exists():
+            raise DeploymentError('Missing production slot configuration')
+        return None
+    slot = (CONTROL / 'active').read_text().strip()
+    if slot not in SLOTS:
+        raise DeploymentError('Invalid production slot state')
+    return slot
+
+
+def compose(slot):
+    if not slot:
+        return COMPOSE
+    # Image pins must be merged after the inherited service definition.
+    return COMPOSE[:-2] + ['-f', str(ROOT / 'compose.slots.yaml')] + COMPOSE[-2:]
+
+
+def service(slot):
+    return SLOTS[slot] if slot else 'app'
+
+
+def container(slot):
+    return 'anylist-' + service(slot) + '-1'
+
 
 COMPOSE = ['docker', 'compose', '--project-directory', str(ROOT), '--env-file',
            str(ROOT / '.env.production'), '-f', str(ROOT / 'compose.yaml'),
@@ -54,10 +92,10 @@ def output(args):
     return run(args, stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
-def atomic(path, value):
+def atomic(path, value, mode=0o600):
     temporary = path.with_suffix('.tmp')
     temporary.write_text(value)
-    os.chmod(temporary, 0o600)
+    os.chmod(temporary, mode)
     with temporary.open('rb') as handle:
         os.fsync(handle.fileno())
     temporary.replace(path)
@@ -68,10 +106,14 @@ def atomic(path, value):
         os.close(directory)
 
 
-def select(image):
-    global _selected_image
-    atomic(ROOT / 'compose.override.yaml', 'services:\n  app:\n    image: ' + image + '\n')
-    _selected_image = image
+def select(image, slot=None):
+    path = ROOT / 'compose.override.yaml'
+    services = {'app': {'image': image}}
+    if slot:
+        # Provisioning converts the controller-owned override to JSON (valid YAML).
+        services = json.loads(path.read_text())['services']
+        services[service(slot)] = {'image': image}
+    atomic(path, json.dumps({'services': services}))
 
 
 def healthy(container, timeout=180):
@@ -99,15 +141,16 @@ def healthy(container, timeout=180):
 def _heads(value):
     if not isinstance(value, str):
         return None
-    heads = sorted({part.strip() for line in value.splitlines() for part in line.split(',')
-                    if part.strip() and re.fullmatch(r'[A-Za-z0-9_]+', part.strip())})
-    return heads or None
+    parts = [part.strip() for line in value.strip().splitlines() for part in line.split(',')]
+    if not parts or not all(re.fullmatch(r'[A-Za-z0-9_]+', part) for part in parts):
+        return None
+    return sorted(set(parts))
 
 
 def candidate_heads(info, image):
     labels = info.get("Config", {}).get("Labels") or info.get("Labels") or {}
     heads = _heads(labels.get("org.anylist.alembic_heads"))
-    if heads:
+    if heads or labels.get("org.anylist.alembic_heads"):
         return heads
     # Older images have no OCI label. Reading the image file is offline and
     # leaves the live container untouched. Any failure deliberately means
@@ -115,31 +158,144 @@ def candidate_heads(info, image):
     try:
         return _heads(output(["docker", "run", "--rm", "--entrypoint", "cat", image,
                               "/app/backend/.alembic-heads"]))
-    except Exception:
+    except Exception as error:
+        print('ANYLIST_REVISION candidate_file_failed=' + type(error).__name__, flush=True)
         return None
 
 
 def current_database_heads():
     try:
         value = output(['docker', 'exec', database(), 'sh', '-ec',
-                        'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c '
+                        'exec psql -U "${POSTGRES_USER:-postgres}" -d "$POSTGRES_DB" -At -c '
                         '"SELECT version_num FROM alembic_version"'])
-    except Exception:
+    except Exception as error:
+        print('ANYLIST_REVISION database_query_failed=' + type(error).__name__, flush=True)
         return None
     return _heads(value)
 
 
 def database():
     # Database values stay inside the existing container, never enter CI output.
-    return output(COMPOSE + ['ps', '-q', 'database'])
+    return output(compose(active_slot()) + ['ps', '-q', 'database'])
 
 
-def start(image):
-    global _selected_image
-    if _selected_image != image:
-        select(image)
-    run(COMPOSE + ['up', '-d', '--no-deps', '--pull', 'never', '--force-recreate', 'app'])
-    healthy(output(COMPOSE + ['ps', '-q', 'app']))
+def wait_owner(slot, timeout=90):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        probe = subprocess.run(['docker', 'exec', container(slot), 'sh', '-ec',
+                                'curl -fs --max-time 3 -o /dev/null '
+                                '"http://127.0.0.1:${BACKEND_PORT:-7331}/health?workers=true"'],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if probe.returncode == 0:
+            return
+        time.sleep(.5)
+    raise RuntimeError('Worker handover timed out')
+
+
+def validate_slots():
+    # Keep expanded secrets in memory. Reject overrides that would start a
+    # second primary without the shared lease or with different persistent data.
+    services = json.loads(output(compose('blue') + ['config', '--format', 'json']))['services']
+    for slot, name in SLOTS.items():
+        spec = services[name]
+        mounts = {v['target']: v for v in spec.get('volumes', [])}
+        control = mounts.get('/run/anylist', {})
+        if (spec.get('environment', {}).get('ANYLIST_SLOT') != slot
+                or control.get('source') != str(CONTROL) or not control.get('read_only')
+                or spec.get('container_name', container(slot)) != container(slot)
+                or (slot == 'green' and spec.get('ports'))):
+            raise DeploymentError('Invalid production slot configuration')
+    for key in ('volumes', 'networks'):
+        if services['app'].get(key) != services['green'].get(key):
+            raise DeploymentError('Production slot storage or network mismatch')
+
+
+def check_slot(slot):
+    # Refuse overlap with an old or misconfigured image that ignores standby.
+    identity = output(['docker', 'exec', container(slot), 'sh', '-ec',
+                       'test -r /run/anylist/workers.lock && '
+                       'printenv ANYLIST_SLOT'])
+    if identity != slot:
+        raise RuntimeError('Incorrect slot identity')
+
+
+def start(image, slot=None, standby=False):
+    with phase('recreate'):
+        select(image, slot)
+        run(compose(slot) + ['up', '-d', '--no-deps', '--pull', 'never', '--force-recreate', service(slot)])
+    with phase('readiness'):
+        healthy(container(slot))
+        if slot:
+            check_slot(slot)
+            if not standby:
+                wait_owner(slot)
+
+
+def route(slot):
+    # Imported separately from the file-mounted Caddyfile and beta gate.
+    upstream = 'reverse_proxy ' + container(slot) + ':7330\n'
+    run(['docker', 'exec', '-i', 'public-gateway', 'sh', '-ec',
+         'cat > /config/anylist-production.tmp && '
+         'mv /config/anylist-production.tmp /config/anylist-production.caddy && '
+         'caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile'],
+        input=upstream, text=True, stdout=subprocess.DEVNULL)
+    run(['docker', 'kill', '--signal=USR1', 'public-gateway'], stdout=subprocess.DEVNULL)
+
+
+def verify_public(slot, sha=None):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        request = urllib.request.Request('https://anylist.win/login?deploy=' + str(time.time_ns()),
+                                         headers={'Cache-Control': 'no-cache'})
+        try:
+            with urllib.request.urlopen(request, timeout=4) as response:
+                if (response.status == 200 and response.headers.get('X-AnyList-Slot') == slot
+                        and (not sha or response.headers.get('X-AnyList-Version') == sha)):
+                    return
+        except OSError:
+            pass
+        time.sleep(.5)
+    raise RuntimeError('Public slot verification failed')
+
+
+def retire(slot):
+    run(compose(slot) + ['rm', '-s', '-f', service(slot)])
+
+
+def promote(transaction, digest):
+    old, new = transaction['slot'], transaction['standby']
+    atomic(CONTROL / 'handover', '1', 0o644)
+    start(digest, new, standby=True)
+    transaction['switching'] = True
+    atomic(STATE / 'transaction.json', json.dumps(transaction))
+    with phase('cutover'):
+        route(new)
+        atomic(CONTROL / 'active', new, 0o644)
+    with phase('worker_transfer'):
+        wait_owner(new)
+    with phase('public_verification'):
+        verify_public(new, transaction['sha'])
+    with phase('drain'):
+        time.sleep(10)
+        wait_owner(new)
+        verify_public(new, transaction['sha'])
+        retire(old)
+    (CONTROL / 'handover').unlink(missing_ok=True)
+
+
+def rollback_slot(transaction):
+    old, new = transaction['slot'], transaction['standby']
+    if transaction.get('switching'):
+        # The old service may already have been removed before a host crash.
+        run(compose(old) + ['up', '-d', '--no-deps', '--no-recreate', '--pull', 'never', service(old)])
+        healthy(container(old))
+        route(old)
+        atomic(CONTROL / 'active', old, 0o644)
+        wait_owner(old)
+        verify_public(old)
+    retire(new)
+    (CONTROL / 'handover').unlink(missing_ok=True)
+    cleanup()
 
 
 def cleanup():
@@ -158,22 +314,34 @@ def discard(image):
 
 
 def recover(transaction):
+    if transaction.get('standby'):
+        return rollback_slot(transaction)
+    slot = transaction.get('slot')
     print('Restoring previous AnyList image and database', flush=True)
-    run(COMPOSE + ['stop', 'app'])
+    run(compose(slot) + ['stop', service(slot)])
     if transaction['restore_database']:
         with (STATE / 'database.dump').open('rb') as backup:
             run(['docker', 'exec', '-i', database(), 'sh', '-ec',
                  'case "$POSTGRES_DB" in postgres|template0|template1|"") exit 1;; esac; '
-                 'dropdb --force --if-exists -U "$POSTGRES_USER" "$POSTGRES_DB"; '
-                 'createdb -U "$POSTGRES_USER" -O "$POSTGRES_USER" "$POSTGRES_DB"; '
+                 'dropdb --force --if-exists -U "${POSTGRES_USER:-postgres}" "$POSTGRES_DB"; '
+                 'createdb -U "${POSTGRES_USER:-postgres}" -O "${POSTGRES_USER:-postgres}" "$POSTGRES_DB"; '
                  'exec pg_restore --exit-on-error --no-owner '
-                 '-U "$POSTGRES_USER" -d "$POSTGRES_DB"'], stdin=backup)
-    start(transaction['previous'])
+                 '-U "${POSTGRES_USER:-postgres}" -d "$POSTGRES_DB"'], stdin=backup)
+    if slot:
+        start(transaction['previous'], slot)
+        verify_public(slot)
+    else:
+        start(transaction['previous'])
     cleanup()
     print('Rollback healthy', flush=True)
 
 
 def deploy(sha):
+    with phase('total'):
+        return _deploy(sha)
+
+
+def _deploy(sha):
     if not re.fullmatch(r'[0-9a-f]{40}', sha):
         raise ValueError('Expected a main commit SHA')
     pending = STATE / 'transaction.json'
@@ -184,46 +352,71 @@ def deploy(sha):
         print('Superseded main commit; skipping deployment', flush=True)
         return False
     candidate = IMAGE + ':sha-' + sha
-    run(['docker', 'pull', candidate])
-    info = json.loads(output(['docker', 'image', 'inspect', candidate]))[0]
-    if 'APP_VERSION=' + sha not in info['Config'].get('Env', []):
-        raise RuntimeError('Published image does not match the requested commit')
-    digest = next(item for item in info['RepoDigests'] if item.startswith(IMAGE + '@sha256:'))
-    old = json.loads(output(['docker', 'inspect', 'anylist-app-1']))[0]['Image']
+    slot = active_slot()
+    if slot:
+        validate_slots()
+        check_slot(slot)
+        inactive = 'green' if slot == 'blue' else 'blue'
+        if output(compose(slot) + ['ps', '--status', 'running', '-q', service(inactive)]):
+            raise DeploymentError('Unexpected running inactive slot. Inspect production before deploying.')
+    with phase('image_prep'):
+        run(['docker', 'pull', candidate])
+        info = json.loads(output(['docker', 'image', 'inspect', candidate]))[0]
+        if 'APP_VERSION=' + sha not in info['Config'].get('Env', []):
+            raise RuntimeError('Published image does not match the requested commit')
+        digest = next(item for item in info['RepoDigests'] if item.startswith(IMAGE + '@sha256:'))
+        current = json.loads(output(['docker', 'inspect', container(slot)]))[0]
+        if slot:
+            for image in (current, info):
+                if (image['Config'].get('Labels') or {}).get('org.anylist.slot_protocol') != '1':
+                    raise DeploymentError('Production slot support is required on both images')
+        old = current['Image']
     if old == info['Id']:
-        healthy('anylist-app-1')
-        select(digest)
+        healthy(container(slot))
+        if slot:
+            wait_owner(slot)
+            verify_public(slot, sha)
+        select(digest, slot)
         print('Requested image is already healthy', flush=True)
         return True
     run(['docker', 'image', 'tag', old, 'anylist-rollback:previous'])
-    transaction = {'previous': old, 'restore_database': False, 'sha': sha}
-    candidate_revision_heads = candidate_heads(info, candidate)
-    live_revision_heads = current_database_heads()
-    schema_unchanged = bool(candidate_revision_heads and live_revision_heads and
-                            candidate_revision_heads == live_revision_heads)
+    transaction = {'previous': old, 'restore_database': False, 'sha': sha, 'slot': slot}
+    with phase('revision_check'):
+        wanted = candidate_heads(info, digest)
+        live = current_database_heads()
+    if not wanted or not live:
+        reason = 'unknown_' + '_'.join(key for key, heads in [('candidate', wanted), ('database', live)] if not heads)
+    else:
+        reason = 'match' if wanted == live else 'mismatch'
+    fast = reason == 'match'
+    path = ('blue_green' if slot else 'fast') if fast else 'backup'
+    print(f'ANYLIST_PATH {path} reason={reason} candidate={wanted} live={live}', flush=True)
+    if slot and fast:
+        transaction['standby'] = inactive
     atomic(pending, json.dumps(transaction))
+    offline = None
     try:
-        if schema_unchanged:
-            # The live database already matches the candidate. Pin the digest
-            # before recreating the app so a crash remains recoverable.
-            if ROOT.exists():
-                select(digest)
-            start(digest)
+        if transaction.get('standby'):
+            promote(transaction, digest)
         else:
-            # Unknown or pending migrations require a transactional snapshot.
-            # Stop writes before the snapshot so rollback cannot lose writes.
-            if ROOT.exists():
-                select(digest)
-            run(COMPOSE + ['stop', '-t', '5', 'app'])
-            with (STATE / 'database.dump').open('wb') as backup:
-                os.chmod(backup.name, 0o600)
-                run(['docker', 'exec', database(), 'sh', '-ec',
-                     'exec pg_dump -Fc -Z 0 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'], stdout=backup)
-                backup.flush()
-                os.fsync(backup.fileno())
-            transaction['restore_database'] = True
-            atomic(pending, json.dumps(transaction))
-            start(digest)
+            offline = time.monotonic()
+            if not fast:
+                with phase('stop'):
+                    run(compose(slot) + ['stop', '-t', '5', service(slot)])
+                with phase('backup'):
+                    with (STATE / 'database.dump').open('wb') as backup:
+                        os.chmod(backup.name, 0o600)
+                        run(['docker', 'exec', database(), 'sh', '-ec',
+                             'exec pg_dump -Fc -Z 0 -U "${POSTGRES_USER:-postgres}" -d "$POSTGRES_DB"'], stdout=backup)
+                        backup.flush()
+                        os.fsync(backup.fileno())
+                    transaction['restore_database'] = True
+                    atomic(pending, json.dumps(transaction))
+            if slot:
+                start(digest, slot)
+                verify_public(slot, sha)
+            else:
+                start(digest)
     except Exception as failure:
         try:
             recover(transaction)
@@ -232,6 +425,9 @@ def deploy(sha):
                                   ' failed and rollback failed. Operator action is required.') from rollback_failure
         raise DeploymentError('Deployment ' + sha[:12] +
                               ' failed. Previous image and database are restored and healthy.') from failure
+    finally:
+        elapsed = time.monotonic() - offline if offline is not None else 0
+        print(f'ANYLIST_PHASE offline_window seconds={elapsed:.3f}', flush=True)
     cleanup()
     # Never prune shared VPS images or force removal of an image used elsewhere.
     discard(old)
@@ -248,6 +444,8 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         print('ANYLIST_DEPLOYMENT_CONTROLLER_STARTED', flush=True)
         if not (ROOT / 'compose.override.yaml').exists():
+            if active_slot():
+                raise DeploymentError('Missing production slot image pins')
             select(IMAGE + ':latest')
         if sys.argv[1:] == ['--recover']:
             pending = STATE / 'transaction.json'

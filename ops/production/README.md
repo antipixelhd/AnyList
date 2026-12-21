@@ -32,35 +32,136 @@ Deployments serialize both in Actions and with a VPS file lock. The root gateway
 starts a systemd job, so runner cancellation/disconnection cannot interrupt it.
 The existing database service and other VPS containers are never recreated.
 
-Before stopping the app, the controller compares the candidate Alembic heads with
-`alembic_version` in the live database. When they match, it pins the candidate digest
-and force-recreates only the app without `pg_dump`, so the database remains online and
-rollback only restarts the previous image. When heads differ or cannot be confirmed,
-it stops the app with a five-second bound, writes an uncompressed custom-format
-(`pg_dump -Fc -Z 0`) backup, then starts the candidate. Docker backend health and an
-HTTP response from the frontend must both remain good for five continuous seconds,
-within a 180-second timeout. The candidate's entrypoint applies migrations normally.
+## Phase 1 - install and verify the host controller
 
-On failure the controller stops the candidate, recreates **only the AnyList
-database** from the backup (including removing objects added by new migrations),
-and recreates the previous app image. The Action fails even when rollback succeeds.
-Writes made during a failed candidate's health-check window are rolled back too.
-The app data volume is retained; it is not part of the database snapshot.
-
-After success the temporary backup and previous image are removed. Image removal
-never forces deletion or prunes other VPS images; Docker retains shared/in-use images.
-After a failed rollback, recovery files remain in the root-only
-`/var/lib/anylist-production` directory. The next deployment retries recovery first;
-`anylist-production-recovery.service` also retries interrupted transactions on boot.
-Administrators can retry with:
+Run from the root of a reviewed Linux checkout on the VPS as an administrator.
+Keep deployment jobs idle during installation. A Git push cannot replace these
+root-owned files. Compare the installed checksum and inspect recent decisions
+before swapping the controller under the same lock used by deployment jobs.
 
 ```sh
-sudo python3 -I /opt/anylist-preview/production.py --recover
-sudo journalctl -u 'anylist-production-job-*' --no-pager
+sudo sha256sum /opt/anylist-preview/production.py ops/preview/production.py
+sudo journalctl -u 'anylist-production-job-*' -n 300 --no-pager -o cat |
+  grep -E '^ANYLIST_(PATH|PHASE|REVISION|DEPLOYMENT_CONTROLLER)' || true
+sudo install -d -m 700 /var/lib/anylist-production
+sudo flock -n /var/lib/anylist-production/deploy.lock sh -ec '
+  test ! -e /var/lib/anylist-production/transaction.json
+  install -o root -g root -m 644 ops/preview/production.py /opt/anylist-preview/production.py.new
+  mv /opt/anylist-preview/production.py.new /opt/anylist-preview/production.py
+  install -o root -g root -m 644 ops/preview/production-recovery.service /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable anylist-production-recovery.service
+'
+sudo cmp ops/preview/production.py /opt/anylist-preview/production.py
+sudo python3 -I - <<'PY'
+import sys
+sys.path.insert(0, '/opt/anylist-preview')
+import production as p
+image = p.output(['docker', 'inspect', '--format', '{{.Image}}', p.container(p.active_slot())])
+info = p.json.loads(p.output(['docker', 'image', 'inspect', image]))[0]
+print('Running image heads', p.candidate_heads(info, image))
+print('Database heads', p.current_database_heads())
+PY
 ```
 
-Only startup deployment health is monitored here; later failures use Docker's
-existing restart policy and the VPS monitoring system.
+Compare both nonempty lists. If either is unknown, inspect the image head file
+and the database service's PostgreSQL settings locally. Avoid printing the
+expanded Compose configuration or container environment. After merging to main,
+check the next release for `ANYLIST_PATH fast reason=match` and no backup phase.
+A mismatch or failed lookup stops writes with a five-second stop bound, then
+takes a durable uncompressed `pg_dump -Fc -Z 0` before starting the new image.
+Only this offline path can migrate a slot during deployment. A failed migration
+restores the complete database and previous image. Writes during a failed
+candidate's verification window can be lost. The data volume is outside the dump.
+
+The Actions summary reports controller seconds and a separate runner-side
+estimate from uncached public login GETs every 500 ms with a two-second timeout.
+Sampling can miss short interruptions and includes network failures.
+`offline_window` measures planned single-service replacement through readiness
+or rollback, including the five-second stability check. Zero on a slot switch
+means no planned stop. Use the independent samples to assess the 0-1s target.
+
+## Phase 2 - verify the image
+
+Publish the updated image via main while still in single-service mode. Check
+that Docker probes the backend (including PostgreSQL) and frontend at one-second
+intervals during startup for up to 180 seconds. Supervisor signals both services
+in one group. Inspect startup timings and the slot protocol before proceeding.
+
+```sh
+sudo docker inspect -f '{{.State.Health.Status}} {{index .Config.Labels "org.anylist.slot_protocol"}}' anylist-app-1
+sudo docker logs --tail 300 anylist-app-1 2>&1 | grep ANYLIST_STARTUP
+```
+
+Expect `healthy 1`. The current app must be pinned by digest.
+
+## Phase 3 - enable blue and green once
+
+Schedule one app restart. Keep deployments and public beta toggles idle.
+Require Linux local storage for the lock, Docker Compose with `!reset` support,
+and capacity for two HTTP processes and their database connections. The
+`anylist` project must define `app` and `database` in the base Compose file,
+with environment, restart policy, networks and persistent mounts on `app`.
+Only image pins belong in the override. Caddy must share the app network,
+use its persistent writable `/config` volume, and support SIGUSR1 file reloads.
+The installer accepts one plain `reverse_proxy anylist-app:7330`,
+`anylist-app-1:7330` or `app:7330` inside a standalone `anylist.win {` site.
+Review custom proxy blocks separately before installation.
+
+```sh
+sudo docker compose version
+sudo docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' public-gateway anylist-app-1
+sudo docker exec public-gateway caddy version
+sudo cmp ops/preview/production.py /opt/anylist-preview/production.py
+sudo cmp ops/preview/public_beta.py /opt/anylist-preview/public_beta.py
+sudo python3 -I ops/production/enable-slots.py
+sudo cat /opt/anylist/slots/active
+curl -fsS -D - -o /dev/null "https://anylist.win/login?verify=$(date +%s)" |
+  grep -Ei '^HTTP/|^x-anylist-(slot|version):'
+```
+
+Expect blue and the deployed SHA. The installer saves the original override and
+Caddyfile under `/var/lib/anylist-production/before-slots`, installs
+`compose.slots.yaml`, validates the merged services and recreates only blue.
+It preserves the Caddyfile bind mount and beta block, replacing the production
+proxy with `import /config/anylist-production.caddy`. It attempts to restore
+the original configuration on failure. Inspect any retained backup before retrying.
+
+Blue is `anylist-app-1` and green is `anylist-green-1`. Always load the base,
+slots and image override in that order. Never run an unqualified Compose up.
+The controller starts the inactive service only on matching heads, waits for
+stable HTTP and database health, reloads Caddy, then atomically changes
+`slots/active`. Both slots mount the directory read-only. Never replace
+`workers.lock` while either is running. Linux releases the exclusive lock when
+the owner exits. Only the selected process supervises readers and schedulers.
+Cold recovery runs only on a selected boot outside handover, preserving sync
+and playback state during warm promotion. The controller checks ownership and
+the public slot and SHA twice around a ten-second drain before removing the old
+service. Verify the next matching release switches to green, then back to blue.
+
+```sh
+sudo python3 -I - <<'PY'
+import sys
+sys.path.insert(0, '/opt/anylist-preview')
+import production as p
+slot = p.active_slot()
+p.validate_slots()
+p.wait_owner(slot)
+p.verify_public(slot)
+print('Verified', slot)
+PY
+sudo journalctl -u 'anylist-production-job-*' -n 300 --no-pager -o cat |
+  grep -E '^ANYLIST_(PATH|PHASE|REVISION)'
+```
+
+Failures before switching remove only the candidate. After switching, recovery
+reactivates the prior route and worker owner before retiring the candidate.
+Schema changes still replace only the active service offline. Failed rollback
+retains the root-only journal and any snapshot. Boot recovery and the next
+deployment retry it automatically. For a manual retry run
+`sudo python3 -I /opt/anylist-preview/production.py --recover`.
+Never delete recovery state or restore an old snapshot over a healthy release.
+After startup verification, ongoing monitoring remains a host responsibility.
 
 ## Catalogue sync on the VPS
 

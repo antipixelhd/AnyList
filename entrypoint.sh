@@ -1,5 +1,10 @@
 #!/bin/sh
 set -e
+started=$(date +%s%3N)
+phase() {
+    now=$(date +%s%3N)
+    echo "ANYLIST_STARTUP phase=$1 elapsed_ms=$((now - started))"
+}
 
 PUID=${PUID:-1000}
 PGID=${PGID:-1000}
@@ -32,12 +37,18 @@ fi
 chmod o+w /dev/stdout /dev/stderr
 
 cd /app/backend
+phase permissions
 if ! gosu scrob .venv/bin/python check_migrations.py; then
+    if [ -n "$ANYLIST_SLOT" ] && { [ -e /run/anylist/handover ] || [ "$(cat /run/anylist/active)" != "$ANYLIST_SLOT" ]; }; then
+        echo "Standby refused to migrate the live database" >&2
+        exit 1
+    fi
     echo "Running database migrations..."
     gosu scrob .venv/bin/python -m alembic upgrade head
 else
     echo "Database already at Alembic head"
 fi
 
+phase migrations
 echo "Starting AnyList (frontend :7330, backend 127.0.0.1:${BACKEND_PORT})..."
 exec gosu scrob /usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf

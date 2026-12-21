@@ -44,3 +44,28 @@ class SchedulerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async with running_jobs(scheduler):
             await started.wait()
         self.assertTrue(cleaned.is_set())
+
+    async def test_scheduled_children_finish_cleanup_before_worker_handover(self):
+        from contextlib import asynccontextmanager
+        from unittest.mock import patch
+        from core import scheduler
+
+        stopped = asyncio.Event()
+
+        async def child():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0)
+                stopped.set()
+
+        @asynccontextmanager
+        async def jobs():
+            scheduler._spawn_sync(child())
+            await asyncio.sleep(0)
+            yield
+
+        with patch.object(scheduler, "_background_jobs", jobs):
+            async with scheduler.background_jobs():
+                self.assertFalse(stopped.is_set())
+            self.assertTrue(stopped.is_set())

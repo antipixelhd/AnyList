@@ -3,6 +3,9 @@
 from contextlib import asynccontextmanager
 import asyncio
 import logging
+import os
+from pathlib import Path
+import time
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -94,26 +97,91 @@ async def post_boot_housekeeping():
         log.exception("Post-boot housekeeping failed")
 
 
+CONTROL = Path("/run/anylist")
+
+
+@asynccontextmanager
+async def primary_services(app, recover):
+    started = time.monotonic()
+    if recover:
+        await initialize_primary()
+        print(f"ANYLIST_STARTUP phase=database_init seconds={time.monotonic()-started:.3f}", flush=True)
+    async with scheduler.background_jobs(), read_workers(app, settings.api_read_workers):
+        # A warm promotion must preserve live playback and in-flight sync state.
+        housekeeping = asyncio.create_task(post_boot_housekeeping()) if recover else None
+        print(f"ANYLIST_STARTUP phase=workers_ready seconds={time.monotonic()-started:.3f}", flush=True)
+        app.state.worker_owner = True
+        try:
+            yield
+        finally:
+            app.state.worker_owner = False
+            if housekeeping:
+                housekeeping.cancel()
+                await asyncio.gather(housekeeping, return_exceptions=True)
+
+
+async def follow_slot(app, slot, ready=None):
+    import fcntl
+
+    def selected():
+        return (CONTROL / "active").read_text().strip() == slot
+
+    cold = selected() and not (CONTROL / "handover").exists()
+    if ready and not cold:
+        ready.set()
+    while True:
+        try:
+            if selected():
+                # This inode is provisioned once and never replaced. Linux flock
+                # is released on process death, even after an ungraceful exit.
+                with (CONTROL / "workers.lock").open("rb") as lease:
+                    try:
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        pass
+                    else:
+                        if selected():
+                            async with primary_services(app, cold):
+                                if ready:
+                                    ready.set()
+                                cold = False
+                                while selected():
+                                    await asyncio.sleep(.25)
+            else:
+                if ready:
+                    ready.set()
+                cold = False
+        except Exception:
+            log.exception("Worker ownership failed, retrying")
+            await asyncio.sleep(2)
+        await asyncio.sleep(.25)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Both roles own the same client resources. Only the primary owns recovery,
-    # account schedulers and reader supervision.
+    started = time.monotonic()
+    app.state.worker_owner = False
     try:
-        if app.state.role == ApiRole.PRIMARY:
-            await initialize_primary()
-        if app.state.role == ApiRole.PRIMARY:
-            async with (
-                scheduler.background_jobs(),
-                read_workers(app, settings.api_read_workers),
-            ):
-                housekeeping = asyncio.create_task(post_boot_housekeeping())
-                try:
-                    yield
-                finally:
-                    housekeeping.cancel()
-                    await asyncio.gather(housekeeping, return_exceptions=True)
-        else:
+        slot = os.getenv("ANYLIST_SLOT")
+        if app.state.role != ApiRole.PRIMARY:
             yield
+        elif slot:
+            if slot not in ("blue", "green") or (CONTROL / "active").read_text().strip() not in ("blue", "green"):
+                raise RuntimeError("Invalid production slot configuration")
+            ready = asyncio.Event()
+            watcher = asyncio.create_task(follow_slot(app, slot, ready))
+            try:
+                # A cold primary must finish initialization before accepting requests.
+                await asyncio.wait_for(ready.wait(), timeout=150)
+                print(f"ANYLIST_STARTUP phase=slot_ready slot={slot} seconds={time.monotonic()-started:.3f}", flush=True)
+                yield
+            finally:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+        else:
+            async with primary_services(app, True):
+                print(f"ANYLIST_STARTUP phase=primary_ready seconds={time.monotonic()-started:.3f}", flush=True)
+                yield
     finally:
         await close_clients()
 
@@ -217,7 +285,9 @@ def create_app(*, role: ApiRole | str = ApiRole.PRIMARY) -> FastAPI:
     app.include_router(compat.router, tags=["compat"])
 
     @app.get("/health")
-    async def health():
+    async def health(workers: bool = False):
+        if workers and not getattr(app.state, "worker_owner", False):
+            return JSONResponse(status_code=503, content={"status": "standby"})
         try:
             async with engine.connect() as conn:
                 await conn.execute(text("SELECT 1"))

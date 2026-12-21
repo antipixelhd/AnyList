@@ -3,6 +3,7 @@
 import asyncio
 from builtins import ExceptionGroup
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -230,9 +231,9 @@ async def _queue_scheduled_push(db, *, user_id, source, interval, runner, connec
     await db.flush()
     await db.commit()
     if connection_id is None:
-        asyncio.create_task(runner(user_id, job.id))
+        _spawn_sync(runner(user_id, job.id))
     else:
-        asyncio.create_task(runner(user_id, connection_id, job.id))
+        _spawn_sync(runner(user_id, connection_id, job.id))
 
 
 async def _schedule_sync_tick(db):
@@ -283,7 +284,7 @@ async def _schedule_sync_tick(db):
             cycle = await queue_account_pull(db, user_id, scheduled=True)
             await db.commit()  # Release admission lock when not due.
             if cycle:
-                asyncio.create_task(run_account_pull(user_id, cycle.id))
+                _spawn_sync(run_account_pull(user_id, cycle.id))
         except HTTPException:
             await db.rollback()
 
@@ -914,8 +915,34 @@ async def catalogue_jobs():
         yield
 
 
+_sync_tasks = ContextVar("scheduled_sync_tasks", default=None)
+
+
+def _spawn_sync(coro):
+    task = asyncio.create_task(coro)
+    tasks = _sync_tasks.get()
+    if tasks is not None:
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+
 @asynccontextmanager
 async def background_jobs():
+    # Keep scheduler-spawned pulls and pushes inside the worker lease too.
+    tasks = set()
+    token = _sync_tasks.set(tasks)
+    try:
+        async with _background_jobs():
+            yield
+    finally:
+        _sync_tasks.reset(token)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@asynccontextmanager
+async def _background_jobs():
     """Run HTTP service maintenance and optionally host the catalogue worker."""
     from core import activity_cards, worker_signals
     from core.catalogue_worker import run_catalogue_worker

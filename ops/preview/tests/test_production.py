@@ -22,7 +22,9 @@ class DeploymentTests(unittest.TestCase):
         self.events = []
         self.addCleanup(patch.stopall)
         patch.object(production, 'STATE', self.state).start()
-        patch.object(production, 'atomic', side_effect=lambda path, value: path.write_text(value)).start()
+        patch.object(production, 'ROOT', self.state).start()
+        patch.object(production, 'CONTROL', self.state).start()
+        patch.object(production, 'atomic', side_effect=lambda path, value, *args: path.write_text(value)).start()
         patch.object(production, 'output', side_effect=self.output).start()
         patch.object(production, 'run', side_effect=lambda args, **kwargs: self.events.append(args)).start()
         patch.object(production, 'start', side_effect=lambda image: self.events.append(['start', image])).start()
@@ -30,12 +32,15 @@ class DeploymentTests(unittest.TestCase):
         patch.object(production, 'discard', side_effect=lambda image: self.events.append(['discard', image])).start()
 
     def output(self, args):
+        labels = {'org.anylist.slot_protocol': '1'}
+        if '--status' in args:
+            return ''
         if args[0] == 'git':
             return SHA + '\trefs/heads/main'
         if args[:3] == ['docker', 'image', 'inspect']:
-            return json.dumps([{'Id': NEW, 'Config': {'Env': ['APP_VERSION=' + SHA]}, 'RepoDigests': [DIGEST]}])
+            return json.dumps([{'Id': NEW, 'Config': {'Env': ['APP_VERSION=' + SHA], 'Labels': labels}, 'RepoDigests': [DIGEST]}])
         if args[:2] == ['docker', 'inspect']:
-            return json.dumps([{'Image': OLD}])
+            return json.dumps([{'Image': OLD, 'Config': {'Labels': labels}}])
         return 'database-id'
 
     def test_success_pins_digest_and_discards_old_only_after_health(self):
@@ -96,6 +101,108 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn(['start', OLD], self.events)
         self.assertFalse(any('pg_restore' in ' '.join(e) for e in self.events))
 
+    def test_detection_errors_and_invalid_partial_heads_are_unknown(self):
+        for value in ('', 'valid,broken!', 'valid,', 'valid\ninvalid value'):
+            self.assertIsNone(production._heads(value))
+        with patch.object(production, 'output', side_effect=OSError('unavailable')):
+            self.assertIsNone(production.candidate_heads({}, 'candidate'))
+            self.assertIsNone(production.current_database_heads())
+        with patch.object(production, 'output', return_value='b\na'):
+            self.assertEqual(production.candidate_heads({}, 'candidate'), ['a', 'b'])
+
+    def slots(self, live='head', wanted='head', active='blue'):
+        (self.state / 'compose.slots.yaml').touch()
+        (self.state / 'active').write_text(active)
+        for name, head in [('candidate_heads', wanted), ('current_database_heads', live)]:
+            patch.object(production, name, return_value=[head] if head else None).start()
+        patch.object(production, 'validate_slots').start()
+        patch.object(production, 'check_slot').start()
+        for name in ('route', 'wait_owner', 'verify_public', 'healthy', 'retire'):
+            patch.object(production, name, side_effect=lambda *args, name=name:
+                         self.events.append([name, *args])).start()
+        production.start.side_effect = lambda image, slot, standby=False: self.events.append(
+            ['start', image, slot, standby])
+        patch.object(production.time, 'sleep').start()
+
+    def test_both_slot_directions_drain_only_after_verification(self):
+        for old, new in [('blue', 'green'), ('green', 'blue')]:
+            with self.subTest(old=old):
+                self.events.clear()
+                (self.state / 'transaction.json').unlink(missing_ok=True)
+                self.slots(active=old)
+                production.deploy(SHA)
+                self.assertEqual(self.events[2:], [
+                    ['start', DIGEST, new, True], ['route', new], ['wait_owner', new],
+                    ['verify_public', new, SHA], ['wait_owner', new], ['verify_public', new, SHA],
+                    ['retire', old], ['cleanup'], ['discard', OLD]])
+                self.assertEqual((self.state / 'active').read_text(), new)
+                self.assertFalse((self.state / 'handover').exists())
+
+    def test_standby_failure_leaves_old_owner_and_gateway_untouched(self):
+        self.slots()
+        production.start.side_effect = RuntimeError('not ready')
+        with self.assertRaises(production.DeploymentError):
+            production.deploy(SHA)
+        production.route.assert_not_called()
+        production.wait_owner.assert_not_called()
+        production.retire.assert_called_once_with('green')
+        self.assertEqual((self.state / 'active').read_text(), 'blue')
+
+    def test_failed_public_check_restores_route_and_owner_before_retirement(self):
+        self.slots()
+        production.verify_public.side_effect = [RuntimeError('wrong version'), None]
+        with self.assertRaises(production.DeploymentError):
+            production.deploy(SHA)
+        self.assertEqual((self.state / 'active').read_text(), 'blue')
+        self.assertEqual(self.events[-4:], [['route', 'blue'], ['wait_owner', 'blue'],
+                                            ['retire', 'green'], ['cleanup']])
+        self.assertFalse(any('pg_restore' in ' '.join(event) for event in self.events if event[0] != 'start'))
+
+    def test_interrupted_switch_recovers_from_journal(self):
+        self.slots(active='green')
+        production.recover({'slot': 'blue', 'standby': 'green', 'switching': True})
+        production.route.assert_called_once_with('blue')
+        production.wait_owner.assert_called_once_with('blue')
+        self.assertEqual((self.state / 'active').read_text(), 'blue')
+
+    def test_mismatch_and_unknown_use_offline_active_service(self):
+        for live, wanted in [('old', 'new'), (None, 'new'), ('old', None), (None, None)]:
+            with self.subTest(live=live, wanted=wanted):
+                self.events.clear()
+                (self.state / 'transaction.json').unlink(missing_ok=True)
+                self.slots(live, wanted, active='green')
+                production.deploy(SHA)
+                self.assertEqual(self.events[2][-4:], ['stop', '-t', '5', 'green'])
+                self.assertIn('pg_dump -Fc -Z 0', self.events[3][-1])
+                self.assertEqual(self.events[4], ['start', DIGEST, 'green', False])
+                production.route.assert_not_called()
+                self.assertTrue(json.loads((self.state / 'transaction.json').read_text())['restore_database'])
+
+    def test_slot_validation_requires_shared_read_only_control(self):
+        services = {name: {'environment': {'ANYLIST_SLOT': slot}, 'volumes': [
+            {'target': '/run/anylist', 'source': str(self.state), 'read_only': True}]}
+                    for slot, name in production.SLOTS.items()}
+        with patch.object(production, 'output', side_effect=lambda _: json.dumps({'services': services})):
+            production.validate_slots()
+            services['green']['volumes'][0]['read_only'] = False
+            with self.assertRaises(production.DeploymentError):
+                production.validate_slots()
+
+    def test_bad_slot_config_fails_before_pull_or_backup(self):
+        self.slots()
+        production.validate_slots.side_effect = production.DeploymentError('unsafe')
+        with self.assertRaises(production.DeploymentError):
+            production.deploy(SHA)
+        self.assertEqual(self.events, [])
+
+    def test_pins_are_independent_and_override_inheritance(self):
+        pins = self.state / 'compose.override.yaml'
+        pins.write_text(json.dumps({'services': {'app': {'image': OLD}}}))
+        production.select(DIGEST, 'green')
+        self.assertEqual(json.loads(pins.read_text())['services'],
+                         {'app': {'image': OLD}, 'green': {'image': DIGEST}})
+        self.assertEqual(production.compose('blue')[-1], production.COMPOSE[-1])
+
     def test_superseded_commit_never_pulls_or_stops_container(self):
         production.deploy('e' * 40)
         self.assertEqual(self.events, [])
@@ -117,6 +224,41 @@ class DeploymentTests(unittest.TestCase):
         self.assertNotIn(['cleanup'], self.events)
 
 
+class InstallerTests(unittest.TestCase):
+    def test_gateway_edit_preserves_other_sites_and_rejects_custom_blocks(self):
+        import sys
+        spec = importlib.util.spec_from_file_location('install_slots', Path(__file__).parents[2] /
+                                                     'production' / 'enable-slots.py')
+        installer = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, fcntl=object(), production=production, public_beta=object()), \
+             patch.object(sys, 'path', sys.path.copy()):
+            spec.loader.exec_module(installer)
+        beta = 'beta.anylist.win {\n    reverse_proxy app:7330\n}\n'
+        site = 'anylist.win {\n    reverse_proxy anylist-app:7330\n}\n'
+        self.assertEqual(installer.gateway_config(site + beta),
+                         'anylist.win {\n    import /config/anylist-production.caddy\n}\n' + beta)
+        for config in (beta, site * 2, site.replace(':7330', ':7330 {')):
+            with self.assertRaises(RuntimeError):
+                installer.gateway_config(config)
+
+
+class AvailabilityTests(unittest.TestCase):
+    def test_multiple_public_outages_include_unrecovered_tail(self):
+        spec = importlib.util.spec_from_file_location('availability', Path(__file__).parents[2] /
+                                                     'production' / 'availability.py')
+        monitor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(monitor)
+        from io import BytesIO
+        from unittest.mock import Mock
+        response = BytesIO(b'ok')
+        response.status = 200
+        fetch = Mock(side_effect=[OSError(), OSError(), response, TimeoutError()])
+        with patch('builtins.print') as report:
+            monitor.monitor(lambda: fetch.call_count == 4, clock=iter([0, .1, .5, .6, 1, 1.1, 1.5, 2]).__next__,
+                            sleep=lambda _: None, fetch=fetch)
+        self.assertIn('estimated outage 1.50s, longest 1.00s (still down', report.call_args.args[0])
+
+
 class HealthTests(unittest.TestCase):
     def test_exited_or_unhealthy_candidate_fails_immediately(self):
         for state in [{'Status': 'exited'}, {'Status': 'running', 'Health': {'Status': 'unhealthy'}}]:
@@ -134,11 +276,11 @@ class HealthTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'timed out'):
                 production.healthy('candidate')
 
-    def test_both_health_checks_must_stay_good_for_fifteen_seconds(self):
+    def test_both_health_checks_must_stay_good_for_five_seconds(self):
         state = [{'State': {'Status': 'running', 'Health': {'Status': 'healthy'}}}]
         with patch.object(production, 'output', return_value=json.dumps(state)), \
              patch.object(production.subprocess, 'run') as execute, \
-             patch.object(production.time, 'monotonic', side_effect=[0, 1, 1, 1, 17, 17]), \
+             patch.object(production.time, 'monotonic', side_effect=[0, 1, 1, 1, 6, 6]), \
              patch.object(production.time, 'sleep'):
             execute.return_value.returncode = 0
             production.healthy('candidate')

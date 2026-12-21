@@ -10,6 +10,7 @@ FROM python:3.12-slim-bookworm
 ARG APP_VERSION=dev
 ARG ALEMBIC_HEADS=
 ENV APP_VERSION=${APP_VERSION} TZ=UTC
+LABEL org.anylist.slot_protocol="1"
 LABEL org.anylist.alembic_heads="${ALEMBIC_HEADS}"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -40,6 +41,7 @@ COPY supervisord.conf /etc/supervisor/conf.d/scrob.conf
 RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 
 EXPOSE 7330
-HEALTHCHECK --interval=1m --timeout=2s --start-period=15s --start-interval=1s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:${BACKEND_PORT:-7331}/health || exit 1
+HEALTHCHECK --interval=15s --timeout=4s --start-period=180s --start-interval=1s --retries=3 \
+  CMD curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:${BACKEND_PORT:-7331}/health \
+  && curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:7330/login || exit 1
 ENTRYPOINT ["/entrypoint.sh"]

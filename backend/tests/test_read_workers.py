@@ -285,3 +285,72 @@ class ReadWorkerTests(unittest.IsolatedAsyncioTestCase):
                 async with app.router.lifespan_context(app):
                     pass
             self.assertEqual(close.await_count, 3)
+
+    async def test_warm_promotion_never_runs_cold_boot_cleanup(self):
+        import application as main
+
+        @asynccontextmanager
+        async def jobs(*args):
+            yield
+
+        app = SimpleNamespace(state=SimpleNamespace())
+        with (
+            patch.object(main, "initialize_primary", AsyncMock()) as initialize,
+            patch.object(main, "post_boot_housekeeping", AsyncMock()) as recovery,
+            patch.object(main.scheduler, "background_jobs", jobs),
+            patch.object(main, "read_workers", jobs),
+        ):
+            async with main.primary_services(app, False):
+                self.assertTrue(app.state.worker_owner)
+                await asyncio.sleep(0)
+            self.assertFalse(app.state.worker_owner)
+            initialize.assert_not_awaited()
+            recovery.assert_not_awaited()
+
+    async def test_slot_handover_excludes_other_owner_until_cleanup(self):
+        import application as main
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        lock = set()
+        events = []
+
+        def acquire(handle, flags):
+            if lock and not next(iter(lock)).closed:
+                raise BlockingIOError
+            lock.clear()
+            lock.add(handle)
+
+        @asynccontextmanager
+        async def services(slot, cold):
+            events.append(("start", slot, cold))
+            try:
+                yield
+            finally:
+                await asyncio.sleep(.1)
+                events.append(("stop", slot))
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(main, "CONTROL", Path(directory)),
+            patch.dict(sys.modules, fcntl=SimpleNamespace(flock=acquire, LOCK_EX=1, LOCK_NB=2)),
+            patch.object(main, "primary_services", services),
+        ):
+            (main.CONTROL / "workers.lock").touch()
+            active = main.CONTROL / "active"
+            active.write_text("blue")
+            tasks = [asyncio.create_task(main.follow_slot(slot, slot)) for slot in ("blue", "green")]
+            try:
+                await asyncio.sleep(.05)
+                self.assertEqual(events, [("start", "blue", True)])
+                active.write_text("green")
+                async with asyncio.timeout(3):
+                    while len(events) < 3:
+                        await asyncio.sleep(.05)
+                self.assertEqual(events[1:], [("stop", "blue"), ("start", "green", False)])
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            self.assertTrue(next(iter(lock)).closed)

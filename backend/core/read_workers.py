@@ -2,6 +2,8 @@
 import asyncio
 import logging
 import multiprocessing
+import os
+import sys
 import socket
 import time
 from contextlib import asynccontextmanager, nullcontext
@@ -45,13 +47,23 @@ class ReadOnlyApp:
         return await self.app(scope, receive, send)
 
 
-def serve_reader(listener, factory):
+def serve_reader(listener, factory, parent_pid):
+    if sys.platform == "linux":
+        # A SIGKILL of the API bypasses pool.close(). Do not leave an orphan
+        # reader behind when Supervisor restarts the primary.
+        import ctypes
+        import signal
+        if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) != 0:  # PR_SET_PDEATHSIG
+            raise RuntimeError("Could not bind reader lifetime to primary")
+        if os.getppid() != parent_pid:
+            return
+
     import uvicorn
     from uvicorn.importer import import_from_string
     app = import_from_string(factory)(role=ApiRole.READER)
     config = uvicorn.Config(
         app, host="127.0.0.1", port=listener.getsockname()[1],
-        access_log=False, log_level="warning", timeout_graceful_shutdown=10,
+        access_log=False, log_level="warning", timeout_graceful_shutdown=1,
         proxy_headers=True, forwarded_allow_ips='127.0.0.1',
     )
     uvicorn.Server(config).run(sockets=[listener])
@@ -79,7 +91,7 @@ class ReadWorkerPool:
             listener.bind(("127.0.0.1", 0))
             listener.listen(2048)
             origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
-            process = self.context.Process(target=serve_reader, args=(listener, self.factory))
+            process = self.context.Process(target=serve_reader, args=(listener, self.factory, os.getpid()))
             process.start()
             reader = Reader(process, origin)
             try:
