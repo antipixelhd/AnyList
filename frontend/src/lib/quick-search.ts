@@ -4,7 +4,7 @@ import { showDialog, closeDialog } from './ui-motion';
 import { responsiveArtwork } from './responsive-artwork';
 import { quickSearchShortcut } from './quick-search-shortcut';
 import { wireSearchWordCapitalization } from './search-word-capitalization';
-import { mountQuickSearchLayout } from './quick-search-layout';
+import { mountQuickSearchLayout, quickSearchKeepOpenRegions, quickSearchPointInRegions } from './quick-search-layout';
 import {quickSearchRequests,rankCombinedMedia,readQuickTitles,createQuickSearchReader,quickSearchTabOrder,availableQuickSearchTabs,resolvedQuickSearchTab,steppedQuickSearchTab,mergeContributorResults,type SearchSection} from './quick-search-data';
 import { animate } from 'motion/mini';
 import {gameResultHref,resolveGameId,type GameSearchResult} from './game-discovery';
@@ -189,6 +189,7 @@ export function mountQuickSearch() {
     const {panel, target, kind, skeleton, secondRow, rows} = content;
     const people = kind === 'people' || kind === 'studio';
     const items = people ? contributors[kind] : latest[kind].slice(0, RESULT_LIMIT);
+    panel.dataset.searchItemCount = String(items.length);
     const signatures = items.map(item => JSON.stringify(item));
     const wanted = new Set(signatures);
     const loading = pending.has(kind);
@@ -491,7 +492,8 @@ export function mountQuickSearch() {
   }, {signal:pageListeners.signal});
   dialog.addEventListener('pointercancel', () => { pointerStartedOnBackdrop = false; }, {signal:pageListeners.signal});
   dialog.addEventListener('click', event => {
-    const dismiss = pointerStartedOnBackdrop && event.target === dialog;
+    const dismiss = pointerStartedOnBackdrop && event.target === dialog
+      && !quickSearchPointInRegions({x: event.clientX, y: event.clientY}, quickSearchKeepOpenRegions(dialog, RESULT_LIMIT));
     pointerStartedOnBackdrop = false;
     if (dismiss) void closeDialog(dialog);
   }, {signal:pageListeners.signal});

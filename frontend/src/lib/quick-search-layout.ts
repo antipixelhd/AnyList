@@ -9,6 +9,57 @@ export function quickSearchPanelPositions(heights: number[], columns: number, ga
   });
 }
 
+export type QuickSearchPoint = {x: number; y: number};
+export type QuickSearchRect = {left: number; top: number; right: number; bottom: number};
+
+/** Expand a visual region by the forgiving hit area used by Quick Search. */
+export function expandQuickSearchRegion(rect: QuickSearchRect, horizontal = 18, top = 12, bottom = 0): QuickSearchRect {
+  return {
+    left: rect.left - horizontal,
+    top: rect.top - top,
+    right: rect.right + horizontal,
+    bottom: rect.bottom + bottom,
+  };
+}
+
+/** Return whether a pointer is inside any of the keep-open regions. */
+export function quickSearchPointInRegions(point: QuickSearchPoint, regions: readonly QuickSearchRect[]): boolean {
+  return regions.some(region => point.x >= region.left && point.x <= region.right
+    && point.y >= region.top && point.y <= region.bottom);
+}
+
+function clientRect(element: Element): QuickSearchRect {
+  const rect = element.getBoundingClientRect();
+  return {left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom};
+}
+
+/**
+ * Build independent keep-open regions from the currently rendered header and cards.
+ * The regions deliberately do not use the dialog's overall bounding box, which can
+ * extend to the bottom of a taller masonry column.
+ */
+export function quickSearchKeepOpenRegions(dialog: HTMLElement, maxResults = 8): QuickSearchRect[] {
+  const regions: QuickSearchRect[] = [];
+  const bar = dialog.querySelector<HTMLElement>('.quick-search-bar');
+  const hint = dialog.querySelector<HTMLElement>('.quick-search-hint');
+  const headerRects = [bar, hint].filter((element): element is HTMLElement => !!element && element.getClientRects().length > 0)
+    .map(clientRect);
+  if (headerRects.length) {
+    const header = headerRects.reduce((merged, rect) => ({
+      left: Math.min(merged.left, rect.left), top: Math.min(merged.top, rect.top),
+      right: Math.max(merged.right, rect.right), bottom: Math.max(merged.bottom, rect.bottom),
+    }));
+    regions.push(expandQuickSearchRegion(header, 18, 14, 12));
+  }
+  for (const card of dialog.querySelectorAll<HTMLElement>('.quick-search-results > .quick-search-card')) {
+    if (card.hidden || !card.getClientRects().length) continue;
+    const count = Number(card.dataset.searchItemCount ?? card.querySelectorAll('.quick-search-result').length);
+    const bottomBuffer = count < maxResults ? 18 : 0;
+    regions.push(expandQuickSearchRegion(clientRect(card), 18, 12, bottomBuffer));
+  }
+  return regions;
+}
+
 /** Keep layout measurements separate from result fetching and respond to panel resizes. */
 export function mountQuickSearchLayout(shell: HTMLElement, phone: MediaQueryList, signal: AbortSignal) {
   const narrow = matchMedia('(max-width:1400px)');
