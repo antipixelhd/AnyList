@@ -3,7 +3,7 @@ export type Domains=Record<'movie'|'series'|'game',DomainState>;
 type PersonRole='actor'|'staff';
 export type PersonTabRoles=Record<PersonRole,Domains>;
 export interface ContributorAvailability {
-  key:string;domains?:Domains;roles?:PersonTabRoles;pending:boolean;retry_after?:number;
+  key:string;requested_key?:string;domains?:Domains;roles?:PersonTabRoles;pending:boolean;retry_after?:number;
 }
 
 export function disabledContributorOption(name:string,value:string,domains:Domains):boolean {
@@ -49,7 +49,7 @@ export function disabledContributorRoleOption(roles:PersonTabRoles|undefined,rol
 
 export function mergeContributorDomains(previous:Domains|undefined,next:Domains):Domains {
   const updated={...next};
-  for(const name of domainNames)if(updated[name]==='unknown'&&previous&&previous[name]!=='unavailable')updated[name]=previous[name];
+  for(const name of domainNames)if(updated[name]==='unknown'&&previous?.[name]==='available')updated[name]=previous[name];
   return updated;
 }
 
@@ -112,7 +112,8 @@ export function contributorAvailability(endpoint:string,key:string,signal:AbortS
       });
       if(!response.ok)return;
       const next:ContributorAvailability=await response.json();
-      if(signal.aborted||next.key!==key)return;
+      // A verified identity merge can change the root while this page is open.
+      if(signal.aborted||next.key!==key&&!(person&&next.requested_key===key&&/^catalogue:[1-9][0-9]*$/.test(next.key)))return;
       const choices=person?personRoles.map(role=>next.roles?.[role]):[next.domains];
       if(!choices.every(validDomains))return;
       paint(next);

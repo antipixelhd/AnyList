@@ -25,6 +25,18 @@ DOMAINS=('movie','series','game')
 TAB_INDEX = table('contributor_tab_index', column('entity_id', Integer),
     *(column(field, Boolean) for field in ('movie', 'series', 'staff_movie', 'staff_series')))
 
+TAB_FACTS = table('contributor_tab_facts', *(column(field.name, field.type) for field in TAB_INDEX.c))
+
+
+async def person_screen_flags(db, entity_id, *, check_index=True):
+    """Use the same role policy for indexed roots and pre-backfill misses."""
+    for source in ((TAB_INDEX, TAB_FACTS) if check_index else (TAB_FACTS,)):
+        flags = (await db.execute(select(source).where(source.c.entity_id == entity_id))).one_or_none()
+        if flags is not None:
+            return {'actor': dict(movie=flags.movie, series=flags.series),
+                    'staff': dict(movie=flags.staff_movie, series=flags.staff_series)}
+    return {mode: dict(movie=False, series=False) for mode in PERSON_ROLES}
+
 
 async def indexed_tabs(db, entity_id, kind, native, key, include_games):
     """Games-first and compatibility paths need no Screen document or full credit reads."""
@@ -105,7 +117,9 @@ async def unlinked_screen_domains(db,entity_id,kind):
     acting=or_(credit.role=='actor',func.lower(label).in_(ACTING))
     rules={'studio':credit.role=='producer','actor':acting,'staff':~acting}
     works=select(credit.id).join(CatalogueEntity,CatalogueEntity.id==credit.work_id).where(
-        credit.contributor_id.in_(aliases))
+        credit.contributor_id.in_(aliases),
+        credit.attributes['source_active'].astext.is_distinct_from('false'),
+        CatalogueEntity.attributes['adult'].astext.is_distinct_from('true'))
     domains=('movie','series')
     columns=[works.where(CatalogueEntity.kind==media,rules[mode]).exists().label(f'{mode}.{media}')
         for mode in modes for media in domains]
@@ -128,6 +142,11 @@ async def stored_game_modes(db,entity_id,modes):
     return {mode for mode in modes if await db.scalar(select(select(game_credits(entity_id,mode).c.id).exists()))}
 
 
+def positive_hints(states):
+    return {mode: {media: 'available' if state == 'available' else 'unknown'
+                   for media, state in domains.items()} for mode, domains in states.items()}
+
+
 def prepared_screen_tabs(career):
     if not career or not career.get('local_tabs'):
         return None
@@ -145,6 +164,9 @@ async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,includ
         game_roles = set(game_roles) | indexed_games
         indexed_ready = local is not None
         local = first_screen or local
+        if local is None and kind == 'person':
+            # Pre-index roots may still have active catalogue credits.
+            local = await person_screen_flags(db, entity.id, check_index=False)
         if local is not None:
             prepared_screen = prepared_screen_tabs(dict(local_tabs=local,provider_tabs=upstream))
             screen_current = True
@@ -155,12 +177,19 @@ async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,includ
         states={'studio':saved} if saved else {}
     else:
         states=(await saved_person_tabs(db,entity.id,include_games=include_games) or {}) if entity else {}
+    if kind == 'person':
+        # Old snapshots used local misses as negatives. Only current source
+        # coverage below may disable a domain.
+        states = positive_hints(states)
     if entity and not native:
         if prepared_screen is None:
             prepared_screen=await unlinked_screen_domains(db,entity.id,kind)
         else:
             prepared_screen={mode:{media:'available' if state=='available' else 'unavailable'
                 for media,state in domains.items()} for mode,domains in prepared_screen.items()}
+        if kind == 'person' and any(i.namespace == 'imdb.person' for i in identities):
+            # The identity worker may still discover a Screen binding.
+            prepared_screen = positive_hints(prepared_screen)
         screen_current=True
     if prepared_screen is not None:
         states={mode:{**{media:'available' if state=='unknown' and states.get(mode,{}).get(media)=='available' else state
@@ -322,10 +351,26 @@ async def availability(db,viewer,*,kind,key):
     entity,native,identities=resolved
     kinds=PERSON_ROLES if kind=='person' else (kind,)
     states,pending,retry=await movie_domains(db,viewer,kind,native,kinds)
-    local_screen=await unlinked_screen_domains(db,entity.id,kind) if kind in ('person','studio') and entity and not native else {}
+    local_screen = {}
+    if entity and kind == 'person':
+        # The same tiny, alias-aware projection used by Games SSR. Provider
+        # misses and partial replies must never hide an active local credit.
+        local = await person_screen_flags(db, entity.id)
+        resolving = any(i.namespace == 'imdb.person' for i in identities)
+        for mode, domains in local.items():
+            for domain, present in domains.items():
+                if present:
+                    states[mode][domain] = 'available'
+                elif not native and not resolving:
+                    states[mode][domain] = 'unavailable'
+    elif entity and not native and kind == 'studio':
+        local_screen = await unlinked_screen_domains(db, entity.id, kind)
     for mode in kinds:
         if mode in local_screen:states[mode]=local_screen[mode]
-        else:states[mode]=await preserve_local_movies(db,states[mode],entity,native,mode)
+        else:
+            # Person catalogue credits were checked above. Only legacy
+            # title fields remain to be checked against a provider negative.
+            states[mode] = await preserve_local_movies(db, states[mode], None if kind == 'person' else entity, native, mode)
         states[mode]['game']='unknown'
     delays=[retry] if pending else []
     game_pending=False;source=None
@@ -386,7 +431,7 @@ async def availability(db,viewer,*,kind,key):
     # Unlinked screen capability is evaluated live on SSR and here. Don't keep
     # those local observations once the contributor gets a provider identity.
     saved={mode:{domain:value for domain,value in domains.items()
-        if (domain=='game' and (game_linked or value=='available')) or (domain!='game' and not local_screen)}
+        if (domain=='game' and (game_linked or value=='available')) or (domain!='game' and native)}
         for mode,domains in states.items()}
     if kind=='person' and entity:
         await save_tabs(db,TAB_SNAPSHOT,str(entity.id),entity.id,saved,include_games=include_games)
@@ -395,5 +440,6 @@ async def availability(db,viewer,*,kind,key):
             saved,include_games=include_games)
     await db.commit()
     return {'key':resolved_key,
+        **({'requested_key':key} if kind=='person' and key!=resolved_key else {}),
         **({'roles':states} if kind=='person' else {'domains':states[kind]}),
         'pending':bool(delays),'retry_after':max(3,min(delays,default=3))}

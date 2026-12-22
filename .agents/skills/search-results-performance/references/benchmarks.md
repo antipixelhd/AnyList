@@ -102,7 +102,7 @@ Run commands from the repository root. The maintained harness is `scripts/benchm
 
 ## Safe setup
 
-Set `STATISTICS_TEST_DATABASE_URL` to an existing **disposable** PostgreSQL database named `anylist_test...` (or the dedicated fixture at `:55449/catalogue_test`). The shared `backend/tests/test_statistics_pg.py` fixture creates/drops a random schema and rejects normal application database URLs. Do not point it at preview/production or put credentials in the skill, Git or output logs. Use the project's Python environment and dependencies.
+Set `STATISTICS_TEST_DATABASE_URL` to an existing **disposable** PostgreSQL database named `anylist_test...` (or the dedicated fixture at `:55449/catalogue_test`). If none is running locally yet, start an ephemeral local Docker `postgres:16` container on a free loopback port, create a database named `anylist_test...`, run the tests/benchmarks, and remove the container afterward—do not skip PostgreSQL tests or benchmarks when Docker is available. The shared `backend/tests/test_statistics_pg.py` fixture creates/drops a random schema and rejects normal application database URLs. Do not point it at preview/`beta`/production or put credentials in the skill, Git or output logs. Use the project's Python environment and dependencies (from the main checkout's `.venv` when running inside a git worktree).
 
 Use a verified Git-ignored output folder. `.local-design/search-browse/` was used for the October 2026 analysis, but its exclusion is local to that checkout; check `git check-ignore` and add a local `.git/info/exclude` entry if needed. The skill must not depend on those historical files being present.
 

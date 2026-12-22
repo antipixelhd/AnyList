@@ -37,7 +37,7 @@ const loadPage=(query:URLSearchParams):Promise<ContributorPage>=>{
   initialParams.set('include_tab_snapshot','true');
   if (initialParams.get('media_type') !== 'game') initialParams.set('category_candidates', 'true');
   if (deferCold) initialParams.set('defer_cold','true');
-  return tracker(`${endpoint}?${initialParams}`,Astro.locals.token,deferCold).then(filterContributorCategories);
+  return tracker(`${endpoint}?${initialParams}`,Astro.locals.token,true).then(filterContributorCategories);
 };
 Astro.response.headers.set('Cache-Control', 'private, no-store');
 let data: ContributorPage | null = null, error = '';
@@ -49,7 +49,9 @@ try {
     data = filterContributorCategories(preloaded.data);
   } else data = await loadPage(params);
 } catch (cause) {
-  if (!(deferCold && cause instanceof TrackerRequestError && cause.status === 202)) {
+  if (cause instanceof TrackerRequestError && cause.status === 202) {
+    if (panel) Astro.response.status = 202;
+  } else {
     error = cause instanceof Error ? cause.message : 'Unable to load this page.';
     Astro.response.status = error === 'Not found.' ? 404 : 503;
   }
