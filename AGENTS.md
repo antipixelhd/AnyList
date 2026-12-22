@@ -9,7 +9,7 @@ User instructions and task-specific decisions take precedence over these reposit
 - Commit completed features, tests, verifications, and bug fixes by default. Leave specifically requested inspection edits open until the user confirms them.
 - Push any commits
 - Before committing or pushing, inspect the diff and status for secrets, generated files, and unrelated changes.
-- If a database schema changes, apply its migration before finishing the task.
+- If a database schema changes or a backfill is needed for `beta` work, deploy the required code and apply the migration/backfill on `beta` before finishing (unless dry-run/read-only or an unmerged feature-branch-only task was requested). Leave `main` (production) untouched unless explicitly requested.
 
 ## Durable product invariants
 
@@ -24,7 +24,7 @@ User instructions and task-specific decisions take precedence over these reposit
 ## Testing and data safety
 
 - Use existing neighboring tests as the primary guide. Backend tests use Python `unittest`, including `IsolatedAsyncioTestCase`. Frontend tests use `node:test`.
-- Tests use a separate disposable database. Never point tests at preview or production data.
+- Tests and DB benchmarks use a separate disposable PostgreSQL database (`anylist_test...`). If `STATISTICS_TEST_DATABASE_URL` is unset, spin up an ephemeral local Docker `postgres:16` container (and remove it afterward) rather than skipping PostgreSQL tests or benchmarks. Never point tests or benchmarks at preview, `beta`, or production data.
 - Never print, commit, paste, or log credentials, tokens, private keys, or connection strings.
 - Keep `.env.providers` and `.cloud-runtime` out of Git.
 
