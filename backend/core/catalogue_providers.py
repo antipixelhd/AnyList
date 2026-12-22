@@ -19,6 +19,7 @@ from core.http_tls import default_verification
 from models.catalogue import MetadataProviderBudget
 from .catalogue_normalize import (
     GAME_ARTWORK_VERSION,
+    igdb_version_release,
     normalize_hardcover,
     normalize_igdb,
     normalize_rawg,
@@ -625,10 +626,11 @@ class CatalogueProviders:
                             'attributes': {'edition_type': 'expanded_game', 'source_active': True},
                         })
                 if version:
-                    doc['releases'].append({'entity':entity('release','igdb.game_version',version),
-                        'platform_namespace':'igdb.version','platform_id':str(version['id'])})
-                    doc['work']['identities'].extend(x for x in normalize_igdb(version)['work']['identities']
-                        if x not in doc['work']['identities'])
+                    doc['releases'].append(igdb_version_release(version))
+                    identities = doc['work']['identities']
+                    has_app = any(x['namespace'] == 'steam.app' for x in identities)
+                    identities.extend(x for x in normalize_igdb(version)['work']['identities']
+                        if x not in identities and not (has_app and x['namespace'] == 'steam.app'))
                 return doc
             raw['_coverage']={'primary_complete':True,'source_game_id':str(raw['id']),
                 'characters_complete':False,'release_dates':'provider_projection','release_precision_version':RELEASE_VERSION,'artwork_policy_version':GAME_ARTWORK_VERSION,'contributors':'companies_only',

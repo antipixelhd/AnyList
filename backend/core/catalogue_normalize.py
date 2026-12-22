@@ -411,6 +411,14 @@ def igdb_steam_identities(raw):
             and steam_app(x.get('url')) == str(x.get('uid'))]
 
 
+def igdb_version_release(version):
+    """Keep edition-specific store evidence on the release, separate from the base app."""
+    apps = igdb_steam_identities(version)
+    return {'entity': entity('release', 'igdb.game_version', version,
+                attributes={'source_identity_candidates': apps} if apps else {}),
+            'platform_namespace': 'igdb.version', 'platform_id': str(version['id'])}
+
+
 def normalize_igdb(raw):
     from core.game_content import erotic_game
     from core.game_release_dates import game_release, release

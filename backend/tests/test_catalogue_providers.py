@@ -454,6 +454,16 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(doc["work"]["name"], "Base")
         self.assertIn(normalize.identity("igdb.game", 43), doc["work"]["identities"])
         self.assertIn(normalize.identity("steam.app", 123), doc["work"]["identities"])
+        base = {"id": 42, "name": "Base", "external_games": [{
+            "uid": "456", "url": "https://store.steampowered.com/app/456/",
+            "external_game_source": {"name": "Steam"},
+        }]}
+        adapter.igdb = AsyncMock(side_effect=[[version], [base]])
+        doc, _ = await adapter.detail("igdb", "game", "43")
+        self.assertIn(normalize.identity("steam.app", 456), doc["work"]["identities"])
+        self.assertNotIn(normalize.identity("steam.app", 123), doc["work"]["identities"])
+        self.assertEqual(doc["releases"][0]["entity"]["attributes"]["source_identity_candidates"],
+                         [normalize.identity("steam.app", 123)])
         self.assertEqual(
             doc["releases"][0]["entity"]["identities"],
             [normalize.identity("igdb.game_version", 43)],

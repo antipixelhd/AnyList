@@ -15,7 +15,7 @@ from core import backloggd_import
 from core.catalogue_providers import ProviderError, ProviderHTTP
 from core.local_authority import is_local
 from core.config import settings
-from models.catalogue import CatalogueEntity, CatalogueIdentity
+from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueRelationship, GameRelease
 from models.games import GameEntry
 
 
@@ -30,6 +30,62 @@ def row(native, title, status='', **log):
 class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = fixture.GamesDatabaseTests.asyncSetUp
     cleanup = fixture.GamesDatabaseTests.cleanup
+
+    async def test_indexed_edition_and_update_do_not_wait_for_igdb(self):
+        async with self.Session() as db:
+            db.add(CatalogueIdentity(entity_id=self.base, namespace='igdb.game', external_id='8700', source='igdb'))
+            await db.commit()
+            links = {'8701': ('Deluxe edition', '8700'), '8703': ('Content update', None)}
+            with patch.object(backloggd_import, 'local_links', return_value=links), patch.object(
+                    backloggd_import.GameBrowseSources, 'igdb') as remote:
+                result = await backloggd_import.preview(db, self.user.id,
+                    [row(8701, 'Deluxe edition', 'completed'), row(8703, 'Content update', 'played')])
+            remote.assert_not_awaited()
+            self.assertEqual([g.work_id for g in result.games], [self.base])
+            self.assertEqual([g.title for g in result.ignored], ['Content update'])
+
+    async def test_remote_edition_becomes_local_release_and_children_are_visible(self):
+        async with self.Session() as db:
+            db.add_all([CatalogueIdentity(entity_id=work, namespace='igdb.game', external_id=native, source='igdb')
+                        for work, native in ((self.base, '8700'), (self.dlc, '8702'))])
+            await db.commit()
+            records = [row(8701, 'Deluxe edition', 'completed'), row(8702, 'Playable DLC', 'played'),
+                       row(8703, 'Content update', 'played')]
+            parent = {'id': 8700, 'name': 'Elden fixture', 'game_type': 0}
+            versions = [{'id': 8701, 'name': 'Deluxe edition', 'game_type': 3, 'version_parent': parent},
+                        {'id': 8703, 'name': 'Content update', 'game_type': 14, 'version_parent': parent}]
+            with patch.object(backloggd_import.GameBrowseSources, 'igdb', return_value=versions):
+                result = await backloggd_import.preview(db, self.user.id, records)
+            self.assertEqual([(g.work_id, g.title) for g in result.games], [(self.base, 'Elden fixture')])
+            self.assertCountEqual([g.title for g in result.ignored], ['Playable DLC', 'Content update'])
+            self.assertTrue(all('standalone' in g.reason for g in result.ignored))
+            release = (await db.scalars(select(GameRelease).where(GameRelease.platform_id == '8701'))).one()
+            self.assertEqual(release.work_id, self.base)
+            self.assertEqual(await backloggd_import.catalogue_works(db, ['8701', '8703']), {})
+            with patch.object(backloggd_import.GameBrowseSources, 'igdb') as remote:
+                again = await backloggd_import.preview(db, self.user.id, records[:2])
+            remote.assert_not_awaited()
+            self.assertEqual(again.games, result.games)
+            self.assertEqual([g.title for g in again.ignored], ['Playable DLC'])
+            selection = [backloggd_import.ImportGame(work_id=work, status='completed')
+                         for work in (release.entity_id, self.dlc, self.base)]
+            applied = await backloggd_import.apply(db, self.user.id, selection)
+            self.assertEqual([g.work_id for g in applied.games], [self.base])
+            self.assertEqual(len(applied.ignored), 2)
+
+    async def test_verified_local_release_bundle_tracks_original(self):
+        async with self.Session() as db:
+            bundle = CatalogueEntity(kind='game', name='Collector package', attributes={'game_class': 'bundle'})
+            db.add(bundle)
+            await db.flush()
+            db.add_all([CatalogueIdentity(entity_id=bundle.id, namespace='igdb.game', external_id='8801', source='igdb'),
+                        CatalogueRelationship(source_id=bundle.id, target_id=self.base, provider='igdb',
+                            relation='version', attributes={'edition_type': 'release_bundle', 'source_active': True})])
+            await db.commit()
+            with patch.object(backloggd_import.GameBrowseSources, 'igdb') as remote:
+                result = await backloggd_import.preview(db, self.user.id, [row(8801, bundle.name, 'played')])
+            remote.assert_not_awaited()
+            self.assertEqual([g.work_id for g in result.games], [self.base])
 
     async def test_local_catalogue_misses_do_not_abort_preview(self):
         async with self.Session() as db:

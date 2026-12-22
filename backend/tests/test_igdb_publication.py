@@ -7,6 +7,7 @@ from sqlalchemy import select
 from core.igdb_publication import Evidence, index_capture
 from models.catalogue import CatalogueEntity, CatalogueIdentity
 from scripts.publish_igdb_media import publish
+from scripts.publish_igdb_links import build
 
 
 class EvidenceTests(unittest.TestCase):
@@ -18,7 +19,7 @@ class EvidenceTests(unittest.TestCase):
             CREATE TABLE observation(endpoint TEXT,native INTEGER,blocked INTEGER,scope TEXT,data TEXT);
             CREATE TABLE work(endpoint TEXT,native INTEGER);
             CREATE TABLE source_change(endpoint TEXT,native INTEGER);
-            CREATE TABLE unresolved(endpoint TEXT,native INTEGER);
+            CREATE TABLE unresolved(endpoint TEXT,native INTEGER,reason TEXT);
         """)
         index_capture(self.db, self.db, "v1")
 
@@ -27,6 +28,21 @@ class EvidenceTests(unittest.TestCase):
             "INSERT INTO observation VALUES(?,?,0,?,?)",
             (endpoint, key, "eligible", json.dumps(data)),
         )
+
+    def test_import_links_keep_parent_apps_separate_and_prefer_current_evidence(self):
+        for game in [
+            {'id': 1, 'name': 'Original', 'game_type': 0},
+            {'id': 2, 'name': 'Edition', 'game_type': 3, 'version_parent': 1},
+            {'id': 3, 'name': 'Update', 'game_type': 14, 'parent_game': 1},
+            {'id': 4, 'name': 'Former edition', 'game_type': 3, 'version_parent': 1},
+        ]:
+            self.db.execute('INSERT INTO games VALUES(?,?)', (game['id'], json.dumps(game)))
+        self.observe('games', 4, {'id': 4, 'name': 'Remake', 'game_type': 8})
+        self.db.execute("INSERT INTO binding VALUES(10,1,'123'),(11,2,'456')")
+        build(self.db, self.db, self.db, self.db)
+        self.assertEqual(self.db.execute('SELECT * FROM links ORDER BY id').fetchall(),
+                         [(2, 'Edition', 1), (3, 'Update', None)])
+        self.assertEqual(self.db.execute('SELECT * FROM apps').fetchall(), [(1, '123')])
 
     def test_unknown_empty_and_new_image(self):
         project = Evidence(self.db, self.db).project

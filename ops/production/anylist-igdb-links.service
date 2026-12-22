@@ -1,0 +1,15 @@
+[Unit]
+Description=Refresh production IGDB edition links and verified Steam app bindings
+After=docker.service anylist-igdb-media.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/anylist-preview/beta/checkout/backend
+ExecStart=/bin/bash -ec 'sudo -n -u anylist-beta /srv/anylist-preview/beta/.venv/bin/python -B - --build < /opt/anylist-production-mirror/publish_igdb_links.py'
+ExecStart=/bin/bash -ec 'sudo -n -u anylist-beta cat /var/lib/anylist-igdb-inbox/igdb-links.sqlite3 > /opt/anylist/slots/igdb-links.sqlite3.new && chmod 0644 /opt/anylist/slots/igdb-links.sqlite3.new && mv /opt/anylist/slots/igdb-links.sqlite3.new /opt/anylist/slots/igdb-links.sqlite3'
+ExecStart=/bin/bash -ec 'case "$$(cat /opt/anylist/slots/active)" in blue) app=anylist-app-1 ;; green) app=anylist-green-1 ;; *) exit 1 ;; esac; docker exec -i -w /app/backend "$$app" .venv/bin/python -B - --apply < /opt/anylist-production-mirror/publish_igdb_links.py'
+Nice=15
+CPUQuota=50%
+MemoryMax=512M
+TimeoutStartSec=15min
+UMask=0077
