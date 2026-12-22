@@ -2,6 +2,20 @@ name: Preview Deploy
 on:
   push:
     branches: [beta, development-1, development-2]
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'ops/production/**'
+      - 'ops/preview/**'
+      - 'ops/cloud/**'
+      - 'scripts/**'
+      - 'Dockerfile*'
+      - 'entrypoint*.sh'
+      - 'supervisord*.conf'
+      - 'compose*.yaml'
+      - '.dockerignore'
+      - '.github/workflows/preview-deploy.yml'
+      - '.github/workflows/preview-remote.yml'
 permissions:
   contents: read
   id-token: write
