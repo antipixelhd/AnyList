@@ -16,7 +16,7 @@ from core.game_release_bundles import original_ids as release_original_ids
 from core.game_source_cache import session_factory
 from core.game_title_match import title_formats
 from core.game_types import candidate_fields, canonical_game, capabilities, igdb_game_class, mobile_only
-from core.local_authority import is_local
+from core.local_authority import backloggd_igdb_lookup
 from models.catalogue import CatalogueEntity, CatalogueIdentity
 from models.games import GameEntry
 from core.tracking_rules import normalize_score
@@ -209,7 +209,8 @@ async def resolve_missing(db, natives):
     for start in range(0, len(natives), BATCH_SIZE):
         batch = natives[start:start + BATCH_SIZE]
         ids = ','.join(batch)
-        rows = await source.igdb('games', f'fields {FIELDS}; where id=({ids}); limit {len(batch)};')
+        with backloggd_igdb_lookup():
+            rows = await source.igdb('games', f'fields {FIELDS}; where id=({ids}); limit {len(batch)};')
         if not isinstance(rows, list) or any(not isinstance(row, dict) or type(row.get('id')) is not int
                 or str(row['id']) not in batch or not row.get('name') for row in rows):
             raise ProviderError('bad_response')
@@ -253,13 +254,12 @@ async def preview(db, user_id, rows):
             candidates[native] = (title, facts, status)
 
     works = await catalogue_works(db, candidates.keys() | {native for native, _ in unusable})
-    local = is_local('igdb')
     unresolved = {native for native, (title, _, _) in candidates.items()
-        if native not in works or not matches_title(title, works[native].name, (works[native].attributes or {}) if local else {})
+        if native not in works or not matches_title(title, works[native].name, works[native].attributes or {})
         or capabilities(works[native].attributes).game_class == 'unknown'}
-    # In local-only deployments the catalogue lookup above is authoritative.
+    # Release the read connection while waiting for provider admission.
     raw = {}
-    if unresolved and not local:
+    if unresolved:
         await db.commit()
         raw = await resolve_missing(db, sorted(unresolved))
     pending = {}

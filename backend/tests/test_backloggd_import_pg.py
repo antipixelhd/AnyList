@@ -1,15 +1,19 @@
 """Backloggd upload, catalogue eligibility and additive game-list writes."""
-from collections import Counter
+import asyncio
+from collections import Counter, OrderedDict
+from contextlib import nullcontext
 import json
 import re
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import httpx
 from sqlalchemy import select
 
 import test_games_pg as fixture
 from core import backloggd_import
-from core.catalogue_providers import ProviderError
+from core.catalogue_providers import ProviderError, ProviderHTTP
+from core.local_authority import is_local
 from core.config import settings
 from models.catalogue import CatalogueEntity, CatalogueIdentity
 from models.games import GameEntry
@@ -36,13 +40,38 @@ class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         records = [row(8501, 'Alternate title', 'played'), row(8502, 'Wrong title', 'played'),
                    row(8503, 'Missing game', 'completed')]
+        async def remote(request):
+            if request.url.host == 'id.twitch.tv':
+                return httpx.Response(200, json={'access_token': 'fixture'})
+            self.assertEqual(request.url.path, '/v4/games')
+            self.assertIn(b'where id=(8502,8503)', request.content)
+            self.assertFalse(is_local('igdb'))
+
+            async def other_task():
+                return is_local('igdb')
+
+            self.assertTrue(await asyncio.create_task(other_task()))
+            return httpx.Response(200, json=[{'id': 8503, 'name': 'Missing game', 'game_type': 0}])
+
         async with self.Session() as db:
-            with patch.object(settings, 'local_igdb_available', True), patch.object(
-                backloggd_import.GameBrowseSources, 'igdb', side_effect=ProviderError('local_authority_only')) as igdb:
+            with (
+                patch.object(settings, 'local_igdb_available', True),
+                patch.object(settings, 'igdb_client_id', 'backloggd-test'),
+                patch.object(settings, 'igdb_client_secret', 'fixture'),
+                patch('core.catalogue_providers._cache', OrderedDict()),
+                patch('core.catalogue_providers._tokens', {}),
+                patch.object(ProviderHTTP, 'lane', return_value=nullcontext()),
+                patch.object(ProviderHTTP, 'open_client', side_effect=lambda: httpx.AsyncClient(
+                    transport=httpx.MockTransport(remote))),
+            ):
                 result = await backloggd_import.preview(db, self.user.id, records)
-        igdb.assert_not_awaited()
-        self.assertEqual([g.work_id for g in result.games], [self.base])
-        self.assertEqual([g.reason for g in result.ignored], ['No matching catalogue game'] * 2)
+                self.assertTrue(is_local('igdb'))
+                with self.assertRaises(ProviderError) as blocked:
+                    await backloggd_import.GameBrowseSources().igdb('games', 'fields id;')
+                self.assertEqual(blocked.exception.code, 'local_authority_only')
+                works = await backloggd_import.catalogue_works(db, ['8503'])
+                self.assertEqual([g.work_id for g in result.games], [self.base, works['8503'].id])
+                self.assertEqual([g.reason for g in result.ignored], ['No matching catalogue game'])
 
     async def test_like_alone_does_not_import_default_completion(self):
         liked = row(8601, 'Liked only', 'completed', game_liked=True, is_play=False,
