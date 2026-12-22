@@ -510,7 +510,10 @@ class GameContributorTests(unittest.IsolatedAsyncioTestCase):
             'source_complete': True, 'person_version': VERSION, 'state': 'partial',
             'role_coverage': {'actor': {'source': 2, 'unmapped': 0},
                 'staff': {'source': 2, 'unmapped': 1}}}}
-        with patch('core.game_imdb_enrichment.request', AsyncMock(return_value={})), \
+        # Import bulk admission before patching its provider dependency. Otherwise
+        # a lazy import can retain the person mock for the rest of the shard.
+        with patch('core.game_bulk.request', new_callable=AsyncMock) as bulk, \
+                patch('core.game_imdb_enrichment.request', AsyncMock(return_value={'pending': False})), \
                 patch('core.game_imdb_person.view', AsyncMock(return_value=state)):
             actor = await self.request(media_type='game')
             self.assertEqual(actor.status_code, 200, actor.text)
@@ -521,6 +524,7 @@ class GameContributorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(staff.json()['game_person_status']['mapping']['role_coverage']['staff']['unmapped'],1)
             state.update(pending=True, complete=False)
             self.assertIsNone((await self.request(media_type='game')).json()['notice'])
+            bulk.assert_awaited_once()
 
     async def test_title_roles_take_display_precedence_over_sparse_person_connection_evidence(self):
         games,_,_=await self.seed(2)
