@@ -1,0 +1,24 @@
+--- a/sync.py
++++ b/sync.py
+@@ -177,6 +177,12 @@
+     if n_ent:
+         state["entities_updated_at"] = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+         state["entities_max_id"] = int(prod_scalar("SELECT MAX(id) FROM catalogue_entities;"))
++    # Dependent tables require the complete entity backlog. Persist each full
++    # entity batch and let the next timer invocation drain it before dependents.
++    if n_ent >= BATCH_LIMIT:
++        save_state(state)
++        print(f"Sync deferred: entity backlog batch={n_ent}", flush=True)
++        return
+ 
+     # 2. catalogue_identities (new)
+     cols = table_columns("catalogue_identities")
+@@ -237,7 +243,7 @@
+         ("game_achievements", "achievements_max_id",
+          "EXISTS (SELECT 1 FROM catalogue_identities i WHERE i.entity_id = s.work_id AND i.namespace = s.namespace AND i.external_id = s.app_id)"),
+         ("screen_actor_appearances", "actor_appearances_max_id",
+-         "EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.person_id) AND EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.work_id)"),
++         "EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.person_id) AND EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.series_id)"),
+     ]
+     for tbl, key, guard in append_tables:
+         cols = table_columns(tbl)
