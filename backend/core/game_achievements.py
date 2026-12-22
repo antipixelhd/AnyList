@@ -123,7 +123,7 @@ class GameAchievements(GameRatings):
                     for index,row in enumerate(rows[offset:offset+200])]
                 statement=insert(GameAchievement).values(batch)
                 updated=await db.execute(statement.on_conflict_do_update(constraint='uq_game_achievement_identity',
-                    set_={field:getattr(statement.excluded,field) for field in ('name','description','hidden','icon_url','locked_icon_url','sort_order','active','fetched_at')},
+                    set_={field:getattr(statement.excluded,field) for field in ('name','description','hidden','icon_url','locked_icon_url','group_id','group_name','sort_order','active','fetched_at')},
                     where=GameAchievement.work_id==work.id).returning(GameAchievement.id))
                 if len(updated.all())!=len(batch):raise catalogue.IdentityConflict('Achievement belongs to a different game')
             await db.execute(update(GameAchievement).where(GameAchievement.work_id==work.id,

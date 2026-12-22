@@ -166,6 +166,8 @@ class AchievementOut(BaseModel):
     description: str | None = None
     icon_url: str | None = None
     locked_icon_url: str | None = None
+    group_id: str | None = None
+    group_name: str | None = None
     hidden: bool
     global_percentage: float | None = None
     unlocked: bool = False

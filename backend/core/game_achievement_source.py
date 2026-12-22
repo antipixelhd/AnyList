@@ -37,9 +37,15 @@ def icon(value,app):
     try:url=urlsplit(value);port=url.port
     except ValueError:return None
     if (url.scheme not in {'http','https'} or url.username or url.password or port or url.query or url.fragment
-        or not (url.hostname and (url.hostname.endswith('.steamstatic.com') or url.hostname in {'steamcdn-a.akamaihd.net','steamcommunity-a.akamaihd.net'}))
-        or not url.path.startswith(f'/steamcommunity/public/images/apps/{app}/')):return None
-    return urlunsplit(('https',url.netloc,url.path,'',''))
+        or not (url.hostname and (url.hostname.endswith('.steamstatic.com') or url.hostname in {'steamcdn-a.akamaihd.net','steamcommunity-a.akamaihd.net'}))):return None
+    legacy=f'/steamcommunity/public/images/apps/{app}/'
+    current=f'/community_assets/images/apps/{app}/'
+    if url.path.startswith(legacy):
+        path=current+url.path[len(legacy):]
+    elif url.hostname.endswith('.steamstatic.com') and url.path.startswith(current):
+        path=url.path
+    else:return None
+    return urlunsplit(('https','shared.fastly.steamstatic.com',path,'',''))
 
 
 def definitions(raw,app):
@@ -57,6 +63,15 @@ def definitions(raw,app):
     if not isinstance(rows,list) or len(rows)>50000:
         raise ProviderError('bad_response')
     result=[];seen=set()
+    groups=stats.get('groups') if isinstance(stats,dict) else None
+    group_names={}
+    group_members={}
+    if isinstance(groups,list):
+        for group in groups:
+            if isinstance(group,dict) and isinstance(group.get('name'),str):
+                group_names[group['name']]=group.get('displayName') or group['name']
+                for member in group.get('achievements') or ():
+                    if isinstance(member,str): group_members[member]=group['name']
     for row in rows:
         if not isinstance(row,dict):raise ProviderError('bad_response')
         name,label,hidden=row.get('name'),row.get('displayName'),row.get('hidden')
@@ -66,9 +81,18 @@ def definitions(raw,app):
         description=row.get('description')
         if description is not None and (not isinstance(description,str) or len(description)>20000):raise ProviderError('bad_response')
         seen.add(name)
+        group_id=row.get('group') or row.get('groupName') or row.get('group_id')
+        group_label=row.get('groupDisplayName') or row.get('group_display_name')
+        if isinstance(group_id,dict):
+            group_label=group_id.get('displayName') or group_id.get('name');group_id=group_id.get('name')
+        if group_id is not None and not isinstance(group_id,str): group_id=None
+        if not group_id: group_id=group_members.get(name)
+        if group_id and not group_label: group_label=group_names.get(group_id,group_id)
+        if group_label is not None and not isinstance(group_label,str): group_label=None
         result.append({'api_name':name,'name':label,'description':description,'hidden':bool(hidden),
+            'group_id':group_id,'group_name':group_label,
             'icon_url':icon(row.get('icon'),app),'locked_icon_url':icon(row.get('icongray'),app)})
-    return {'available':True,'total':len(result),'definitions':result,'language':'english'}
+    return {'available':True,'total':len(result),'definitions':result,'language':'english','groups':groups if isinstance(groups,list) else []}
 
 
 class GameAchievementSource:

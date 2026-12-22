@@ -771,14 +771,21 @@ async def achievement_page(work_id: WorkId, db: DB, viewer: Viewer, response: Re
     order = GameAchievement.sort_order.asc().nulls_last() if listed is not None else GameAchievement.global_percentage.desc().nulls_last()
     rows = (await db.execute(query.where(*filters).order_by(order,GameAchievement.id).offset(offset).limit(limit))).all()
     results = []
+    dirty_urls = False
     for row, unlocked in rows:
         observations = [profile[row.api_name] for profile in flags or () if row.api_name in profile]
+        # Normalize legacy records on read so cached rows become usable immediately.
+        from core.game_achievement_source import icon
+        normalized_icon=icon(row.icon_url, row.app_id) or row.icon_url
+        normalized_locked=icon(row.locked_icon_url, row.app_id) or row.locked_icon_url
+        if normalized_icon != row.icon_url: row.icon_url=normalized_icon; dirty_urls=True
+        if normalized_locked != row.locked_icon_url: row.locked_icon_url=normalized_locked; dirty_urls=True
         results.append(AchievementOut.model_validate(row).model_copy(update={
             'unlocked': unlocked is not None, 'steam_unlocked': any(observations) if observations else None,
         }))
     result = AchievementPage(results=results, total=total, offset=offset, limit=limit,
                              steam_app_id=app, achievement_catalogue=catalogue)
-    if approved and catalogue and app:
+    if approved and (dirty_urls or catalogue and app):
         await db.commit()
     return result
 

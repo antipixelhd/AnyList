@@ -197,6 +197,12 @@
   .game-achievement-caption span{transition:opacity 120ms ease-out}
 }
 .game-achievements-columns[hidden],.game-detail-achievement [hidden]{display:none}
+.game-achievement-group{padding:18px 0 0;border-top:1px solid color-mix(in srgb,var(--muted) 30%,transparent);list-style:none}
+.game-achievement-group-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:0 12px 6px}
+.game-achievement-group h3{margin:0;font-size:var(--type-label-size)}
+.game-achievement-group span{color:var(--muted);font-size:var(--type-caption-size)}
+.game-achievement-group>ul{list-style:none;padding:0;margin:0}
+.game-achievement-sentinel{height:1px}
 @media(max-width:800px) { .media-detail .media-social-grid { grid-template-columns:1fr; gap:32px; } .media-detail .media-social-people { order:-1; } }
 .media-detail .lab-person h3,.media-detail .lab-related-card h3,.media-detail .lab-similar-grid h3 { overflow-wrap:anywhere; }
 .media-detail div.lab-person { cursor:default; }

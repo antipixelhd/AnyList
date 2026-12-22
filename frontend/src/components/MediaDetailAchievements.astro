@@ -9,6 +9,7 @@ const {id,publicGame=false}=Astro.props;
   <DetailTabSkeleton label="Loading achievements"/>
   <div class="game-achievements-columns" data-achievement-columns hidden><span>Achievement</span><span>Global unlocks</span></div>
   <ul class="game-detail-achievements" data-achievement-rows></ul>
+  <div class="game-achievement-sentinel" data-achievement-sentinel aria-hidden="true"></div>
   <template data-achievement-row>
     <li class="game-detail-achievement">
       <button class="game-achievement-secret" type="button" aria-label="Reveal secret achievement" hidden>
