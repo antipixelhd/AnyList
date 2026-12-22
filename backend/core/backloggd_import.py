@@ -1,4 +1,5 @@
 """One-time Toolkittd imports into the personal Games list."""
+import asyncio
 import json
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
@@ -6,17 +7,19 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy import select
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import aliased, load_only
 
 from core import catalogue, game_tracking, list_categories
-from core.catalogue_normalize import image, normalize_igdb
+from core.catalogue_normalize import igdb_steam_identities, igdb_version_release, image, normalize_igdb
 from core.catalogue_providers import ProviderError
 from core.game_browse_sources import BASE_FIELDS, GameBrowseSources
 from core.game_release_bundles import original_ids as release_original_ids
 from core.game_source_cache import session_factory
 from core.game_title_match import title_formats
 from core.game_types import candidate_fields, canonical_game, capabilities, igdb_game_class, mobile_only
-from models.catalogue import CatalogueEntity, CatalogueIdentity
+from core.igdb_publication import local_links
+from core.local_authority import backloggd_igdb_lookup
+from models.catalogue import CatalogueEntity, CatalogueIdentity, GameRelease
 from models.games import GameEntry
 from core.tracking_rules import normalize_score
 from schemas_games import GameStatus, Seconds
@@ -85,6 +88,10 @@ def parse_export(data):
 
 
 def status_for(log) -> GameStatus | Literal['retired'] | None:
+    # Toolkittd keeps a default status even when the only action was a like.
+    if log.get('game_liked') is True and all(log.get(flag) is False for flag in (
+            'is_play', 'is_playing', 'is_backlog', 'is_wishlist')):
+        return None
     status = log.get('status')
     source_status = status.strip().lower() if isinstance(status, str) else None
     if source_status == 'retired':
@@ -176,8 +183,11 @@ def result_game(work, status, facts, *, existing=False, source_status=None):
         status=status, existing=existing, source_status=source_status, **facts)
 
 
-def matches_title(title, raw):
-    names = [raw.get('name'), *(name.get('name') for name in raw.get('alternative_names') or [] if isinstance(name, dict))]
+def matches_title(title, name, attributes):
+    # Local aliases can be strings, while IGDB returns name objects.
+    names = [name]
+    for field in ('alternative_names', 'former_names'):
+        names.extend(item.get('name') if isinstance(item, dict) else item for item in attributes.get(field) or [])
     forms = title_formats(title)
     return any(forms & title_formats(name) for name in names)
 
@@ -193,6 +203,64 @@ async def catalogue_works(db, natives):
     return {row.external_id: row for row in rows}
 
 
+async def edition_parents(db, natives, candidates):
+    """Match the edition title, but return only its trackable parent."""
+    if not natives:
+        return {}
+    edition = aliased(CatalogueEntity)
+    rows = await db.execute(select(CatalogueIdentity.external_id, edition.name.label('edition_name'),
+        CatalogueEntity.id, CatalogueEntity.name, CatalogueEntity.image_url, CatalogueEntity.attributes)
+        .select_from(CatalogueIdentity)
+        .join(edition, edition.id == CatalogueIdentity.entity_id)
+        .join(GameRelease, GameRelease.entity_id == edition.id)
+        .join(CatalogueEntity, CatalogueEntity.id == GameRelease.work_id)
+        .where(CatalogueIdentity.namespace == 'igdb.game_version', CatalogueIdentity.external_id.in_(natives),
+               edition.kind == 'release', GameRelease.platform_namespace == 'igdb.version',
+               GameRelease.platform_id == CatalogueIdentity.external_id, CatalogueEntity.kind == 'game'))
+    return {row.external_id: row for row in rows
+            if matches_title(candidates[row.external_id][0], row.edition_name, {})}
+
+
+async def remember_editions(db, editions, works, pending):
+    # Store only provider evidence. Never publish an edition as a game or reparent a release.
+    for start in range(0, len(editions), BATCH_SIZE):
+        await catalogue.write_lock(db)
+        for native, source in editions[start:start + BATCH_SIZE]:
+            work = works.get(pending[native])
+            if not work or not capabilities(work.attributes).independent:
+                continue
+            try:
+                async with db.begin_nested():
+                    version = igdb_version_release(source)
+                    release = await catalogue.upsert_entity(db, version['entity'], 'igdb')
+                    old = await db.get(GameRelease, release.id)
+                    if old and old.work_id != work.id:
+                        raise catalogue.IdentityConflict('Conflicting edition parent')
+                    if not old:
+                        db.add(GameRelease(entity_id=release.id, work_id=work.id,
+                            platform_namespace=version['platform_namespace'], platform_id=version['platform_id']))
+                    await link_parent_app(db, work.id, canonical_game(source))
+            except catalogue.IdentityConflict:
+                del pending[native]
+        await db.commit()
+
+
+async def link_parent_app(db, work_id, root):
+    """Only backfill an unclaimed, unambiguous app directly evidenced on the parent."""
+    apps = {item['external_id'] for item in igdb_steam_identities(root)}
+    if len(apps) != 1:
+        return
+    app = apps.pop()
+    bound = await db.scalar(select(CatalogueIdentity.id).where(CatalogueIdentity.namespace == 'steam.app',
+        (CatalogueIdentity.entity_id == work_id) | (CatalogueIdentity.external_id == app)).limit(1))
+    if bound:
+        return
+    work = await db.get(CatalogueEntity, work_id)
+    if not {'identities', 'steam.app'}.intersection(work.protected_fields or []):
+        await catalogue.bind_identity(db, work_id, 'steam.app', app, 'igdb',
+            {'cross_reference': {'namespace': 'igdb.game', 'external_id': str(root['id'])}})
+
+
 async def resolve_missing(db, natives):
     if not natives:
         return {}
@@ -201,7 +269,8 @@ async def resolve_missing(db, natives):
     for start in range(0, len(natives), BATCH_SIZE):
         batch = natives[start:start + BATCH_SIZE]
         ids = ','.join(batch)
-        rows = await source.igdb('games', f'fields {FIELDS}; where id=({ids}); limit {len(batch)};')
+        with backloggd_igdb_lookup():
+            rows = await source.igdb('games', f'fields {FIELDS}; where id=({ids}); limit {len(batch)};')
         if not isinstance(rows, list) or any(not isinstance(row, dict) or type(row.get('id')) is not int
                 or str(row['id']) not in batch or not row.get('name') for row in rows):
             raise ProviderError('bad_response')
@@ -244,26 +313,44 @@ async def preview(db, user_id, rows):
         else:
             candidates[native] = (title, facts, status)
 
-    works = await catalogue_works(db, candidates.keys() | {native for native, _ in unusable})
-    need_provider = {native for native, (title, _, _) in candidates.items()
-        if native not in works or not matches_title(title, {'name': works[native].name})
+    links = await asyncio.to_thread(local_links, list(candidates))
+    for native, (_, parent) in links.items():
+        if not parent:
+            summary.ignore(candidates.pop(native)[0], 'Unavailable as a standalone AnyList game')
+    works = await catalogue_works(db, candidates.keys() | {native for native, _ in unusable}
+        | {parent for _, parent in links.values() if parent})
+    unresolved = {native for native, (title, _, _) in candidates.items()
+        if native not in works or not matches_title(title, works[native].name, works[native].attributes or {})
         or capabilities(works[native].attributes).game_class == 'unknown'}
+    for native, (name, parent) in links.items():
+        if not parent:
+            continue
+        if parent in works and matches_title(candidates[native][0], name, {}):
+            works[native] = works[parent]
+            unresolved.discard(native)
+        else:
+            unresolved.add(native)
+    parents = await edition_parents(db, unresolved - links.keys(), candidates)
+    works.update(parents)
+    unresolved.difference_update(parents)
     # Release the read connection while waiting for provider admission.
-    if need_provider:
+    raw = {}
+    if unresolved:
         await db.commit()
-    raw = await resolve_missing(db, sorted(need_provider))
+        raw = await resolve_missing(db, sorted(unresolved))
     pending = {}
     publication = {}
     for native, (title, _, _) in candidates.items():
-        if native not in need_provider:
+        if native not in unresolved:
             pending[native] = native
             continue
         source = raw.get(native)
-        if not source or not matches_title(title, source):
+        if not source or not matches_title(title, source.get('name'), source):
             summary.ignore(title, 'No matching catalogue game')
             continue
         root = canonical_game(source)
-        if not root or not capabilities({'game_class': igdb_game_class(root)}).independent or mobile_only(source):
+        if (not root or not capabilities({'game_class': igdb_game_class(source)}).independent
+                or not capabilities({'game_class': igdb_game_class(root)}).independent or mobile_only(source)):
             summary.ignore(title, 'Unavailable as a standalone AnyList game', image(source.get('cover')))
             continue
         root_native = str(root['id'])
@@ -295,10 +382,23 @@ async def preview(db, user_id, rows):
                 continue
         await db.commit()
 
-    roots_to_check = roots | {native for native, _ in unusable}
-    existing = await existing_entries(db, user_id, {works[native].id for native in roots_to_check & works.keys()})
+    editions = [(native, raw[native]) for native in pending if native in raw and raw[native].get('version_parent')]
+    await remember_editions(db, editions, works, pending)
+    for native, _ in editions:
+        if native not in pending:
+            summary.ignore(candidates[native][0], 'Conflicting catalogue identities')
     releases = await release_original_ids(db, {works[native].id for native in roots & works.keys()
         if capabilities(works[native].attributes).game_class == 'bundle'})
+    if releases:
+        originals = {row.id: row for row in await db.execute(select(CatalogueEntity.id,
+            CatalogueEntity.name, CatalogueEntity.image_url, CatalogueEntity.attributes)
+            .where(CatalogueEntity.kind == 'game', CatalogueEntity.id.in_(releases.values())))}
+        for native in roots & works.keys():
+            original = releases.get(works[native].id)
+            if original in originals:
+                works[native] = originals[original]
+    roots_to_check = roots | {native for native, _ in unusable}
+    existing = await existing_entries(db, user_id, {works[native].id for native in roots_to_check & works.keys()})
     for native, title in unusable:
         work = works.get(native)
         if work is None or work.id not in existing:
@@ -317,7 +417,7 @@ async def preview(db, user_id, rows):
             summary.ignore(title, 'Unavailable as a standalone AnyList game', work.image_url)
         else:
             entry = existing.get(work.id)
-            if entry is None and work.id in releases:
+            if work.id in releases:
                 summary.ignore(title, 'Track the original game for this release', work.image_url)
                 continue
             additions = missing_facts(facts, entry)
@@ -359,7 +459,7 @@ async def apply(db, user_id, games):
             summary.ignore(work.name if work else f'Game #{game.work_id}', 'Game is no longer available')
             continue
         entry = existing.get(work.id)
-        if entry is None and work.id in releases:
+        if work.id in releases:
             summary.ignore(work.name, 'Track the original game for this release', work.image_url)
             continue
         if entry is None and game.existing:

@@ -1,0 +1,95 @@
+--- a/sync.py
++++ b/sync.py
+@@ -6,7 +6,10 @@
+          f"COPY ({select_sql}) TO STDOUT"],
+         stdout=subprocess.PIPE,
+     )
+-    # Stream COPY in bounded blocks. EOF before COMMIT rolls back this stage.
++    # Finish COPY before publication. Keep the temporary stage across short
++    # entity transactions. A failed stage replays from the unchanged cursor.
++    entities = table == "catalogue_entities"
++    lifetime = "PRESERVE ROWS" if entities else "DROP"
+     with dump, dump.stdout, subprocess.Popen(
+         ["docker", "exec", "-i", PROD_CONTAINER, "sh", "-ec",
+          'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -q'],
+@@ -15,7 +18,7 @@
+         with load.stdin as pipe:
+             pipe.write((
+                 f"BEGIN;\n"
+-                f"CREATE TEMP TABLE _stage (LIKE {table}) ON COMMIT DROP;\n"
++                f"CREATE TEMP TABLE _stage (LIKE {table}) ON COMMIT {lifetime};\n"
+                 f"COPY _stage ({col_list}) FROM STDIN;\n"
+             ).encode())
+             row_count = 0
+@@ -29,28 +32,39 @@
+                 # The shared IDs and their allocator must become visible together.
+                 # Snapshots omit id and already use the production default.
+                 explicit = "id" in cols and table != "catalogue_metadata_snapshots"
+-                if explicit:
+-                    pipe.write(f"LOCK TABLE public.{table} IN SHARE ROW EXCLUSIVE MODE;\n".encode())
+-                pipe.write(f"{merge_sql}\n".encode())
+-                if explicit:
+-                    pipe.write(f"""
+-                        DO $$
+-                        DECLARE
+-                            seq regclass := pg_get_serial_sequence('public.{table}', 'id');
+-                            high bigint;
+-                            allocated bigint;
+-                            called boolean;
+-                        BEGIN
+-                            IF seq IS NOT NULL THEN
+-                                SELECT max(id) INTO high FROM public.{table};
+-                                EXECUTE format('SELECT last_value, is_called FROM %s', seq)
+-                                    INTO allocated, called;
+-                                IF high > allocated OR (high = allocated AND NOT called) THEN
+-                                    EXECUTE format('ALTER SEQUENCE %s RESTART WITH %s', seq, high + 1);
++                if entities:
++                    pipe.write(b"ALTER TABLE _stage ADD COLUMN _ordinal bigserial PRIMARY KEY; COMMIT; BEGIN;\n")
++                size = 128 if entities else row_count
++                for start in range(0, row_count, size):
++                    statement = merge_sql
++                    if entities:
++                        if start:
++                            pipe.write(b"COMMIT; BEGIN;\n")
++                        statement = merge_sql.replace("FROM _stage ", (
++                            f"FROM _stage WHERE _ordinal BETWEEN {start + 1} AND {start + size} "
++                        ))
++                    if explicit:
++                        pipe.write(f"LOCK TABLE public.{table} IN SHARE ROW EXCLUSIVE MODE;\n".encode())
++                    pipe.write(f"{statement}\n".encode())
++                    if explicit:
++                        pipe.write(f"""
++                            DO $$
++                            DECLARE
++                                seq regclass := pg_get_serial_sequence('public.{table}', 'id');
++                                high bigint;
++                                allocated bigint;
++                                called boolean;
++                            BEGIN
++                                IF seq IS NOT NULL THEN
++                                    SELECT max(id) INTO high FROM public.{table};
++                                    EXECUTE format('SELECT last_value, is_called FROM %s', seq)
++                                        INTO allocated, called;
++                                    IF high > allocated OR (high = allocated AND NOT called) THEN
++                                        EXECUTE format('ALTER SEQUENCE %s RESTART WITH %s', seq, high + 1);
++                                    END IF;
+                                 END IF;
+-                            END IF;
+-                        END $$;
+-                    """.encode())
++                            END $$;
++                        """.encode())
+             pipe.write(b"COMMIT;\n")
+         if load.wait():
+             raise RuntimeError(f"production merge failed for {table}")
+@@ -68,7 +82,9 @@
+         f"WHERE updated_at > '{state['entities_updated_at']}'::timestamp OR id > {state['entities_max_id']} "
+         f"ORDER BY updated_at ASC, id ASC LIMIT {BATCH_LIMIT}",
+         f"INSERT INTO catalogue_entities ({', '.join(cols)}) SELECT {', '.join(cols)} FROM _stage "
+-        f"ON CONFLICT (id) DO UPDATE SET {upd};",
++        f"ON CONFLICT (id) DO UPDATE SET {upd} "
++        f"WHERE catalogue_entities.kind = EXCLUDED.kind "
++        f"AND catalogue_entities.updated_at < EXCLUDED.updated_at;",
+         cols,
+     )
+     totals["catalogue_entities"] = n_ent

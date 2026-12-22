@@ -2,7 +2,10 @@
 
 import json
 import re
+import sqlite3
 from collections import defaultdict
+from contextlib import closing
+from pathlib import Path
 
 from core.catalogue_normalize import game_artwork, steam_app
 from core.game_types import INDEPENDENT, mobile_only
@@ -11,6 +14,26 @@ ART = ("artworks", "screenshots")
 STEAM = "external_games"
 IMAGE = re.compile(r"[A-Za-z0-9]{1,40}")
 APP = re.compile(r"[1-9][0-9]{0,19}")
+
+
+INDEX = Path('/run/anylist/igdb-links.sqlite3')
+
+
+def local_links(natives):
+    """Public version parents and non-standalone IDs, keyed by IGDB ID."""
+    if not INDEX.is_file():
+        return {}
+    found = {}
+    try:
+        with closing(sqlite3.connect(INDEX.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+            for start in range(0, len(natives), 500):
+                batch = natives[start:start + 500]
+                marks = ','.join('?' for _ in batch)
+                for native, name, parent in db.execute(f'SELECT id,name,parent FROM links WHERE id IN ({marks})', batch):
+                    found[str(native)] = (name, str(parent) if parent else None)
+    except sqlite3.Error:
+        return {}
+    return found
 
 
 def index_capture(state, capture, signature):
