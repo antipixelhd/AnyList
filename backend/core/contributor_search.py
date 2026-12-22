@@ -234,7 +234,9 @@ def ranked_results(groups, term, *, people=False, people_pending=False):
         # A local typo recovery cannot make a verified exact name a fallback.
         if exact:
             ordered = [(key, matches) for key, matches in ordered
-                       if key in exact or any(not row.get('_typo_similarity') for _, row in matches)]
+                       if key in exact or any(not row.get('_typo_similarity') or
+                           (' ' in query and row['_typo_similarity'] >= .85)
+                           for _, row in matches)]
         primary = set()
         for key, matches in ordered:
             popularity = max((row['_popularity'] for _, row in matches if row.get('_popularity') is not None),

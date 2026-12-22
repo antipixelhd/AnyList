@@ -741,7 +741,8 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
         titles=[Media(title=title,media_type=MediaType.movie,release_date='2099-01-01',tmdb_data={'vote_count':500})
                 for title in ('Dig','Digger','The Dig','Avengers: Doomsday')]
         self.db.add_all(titles);await self.db.commit()
-        for term,expected in [('dig',['Dig','Digger','The Dig']),('doomsday',['Avengers: Doomsday'])]:
+        # An article-normalized exact match outranks a longer prefix.
+        for term,expected in [('dig',['Dig','The Dig','Digger']),('doomsday',['Avengers: Doomsday'])]:
             response=await self.client.get('/tracking/browse',params={'q':term})
             self.assertEqual(response.status_code,200,response.text)
             self.assertEqual([row['title'] for row in response.json()['results']],expected)

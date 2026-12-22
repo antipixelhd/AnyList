@@ -378,6 +378,15 @@ def title_vote_count(item: dict) -> int:
     return int(votes or 0)
 
 
+def alternate_numerals(term: str) -> str:
+    """Return one equivalent numbered title for indexed and provider lookups."""
+    roman = {str(value): key.upper() for key, value in _ROMAN_NUMERALS.items()}
+    tokens = re.findall(r'[^\W_]+', term)
+    converted = [str(_ROMAN_NUMERALS.get(token.casefold(), roman.get(token, token)))
+                 for token in tokens]
+    return ' '.join(converted) if converted != tokens else ''
+
+
 def fuzzy_remote_terms(term: str) -> list[str]:
     """Return a small, conservative set of useful typo corrections for TMDB.
 
@@ -396,15 +405,8 @@ def fuzzy_remote_terms(term: str) -> list[str]:
 
     # Providers frequently index sequel numbers in a different notation. Keep
     # this to one alternate spelling and retain the original word order.
-    roman = {value: key.upper() for key, value in _ROMAN_NUMERALS.items()}
-    arabic = {str(value): key.upper() for key, value in _ROMAN_NUMERALS.items()}
-    numeral_tokens = re.findall(r'[^\W_]+', original)
-    if any(token.casefold() in _ROMAN_NUMERALS or token.isdecimal() for token in numeral_tokens):
-        converted = []
-        for token in numeral_tokens:
-            key = token.casefold()
-            converted.append(roman.get(key, arabic.get(key, token)))
-        add(' '.join(converted))
+    if alternate := alternate_numerals(original):
+        add(alternate)
     # Correct one repeated run at a time: “Thee Odyssey” should produce
     # “The Odyssey”, not also strip the legitimate double-s in “Odyssey”.
     for match in re.finditer(r"(.)\1+", term, flags=re.IGNORECASE):

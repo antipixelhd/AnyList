@@ -98,7 +98,6 @@ async def indexed_names(db, term, kind, domain, *, preview=False):
             pattern='%'+pattern+'%', members=[str(i) for i in members]))).all()
 
     def retain(batch):
-        query = normalized(term)
         return [SimpleNamespace(**row._mapping,
                     typo_similarity=SequenceMatcher(None, search_normalize(term), search_normalize(row.name)).ratio())
                 for row in batch if matches_partial(term,row.search_text)]
@@ -109,6 +108,16 @@ async def indexed_names(db, term, kind, domain, *, preview=False):
             trimmed = term.rstrip('.')
             if trimmed != term and len(trimmed) >= 2:
                 rows = await lookup(trimmed, 'literal')
+        # A common first name alone can fill the entire stem window.
+        # Include the surname prefix even when another person matches literally.
+        given, _, surname = term.rpartition(' ')
+        if (given and len(surname) >= 5 and kind != 'studio'
+                and (not rows or any(row.kind == 'person' for row in rows))):
+            seen = {row.entity_id for row in rows}
+            nearby = await lookup(given + ' ' + surname[:3], 'stem')
+            rows.extend(row for row in retain(nearby)
+                        if row.entity_id not in seen and row.kind == 'person'
+                        and matches_partial(term, row.name))
         if rows or len(term) < 3:
             return rows
         fuzzy = len(term) >= 5 and normalized(term)
