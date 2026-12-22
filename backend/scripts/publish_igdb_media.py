@@ -14,6 +14,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.dialects.postgresql import insert
 
 from core import catalogue
+from core.game_edition_publication import edition_links, publish_editions
+from core.game_types import EDITION_FIELDS
 from core.igdb_publication import Evidence, index_capture, publication
 from db import AsyncSessionLocal
 from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I
@@ -137,6 +139,24 @@ async def run(state, capture, inbox, args):
     async with AsyncSessionLocal() as db:
         if await db.scalar(text("select current_database()")) != "anylist_preview_beta":
             raise ValueError("Wrong database")
+    if args.editions:
+        # Revisit existing independent works without advancing gallery/identity cursors.
+        async with AsyncSessionLocal() as db:
+            ids = list(await db.scalars(select(I.external_id).join(E, E.id == I.entity_id).where(
+                I.namespace == 'igdb.game', E.kind == 'game',
+                E.attributes['game_class'].astext.in_(tuple(EDITION_FIELDS.values())))))
+        stats = Counter()
+        for start in range(0, len(ids), SIZE):
+            inbox.execute('BEGIN')
+            try:
+                links = edition_links(capture, inbox, map(int, ids[start:start + SIZE]), children_only=True)
+            finally:
+                inbox.rollback()
+            async with AsyncSessionLocal() as db, db.begin():
+                stats.update(await publish_editions(db, links, args.apply))
+            await asyncio.sleep(.025)
+        print(dict(stats), flush=True)
+        return
     index_capture(state, capture, str(CAPTURE.stat().st_mtime_ns))
     if args.apply and not cursor(state, "started"):
         save(
@@ -159,10 +179,12 @@ async def run(state, capture, inbox, args):
                 "SELECT facts FROM games WHERE id=?", (gid,)
             ).fetchone()
             inputs[str(gid)] = evidence.project(gid, json.loads(row[0]) if row else {})
+        links = edition_links(capture, inbox, ids)
         for attempt in range(3):
             try:
                 async with AsyncSessionLocal() as db, db.begin():
                     stats.update(await publish(db, inputs, args.apply))
+                    stats.update(await publish_editions(db, links, args.apply))
                 break
             except DBAPIError as exc:
                 if (
@@ -231,6 +253,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--tracked", action="store_true")
+    parser.add_argument("--editions", action="store_true", help="Backfill edition links only")
     parser.add_argument("--seconds", default=25, type=int)
     args = parser.parse_args()
     with (

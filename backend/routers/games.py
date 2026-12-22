@@ -739,7 +739,8 @@ async def achievement_page(work_id: WorkId, db: DB, viewer: Viewer, response: Re
                             offset: Annotated[int, Query(ge=0)] = 0,
                             limit: Annotated[int, Query(ge=1, le=200)] = 50,
                             include_store: bool = False,
-                            sort: Literal['default', 'global'] = 'default') -> AchievementPage:
+                            sort: Literal['default', 'global'] = 'default',
+                            grouped: bool | None = None) -> AchievementPage:
     work, approved = await visible_game(db, work_id, viewer, response)
     from core.game_edition_sources import steam_store
     from core.game_ratings import app_id
@@ -760,24 +761,38 @@ async def achievement_page(work_id: WorkId, db: DB, viewer: Viewer, response: Re
     else:
         query = select(GameAchievement, literal(None))
     listed = await db.scalar(select(GameEntry.work_id).where(
-        GameEntry.user_id==viewer.id, GameEntry.work_id==work_id)) if approved and sort == 'default' else None
-    count = select(func.count()).select_from(GameAchievement).where(*filters)
-    if approved and app and include_store and sort == 'global':
+        GameEntry.user_id==viewer.id, GameEntry.work_id==work_id)) if approved and sort == 'default' and grouped is None else None
+    flags = None
+    if approved and app and include_store and (sort == 'global' or grouped is not None):
         from core.steam_cache import player_achievement_flags
-        count = count.add_columns(player_achievement_flags(viewer.id, app))
-        total, flags = (await db.execute(count)).one()
-    else:
-        total, flags = await db.scalar(count), None
-    order = GameAchievement.sort_order.asc().nulls_last() if listed is not None else GameAchievement.global_percentage.desc().nulls_last()
-    rows = (await db.execute(query.where(*filters).order_by(order,GameAchievement.id).offset(offset).limit(limit))).all()
+        flags = await db.scalar(select(player_achievement_flags(viewer.id, app)))
+    position = func.coalesce(GameAchievement.group_order, 0)
+    counts = (await db.execute(select(position, func.min(GameAchievement.group_id),
+        func.min(GameAchievement.group_name), func.count()).where(*filters)
+        .group_by(position).order_by(position))).all()
+    total = sum(row[3] for row in counts)
+    groups = []
+    if any(rank > 0 for rank, *_ in counts):
+        groups = [dict(id=key if rank else 'base', name=name if rank else 'Base Game', order=rank, total=size)
+                  for rank, key, name, size in counts]
+    # Preserve the editor's schema ordering when it omits the view parameter.
+    order = [GameAchievement.sort_order.asc().nulls_last() if listed is not None
+             else GameAchievement.global_percentage.desc().nulls_last(), GameAchievement.id]
+    if grouped and groups:
+        order.insert(0, position)
+    rows = (await db.execute(query.where(*filters).order_by(*order).offset(offset).limit(limit))).all()
+    from core.game_achievement_source import icon
     results = []
     for row, unlocked in rows:
         observations = [profile[row.api_name] for profile in flags or () if row.api_name in profile]
         results.append(AchievementOut.model_validate(row).model_copy(update={
+            'icon_url': icon(row.icon_url, row.app_id), 'locked_icon_url': icon(row.locked_icon_url, row.app_id),
+            **({'group_id': 'base', 'group_name': 'Base Game', 'group_order': 0}
+               if groups and not row.group_order else {}),
             'unlocked': unlocked is not None, 'steam_unlocked': any(observations) if observations else None,
         }))
     result = AchievementPage(results=results, total=total, offset=offset, limit=limit,
-                             steam_app_id=app, achievement_catalogue=catalogue)
+                             steam_app_id=app, achievement_catalogue=catalogue, has_groups=bool(groups), groups=groups)
     if approved and catalogue and app:
         await db.commit()
     return result

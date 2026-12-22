@@ -1,5 +1,6 @@
 """Steam catalogue facts only: no player profile, account linking or imports."""
 import asyncio
+import json
 import math
 import re
 from urllib.parse import urlsplit,urlunsplit
@@ -37,9 +38,15 @@ def icon(value,app):
     try:url=urlsplit(value);port=url.port
     except ValueError:return None
     if (url.scheme not in {'http','https'} or url.username or url.password or port or url.query or url.fragment
-        or not (url.hostname and (url.hostname.endswith('.steamstatic.com') or url.hostname in {'steamcdn-a.akamaihd.net','steamcommunity-a.akamaihd.net'}))
-        or not url.path.startswith(f'/steamcommunity/public/images/apps/{app}/')):return None
-    return urlunsplit(('https',url.netloc,url.path,'',''))
+        or not (url.hostname and (url.hostname.endswith('.steamstatic.com') or url.hostname in {'steamcdn-a.akamaihd.net','steamcommunity-a.akamaihd.net'}))):return None
+    legacy=f'/steamcommunity/public/images/apps/{app}/'
+    current=f'/community_assets/images/apps/{app}/'
+    if url.path.startswith(legacy):
+        path=current+url.path[len(legacy):]
+    elif url.hostname.endswith('.steamstatic.com') and url.path.startswith(current):
+        path=url.path
+    else:return None
+    return urlunsplit(('https','shared.fastly.steamstatic.com',path,'',''))
 
 
 def definitions(raw,app):
@@ -71,6 +78,52 @@ def definitions(raw,app):
     return {'available':True,'total':len(result),'definitions':result,'language':'english'}
 
 
+def community_groups(body, app):
+    """Read only the public schema query, never player data from Steam SSR."""
+    try:
+        script = re.search(rb'<script\b[^>]*\bid="valve-ssr-data"[^>]*>(.*?)</script>', body, re.S)
+        if not script:
+            raise ValueError
+        context = json.loads(script[1])['renderContext']
+        queries = json.loads(context['queryData'])['queries']
+        data = next(q['state']['data'] for q in queries
+                    if q.get('queryKey') == ['achievements', int(app), 'schema_v2'])
+        groups = data['groups']
+        if data['appid'] != int(app) or not isinstance(groups, list) or not groups:
+            raise ValueError
+        result, seen, members = [], set(), set()
+        # Steam frequently sets order=0 for every DLC. Stable sort preserves
+        # the release sequence of those groups in the Community response.
+        for group in sorted(groups, key=lambda g: g.get('order', 0)):
+            if group.get('archived') or group.get('developeronly') or not group.get('ispublic', True):
+                continue
+            key = group['id']
+            if type(key) is not int or key < 0 or key in seen:
+                raise ValueError
+            seen.add(key)
+            if key == 0:
+                continue
+            name = group['name'].strip()
+            if not 1 <= len(name) <= 500 or not isinstance(group['achievements'], list):
+                raise ValueError
+            names = []
+            for item in group['achievements']:
+                if item.get('archived'):
+                    continue
+                api = item['api_name']
+                if not isinstance(api, str) or not 1 <= len(api) <= 200 or api in members:
+                    raise ValueError
+                members.add(api)
+                names.append(api)
+            if names:
+                result.append({'id': str(key), 'name': name, 'order': len(result)+1, 'members': names})
+        if 0 not in seen:
+            raise ValueError
+        return {'groups': result}
+    except (ValueError, KeyError, AttributeError, TypeError, StopIteration, RecursionError):
+        raise ProviderError('bad_response') from None
+
+
 class GameAchievementSource:
     def __init__(self,factory=None,*,http=None,key=None):
         self.http=http or ProviderHTTP(session_factory=factory)
@@ -78,6 +131,10 @@ class GameAchievementSource:
 
     async def fetch(self,app,part,stamp):
         native_app(app)
+        if part=='groups':
+            body = await self.http.request('steam', 'GET', f'https://steamcommunity.com/achievements/{app}',
+                                           params={'l': 'english'}, raw_body=True, attempts=1)
+            return await asyncio.to_thread(community_groups, body, app)
         if part=='globals':
             raw=await self.http.request('steam','GET',BASE+'GetGlobalAchievementPercentagesForApp/v2/',
                 params={'gameid':app,'format':'json'})

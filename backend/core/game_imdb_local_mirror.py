@@ -52,7 +52,7 @@ log = logging.getLogger(__name__)
 COMPACT_FIELDS = (
     'id', 'name', 'slug', 'alternative_names', 'first_release_date', 'release_dates',
     'game_type', 'version_parent', 'parent_game', 'websites', 'external_games',
-    'involved_companies', 'platforms', 'ports', 'genres', 'cover', 'remakes', 'remasters', 'themes',
+    'involved_companies', 'platforms', 'ports', 'genres', 'cover', 'remakes', 'remasters', 'expanded_games', 'themes',
 )
 ANNUAL_RE = re.compile(r'(.+?)\s+(?:\(([0-9]{4})\)|([0-9]{4}))\Z')
 EPISODE_RE = re.compile(r'^(.*?)(?::\s*|\s+[-–—]\s+)(episode\s+(?:[0-9]+|[a-z]+))\s*\Z', re.IGNORECASE)

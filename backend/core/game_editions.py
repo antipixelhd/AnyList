@@ -1,17 +1,18 @@
 """Optional, cached edition associations; identities and private tracking stay separate."""
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import Integer, and_, case, column, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
+from sqlalchemy.orm import aliased
 
 from core import catalogue
 from core.catalogue_normalize import entity, image
 from core.catalogue_providers import CatalogueProviders, ProviderHTTP, ProviderError
 from core.game_source_cache import GameSourceCache, SCHEMA_VERSION
-from core.game_types import igdb_game_class, mobile_only
+from core.game_types import EDITION_FIELDS as KINDS, MOBILE_NAMES, MOBILE_PLATFORMS, igdb_game_class, mobile_only
 from core.game_release_dates import game_release
 from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueRelationship, MetadataSnapshot
 
-KINDS={'expanded_games':'expanded_game','remasters':'remaster','remakes':'remake'}
 FIELDS='id,name,first_release_date,game_type.type,version_parent,parent_game.id,platforms.id,cover.url'
 QUERY_FIELDS='id,name,first_release_date,'+','.join(f'{field}.{part}' for field in KINDS for part in FIELDS.split(','))
 
@@ -56,6 +57,57 @@ def observed_edition_rows(native, stamp):
         MetadataSnapshot.error_code.is_(None))
 
 
+def local_edition_cards(native, *bindings):
+    """Correlate to the original work. Both overview and standalone reads use this projection."""
+    edge = aliased(CatalogueRelationship)
+    child = aliased(CatalogueEntity)
+    attrs = child.attributes
+    kind = attrs['game_class'].astext
+    parent = func.coalesce(attrs['igdb_parent_game'].astext,
+                           attrs['igdb_edition_sources']['parent_igdb_id'].astext)
+    base_day = func.coalesce(CatalogueEntity.attributes['igdb_first_release_day'].astext,
+                             edge.attributes['original_day'].astext, CatalogueEntity.attributes['release_date'].astext)
+    day = func.coalesce(attrs['igdb_first_release_day'].astext, edge.attributes['edition_day'].astext, attrs['release_date'].astext)
+    # Historical rows may predate the materialized mobile-only flag.
+    platforms = attrs['platforms']
+    items = func.jsonb_array_elements(case((func.jsonb_typeof(platforms) == 'array', platforms),
+                                           else_=func.jsonb_build_array())).table_valued(column('value', JSONB))
+    platform = items.c.value
+    phone = or_(func.replace(func.coalesce(platform['id'].astext, ''), 'igdb.platform:', '').in_(sorted(MOBILE_PLATFORMS)),
+                func.lower(func.coalesce(platform['name'].astext, '')).in_(sorted(MOBILE_NAMES)))
+    phones_only = select(func.bool_and(phone)).select_from(items).correlate(child).scalar_subquery()
+    exact = r'^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+    # Older captures can contain both a typed relationship and a cached version.
+    # An explicit parent takes precedence over contradictory legacy edges.
+    other = aliased(CatalogueRelationship)
+    conflict = select(other.id).where(
+        other.provider == 'igdb', other.source_id == child.id,
+        other.target_id != CatalogueEntity.id,
+        other.attributes['source_active'].astext.is_distinct_from('false'),
+        or_(other.relation == kind, and_(other.relation == 'version',
+            other.attributes['edition_type'].astext == kind)),
+    ).correlate(child, CatalogueEntity).exists()
+    rows = select(child.id, child.name, child.image_url,
+                  func.left(day, 4).cast(Integer).label('year')).select_from(edge).join(
+        child, child.id == edge.source_id).where(
+        edge.target_id == CatalogueEntity.id, edge.provider == 'igdb',
+        edge.relation.in_(('version', 'remake', 'remaster')),
+        edge.attributes['source_active'].astext.is_distinct_from('false'),
+        or_(edge.relation == kind, and_(edge.relation == 'version',
+            func.coalesce(edge.attributes['edition_type'].astext, kind) == kind)),
+        child.kind == 'game', child.id != CatalogueEntity.id, kind.in_(tuple(KINDS.values())),
+        attrs['mobile_only'].astext.is_distinct_from('true'), phones_only.is_not(True),
+        attrs['version_parent'].astext.is_(None),
+        or_(parent == native, and_(parent.is_(None), ~conflict)),
+        base_day.op('~')(exact), day.op('~')(exact), day > base_day,
+        day <= func.to_char(func.timezone('UTC', func.now()), 'YYYY-MM-DD'),
+    ).distinct(child.id).order_by(child.id, edge.attributes['edition_day'].astext.desc().nulls_last(),
+                                  edge.id).correlate(CatalogueEntity, *bindings).subquery()
+    card = func.jsonb_build_object('id', rows.c.id, 'title', rows.c.name,
+                                   'poster', rows.c.image_url, 'year', rows.c.year)
+    return select(func.jsonb_agg(aggregate_order_by(card, rows.c.year.desc(), rows.c.id))).scalar_subquery()
+
+
 class GameEditions:
     def __init__(self,sessions,providers=None):
         self.sessions=sessions
@@ -71,29 +123,9 @@ class GameEditions:
             if is_local('igdb'):
                 if not work or not native:
                     return {'editions':[],'status':{'state':'ready'}}
-                base_date = str((work.attributes or {}).get('release_date') or '')[:10]
-                rows = (await db.execute(
-                    select(CatalogueEntity.id, CatalogueEntity.name, CatalogueEntity.image_url, CatalogueEntity.attributes)
-                    .join(CatalogueRelationship, CatalogueRelationship.source_id == CatalogueEntity.id)
-                    .where(CatalogueRelationship.target_id == work_id,
-                           CatalogueRelationship.provider == 'igdb',
-                           CatalogueRelationship.relation == 'version',
-                           CatalogueRelationship.attributes['source_active'].astext.is_distinct_from('false'),
-                           CatalogueEntity.kind == 'game',
-                           CatalogueEntity.id != work_id)
-                )).all()
-                editions = []
-                for cid, title, poster, attrs in rows:
-                    attrs = attrs or {}
-                    if attrs.get('game_class') not in ('expanded_game', 'remaster', 'remake') or mobile_only(attrs):
-                        continue
-                    rel_date = str(attrs.get('release_date') or '')[:10]
-                    if base_date and rel_date and rel_date <= base_date:
-                        continue
-                    year = int(rel_date[:4]) if len(rel_date) >= 4 and rel_date[:4].isdigit() else None
-                    editions.append({'id': cid, 'title': title, 'poster': poster, 'year': year})
-                editions.sort(key=lambda r: (-(r['year'] or 0), r['id']))
-                return {'editions': editions, 'status': {'state': 'ready'}}
+                editions = await db.scalar(select(local_edition_cards(native)).select_from(
+                    CatalogueEntity).where(CatalogueEntity.id == work_id))
+                return {'editions': editions or [], 'status': {'state': 'ready'}}
         if not native:return {'editions':[],'status':{'state':'ready'}}
         async def load():
             rows=await self.providers.igdb('games',f'fields {QUERY_FIELDS}; where id={int(native)}; limit 1;')

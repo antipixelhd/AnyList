@@ -421,7 +421,7 @@ def igdb_version_release(version):
 
 def normalize_igdb(raw):
     from core.game_content import erotic_game
-    from core.game_release_dates import game_release, release
+    from core.game_release_dates import game_release, release, timestamp_day
     from core.game_store_source import igdb_age_ratings
     from core.game_types import igdb_game_class, platform_group, game_platforms, mobile_only
     doc = document(
@@ -460,6 +460,13 @@ def normalize_igdb(raw):
             },
         )
     )
+    first_day = timestamp_day(raw.get('first_release_date'))
+    if first_day:
+        doc['work']['attributes']['igdb_first_release_day'] = first_day.isoformat()
+    parent = raw.get('parent_game')
+    parent_id = parent.get('id') if isinstance(parent, dict) else parent
+    if igdb_game_class(raw) in ('remake', 'remaster', 'expanded_game') and type(parent_id) is int:
+        doc['work']['attributes']['igdb_parent_game'] = str(parent_id)
     doc['work']['identities'].extend(igdb_steam_identities(raw))
     for p in raw.get("involved_companies") or []:
         c = p.get("company")
@@ -520,6 +527,7 @@ def normalize_igdb(raw):
         ("standalone_expansions", "standalone_expansion"),
         ("remakes", "remake"),
         ("remasters", "remaster"),
+        ("expanded_games", "version"),
         ("ports", "port"),
         ("similar_games", "recommendation"),
     ]:
@@ -529,6 +537,13 @@ def normalize_igdb(raw):
             if mobile_only(r):
                 continue
             parent = r.get("version_parent")
+            if rel in ('remake', 'remaster', 'version'):
+                linked = r.get('parent_game')
+                linked = linked.get('id') if isinstance(linked, dict) else linked
+                if parent or (linked and linked != raw['id']):
+                    continue
+                if rel == 'version' and igdb_game_class(r) != 'expanded_game':
+                    continue
             target = (
                 entity(
                     "game",
@@ -542,6 +557,8 @@ def normalize_igdb(raw):
                 if parent
                 else entity("game", "igdb.game", r, description=r.get('summary'),artwork=r.get('cover'), attributes={
                     **game_release(r),
+                    **({'igdb_first_release_day': first.isoformat()}
+                       if (first := timestamp_day(r.get('first_release_date'))) else {}),
                     **({'game_class': igdb_game_class(r)} if r.get('game_type') is not None else {})})
             )
             if parent:
@@ -551,6 +568,8 @@ def normalize_igdb(raw):
                     "target": target,
                     "relation": rel,
                     "reverse": rel != "recommendation",
+                    **({'attributes': {'edition_type': 'expanded_game', 'source_active': True}}
+                       if rel == 'version' else {}),
                 }
             )
     for r in raw.get("collections") or []:
@@ -563,6 +582,12 @@ def normalize_igdb(raw):
             )
     parent = raw.get("parent_game")
     relation = {kind:kind for kind in ('dlc','expansion','update','episode','standalone_expansion','remake','remaster','port')}.get(igdb_game_class(raw))
+    if (isinstance(parent, dict) and parent.get('name') and not raw.get('version_parent')
+            and igdb_game_class(raw) == 'expanded_game' and not mobile_only(raw)):
+        doc['relationships'].append({
+            'target': entity('game', 'igdb.game', parent, attributes={'game_class': igdb_game_class(parent)}),
+            'relation': 'version', 'attributes': {'edition_type': 'expanded_game', 'source_active': True},
+        })
     if isinstance(parent, dict) and relation:
         doc["relationships"].append(
             {"target": entity("game", "igdb.game", parent, attributes={

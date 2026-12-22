@@ -1,3 +1,4 @@
+import {achievementView} from './achievement-view';
 import {editorStore,type EditorTitle} from './editor-store';
 import {watchAchievementCatalogue,type AchievementCatalogue,type AchievementCatalogueResponse} from './game-achievement-catalogue';
 import {gameProgress} from './game-progress';
@@ -7,6 +8,7 @@ import {beginDetailTabLoading} from './detail-tab-loading';
 type AchievementRow = {
   id:number; app_id:string; api_name:string; name:string; description:string|null;
   icon_url:string|null; locked_icon_url:string|null; hidden:boolean;
+  group_id:string|null; group_name:string|null;
   global_percentage:number|null; unlocked:boolean; steam_unlocked:boolean|null;
 };
 
@@ -21,6 +23,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   const columns=host.querySelector<HTMLElement>('[data-achievement-columns]')!;
   const template=host.querySelector<HTMLTemplateElement>('[data-achievement-row]')!;
   const more=host.querySelector<HTMLButtonElement>('[data-achievement-more]')!;
+  const sentinel=host.querySelector<HTMLElement>('[data-achievement-sentinel]')!;
   const publicGame=root.hasAttribute('data-public-game');
   let title=publicGame?undefined:editorStore.findSubject({kind:'game',catalogue_id:id});
   let catalogue:AchievementCatalogue|undefined,offset=0,total=0,busy=false,loaded=false;
@@ -28,6 +31,12 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   let rowApp:string|null|undefined;
   let definitionError='',sourceStatus:AchievementCatalogueResponse['status']|undefined;
   const definitions=new Map<number,AchievementRow>();
+  const toggle=host.querySelector<HTMLElement>('.game-achievement-view-toggle')!;
+  const view=achievementView(rows,toggle,sentinel,signal,()=>{
+    resetRows(true);
+    void load();
+  },()=>{if(loaded&&!more.hidden&&!definitionError)void load();});
+  const clearRows=()=>{view.clear();definitions.clear();offset=total=0;};
   const storageKey=`anylist.achievement-reveals:${id}`;
   const revealed=new Set<string>();
   try {
@@ -36,7 +45,8 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   } catch { /* The mounted tab still remembers reveals when storage is disabled. */ }
   const resetRows=(clear=false)=>{
     request?.abort();generation++;busy=false;loaded=false;needsReset=true;
-    if(clear){rows.replaceChildren();definitions.clear();offset=total=0;rowApp=undefined;columns.hidden=more.hidden=header.hidden=true;definitionError='';}
+    view.observe(false);
+    if(clear){clearRows();rowApp=undefined;columns.hidden=more.hidden=true;definitionError='';}
   };
   const paintStatus=()=>{
     const loading=visible()&&!loaded&&(!!sourceStatus?.pending||busy);
@@ -69,6 +79,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   };
   const append=(row:AchievementRow)=>{
     definitions.set(row.id,row);
+    const destination=view.destination(row.group_id);
     const card=template.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
     card.dataset.achievementId=String(row.id);
     card.toggleAttribute('data-achievement-rare',row.global_percentage!=null&&row.global_percentage<5);
@@ -88,6 +99,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
       if(art){
         const image=document.createElement('img');
         image.alt='';image.loading='lazy';image.width=image.height=44;image.src=art;
+        image.addEventListener('error',()=>image.remove(),{once:true});
         const icon=body.querySelector('[data-achievement-art]')!;
         icon.append(image);
       }
@@ -104,31 +116,33 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
         show(true);
       },{once:true});
     }else show();
-    rows.append(card);
+    destination.append(card);
   };
   const load=async()=>{
     if(signal.aborted||busy||!visible())return;
     const firstPage=!loaded&&!definitions.size;
     if(firstPage){
       if(document.activeElement===more)tab.focus({preventScroll:true});
-      definitionError='';header.hidden=more.hidden=true;
+      definitionError='';header.hidden=toggle.hidden;more.hidden=true;
     }
+    view.observe(false);
     busy=true;more.disabled=true;request=new AbortController();const active=generation,reset=needsReset;paintStatus();
     const finishLoading=firstPage?beginDetailTabLoading(host,request.signal):undefined;
     try{
-      const query=new URLSearchParams({offset:String(reset?0:offset),limit:'50',include_store:'true',sort:'global'});
+      const query=new URLSearchParams({offset:String(reset?0:offset),limit:'50',include_store:'true',sort:'global',grouped:String(view.grouped)});
       const response=await fetch(`/api/proxy/tracking/games/works/${id}/achievements?${query}`,{signal:request.signal,cache:'no-store'});
       if(!response.ok)throw new Error('Achievements are temporarily unavailable.');
       const page=await response.json();if(finishLoading)await finishLoading();if(signal.aborted||active!==generation)return;
       if(!reset&&offset>0&&page.steam_app_id!==rowApp){resetRows(true);void load();return;}
-      if(reset){rows.replaceChildren();definitions.clear();offset=0;needsReset=false;}
+      if(reset){clearRows();needsReset=false;}
+      view.accept(page);
       rowApp=page.steam_app_id;
       for(const row of page.results)append(row);
       total=page.total;offset+=page.results.length;loaded=true;more.hidden=offset>=total||!page.results.length;
       definitionError='';header.hidden=false;more.textContent='Show more';paint();paintStatus();
       if(page.achievement_catalogue)catalogueWatch.accept(page.achievement_catalogue);
     }catch(error){if(finishLoading)await finishLoading();if(!signal.aborted&&active===generation&&(error as Error).name!=='AbortError'){definitionError='Achievements are temporarily unavailable.';header.hidden=false;paintStatus();more.hidden=false;more.textContent='Retry';}}
-    finally{if(active===generation){busy=false;more.disabled=false;paintStatus();}}
+    finally{if(active===generation){busy=false;more.disabled=false;view.observe(loaded&&!more.hidden&&!definitionError);paintStatus();}}
   };
   const catalogueWatch=watchAchievementCatalogue(id,signal,(data,source)=>{
     const appChanged=!!catalogue&&catalogue.steam_app_id!==data.steam_app_id;

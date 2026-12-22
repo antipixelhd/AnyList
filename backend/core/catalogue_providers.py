@@ -190,7 +190,7 @@ class ProviderHTTP:
         else:
             _local_next[provider] = max(_local_next.get(provider, 0), time.monotonic() + delay)
 
-    async def request(self, provider, method, url, *, cache=True, attempts=3, steam_result=False, **kwargs):
+    async def request(self, provider, method, url, *, cache=True, attempts=3, steam_result=False, raw_body=False, **kwargs):
         from core.local_authority import forbid_remote
         forbid_remote(provider)
         if type(attempts) is not int or not 1 <= attempts <= 3:
@@ -204,6 +204,8 @@ class ProviderHTTP:
                 [provider, method, url, kwargs, steam_result], sort_keys=True, default=str
             ).encode()
         ).hexdigest()
+        if raw_body:
+            cache = False
         hit = _cache.get(key)
         if cache and hit and hit[0] > time.monotonic():
             _cache.move_to_end(key)
@@ -261,6 +263,8 @@ class ProviderHTTP:
                         )
                     if steam_result and headers.get('x-eresult') != '1':
                         raise ProviderError('forbidden' if headers.get('x-eresult') == '15' else 'bad_response')
+                    if raw_body:
+                        return bytes(body)
                     try:
                         data = json.loads(body)
                     except ValueError:
@@ -306,11 +310,13 @@ IGDB_FIELDS = (
             "standalone_expansions",
             "remakes",
             "remasters",
+            "expanded_games",
             "ports",
             "similar_games",
         )
         for projection in ("platforms.id", "name", "summary", "cover.url", "first_release_date", "game_type.type", "release_dates.date", "release_dates.date_format.format", "release_dates.y", "release_dates.m", "release_dates.d", "release_dates.status.name", "version_parent.name", "version_parent.summary", "version_parent.cover.url", "version_parent.first_release_date", "version_parent.game_type.type")
     )
+    + ',remakes.parent_game.id,remasters.parent_game.id,expanded_games.parent_game.id'
     + ',ports.platforms.name,ports.platforms.platform_family.name,websites.url,'
       'bundles.name,bundles.game_type.type,bundles.themes,bundles.external_games.uid,bundles.external_games.url,'
       'bundles.external_games.external_game_source.name'
@@ -592,7 +598,6 @@ class CatalogueProviders:
                 ATTRIBUTE, EDITION_CLASSES, VERSION as EDITION_SOURCE_VERSION, WORKS_BUNDLE_ATTRIBUTE,
                 WORKS_BUNDLE_VERSION, edition_sources, verify_works_bundle, works_bundle_candidate,
             )
-            from core.catalogue_normalize import entity
             fields = IGDB_FIELDS if include_artwork else IGDB_FIELDS_WITHOUT_ARTWORK
             rows = await self.igdb("games", f"fields {fields}; where id = {id}; limit 1;")
             if not rows:
@@ -619,12 +624,6 @@ class CatalogueProviders:
                     doc['work']['attributes'][ATTRIBUTE] = sources
                     if bundle:
                         doc['edition_steam_bundle'] = bundle
-                    if game_class == 'expanded_game' and sources.get('parent_igdb_id'):
-                        doc['relationships'].append({
-                            'target': entity('game', 'igdb.game', raw['parent_game'], attributes={'game_class': 'game'}),
-                            'relation': 'version',
-                            'attributes': {'edition_type': 'expanded_game', 'source_active': True},
-                        })
                 if version:
                     doc['releases'].append(igdb_version_release(version))
                     identities = doc['work']['identities']

@@ -197,6 +197,23 @@
   .game-achievement-caption span{transition:opacity 120ms ease-out}
 }
 .game-achievements-columns[hidden],.game-detail-achievement [hidden]{display:none}
+[data-achievement-heading]{flex-wrap:wrap;gap:12px}
+.game-achievement-actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-inline-start:auto}
+.game-achievement-view-toggle{display:inline-flex;gap:2px;padding:3px;border-radius:20px;background:var(--panel)}
+.game-achievement-view-toggle[hidden]{display:none}
+.game-achievement-view-toggle button{padding:6px 12px;min-height:32px;border:0;border-radius:18px;background:transparent;color:var(--lab-muted);transition:background 240ms ease,color 240ms ease;-webkit-tap-highlight-color:transparent;cursor:pointer}
+.game-achievement-view-toggle button[aria-pressed=true]{background:var(--blue);color:#fff}
+@media(prefers-reduced-motion:reduce){.game-achievement-view-toggle button{transition:none}}
+@media(max-width:650px){
+  [data-achievement-heading]:has(.game-achievement-view-toggle:not([hidden])) .game-achievement-actions{width:100%;justify-content:space-between}
+}
+.game-achievement-group{list-style:none;margin-top:0;padding-top:0;border-top:0}
+.game-achievement-group+.game-achievement-group{margin-top:24px;padding-top:18px;border-top:1px solid color-mix(in srgb,var(--muted) 26%,transparent)}
+.game-achievement-group-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:0 12px 8px}
+.game-achievement-group-heading h3{margin:0;font:600 1.4rem var(--font-display);color:var(--bright);overflow-wrap:anywhere}
+.game-achievement-group-heading [data-achievement-group-count]{color:var(--muted);font-size:var(--type-caption-size);font-variant-numeric:tabular-nums;white-space:nowrap}
+.game-achievement-group>ul{list-style:none;padding:0;margin:0}
+.game-achievement-sentinel{height:1px}
 @media(max-width:800px) { .media-detail .media-social-grid { grid-template-columns:1fr; gap:32px; } .media-detail .media-social-people { order:-1; } }
 .media-detail .lab-person h3,.media-detail .lab-related-card h3,.media-detail .lab-similar-grid h3 { overflow-wrap:anywhere; }
 .media-detail div.lab-person { cursor:default; }

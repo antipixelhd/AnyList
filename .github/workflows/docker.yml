@@ -3,6 +3,17 @@ name: Publish AnyList container
 on:
   push:
     branches: [main]
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'ops/production/**'
+      - 'scripts/**'
+      - 'Dockerfile*'
+      - 'entrypoint*.sh'
+      - 'supervisord*.conf'
+      - 'compose*.yaml'
+      - '.dockerignore'
+      - '.github/workflows/docker.yml'
   workflow_dispatch:
 
 concurrency:

@@ -21,6 +21,7 @@ Use this skill when deployment, branch/environment selection, a schema migration
 ## Database and secrets
 
 - Apply a database migration before finishing any database schema change.
+- For authorized `beta` migrations or backfills, deploy required code first and run the apply step on `beta` directly instead of handing back a manual command (unless dry-run/read-only was requested). Leave `main` (production) untouched unless explicitly requested.
 - Tests use a disposable database. Never point tests at preview or production data.
 - Read VPS connection details from the local `.env` only when required. Never print, commit, paste, or log credentials, tokens, or connection strings.
 - Keep `.env.providers` and `.cloud-runtime` out of Git.
