@@ -598,7 +598,6 @@ class CatalogueProviders:
                 ATTRIBUTE, EDITION_CLASSES, VERSION as EDITION_SOURCE_VERSION, WORKS_BUNDLE_ATTRIBUTE,
                 WORKS_BUNDLE_VERSION, edition_sources, verify_works_bundle, works_bundle_candidate,
             )
-            from core.catalogue_normalize import entity
             fields = IGDB_FIELDS if include_artwork else IGDB_FIELDS_WITHOUT_ARTWORK
             rows = await self.igdb("games", f"fields {fields}; where id = {id}; limit 1;")
             if not rows:
