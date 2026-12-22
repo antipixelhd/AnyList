@@ -19,6 +19,7 @@ TYPE_NAMES = {
     'pack / add-on': 'pack', 'update': 'update', 'bundle': 'bundle',
     'mod': 'mod', 'episode': 'episode', 'season': 'season', 'fork': 'fork',
 }
+EDITION_FIELDS = {'expanded_games': 'expanded_game', 'remasters': 'remaster', 'remakes': 'remake'}
 INDEPENDENT = frozenset({'game', 'bundle', 'standalone_expansion', 'remake', 'remaster', 'expanded_game', 'port'})
 PLAYABLE_CHILDREN = frozenset({'dlc', 'expansion'})
 CREDIT_CHILDREN = frozenset({'dlc', 'expansion', 'update', 'episode'})

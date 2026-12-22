@@ -107,7 +107,7 @@ def with_overview_quote(query, document, region, *, correlate=()):
 
 
 def with_overview_editions(query, document, *, clock=None, local_igdb: bool | None = None):
-    from core.game_editions import observed_edition_rows
+    from core.game_editions import local_edition_cards, observed_edition_rows
     from core.local_authority import is_local
 
     root = aliased(CatalogueIdentity)
@@ -119,34 +119,7 @@ def with_overview_editions(query, document, *, clock=None, local_igdb: bool | No
     empty = literal([], type_=JSONB)
     use_local = is_local('igdb') if local_igdb is None else local_igdb
     if use_local:
-        rel = aliased(CatalogueRelationship)
-        target = aliased(CatalogueEntity)
-        base_date = func.left(func.coalesce(CatalogueEntity.attributes['release_date'].astext, ''), 10)
-        rel_date = func.left(func.coalesce(target.attributes['release_date'].astext, ''), 10)
-        year_expr = case(
-            (func.left(rel_date, 4).op('~')(r'^[0-9]{4}$'), func.cast(func.left(rel_date, 4), Integer)),
-        )
-        card = func.jsonb_build_object(
-            'id', target.id, 'title', target.name, 'poster', target.image_url, 'year', year_expr,
-        )
-        cards = (
-            select(func.jsonb_agg(aggregate_order_by(card, func.coalesce(year_expr, 0).desc(), target.id.asc())))
-            .select_from(rel)
-            .join(target, target.id == rel.source_id)
-            .where(
-                rel.target_id == CatalogueEntity.id,
-                rel.provider == 'igdb',
-                rel.relation == 'version',
-                rel.attributes['source_active'].astext.is_distinct_from('false'),
-                target.kind == 'game',
-                target.id != CatalogueEntity.id,
-                target.attributes['game_class'].astext.in_(('expanded_game', 'remaster', 'remake')),
-                target.attributes['mobile_only'].astext.is_distinct_from('true'),
-                (base_date == '') | (rel_date == '') | (rel_date > base_date),
-            )
-            .correlate(CatalogueEntity)
-            .scalar_subquery()
-        )
+        cards = local_edition_cards(binding.c.native, binding)
         ready = and_(document.c.revision.is_not(None), binding.c.native.is_not(None))
         return query.add_columns(
             binding.c.native.label('overview_native'),

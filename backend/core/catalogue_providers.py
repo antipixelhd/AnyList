@@ -310,11 +310,13 @@ IGDB_FIELDS = (
             "standalone_expansions",
             "remakes",
             "remasters",
+            "expanded_games",
             "ports",
             "similar_games",
         )
         for projection in ("platforms.id", "name", "summary", "cover.url", "first_release_date", "game_type.type", "release_dates.date", "release_dates.date_format.format", "release_dates.y", "release_dates.m", "release_dates.d", "release_dates.status.name", "version_parent.name", "version_parent.summary", "version_parent.cover.url", "version_parent.first_release_date", "version_parent.game_type.type")
     )
+    + ',remakes.parent_game.id,remasters.parent_game.id,expanded_games.parent_game.id'
     + ',ports.platforms.name,ports.platforms.platform_family.name,websites.url,'
       'bundles.name,bundles.game_type.type,bundles.themes,bundles.external_games.uid,bundles.external_games.url,'
       'bundles.external_games.external_game_source.name'
@@ -623,12 +625,6 @@ class CatalogueProviders:
                     doc['work']['attributes'][ATTRIBUTE] = sources
                     if bundle:
                         doc['edition_steam_bundle'] = bundle
-                    if game_class == 'expanded_game' and sources.get('parent_igdb_id'):
-                        doc['relationships'].append({
-                            'target': entity('game', 'igdb.game', raw['parent_game'], attributes={'game_class': 'game'}),
-                            'relation': 'version',
-                            'attributes': {'edition_type': 'expanded_game', 'source_active': True},
-                        })
                 if version:
                     doc['releases'].append(igdb_version_release(version))
                     identities = doc['work']['identities']
