@@ -1,9 +1,8 @@
 """Partial-title candidate retrieval rules, never cross-provider identity matching."""
 import re
 import unicodedata
-from difflib import SequenceMatcher
 
-from core.catalog_search import search_rank
+from core.catalog_search import fuzzy_name_match, search_normalize, search_rank
 
 
 def normalized(value):
@@ -17,7 +16,9 @@ def broader_query(query):
     value = query.strip()
     if not re.fullmatch(r"[^\W_]+(?:[’'][^\W_]+)*(?:\s+[^\W_]+(?:[’'][^\W_]+)*)*", value):
         return None
-    words = normalized(value).split()
+    words = search_normalize(value).split()
+    if not words:
+        return None
     # One stable bounded fallback stream, including for a single mistyped word.
     # Keeping its prefix permits minor suffix errors without provider fan-out.
     broader = value.rsplit(None, 1)[0] if len(words)>1 else words[0][:max(3, len(words[0])//2)] if len(words[0])>=5 else ''
@@ -27,10 +28,7 @@ def broader_query(query):
 
 
 def matches_partial(query, title):
-    words = normalized(query).split()
-    parts = normalized(title).split()
-    return bool(words) and all(any(part.startswith(word) or len(word)>=4 and
-        SequenceMatcher(None, word, part).ratio()>=.72 for part in parts) for word in words)
+    return fuzzy_name_match(query, title, threshold=.72)
 
 
 def rank(query, title):

@@ -21,6 +21,54 @@ from sqlalchemy import select, or_, and_, delete, func, cast as sa_cast, Text, t
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
+
+async def _intent_tmdb_search(search, query, *, page=1, api_key=None, year=None, language=None):
+    """Use at most two close correction requests after a weak first page."""
+    from core.catalog_search import fuzzy_remote_terms, is_close_title_match, search_rank
+
+    data = await search(query, page=page, year=year, api_key=api_key, language=language)
+    if page != 1:
+        return data
+    rows = list(data.get('results') or [])
+    if any(search_rank(query, row) >= 35 for row in rows):
+        return data
+    responses = await asyncio.gather(
+        *(search(term, page=1, year=year, api_key=api_key, language=language)
+          for term in fuzzy_remote_terms(query)[:2]), return_exceptions=True)
+    for response in responses:
+        if isinstance(response, dict):
+            rows.extend(row for row in response.get('results') or []
+                        if is_close_title_match(query, row.get('title') or row.get('name') or ''))
+    unique = {row.get('id'): row for row in rows if row.get('id')}
+    data = {**data, 'results': sorted(unique.values(),
+        key=lambda row: search_rank(query, row), reverse=True),
+        'total_results': max(data.get('total_results', 0), len(unique))}
+    return data
+
+
+async def _intent_named_search(search, query, *, page=1, api_key=None, field='name'):
+    """Apply bounded typo recovery to people and studio provider searches."""
+    from core.catalog_search import fuzzy_remote_terms, is_close_title_match, search_rank
+
+    data = await search(query, page=page, api_key=api_key)
+    rows = list(data.get('results') or [])
+    if page != 1 or any(search_rank(query, {field: row.get(field),
+                                            'popularity': row.get('popularity')}) >= 35
+                       for row in rows):
+        return data
+    responses = await asyncio.gather(
+        *(search(term, page=1, api_key=api_key) for term in fuzzy_remote_terms(query)[:2]),
+        return_exceptions=True)
+    for response in responses:
+        if isinstance(response, dict):
+            rows.extend(row for row in response.get('results') or []
+                        if is_close_title_match(query, row.get(field) or ''))
+    unique = {row.get('id'): row for row in rows if row.get('id')}
+    return {**data, 'results': sorted(unique.values(),
+        key=lambda row: search_rank(query, {field: row.get(field),
+                                            'popularity': row.get('popularity')}), reverse=True),
+        'total_results': max(data.get('total_results', 0), len(unique))}
+
 from db import get_db
 from models.media import Media
 from models.collection import Collection, CollectionFile
@@ -299,7 +347,8 @@ async def search_media(
         if not settings_store.check_tmdb_key(tmdb_key):
             return {"page": page, "total_pages": 1, "total_results": 0, "results": []}
         try:
-            data = await tmdb.search_people(q, page=page, api_key=tmdb_key)
+            data = await _intent_named_search(tmdb.search_people, q, page=page,
+                                              api_key=tmdb_key)
             people = [
                 {
                     "id": None,
@@ -331,7 +380,8 @@ async def search_media(
         if not settings_store.check_tmdb_key(tmdb_key):
             return {"page": page, "total_pages": 1, "total_results": 0, "results": []}
         try:
-            data = await tmdb.search_company(q, page=page, api_key=tmdb_key)
+            data = await _intent_named_search(tmdb.search_company, q, page=page,
+                                              api_key=tmdb_key)
         except Exception as e:
             print(f"TMDB company search error: {e}")
             data = {}
@@ -492,14 +542,16 @@ async def search_media(
     total_results = 0
     try:
         if type == MediaType.movie:
-            data = await tmdb.search_movies(q, page=page, year=year, api_key=tmdb_key, language=lang)
+            data = await _intent_tmdb_search(tmdb.search_movies, q, page=page, year=year,
+                                             api_key=tmdb_key, language=lang)
             raw_results = data.get("results", [])
             for res in raw_results:
                 res["media_type"] = "movie"
             total_pages = data.get("total_pages", 1)
             total_results = data.get("total_results", 0)
         elif type == MediaType.series:
-            data = await tmdb.search_shows(q, page=page, year=year, api_key=tmdb_key, language=lang)
+            data = await _intent_tmdb_search(tmdb.search_shows, q, page=page, year=year,
+                                             api_key=tmdb_key, language=lang)
             raw_results = data.get("results", [])
             for res in raw_results:
                 res["media_type"] = "tv"
@@ -508,9 +560,9 @@ async def search_media(
         else:
             # "All": movies + shows + people, interleaved by TMDB popularity score
             movie_data, show_data, people_data = await asyncio.gather(
-                tmdb.search_movies(q, page=page, api_key=tmdb_key, language=lang),
-                tmdb.search_shows(q, page=page, api_key=tmdb_key, language=lang),
-                tmdb.search_people(q, page=page, api_key=tmdb_key),
+                _intent_tmdb_search(tmdb.search_movies, q, page=page, api_key=tmdb_key, language=lang),
+                _intent_tmdb_search(tmdb.search_shows, q, page=page, api_key=tmdb_key, language=lang),
+                _intent_named_search(tmdb.search_people, q, page=page, api_key=tmdb_key),
             )
             movie_results = movie_data.get("results", [])
             for res in movie_results:

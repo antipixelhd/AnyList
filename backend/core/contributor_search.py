@@ -25,6 +25,7 @@ from core.studio_discovery import verified_studios
 from core.studio_groups import matching_studio_members
 from core.contributor_evidence import cached_evidence, evidence_key, local_evidence, work_summary, verification_policy
 from core.catalog_search import result_filters
+from core.catalog_search import search_normalize
 from models import GlobalSettings
 from models.catalogue import CatalogueEntity, CatalogueIdentity, ContributorSearch
 
@@ -204,13 +205,13 @@ def merge_game_matches(groups, games):
 
 
 def ranked_results(groups, term, *, people=False, people_pending=False):
-    query = term.casefold()
+    query = search_normalize(term)
     spelling = person_name_spelling(term) if people else ''
     def exact_person(item):
         return spelling and (item.get('_exact_name') or person_name_spelling(item['name']) == spelling)
 
     def rank(item, section):
-        name = item.get('name', '').casefold()
+        name = search_normalize(item.get('name', ''))
         similarity = item.get('_typo_similarity', 0)
         full_token = '_recognition' in item and query in name.split()
         match = 0 if name == query or exact_person(item) else 1 if name.startswith(query) or full_token else 3 if similarity else 2

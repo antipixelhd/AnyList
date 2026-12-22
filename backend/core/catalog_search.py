@@ -4,7 +4,9 @@ import re
 import math
 import asyncio
 import hashlib
+import unicodedata
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 from sqlalchemy import Float, func
 from core.result_categories import AWARDS_SHOW, CATEGORY_ALIASES, default_excluded_categories
@@ -18,6 +20,91 @@ _category_retry = tmdb._TTLCache(maxsize=512)
 _CATEGORY_RETRY_SECONDS = 30
 _category_evidence = tmdb._TTLCache(maxsize=512)
 _CATEGORY_EVIDENCE_SECONDS = 1800
+
+
+# Search spelling is deliberately kept separate from provider identity keys.
+# It is used only for matching and ranking user-entered text.
+_ROMAN_NUMERALS = {
+    'i': 1, 'ii': 2, 'iii': 3, 'iv': 4, 'v': 5, 'vi': 6, 'vii': 7,
+    'viii': 8, 'ix': 9, 'x': 10, 'xi': 11, 'xii': 12, 'xiii': 13,
+    'xiv': 14, 'xv': 15, 'xvi': 16, 'xvii': 17, 'xviii': 18,
+    'xix': 19, 'xx': 20, 'xxi': 21, 'xxii': 22, 'xxiii': 23,
+    'xxiv': 24, 'xxv': 25, 'xxvi': 26, 'xxvii': 27, 'xxviii': 28,
+    'xxix': 29, 'xxx': 30,
+}
+_LEADING_ARTICLES = {'the', 'a', 'an'}
+
+
+def _search_token(value: str) -> str:
+    value = ''.join(char for char in unicodedata.normalize('NFKD', value.casefold())
+                    if not unicodedata.combining(char))
+    if value.isdecimal():
+        return str(int(value))
+    if value in _ROMAN_NUMERALS:
+        return str(_ROMAN_NUMERALS[value])
+    return value
+
+
+@lru_cache(maxsize=8192)
+def search_normalize(value) -> str:
+    """Normalize display text for intent matching without changing identities.
+
+    Leading articles and punctuation are presentation differences. Standalone
+    Roman and Arabic numerals are equivalent, which lets ``Witcher 4`` match
+    ``The Witcher IV`` while leaving the stored title untouched.
+    """
+    if not value:
+        return ''
+    folded = unicodedata.normalize('NFKD', str(value).casefold())
+    folded = ''.join(char for char in folded if not unicodedata.combining(char))
+    tokens = [_search_token(token) for token in re.findall(r'[^\W_]+', folded)]
+    while tokens and tokens[0] in _LEADING_ARTICLES:
+        tokens.pop(0)
+    return ' '.join(token for token in tokens if token)
+
+
+def search_token_similarity(left: str, right: str) -> float:
+    """Return a conservative near-spelling score for one search token."""
+    left, right = search_normalize(left), search_normalize(right)
+    if not left or not right:
+        return 0.0
+    if left.isdecimal() or right.isdecimal():
+        return 1.0 if left == right else 0.0
+    if left == right or right.startswith(left):
+        return 1.0
+    if left[0] != right[0] or abs(len(left) - len(right)) > 3:
+        return 0.0
+    return SequenceMatcher(None, left, right).ratio()
+
+
+def fuzzy_name_match(query: str, name: str, *, threshold: float = .72) -> bool:
+    """Match every query token against a distinct-ish name token.
+
+    The first-letter and length guards make the slightly lower threshold useful
+    for ordinary close misspellings such as Patterson/Pattinson without turning
+    short prefixes into broad matches.
+    """
+    query_tokens = search_normalize(query).split()
+    name_tokens = search_normalize(name).split()
+    if not query_tokens or not name_tokens:
+        return False
+    options = [[index for index, part in enumerate(name_tokens)
+                if search_token_similarity(token, part) >= threshold]
+               for token in query_tokens]
+    if any(not choices for choices in options):
+        return False
+    matched = [-1] * len(name_tokens)
+    def augment(query_index, seen):
+        for name_index in options[query_index]:
+            if seen[name_index]:
+                continue
+            seen[name_index] = True
+            if matched[name_index] == -1 or augment(matched[name_index], seen):
+                matched[name_index] = query_index
+                return True
+        return False
+    return all(augment(query_index, [False] * len(name_tokens))
+               for query_index in range(len(query_tokens)))
 
 
 def title_ends_with_world_premiere(item: dict) -> bool:
@@ -159,9 +246,9 @@ async def enrich_search_runtimes(items, known, api_key, *, min_runtime=0, db=Non
 
 def exact_title_match(term, item):
     """Identify exact titles when reserving search enrichment slots."""
-    query = (term or '').strip().casefold()
+    query = search_normalize(term)
     return bool(query) and any(
-        (item.get(field) or '').strip().casefold() == query
+        search_normalize(item.get(field)) == query
         for field in ('title', 'name', 'original_title', 'original_name')
     )
 
@@ -300,12 +387,24 @@ def fuzzy_remote_terms(term: str) -> list[str]:
     search against the remote API.
     """
     candidates: list[str] = []
+    original = term.strip()
 
     def add(value: str) -> None:
         value = value.strip()
-        if value and value.casefold() != term.casefold() and value not in candidates:
+        if value and value.casefold() != original.casefold() and value not in candidates:
             candidates.append(value)
 
+    # Providers frequently index sequel numbers in a different notation. Keep
+    # this to one alternate spelling and retain the original word order.
+    roman = {value: key.upper() for key, value in _ROMAN_NUMERALS.items()}
+    arabic = {str(value): key.upper() for key, value in _ROMAN_NUMERALS.items()}
+    numeral_tokens = re.findall(r'[^\W_]+', original)
+    if any(token.casefold() in _ROMAN_NUMERALS or token.isdecimal() for token in numeral_tokens):
+        converted = []
+        for token in numeral_tokens:
+            key = token.casefold()
+            converted.append(roman.get(key, arabic.get(key, token)))
+        add(' '.join(converted))
     # Correct one repeated run at a time: “Thee Odyssey” should produce
     # “The Odyssey”, not also strip the legitimate double-s in “Odyssey”.
     for match in re.finditer(r"(.)\1+", term, flags=re.IGNORECASE):
@@ -326,12 +425,22 @@ def fuzzy_remote_terms(term: str) -> list[str]:
     for wrong, right in substitutions:
         for match in re.finditer(wrong, term, flags=re.IGNORECASE):
             add(f"{term[: match.start()]}{right}{term[match.end() :]}")
+    # Article variants are useful, but should never consume the bounded typo
+    # budget before actual spelling repairs.
+    words = original.split()
+    if words and words[0].casefold() in _LEADING_ARTICLES:
+        add(' '.join(words[1:]))
+    elif words:
+        add('The ' + original)
     return candidates[:8]
 
 
 def is_close_title_match(query: str, title: str) -> bool:
     """Avoid showing unrelated results from a generated fallback query."""
-    compact = lambda value: re.sub(r"[^\w]", "", value.casefold())
+    query_norm, title_norm = search_normalize(query), search_normalize(title)
+    if query_norm == title_norm or fuzzy_name_match(query_norm, title_norm, threshold=.64):
+        return True
+    compact = lambda value: re.sub(r"[^\w]", "", search_normalize(value))
     return SequenceMatcher(None, compact(query), compact(title)).ratio() >= 0.6
 
 
@@ -364,7 +473,7 @@ def predictive_titles(rows, term):
 
 
 def title_match_rank(term, title):
-    query, value = term.casefold().strip(), (title or '').casefold()
+    query, value = search_normalize(term), search_normalize(title)
     return (0 if query == value else 1 if value.startswith(query) else 2 if query in value else 3,
             -SequenceMatcher(None, query, value).ratio())
 
@@ -373,7 +482,7 @@ def search_rank(term: str, item: dict, *, streaming_available: bool = False,
                 theatrical: bool = False) -> float:
     """One comparable search score for movies and series, using list metadata only."""
     from core.discovery_policy import numeric
-    normalize = lambda value: ' '.join(re.findall(r'\w+', str(value or '').casefold()))
+    normalize = search_normalize
     query = normalize(term)
     names = [normalize(item.get(field)) for field in ('title', 'name', 'original_title', 'original_name')]
     for alias in item.get('aliases') or ():
@@ -384,29 +493,37 @@ def search_rank(term: str, item: dict, *, streaming_available: bool = False,
     if not query or not names:
         return 0.0
     def match(name):
-        if name == query: return 1.0
-        if name.startswith(query): return .97
-        if re.search(r'(?<!\w)' + re.escape(query), name): return .92
-        if query in name: return .85
+        numeric_query = any(token.isdecimal() for token in query.split())
+        if name == query: return 1.0, 4
+        if name.startswith(query) and (not numeric_query or name[len(query):].startswith(' ')):
+            return .97, 3
+        if re.search(r'(?<!\w)' + re.escape(query) + r'(?!\w)', name): return .92, 2
+        if query in name and not numeric_query: return .85, 1
         # A shared franchise token is insufficient evidence for a specific
         # sequel query. Require fuzzy support for each token before prominence
         # can amplify a result whose complete phrase did not match.
         words = name.split()
-        coverage = sum(any(word.startswith(token) or
-                           SequenceMatcher(None, token, word).ratio() >= .72
-                           for word in words) for token in query.split()) / len(query.split())
-        return SequenceMatcher(None, query, name).ratio() * .9 * coverage
-    relevance = max(map(match, names))
+        coverage = sum(any(search_token_similarity(token, word) >= .72 for word in words)
+                       for token in query.split()) / len(query.split())
+        return SequenceMatcher(None, query, name).ratio() * .9 * coverage, 0
+    relevance, match_kind = max(map(match, names), key=lambda pair: (pair[0], pair[1]))
     if normalize(item.get('_provider_query')) == query and not any(
             token in name.split() for token in query.split() for name in names):
-        relevance = max(relevance, .92)
-    # Popularity can outweigh an obscure exact name, but cannot rescue an
-    # unrelated title. No provider/streaming lookups are required to rank.
+        relevance, match_kind = max((relevance, match_kind), (.92, 0))
+    # Popularity assists intent recovery while lexical intent keeps literal
+    # targets above fuzzy matches. This also makes ranking stable across media
+    # kinds without provider or streaming lookups.
     popularity = numeric(item.get('popularity')) or 0
     votes = numeric(item.get('vote_count')) or numeric(item.get('imdb_votes')) or 0
-    recognition = 12 * math.log10(1 + popularity) + min(3, math.log10(1 + votes))
-    return round(25 * relevance + recognition * relevance ** 3 +
-                 (.1 if streaming_available or theatrical else 0), 3)
+    recognition = min(30, 12 * math.log10(1 + popularity) + min(3, math.log10(1 + votes)))
+    lexical = {4: 80, 3: 65, 2: 52, 1: 45}.get(match_kind, 50 * relevance)
+    popularity_weight = {4: .2, 3: .45, 2: 2.5, 1: 2.5}.get(match_kind, 1.0)
+    score = lexical + recognition * popularity_weight * (relevance ** 2)
+    if match_kind in (1, 2):
+        score = min(score + (.1 if streaming_available or theatrical else 0), 79.9)
+    else:
+        score += .1 if streaming_available or theatrical else 0
+    return round(score, 3)
 
 
 def media_search_rank(term: str, item: dict, media_type: str) -> float:

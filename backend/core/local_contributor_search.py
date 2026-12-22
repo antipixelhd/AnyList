@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from sqlalchemy import text
 from core.discovery_policy import DEFAULT_MIN_POPULARITY
 from core.result_categories import default_excluded_categories
+from core.catalog_search import search_normalize
 from core.game_search import matches_partial, normalized
 from core.contributor_evidence import verification_policy
 from core.studio_groups import matching_studio_members, studio_root, studio_members, studio_display_name
@@ -99,7 +100,7 @@ async def indexed_names(db, term, kind, domain, *, preview=False):
     def retain(batch):
         query = normalized(term)
         return [SimpleNamespace(**row._mapping,
-                    typo_similarity=SequenceMatcher(None,query,normalized(row.name)).ratio())
+                    typo_similarity=SequenceMatcher(None, search_normalize(term), search_normalize(row.name)).ratio())
                 for row in batch if matches_partial(term,row.search_text)]
 
     async with _local_search_slots:
