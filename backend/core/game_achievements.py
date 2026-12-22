@@ -101,21 +101,43 @@ async def view(db,work,*,enqueue=False,include_store=False,store=None,summary=Fa
     return {'catalogue':data,'status':state}
 
 
+async def apply_groups(db, work_id, app, groups):
+    """Match by API identity. Unassigned definitions belong to the base game."""
+    active = (GameAchievement.work_id == work_id, GameAchievement.app_id == app,
+              GameAchievement.active.is_(True))
+    assignments = {api: group for group in groups for api in group['members']}
+    rows = (await db.execute(select(GameAchievement.id, GameAchievement.api_name,
+        GameAchievement.group_id, GameAchievement.group_name, GameAchievement.group_order).where(*active))).all()
+    grouped = any(row.api_name in assignments for row in rows)
+    default = ('base', 'Base Game', 0) if grouped else (None, None, None)
+    changes = []
+    for row in rows:
+        group = assignments.get(row.api_name)
+        target = (group['id'], group['name'], group['order']) if group else default
+        if target != (row.group_id, row.group_name, row.group_order):
+            changes.append(dict(id=row.id, group_id=target[0], group_name=target[1], group_order=target[2]))
+    for offset in range(0, len(changes), 500):
+        await db.execute(update(GameAchievement), changes[offset:offset+500])
+
+
 class GameAchievements(GameRatings):
     job=JOB
-    parts=('globals','schema')
+    parts=('globals','schema','groups')
     component_prefix=PREFIX
     source_type=GameAchievementSource
 
     def __init__(self,factory,source=None):
         super().__init__(factory,source)
-        self.parts=('globals','schema') if self.source.key else ('globals',)
+        self.parts=type(self).parts if self.source.key else ('globals',)
 
     def retention(self,part):return timedelta(hours=6) if part=='globals' else SUMMARY_TTL
 
     async def publish_component(self, db, work, app, part, value, *, expires_at=None):
         if not capabilities(work.attributes).independent:raise catalogue.IdentityConflict('Achievements require an independent game')
         if 'attributes.achievement_catalogue' in (work.protected_fields or []):return
+        if part == 'groups':
+            await apply_groups(db, work.id, app, value['groups'])
+            return
         if part=='schema' and value.get('available'):
             rows=value['definitions'];names=[row['api_name'] for row in rows]
             for offset in range(0,len(rows),200):
@@ -123,7 +145,7 @@ class GameAchievements(GameRatings):
                     for index,row in enumerate(rows[offset:offset+200])]
                 statement=insert(GameAchievement).values(batch)
                 updated=await db.execute(statement.on_conflict_do_update(constraint='uq_game_achievement_identity',
-                    set_={field:getattr(statement.excluded,field) for field in ('name','description','hidden','icon_url','locked_icon_url','group_id','group_name','sort_order','active','fetched_at')},
+                    set_={field:getattr(statement.excluded,field) for field in ('name','description','hidden','icon_url','locked_icon_url','sort_order','active','fetched_at')},
                     where=GameAchievement.work_id==work.id).returning(GameAchievement.id))
                 if len(updated.all())!=len(batch):raise catalogue.IdentityConflict('Achievement belongs to a different game')
             await db.execute(update(GameAchievement).where(GameAchievement.work_id==work.id,
@@ -139,10 +161,14 @@ class GameAchievements(GameRatings):
                 await sync_cached_unlocks(db, user_id, steam_id, work.id, app)
         records=list(await db.scalars(select(MetadataSnapshot).where(
             MetadataSnapshot.provider=='steam',MetadataSnapshot.entity_id==work.id,
-            MetadataSnapshot.kind.in_((PREFIX+'globals',PREFIX+'schema')),
+            MetadataSnapshot.kind.in_((PREFIX+'globals',PREFIX+'schema',PREFIX+'groups')),
             MetadataSnapshot.coverage['steam_app_id'].astext==app)))
         components={row.kind.removeprefix(PREFIX):row.payload for row in records}
         components[part]=value
+        # A schema-only retry must also map new definitions from cached evidence.
+        cached = components.get('groups') or {}
+        if part == 'schema' and 'groups' in cached:
+            await apply_groups(db, work.id, app, cached['groups'])
         global_data=components.get('globals') or {};schema=components.get('schema') or {}
         percentages=global_data.get('percentages') or {}
         names=list(percentages)

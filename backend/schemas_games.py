@@ -168,13 +168,23 @@ class AchievementOut(BaseModel):
     locked_icon_url: str | None = None
     group_id: str | None = None
     group_name: str | None = None
+    group_order: int | None = None
     hidden: bool
     global_percentage: float | None = None
     unlocked: bool = False
     steam_unlocked: bool | None = None
 
 
+class AchievementGroup(BaseModel):
+    id: str
+    name: str
+    order: int
+    total: int
+
+
 class AchievementPage(BaseModel):
+    has_groups: bool = False
+    groups: list[AchievementGroup] = Field(default_factory=list)
     results: list[AchievementOut]
     total: int
     offset: int

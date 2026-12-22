@@ -403,6 +403,7 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 importlib.import_module('migrations.versions.mt070_game_mapping_index').upgrade()
                 importlib.import_module('migrations.versions.mt071_achievement_order').upgrade()
                 importlib.import_module('migrations.versions.mt072_achievement_groups').upgrade()
+                importlib.import_module('migrations.versions.mt158_achievement_group_order').upgrade()
                 importlib.import_module('migrations.versions.mt072_game_update_credits').upgrade()
                 importlib.import_module('migrations.versions.mt073_game_episode_credits').upgrade()
                 importlib.import_module('migrations.versions.mt080_game_background_runner').upgrade()
@@ -719,6 +720,39 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
         for work_id in (self.child, self.dlc, self.pack):
             bad = await self.client.patch(f'/tracking/games/entries/{work_id}', json={})
             self.assertEqual(bad.status_code, 422)
+
+    async def test_grouped_achievement_pages_and_global_view(self):
+        from core.game_achievements import apply_groups
+        async with self.Session() as db:
+            rows = list(await db.scalars(select(GameAchievement).order_by(GameAchievement.id)))
+            for row, rate in zip(rows, (10, 90, 50)):
+                row.global_percentage = rate
+            db.add(GameAchievement(work_id=self.base, app_id='1245620', api_name='A3', name='Fourth'))
+            await db.flush()
+            await apply_groups(db, self.base, '1245620', [
+                dict(id='7', name='First', order=1, members=['A2']),
+                dict(id='3', name='Second', order=2, members=['A1'])])
+            await db.commit()
+        path = f'/tracking/games/works/{self.base}/achievements'
+        async def page(**params):
+            response = await self.client.get(path, params=params)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+        first = await page(grouped=True, limit=1)
+        self.assertTrue(first['has_groups'])
+        self.assertEqual(first['groups'], [
+            dict(id='base', name='Base Game', order=0, total=2),
+            dict(id='7', name='First', order=1, total=1),
+            dict(id='3', name='Second', order=2, total=1)])
+        rest = await page(grouped=True, offset=1)
+        self.assertEqual([r['api_name'] for r in first['results']+rest['results']], ['A0','A3','A2','A1'])
+        merged = await page(grouped=False)
+        self.assertEqual(merged['groups'], first['groups'])
+        self.assertEqual([r['api_name'] for r in merged['results']], ['A1','A2','A0','A3'])
+        async with self.Session() as db:
+            await apply_groups(db, self.base, '1245620', [])
+            await db.commit()
+        self.assertFalse((await page(grouped=True))['has_groups'])
 
     async def test_optional_achievements_unknown_explicit_zero_and_mode_switch_evidence(self):
         row = await self.save()

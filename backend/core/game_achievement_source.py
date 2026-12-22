@@ -1,5 +1,6 @@
 """Steam catalogue facts only: no player profile, account linking or imports."""
 import asyncio
+import json
 import math
 import re
 from urllib.parse import urlsplit,urlunsplit
@@ -63,15 +64,6 @@ def definitions(raw,app):
     if not isinstance(rows,list) or len(rows)>50000:
         raise ProviderError('bad_response')
     result=[];seen=set()
-    groups=stats.get('groups') if isinstance(stats,dict) else None
-    group_names={}
-    group_members={}
-    if isinstance(groups,list):
-        for group in groups:
-            if isinstance(group,dict) and isinstance(group.get('name'),str):
-                group_names[group['name']]=group.get('displayName') or group['name']
-                for member in group.get('achievements') or ():
-                    if isinstance(member,str): group_members[member]=group['name']
     for row in rows:
         if not isinstance(row,dict):raise ProviderError('bad_response')
         name,label,hidden=row.get('name'),row.get('displayName'),row.get('hidden')
@@ -81,18 +73,55 @@ def definitions(raw,app):
         description=row.get('description')
         if description is not None and (not isinstance(description,str) or len(description)>20000):raise ProviderError('bad_response')
         seen.add(name)
-        group_id=row.get('group') or row.get('groupName') or row.get('group_id')
-        group_label=row.get('groupDisplayName') or row.get('group_display_name')
-        if isinstance(group_id,dict):
-            group_label=group_id.get('displayName') or group_id.get('name');group_id=group_id.get('name')
-        if group_id is not None and not isinstance(group_id,str): group_id=None
-        if not group_id: group_id=group_members.get(name)
-        if group_id and not group_label: group_label=group_names.get(group_id,group_id)
-        if group_label is not None and not isinstance(group_label,str): group_label=None
         result.append({'api_name':name,'name':label,'description':description,'hidden':bool(hidden),
-            'group_id':group_id,'group_name':group_label,
             'icon_url':icon(row.get('icon'),app),'locked_icon_url':icon(row.get('icongray'),app)})
-    return {'available':True,'total':len(result),'definitions':result,'language':'english','groups':groups if isinstance(groups,list) else []}
+    return {'available':True,'total':len(result),'definitions':result,'language':'english'}
+
+
+def community_groups(body, app):
+    """Read only the public schema query, never player data from Steam SSR."""
+    try:
+        script = re.search(rb'<script\b[^>]*\bid="valve-ssr-data"[^>]*>(.*?)</script>', body, re.S)
+        if not script:
+            raise ValueError
+        context = json.loads(script[1])['renderContext']
+        queries = json.loads(context['queryData'])['queries']
+        data = next(q['state']['data'] for q in queries
+                    if q.get('queryKey') == ['achievements', int(app), 'schema_v2'])
+        groups = data['groups']
+        if data['appid'] != int(app) or not isinstance(groups, list) or not groups:
+            raise ValueError
+        result, seen, members = [], set(), set()
+        # Steam frequently sets order=0 for every DLC. Stable sort preserves
+        # the release sequence of those groups in the Community response.
+        for group in sorted(groups, key=lambda g: g.get('order', 0)):
+            if group.get('archived') or group.get('developeronly') or not group.get('ispublic', True):
+                continue
+            key = group['id']
+            if type(key) is not int or key < 0 or key in seen:
+                raise ValueError
+            seen.add(key)
+            if key == 0:
+                continue
+            name = group['name'].strip()
+            if not 1 <= len(name) <= 500 or not isinstance(group['achievements'], list):
+                raise ValueError
+            names = []
+            for item in group['achievements']:
+                if item.get('archived'):
+                    continue
+                api = item['api_name']
+                if not isinstance(api, str) or not 1 <= len(api) <= 200 or api in members:
+                    raise ValueError
+                members.add(api)
+                names.append(api)
+            if names:
+                result.append({'id': str(key), 'name': name, 'order': len(result)+1, 'members': names})
+        if 0 not in seen:
+            raise ValueError
+        return {'groups': result}
+    except (ValueError, KeyError, AttributeError, TypeError, StopIteration, RecursionError):
+        raise ProviderError('bad_response') from None
 
 
 class GameAchievementSource:
@@ -102,6 +131,10 @@ class GameAchievementSource:
 
     async def fetch(self,app,part,stamp):
         native_app(app)
+        if part=='groups':
+            body = await self.http.request('steam', 'GET', f'https://steamcommunity.com/achievements/{app}',
+                                           params={'l': 'english'}, raw_body=True, attempts=1)
+            return await asyncio.to_thread(community_groups, body, app)
         if part=='globals':
             raw=await self.http.request('steam','GET',BASE+'GetGlobalAchievementPercentagesForApp/v2/',
                 params={'gameid':app,'format':'json'})

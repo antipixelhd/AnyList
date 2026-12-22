@@ -190,7 +190,7 @@ class ProviderHTTP:
         else:
             _local_next[provider] = max(_local_next.get(provider, 0), time.monotonic() + delay)
 
-    async def request(self, provider, method, url, *, cache=True, attempts=3, steam_result=False, **kwargs):
+    async def request(self, provider, method, url, *, cache=True, attempts=3, steam_result=False, raw_body=False, **kwargs):
         from core.local_authority import forbid_remote
         forbid_remote(provider)
         if type(attempts) is not int or not 1 <= attempts <= 3:
@@ -204,6 +204,8 @@ class ProviderHTTP:
                 [provider, method, url, kwargs, steam_result], sort_keys=True, default=str
             ).encode()
         ).hexdigest()
+        if raw_body:
+            cache = False
         hit = _cache.get(key)
         if cache and hit and hit[0] > time.monotonic():
             _cache.move_to_end(key)
@@ -261,6 +263,8 @@ class ProviderHTTP:
                         )
                     if steam_result and headers.get('x-eresult') != '1':
                         raise ProviderError('forbidden' if headers.get('x-eresult') == '15' else 'bad_response')
+                    if raw_body:
+                        return bytes(body)
                     try:
                         data = json.loads(body)
                     except ValueError:

@@ -1,3 +1,4 @@
+import {achievementView} from './achievement-view';
 import {editorStore,type EditorTitle} from './editor-store';
 import {watchAchievementCatalogue,type AchievementCatalogue,type AchievementCatalogueResponse} from './game-achievement-catalogue';
 import {gameProgress} from './game-progress';
@@ -30,7 +31,12 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   let rowApp:string|null|undefined;
   let definitionError='',sourceStatus:AchievementCatalogueResponse['status']|undefined;
   const definitions=new Map<number,AchievementRow>();
-  const groupHeaders=new Map<string,HTMLElement>();
+  const toggle=host.querySelector<HTMLElement>('.game-achievement-view-toggle')!;
+  const view=achievementView(rows,toggle,sentinel,signal,()=>{
+    resetRows(true);
+    void load();
+  },()=>{if(loaded&&!more.hidden&&!definitionError)void load();});
+  const clearRows=()=>{view.clear();definitions.clear();offset=total=0;};
   const storageKey=`anylist.achievement-reveals:${id}`;
   const revealed=new Set<string>();
   try {
@@ -39,7 +45,8 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   } catch { /* The mounted tab still remembers reveals when storage is disabled. */ }
   const resetRows=(clear=false)=>{
     request?.abort();generation++;busy=false;loaded=false;needsReset=true;
-    if(clear){rows.replaceChildren();definitions.clear();groupHeaders.clear();offset=total=0;rowApp=undefined;columns.hidden=more.hidden=header.hidden=true;definitionError='';}
+    view.observe(false);
+    if(clear){clearRows();rowApp=undefined;columns.hidden=more.hidden=true;definitionError='';}
   };
   const paintStatus=()=>{
     const loading=visible()&&!loaded&&(!!sourceStatus?.pending||busy);
@@ -72,19 +79,7 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
   };
   const append=(row:AchievementRow)=>{
     definitions.set(row.id,row);
-    let destination:HTMLElement=rows;
-    if(row.group_id||row.group_name){
-      const key=row.group_id||row.group_name!;
-      let group=groupHeaders.get(key);
-      if(!group){
-        group=document.createElement('li');group.className='game-achievement-group';group.dataset.achievementGroup=key;
-        group.innerHTML='<div class="game-achievement-group-heading"><h3></h3><span data-achievement-group-count></span></div><ul></ul>';group.querySelector('h3')!.textContent=row.group_name||key;
-        rows.append(group);groupHeaders.set(key,group);
-      }
-      destination=group.querySelector('ul')!;
-      const count=group.querySelector<HTMLElement>('[data-achievement-group-count]')!;
-      count.textContent=`${Number(count.dataset.count||0)+1} achievements`;count.dataset.count=String(Number(count.dataset.count||0)+1);
-    }
+    const destination=view.destination(row.group_id);
     const card=template.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
     card.dataset.achievementId=String(row.id);
     card.toggleAttribute('data-achievement-rare',row.global_percentage!=null&&row.global_percentage<5);
@@ -128,24 +123,26 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
     const firstPage=!loaded&&!definitions.size;
     if(firstPage){
       if(document.activeElement===more)tab.focus({preventScroll:true});
-      definitionError='';header.hidden=more.hidden=true;
+      definitionError='';header.hidden=toggle.hidden;more.hidden=true;
     }
+    view.observe(false);
     busy=true;more.disabled=true;request=new AbortController();const active=generation,reset=needsReset;paintStatus();
     const finishLoading=firstPage?beginDetailTabLoading(host,request.signal):undefined;
     try{
-      const query=new URLSearchParams({offset:String(reset?0:offset),limit:'50',include_store:'true',sort:'global'});
+      const query=new URLSearchParams({offset:String(reset?0:offset),limit:'50',include_store:'true',sort:'global',grouped:String(view.grouped)});
       const response=await fetch(`/api/proxy/tracking/games/works/${id}/achievements?${query}`,{signal:request.signal,cache:'no-store'});
       if(!response.ok)throw new Error('Achievements are temporarily unavailable.');
       const page=await response.json();if(finishLoading)await finishLoading();if(signal.aborted||active!==generation)return;
       if(!reset&&offset>0&&page.steam_app_id!==rowApp){resetRows(true);void load();return;}
-      if(reset){rows.replaceChildren();definitions.clear();offset=0;needsReset=false;}
+      if(reset){clearRows();needsReset=false;}
+      view.accept(page);
       rowApp=page.steam_app_id;
       for(const row of page.results)append(row);
-      total=page.total;offset+=page.results.length;loaded=true;more.hidden=offset>=total||!page.results.length;sentinel.hidden=more.hidden;
+      total=page.total;offset+=page.results.length;loaded=true;more.hidden=offset>=total||!page.results.length;
       definitionError='';header.hidden=false;more.textContent='Show more';paint();paintStatus();
       if(page.achievement_catalogue)catalogueWatch.accept(page.achievement_catalogue);
-    }catch(error){if(finishLoading)await finishLoading();if(!signal.aborted&&active===generation&&(error as Error).name!=='AbortError'){definitionError='Achievements are temporarily unavailable.';header.hidden=false;paintStatus();more.hidden=false;sentinel.hidden=true;more.textContent='Retry';}}
-    finally{if(active===generation){busy=false;more.disabled=false;paintStatus();}}
+    }catch(error){if(finishLoading)await finishLoading();if(!signal.aborted&&active===generation&&(error as Error).name!=='AbortError'){definitionError='Achievements are temporarily unavailable.';header.hidden=false;paintStatus();more.hidden=false;more.textContent='Retry';}}
+    finally{if(active===generation){busy=false;more.disabled=false;view.observe(loaded&&!more.hidden&&!definitionError);paintStatus();}}
   };
   const catalogueWatch=watchAchievementCatalogue(id,signal,(data,source)=>{
     const appChanged=!!catalogue&&catalogue.steam_app_id!==data.steam_app_id;
@@ -166,11 +163,6 @@ export function mountDetailAchievements(root:HTMLElement,id:number,signal:AbortS
     paint();if(visible()&&!loaded)void load();
   },root,{includeStore:true,initial,shouldPoll:data=>visible()?loaded:data.total==null});
   more.addEventListener('click',()=>void load(),{signal});
-  const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
-    if(entries.some(entry=>entry.isIntersecting)&&!more.hidden)void load();
-  },{rootMargin:'500px 0px'}):undefined;
-  observer?.observe(sentinel);
-  signal.addEventListener('abort',()=>observer?.disconnect(),{once:true});
   if(!publicGame)document.addEventListener('anylist:editor-state',event=>{
     const next=(event as CustomEvent<EditorTitle>).detail;if(next.type!=='game'||next.id!==id)return;
     title=next;if(state().mode){tab.hidden=false;tab.disabled=false;}paint();
