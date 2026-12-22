@@ -10,7 +10,8 @@ checks (skip fixes to code being replaced).
 
 Run three read-only delegates in parallel (one flagship model from each of
 three different providers at high reasoning effort, such as Claude Opus, GPT
-Sol, and Gemini Pro, or whichever models the user names).
+6.3 Astra (`gpt-6.3-astra`), and Gemini Pro, or whichever models the user
+names; do not use older 6.2 models like `gpt-6.2-sol`).
 
 For code reviews or `council N`, ask each delegate for a score out of 10. Tell
 them to flag low-value or redundant tests and not deduct points for missing
@@ -39,7 +40,7 @@ Rounds: 2
 | Delegate | Round 1 | Round 2 |
 | --- | --- | --- |
 | Claude Opus | 7/10 | 9/10 |
-| GPT Sol | 8/10 | 10/10 |
+| GPT 6.3 Astra | 8/10 | 10/10 |
 | Gemini Pro | 7/10 | 9/10 |
 ```
 
