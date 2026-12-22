@@ -33,6 +33,15 @@ function clientRect(element: Element): QuickSearchRect {
   return {left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom};
 }
 
+/** Return whether an event landed on an empty backdrop container (dialog or results grid). */
+export function isQuickSearchBackdropTarget(
+  target: EventTarget | null,
+  dialog: Element,
+  resultShell: Element | null,
+): boolean {
+  return target === dialog || (resultShell !== null && target === resultShell);
+}
+
 /**
  * Build independent keep-open regions from the currently rendered header and cards.
  * The regions deliberately do not use the dialog's overall bounding box, which can
@@ -49,13 +58,22 @@ export function quickSearchKeepOpenRegions(dialog: HTMLElement, maxResults = 8):
       left: Math.min(merged.left, rect.left), top: Math.min(merged.top, rect.top),
       right: Math.max(merged.right, rect.right), bottom: Math.max(merged.bottom, rect.bottom),
     }));
-    regions.push(expandQuickSearchRegion(header, 18, 14, 12));
+    regions.push(expandQuickSearchRegion(header, 18, 14, 16));
   }
+  const results = dialog.querySelector<HTMLElement>('.quick-search-results');
+  const columnGap = results ? parseFloat(getComputedStyle(results).columnGap) || 0 : 0;
+  const horizontal = Math.max(18, Math.ceil(columnGap / 2));
   for (const card of dialog.querySelectorAll<HTMLElement>('.quick-search-results > .quick-search-card')) {
     if (card.hidden || !card.getClientRects().length) continue;
     const count = Number(card.dataset.searchItemCount ?? card.querySelectorAll('.quick-search-result').length);
     const bottomBuffer = count < maxResults ? 18 : 0;
-    regions.push(expandQuickSearchRegion(clientRect(card), 18, 12, bottomBuffer));
+    regions.push(expandQuickSearchRegion(clientRect(card), horizontal, 16, bottomBuffer));
+  }
+  for (const selector of ['.quick-search-mobile-tabs', '.quick-search-state']) {
+    const element = dialog.querySelector<HTMLElement>(selector);
+    if (element && !element.hidden && element.getClientRects().length) {
+      regions.push(expandQuickSearchRegion(clientRect(element), 18, 12, 12));
+    }
   }
   return regions;
 }

@@ -1,9 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {expandQuickSearchRegion, quickSearchPointInRegions} from '../src/lib/quick-search-layout.ts';
+import {
+  expandQuickSearchRegion,
+  isQuickSearchBackdropTarget,
+  quickSearchPointInRegions,
+} from '../src/lib/quick-search-layout.ts';
 
 const card = (bottom, bottomBuffer = 0) => expandQuickSearchRegion(
   {left: 100, top: 200, right: 300, bottom}, 18, 12, bottomBuffer);
+
+test('backdrop target check allows dialog and empty results grid space, but rejects card children', () => {
+  const dialog = {};
+  const resultShell = {};
+  const cardChild = {};
+
+  assert.equal(isQuickSearchBackdropTarget(dialog, dialog, resultShell), true);
+  assert.equal(isQuickSearchBackdropTarget(resultShell, dialog, resultShell), true);
+  assert.equal(isQuickSearchBackdropTarget(cardChild, dialog, resultShell), false);
+  assert.equal(isQuickSearchBackdropTarget(null, dialog, resultShell), false);
+});
+
+test('wide desktop 48px inter-card gutters stay keep-open while space below shorter cards dismisses', () => {
+  const games = expandQuickSearchRegion({left: 100, top: 200, right: 400, bottom: 720}, 24, 16, 0);
+  const people = expandQuickSearchRegion({left: 448, top: 200, right: 748, bottom: 360}, 24, 16, 18);
+
+  // Midpoint of 48px gap between Games and People stays open
+  assert.equal(quickSearchPointInRegions({x: 424, y: 280}, [games, people]), true);
+  // Empty space far below People (level with lower Games rows) dismisses
+  assert.equal(quickSearchPointInRegions({x: 600, y: 550}, [games, people]), false);
+});
 
 test('short cards get a forgiving bottom buffer while full cards end at the card edge', () => {
   const short = card(360, 18);

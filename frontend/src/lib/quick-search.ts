@@ -4,7 +4,7 @@ import { showDialog, closeDialog } from './ui-motion';
 import { responsiveArtwork } from './responsive-artwork';
 import { quickSearchShortcut } from './quick-search-shortcut';
 import { wireSearchWordCapitalization } from './search-word-capitalization';
-import { mountQuickSearchLayout, quickSearchKeepOpenRegions, quickSearchPointInRegions } from './quick-search-layout';
+import { isQuickSearchBackdropTarget, mountQuickSearchLayout, quickSearchKeepOpenRegions, quickSearchPointInRegions } from './quick-search-layout';
 import {quickSearchRequests,rankCombinedMedia,readQuickTitles,createQuickSearchReader,quickSearchTabOrder,availableQuickSearchTabs,resolvedQuickSearchTab,steppedQuickSearchTab,mergeContributorResults,type SearchSection} from './quick-search-data';
 import { animate } from 'motion/mini';
 import {gameResultHref,resolveGameId,type GameSearchResult} from './game-discovery';
@@ -484,16 +484,18 @@ export function mountQuickSearch() {
   };
   resultShell?.addEventListener('pointerover', prepareEditor, {signal:pageListeners.signal});
   resultShell?.addEventListener('focusin', prepareEditor, {signal:pageListeners.signal});
-  // A click can target the dialog after a drag starts in a child and ends outside it.
-  // Dismiss only when the pointer also started on the backdrop.
+  // A click can target the backdrop after a drag starts in a child and ends outside it.
+  // Dismiss only when both pointerdown and click land on empty backdrop space outside all keep-open regions.
   let pointerStartedOnBackdrop = false;
+  const isBackdropDismiss = (event: MouseEvent | PointerEvent) =>
+    isQuickSearchBackdropTarget(event.target, dialog, resultShell)
+    && !quickSearchPointInRegions({x: event.clientX, y: event.clientY}, quickSearchKeepOpenRegions(dialog, RESULT_LIMIT));
   dialog.addEventListener('pointerdown', event => {
-    pointerStartedOnBackdrop = event.isPrimary && event.button === 0 && event.target === dialog;
+    pointerStartedOnBackdrop = event.isPrimary && event.button === 0 && isBackdropDismiss(event);
   }, {signal:pageListeners.signal});
   dialog.addEventListener('pointercancel', () => { pointerStartedOnBackdrop = false; }, {signal:pageListeners.signal});
   dialog.addEventListener('click', event => {
-    const dismiss = pointerStartedOnBackdrop && event.target === dialog
-      && !quickSearchPointInRegions({x: event.clientX, y: event.clientY}, quickSearchKeepOpenRegions(dialog, RESULT_LIMIT));
+    const dismiss = pointerStartedOnBackdrop && isBackdropDismiss(event);
     pointerStartedOnBackdrop = false;
     if (dismiss) void closeDialog(dialog);
   }, {signal:pageListeners.signal});
