@@ -16,6 +16,7 @@ from core.game_release_bundles import original_ids as release_original_ids
 from core.game_source_cache import session_factory
 from core.game_title_match import title_formats
 from core.game_types import candidate_fields, canonical_game, capabilities, igdb_game_class, mobile_only
+from core.local_authority import is_local
 from models.catalogue import CatalogueEntity, CatalogueIdentity
 from models.games import GameEntry
 from core.tracking_rules import normalize_score
@@ -85,6 +86,10 @@ def parse_export(data):
 
 
 def status_for(log) -> GameStatus | Literal['retired'] | None:
+    # Toolkittd keeps a default status even when the only action was a like.
+    if log.get('game_liked') is True and all(log.get(flag) is False for flag in (
+            'is_play', 'is_playing', 'is_backlog', 'is_wishlist')):
+        return None
     status = log.get('status')
     source_status = status.strip().lower() if isinstance(status, str) else None
     if source_status == 'retired':
@@ -176,8 +181,11 @@ def result_game(work, status, facts, *, existing=False, source_status=None):
         status=status, existing=existing, source_status=source_status, **facts)
 
 
-def matches_title(title, raw):
-    names = [raw.get('name'), *(name.get('name') for name in raw.get('alternative_names') or [] if isinstance(name, dict))]
+def matches_title(title, name, attributes):
+    # Local aliases can be strings, while IGDB returns name objects.
+    names = [name]
+    for field in ('alternative_names', 'former_names'):
+        names.extend(item.get('name') if isinstance(item, dict) else item for item in attributes.get(field) or [])
     forms = title_formats(title)
     return any(forms & title_formats(name) for name in names)
 
@@ -245,21 +253,23 @@ async def preview(db, user_id, rows):
             candidates[native] = (title, facts, status)
 
     works = await catalogue_works(db, candidates.keys() | {native for native, _ in unusable})
-    need_provider = {native for native, (title, _, _) in candidates.items()
-        if native not in works or not matches_title(title, {'name': works[native].name})
+    local = is_local('igdb')
+    unresolved = {native for native, (title, _, _) in candidates.items()
+        if native not in works or not matches_title(title, works[native].name, (works[native].attributes or {}) if local else {})
         or capabilities(works[native].attributes).game_class == 'unknown'}
-    # Release the read connection while waiting for provider admission.
-    if need_provider:
+    # In local-only deployments the catalogue lookup above is authoritative.
+    raw = {}
+    if unresolved and not local:
         await db.commit()
-    raw = await resolve_missing(db, sorted(need_provider))
+        raw = await resolve_missing(db, sorted(unresolved))
     pending = {}
     publication = {}
     for native, (title, _, _) in candidates.items():
-        if native not in need_provider:
+        if native not in unresolved:
             pending[native] = native
             continue
         source = raw.get(native)
-        if not source or not matches_title(title, source):
+        if not source or not matches_title(title, source.get('name'), source):
             summary.ignore(title, 'No matching catalogue game')
             continue
         root = canonical_game(source)

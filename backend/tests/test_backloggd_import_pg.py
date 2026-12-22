@@ -10,6 +10,7 @@ from sqlalchemy import select
 import test_games_pg as fixture
 from core import backloggd_import
 from core.catalogue_providers import ProviderError
+from core.config import settings
 from models.catalogue import CatalogueEntity, CatalogueIdentity
 from models.games import GameEntry
 
@@ -25,6 +26,34 @@ def row(native, title, status='', **log):
 class BackloggdImportTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = fixture.GamesDatabaseTests.asyncSetUp
     cleanup = fixture.GamesDatabaseTests.cleanup
+
+    async def test_local_catalogue_misses_do_not_abort_preview(self):
+        async with self.Session() as db:
+            work = await db.get(CatalogueEntity, self.base)
+            work.attributes = {**work.attributes, 'alternative_names': ['Alternate title']}
+            db.add_all([CatalogueIdentity(entity_id=entity, namespace='igdb.game', external_id=native, source='igdb')
+                        for entity, native in ((self.base, '8501'), (self.unknown, '8502'))])
+            await db.commit()
+        records = [row(8501, 'Alternate title', 'played'), row(8502, 'Wrong title', 'played'),
+                   row(8503, 'Missing game', 'completed')]
+        async with self.Session() as db:
+            with patch.object(settings, 'local_igdb_available', True), patch.object(
+                backloggd_import.GameBrowseSources, 'igdb', side_effect=ProviderError('local_authority_only')) as igdb:
+                result = await backloggd_import.preview(db, self.user.id, records)
+        igdb.assert_not_awaited()
+        self.assertEqual([g.work_id for g in result.games], [self.base])
+        self.assertEqual([g.reason for g in result.ignored], ['No matching catalogue game'] * 2)
+
+    async def test_like_alone_does_not_import_default_completion(self):
+        liked = row(8601, 'Liked only', 'completed', game_liked=True, is_play=False,
+                    is_playing=False, is_backlog=False, is_wishlist=False)
+        async with self.Session() as db:
+            with patch.object(backloggd_import.GameBrowseSources, 'igdb') as igdb:
+                result = await backloggd_import.preview(db, self.user.id, [liked])
+        igdb.assert_not_awaited()
+        self.assertEqual(result.games, [])
+        self.assertEqual(result.ignored[0].reason, 'No supported Backloggd status')
+        self.assertEqual(backloggd_import.status_for({**liked['game_log'], 'is_play': True}), 'completed')
 
     async def test_preview_and_import_are_additive(self):
         records = [
