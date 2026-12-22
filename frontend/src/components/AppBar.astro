@@ -235,7 +235,11 @@ const mobileNavigation = appMobileNavigation({profile, pathname, signedIn: !!use
       const incomingTabs = event.newDocument?.querySelector<HTMLElement>('.profile-tabs[data-profile-base]');
       const profileTabClick = event.navigationType !== 'traverse' && !!profileTabs &&
         profileTabs.dataset.profileBase === incomingTabs?.dataset.profileBase;
-      const startsTransparent = !listLanding && !mobile() && incomingAppbar.classList.contains('appbar-fade-capable');
+      // A traverse restores the target scroll position after the swap. Starting
+      // the replacement bar in its transparent-at-top state makes a middle
+      // history restore flash through the hero and then animate back to solid.
+      // Let the post-swap scroll synchronizer choose the final appearance.
+      const startsTransparent = event.navigationType !== 'traverse' && !listLanding && !mobile() && incomingAppbar.classList.contains('appbar-fade-capable');
       incomingAppbar.classList.toggle('appbar-at-top', startsTransparent);
       if (profileTabClick) incomingAppbar.classList.toggle('appbar-hidden', listLanding);
       else if (listLanding) incomingAppbar.classList.add('appbar-hidden');

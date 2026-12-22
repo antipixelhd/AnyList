@@ -9,6 +9,15 @@
       if (saved?.url === location.href && typeof history.state?.index === 'number' && saved.index === history.state.index &&
           Number.isFinite(saved.x) && saved.x >= 0 && Number.isFinite(saved.y) && saved.y >= 0) {
         history.replaceState({ ...history.state, scrollX: saved.x, scrollY: saved.y }, '');
+        // Native restoration runs before async browse/detail hydration. Repeat
+        // the coordinate after page-load so replacing skeletons cannot move the
+        // reader to a different section through scroll anchoring.
+        const restore = () => {
+          const x = saved.x, y = saved.y;
+          requestAnimationFrame(() => requestAnimationFrame(() => scrollTo(x, y)));
+          setTimeout(() => scrollTo(x, y), 120);
+        };
+        document.addEventListener('astro:page-load', restore, { once: true });
       }
     } catch {}
   }
