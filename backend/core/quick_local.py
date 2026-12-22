@@ -8,7 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from core.browse import anime_visible, matches
-from core.catalog_search import (known_result_visible, media_search_rank, result_filter_values,
+from core.catalog_search import (alternate_numerals, known_result_visible, media_search_rank, result_filter_values,
                                  title_ends_with_world_premiere)
 from core.config import settings
 from core.contributor_evidence import verification_policy
@@ -23,12 +23,14 @@ from models.base import MediaType
 
 
 @lru_cache(maxsize=24)
-def title_query(kinds, size):
+def title_query(kinds, size, *, equivalents=False):
     branches = []
     for kind in kinds:
         predicate = (f'left(lower(name),{size})=:term' if size <= 4 else
                      'lower(name) ~>=~ :term AND lower(name) ~<~ :upper')
-        for condition, limit in (('lower(name)=:term', 2), (predicate, 6)):
+        conditions = ((('lower(name)=ANY(CAST(:names AS text[]))', 6),) if equivalents
+                      else (('lower(name)=:term', 2), (predicate, 6)))
+        for condition, limit in conditions:
             branches.append(f"""(SELECT id FROM catalogue_entities
                 WHERE kind='{kind}' AND {condition}
                 ORDER BY quick_title_weight(kind,attributes) DESC,id LIMIT {limit})""")
@@ -127,6 +129,13 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
                                  {'term': value, 'upper': upper})).all()
 
     rows = [] if typo_only else await lookup(term)
+    # Prefix indexes cannot reach a leading article or another numeral spelling.
+    # Try exact equivalent names together before falling back to a broad stem.
+    if not rows and (alternate := alternate_numerals(term)):
+        names = {alternate.lower(), term.lower()}
+        names.update('the ' + name for name in tuple(names) if not name.startswith('the '))
+        rows = (await db.execute(title_query(kinds, 5, equivalents=True),
+                                 {'names': sorted(names)})).all()
     if not rows and len(term) >= 5:
         rows = [r for r in await lookup(term[:3]) if matches_partial(term, r.name)]
     return [r for r in rows if r.native and r.native.isdecimal() and 0 < int(r.native) <= 2147483647]

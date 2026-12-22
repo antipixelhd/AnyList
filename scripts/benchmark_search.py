@@ -135,6 +135,12 @@ async def main(args):
         return
     fixture = StatisticsDatabaseTests()
     await fixture.asyncSetUp()
+    # Local title queries read compact facts maintained by migration triggers.
+    async with fixture.engine.begin() as conn:
+        def search_setup(sync):
+            with Operations.context(MigrationContext.configure(sync)):
+                importlib.import_module('migrations.versions.mt156_screen_search_fast').upgrade()
+        await conn.run_sync(search_setup)
     from core.config import settings as search_settings
     preview_cases = {'quick_local_titles', 'quick_local_names', 'quick_local_studio'}
     browse_previews = {'browse_local_movie', 'browse_local_series', 'game_browse_local'}
@@ -174,11 +180,17 @@ async def main(args):
             pass
     game_models = not args.case or {'game_details_cold', 'game_credits'}.intersection(args.case)
     contributor_models = not args.case or {'screen_actor_works', 'screen_crew_works', 'screen_studio_works'}.intersection(args.case)
-    if game_models or contributor_models or 'game_company_cached' in args.case:
+    game_lists = not args.case or any(name.startswith('game_list') for name in args.case)
+    activity = not args.case or any(name.endswith('_activity_profile') for name in args.case)
+    if game_models or contributor_models or game_lists or activity or 'game_company_cached' in args.case:
         async with fixture.engine.begin() as conn:
             def read_model_setup(sync):
                 versions = ['mt108_read_model_foundation', 'mt147_read_model_push_invalidation', 'mt145_contributor_tabs', 'mt148_read_model_push_all',
                             'mt150_read_model_field_scopes']
+                if activity:
+                    versions.extend(('mt124_activity_cards', 'mt125_activity_title_sources'))
+                if game_lists:
+                    versions.append('mt135_game_list_facts')
                 if game_models:
                     versions.extend(('mt111_game_detail_sources', 'mt112_game_detail_dlc', 'mt113_game_dlc_cards'))
                 if contributor_models:
@@ -188,7 +200,7 @@ async def main(args):
                         importlib.import_module('migrations.versions.' + version).upgrade()
 
             await conn.run_sync(read_model_setup)
-    if args.case and any(name.startswith('game_title_mapping') for name in args.case):
+    if game_models or any(name.startswith('game_title_mapping') for name in args.case):
         # Mapping generations use the legacy metadata registry, so the common
         # statistics fixture's Base.create_all does not create these tables.
         # Install their real migration before timing either comparison arm.
@@ -919,7 +931,7 @@ async def main(args):
         event.listen(fixture.engine.sync_engine, 'after_cursor_execute', sql_end)
         feed = [{**title(1000 + i), 'imdb_votes': 10000, 'imdb_id': f'tt{1000+i}', 'imdb_score': 8} for i in range(120)]
         cases = [
-            ('game_credits',f'catalogue/entities/{game_credits_id}/details',{})] if not args.case or 'game_credits' in args.case else []
+            ('game_credits',f'games/works/{game_credits_id}/credits',{})] if not args.case or 'game_credits' in args.case else []
         if args.case and 'game_portraits' in args.case:cases += [('game_portraits','games/people/images',{})]
         if args.case and 'game_title_mapping' in args.case:
             cases += [('game_title_mapping','benchmark/game-title-mapping',{})]
@@ -1754,4 +1766,8 @@ if __name__ == '__main__':
     parser.add_argument('--concurrent-readers', type=int, choices=range(1, 17), default=1,
         help='Run screen contributor or sparse viewport operations for distinct viewers with equivalent policies')
     parser.add_argument('--case', action='append', help='Restrict to named cases; repeat for several')
-    asyncio.run(main(parser.parse_args()))
+    # Cold cases must not inherit another run's on-disk browse snapshots.
+    with TemporaryDirectory() as data_dir:
+        from core.config import settings
+        with patch.object(settings, 'data_dir', Path(data_dir)):
+            asyncio.run(main(parser.parse_args()))

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 os.environ.setdefault('SECRET_KEY', 'title-search-tests')
 os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://test:test@localhost/test')
 
-from core.catalog_search import search_rank
+from core.catalog_search import fuzzy_name_match, fuzzy_remote_terms, search_normalize, search_rank
 from core import screen_browse_cache
 from core.tmdb import _TTLCache
 from core.title_search import candidates, MAX_CORRECTIONS
@@ -19,15 +19,35 @@ WAR = {'id': 298852, 'name': 'WAR', 'popularity': 48.9071, 'vote_count': 16}
 
 
 class TitleRankingTests(unittest.TestCase):
-    def test_doomsday_prominence_beats_obscure_exact_titles(self):
-        # Captured TMDB candidates, not a hand-authored title exception.
+    def test_title_normalization_matches_articles_and_numerals(self):
+        self.assertEqual(search_normalize('Witcher 4'), search_normalize('The Witcher IV'))
+        self.assertGreater(search_rank('Witcher 4', {'title': 'The Witcher IV', 'popularity': 1}), 70)
+        self.assertGreater(search_rank('Witcher 4', {'title': 'The Witcher IV', 'popularity': 1}),
+                           search_rank('Witcher 4', {'title': 'The Witcher 40', 'popularity': 1000}))
+        self.assertIn('Witcher IV', fuzzy_remote_terms('Witcher 4'))
+
+    def test_close_name_typo_matches_across_contributor_names(self):
+        self.assertTrue(fuzzy_name_match('Robert Patterson', 'Robert Pattinson'))
+        self.assertFalse(fuzzy_name_match('Robert Patterson', 'Robert Downey'))
+        self.assertTrue(fuzzy_name_match('star stark', 'Stark Star'))
+
+    def test_obscure_exact_name_keeps_a_literal_score(self):
+        exact = search_rank('rare signal', {'title': 'Rare Signal', 'popularity': .01})
+        fuzzy = search_rank('rare signal', {'title': 'Rare Signals Weekly', 'popularity': 1000})
+        interior = search_rank('rare signal', {'title': 'Very Rare Signal Weekly', 'popularity': 100000})
+        self.assertGreater(exact, 80)
+        self.assertGreater(exact, fuzzy)
+        self.assertLess(interior - exact, 4.1)
+
+    def test_literal_exact_title_beats_popular_interior_phrase(self):
+        # A popular phrase match assists discovery while preserving an exact target.
         rivals = [
             {'title': 'Doomsday', 'popularity': 7.7349, 'vote_count': 1461},
             {'title': 'Superman: Doomsday', 'popularity': 5.1826, 'vote_count': 723},
             {'title': 'DOOMSDAY', 'popularity': 1.6621, 'vote_count': 0},
         ]
-        self.assertGreater(search_rank('doomsday', DOOMSDAY),
-                           max(search_rank('doomsday', item) for item in rivals))
+        self.assertGreater(max(search_rank('doomsday', item) for item in rivals),
+                           search_rank('doomsday', DOOMSDAY))
 
     def test_specific_avengers_query_does_not_become_franchise_popularity_sort(self):
         rivals = [{'title': title, 'vote_count': 1_000_000, 'popularity': 1_000_000}

@@ -13,7 +13,9 @@ from sqlalchemy.orm import load_only
 
 from core.catalog_search import (
     matches_result_filters,
+    fuzzy_name_match,
     search_rank,
+    search_normalize,
     title_ends_with_world_premiere,
     title_substring,
 )
@@ -585,9 +587,29 @@ async def _ranked_screen_catalogue(
         candidates, saturated = await _fetch_screen_candidates_indexed(
             db, q, kinds, branch_limit=branch_limit, sql_filters=flt
         )
+        # A numeral/article variant may have no useful trigram overlap with
+        # the stored spelling ("Witcher 4" versus "The Witcher IV"). Reuse
+        # one indexed distinctive token only after the normal bounded query
+        # misses, then apply the full normalized matcher below.
+        credible = any(
+            fuzzy_name_match(q, name, threshold=.72)
+            for entity, _ in candidates for name in screen_searchable_names(entity)
+        )
+        if not credible:
+            tokens = [token for token in search_normalize(q).split() if len(token) >= 3]
+            if tokens:
+                original = {entity.id: (entity, ids) for entity, ids in candidates}
+                fallback, fallback_saturated = await _fetch_screen_candidates_indexed(
+                    db, max(tokens, key=len), kinds, branch_limit=branch_limit, sql_filters=flt
+                )
+                original.update({entity.id: (entity, ids) for entity, ids in fallback
+                    if any(fuzzy_name_match(q, name, threshold=.72)
+                           for name in screen_searchable_names(entity))})
+                candidates = list(original.values())
+                saturated = saturated or fallback_saturated
 
     results = []
-    q_norm = normalized(q)
+    q_norm = search_normalize(q)
     for entity, ids in candidates:
         attrs = entity.attributes or {}
         if attrs.get('adult') is True or attrs.get('source_active') is False:
