@@ -595,6 +595,8 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 mt132_screen_contributor_credits.upgrade()
                 mt145_contributor_tabs.upgrade()
                 mt148_read_model_push_all.upgrade()
+                from migrations.versions import mt159_person_tabs
+                mt159_person_tabs.upgrade()
         async with self.engine.begin() as conn:
             await conn.run_sync(migrate)
         self.result_policy = patch('core.contributor_details.result_filters', AsyncMock(return_value={'min_runtime':0,'excluded_genres':[]}))
@@ -615,6 +617,113 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
 
     async def request(self, kind='actor', key=None, **params):
         return await self.client.get(f'/tracking/contributors/{kind}/{key or "catalogue:" + str(self.person_id)}', params=params)
+
+    async def test_cross_media_tabs_follow_alias_credits_without_title_visits(self):
+        from core.contributor_availability import TAB_SNAPSHOT, saved_person_tabs
+        from core.contributor_availability_backfill import backfill
+        from models.catalogue import MetadataSnapshot
+
+        await self.login()
+        self.viewer.games_access = True
+        self.key_mock.return_value = 'fixture'
+        async with self.Session.begin() as db:
+            root = CatalogueEntity(kind='person', name='Cross-media performer')
+            game = CatalogueEntity(kind='game', name='Game', attributes={'game_class': 'game'})
+            film = CatalogueEntity(kind='movie', name='Movie')
+            series = CatalogueEntity(kind='series', name='Series')
+            db.add_all([root, game, film, series])
+            await db.flush()
+            alias = CatalogueEntity(kind='person', name='Old name', canonical_person_id=root.id)
+            db.add(alias)
+            await db.flush()
+            db.add_all([CatalogueIdentity(entity_id=root.id, namespace='imdb.person', external_id='nm35014', source='imdb'),
+                        CatalogueIdentity(entity_id=root.id, namespace='tmdb.person', external_id='35014', source='tmdb')])
+            inactive = CatalogueCredit(work_id=series.id, contributor_id=alias.id, provider='tmdb',
+                role='director', source_key='series', attributes={'source_active': False})
+            db.add(inactive)
+        key = f'catalogue:{alias.id}'
+
+        async def snapshot(db):
+            return await saved_person_tabs(db, root.id, include_games=True)
+
+        async def page(media='all', role='actor'):
+            result = await self.request('person', key, media_type=media, role=role, include_tab_snapshot=True)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()['key'], f'catalogue:{root.id}')
+            return result.json()
+
+        with patch('core.tmdb.get_person') as fetch, patch('core.tmdb.get_person_profile') as profile:
+            async with self.Session.begin() as db:
+                await backfill(db, dry_run=True)
+                self.assertIsNone(await snapshot(db))
+                await backfill(db)
+                payload = await db.scalar(select(MetadataSnapshot.payload).where(
+                    MetadataSnapshot.provider == 'anylist', MetadataSnapshot.kind == TAB_SNAPSHOT,
+                    MetadataSnapshot.external_id == str(root.id)))
+                self.assertEqual(set(payload.values()), {'unknown'})
+                db.add(CatalogueCredit(work_id=game.id, contributor_id=alias.id, provider='imdb',
+                    role='voice_actor', source_key='game'))
+            async with self.Session.begin() as db:
+                self.assertIsNone(await snapshot(db))
+                db.add(MetadataSnapshot(provider='anylist', kind=TAB_SNAPSHOT, external_id=str(root.id),
+                    entity_id=root.id, payload={'actor.movie':'empty','actor.series':'empty','actor.game':'empty'}))
+            self.assertEqual((await page('game'))['tab_roles']['actor'],
+                             {'movie':'unknown','series':'unknown','game':'available'})
+            self.assertEqual((await page())['works'], [])
+            async with self.Session.begin() as db:
+                db.add(CatalogueCredit(work_id=film.id, contributor_id=alias.id, provider='tmdb',
+                    role='actor', source_key='film'))
+            async with self.Session.begin() as db:
+                self.assertIsNone(await snapshot(db))
+                await backfill(db)
+                saved = await snapshot(db)
+                self.assertEqual(saved['actor'], {'movie':'available','series':'unknown','game':'available'})
+                self.assertEqual(saved['staff']['series'], 'unknown')
+            self.assertEqual((await page('game'))['tab_roles']['actor']['movie'], 'available')
+            self.assertEqual([w['title'] for w in (await page())['works']], ['Movie'])
+            self.assertEqual((await page(role='staff'))['works'], [])
+            async with self.Session.begin() as db:
+                (await db.get(CatalogueCredit, inactive.id)).attributes = {'source_active': True}
+            async with self.Session() as db:
+                self.assertIsNone(await snapshot(db))
+            self.assertEqual((await page('game'))['tab_roles']['staff']['series'], 'available')
+            # The disposable statistics schema excludes the optional IMDb mirror.
+            with patch('core.game_imdb_snapshot.person_game_roles', AsyncMock(return_value=set())):
+                poll = await self.client.get(f'/tracking/contributors/person/{key}/availability')
+            self.assertEqual(poll.status_code, 200, poll.text)
+            self.assertEqual(poll.json()['requested_key'], key)
+            self.assertEqual(poll.json()['roles']['actor'], {'movie':'available','series':'unknown','game':'available'})
+            self.assertEqual(poll.json()['roles']['staff']['series'], 'available')
+            self.assertEqual([w['title'] for w in (await page(role='staff'))['works']], ['Series'])
+            fetch.assert_not_awaited()
+            profile.assert_not_awaited()
+
+    async def test_new_identity_replaces_prepared_unlinked_career(self):
+        from core.contributor_read_model import remember_person_profile
+        await self.login()
+        self.viewer.games_access = True
+        async with self.Session.begin() as db:
+            db.add(CatalogueIdentity(entity_id=self.person_id, namespace='imdb.person', external_id='nm35014', source='imdb'))
+        before = (await self.request('person', include_tab_snapshot=True)).json()
+        self.assertEqual(before['tab_roles']['actor']['series'], 'unknown')
+        self.assertFalse(before.get('tab_availability_current'))
+        async with self.Session() as db:
+            await remember_person_profile(db, 35014, {'id':35014, 'name':'Fixture', 'combined_credits':{
+                'cast':[{'media_type':'tv','id':123,'name':'Linked series'}], 'crew':[]}})
+            db.add(CatalogueIdentity(entity_id=self.person_id, namespace='tmdb.person', external_id='35014', source='tmdb'))
+            await db.commit()
+        after = (await self.request('person', include_tab_snapshot=True, role='actor')).json()
+        self.assertIn('Linked series', [row['title'] for row in after['works']])
+        self.assertEqual(after['tab_roles']['actor']['series'], 'available')
+
+    async def test_person_tab_migration_reversible(self):
+        from migrations.versions import mt159_person_tabs
+        def cycle(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                mt159_person_tabs.downgrade()
+                mt159_person_tabs.upgrade()
+        async with self.engine.begin() as conn:
+            await conn.run_sync(cycle)
 
     async def test_cold_shell_defers_build_until_panel_then_reuses_career(self):
         from core import contributor_career
@@ -694,6 +803,10 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                        'cast': [{'id': 1711, 'title': 'First film', 'media_type': 'movie'}], 'crew': []}}
         self.key_mock.return_value = 'fixture-provider'
         with patch('core.contributor_details.tmdb.get_person', AsyncMock(return_value=profile)) as fetch:
+            from core.contributor_evidence import run_batch
+            self.assertEqual((await self.request('person', 'tmdb:711')).status_code, 202)
+            fetch.assert_not_awaited()
+            self.assertEqual(await run_batch(self.Session), 1)
             initial = await self.request('person', 'tmdb:711')
             fetch.assert_awaited_once()
         self.assertEqual(initial.status_code, 200, initial.text)
@@ -744,6 +857,8 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 profile, denial, TimeoutError(), {**profile, 'profile_path': '/new.jpg'}])) as fetch:
             first = await self.request('person')
             self.assertEqual(first.json()['image'], fallback)
+            fetch.assert_not_awaited()
+            self.assertEqual(await evidence.run_batch(self.Session), 1)
             self.assertEqual((await self.request('person')).json()['image'], fallback)
             fetch.assert_awaited_once()
             async with self.Session.begin() as db:
@@ -796,6 +911,10 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         profile = {'id': 771, 'name': 'Fixture person', 'combined_credits': {
             'cast': [dict(work, media_type='movie', vote_average=8) for work in movies], 'crew': []}}
         with patch('core.tmdb.get_person', AsyncMock(return_value=profile)) as fetch:
+            from core.contributor_evidence import run_batch
+            self.assertEqual((await self.request('person', 'tmdb:771', role='actor')).status_code, 202)
+            fetch.assert_not_awaited()
+            self.assertEqual(await run_batch(self.Session), 1)
             self.assertEqual((await self.request('person', 'tmdb:771', role='actor')).status_code, 200)
             self.assertEqual((await self.request('person', 'tmdb:771', role='actor')).status_code, 200)
             fetch.assert_awaited_once()
@@ -1802,7 +1921,7 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
         with patch('core.contributor_details.tmdb.get_person', AsyncMock(return_value=profile)), \
              patch('core.person_identities.verified_tmdb_person', AsyncMock(side_effect=db_err)), \
              patch('core.contributor_read_model.remember_person_profile', AsyncMock(side_effect=db_err)):
-            res = await self.request('person', 'tmdb:910001')
+            res = await self.request('actor', 'tmdb:910001')
         self.assertEqual(res.status_code, 200, res.text)
         self.assertEqual(res.json()['name'], 'Cold Person')
         self.assertEqual([w['title'] for w in res.json()['works']], ['Cold Movie'])

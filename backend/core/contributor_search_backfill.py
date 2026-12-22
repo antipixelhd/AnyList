@@ -4,11 +4,11 @@ import asyncio
 from sqlalchemy import text
 
 
-async def backfill(db, label, after=0, batch=10000):
+async def backfill(db, label, after=0, batch=10000, *, dry_run=False):
     if label == 'availability':
         from core.contributor_availability_backfill import backfill as availability_backfill
         async with db.begin():
-            return await availability_backfill(db, after=after, limit=batch)
+            return await availability_backfill(db, after=after, limit=batch, dry_run=dry_run)
     if label == 'tabs':
         async with db.begin():
             last = await db.scalar(text('SELECT backfill_contributor_tabs(:after,:batch)'),
@@ -37,16 +37,18 @@ async def run(args):
     try:
         for label in ([args.only] if args.only else ['work', 'credit']):
             after, total, steps = args.after, 0, 0
+            metric = 'examined' if label == 'availability' else 'inserted'
+            batch = min(args.batch, 500) if label == 'availability' else args.batch
             async with AsyncSessionLocal() as db:
                 while True:
-                    last, count = await backfill(db, label, after, args.batch)
+                    last, count = await backfill(db, label, after, batch, dry_run=args.dry_run)
                     if last is None:
                         break
                     after, total, steps = last, total + (count or 0), steps + 1
                     if steps % 20 == 0:
-                        print(label, 'after', after, *(['inserted', total] if label!='tabs' else []), flush=True)
+                        print(label, 'after', after, *([metric, total] if label!='tabs' else []), flush=True)
                     await asyncio.sleep(.02)
-                print(label, 'complete', after, *(['inserted', total] if label!='tabs' else []), flush=True)
+                print(label, 'complete', after, *([metric, total] if label!='tabs' else []), flush=True)
     finally:
         await engine.dispose()
 
@@ -56,7 +58,10 @@ if __name__ == '__main__':
     parser.add_argument('--only', choices=('credit', 'work', 'tabs', 'availability'))
     parser.add_argument('--after', type=int, default=0)
     parser.add_argument('--batch', type=int, default=10000)
+    parser.add_argument('--dry-run', action='store_true', help='Read availability candidates without writing')
     args = parser.parse_args()
+    if args.dry_run and args.only != 'availability':
+        parser.error('--dry-run requires --only availability')
     if not 1 <= args.batch <= 25000 or args.after < 0 or (args.after and not args.only):
         parser.error('Use a batch of 1–25000 and specify --only when resuming.')
     asyncio.run(run(args))

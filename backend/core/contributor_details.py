@@ -651,6 +651,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     studio_pages = studio_page_slots(media_type, cursor) if provider_timeline else []
     use_career = not games and not sharing
     prepared = None
+    observed = False
     if use_career:
         if prefetched_career is not None:
             resolved, prepared, observed = prefetched_career
@@ -681,7 +682,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         # Provider-only URLs need identity evidence before publication.
         # Skip the local-only build when this visit will acquire a profile.
         # This avoids publishing twice and returning a stale first page.
-        if not prepared and not cursor and native and entity and not observed:
+        if not unified and not prepared and not cursor and native and entity and not observed:
             checked_key = True
             initial_key = (prefetched_tmdb_key if prefetched_tmdb_key is not _UNSET
                            else await settings_store.get_user_tmdb_key(db, viewer.id if viewer else -1))
@@ -762,7 +763,6 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     if legacy:
         attrs = {**(legacy.tmdb_data or {}), **attrs}
     prepare_studio = native and kind == 'studio' and not games
-    # A provider-only URL still needs a synchronous way to resolve its identity.
     profile_pending = profile_pending and bool(entity or legacy or local)
     profile = prepared_profile or {}
     notice = SAVED_INFORMATION if profile_pending else None
@@ -772,7 +772,18 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     saved_pages = (career.get('timeline') or {}) if career is not None and studio_pages else None
     provider_cursor = kind == 'studio' and not games and cursor and source != 'local'
     needs_profile = not prepared_profile and not profile_pending
-    if checked_key:
+    if unified:
+        # Both /actors and /person render locally. A provider-only URL
+        # without even a name keeps its shell until the bounded worker runs.
+        provider_key = None
+        if native and not sharing and needs_profile and not cursor and page == 1 and (
+                not entity or not games and not observed):
+            from core.contributor_availability import movie_domains
+            _, pending, _ = await movie_domains(db, viewer, 'person', native, PERSON_ROLES)
+            await db.commit()
+            if pending and not (entity or legacy or local):
+                raise ContributorCold
+    elif checked_key:
         provider_key = initial_key
     elif prefetched_tmdb_key is not _UNSET:
         provider_key = prefetched_tmdb_key

@@ -24,14 +24,30 @@ export function revealContributor(root: HTMLElement, signal: AbortSignal) {
   }
 }
 
-async function requestPanel(url: string, signal: AbortSignal) {
-  const response = await fetch(url, {signal, cache:'no-store', headers:{'X-Contributor-Panel':'1'}});
+export async function requestContributorPanel(url: string, signal: AbortSignal) {
+  const read = () => fetch(url, {signal, cache:'no-store', headers:{'X-Contributor-Panel':'1'}});
+  let response = await read();
+  // Only an unresolved provider-only identity needs a second panel attempt.
+  for (let attempt=0; response.status===202 && attempt<6; attempt++) {
+    await response.body?.cancel();
+    await new Promise<void>((resolve, reject) => {
+      signal.throwIfAborted();
+      const abort = () => { clearTimeout(timer); reject(signal.reason); };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', abort);
+        resolve();
+      }, Math.min(5000, 1000 * (attempt+1)));
+      signal.addEventListener('abort', abort, {once:true});
+    });
+    response = await read();
+  }
+  if (response.status===202) throw new Error('Person preparation is still pending');
   if (response.redirected) return null;
   if (!response.ok && response.status !== 404) throw new Error();
   return new DOMParser().parseFromString(await response.text(), 'text/html');
 }
 
-const pending = new WeakMap<HTMLElement, ReturnType<typeof requestPanel>>();
+const pending = new WeakMap<HTMLElement, ReturnType<typeof requestContributorPanel>>();
 
 // Spend the short anti-flash window on the outgoing page. Once swapped,
 // either the complete article or the skeleton is visible on the first frame.
@@ -53,7 +69,7 @@ export function prepareContributorPanel(event: Event & {
       return;
     }
     if (previous) shell.dataset.previousArtwork=previous;
-    const request = requestPanel(event.to.href, event.signal);
+    const request = requestContributorPanel(event.to.href, event.signal);
     pending.set(shell, request);
     const remaining = Math.max(0, LOADING_REVEAL_WAIT_MS - (performance.now() - started));
     let timer: number | undefined;
@@ -90,7 +106,7 @@ export function loadContributorPanel(shell: HTMLElement, signal: AbortSignal,
     try {
       const request = pending.get(shell);
       pending.delete(shell);
-      const page = await (request ?? requestPanel(url, signal));
+      const page = await (request ?? requestContributorPanel(url, signal));
       if (signal.aborted || !shell.isConnected) return;
       if (!page) { location.replace(url); return; }
       if (page.body.dataset.cacheUser !== document.body.dataset.cacheUser) {

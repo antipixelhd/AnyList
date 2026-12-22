@@ -68,6 +68,15 @@ def members(kind, entity_id, native):
     return inputs.person_member_ids(entity_id) if entity_id is not None else select(CatalogueEntity.id).where(False)
 
 
+def current_career(content, kind, native):
+    # A verified person binding can change without a credit edit. Require
+    # the current binding, including explicit null for an unlinked person.
+    valid = content['push_version'].as_integer() == 1
+    if kind == 'studio':
+        return valid
+    return valid & content.has_key('person_native') & content['person_native'].astext.is_not_distinct_from(cast(native, String))
+
+
 def page_profile(kind, content):
     # Company profiles refresh independently of studio credits. The same
     # query already joins the compact verified company evidence for expiry.
@@ -589,7 +598,7 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
     result = func.jsonb_build_object(*fields, type_=JSONB)
     counts = ContributorSearch
     result = case((
-        content['push_version'].as_integer() == 1,
+        current_career(content, kind, native),
         case((content['local_tabs'].is_not(None) & (content['show_anime'].as_boolean() == func.coalesce(settings.show_anime, True)),
               result)),
     ))
@@ -742,7 +751,7 @@ def attach_contributor_read(query, kind: str, route_key: str | None, viewer_id, 
     fields.extend(('viewer_overlay', overlay_sub))
     result = func.jsonb_build_object(*fields, type_=JSONB)
     result = case((
-        content['push_version'].as_integer() == 1,
+        current_career(content, kind, native),
         case((content['local_tabs'].is_not(None) & (content['show_anime'].as_boolean() == func.coalesce(GlobalSettings.show_anime, True)),
               result)),
     ))
@@ -968,6 +977,10 @@ async def build(db, kind, entity_id, native):
                       'references': references, 'push_version': 1, 'legacy': legacy, 'show_anime': show_anime,
                       'membership_unbound': membership_unbound, 'membership_empty': membership_empty,
                       'profile': {field: profile[field] for field in PROFILE_FIELDS if field in (profile or {})}}
+            # A newly bound or corrected TMDB identity changes the evidence
+            # dependencies even if no catalogue credit has changed.
+            if not studio:
+                career['person_native'] = native
             payload = {'works': canonical, 'career': career}
             if studio:
                 payload['contributor_ids'] = sorted(member_ids)
