@@ -80,6 +80,10 @@ class TitleRankingTests(unittest.TestCase):
 
 
 class CandidateBudgetTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        # Other route tests may have already cached the same provider query.
+        self.enterContext(patch.object(screen_browse_cache, '_pages', _TTLCache(8)))
+
     async def test_normalized_search_reuses_in_flight_work_after_one_caller_abandons(self):
         started = asyncio.Event()
         finish = asyncio.Event()
@@ -90,7 +94,6 @@ class CandidateBudgetTests(unittest.IsolatedAsyncioTestCase):
             return {'results': [DOOMSDAY], 'total_pages': 2}
 
         with patch.object(screen_browse_cache, 'enabled', return_value=True), \
-             patch.object(screen_browse_cache, '_pages', _TTLCache(8)), \
              patch('core.tmdb.search_movies', AsyncMock(side_effect=provider)) as search:
             abandoned = asyncio.create_task(candidates('avengers: doom', 'movie', 'key'))
             await started.wait()
@@ -130,7 +133,6 @@ class CandidateBudgetTests(unittest.IsolatedAsyncioTestCase):
             return {'results': []}
 
         with patch.object(screen_browse_cache, 'enabled', return_value=True), \
-             patch.object(screen_browse_cache, '_pages', _TTLCache(8)), \
              patch('core.tmdb.search_movies', AsyncMock(side_effect=provider)) as search:
             for attempt in range(3):
                 _, rows = await candidates('mutany', 'movie', 'key')
@@ -180,15 +182,16 @@ class CandidateBudgetTests(unittest.IsolatedAsyncioTestCase):
             _, rows = await candidates('mutany', 'movie', 'fixture')
         self.assertEqual([item['id'] for item in rows], [2])
 
-    async def test_weak_nonempty_literal_does_not_suppress_better_correction(self):
+    async def test_obscure_exact_title_preserves_literal_without_speculative_corrections(self):
         literal = {'id': 1, 'title': 'Mutany', 'popularity': .01, 'vote_count': 0}
         corrected = {'id': 2, 'title': 'Mutiny', 'popularity': 80, 'vote_count': 20}
         async def response(query, **kwargs):
             return {'results': [literal] if query == 'mutany' else [corrected] if query == 'mutiny' else []}
         with patch('core.tmdb.search_movies', AsyncMock(side_effect=response)) as search:
             _, rows = await candidates('mutany', 'movie', 'fixture')
-        self.assertLessEqual(search.await_count, 1 + MAX_CORRECTIONS)
-        self.assertEqual(max(rows, key=lambda row: search_rank('mutany', row))['id'], 2)
+        search.assert_awaited_once_with('mutany', page=1, api_key='fixture')
+        self.assertEqual([row['id'] for row in rows], [literal['id']])
+        self.assertGreater(search_rank('mutany', literal), search_rank('mutany', corrected))
 
     async def test_later_pages_never_expand_typos_and_provider_limit_stops_requests(self):
         with patch('core.tmdb.search_shows', AsyncMock(return_value={'results': []})) as search:
