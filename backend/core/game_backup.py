@@ -190,6 +190,7 @@ async def restore_games(db, user_id, backup, *, cancelled):
                         if capabilities(work.attributes).game_class == 'bundle' and await release_original_id(db, work.id):
                             raise ValueError('Track the original game for this release')
                         db.add(GameEntry(user_id=user_id, work_id=work.id, revision=1,
+                                         listed_at=datetime.utcnow(),
                             **game.entry.model_dump(include=set(ENTRY_FIELDS))))
                         await db.flush()
                         for unlock in game.unlocks:

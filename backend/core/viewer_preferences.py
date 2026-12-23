@@ -23,5 +23,8 @@ def preference_data(row, settings):
         'show_season_rating_popup': True if row is None else row.show_season_rating_popup,
         'new_season_release_dates': True if row is None else row.new_season_release_dates,
         'new_season_releases': True if row is None else row.new_season_releases,
+        'game_release_dates': True if row is None else row.game_release_dates,
+        'game_releases': True if row is None else row.game_releases,
+        'game_dlc_announcements': True if row is None else row.game_dlc_announcements,
         'remove_specials_seasons': True if row is None else row.remove_specials_seasons,
     }
