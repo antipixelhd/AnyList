@@ -38,30 +38,34 @@ const gameEntries = [
   <div class="lists-preview-real-content">
     <section class="list-shell lists-preview-real-shell" data-preview-screen hidden={!domains.show_movies_series}>
       <div class="list-content">
-        <section class="status-section" data-preview-status-section>
-          <h2>Watching <span data-preview-count hidden={!domains.show_list_counts}>2</span></h2>
-          <div class="entry-table">
-            <ProfileListTableHead combined={domains.combine_lists}/>
-            <div class="lists-preview-rows" data-preview-screen-rows data-preview-sort={domains.default_sort}>
-              <ScreenListRows entries={screenEntries} owner={false} isCombined={domains.combine_lists}/>
+        <div data-loading-entry-groups>
+          <section class="status-section" data-preview-status-section>
+            <h2>Watching <span data-preview-count hidden={!domains.show_list_counts}>2</span></h2>
+            <div class="entry-table">
+              <ProfileListTableHead combined={domains.combine_lists}/>
+              <div class="lists-preview-rows" data-preview-screen-rows data-preview-sort={domains.default_sort}>
+                <ScreenListRows entries={screenEntries} owner={false} isCombined={domains.combine_lists}/>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        </div>
       </div>
     </section>
 
-    <section class="list-shell game-list-shell lists-preview-real-shell" data-preview-games hidden={!domains.show_games}>
+    <section class="list-shell game-list-shell lists-preview-real-shell" data-preview-games data-show-achievements={String(domains.show_game_achievements)} hidden={!domains.show_games}>
       <div class="list-content">
-        <section class="status-section" data-preview-status-section>
-          <h2>Playing <span data-preview-count hidden={!domains.show_list_counts}>1</span></h2>
-          <div class="entry-table">
-            <ProfileListTableHead game showAchievements={domains.show_game_achievements}/>
-            <div class="lists-preview-rows" data-preview-game-rows data-preview-sort={domains.default_sort}>
-              <div data-preview-achievement-rows hidden={!domains.show_game_achievements}><GameListRows entries={gameEntries} owner={false} showAchievements={true}/></div>
-              <div data-preview-no-achievement-rows hidden={domains.show_game_achievements}><GameListRows entries={gameEntries} owner={false} showAchievements={false}/></div>
+        <div data-loading-entry-groups>
+          <section class="status-section" data-preview-status-section>
+            <h2>Playing <span data-preview-count hidden={!domains.show_list_counts}>1</span></h2>
+            <div class="entry-table">
+              <ProfileListTableHead game showAchievements={domains.show_game_achievements}/>
+              <div class="lists-preview-rows" data-preview-game-rows data-preview-sort={domains.default_sort}>
+                <div data-preview-achievement-rows hidden={!domains.show_game_achievements}><GameListRows entries={gameEntries} owner={false} showAchievements={true}/></div>
+                <div data-preview-no-achievement-rows hidden={domains.show_game_achievements}><GameListRows entries={gameEntries} owner={false} showAchievements={false}/></div>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        </div>
       </div>
     </section>
 
