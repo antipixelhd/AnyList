@@ -7,7 +7,7 @@ os.environ.setdefault('SECRET_KEY', 'browse-read-model-tests-only')
 os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://test:test@localhost/test')
 from datetime import datetime, timedelta, timezone
 
-from core.game_browse_read_model import PREPARED_CATEGORIES, due
+from core.game_browse_read_model import PREPARED_CATEGORIES, due, page_variant, retained_generations
 from core.game_browse import GameBrowse
 
 
@@ -28,6 +28,11 @@ class GameBrowseReadModelTests(unittest.TestCase):
         self.assertTrue(due(None, 0))
         self.assertTrue(due({}, 0))
         self.assertTrue(due({'published_at': 'invalid'}, 0))
+
+    def test_generation_page_keys_retain_only_current_and_previous(self):
+        self.assertEqual(page_variant('new', 96), 'g:new:page:96')
+        self.assertEqual(retained_generations('new', 'old'), {'new', 'old'})
+        self.assertEqual(retained_generations('new', None), {'new'})
 
     def test_non_prepared_page_still_loads_its_provider_frame(self):
         class Cache:

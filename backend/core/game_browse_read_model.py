@@ -4,6 +4,8 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+from sqlalchemy import text
+
 from core import read_models
 
 NAMESPACE = 'game_browse_feed'
@@ -14,6 +16,14 @@ PREPARED_CATEGORIES = frozenset({'trending', 'sellers', 'most_played', 'newest',
 
 def document_key(category: str, variant: str = 'manifest') -> read_models.DocumentKey:
     return read_models.DocumentKey(NAMESPACE, category, variant, SCHEMA_VERSION)
+
+
+def page_variant(generation: str, offset: int) -> str:
+    return f'g:{generation}:page:{offset}'
+
+
+def retained_generations(new_generation: str, previous_generation: str | None) -> set[str]:
+    return {value for value in (new_generation, previous_generation) if value}
 
 
 def _source(category: str) -> read_models.Source:
@@ -36,7 +46,7 @@ async def read_page(db, category: str, offset: int, generation: str | None = Non
         generation = manifest.get('generation') if manifest else None
     if not generation:
         return None
-    document = await read_models.read_document(db, document_key(category, f'g:{generation}:page:{offset}'), allow_stale=True)
+    document = await read_models.read_document(db, document_key(category, page_variant(generation, offset)), allow_stale=True)
     payload = document.payload if document and isinstance(document.payload, dict) else None
     rows = payload.get('rows') if payload else None
     return rows if isinstance(rows, list) else None
@@ -48,15 +58,31 @@ async def publish(db, category: str, rows: list[dict], *, source: str | None = N
         return False
     dependency = _source(category)
     expected = await read_models.observe_sources(db, (dependency,))
+    previous = await read_manifest(db, category)
+    previous_generation = previous.get('generation') if previous else None
     stamp = datetime.now(timezone.utc).isoformat()
     generation = uuid.uuid4().hex
     metadata = {'generation': generation, 'source': source or f'prepared Games {category}', 'source_at': source_at,
                 'published_at': stamp, 'partial': bool(partial), 'count': len(rows)}
     for offset in range(0, len(rows), PAGE_SIZE):
         payload = {'rows': rows[offset:offset + PAGE_SIZE], **metadata}
-        if not await read_models.publish(db, document_key(category, f'g:{generation}:page:{offset}'), expected, payload):
+        if not await read_models.publish(db, document_key(category, page_variant(generation, offset)), expected, payload):
             return False
-    return await read_models.publish(db, document_key(category), expected, metadata)
+    published = await read_models.publish(db, document_key(category), expected, metadata)
+    if published:
+        await db.execute(text("""
+            DELETE FROM read_model_documents
+            WHERE namespace = :namespace
+              AND identity = :identity
+              AND schema_version = :schema_version
+              AND variant LIKE 'g:%:page:%'
+              AND variant NOT LIKE :new_pattern
+              AND (:old_pattern IS NULL OR variant NOT LIKE :old_pattern)
+        """), {'namespace': NAMESPACE, 'identity': category,
+                'schema_version': SCHEMA_VERSION,
+                'new_pattern': f'g:{generation}:page:%',
+                'old_pattern': f'g:{previous_generation}:page:%' if previous_generation else None})
+    return published
 
 
 def due(payload: dict | None, now: float | None = None) -> bool:
