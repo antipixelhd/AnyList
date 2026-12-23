@@ -12,10 +12,6 @@ import ListsLivePreview from './ListsLivePreview.astro';
 
 interface Props { category: 'profile' | 'media' | 'lists' | 'notifications' }
 const { category } = Astro.props;
-const RESULT_CATEGORIES = [
-  [99, 'Documentary'], [10764, 'Reality'], [10767, 'Talk shows'], [-36, 'Awards shows'],
-  [10763, 'News'], [10766, 'Soap operas'], [10770, 'TV movies'], [10402, 'Music'],
-] as const;
 const RESULT_CATEGORY_GROUPS = [
   ['TV categories', [[99, 'Documentary'], [10763, 'News'], [10766, 'Soap operas']]],
   ['Reality & talk', [[10764, 'Reality'], [10767, 'Talk shows'], [-36, 'Awards shows']]],
@@ -39,7 +35,7 @@ const prefs: UserPreferences = {
   bio: null,
   country: null,
   minimum_movie_runtime: 30,
-  excluded_categories: RESULT_CATEGORIES.map(([id]) => id),
+  excluded_categories: [],
   streaming_services: [],
   metadata_language: null,
   privacy_level: "private",
@@ -480,7 +476,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         </div>
           <fieldset id="excluded_categories" class="settings-category-exclusions settings-subsection">
           <div class="settings-subsection-head">
-            <legend class="settings-subsection-title">Exclude categories</legend>
+              <legend class="settings-subsection-title">Visible categories</legend>
               <p class="setting-description">Select categories to keep visible in browse results and recommendations.</p>
           </div>
             <div class="settings-category-columns">
@@ -779,6 +775,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       source.addEventListener('mouseenter', () => setPreviewOpen(true));
       source.addEventListener('mouseleave', schedulePreviewClose);
       source.addEventListener('focusin', () => setPreviewOpen(true));
+      source.addEventListener('change', () => setPreviewOpen(true));
       source.addEventListener('focusout', event => {
         if (!source.contains(event.relatedTarget as Node | null)) schedulePreviewClose();
       });

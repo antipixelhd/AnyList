@@ -196,7 +196,7 @@ body.settings-app {
   position: fixed;
   z-index: 20;
   inset: 96px 24px auto auto;
-  width: min(620px, calc(100vw - 48px));
+  width: min(420px, calc(100vw - 48px));
   max-height: calc(100vh - 120px);
   overflow: auto;
   padding: 20px 24px !important;
@@ -820,7 +820,7 @@ body.settings-app {
   transition: background-color 140ms ease, color 140ms ease;
 }
 .settings-category-option:hover { background: var(--field); color: var(--white); }
-.settings-category-option input { width: 18px; height: 18px; flex: none; accent-color: var(--blue); }
+.settings-category-option input { width: 18px; height: 18px; flex: none; accent-color: var(--blue); color-scheme: dark; }
 .settings-category-option:has(input:not(:checked)) { color: var(--muted); }
 .settings-category-option:has(input:not(:checked)) span { text-decoration: line-through; text-decoration-color: color-mix(in srgb, currentColor 60%, transparent); }
 .settings-category-option:has(input:focus-visible) { background: color-mix(in srgb, var(--blue) 22%, var(--field)); color: var(--white); }
