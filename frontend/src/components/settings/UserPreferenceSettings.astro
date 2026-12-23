@@ -8,6 +8,7 @@ import {viewerMediaPreferences} from '../../lib/viewer-media-preferences';
 import {viewerProfilePreferences} from '../../lib/viewer-profile-preferences';
 import type { UserPreferences, PrivacyLevel } from "../../lib/api";
 import '../../styles/profile-color-settings.css';
+import ListsLivePreview from './ListsLivePreview.astro';
 
 interface Props { category: 'profile' | 'media' | 'lists' | 'notifications' }
 const { category } = Astro.props;
@@ -172,12 +173,6 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           ['progress', 'Progress', 'hourglass', 'Most watched first'],
           ['updated', 'Recently updated', 'clock', 'Latest activity first'],
         ] as const;
-        const sortLabels: Record<string, string> = {
-          title: 'Title',
-          score: 'Score',
-          progress: 'Progress',
-          updated: 'Recently updated',
-        };
         return <div class="settings-stack lists-settings-stack">
       <!-- Live interactive preview -->
       <section class="lists-preview-card" aria-label="Live preview of list and navigation settings">
@@ -188,35 +183,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           </div>
           <span class="lists-preview-caption">Updates instantly as you change settings below</span>
         </div>
-        <div class="lists-preview-stage">
-          <div class="lists-preview-bar" data-lists-preview-nav>
-            <span class="lists-preview-brand" aria-hidden="true">A</span>
-            <div class="lists-preview-links">
-              <span class="lists-preview-link">Home</span>
-              <span class="lists-preview-link is-accent" data-preview-screen-combined hidden={!showScreen || !combineListsOn}>Movie/Series List</span>
-              <span class="lists-preview-link is-accent" data-preview-screen-movies hidden={!showScreen || combineListsOn}>Movies</span>
-              <span class="lists-preview-link is-accent" data-preview-screen-series hidden={!showScreen || combineListsOn}>Series</span>
-              <span class="lists-preview-link is-accent" data-preview-games hidden={!showGames}>Games List</span>
-              <span class="lists-preview-link">Browse</span>
-            </div>
-          </div>
-          <div class="lists-preview-list">
-            <div class="lists-preview-list-left">
-              <span class="lists-preview-status">Watching</span>
-              <span class="lists-preview-count" data-preview-count hidden={!showCountsOn}>12</span>
-              <span class="lists-preview-sort-pill">
-                <Icon name="sort" />
-                <span data-preview-sort-label>{sortLabels[sortValue] || 'Title'}</span>
-              </span>
-            </div>
-            <div class="lists-preview-list-right">
-              <span class="lists-preview-ach-pill" data-preview-achievements hidden={!showAchOn}>
-                <Icon name="star" />
-                <span>24 / 40 achievements</span>
-              </span>
-            </div>
-          </div>
-        </div>
+        <div class="lists-preview-stage"><ListsLivePreview domains={{...trackingPrefs, show_movies_series: showScreen, show_games: showGames, combine_lists: combineListsOn, show_list_counts: showCountsOn, show_game_achievements: showAchOn, default_sort: sortValue}} /></div>
       </section>
 
       <!-- Navigation visibility -->
@@ -786,12 +753,6 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
     const watchStateSync = document.getElementById('watch-state-sync') as HTMLSelectElement | null;
     const sortChoices = [...page.querySelectorAll<HTMLButtonElement>('[data-sort-choice]')];
     const watchModeCards = [...page.querySelectorAll<HTMLButtonElement>('[data-watch-mode]')];
-    const sortLabelMap: Record<string, string> = {
-      title: 'Title',
-      score: 'Score',
-      progress: 'Progress',
-      updated: 'Recently updated',
-    };
     function syncListsUi() {
       const showScreenEl = document.getElementById('show-movies-series') as HTMLInputElement | null;
       const showGamesEl = document.getElementById('show-games') as HTMLInputElement | null;
@@ -810,19 +771,25 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       for (const btn of watchModeCards) {
         btn.setAttribute('aria-checked', String(btn.dataset.watchMode === activeWatchMode));
       }
-      const toggleEl = (sel: string, hidden: boolean) => {
-        const el = page?.querySelector<HTMLElement>(sel);
-        if (el) el.hidden = hidden;
-      };
-      toggleEl('[data-preview-screen-combined]', !showScreen || !combined);
-      toggleEl('[data-preview-screen-movies]', !showScreen || combined);
-      toggleEl('[data-preview-screen-series]', !showScreen || combined);
-      toggleEl('[data-preview-games]', !showGames);
-      toggleEl('[data-preview-count]', !showCounts);
-      toggleEl('[data-preview-achievements]', !showAch);
-      toggleEl('[data-nav-both-hidden]', showScreen || showGames);
-      const sortLabel = page?.querySelector<HTMLElement>('[data-preview-sort-label]');
-      if (sortLabel) sortLabel.textContent = sortLabelMap[activeSort] || 'Title';
+      const toggleAll = (sel: string, hidden: boolean) => page?.querySelectorAll<HTMLElement>(sel).forEach(el => { el.hidden = hidden; });
+      toggleAll('[data-preview-screen]', !showScreen);
+      toggleAll('[data-preview-games]', !showGames);
+      toggleAll('[data-preview-count]', !showCounts);
+      toggleAll('[data-preview-nav="combined"]', !showScreen || !combined);
+      toggleAll('[data-preview-nav="movies"], [data-preview-nav="series"]', !showScreen || combined);
+      toggleAll('[data-preview-nav="games"]', !showGames);
+      toggleAll('[data-preview-achievement-rows]', !showAch);
+      toggleAll('[data-preview-no-achievement-rows]', showAch);
+      toggleAll('[data-preview-empty]', showScreen || showGames);
+      page?.querySelectorAll<HTMLElement>('[data-preview-screen-rows], [data-preview-game-rows]').forEach(rows => {
+        rows.dataset.previewSort = activeSort;
+        const entries = [...rows.querySelectorAll<HTMLElement>(':scope > [data-list-entry], :scope > div > [data-list-entry], :scope > div > article')];
+        const key = activeSort === 'score' ? 'score' : activeSort === 'progress' ? 'progress' : activeSort === 'updated' ? 'updated' : 'title';
+        entries.sort((a, b) => {
+          if (key === 'title') return (a.dataset.title || '').localeCompare(b.dataset.title || '');
+          return Number(b.dataset[key] || -1) - Number(a.dataset[key] || -1);
+        }).forEach(entry => entry.parentElement?.append(entry));
+      });
     }
     for (const btn of sortChoices) {
       btn.addEventListener('click', () => {

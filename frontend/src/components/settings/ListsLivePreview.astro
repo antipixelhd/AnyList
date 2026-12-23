@@ -1,0 +1,72 @@
+---
+import BrandMark from '../BrandMark.astro';
+import GameListRows from '../GameListRows.astro';
+import Icon from '../Icon.astro';
+import ProfileListTableHead from '../ProfileListTableHead.astro';
+import ScreenListRows from '../ScreenListRows.astro';
+import type {MediaDomains} from '../../lib/media-domains';
+
+interface Props {
+  domains: MediaDomains;
+}
+
+const {domains} = Astro.props;
+const screenEntries = [
+  {id: 101, title: 'The Last Voyage', type: 'movie', status: 'watching', progress: 1, score: 8, year: 2025, genres: ['Drama'], poster: null, favorite: true},
+  {id: 102, title: 'Northstar', type: 'series', status: 'watching', progress: 4, score: 9, year: 2024, genres: ['Sci-Fi'], poster: null, favorite: false},
+];
+const gameEntries = [
+  {subject: {catalogue_id: 201}, title: 'Astra Protocol', status: 'watching', score: 8, total_seconds: 18_000, year: 2025, genres: ['Action'], image_url: null, favorite: true, achievements: {mode: 'count', count: 24, total: 40}},
+];
+---
+
+<div class="lists-live-preview" data-lists-live-preview inert>
+  <div class="lists-preview-appbar topbar" data-preview-appbar>
+    <div class="appbar-inner">
+      <span class="brand" aria-hidden="true"><BrandMark size={34}/></span>
+      <nav class="appbar-nav" aria-label="Preview navigation">
+        <span>Home</span>
+        <span data-preview-nav="combined" hidden={!domains.show_movies_series || !domains.combine_lists}>Movie/Series List</span>
+        <span data-preview-nav="movies" hidden={!domains.show_movies_series || domains.combine_lists}>Movies</span>
+        <span data-preview-nav="series" hidden={!domains.show_movies_series || domains.combine_lists}>Series</span>
+        <span data-preview-nav="games" hidden={!domains.show_games}>Games List</span>
+        <span>Browse</span>
+      </nav>
+    </div>
+  </div>
+
+  <div class="lists-preview-real-content">
+    <section class="list-shell lists-preview-real-shell" data-preview-screen hidden={!domains.show_movies_series}>
+      <div class="list-content">
+        <section class="status-section" data-preview-status-section>
+          <h2>Watching <span data-preview-count hidden={!domains.show_list_counts}>2</span></h2>
+          <div class="entry-table">
+            <ProfileListTableHead combined={domains.combine_lists}/>
+            <div class="lists-preview-rows" data-preview-screen-rows data-preview-sort={domains.default_sort}>
+              <ScreenListRows entries={screenEntries} owner={false} isCombined={domains.combine_lists}/>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <section class="list-shell game-list-shell lists-preview-real-shell" data-preview-games hidden={!domains.show_games}>
+      <div class="list-content">
+        <section class="status-section" data-preview-status-section>
+          <h2>Playing <span data-preview-count hidden={!domains.show_list_counts}>1</span></h2>
+          <div class="entry-table">
+            <ProfileListTableHead game showAchievements={domains.show_game_achievements}/>
+            <div class="lists-preview-rows" data-preview-game-rows data-preview-sort={domains.default_sort}>
+              <div data-preview-achievement-rows hidden={!domains.show_game_achievements}><GameListRows entries={gameEntries} owner={false} showAchievements={true}/></div>
+              <div data-preview-no-achievement-rows hidden={domains.show_game_achievements}><GameListRows entries={gameEntries} owner={false} showAchievements={false}/></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <p class="lists-preview-empty" data-preview-empty hidden={domains.show_movies_series || domains.show_games}>
+      <Icon name="info" /> Your list areas are hidden from navigation.
+    </p>
+  </div>
+</div>
