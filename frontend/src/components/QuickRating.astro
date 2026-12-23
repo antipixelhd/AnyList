@@ -12,6 +12,20 @@ import Icon from './Icon.astro';
   <div class="quick-rating-body">
     <output id="quick-rating-value" aria-live="polite">Unrated</output>
     <div id="quick-rating-stars" class="quick-rating-stars" aria-label="Choose a score from 0.5 to 10"></div>
+    <section id="quick-rating-completion" class="quick-rating-completion" hidden aria-label="Completion date">
+      <div class="quick-rating-date-tabs" role="tablist" aria-label="Completion date baseline">
+        <button type="button" class="quick-rating-date-tab" id="quick-rating-release-tab" role="tab" aria-controls="quick-rating-release-panel">Release date</button>
+        <button type="button" class="quick-rating-date-tab" id="quick-rating-today-tab" role="tab" aria-controls="quick-rating-today-panel">Today</button>
+      </div>
+      <div id="quick-rating-release-panel" class="quick-rating-date-panel" role="tabpanel" aria-labelledby="quick-rating-release-tab">
+        <label for="quick-rating-release-date">Completion date</label>
+        <input id="quick-rating-release-date" type="date" />
+      </div>
+      <div id="quick-rating-today-panel" class="quick-rating-date-panel" role="tabpanel" aria-labelledby="quick-rating-today-tab" hidden>
+        <label for="quick-rating-today-date">Completion date</label>
+        <input id="quick-rating-today-date" type="date" />
+      </div>
+    </section>
     <div class="quick-rating-confirm" id="quick-rating-confirm" hidden>
       <p>This show currently uses the average of your rated seasons. Setting this score will use a separate show rating instead.</p>
       <div><button type="button" class="button-primary" id="quick-rating-override">Use show rating</button><button type="button" class="button-quiet" id="quick-rating-cancel">Cancel</button></div>
@@ -27,6 +41,7 @@ import { showDialog, closeDialog } from '../lib/ui-motion';
 import {editorStore} from '../lib/editor-store';
 import {showActionFailure} from '../lib/action-failure';
 import {markFailureHandled} from '../lib/handled-failures';
+import {calendarDate, localToday} from '../lib/date-time';
 let pageListeners: AbortController;
 document.addEventListener('astro:page-load', () => {
   pageListeners?.abort();
@@ -37,7 +52,7 @@ document.addEventListener('astro:page-load', () => {
     delete (window as any).anyListQuickRate;
     return;
   }
-  type QuickRateDetail = { id?: number; title: string; poster?: string; posterSrc?: string; score?: number | null; ratingMode?: 'manual' | 'average'; seasonNumber?:number; episodeOrder?:string; metadata?:string; onScore?: (score: number | null) => void | Promise<void> };
+  type QuickRateDetail = { id?: number; title: string; poster?: string; posterSrc?: string; score?: number | null; ratingMode?: 'manual' | 'average'; seasonNumber?:number; episodeOrder?:string; metadata?:string; releaseDate?:string|null; completionEnabled?:boolean; onScore?: (score: number | null, completionDate?: string) => void | Promise<void> };
   const dialog = document.querySelector<HTMLDialogElement>('#quick-rating')!;
   const stars = document.querySelector<HTMLElement>('#quick-rating-stars')!;
   const value = document.querySelector<HTMLOutputElement>('#quick-rating-value')!;
@@ -47,11 +62,53 @@ document.addEventListener('astro:page-load', () => {
   const confirmation = document.querySelector<HTMLElement>('#quick-rating-confirm')!;
   const override = document.querySelector<HTMLButtonElement>('#quick-rating-override')!;
   const error = document.querySelector<HTMLElement>('#quick-rating-error')!;
+  const completion = document.querySelector<HTMLElement>('#quick-rating-completion')!;
+  const releaseTab = document.querySelector<HTMLButtonElement>('#quick-rating-release-tab')!;
+  const todayTab = document.querySelector<HTMLButtonElement>('#quick-rating-today-tab')!;
+  const releasePanel = document.querySelector<HTMLElement>('#quick-rating-release-panel')!;
+  const todayPanel = document.querySelector<HTMLElement>('#quick-rating-today-panel')!;
+  const releaseDateInput = document.querySelector<HTMLInputElement>('#quick-rating-release-date')!;
+  const todayDateInput = document.querySelector<HTMLInputElement>('#quick-rating-today-date')!;
+  const completionTabStorageKey = 'anylist.quick-rate.completion-tab';
+  let completionTab: 'release'|'today' = 'today';
   let active: QuickRateDetail | null = null;
   let savedScore: number | null = null;
   let pendingScore: number | null = null;
   let touchPointer: number | null = null;
   let suppressTouchClick = false;
+
+  const validDate = (value: string | null | undefined) => !!calendarDate(value);
+  const storedCompletionTab = () => {
+    try { return sessionStorage.getItem(completionTabStorageKey) === 'release' ? 'release' : 'today'; } catch { return 'today'; }
+  };
+  const rememberCompletionTab = (tab: 'release'|'today') => {
+    completionTab = tab;
+    try { sessionStorage.setItem(completionTabStorageKey, tab); } catch {}
+    const releaseActive = tab === 'release';
+    releaseTab.setAttribute('aria-selected', String(releaseActive));
+    todayTab.setAttribute('aria-selected', String(!releaseActive));
+    releaseTab.tabIndex = releaseActive ? 0 : -1;
+    todayTab.tabIndex = releaseActive ? -1 : 0;
+    releasePanel.hidden = !releaseActive;
+    todayPanel.hidden = releaseActive;
+  };
+  const selectedCompletionDate = () => completionTab === 'release' ? releaseDateInput.value : todayDateInput.value;
+  const setupCompletion = (detail: QuickRateDetail) => {
+    const todayValue = localToday();
+    const releaseValue = validDate(detail.releaseDate) ? detail.releaseDate! : null;
+    const futureRelease = !!releaseValue && releaseValue > todayValue;
+    const release = releaseValue && !futureRelease ? releaseValue : null;
+    releaseDateInput.value = release || todayValue;
+    todayDateInput.value = todayValue;
+    completion.hidden = !detail.completionEnabled || futureRelease;
+    if (!detail.completionEnabled) return;
+    const preferred = storedCompletionTab();
+    rememberCompletionTab(preferred === 'release' && release ? 'release' : 'today');
+    releaseTab.hidden = !release;
+    releasePanel.hidden = !release || completionTab !== 'release';
+    releaseTab.disabled = !release;
+    if (!release) rememberCompletionTab('today');
+  };
 
   const display = (score: number | null) => score == null || score === 0 ? 'Unrated' : `${score.toFixed(1)} / 10`;
   function paint(score: number | null) {
@@ -100,6 +157,12 @@ document.addEventListener('astro:page-load', () => {
       const onScore = active.onScore;
       const previousScore = savedScore;
       error.hidden = true;
+      const completionDate = active.completionEnabled ? selectedCompletionDate() : undefined;
+      if (active.completionEnabled && !validDate(completionDate)) {
+        error.textContent = 'Choose a valid completion date.';
+        error.hidden = false;
+        return;
+      }
       savedScore = score;
       current.score = score;
       current.ratingMode = 'manual';
@@ -109,7 +172,7 @@ document.addEventListener('astro:page-load', () => {
       // The importer updates its card synchronously; the draft request can finish
       // after the picker closes. A failed request reopens the picker for retry.
       try {
-        const pending = onScore(score);
+        const pending = onScore(score, completionDate);
         void closeDialog(dialog);
         void Promise.resolve(pending).catch(cause => {
           markFailureHandled(cause);
@@ -202,6 +265,7 @@ document.addEventListener('astro:page-load', () => {
     remove.hidden = savedScore == null || detail.ratingMode === 'average';
     confirmation.hidden = true;
     error.hidden = true;
+    setupCompletion(detail);
     paint(savedScore);
     showDialog(dialog);
   }
@@ -240,6 +304,10 @@ document.addEventListener('astro:page-load', () => {
   document.querySelector('#quick-rating-close')?.addEventListener('click', () => { void closeDialog(dialog); });
   remove.addEventListener('click', () => save(null));
   override.addEventListener('click', () => { if (pendingScore != null) save(pendingScore, true); });
+  releaseTab.addEventListener('click', () => rememberCompletionTab('release'));
+  todayTab.addEventListener('click', () => rememberCompletionTab('today'));
+  releaseDateInput.addEventListener('input', () => { if (completionTab !== 'release') rememberCompletionTab('release'); });
+  todayDateInput.addEventListener('input', () => { if (completionTab !== 'today') rememberCompletionTab('today'); });
   document.querySelector('#quick-rating-cancel')?.addEventListener('click', () => {
     pendingScore = null;
     confirmation.hidden = true;

@@ -455,8 +455,9 @@ export function mountMediaDetail() {
       document.dispatchEvent(new CustomEvent('anylist:open-editor',{detail:{subject:editing.subject,opener:event.currentTarget,title:editing}}));return;
     }
     (window as any).anyListQuickRate?.({title:editing.title,poster:editing.poster,score:editing.entry?.score,
-      ratingMode:'manual',onScore:async(score:number|null)=>{
-        const saved=await editorStore.write(editing,{score});
+      releaseDate:editing.release_date,completionEnabled:!editing.entry,
+      ratingMode:'manual',onScore:async(score:number|null,completionDate?:string)=>{
+        const saved=await editorStore.write(editing,editing.entry ? {score} : {score,status:'completed',finish_date:completionDate});
         document.dispatchEvent(new CustomEvent('anylist:entry-saved',{detail:saved}));
       }});
   },{signal});
