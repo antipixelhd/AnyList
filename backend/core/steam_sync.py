@@ -291,7 +291,7 @@ async def apply_games(db, state, library, selected, *, initial=False, add_apps=N
         before = None if initial else await game_activity.snapshot(db, work, entry, achievements=state.sync_achievements)
         created = entry is None
         if created:
-            entry = GameEntry(user_id=state.user_id, work_id=work.id, revision=0, status='planning')
+            entry = GameEntry(user_id=state.user_id, work_id=work.id, revision=0, status='planning', listed_at=now())
             db.add(entry)
         priors = {game['app_id']: dict(checkpoints.get(game['app_id'], {})) for game in games}
         previous = (entry.status, entry.start_date, entry.finish_date, entry.total_seconds,

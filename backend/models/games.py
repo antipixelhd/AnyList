@@ -42,6 +42,9 @@ class GameEntry(Base):
     achievement_count: Mapped[int | None] = mapped_column(Integer)
     achievement_percentage: Mapped[float | None] = mapped_column(Float)
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default='1')
+    # First time this work entered the user's list. Release notifications use
+    # this clock to avoid announcing metadata that was already known at add.
+    listed_at: Mapped[datetime | None] = mapped_column(DateTime)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 
 
@@ -55,6 +58,27 @@ class GameFavorite(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
     work_id: Mapped[int] = mapped_column(ForeignKey('catalogue_entities.id', ondelete='RESTRICT'), primary_key=True)
     position: Mapped[int | None] = mapped_column(Integer)
+
+
+class GameReleaseNotificationObservation(Base):
+    __tablename__ = 'game_release_notification_observations'
+    __table_args__ = (UniqueConstraint('user_id', 'work_id', name='uq_game_release_notification_observation'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    work_id: Mapped[int] = mapped_column(ForeignKey('catalogue_entities.id', ondelete='CASCADE'), index=True)
+    baseline_date: Mapped[str | None] = mapped_column(String(20))
+    observed_date: Mapped[str | None] = mapped_column(String(20))
+    release_processed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default='false')
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class GameReleaseNotificationIgnore(Base):
+    __tablename__ = 'game_release_notification_ignores'
+    __table_args__ = (UniqueConstraint('user_id', 'work_id', name='uq_game_release_notification_ignore'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    work_id: Mapped[int] = mapped_column(ForeignKey('catalogue_entities.id', ondelete='CASCADE'), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
 class GameChildState(Base):

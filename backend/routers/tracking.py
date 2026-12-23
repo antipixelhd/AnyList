@@ -154,6 +154,9 @@ class PreferencePatch(BaseModel):
     show_season_rating_popup: bool | None = None
     new_season_release_dates: bool | None = None
     new_season_releases: bool | None = None
+    game_release_dates: bool | None = None
+    game_releases: bool | None = None
+    game_dlc_announcements: bool | None = None
     remove_specials_seasons: bool | None = None
     include_rereleases: bool | None = None
     hide_ai_artwork: bool | None = None
@@ -427,6 +430,14 @@ async def remove_provider_ignore(ignore_id:int,db:AsyncSession=Depends(get_db, s
     result=await db.execute(delete(ProviderIgnore).where(ProviderIgnore.id==ignore_id,ProviderIgnore.user_id==viewer.id))
     if not result.rowcount:raise HTTPException(404,'Ignored item not found')
     await db.commit();return {'removed':True}
+
+
+@router.post('/game-release-notifications/{work_id}/ignore')
+async def ignore_game_release_notifications(work_id: int, db: AsyncSession = Depends(get_db, scope="function"), viewer: User = Depends(get_current_user)):
+    from core.game_release_notifications import ignore_game_release_notifications as ignore
+    await ignore(db, viewer.id, work_id)
+    await db.commit()
+    return {'ignored': True}
 
 
 class ReviewResolution(BaseModel):

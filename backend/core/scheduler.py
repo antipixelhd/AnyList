@@ -669,6 +669,10 @@ async def _show_metadata_refresher():
                     # Cached confirmed dates can still reach their premiere
                     # while the metadata provider is temporarily unavailable.
                     await refresh_season_release_notifications(db)
+                    from core.game_release_notifications import refresh_game_release_notifications
+                    game_events = await refresh_game_release_notifications(db)
+                    log.info("Game release notifications: %s new dates, %s releases",
+                             game_events['date_notices'], game_events['release_notices'])
                     continue
 
                 all_shows = (
@@ -721,6 +725,12 @@ async def _show_metadata_refresher():
                 log.info(
                     "Season release notifications: "
                     f"{season_events['date_notices']} new dates, {season_events['release_notices']} releases"
+                )
+                from core.game_release_notifications import refresh_game_release_notifications
+                game_events = await refresh_game_release_notifications(db)
+                log.info(
+                    "Game release notifications: "
+                    f"{game_events['date_notices']} new dates, {game_events['release_notices']} releases"
                 )
                 from core.screen_appearance_backfill import backfill_screen_appearances
                 if api_key:

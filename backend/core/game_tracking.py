@@ -311,7 +311,8 @@ async def save_entry(db, user_id, work_id, patch):
     if row and previous=='completed' and previous_completion is None:
         row.completion_source='unknown'
     if row is None:
-        row = GameEntry(user_id=user_id, work_id=work_id, status='planning', revision=0)
+        row = GameEntry(user_id=user_id, work_id=work_id, status='planning', revision=0,
+                        listed_at=datetime.now(timezone.utc).replace(tzinfo=None))
         db.add(row)
     apply_common(row, patch, previous)
     fields = patch.model_fields_set

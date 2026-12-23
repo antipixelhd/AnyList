@@ -1,7 +1,7 @@
 """One-time Toolkittd imports into the personal Games list."""
 import asyncio
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Annotated, Literal
 
@@ -475,7 +475,8 @@ async def apply(db, user_id, games):
                 entry.completion_source = completion_source
             entry.revision += 1
         else:
-            db.add(GameEntry(user_id=user_id, work_id=work.id, status=game.status, **additions,
+            db.add(GameEntry(user_id=user_id, work_id=work.id, status=game.status,
+                             listed_at=datetime.now(timezone.utc).replace(tzinfo=None), **additions,
                 completion_source=completion_source or ('unknown' if game.status == 'completed' else None)))
         summary.games.append(result_game(work, entry.status if entry else game.status, additions, existing=entry is not None))
     if any(not game.existing for game in summary.games):
