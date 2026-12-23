@@ -3,6 +3,7 @@ type CompareRow = {
   compare_score: number | null; poster?: string | null; image_url?: string | null;
   status?: string | null; year?: string | null; total_seconds?: number | null;
 };
+import { responsiveArtwork } from './responsive-artwork';
 
 const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;',
@@ -31,10 +32,10 @@ function mountCompare() {
       const targetLabel = button.dataset.compareUsername || 'Their';
       const rowHtml = (row: CompareRow) => {
         const id = row.id ?? row.list_id;
-        const image = row.poster || row.image_url;
+        const artwork = responsiveArtwork(row.poster || row.image_url, {size:'w185', sizes:'44px', route:'direct'});
         const href = domain === 'game' ? `/games/${id}` : `/title/${id}`;
         return `<article class="compare-row" data-compare-row>
-          <div class="compare-cover">${image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy">` : ''}</div>
+          <div class="compare-cover">${artwork?.src ? `<img src="${escapeHtml(artwork.src)}"${artwork.srcset ? ` srcset="${escapeHtml(artwork.srcset)}" sizes="44px"` : ''} alt="" loading="lazy">` : ''}</div>
           <div class="compare-title"><a href="${href}">${escapeHtml(row.title)}</a>${row.year ? `<small>${escapeHtml(row.year)}</small>` : ''}</div>
           <span class="compare-score compare-score-target" style="color:${escapeHtml(targetColor)}">${scoreLabel(row.score)}</span>
           <span class="compare-score compare-score-viewer" style="color:${escapeHtml(viewerDisplayColor)}">${scoreLabel(row.compare_score)}</span>
@@ -45,7 +46,7 @@ function mountCompare() {
         <button type="button" data-compare-all>${showAll ? 'Show rated together' : 'Show all'}</button>
         <button type="button" data-compare-close>Close</button>
       </div><div class="compare-table" style="--compare-target:${escapeHtml(targetColor)};--compare-viewer:${escapeHtml(viewerDisplayColor)}">
-        <div class="compare-head"><span></span><span>Title</span><button type="button" data-compare-sort="target">${escapeHtml(targetLabel)}</button><button type="button" data-compare-sort="viewer">You</button></div>${rows.length ? `<div class="compare-viewport" style="height:${rows.length * 54}px"><div class="compare-window"></div></div>` : '<p class="compare-empty">No titles have scores from both profiles.</p>'}
+        <div class="compare-head"><span></span><span>Title</span><button type="button" data-compare-sort="target">${escapeHtml(targetLabel)}</button><button type="button" data-compare-sort="viewer">You</button></div>${rows.length ? `<div class="compare-viewport" style="height:${rows.length * 54 + 8}px"><div class="compare-window"></div></div>` : '<p class="compare-empty">No titles have scores from both profiles.</p>'}
       </div>`;
       if (rows.length) {
         const viewport = compareShell!.querySelector<HTMLElement>('.compare-viewport')!;
@@ -99,7 +100,7 @@ function mountCompare() {
       compareShell.className = 'profile-compare-shell';
       compareShell.setAttribute('aria-label', 'Profile comparison');
       groups!.after(compareShell);
-      button.textContent = 'Close compare';
+      button.textContent = 'Compare';
       button.setAttribute('aria-pressed', 'true');
       void load();
     }
