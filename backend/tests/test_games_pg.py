@@ -393,7 +393,8 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
         def setup(conn):
             conn.execute(text(f'SET LOCAL search_path TO "{self.schema}"'))
             Base.metadata.create_all(conn, tables=[t for t in Base.metadata.sorted_tables if not t.name.startswith('game_')])
-            for name in ('show_games', 'show_movies_series', 'show_game_achievements'):
+            for name in ('show_games', 'show_movies_series', 'show_game_achievements',
+                         'game_release_dates', 'game_releases', 'game_dlc_announcements'):
                 conn.execute(text(f'ALTER TABLE tracking_preferences DROP COLUMN {name}'))
             with Operations.context(MigrationContext.configure(conn)):
                 importlib.import_module('migrations.versions.mt058_games_tracking').upgrade()
@@ -410,6 +411,7 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 importlib.import_module("migrations.versions.mt081_game_statistics_totals").upgrade()
                 importlib.import_module("migrations.versions.mt086_game_categories").upgrade()
                 importlib.import_module("migrations.versions.mt093_playable_bundles").upgrade()
+                importlib.import_module("migrations.versions.mt161_game_release_notifications").upgrade()
 
         async with self.engine.begin() as conn:
             await conn.run_sync(setup)
