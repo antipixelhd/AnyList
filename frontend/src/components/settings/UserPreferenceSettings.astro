@@ -778,21 +778,20 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       toggleAll('[data-preview-nav="combined"]', !showScreen || !combined);
       toggleAll('[data-preview-nav="movies"], [data-preview-nav="series"]', !showScreen || combined);
       toggleAll('[data-preview-nav="games"]', !showGames);
-      toggleAll('[data-preview-achievement-rows]', !showAch);
-      toggleAll('[data-preview-no-achievement-rows]', showAch);
+      toggleAll('[data-preview-type-col]', !combined);
+      toggleAll('[data-preview-ach-col]', !showAch);
       toggleAll('[data-preview-empty]', showScreen || showGames);
+      toggleAll('[data-nav-both-hidden]', showScreen || showGames);
+      page?.querySelectorAll<HTMLElement>('[data-preview-screen]').forEach(el => { el.dataset.combined = String(combined); });
       page?.querySelectorAll<HTMLElement>('[data-preview-games]').forEach(el => { el.dataset.showAchievements = String(showAch); });
-      page?.querySelectorAll<HTMLElement>('[data-preview-screen] .entry-head, [data-preview-screen] .entry-row').forEach(el => {
-        el.classList.toggle('combined-row', combined);
-      });
       page?.querySelectorAll<HTMLElement>('[data-preview-screen-rows], [data-preview-game-rows]').forEach(rows => {
         rows.dataset.previewSort = activeSort;
-        const entries = [...rows.querySelectorAll<HTMLElement>(':scope > [data-list-entry], :scope > div > [data-list-entry], :scope > div > article')];
+        const entries = [...rows.querySelectorAll<HTMLElement>(':scope > [data-preview-entry]')];
         const key = activeSort === 'score' ? 'score' : activeSort === 'progress' ? 'progress' : activeSort === 'updated' ? 'updated' : 'title';
         entries.sort((a, b) => {
           if (key === 'title') return (a.dataset.title || '').localeCompare(b.dataset.title || '');
           return Number(b.dataset[key] || -1) - Number(a.dataset[key] || -1);
-        }).forEach(entry => entry.parentElement?.append(entry));
+        }).forEach(entry => rows.append(entry));
       });
     }
     for (const btn of sortChoices) {
