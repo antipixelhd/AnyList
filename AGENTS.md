@@ -9,7 +9,12 @@ User instructions and task-specific decisions take precedence over these reposit
 - Commit completed features, tests, verifications, and bug fixes by default. Leave specifically requested inspection edits open until the user confirms them.
 - Push any commits
 - Before committing or pushing, inspect the diff and status for secrets, generated files, and unrelated changes.
-- If a database schema changes or a backfill is needed for `beta` work, deploy the required code and apply the migration/backfill on `beta` before finishing (unless dry-run/read-only or an unmerged feature-branch-only task was requested). Leave `main` (production) untouched unless explicitly requested.
+- Pushing to `beta` automatically deploys and runs Alembic migrations (`alembic upgrade heads` via `.github/workflows/preview-deploy.yml` and `ops/preview/controller.py`, with an automatic pre-migration `pg_dump` snapshot). Only standalone data backfill scripts outside Alembic need to be run manually on `beta` after deploy (unless dry-run/read-only or an unmerged feature-branch-only task was requested). Leave `main` (production) untouched unless explicitly requested.
+
+## Local environment and worktrees
+
+- Keep `.env` only in the main workspace root (the parent of `git rev-parse --git-common-dir`). In git worktrees, read the shared `.env` from the main workspace rather than creating a local copy.
+- Use the repository Python virtualenv (`.venv\Scripts\python.exe` on Windows or `.venv/bin/python` on Unix, resolving from the main workspace root in worktrees) instead of global `python`. Run backend `unittest` commands from `backend/`.
 
 ## Durable product invariants
 
