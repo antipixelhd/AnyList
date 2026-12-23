@@ -337,8 +337,13 @@ async def verified_people(db, viewer, groups, api_key, section_pending=None, *, 
 
 
 async def _discover_candidates(db, viewer, term, kind, key):
-    groups = ({section: [] for section in KINDS} if app_settings.local_contributor_search_enabled
-              else await local_matches(db, term, kind))
+    # Local contributor mode is catalogue-only.  In particular, do not turn a
+    # miss into a TMDB discovery request.  ``screen_matches`` is also used by
+    # expanded/unfiltered searches, so this guard belongs at the discovery
+    # boundary rather than only in the quick-search wrapper.
+    if app_settings.local_contributor_search_enabled:
+        return await local_matches(db, term, kind), False
+    groups = await local_matches(db, term, kind)
     if not key:
         return groups, False
 
@@ -466,23 +471,24 @@ async def search_contributors(db, viewer, term, kind='all', work_domain='all', *
         require(viewer)
     if not allowed(viewer):
         work_domain = 'movies_series'
-    if app_settings.local_contributor_search_enabled and not expand:
+    if app_settings.local_contributor_search_enabled:
         from core.local_contributor_search import local_results
         local = await local_results(db, viewer, term, kind, work_domain, group_people)
         if local is not None:
             return local
-        if kind == 'studio':
-            # Every studio eligible for Quick Search (released popularity >= 14 or IGDB game)
-            # is already in the local mirror. Avoid slow TMDB /search/company calls and
-            # background verification polling on non-studio searches (e.g. people/titles).
-            return {
-                'results': {section: [] for section in KINDS},
-                'partial': False,
-                'unavailable': False,
-                'verification_pending': False,
-                'section_pending': {section: False for section in KINDS},
-                **({'game_coverage': 'saved_credits'} if work_domain != 'movies_series' else {}),
-            }
+        # A local miss is a complete empty result.  Falling through here would
+        # make local mode query TMDB, including for expanded/unfiltered calls.
+        result_sections = ('people',) if group_people else KINDS
+        if group_people and kind == 'all':
+            result_sections = ('people', 'studio')
+        return {
+            'results': {section: [] for section in result_sections},
+            'partial': False,
+            'unavailable': False,
+            'verification_pending': False,
+            'section_pending': {section: False for section in result_sections},
+            **({'game_coverage': 'saved_credits'} if work_domain != 'movies_series' else {}),
+        }
     demand = await search_demand.begin(db, viewer.id, search_id, search_generation, term, work_domain) if search_id else None
     with search_demand.context(demand):
         return await provider_results(db, viewer, term, kind, work_domain, group_people)
