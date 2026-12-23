@@ -23,6 +23,8 @@ Load this skill when the user-visible appearance or interaction is part of the t
 ## Implementation
 
 - Reuse shared components, tokens, and layout primitives before adding one-off styles.
-- Render changed components in a real page. A successful build does not verify runtime template behavior or icon names.
+- Audit all stylesheets and CSS cascade order when mounting a component on a different route. Route-scoped CSS (such as `game-list.css` or `app-bar.css`) may be absent or load after `tracker-settings.css` in `tracker.css`, causing missing rules (e.g., mobile-only labels leaking on desktop) or specificity overrides.
+- Visually verify UI changes on the real route with the real layout and full stylesheet bundle—never on a stripped-down `/dev` stub that omits `TrackerSettings`, `BaseLayout`, `AppBar`, or body classes. For authenticated routes where local login is unavailable, use `beta-browser-verification` instead of a synthetic standalone page.
+- Inspect rendered screenshots critically at desktop and mobile widths for text overflow, zero-gap nav items, overlapping cells, unintended indents, or broken placeholders before declaring done.
 - Keep responsive behavior intentional at desktop and mobile widths.
 - Prefer concrete fixes to lifecycle, state, layout, or data-flow problems over visual patches that hide them.
