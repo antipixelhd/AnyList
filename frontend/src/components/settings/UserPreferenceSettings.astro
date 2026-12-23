@@ -16,6 +16,11 @@ const RESULT_CATEGORIES = [
   [99, 'Documentary'], [10764, 'Reality'], [10767, 'Talk shows'], [-36, 'Awards shows'],
   [10763, 'News'], [10766, 'Soap operas'], [10770, 'TV movies'], [10402, 'Music'],
 ] as const;
+const RESULT_CATEGORY_GROUPS = [
+  ['TV categories', [[99, 'Documentary'], [10763, 'News'], [10766, 'Soap operas']]],
+  ['Reality & talk', [[10764, 'Reality'], [10767, 'Talk shows'], [-36, 'Awards shows']]],
+  ['Other formats', [[10770, 'TV movies'], [10402, 'Music']]],
+] as const;
 const GAME_AI_FILTERS = [
   ['hide_ai_artwork', 'Hide AI-generated artwork', 'Exclude games tagged with AI-generated visual art from discovery.'],
   ['hide_ai_voices', 'Hide AI-generated voices', 'Exclude games tagged with AI-generated voice acting from discovery.'],
@@ -174,20 +179,19 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
           ['updated', 'Recently updated', 'clock', 'Latest activity first'],
         ] as const;
         return <div class="settings-stack lists-settings-stack">
-      <!-- Live interactive preview -->
-      <section class="lists-preview-card" aria-label="Live preview of list and navigation settings">
+      <button type="button" class="lists-preview-trigger" data-preview-trigger aria-expanded="false" aria-controls="lists-preview-drawer">
+        <Icon name="eye" aria-hidden="true" /> Preview
+      </button>
+      <aside id="lists-preview-drawer" class="lists-preview-card" aria-label="Live preview of list and navigation settings" data-preview-drawer hidden>
         <div class="lists-preview-head">
-          <div class="lists-preview-title">
-            <Icon name="eye" />
-            <strong>Live preview</strong>
-          </div>
-          <span class="lists-preview-caption">Updates instantly as you change settings below</span>
+          <div class="lists-preview-title"><Icon name="eye" aria-hidden="true" /><strong>Live preview</strong></div>
+          <button type="button" class="lists-preview-close" data-preview-close aria-label="Close live preview"><Icon name="close" aria-hidden="true" /></button>
         </div>
         <div class="lists-preview-stage"><ListsLivePreview domains={{...trackingPrefs, show_movies_series: showScreen, show_games: showGames, combine_lists: combineListsOn, show_list_counts: showCountsOn, show_game_achievements: showAchOn, default_sort: sortValue}} /></div>
-      </section>
+      </aside>
 
       <!-- Navigation visibility -->
-      <section>
+      <section data-preview-source>
         <div class="setting-section-heading">
           <h2 class="section-headline">Navigation visibility</h2>
           <p class="setting-description">Choose which media areas appear in your top navigation bar. Hidden areas always stay reachable from direct links and your profile.</p>
@@ -221,7 +225,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       </section>
 
       <!-- List presentation -->
-      <section>
+      <section data-preview-source>
         <div class="setting-section-heading">
           <h2 class="section-headline">List presentation</h2>
           <p class="setting-description">Control how your lists are grouped, annotated, and ordered by default.</p>
@@ -292,7 +296,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       </section>
 
       <!-- Watch state sync -->
-      <section>
+      <section data-preview-source>
         <div class="setting-section-heading">
           <h2 class="section-headline">Watch state sync</h2>
           <p class="setting-description">Choose when playback progress from a connected media player automatically moves a title into Watching.</p>
@@ -474,25 +478,24 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
             </div>
           </div>
         </div>
-        <fieldset id="excluded_categories" class="settings-category-exclusions settings-subsection">
+          <fieldset id="excluded_categories" class="settings-category-exclusions settings-subsection">
           <div class="settings-subsection-head">
             <legend class="settings-subsection-title">Exclude categories</legend>
-            <p class="setting-description">Categories marked in red are hidden from browse results and recommendations. Click a category to toggle.</p>
+              <p class="setting-description">Select categories to keep visible in browse results and recommendations.</p>
           </div>
-          <div class="settings-category-toggles">
-            {RESULT_CATEGORIES.map(([id, label]) => (
-              <button
-                type="button"
-                class="settings-category-toggle"
-                data-excluded-category={id}
-                aria-pressed={prefs.excluded_categories?.includes(id) ?? false}
-              >
-                <span class="settings-category-icon settings-category-icon-included" aria-hidden="true"><Icon name="eye" /></span>
-                <span class="settings-category-icon settings-category-icon-excluded" aria-hidden="true"><Icon name="eye-slash" /></span>
-                <span>{label}</span>
-              </button>
-            ))}
-          </div>
+            <div class="settings-category-columns">
+              {RESULT_CATEGORY_GROUPS.map(([heading, categories]) => (
+                <div class="settings-category-column">
+                  <h3>{heading}</h3>
+                  {categories.map(([id, label]) => (
+                    <label class="settings-category-option" for={`category-${id}`}>
+                      <input id={`category-${id}`} type="checkbox" data-category-visible={id} checked={!prefs.excluded_categories?.includes(id)} />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+              ))}
+            </div>
         </fieldset>
       </section>
       <section>
@@ -664,14 +667,13 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         });
       });
     }
-    const excludedButtons = [...page.querySelectorAll<HTMLButtonElement>('[data-excluded-category]')];
-    const excludedValues = () => excludedButtons.filter(button => button.getAttribute('aria-pressed') === 'true').map(button => Number(button.dataset.excludedCategory));
+    const categoryInputs = [...page.querySelectorAll<HTMLInputElement>('[data-category-visible]')];
+    const excludedValues = () => categoryInputs.filter(input => !input.checked).map(input => Number(input.dataset.categoryVisible));
     committed.set('excluded_categories', { excluded_categories: excludedValues() });
-    excludedButtons.forEach(button => button.addEventListener('click', () => {
-      button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
+    categoryInputs.forEach(input => input.addEventListener('change', () => {
       queueSave('excluded_categories', { excluded_categories: excludedValues() }, previous => {
         const values = (previous.excluded_categories ?? []) as number[];
-        excludedButtons.forEach(item => item.setAttribute('aria-pressed', String(values.includes(Number(item.dataset.excludedCategory)))));
+        categoryInputs.forEach(item => { item.checked = !values.includes(Number(item.dataset.categoryVisible)); });
       });
     }));
     for (const field of ['country', 'metadata_language']) {
@@ -753,6 +755,34 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
     const watchStateSync = document.getElementById('watch-state-sync') as HTMLSelectElement | null;
     const sortChoices = [...page.querySelectorAll<HTMLButtonElement>('[data-sort-choice]')];
     const watchModeCards = [...page.querySelectorAll<HTMLButtonElement>('[data-watch-mode]')];
+    const previewDrawer = page.querySelector<HTMLElement>('[data-preview-drawer]');
+    const previewTrigger = page.querySelector<HTMLButtonElement>('[data-preview-trigger]');
+    const previewClose = page.querySelector<HTMLButtonElement>('[data-preview-close]');
+    const previewSources = [...page.querySelectorAll<HTMLElement>('[data-preview-source]')];
+    let previewHideTimer: number | undefined;
+    const setPreviewOpen = (open: boolean) => {
+      if (!previewDrawer) return;
+      window.clearTimeout(previewHideTimer);
+      previewDrawer.hidden = !open;
+      previewDrawer.classList.toggle('is-open', open);
+      previewTrigger?.setAttribute('aria-expanded', String(open));
+    };
+    const schedulePreviewClose = () => {
+      window.clearTimeout(previewHideTimer);
+      previewHideTimer = window.setTimeout(() => setPreviewOpen(false), 350);
+    };
+    previewTrigger?.addEventListener('click', () => setPreviewOpen(previewDrawer?.hidden !== false));
+    previewClose?.addEventListener('click', () => setPreviewOpen(false));
+    previewDrawer?.addEventListener('mouseenter', () => window.clearTimeout(previewHideTimer));
+    previewDrawer?.addEventListener('mouseleave', schedulePreviewClose);
+    previewSources.forEach(source => {
+      source.addEventListener('mouseenter', () => setPreviewOpen(true));
+      source.addEventListener('mouseleave', schedulePreviewClose);
+      source.addEventListener('focusin', () => setPreviewOpen(true));
+      source.addEventListener('focusout', event => {
+        if (!source.contains(event.relatedTarget as Node | null)) schedulePreviewClose();
+      });
+    });
     function syncListsUi() {
       const showScreenEl = document.getElementById('show-movies-series') as HTMLInputElement | null;
       const showGamesEl = document.getElementById('show-games') as HTMLInputElement | null;

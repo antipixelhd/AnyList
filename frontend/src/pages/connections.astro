@@ -12,6 +12,7 @@ import MdblistSettings from "../components/settings/MdblistSettings.astro";
 import BingebaseSettings from "../components/settings/BingebaseSettings.astro";
 import SteamSettings from "../components/settings/SteamSettings.astro";
 import MetadataConnections from '../components/MetadataConnections.astro';
+import Icon from '../components/Icon.astro';
 import TrackerSettings from "../layouts/TrackerSettings.astro";
 import { api } from "../lib/api";
 import type { DeviceGrant } from "../lib/api";
@@ -90,24 +91,23 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
         <span class="connections-overview-meta">{totalConnectedCount} {totalConnectedCount === 1 ? 'integration' : 'integrations'} active</span>
       </section>
       {!me.is_admin && <MetadataConnections settings={settings} />}
-      <section class="space-y-3">
-        <div class="setting-section-heading">
-          <h2 class="section-headline">Synchronization</h2>
-          <p class="setting-description">Run a manual sync or choose how often AnyList pulls updates from your connected players, Steam, and tracking services.</p>
+      <details class="sync-settings-disclosure" open={totalConnectedCount > 0}>
+        <summary><span><strong>Synchronization</strong><small>Run a manual sync or schedule pulls from connected services.</small></span><Icon name="chevron-down" aria-hidden="true" /></summary>
+        <div class="sync-settings-disclosure-body">
+          <div class="flex flex-wrap items-center gap-3">
+            <button type="button" data-action="sync_account" disabled={!hasTmdbKey} data-sync-available={String(hasTmdbKey)} class="js-action-btn button-primary cursor-pointer disabled:opacity-50">Sync now</button>
+            <label for="account-pull-interval" class="text-sm text-zinc-400">Schedule</label>
+            <select id="account-pull-interval" class="bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100">
+              <option value="" selected={pullSchedule.interval === null}>Disabled</option>
+              {AUTO_SYNC_INTERVAL_OPTIONS.map(({ value, label }) => (
+                <option value={String(value)} selected={pullSchedule.interval === value}>{label}</option>
+              ))}
+            </select>
+            <button type="button" data-action="save_pull_schedule" class="js-action-btn button-secondary button-compact">Save</button>
+            <span id="account-sync-status" role="status" class="text-sm text-zinc-400"></span>
+          </div>
         </div>
-        <div class="flex flex-wrap items-center gap-3">
-          <button type="button" data-action="sync_account" disabled={!hasTmdbKey} data-sync-available={String(hasTmdbKey)} class="js-action-btn button-primary cursor-pointer disabled:opacity-50">Sync now</button>
-          <label for="account-pull-interval" class="text-sm text-zinc-400">Schedule</label>
-          <select id="account-pull-interval" class="bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100">
-            <option value="" selected={pullSchedule.interval === null}>Disabled</option>
-            {AUTO_SYNC_INTERVAL_OPTIONS.map(({ value, label }) => (
-              <option value={String(value)} selected={pullSchedule.interval === value}>{label}</option>
-            ))}
-          </select>
-          <button type="button" data-action="save_pull_schedule" class="js-action-btn button-secondary button-compact">Save</button>
-          <span id="account-sync-status" role="status" class="text-sm text-zinc-400"></span>
-        </div>
-      </section>
+      </details>
       <section>
         <div id="connections-form" class="space-y-6 min-w-0 w-full">
           <!-- ======== SYNC SECTION ======== -->
