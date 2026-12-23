@@ -20,6 +20,7 @@ from core.catalogue import IdentityConflict
 from db import get_db
 from dependencies import get_current_user, get_current_user_or_api_key, get_optional_user_or_api_key, require_admin
 from models import User
+from models.profile import UserProfileData
 from models.catalogue import CatalogueEntity
 from models.games import GameAchievement, GameAchievementUnlock, GameChildState, GameEntry, GameFavorite
 from schemas_games import (AchievementOut, AchievementPage, ChildPatch, FavoritePatch, GameBannerArtworkId,
@@ -887,6 +888,60 @@ async def user_list(username: str, db: DB, viewer: Viewer, response: Response, b
     rows = {r.subject.catalogue_id: r for r in await tracking.states(db, user.id, ids, owner=owner)}
     return GameListOut(**summary, results=[rows[i] for i in ids if i in rows],
         profile=GameListProfile.model_validate(await profile_header(db, user, owner, viewer)))
+
+
+@approved_router.get('/users/{username}/compare')
+@reader
+async def compare_games(username: str, db: DB, viewer: Viewer, response: Response,
+                        background_tasks: BackgroundTasks, show_all: bool = False,
+                        sort: Literal['target', 'viewer'] = 'target', status: str | None = None,
+                        q: str = '', genre: str = '', year: str | None = None,
+                        favorites: bool = False):
+    """Return compact score rows for an inline profile comparison."""
+    from core import game_profile_window
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    target, owner = await profile_access(db, username, viewer)
+    if owner:
+        raise HTTPException(400, 'A profile cannot be compared with itself')
+    target_page = await game_profile_window.window(db, username, viewer, status=None, sort='title', q='', genre='',
+        year=None, favorites=False, grouped=False, offset=0, limit=10000)
+    viewer_page = await game_profile_window.window(db, viewer.username, viewer, status=None, sort='title', q='', genre='',
+        year=None, favorites=False, grouped=False, offset=0, limit=10000)
+
+    def compact(row, score):
+        data = row.model_dump(mode='json') if hasattr(row, 'model_dump') else dict(row)
+        subject = data.get('subject') or {}
+        return {'id': subject.get('catalogue_id'), 'title': data.get('title', ''), 'type': 'game',
+                'status': data.get('status'), 'score': score, 'compare_score': None,
+                'year': data.get('year'), 'image_url': data.get('image_url'),
+                'total_seconds': data.get('total_seconds'), 'genres': data.get('genres', []),
+                'base_work_id': data.get('base_work_id')}
+
+    def matches(row):
+        return ((not status or row.status == status) and
+                (not q.strip() or q.strip().casefold() in str(row.title or '').casefold()) and
+                (not genre or genre in (row.genres or [])) and
+                (not year or row.year == year) and
+                (not favorites or row.favorite is True))
+    target_map = {row.subject.catalogue_id: row for row in target_page.results if matches(row)}
+    viewer_map = {row.subject.catalogue_id: row for row in viewer_page.results if matches(row)}
+    shared = [identifier for identifier, row in target_map.items()
+              if row.score is not None and viewer_map.get(identifier) is not None and viewer_map[identifier].score is not None]
+    identifiers = list(dict.fromkeys((list(target_map) + list(viewer_map)) if show_all else shared))
+    rows = []
+    for identifier in identifiers:
+        target_row, viewer_row = target_map.get(identifier), viewer_map.get(identifier)
+        base = target_row or viewer_row
+        row = compact(base, target_row.score if target_row else None)
+        row['compare_score'] = viewer_row.score if viewer_row else None
+        rows.append(row)
+    score = (lambda row: row['score'] if sort == 'target' else row['compare_score'])
+    rows.sort(key=lambda row: (score(row) is None, -(score(row) or 0), str(row.get('title') or '').lower(), row['id']))
+    viewer_profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == viewer.id))
+    return {'results': rows, 'total': len(rows), 'profile': target_page.profile.model_dump(mode='json'),
+            'viewer_profile_color': viewer_profile.profile_color if viewer_profile else '#3db4f2',
+            'group_counts': {}, 'status_counts': {}}
 
 
 @approved_router.get('/users/{username}/favorites')
