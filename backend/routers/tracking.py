@@ -1311,6 +1311,72 @@ async def profile_list_page(username: str, media_type: ScreenListScope, db: Scre
         'category_presentation': presentation}
 
 
+@router.get('/profile/{username}/{media_type}/compare')
+@reader
+async def profile_list_compare(username: str, media_type: ScreenListScope, db: ScreenListDB,
+        viewer: ScreenListViewer, response: Response,
+        show_all: bool = False, sort: Literal['target', 'viewer'] = 'target',
+        status: str | None = None, q: str = '', genre: str = '', year: str | None = None,
+        favorites: bool = False):
+    """Return the compact score overlay for another public profile's list.
+
+    The normal list projection remains the source of truth for effective series
+    and season scores. We only retain fields needed to paint the comparison
+    rows, keeping private editor state out of the response.
+    """
+    from core import screen_list
+    from core.tracking_access import profile_header, profile_access
+    from models.profile import UserProfileData
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    target, target_owner = await profile_access(db, username, viewer)
+    if target_owner:
+        raise HTTPException(400, 'A profile cannot be compared with itself')
+    target_rows = await screen_list.rows_for_profile(db, target.id, viewer, False, media_type)
+    viewer_rows = await screen_list.rows_for_profile(db, viewer.id, viewer, True, media_type)
+
+    def key(row):
+        return row.get('list_id', row.get('id'))
+
+    def compact(row, score):
+        return {
+            'id': row.get('id'), 'list_id': key(row), 'title': row.get('title', ''),
+            'series_title': row.get('series_title'), 'type': row.get('type'),
+            'status': row.get('status'), 'score': score, 'year': row.get('year'),
+            'poster': row.get('poster'), 'progress': row.get('progress'),
+            'updated_at': row.get('updated_at'), 'genres': row.get('genres', []),
+            'favorite': bool(row.get('favorite')), 'list_season': row.get('list_season'),
+        }
+
+    def matches(row):
+        return ((not status or row.get('status') == status) and
+                (not q.strip() or q.strip().casefold() in str(row.get('title') or '').casefold()) and
+                (not genre or genre in (row.get('genres') or [])) and
+                (not year or row.get('year') == year) and
+                (not favorites or row.get('favorite') is True))
+    target_map = {key(row): row for row in target_rows if matches(row)}
+    viewer_map = {key(row): row for row in viewer_rows if matches(row)}
+    shared = [identifier for identifier, row in target_map.items()
+              if row.get('score') is not None and viewer_map.get(identifier, {}).get('score') is not None]
+    identifiers = list(dict.fromkeys((list(target_map) + list(viewer_map)) if show_all else shared))
+    rows = []
+    for identifier in identifiers:
+        target_row, viewer_row = target_map.get(identifier), viewer_map.get(identifier)
+        base = target_row or viewer_row
+        rows.append({**compact(base, target_row.get('score') if target_row else None),
+                     'compare_score': viewer_row.get('score') if viewer_row else None})
+    score = (lambda row: row['score'] if sort == 'target' else row['compare_score'])
+    rows.sort(key=lambda row: (score(row) is None, -(score(row) or 0), str(row.get('title') or '').lower(), row['list_id']))
+
+    profile = await profile_header(db, target, False, viewer)
+    viewer_profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == viewer.id))
+    return {
+        'results': rows, 'total': len(rows), 'profile': profile,
+        'viewer_profile_color': viewer_profile.profile_color if viewer_profile else '#3db4f2',
+        'group_counts': {}, 'status_counts': {},
+    }
+
+
 @router.get('/profile/{username}/{media_type}/index')
 @reader
 async def profile_list_index(username: str, media_type: ScreenListScope, db: ScreenListDB,
