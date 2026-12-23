@@ -224,6 +224,13 @@ button:disabled {
   [data-list-counts-hover] .list-categories .status-filters .pending-list-count,
   .list-categories:has(.status-filters button:focus-visible) .status-filters :is([data-list-status-count], .pending-list-count) { opacity: 1; }
 }
+/* Touch layouts have no hover state. Keep the preference meaningful when the
+   filter drawer is opened on a phone or tablet. */
+@media (max-width: 650px) {
+  .list-categories:not([data-list-counts-always]) .status-filters :is([data-list-status-count], .pending-list-count) {
+    display: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .list-categories { --list-hover-duration: 0ms; }
 }

@@ -1801,6 +1801,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         expected={
             'include_rereleases':False,
             'auto_confirm':False,'combine_lists':True,
+            'show_list_counts':False,
             'watch_state_sync':'conservative',
             'show_movies_series':True,'show_games':True,'show_game_achievements':True,'hide_erotic_games':True,
             'default_sort':'title',
