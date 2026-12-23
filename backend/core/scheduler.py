@@ -874,6 +874,7 @@ async def _watchlist_poller():
 @asynccontextmanager
 async def catalogue_jobs():
     from core.game_background import scheduler as game_background
+    from core.game_browse_preparer import scheduler as game_browse_preparer
     from core.contributor_evidence import scheduler as contributor_verification
     from core.contributor_ranks import scheduler as contributor_ranks
     from core.game_imdb_enrichment import scheduler as game_credit_enrichment
@@ -911,6 +912,7 @@ async def catalogue_jobs():
         game_mapping_index,
         tmdb_daily_export,
         game_background,
+        game_browse_preparer,
     ):
         yield
 

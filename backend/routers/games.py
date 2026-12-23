@@ -610,10 +610,31 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
         query = await game_browse.filters(service.sources, category=category,genres=genres,platforms=platforms,
             start=start,end=end,q=q,min_metacritic=min_metacritic,min_igdb_score=min_igdb_score,timeline=timeline,
             hide_erotic_games=hide_erotic,status=status,today=today,policy=policy,**options)
+        prepared_rows = None
+        prepared_total = None
+        prepared_loader = None
+        if (not q and not genres and not platforms and not start and not end
+                and not timeline and not status and not min_metacritic and not min_igdb_score):
+            from core import game_browse_read_model
+            from db import AsyncSessionLocal
+            async def prepared_loader(offset, generation=None):
+                async with AsyncSessionLocal() as prepared_db:
+                    try:
+                        manifest = await game_browse_read_model.read_manifest(prepared_db, category)
+                    except Exception:
+                        # Older disposable schemas can still use the provider path
+                        # until the read-model foundation migration is installed.
+                        return None
+                    if not manifest or not isinstance(manifest.get('count'), int) or manifest['count'] <= 0:
+                        return None
+                    generation = generation or manifest.get('generation')
+                    rows = await game_browse_read_model.read_page(prepared_db, category, offset, generation)
+                    return {'rows': rows or [], 'total': manifest['count'], 'generation': generation}
         if preview:
             return await game_browse.project(db, viewer_id if approved else None,
                                             await browse_preview(db, query, limit))
-        page = await service.page(query,limit=limit,cursor=cursor,
+        page = await service.page(query,limit=limit,cursor=cursor,prepared_rows=prepared_rows,
+            prepared_total=prepared_total,prepared_loader=prepared_loader,
             wait_seconds=.15 if min_metacritic else None)
         result=await game_browse.project(db,viewer_id if approved else None,page)
         if approved and cursor is None and not q and not genres and not platforms and not start and not end and not timeline and not status:

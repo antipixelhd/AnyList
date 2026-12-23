@@ -144,7 +144,8 @@ class GameBrowse:
             return await source.highest_rated(page=position[0],start=position[1])
         return await source.attention(sellers=category=='sellers',offset=position[0])
 
-    async def page(self, query, *, limit=24, cursor=None, wait_seconds=None):
+    async def page(self, query, *, limit=24, cursor=None, wait_seconds=None, prepared_rows=None,
+                   prepared_total=None, prepared_loader=None):
         if not 1<=limit<=48:
             raise ProviderError('invalid_request')
         policy = RELEASE_POLICY + ('-steam-segments-v2' if query['category']=='most_played' and not query['q'] else '')
@@ -170,11 +171,26 @@ class GameBrowse:
             return dict(projection=2,scope=scope,expires=expires,rows=rows,has_more=False,
                 partial=True,coverage_limited=state.get('limited',False),stale=state.get('stale',False),
                 source=state.get('source'),source_at=state.get('source_at'),fetched_at=state.get('fetched_at'),
-                verification_pending=True)
+                prepared=state.get('prepared',False),verification_pending=True)
         async def load(publish=None):
+            loaded_prepared = None
+            initial_rows, initial_total = prepared_rows, prepared_total
+            if initial_rows is None and prepared_loader and cursor is None:
+                loaded_prepared = await prepared_loader(0, None)
+                if loaded_prepared:
+                    initial_rows = loaded_prepared['rows']
+                    initial_total = loaded_prepared['total']
             state = copy.deepcopy(previous['continuation']) if previous else dict(
                 position=[1,0] if query['category']=='score' and not query['q'] else [0,0],
-                buffer=[],seen=[],exhausted=False,partial=False,limited=False,source_at=None,source=None,stale=False,fetched_at=None,window=int(time.time()//7200))
+                buffer=[row for row in (initial_rows or []) if matches(row, query)],seen=[],
+                exhausted=initial_rows is not None and (initial_total is None or len(initial_rows) >= initial_total),
+                prepared_offset=len(initial_rows or []), partial=False,limited=False,
+                prepared_total=initial_total,
+                source_at=None,source='prepared Games feed' if initial_rows is not None else None,
+                prepared=initial_rows is not None,
+                generation=loaded_prepared.get('generation') if loaded_prepared else None,
+                stale=False,fetched_at=None,
+                window=int(time.time()//7200))
             seen = set(state['seen'])
             rows,frames,examined,scores = [],0,0,{}
             published=0
@@ -183,7 +199,20 @@ class GameBrowse:
                 if not state['buffer']:
                     if state['exhausted'] or frames>=2:
                         break
-                    result = await self.frame(query,state['position'],state['window'],limit=limit)
+                    if state.get('prepared') and prepared_loader:
+                        loaded = await prepared_loader(state['prepared_offset'], state.get('generation'))
+                        raw = loaded['rows'] if loaded else None
+                        state['prepared_offset'] += len(raw or [])
+                        state['exhausted'] = not raw or (state.get('prepared_total') is not None and state['prepared_offset'] >= state['prepared_total'])
+                        state['buffer'] = [row for row in (raw or []) if matches(row, query)]
+                        frames += 1
+                        if not state['buffer']:
+                            continue
+                        result = None
+                    else:
+                        result = await self.frame(query,state['position'],state['window'],limit=limit)
+                    if result is None:
+                        continue
                     frames+=1
                     data = result['data']
                     observed = data.get('source_at')
@@ -249,7 +278,8 @@ class GameBrowse:
             state['seen']=sorted(seen)
             return dict(projection=2,scope=scope,expires=expires,rows=rows,continuation=state,
                 has_more=bool(state['buffer']) or not state['exhausted'],partial=state['partial'] or state['limited'],
-                coverage_limited=state['limited'],stale=state['stale'],source=state['source'],source_at=state['source_at'],fetched_at=state['fetched_at'])
+                coverage_limited=state['limited'],stale=state['stale'],prepared=state.get('prepared',False),
+                source=state['source'],source_at=state['source_at'],fetched_at=state['fetched_at'])
         # A recently cached page can contain a ranking that already aged out.
         # Retry from the current published chart rather than replaying a 503.
         freshness = {}
@@ -276,7 +306,7 @@ class GameBrowse:
         if public['expires']<=time.time():
             raise ProviderError('cursor_expired')
         observed = public.get('source_at')
-        if observed and not query['q'] and query['category'] in {'trending','sellers','most_played'}:
+        if observed and not public.get('prepared') and not query['q'] and query['category'] in {'trending','sellers','most_played'}:
             age = 86400 if query['category']=='most_played' else 3*86400
             if not time.time()-age<=observed<=time.time()+300:
                 raise ProviderError('unavailable')
