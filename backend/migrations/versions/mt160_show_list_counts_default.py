@@ -3,8 +3,8 @@
 from alembic import op
 
 
-revision = "a1b2c3d4e5f6"
-down_revision = "z0a1b2c3d4e5"
+revision = "mt160_show_list_counts_default"
+down_revision = "mt159_person_tabs"
 branch_labels = None
 depends_on = None
 
