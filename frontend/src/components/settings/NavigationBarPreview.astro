@@ -1,0 +1,25 @@
+---
+import BrandMark from '../BrandMark.astro';
+import type { MediaDomains } from '../../lib/media-domains';
+
+interface Props {
+  domains: MediaDomains;
+}
+
+const { domains } = Astro.props;
+const showScreen = domains.show_movies_series !== false;
+const showGames = domains.show_games !== false;
+const combined = domains.combine_lists !== false;
+---
+
+<div class="settings-nav-preview" data-nav-preview inert>
+  <span class="settings-nav-preview-brand" aria-hidden="true"><BrandMark size={22} /></span>
+  <div class="settings-nav-preview-items">
+    <span class="settings-nav-preview-item">Home</span>
+    <span class="settings-nav-preview-item is-emphasized" data-preview-nav="combined" hidden={!showScreen || !combined}>Movie/Series List</span>
+    <span class="settings-nav-preview-item is-emphasized" data-preview-nav="movies" hidden={!showScreen || combined}>Movie List</span>
+    <span class="settings-nav-preview-item is-emphasized" data-preview-nav="series" hidden={!showScreen || combined}>Series List</span>
+    <span class="settings-nav-preview-item is-emphasized" data-preview-nav="games" hidden={!showGames}>Games List</span>
+    <span class="settings-nav-preview-item">Browse</span>
+  </div>
+</div>

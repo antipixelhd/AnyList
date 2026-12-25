@@ -48,8 +48,17 @@ const minScore=Number(values.get('min_metacritic')||0);
 const minIgdbScore=Number(values.get('min_igdb_score')||0);
 const firstYear=1900,lastYear=Math.max(new Date().getFullYear()+3,Number(values.get('end')?.slice(0,4))||0,Number(values.get('start')?.slice(0,4))||0);
 const staticValues=new URLSearchParams(values);staticValues.set('static','1');
+const preloadFetches:string[]=[];
+if(pending && !values.get('q')?.trim()){
+  if(categories){
+    preloadFetches.push('/api/proxy/tracking/games/browse/sections');
+  }else{
+    preloadFetches.push(`/api/proxy/tracking/${gameBrowseRequest(values,24)}`);
+  }
+  preloadFetches.push('/api/proxy/tracking/games/browse/facets');
+}
 ---
-<Tracker title="Browse Games">
+<Tracker title="Browse Games" preloadFetches={preloadFetches}>
   <div data-browse-shell>
   <div class="page-width browse-page" data-browse-page data-game-browse data-browse-view={timeline?'timeline':'grid'} data-browse-sorted={!categories?'':undefined}>
     <BrowseInitialEntrance />

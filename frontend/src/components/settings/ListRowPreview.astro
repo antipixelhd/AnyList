@@ -1,0 +1,123 @@
+---
+import Icon from '../Icon.astro';
+import type { MediaDomains } from '../../lib/media-domains';
+
+interface Props {
+  domains: MediaDomains;
+}
+
+const { domains } = Astro.props;
+const showScreen = domains.show_movies_series !== false;
+const showGames = domains.show_games !== false;
+const combined = domains.combine_lists !== false;
+const showCounts = domains.show_list_counts === true;
+const showAch = domains.show_game_achievements !== false;
+const activeSort = domains.default_sort || 'title';
+const initialMode = showScreen ? 'screen' : 'games';
+
+type SampleRow = {
+  title: string;
+  score: number;
+  progress: number;
+  progressLabel: string;
+  updated: number;
+  favorite: boolean;
+  typeLabel?: string;
+  achievements?: string;
+  tone: string;
+};
+
+function sortRows(rows: SampleRow[], sort: string): SampleRow[] {
+  return [...rows].sort((a, b) => {
+    if (sort === 'score') return b.score - a.score;
+    if (sort === 'progress') return b.progress - a.progress;
+    if (sort === 'updated') return b.updated - a.updated;
+    return a.title.localeCompare(b.title);
+  });
+}
+
+const screenEntries = sortRows([
+  { title: 'The Last Voyage', score: 8, progress: 1, progressLabel: '1', updated: 2, favorite: true, typeLabel: 'Movie', tone: 'indigo' },
+  { title: 'Northstar', score: 9, progress: 4, progressLabel: '4 / 12', updated: 1, favorite: false, typeLabel: 'Series', tone: 'teal' },
+], activeSort);
+
+const gameEntries = sortRows([
+  { title: 'Astra Protocol', score: 8, progress: 5, progressLabel: '5h', updated: 2, favorite: true, achievements: '24 / 40', tone: 'violet' },
+  { title: 'Hollow Drift', score: 10, progress: 18, progressLabel: '18h', updated: 1, favorite: false, achievements: '12 / 30', tone: 'emerald' },
+], activeSort);
+---
+
+<div class="settings-list-preview" data-list-preview data-preview-mode={initialMode} hidden={!showScreen && !showGames}>
+  <div class="settings-list-preview-head">
+    <div class="settings-list-preview-title">
+      <span data-preview-section-title>{initialMode === 'games' ? 'Playing' : 'Watching'}</span>
+      <span class="settings-list-preview-count" data-preview-count hidden={!showCounts}>2</span>
+    </div>
+    <div class="settings-list-preview-tabs" data-preview-mode-tabs hidden={!showScreen || !showGames} role="tablist" aria-label="Preview list type">
+      <button type="button" role="tab" data-preview-tab="screen" aria-selected={String(initialMode === 'screen')}>Movies &amp; Series</button>
+      <button type="button" role="tab" data-preview-tab="games" aria-selected={String(initialMode === 'games')}>Games</button>
+    </div>
+  </div>
+
+  <div class="settings-list-preview-table" data-preview-screen data-combined={String(combined)} hidden={initialMode !== 'screen' || !showScreen} inert>
+    <div class="slp-head">
+      <span aria-hidden="true"></span>
+      <span>Title</span>
+      <span class="slp-num">Score</span>
+      <span class="slp-num">Progress</span>
+      <span class="slp-num slp-col-extra" data-preview-type-col hidden={!combined}>Type</span>
+    </div>
+    <div class="slp-rows" data-preview-screen-rows data-preview-sort={activeSort}>
+      {screenEntries.map((entry) => (
+        <div
+          class="slp-row"
+          data-preview-entry
+          data-title={entry.title.toLowerCase()}
+          data-score={entry.score}
+          data-progress={entry.progress}
+          data-updated={entry.updated}
+        >
+          <span class={`slp-cover is-${entry.tone}`} aria-hidden="true"></span>
+          <span class="slp-title">
+            <span class="slp-title-text">{entry.title}</span>
+            {entry.favorite && <span class="slp-heart" aria-hidden="true"><Icon name="heart" /></span>}
+          </span>
+          <span class="slp-score">{entry.score}</span>
+          <span class="slp-metric">{entry.progressLabel}</span>
+          <span class="slp-metric slp-col-extra" data-preview-type-col hidden={!combined}>{entry.typeLabel}</span>
+        </div>
+      ))}
+    </div>
+  </div>
+
+  <div class="settings-list-preview-table" data-preview-games data-show-achievements={String(showAch)} hidden={initialMode !== 'games' || !showGames} inert>
+    <div class="slp-head">
+      <span aria-hidden="true"></span>
+      <span>Title</span>
+      <span class="slp-num">Score</span>
+      <span class="slp-num">Hours</span>
+      <span class="slp-num slp-col-extra" data-preview-ach-col hidden={!showAch}>Achievements</span>
+    </div>
+    <div class="slp-rows" data-preview-game-rows data-preview-sort={activeSort}>
+      {gameEntries.map((entry) => (
+        <div
+          class="slp-row"
+          data-preview-entry
+          data-title={entry.title.toLowerCase()}
+          data-score={entry.score}
+          data-progress={entry.progress}
+          data-updated={entry.updated}
+        >
+          <span class={`slp-cover is-${entry.tone}`} aria-hidden="true"></span>
+          <span class="slp-title">
+            <span class="slp-title-text">{entry.title}</span>
+            {entry.favorite && <span class="slp-heart" aria-hidden="true"><Icon name="heart" /></span>}
+          </span>
+          <span class="slp-score">{entry.score}</span>
+          <span class="slp-metric">{entry.progressLabel}</span>
+          <span class="slp-metric slp-col-extra" data-preview-ach-col hidden={!showAch}>{entry.achievements}</span>
+        </div>
+      ))}
+    </div>
+  </div>
+</div>

@@ -535,11 +535,11 @@ async def local_steam_games(sessions, appids):
     ]
 
 
-def _base_active_game_clauses(*, include_expansions=False):
+def _base_active_game_clauses(*, include_expansions=False, include_identity_namespace=True):
+    from core.game_release_bundles import active_edge as release_bundle_edge
     allowed_classes = sorted(LOCAL_INDEPENDENT | ({'expansion'} if include_expansions else set()))
-    return [
+    clauses = [
         CatalogueEntity.kind == 'game',
-        CatalogueIdentity.namespace == 'igdb.game',
         func.coalesce(cast(CatalogueEntity.attributes['source_active'].astext, Boolean), True).is_(True),
         func.coalesce(cast(CatalogueEntity.attributes['igdb_deleted'].astext, Boolean), False).is_(False),
         func.coalesce(cast(CatalogueEntity.attributes['mobile_only'].astext, Boolean), False).is_(False),
@@ -548,7 +548,31 @@ def _base_active_game_clauses(*, include_expansions=False):
             CatalogueEntity.attributes['version_parent'].astext.is_(None),
         ),
         func.coalesce(CatalogueEntity.attributes['game_class'].astext, 'game').in_(allowed_classes),
+        ~select(CatalogueRelationship.id).where(
+            CatalogueRelationship.source_id == CatalogueEntity.id,
+            *release_bundle_edge(CatalogueRelationship),
+        ).exists(),
     ]
+    if include_identity_namespace:
+        clauses.append(CatalogueIdentity.namespace == 'igdb.game')
+    return clauses
+
+
+def _primary_igdb_identity():
+    """Select one canonical IGDB external_id per game entity so duplicate identities never double-emit cards."""
+    return (
+        select(CatalogueIdentity.external_id.label('external_id'))
+        .where(
+            CatalogueIdentity.entity_id == CatalogueEntity.id,
+            CatalogueIdentity.namespace == 'igdb.game',
+        )
+        .order_by(
+            (CatalogueIdentity.external_id == CatalogueEntity.attributes['igdb_id'].astext).desc().nullslast(),
+            CatalogueIdentity.id.asc(),
+        )
+        .limit(1)
+        .lateral()
+    )
 
 
 def build_game_text_branch_queries(term, *, is_broader=False):
@@ -793,7 +817,7 @@ async def local_catalogue_feed(
     score_expr = func.coalesce(cast(CatalogueEntity.attributes['total_rating'].astext, Float), 0.0)
     rel_expr = CatalogueEntity.attributes['release_date'].astext
 
-    clauses = _base_active_game_clauses(include_expansions=False)
+    clauses = _base_active_game_clauses(include_expansions=False, include_identity_namespace=False)
     if sort == 'popular':
         clauses.append(rating_expr > 0)
     if rule.get('ratings') or rule.get('follows'):
@@ -840,9 +864,10 @@ async def local_catalogue_feed(
         clauses.append(rel_expr.is_not(None))
         clauses.append(rel_expr < f'{last.year + 1:04d}')
 
+    primary_igdb = _primary_igdb_identity()
     stmt = (
-        select(CatalogueEntity, CatalogueIdentity.external_id)
-        .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+        select(CatalogueEntity, primary_igdb.c.external_id)
+        .join(primary_igdb, text('true'))
         .where(*clauses)
     )
     if sort == 'popular':
@@ -857,11 +882,11 @@ async def local_catalogue_feed(
     async with sessions() as db:
         raw_rows = (await db.execute(stmt)).all()
 
-    rows, seen = [], set()
+    rows, seen, seen_entities = [], set(), set()
     consumed = 0
     for entity, ext_id in raw_rows:
         consumed += 1
-        if not ext_id.isdigit():
+        if not ext_id.isdigit() or entity.id in seen_entities:
             continue
         igdb_id = int(ext_id)
         if igdb_id in seen:
@@ -877,8 +902,9 @@ async def local_catalogue_feed(
             continue
         if not in_range(value, start, end, released_before=cutoff):
             continue
+        seen_entities.add(entity.id)
         seen.add(igdb_id)
-        rows.append({**value, 'source_rank': offset + consumed})
+        rows.append({**value, 'canonical_id': entity.id, 'source_rank': offset + consumed})
         if len(rows) == 100:
             break
 
@@ -950,11 +976,12 @@ async def local_attention(sessions, *, sellers=False, offset=0):
             }
         # Check explicit local steam_top_seller_rank evidence if mirrored.
         rank_expr = cast(CatalogueEntity.attributes['steam_top_seller_rank'].astext, Integer)
+        primary_igdb = _primary_igdb_identity()
         stmt = (
-            select(CatalogueEntity, CatalogueIdentity.external_id)
-            .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+            select(CatalogueEntity, primary_igdb.c.external_id)
+            .join(primary_igdb, text('true'))
             .where(
-                *_base_active_game_clauses(include_expansions=False),
+                *_base_active_game_clauses(include_expansions=False, include_identity_namespace=False),
                 CatalogueEntity.attributes.has_key('steam_top_seller_rank'),
             )
             .order_by(rank_expr.asc(), CatalogueEntity.id.asc())
@@ -965,13 +992,14 @@ async def local_attention(sessions, *, sellers=False, offset=0):
             seller_rows = (await db.execute(stmt)).all()
         if not seller_rows:
             raise ProviderError('unavailable')
-        cards, seen = [], set()
+        cards, seen, seen_entities = [], set(), set()
         for entity, ext_id in seller_rows[:100]:
-            if ext_id.isdigit() and int(ext_id) not in seen:
+            if ext_id.isdigit() and entity.id not in seen_entities and int(ext_id) not in seen:
                 val = entity_to_card(entity, int(ext_id))
                 if val:
+                    seen_entities.add(entity.id)
                     seen.add(val['igdb_id'])
-                    cards.append({**val, 'source_rank': offset + len(cards) + 1})
+                    cards.append({**val, 'canonical_id': entity.id, 'source_rank': offset + len(cards) + 1})
         observed = int(datetime.now(timezone.utc).timestamp())
         return {
             'data': {
@@ -988,10 +1016,11 @@ async def local_attention(sessions, *, sellers=False, offset=0):
 
     hypes_expr = func.coalesce(cast(CatalogueEntity.attributes['hypes'].astext, Integer), 0)
     rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
+    primary_igdb = _primary_igdb_identity()
     stmt = (
-        select(CatalogueEntity, CatalogueIdentity.external_id)
-        .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
-        .where(*_base_active_game_clauses(include_expansions=False))
+        select(CatalogueEntity, primary_igdb.c.external_id)
+        .join(primary_igdb, text('true'))
+        .where(*_base_active_game_clauses(include_expansions=False, include_identity_namespace=False))
         .order_by(hypes_expr.desc(), rating_expr.desc(), CatalogueEntity.id.asc())
         .offset(offset)
         .limit(120)
@@ -1000,18 +1029,20 @@ async def local_attention(sessions, *, sellers=False, offset=0):
         candidates = (await db.execute(stmt)).all()
     cards = []
     seen = set()
+    seen_entities = set()
     consumed = 0
     for entity, ext_id in candidates:
         consumed += 1
-        if not ext_id.isdigit():
+        if not ext_id.isdigit() or entity.id in seen_entities:
             continue
         igdb_id = int(ext_id)
         if igdb_id in seen:
             continue
         value = entity_to_card(entity, igdb_id)
         if value:
+            seen_entities.add(entity.id)
             seen.add(igdb_id)
-            cards.append({**value, 'source_rank': offset + consumed})
+            cards.append({**value, 'canonical_id': entity.id, 'source_rank': offset + consumed})
             if len(cards) == 100:
                 break
     observed = int(datetime.now(timezone.utc).timestamp())

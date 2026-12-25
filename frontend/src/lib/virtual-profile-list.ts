@@ -215,7 +215,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     }finally{if(version===epoch){flights.delete(offset);schedule();}}
   }
   function render(){
-    frame=0;if(signal.aborted||!panelActive(panel)||refreshing)return;
+    frame=0;if(signal.aborted||!panelActive(panel)||refreshing||root.dataset.compareActive==='true')return;
     const rowHeight=parseFloat(getComputedStyle(root!).getPropertyValue('--list-row-height'))||56;
     // SSR rows start in flow. Carry their measured positions into virtualization
     // in the same frame, including rows that are taller than the default slot.
@@ -461,6 +461,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     previewingYear=yearMode==='preview';
     query=next;controls.sync(query.get('status')||'all',defaultSort);
     root.dataset.status=query.get('status')||'';root.dataset.sort=query.get('sort')||'title';root.dataset.favorites=String(query.has('favorites'));
+    root.dispatchEvent(new CustomEvent('anylist:list-filters-changed',{detail:{query:query.toString()}}));
     reset(false,fallback,yearMode==='commit'&&!cached);
   }
   function resetFiltersOnReturn(){
@@ -612,5 +613,17 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   }
   for(const event of ['pointerover','focusin','click'])root.addEventListener(event,seedEditor,{signal});
   signal.addEventListener('abort',()=>{warming?.abort();clearTimeout(warmTimer);states.clear();stateSizes.clear();rowCache.clear();staleRows.clear();index.invalidate();requests.abort();rowSizes.disconnect();clearTimeout(searchTimer);clearTimeout(retryTimer);cancelAnimationFrame(frame);pages.clear();layouts.clear();},{once:true});
+  root.addEventListener('anylist:compare-toggle',event=>{
+    const active=(event as CustomEvent<{active:boolean}>).detail?.active===true;
+    if(!active){
+      // Restore normal section visibility and synchronously render visible rows so exit FLIP can measure them.
+      groups.forEach(group=>{
+        const count=counts[group.dataset.listWindow!]||0;
+        group.closest<HTMLElement>('[data-list-group]')!.hidden=!count;
+      });
+      root.querySelector<HTMLElement>('#list-empty')!.hidden=total!==0;
+      render();
+    }
+  },{signal});
   controls.sync(query.get('status')||'all',defaultSort);schedule();queueWarm();
 }

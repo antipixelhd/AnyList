@@ -260,6 +260,17 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     if(picker.open)renderDevices();find('[data-game-platform-options]').scrollTop=0;
   },{signal});
   deviceMore.addEventListener('click',()=>{deviceLimit+=40;renderDevices();},{signal});
+  function applyShelfPage(key:string,page:Payload,timing?:ReturnType<typeof trackBrowseSkeleton>){
+    const shelf=shelves.get(key)!,host=find(`[data-game-shelf="${key}"]`),cards=host.querySelector<HTMLElement>('[data-game-shelf-cards]')!;
+    const placeholders = [...cards.children];
+    shelf.payload=page;
+    const rendered = render(page.results,cards);
+    handoffBrowseSkeletons(cards,rendered.map(card => card.querySelector<HTMLElement>('.browse-card-body')!),{painted:timing?.painted??false});
+    placeholders.forEach(slot => slot.remove());
+    paintSource(shelf);
+    if(!page.results.length){const text=document.createElement('p');text.className='browse-category-empty';text.textContent=page.has_more?'No verified matches in this source segment. Use View all to continue.':'No games available from this source.';cards.append(text);}
+    host.setAttribute('aria-busy','false');
+  }
   async function shelfLoad(key:string,epoch:number,requestSignal:AbortSignal){
     const shelf=shelves.get(key)!,host=find(`[data-game-shelf="${key}"]`),cards=host.querySelector<HTMLElement>('[data-game-shelf-cards]')!;
     if(shelf.payload)return;
@@ -270,13 +281,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       const wait = timing.settle(requestSignal);
       if (wait) await wait;
       if(signal.aborted||requestSignal.aborted||epoch!==generation)return;
-      const placeholders = [...cards.children];
-      shelf.payload=page;
-      const rendered = render(page.results,cards);
-      handoffBrowseSkeletons(cards,rendered.map(card => card.querySelector<HTMLElement>('.browse-card-body')!),{painted:timing.painted});
-      placeholders.forEach(slot => slot.remove());
-      paintSource(shelf);
-      if(!page.results.length){const text=document.createElement('p');text.className='browse-category-empty';text.textContent=page.has_more?'No verified matches in this source segment. Use View all to continue.':'No games available from this source.';cards.append(text);}
+      applyShelfPage(key,page,timing);
     }catch(cause){
       const wait = timing.settle(requestSignal);
       if (wait) await wait;
@@ -285,7 +290,32 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     finally{timing.stop();if(!signal.aborted&&epoch===generation)host.setAttribute('aria-busy','false');}
   }
   async function loadShelves(epoch:number,requestSignal:AbortSignal){
+    const missing=[...shelves.keys()].filter(key=>!shelves.get(key)!.payload);
+    if(!missing.length)return;
+    // Load all prepared shelves in one read first; fall back per shelf only for unready categories.
+    const timings=new Map(missing.map(key=>[key,trackBrowseSkeleton(find(`[data-game-shelf="${key}"]`).querySelector<HTMLElement>('[data-game-shelf-cards]')!)]));
+    try{
+      const started=writeVersion;
+      const response=await fetch('/api/proxy/tracking/games/browse/sections',{signal:requestSignal});
+      if(response.ok){
+        const body=await response.json().catch(()=>null) as {sections?:{key:string;payload:Payload|null}[]}|null;
+        if(!signal.aborted&&!requestSignal.aborted&&epoch===generation&&Array.isArray(body?.sections)){
+          for(const item of body.sections){
+            if(!item?.payload||!shelves.has(item.key)||shelves.get(item.key)!.payload)continue;
+            const timing=timings.get(item.key);
+            const wait=timing?.settle(requestSignal);
+            if(wait)await wait;
+            if(signal.aborted||requestSignal.aborted||epoch!==generation)return;
+            const page=reconcile(item.payload,started);
+            if(gameBrowseCacheable(page))cache.set(gameBrowseRequest(new URLSearchParams({sort:item.key}),6),page);
+            applyShelfPage(item.key,page,timing);
+          }
+        }
+      }
+    }catch{/* Fall back to per-shelf reads below if the combined sections read is unavailable. */}
+    finally{for(const timing of timings.values())timing.stop();}
     const queue=[...shelves.keys()].filter(key=>!shelves.get(key)!.payload);
+    if(!queue.length)return;
     await Promise.all([0,1].map(async()=>{while(queue.length&&!requestSignal.aborted&&!signal.aborted&&epoch===generation)await shelfLoad(queue.shift()!,epoch,requestSignal);}));
   }
   const demand=createBrowsePaginationDemand(scrollY);

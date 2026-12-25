@@ -10,22 +10,45 @@ import Icon from './Icon.astro';
     <button type="button" class="quick-rating-close" id="quick-rating-close" aria-label="Close rating"><Icon name="close" /></button>
   </div>
   <div class="quick-rating-body">
-    <output id="quick-rating-value" aria-live="polite">Unrated</output>
+    <div class="quick-rating-top" id="quick-rating-top">
+      <output id="quick-rating-value" aria-live="polite">Unrated</output>
+      <div id="quick-rating-completion" class="quick-rating-completion" hidden aria-label="Completion date">
+        <span class="quick-rating-date-heading" id="quick-rating-date-heading">Completed</span>
+        <div class="quick-rating-date-switch" role="radiogroup" aria-labelledby="quick-rating-date-heading" data-active-mode="today">
+          <span class="quick-rating-date-thumb" id="quick-rating-date-thumb" aria-hidden="true"></span>
+          <button type="button" class="quick-rating-date-option" id="quick-rating-release-tab" role="radio" aria-checked="false" data-date-mode="release">Release</button>
+          <button type="button" class="quick-rating-date-option" id="quick-rating-today-tab" role="radio" aria-checked="true" data-date-mode="today">Today</button>
+          <button type="button" class="quick-rating-date-option quick-rating-date-custom" id="quick-rating-custom-tab" role="radio" aria-checked="false" aria-expanded="false" aria-controls="quick-rating-calendar-panel" data-date-mode="custom" aria-label="Choose custom completion date" title="Choose date">
+            <Icon name="calendar" />
+            <span id="quick-rating-custom-label" hidden></span>
+          </button>
+        </div>
+      </div>
+    </div>
     <div id="quick-rating-stars" class="quick-rating-stars" aria-label="Choose a score from 0.5 to 10"></div>
-    <section id="quick-rating-completion" class="quick-rating-completion" hidden aria-label="Completion date">
-      <div class="quick-rating-date-tabs" role="tablist" aria-label="Completion date baseline">
-        <button type="button" class="quick-rating-date-tab" id="quick-rating-release-tab" role="tab" aria-controls="quick-rating-release-panel">Release date</button>
-        <button type="button" class="quick-rating-date-tab" id="quick-rating-today-tab" role="tab" aria-controls="quick-rating-today-panel">Today</button>
+    <div id="quick-rating-calendar-panel" class="quick-rating-calendar-shell" data-open="false" hidden>
+      <div class="quick-rating-calendar-inner">
+        <div class="quick-rating-calendar" role="region" aria-label="Choose completion date">
+          <div class="quick-rating-calendar-bar">
+            <button type="button" class="quick-rating-cal-nav" id="quick-rating-cal-prev" aria-label="Previous month"><Icon name="chevron-left" /></button>
+            <div class="quick-rating-cal-jump">
+              <select id="quick-rating-cal-month" data-native-select aria-label="Month"></select>
+              <select id="quick-rating-cal-year" data-native-select aria-label="Year"></select>
+            </div>
+            <button type="button" class="quick-rating-cal-nav" id="quick-rating-cal-next" aria-label="Next month"><Icon name="chevron-right" /></button>
+          </div>
+          <div class="quick-rating-cal-weekdays" id="quick-rating-cal-weekdays" aria-hidden="true"></div>
+          <div class="quick-rating-cal-grid" id="quick-rating-cal-grid" role="grid" aria-label="Calendar days"></div>
+          <div class="quick-rating-cal-foot">
+            <input id="quick-rating-date-text" type="text" inputmode="numeric" autocomplete="off" aria-label="Type completion date" />
+            <div class="quick-rating-cal-shortcuts">
+              <button type="button" class="quick-rating-cal-chip" id="quick-rating-cal-release" hidden>Release</button>
+              <button type="button" class="quick-rating-cal-chip" id="quick-rating-cal-today">Today</button>
+            </div>
+          </div>
+        </div>
       </div>
-      <div id="quick-rating-release-panel" class="quick-rating-date-panel" role="tabpanel" aria-labelledby="quick-rating-release-tab">
-        <label for="quick-rating-release-date">Completion date</label>
-        <input id="quick-rating-release-date" type="date" />
-      </div>
-      <div id="quick-rating-today-panel" class="quick-rating-date-panel" role="tabpanel" aria-labelledby="quick-rating-today-tab" hidden>
-        <label for="quick-rating-today-date">Completion date</label>
-        <input id="quick-rating-today-date" type="date" />
-      </div>
-    </section>
+    </div>
     <div class="quick-rating-confirm" id="quick-rating-confirm" hidden>
       <p>This show currently uses the average of your rated seasons. Setting this score will use a separate show rating instead.</p>
       <div><button type="button" class="button-primary" id="quick-rating-override">Use show rating</button><button type="button" class="button-quiet" id="quick-rating-cancel">Cancel</button></div>
@@ -41,7 +64,7 @@ import { showDialog, closeDialog } from '../lib/ui-motion';
 import {editorStore} from '../lib/editor-store';
 import {showActionFailure} from '../lib/action-failure';
 import {markFailureHandled} from '../lib/handled-failures';
-import {calendarDate, localToday} from '../lib/date-time';
+import {calendarDate, dateInputPlaceholder, formatDate, localToday, parseDateInput} from '../lib/date-time';
 let pageListeners: AbortController;
 document.addEventListener('astro:page-load', () => {
   pageListeners?.abort();
@@ -52,6 +75,7 @@ document.addEventListener('astro:page-load', () => {
     delete (window as any).anyListQuickRate;
     return;
   }
+  type DateMode = 'release' | 'today' | 'custom';
   type QuickRateDetail = { id?: number; title: string; poster?: string; posterSrc?: string; score?: number | null; ratingMode?: 'manual' | 'average'; seasonNumber?:number; episodeOrder?:string; metadata?:string; releaseDate?:string|null; completionEnabled?:boolean; onScore?: (score: number | null, completionDate?: string) => void | Promise<void> };
   const dialog = document.querySelector<HTMLDialogElement>('#quick-rating')!;
   const stars = document.querySelector<HTMLElement>('#quick-rating-stars')!;
@@ -62,52 +86,221 @@ document.addEventListener('astro:page-load', () => {
   const confirmation = document.querySelector<HTMLElement>('#quick-rating-confirm')!;
   const override = document.querySelector<HTMLButtonElement>('#quick-rating-override')!;
   const error = document.querySelector<HTMLElement>('#quick-rating-error')!;
+  const topRow = document.querySelector<HTMLElement>('#quick-rating-top')!;
   const completion = document.querySelector<HTMLElement>('#quick-rating-completion')!;
+  const dateSwitch = completion.querySelector<HTMLElement>('.quick-rating-date-switch')!;
+  const dateThumb = document.querySelector<HTMLElement>('#quick-rating-date-thumb')!;
   const releaseTab = document.querySelector<HTMLButtonElement>('#quick-rating-release-tab')!;
   const todayTab = document.querySelector<HTMLButtonElement>('#quick-rating-today-tab')!;
-  const releasePanel = document.querySelector<HTMLElement>('#quick-rating-release-panel')!;
-  const todayPanel = document.querySelector<HTMLElement>('#quick-rating-today-panel')!;
-  const releaseDateInput = document.querySelector<HTMLInputElement>('#quick-rating-release-date')!;
-  const todayDateInput = document.querySelector<HTMLInputElement>('#quick-rating-today-date')!;
+  const customTab = document.querySelector<HTMLButtonElement>('#quick-rating-custom-tab')!;
+  const customLabel = document.querySelector<HTMLElement>('#quick-rating-custom-label')!;
+  const calendarShell = document.querySelector<HTMLElement>('#quick-rating-calendar-panel')!;
+  const calPrev = document.querySelector<HTMLButtonElement>('#quick-rating-cal-prev')!;
+  const calNext = document.querySelector<HTMLButtonElement>('#quick-rating-cal-next')!;
+  const calMonth = document.querySelector<HTMLSelectElement>('#quick-rating-cal-month')!;
+  const calYear = document.querySelector<HTMLSelectElement>('#quick-rating-cal-year')!;
+  const calWeekdays = document.querySelector<HTMLElement>('#quick-rating-cal-weekdays')!;
+  const calGrid = document.querySelector<HTMLElement>('#quick-rating-cal-grid')!;
+  const calTextInput = document.querySelector<HTMLInputElement>('#quick-rating-date-text')!;
+  const calReleaseBtn = document.querySelector<HTMLButtonElement>('#quick-rating-cal-release')!;
+  const calTodayBtn = document.querySelector<HTMLButtonElement>('#quick-rating-cal-today')!;
   const completionTabStorageKey = 'anylist.quick-rate.completion-tab';
-  let completionTab: 'release'|'today' = 'today';
+
+  let dateMode: DateMode = 'today';
+  let todayIso = localToday();
+  let releaseIso: string | null = null;
+  let customIso: string | null = null;
+  let viewYear = new Date().getFullYear();
+  let viewMonth = new Date().getMonth();
+  let calendarOpen = false;
+  let calendarCloseTimer: number | undefined;
   let active: QuickRateDetail | null = null;
   let savedScore: number | null = null;
   let pendingScore: number | null = null;
   let touchPointer: number | null = null;
   let suppressTouchClick = false;
 
-  const validDate = (value: string | null | undefined) => !!calendarDate(value);
-  const storedCompletionTab = () => {
+  const validDate = (raw: string | null | undefined) => !!calendarDate(raw);
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const toIso = (y: number, m: number, d: number) => `${y}-${pad2(m + 1)}-${pad2(d)}`;
+  const parseIsoParts = (iso: string) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    return { y, m: m - 1, d };
+  };
+  const storedCompletionTab = (): 'release' | 'today' => {
     try { return sessionStorage.getItem(completionTabStorageKey) === 'release' ? 'release' : 'today'; } catch { return 'today'; }
   };
-  const rememberCompletionTab = (tab: 'release'|'today') => {
-    completionTab = tab;
-    try { sessionStorage.setItem(completionTabStorageKey, tab); } catch {}
-    const releaseActive = tab === 'release';
-    releaseTab.setAttribute('aria-selected', String(releaseActive));
-    todayTab.setAttribute('aria-selected', String(!releaseActive));
-    releaseTab.tabIndex = releaseActive ? 0 : -1;
-    todayTab.tabIndex = releaseActive ? -1 : 0;
-    releasePanel.hidden = !releaseActive;
-    todayPanel.hidden = releaseActive;
+
+  // Populate localized month names & weekday initials once.
+  const monthFmt = new Intl.DateTimeFormat(undefined, { month: 'long', timeZone: 'UTC' });
+  const weekdayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', timeZone: 'UTC' });
+  calMonth.replaceChildren(...Array.from({ length: 12 }, (_, m) =>
+    new Option(monthFmt.format(new Date(Date.UTC(2024, m, 1))), String(m))
+  ));
+  // Monday-first ISO week header (2024-01-01 is a Monday).
+  calWeekdays.replaceChildren(...Array.from({ length: 7 }, (_, i) => {
+    const span = document.createElement('span');
+    span.textContent = weekdayFmt.format(new Date(Date.UTC(2024, 0, 1 + i))).slice(0, 2);
+    return span;
+  }));
+  const populateYears = (maxYear: number, minYear = 1950) => {
+    const start = Math.min(minYear, viewYear);
+    const options: HTMLOptionElement[] = [];
+    for (let y = maxYear; y >= start; y--) options.push(new Option(String(y), String(y)));
+    calYear.replaceChildren(...options);
   };
-  const selectedCompletionDate = () => completionTab === 'release' ? releaseDateInput.value : todayDateInput.value;
+
+  const selectedCompletionDate = () => {
+    if (dateMode === 'release' && releaseIso) return releaseIso;
+    if (dateMode === 'custom' && customIso) return customIso;
+    return todayIso;
+  };
+
+  const positionThumb = (animate = true) => {
+    if (completion.hidden) return;
+    const activeBtn = dateMode === 'release' && !releaseTab.hidden
+      ? releaseTab
+      : dateMode === 'custom'
+        ? customTab
+        : todayTab;
+    const left = activeBtn.offsetLeft;
+    const width = activeBtn.offsetWidth;
+    if (!width) return;
+    if (!animate) dateThumb.style.transition = 'none';
+    dateThumb.style.width = `${width}px`;
+    dateThumb.style.transform = `translateX(${left}px)`;
+    dateThumb.style.opacity = '1';
+    if (!animate) {
+      void dateThumb.offsetWidth;
+      dateThumb.style.removeProperty('transition');
+    }
+  };
+
+  const setCalendarOpen = (open: boolean) => {
+    window.clearTimeout(calendarCloseTimer);
+    calendarOpen = open;
+    customTab.setAttribute('aria-expanded', String(open));
+    if (open) {
+      const current = selectedCompletionDate();
+      const parts = parseIsoParts(validDate(current) ? current : todayIso);
+      viewYear = parts.y;
+      viewMonth = parts.m;
+      renderCalendar();
+      calendarShell.hidden = false;
+      requestAnimationFrame(() => {
+        if (calendarOpen) calendarShell.dataset.open = 'true';
+      });
+    } else {
+      calendarShell.dataset.open = 'false';
+      const prefersReduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (prefersReduced) {
+        calendarShell.hidden = true;
+      } else {
+        calendarCloseTimer = window.setTimeout(() => {
+          if (!calendarOpen) calendarShell.hidden = true;
+        }, 200);
+      }
+    }
+  };
+
+  const setDateMode = (mode: DateMode, { animate = true, persist = true } = {}) => {
+    const resolved: DateMode = mode === 'release' && !releaseIso ? 'today' : mode;
+    dateMode = resolved;
+    dateSwitch.dataset.activeMode = resolved;
+    if (persist && (resolved === 'release' || resolved === 'today')) {
+      try { sessionStorage.setItem(completionTabStorageKey, resolved); } catch {}
+    }
+    const isRelease = resolved === 'release';
+    const isToday = resolved === 'today';
+    const isCustom = resolved === 'custom';
+    releaseTab.setAttribute('aria-checked', String(isRelease));
+    todayTab.setAttribute('aria-checked', String(isToday));
+    customTab.setAttribute('aria-checked', String(isCustom));
+    releaseTab.tabIndex = isRelease ? 0 : -1;
+    todayTab.tabIndex = isToday ? 0 : -1;
+    customTab.tabIndex = isCustom ? 0 : -1;
+    const showCustomText = isCustom && !!customIso;
+    customLabel.textContent = showCustomText ? formatDate(customIso!) : '';
+    customLabel.hidden = !showCustomText;
+    calTextInput.value = formatDate(selectedCompletionDate());
+    error.hidden = true;
+    requestAnimationFrame(() => positionThumb(animate));
+  };
+
+  const renderCalendar = () => {
+    const maxYear = parseIsoParts(todayIso).y;
+    const minYear = Math.min(1950, releaseIso ? parseIsoParts(releaseIso).y - 5 : 1950, viewYear);
+    populateYears(maxYear, minYear);
+    calMonth.value = String(viewMonth);
+    calYear.value = String(viewYear);
+    const activeIso = selectedCompletionDate();
+    calTextInput.placeholder = dateInputPlaceholder();
+    calTextInput.value = formatDate(activeIso);
+    calReleaseBtn.hidden = !releaseIso;
+    if (releaseIso) calReleaseBtn.title = formatDate(releaseIso);
+
+    const firstDay = new Date(Date.UTC(viewYear, viewMonth, 1));
+    const startOffset = (firstDay.getUTCDay() + 6) % 7; // Monday = 0
+    const daysInMonth = new Date(Date.UTC(viewYear, viewMonth + 1, 0)).getUTCDate();
+    const fragment = document.createDocumentFragment();
+
+    for (let i = 0; i < startOffset; i++) {
+      const spacer = document.createElement('span');
+      spacer.className = 'quick-rating-cal-pad';
+      spacer.setAttribute('aria-hidden', 'true');
+      fragment.append(spacer);
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      const iso = toIso(viewYear, viewMonth, day);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'quick-rating-cal-day';
+      btn.textContent = String(day);
+      btn.dataset.iso = iso;
+      if (iso === activeIso) btn.setAttribute('aria-pressed', 'true');
+      if (iso === todayIso) btn.dataset.today = 'true';
+      if (releaseIso && iso === releaseIso) btn.dataset.release = 'true';
+      if (iso > todayIso) btn.disabled = true;
+      btn.setAttribute('aria-label', formatDate(iso));
+      fragment.append(btn);
+    }
+    calGrid.replaceChildren(fragment);
+    const atMaxMonth = viewYear > maxYear || (viewYear === maxYear && viewMonth >= parseIsoParts(todayIso).m);
+    calNext.disabled = atMaxMonth;
+  };
+
+  const chooseCalendarDate = (iso: string) => {
+    if (!validDate(iso) || iso > todayIso) return;
+    if (iso === todayIso) {
+      customIso = null;
+      setDateMode('today');
+    } else if (releaseIso && iso === releaseIso) {
+      customIso = null;
+      setDateMode('release');
+    } else {
+      customIso = iso;
+      setDateMode('custom');
+    }
+    setCalendarOpen(false);
+  };
+
   const setupCompletion = (detail: QuickRateDetail) => {
-    const todayValue = localToday();
+    todayIso = localToday();
     const releaseValue = validDate(detail.releaseDate) ? detail.releaseDate! : null;
-    const futureRelease = !!releaseValue && releaseValue > todayValue;
-    const release = releaseValue && !futureRelease ? releaseValue : null;
-    releaseDateInput.value = release || todayValue;
-    todayDateInput.value = todayValue;
-    completion.hidden = !detail.completionEnabled || futureRelease;
-    if (!detail.completionEnabled) return;
+    const futureRelease = !!releaseValue && releaseValue > todayIso;
+    releaseIso = releaseValue && !futureRelease ? releaseValue : null;
+    customIso = null;
+    setCalendarOpen(false);
+    const enabled = !!detail.completionEnabled && !futureRelease;
+    completion.hidden = !enabled;
+    topRow.dataset.hasCompletion = String(enabled);
+    if (!enabled) return;
+    releaseTab.hidden = !releaseIso;
+    releaseTab.disabled = !releaseIso;
+    if (releaseIso) releaseTab.title = `Release date (${formatDate(releaseIso)})`;
+    todayTab.title = `Today (${formatDate(todayIso)})`;
     const preferred = storedCompletionTab();
-    rememberCompletionTab(preferred === 'release' && release ? 'release' : 'today');
-    releaseTab.hidden = !release;
-    releasePanel.hidden = !release || completionTab !== 'release';
-    releaseTab.disabled = !release;
-    if (!release) rememberCompletionTab('today');
+    setDateMode(preferred === 'release' && releaseIso ? 'release' : 'today', { animate: false, persist: false });
   };
 
   const display = (score: number | null) => score == null || score === 0 ? 'Unrated' : `${score.toFixed(1)} / 10`;
@@ -157,8 +350,8 @@ document.addEventListener('astro:page-load', () => {
       const onScore = active.onScore;
       const previousScore = savedScore;
       error.hidden = true;
-      const completionDate = active.completionEnabled ? selectedCompletionDate() : undefined;
-      if (active.completionEnabled && !validDate(completionDate)) {
+      const completionDate = active.completionEnabled && !completion.hidden ? selectedCompletionDate() : undefined;
+      if (active.completionEnabled && !completion.hidden && !validDate(completionDate)) {
         error.textContent = 'Choose a valid completion date.';
         error.hidden = false;
         return;
@@ -167,10 +360,6 @@ document.addEventListener('astro:page-load', () => {
       current.score = score;
       current.ratingMode = 'manual';
       paint(score);
-      // Keep the layout stable during the closing animation. Opening the
-      // picker again updates the remove action for the newly saved score.
-      // The importer updates its card synchronously; the draft request can finish
-      // after the picker closes. A failed request reopens the picker for retry.
       try {
         const pending = onScore(score, completionDate);
         void closeDialog(dialog);
@@ -268,6 +457,7 @@ document.addEventListener('astro:page-load', () => {
     setupCompletion(detail);
     paint(savedScore);
     showDialog(dialog);
+    requestAnimationFrame(() => positionThumb(false));
   }
   buildStars();
   const scoreAt = (x: number) => {
@@ -304,10 +494,74 @@ document.addEventListener('astro:page-load', () => {
   document.querySelector('#quick-rating-close')?.addEventListener('click', () => { void closeDialog(dialog); });
   remove.addEventListener('click', () => save(null));
   override.addEventListener('click', () => { if (pendingScore != null) save(pendingScore, true); });
-  releaseTab.addEventListener('click', () => rememberCompletionTab('release'));
-  todayTab.addEventListener('click', () => rememberCompletionTab('today'));
-  releaseDateInput.addEventListener('input', () => { if (completionTab !== 'release') rememberCompletionTab('release'); });
-  todayDateInput.addEventListener('input', () => { if (completionTab !== 'today') rememberCompletionTab('today'); });
+
+  releaseTab.addEventListener('click', () => {
+    setDateMode('release');
+    if (calendarOpen) setCalendarOpen(false);
+  });
+  todayTab.addEventListener('click', () => {
+    setDateMode('today');
+    if (calendarOpen) setCalendarOpen(false);
+  });
+  customTab.addEventListener('click', () => {
+    setCalendarOpen(!calendarOpen);
+  });
+  calPrev.addEventListener('click', () => {
+    viewMonth -= 1;
+    if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; }
+    renderCalendar();
+  });
+  calNext.addEventListener('click', () => {
+    const todayParts = parseIsoParts(todayIso);
+    if (viewYear > todayParts.y || (viewYear === todayParts.y && viewMonth >= todayParts.m)) return;
+    viewMonth += 1;
+    if (viewMonth > 11) { viewMonth = 0; viewYear += 1; }
+    renderCalendar();
+  });
+  calMonth.addEventListener('change', () => {
+    viewMonth = Number(calMonth.value);
+    renderCalendar();
+  });
+  calYear.addEventListener('change', () => {
+    viewYear = Number(calYear.value);
+    renderCalendar();
+  });
+  calGrid.addEventListener('click', event => {
+    const btn = (event.target as Element).closest<HTMLButtonElement>('.quick-rating-cal-day');
+    if (!btn || btn.disabled || !btn.dataset.iso) return;
+    chooseCalendarDate(btn.dataset.iso);
+  });
+  calTodayBtn.addEventListener('click', () => chooseCalendarDate(todayIso));
+  calReleaseBtn.addEventListener('click', () => { if (releaseIso) chooseCalendarDate(releaseIso); });
+  calTextInput.addEventListener('change', () => {
+    const parsed = parseDateInput(calTextInput.value);
+    if (!parsed || parsed > todayIso) {
+      error.textContent = parsed && parsed > todayIso ? 'Completion date cannot be in the future.' : `Enter a date like ${dateInputPlaceholder()}.`;
+      error.hidden = false;
+      return;
+    }
+    chooseCalendarDate(parsed);
+  });
+  calTextInput.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      calTextInput.dispatchEvent(new Event('change'));
+    }
+  });
+  dateSwitch.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    const options = [releaseTab, todayTab, customTab].filter(btn => !btn.hidden && !btn.disabled);
+    const idx = options.indexOf(document.activeElement as HTMLButtonElement);
+    if (idx < 0) return;
+    event.preventDefault();
+    const next = options[(idx + (event.key === 'ArrowRight' ? 1 : -1) + options.length) % options.length];
+    next.focus();
+    if (next === releaseTab) { setDateMode('release'); setCalendarOpen(false); }
+    else if (next === todayTab) { setDateMode('today'); setCalendarOpen(false); }
+    else setCalendarOpen(true);
+  });
+  window.addEventListener('resize', () => { if (dialog.open && !completion.hidden) positionThumb(false); }, { signal });
+
   document.querySelector('#quick-rating-cancel')?.addEventListener('click', () => {
     pendingScore = null;
     confirmation.hidden = true;

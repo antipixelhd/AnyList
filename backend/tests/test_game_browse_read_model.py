@@ -1,14 +1,29 @@
 import asyncio
 import os
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault('SECRET_KEY', 'browse-read-model-tests-only')
 os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://test:test@localhost/test')
 from datetime import datetime, timedelta, timezone
 
-from core.game_browse_read_model import PREPARED_CATEGORIES, due, page_variant, retained_generations
-from core.game_browse import GameBrowse
+from core.game_browse_read_model import (
+    CATEGORY_ORDER,
+    PREPARED_CATEGORIES,
+    _dedupe_rows,
+    due,
+    page_variant,
+    retained_generations,
+)
+from core.game_browse import (
+    GameBrowse,
+    decode_prepared_cursor,
+    encode_prepared_cursor,
+    filters,
+    prepared_page,
+    prepared_sections,
+    project,
+)
 
 
 class GameBrowseReadModelTests(unittest.TestCase):
@@ -16,6 +31,7 @@ class GameBrowseReadModelTests(unittest.TestCase):
         self.assertEqual(PREPARED_CATEGORIES, {
             'trending', 'sellers', 'most_played', 'newest', 'popular', 'score',
         })
+        self.assertEqual(set(CATEGORY_ORDER), PREPARED_CATEGORIES)
 
     def test_due_uses_publication_time_and_keeps_fresh_documents_out(self):
         now = datetime.now(timezone.utc)
@@ -33,6 +49,143 @@ class GameBrowseReadModelTests(unittest.TestCase):
         self.assertEqual(page_variant('new', 96), 'g:new:page:96')
         self.assertEqual(retained_generations('new', 'old'), {'new', 'old'})
         self.assertEqual(retained_generations('new', None), {'new'})
+
+    def test_dedupe_rows_removes_duplicate_igdb_and_canonical_ids(self):
+        rows = [
+            {'igdb_id': 1942, 'canonical_id': 77, 'title': 'The Witcher 3: Wild Hunt'},
+            {'igdb_id': 22439, 'canonical_id': 77, 'title': 'The Witcher 3: Wild Hunt'},
+            {'igdb_id': 1942, 'canonical_id': 77, 'title': 'The Witcher 3: Wild Hunt'},
+            {'igdb_id': 1020, 'canonical_id': 88, 'title': 'Grand Theft Auto V'},
+        ]
+        self.assertEqual([r['igdb_id'] for r in _dedupe_rows(rows)], [1942, 1020])
+
+    def test_filters_skip_facets_lookup_when_no_genre_or_platform_selected(self):
+        class FailingSources:
+            async def facets(self):
+                raise AssertionError('facets should not be queried for unfiltered requests')
+
+        query = asyncio.run(filters(FailingSources(), category='trending'))
+        self.assertEqual(query['category'], 'trending')
+        self.assertEqual(query['genres'], [])
+        self.assertEqual(query['platforms'], [])
+
+    def test_prepared_cursor_round_trips_and_distinguishes_prefix(self):
+        scope = 'a' * 64
+        gen = '0123456789abcdef' * 2
+        expires = int(datetime.now(timezone.utc).timestamp()) + 3600
+        cursor = encode_prepared_cursor(scope, gen, 24, expires)
+        self.assertEqual(decode_prepared_cursor(cursor, scope), (gen, 24, expires))
+
+    def test_prepared_page_reads_manifest_once_and_paginates(self):
+        gen = 'abcdef0123456789' * 2
+        sample_rows = [
+            {'igdb_id': idx, 'canonical_id': 100 + idx, 'title': f'Game {idx}', 'rating_count': 100, 'mobile_only': False}
+            for idx in range(1, 35)
+        ]
+        # Duplicate canonical_id should be filtered out cleanly.
+        sample_rows.insert(1, {'igdb_id': 9999, 'canonical_id': 101, 'title': 'Game 1', 'rating_count': 100, 'mobile_only': False})
+        doc = {
+            'generation': gen,
+            'count': len(sample_rows),
+            'rows': sample_rows,
+            'source': 'prepared Games trending',
+            'source_at': None,
+            'published_at': datetime.now(timezone.utc).isoformat(),
+            'partial': False,
+        }
+        reader = AsyncMock(return_value=doc)
+        query = {
+            'category': 'trending', 'genres': [], 'platforms': [], 'start': None,
+            'end': None, 'q': '', 'min_metacritic': 0, 'min_igdb_score': 0,
+            'timeline': False, 'hide_erotic_games': True,
+        }
+        with patch('core.game_browse_read_model.read_page_document', reader):
+            first = asyncio.run(prepared_page(object(), query, limit=24))
+            self.assertEqual(reader.await_count, 1)
+            self.assertEqual(len(first['rows']), 24)
+            self.assertEqual(first['rows'][0]['igdb_id'], 1)
+            self.assertEqual(first['rows'][1]['igdb_id'], 2)
+            self.assertTrue(first['has_more'])
+            self.assertIsNotNone(first['cursor'])
+
+            second = asyncio.run(prepared_page(object(), query, limit=24, cursor=first['cursor']))
+            self.assertEqual(reader.await_count, 2)
+            self.assertEqual(len(second['rows']), 10)
+            self.assertFalse(second['has_more'])
+            self.assertIsNone(second['cursor'])
+
+    def test_project_deduplicates_cards_resolving_to_same_canonical_entity(self):
+        class FakeResult:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def all(self):
+                return self._rows
+
+        class FakeDB:
+            async def execute(self, _query):
+                # Two distinct IGDB IDs both linked to CatalogueEntity 77 (e.g. Witcher 3)
+                return FakeResult([
+                    ('1942', 77, 'completed', 9.0, None, None),
+                    ('22439', 77, 'completed', 9.0, None, None),
+                    ('1020', 88, 'completed', 10.0, None, None),
+                ])
+
+        page = {
+            'rows': [
+                {'igdb_id': 1020, 'title': 'Grand Theft Auto V', 'game_class': 'game'},
+                {'igdb_id': 1942, 'title': 'The Witcher 3: Wild Hunt', 'game_class': 'game'},
+                {'igdb_id': 22439, 'title': 'The Witcher 3: Wild Hunt', 'game_class': 'game'},
+            ],
+            'has_more': False,
+        }
+        projected = asyncio.run(project(FakeDB(), 1, page))
+        self.assertEqual([c['title'] for c in projected['results']], [
+            'Grand Theft Auto V',
+            'The Witcher 3: Wild Hunt',
+        ])
+        self.assertEqual([c['id'] for c in projected['results']], [88, 77])
+
+    def test_prepared_sections_loads_all_shelves_in_one_read_and_one_projection(self):
+        sections_payload = {
+            'published_at': datetime.now(timezone.utc).isoformat(),
+            'sections': {
+                cat: {
+                    'rows': [{'igdb_id': idx * 10 + i, 'title': f'{cat} {i}', 'rating_count': 100, 'mobile_only': False}
+                             for i in range(8)],
+                    'count': 100,
+                    'source': f'prepared {cat}',
+                    'source_at': None,
+                    'published_at': datetime.now(timezone.utc).isoformat(),
+                    'partial': False,
+                }
+                for idx, cat in enumerate(CATEGORY_ORDER, start=1)
+            },
+        }
+        read_sections_mock = AsyncMock(return_value=sections_payload)
+
+        class FakeResult:
+            def all(self):
+                return []
+
+        class CountingDB:
+            def __init__(self):
+                self.queries = 0
+
+            async def execute(self, _query):
+                self.queries += 1
+                return FakeResult()
+
+        db = CountingDB()
+        with patch('core.game_browse_read_model.read_sections', read_sections_mock), \
+                patch('core.local_authority.is_local', return_value=False):
+            result = asyncio.run(prepared_sections(db, None, approved=False, saved={}))
+        self.assertEqual(read_sections_mock.await_count, 1)
+        self.assertEqual(db.queries, 1)
+        self.assertEqual(len(result['sections']), len(CATEGORY_ORDER))
+        for shelf in result['sections']:
+            self.assertIsNotNone(shelf['payload'])
+            self.assertEqual(len(shelf['payload']['results']), 6)
 
     def test_non_prepared_page_still_loads_its_provider_frame(self):
         class Cache:

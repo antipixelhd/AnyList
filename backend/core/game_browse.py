@@ -54,6 +54,226 @@ def decode_cursor(value, scope):
         raise ProviderError('invalid_cursor') from None
 
 
+def encode_prepared_cursor(scope, generation, index, expires):
+    body = base64.urlsafe_b64encode(
+        json.dumps(['p', scope, generation, index, expires], separators=(',', ':')).encode()
+    ).decode().rstrip('=')
+    signature = hmac.new(settings.secret_key.encode(), body.encode(), hashlib.sha256).hexdigest()
+    return body + '.' + signature
+
+
+def decode_prepared_cursor(value, scope):
+    try:
+        if len(value) > 512:
+            raise ValueError()
+        body, signature = value.split('.')
+        expected = hmac.new(settings.secret_key.encode(), body.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature, expected):
+            raise ValueError()
+        decoded = json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))
+        if not isinstance(decoded, list) or len(decoded) != 5 or decoded[0] != 'p':
+            return None
+        _, actual, generation, index, expires = decoded
+        if (actual != scope or not isinstance(generation, str) or not re.fullmatch(r'[0-9a-f]{32}', generation)
+                or isinstance(index, bool) or not isinstance(index, int) or index < 0
+                or isinstance(expires, bool) or not isinstance(expires, int) or expires > time.time() + 25200):
+            raise ValueError()
+        if expires <= time.time():
+            raise ProviderError('cursor_expired')
+        return generation, index, expires
+    except ProviderError:
+        raise
+    except (ValueError, TypeError, UnicodeError):
+        raise ProviderError('invalid_cursor') from None
+
+
+async def prepared_page(db, query, *, limit=24, cursor=None):
+    """Serve an unfiltered Games Browse tab directly from its prepared read model in one read."""
+    from core import game_browse_read_model
+
+    category = query['category']
+    if not 1 <= limit <= 48 or category not in game_browse_read_model.PREPARED_CATEGORIES:
+        return None
+    scope = digest([RELEASE_POLICY, 'prepared-v1', query, limit])
+    generation = None
+    index = 0
+    expires = int(time.time() + 6 * 60 * 60)
+    if cursor:
+        decoded = decode_prepared_cursor(cursor, scope)
+        if decoded is None:
+            return None
+        generation, index, expires = decoded
+
+    page_size = game_browse_read_model.PAGE_SIZE
+    rows: list[dict] = []
+    seen_igdb: set[int] = set()
+    seen_canonical: set[int] = set()
+    meta: dict | None = None
+    total = 0
+    pos = index
+    pages_read = 0
+
+    while len(rows) < limit and pages_read < 4:
+        page_offset = (pos // page_size) * page_size
+        try:
+            doc = await game_browse_read_model.read_page_document(
+                db, category, page_offset, generation if (generation or page_offset > 0) else None
+            )
+        except Exception:
+            return None
+        if not doc:
+            if cursor and pages_read == 0:
+                raise ProviderError('cursor_expired')
+            if pages_read == 0:
+                return None
+            break
+        pages_read += 1
+        if meta is None:
+            meta = doc
+            generation = doc.get('generation') or generation
+            total = int(doc.get('count') or 0)
+        page_rows = doc.get('rows') or []
+        if not page_rows:
+            break
+        start_in_page = pos - page_offset
+        consumed = start_in_page
+        while consumed < len(page_rows) and len(rows) < limit:
+            candidate = page_rows[consumed]
+            consumed += 1
+            if not matches(candidate, query):
+                continue
+            igdb_id = candidate.get('igdb_id')
+            canonical_id = candidate.get('canonical_id')
+            if igdb_id in seen_igdb or (canonical_id is not None and canonical_id in seen_canonical):
+                continue
+            if igdb_id is not None:
+                seen_igdb.add(igdb_id)
+            if canonical_id is not None:
+                seen_canonical.add(canonical_id)
+            rows.append(candidate)
+        pos = page_offset + consumed
+        if pos >= total or len(page_rows) < page_size:
+            break
+
+    if meta is None:
+        return None
+    has_more = pos < total
+    return {
+        'rows': rows,
+        'has_more': has_more,
+        'cursor': encode_prepared_cursor(scope, generation, pos, expires) if has_more and generation else None,
+        'partial': bool(meta.get('partial')),
+        'coverage_limited': False,
+        'stale': False,
+        'source': meta.get('source'),
+        'source_at': meta.get('source_at'),
+        'fetched_at': meta.get('published_at'),
+        'prepared': True,
+    }
+
+
+async def prepared_sections(db, viewer_id, *, approved: bool, saved: dict, unfiltered: bool = False):
+    """Load all Games Browse main-page shelves in one read-model query + one viewer projection."""
+    from core import game_browse_policy, game_browse_read_model
+    from core.local_authority import is_local
+
+    hide_erotic = not approved or saved.get('hide_erotic_games') is not False
+    sections_doc = None
+    try:
+        saved_sections = await game_browse_read_model.read_sections(db)
+        if saved_sections and isinstance(saved_sections.get('sections'), dict):
+            sections_doc = saved_sections['sections']
+        else:
+            manifests = await game_browse_read_model.read_all_manifests(db)
+            if manifests:
+                sections_doc = {
+                    cat: manifest for cat, manifest in manifests.items()
+                    if isinstance(manifest.get('rows'), list) and manifest['rows']
+                }
+    except Exception:
+        sections_doc = None
+
+    if not sections_doc:
+        return {'sections': [{'key': cat, 'title': CATEGORIES[cat], 'payload': None}
+                             for cat in game_browse_read_model.CATEGORY_ORDER]}
+
+    selected_by_category: dict[str, tuple[dict, list[dict]]] = {}
+    combined_rows: list[dict] = []
+    for cat in game_browse_read_model.CATEGORY_ORDER:
+        entry = sections_doc.get(cat)
+        if not isinstance(entry, dict) or not isinstance(entry.get('rows'), list) or not entry['rows']:
+            continue
+        policy = game_browse_policy.policy(saved, released=(cat == 'newest'), unfiltered=unfiltered)
+        query = {
+            'category': cat, 'genres': [], 'platforms': [], 'start': None, 'end': None,
+            'q': '', 'min_metacritic': 0, 'min_igdb_score': 0, 'timeline': False,
+            'hide_erotic_games': hide_erotic,
+            **({'policy': policy} if policy else {}),
+        }
+        chosen: list[dict] = []
+        seen_igdb: set[int] = set()
+        seen_canonical: set[int] = set()
+        for row in entry['rows']:
+            if not matches(row, query):
+                continue
+            igdb_id = row.get('igdb_id')
+            canonical_id = row.get('canonical_id')
+            if igdb_id in seen_igdb or (canonical_id is not None and canonical_id in seen_canonical):
+                continue
+            if igdb_id is not None:
+                seen_igdb.add(igdb_id)
+            if canonical_id is not None:
+                seen_canonical.add(canonical_id)
+            chosen.append(row)
+            if len(chosen) >= 6:
+                break
+        selected_by_category[cat] = (entry, chosen)
+        combined_rows.extend(chosen)
+
+    projected = await project(
+        db,
+        viewer_id if approved else None,
+        {'rows': combined_rows},
+        check_local_visibility=is_local('igdb'),
+        hide_erotic_games=hide_erotic,
+    )
+    by_igdb = {card['igdb_id']: card for card in projected['results']}
+
+    output = []
+    for cat in game_browse_read_model.CATEGORY_ORDER:
+        if cat not in selected_by_category:
+            output.append({'key': cat, 'title': CATEGORIES[cat], 'payload': None})
+            continue
+        entry, chosen = selected_by_category[cat]
+        cards = []
+        seen_ids: set[int] = set()
+        for row in chosen:
+            card = by_igdb.get(row['igdb_id'])
+            if not card:
+                continue
+            if card['id'] is not None:
+                if card['id'] in seen_ids:
+                    continue
+                seen_ids.add(card['id'])
+            cards.append(card)
+        output.append({
+            'key': cat,
+            'title': CATEGORIES[cat],
+            'payload': {
+                'results': cards,
+                'has_more': int(entry.get('count') or len(cards)) > len(cards),
+                'cursor': None,
+                'partial': bool(entry.get('partial')),
+                'coverage_limited': False,
+                'stale': False,
+                'source': entry.get('source'),
+                'source_at': entry.get('source_at'),
+                'fetched_at': entry.get('published_at'),
+            },
+        })
+    return {'sections': output}
+
+
 async def filters(sources, *, category, genres='', platforms='', start=None, end=None, q='',
         min_metacritic=0, min_igdb_score=0, timeline=False, hide_erotic_games=True, status=None, today=None, policy=None, facet=None):
     if (category not in CATEGORIES or not 0<=min_metacritic<=100 or not 0<=min_igdb_score<=100
@@ -71,26 +291,27 @@ async def filters(sources, *, category, genres='', platforms='', start=None, end
         raise ProviderError('invalid_request') from None
     if len(genres)>1000 or len(platforms)>5000 or len(q)>100:
         raise ProviderError('invalid_request')
-    if facet is None:
-        facet = await sources.facets()
-    genre_keys = {row['id'] for row in facet['genres']}
     chosen_genres = sorted({value for value in genres.split(',') if value})
-    if not set(chosen_genres)<=genre_keys:
-        raise ProviderError('invalid_request')
     chosen = {value for value in platforms.split(',') if value}
-    groups = {row['id']:row for row in facet['platform_groups']}
-    devices = {device['id']:group['id'] for group in groups.values() for device in group['devices']}
-    if not chosen<=set(groups)|set(devices):
-        raise ProviderError('invalid_request')
     identifiers = set()
-    for group in groups.values():
-        selected_devices = {value for value in chosen if devices.get(value)==group['id']}
-        if group['id']=='pc' and 'pc' in chosen:
-            identifiers.update([3,6,14])
-        else:
-            # Device refinements replace the broad selected console family.
-            values = selected_devices or ({device['id'] for device in group['devices']} if group['id'] in chosen else set())
-            identifiers.update(int(value.split(':')[1]) for value in values)
+    if chosen_genres or chosen:
+        if facet is None:
+            facet = await sources.facets()
+        genre_keys = {row['id'] for row in facet['genres']}
+        if not set(chosen_genres)<=genre_keys:
+            raise ProviderError('invalid_request')
+        groups = {row['id']:row for row in facet['platform_groups']}
+        devices = {device['id']:group['id'] for group in groups.values() for device in group['devices']}
+        if not chosen<=set(groups)|set(devices):
+            raise ProviderError('invalid_request')
+        for group in groups.values():
+            selected_devices = {value for value in chosen if devices.get(value)==group['id']}
+            if group['id']=='pc' and 'pc' in chosen:
+                identifiers.update([3,6,14])
+            else:
+                # Device refinements replace the broad selected console family.
+                values = selected_devices or ({device['id'] for device in group['devices']} if group['id'] in chosen else set())
+                identifiers.update(int(value.split(':')[1]) for value in values)
     query = {'category':category,'genres':chosen_genres,'platforms':sorted(identifiers),
         'start':start,'end':end,'q':q.strip(),'min_metacritic':min_metacritic,
         'min_igdb_score':min_igdb_score,'timeline':timeline,'hide_erotic_games':hide_erotic_games}
@@ -348,24 +569,68 @@ class GameBrowse:
             **({'verification_error':public['verification_error']} if public.get('verification_error') else {})})
 
 
-async def project(db, viewer_id, page):
+async def project(db, viewer_id, page, *, check_local_visibility=False, hide_erotic_games=True):
     rows = page['rows']
-    identifiers = [str(row['igdb_id']) for row in rows]
-    query = select(CatalogueIdentity.external_id,CatalogueIdentity.entity_id).join(
-        CatalogueEntity,CatalogueEntity.id==CatalogueIdentity.entity_id).where(
-        CatalogueIdentity.namespace=='igdb.game',CatalogueIdentity.external_id.in_(identifiers),CatalogueEntity.kind=='game')
+    identifiers = list(dict.fromkeys(str(row['igdb_id']) for row in rows if row.get('igdb_id') is not None))
+    columns = [CatalogueIdentity.external_id, CatalogueIdentity.entity_id]
     if viewer_id is not None:
-        query = query.add_columns(GameEntry.status,GameEntry.score,GameChildState.status,GameChildState.score).outerjoin(
-            GameEntry,and_(GameEntry.work_id==CatalogueEntity.id,GameEntry.user_id==viewer_id)).outerjoin(
-            GameChildState,and_(GameChildState.work_id==CatalogueEntity.id,GameChildState.user_id==viewer_id,GameChildState.base_entry_id.is_not(None)))
+        columns.extend((GameEntry.status, GameEntry.score, GameChildState.status, GameChildState.score))
     else:
-        query = query.add_columns(literal(None),literal(None),literal(None),literal(None))
-    known = {str(row[0]):row for row in (await db.execute(query)).all()} if identifiers else {}
+        columns.extend((literal(None), literal(None), literal(None), literal(None)))
+    if check_local_visibility:
+        columns.append(CatalogueEntity.attributes)
+    query = select(*columns).join(
+        CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id).where(
+        CatalogueIdentity.namespace == 'igdb.game',
+        CatalogueIdentity.external_id.in_(identifiers),
+        CatalogueEntity.kind == 'game',
+    )
+    if viewer_id is not None:
+        query = query.outerjoin(
+            GameEntry, and_(GameEntry.work_id == CatalogueEntity.id, GameEntry.user_id == viewer_id)).outerjoin(
+            GameChildState, and_(GameChildState.work_id == CatalogueEntity.id, GameChildState.user_id == viewer_id, GameChildState.base_entry_id.is_not(None)))
+    known = {str(row[0]): row for row in (await db.execute(query)).all()} if identifiers else {}
+    bundle_originals = {}
+    if known:
+        bundle_entity_ids = {
+            known[str(row['igdb_id'])][1]
+            for row in rows
+            if row.get('game_class') == 'bundle' and str(row['igdb_id']) in known
+        }
+        if bundle_entity_ids:
+            from core.game_release_bundles import original_ids
+            bundle_originals = await original_ids(db, bundle_entity_ids)
+    if check_local_visibility:
+        from core.game_local_browse import _is_inactive, _is_mobile_only
     cards = []
+    seen_igdb: set[int] = set()
+    seen_entities: set[int] = set()
     for row in rows:
-        identity = known.get(str(row['igdb_id']))
-        cards.append({key:value for key,value in row.items() if key not in {
-            'identity_evidence','platform_ids','is_erotic','rating_count','hypes','total_rating','ai_keywords'}} | {
-            'id':identity[1] if identity else None,'list_status':(identity[2] or identity[4]) if identity else None,
-            'score':(identity[3] if identity[2] else identity[5]) if identity else None})
-    return {key:value for key,value in page.items() if key!='rows'} | {'results':cards}
+        igdb_id = row.get('igdb_id')
+        if igdb_id in seen_igdb:
+            continue
+        identity = known.get(str(igdb_id))
+        if check_local_visibility:
+            if identity is None:
+                continue
+            attrs = identity[6] or {}
+            if _is_inactive(attrs) or _is_mobile_only(attrs):
+                continue
+            if hide_erotic_games and attrs.get('is_erotic') is True:
+                continue
+        entity_id = identity[1] if identity else None
+        canonical_id = bundle_originals.get(entity_id, entity_id) if entity_id is not None else None
+        if canonical_id is not None:
+            if canonical_id in seen_entities:
+                continue
+            seen_entities.add(canonical_id)
+        if igdb_id is not None:
+            seen_igdb.add(igdb_id)
+        cards.append({key: value for key, value in row.items() if key not in {
+            'identity_evidence', 'platform_ids', 'is_erotic', 'rating_count', 'hypes', 'total_rating',
+            'ai_keywords', 'canonical_id'}} | {
+            'id': canonical_id,
+            'list_status': (identity[2] or identity[4]) if identity else None,
+            'score': (identity[3] if identity[2] else identity[5]) if identity else None,
+        })
+    return {key: value for key, value in page.items() if key not in {'rows', 'prepared'}} | {'results': cards}

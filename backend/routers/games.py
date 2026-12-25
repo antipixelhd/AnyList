@@ -562,6 +562,20 @@ async def browse_facets(db: DB, viewer: Viewer, response: Response) -> dict:
         raise HTTPException(503, 'Game filters are temporarily unavailable') from None
 
 
+@router.get('/browse/sections')
+@reader
+async def browse_game_sections(db: DB, viewer: Viewer, response: Response, unfiltered: bool = False) -> dict:
+    """Serve all prepared main Games Browse shelves in one read."""
+    from core import game_browse, game_browse_policy
+
+    await catalog_access(db, viewer)
+    response.headers['Cache-Control'] = 'private, no-store'
+    viewer_id = viewer.id if viewer else None
+    approved = games_allowed(viewer)
+    saved = await game_browse_policy.viewer_preferences(db, viewer_id)
+    return await game_browse.prepared_sections(db, viewer_id, approved=approved, saved=saved, unfiltered=unfiltered)
+
+
 @router.get('/browse')
 @reader
 async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, response:Response,
@@ -581,6 +595,7 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
     from core import game_browse
     from core import game_browse_policy
     from core.catalogue_providers import ProviderError
+    from core.local_authority import is_local
     await catalog_access(db, viewer)
     response.headers['Cache-Control'] = 'private, no-store'
     viewer_id = viewer.id if viewer else None
@@ -590,14 +605,10 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
     policy = game_browse_policy.policy(saved, upcoming=status=='upcoming',
         released=status=='released' or status is None and (timeline or category=='newest'),
         unfiltered=unfiltered)
-    # Authentication/catalog policy reads must not occupy a pooled connection
-    # while a cold public ranking is waiting on providers.
-    await db.close()
     service = game_browse.GameBrowse()
     try:
         options = {}
         if preview:
-            from core.local_authority import is_local
             from core.game_local_browse import browse_preview, local_facets
             if (not is_local('igdb') or len(q.strip()) < 2 or timeline or cursor
                     or min_metacritic or min_igdb_score or unfiltered):
@@ -608,34 +619,34 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
             if facet is None:
                 return {'results': []}
             options['facet'] = facet
+        can_use_prepared = (
+            not preview and not q and not genres and not platforms and not start and not end
+            and (not timeline or category == 'newest') and not status and not min_metacritic and not min_igdb_score
+        )
+        if can_use_prepared:
+            query = await game_browse.filters(service.sources, category=category,genres=genres,platforms=platforms,
+                start=start,end=end,q=q,min_metacritic=min_metacritic,min_igdb_score=min_igdb_score,timeline=timeline,
+                hide_erotic_games=hide_erotic,status=status,today=today,policy=policy,**options)
+            prepared = await game_browse.prepared_page(db, query, limit=limit, cursor=cursor)
+            if prepared is not None:
+                result = await game_browse.project(
+                    db, viewer_id if approved else None, prepared,
+                    check_local_visibility=is_local('igdb'), hide_erotic_games=hide_erotic,
+                )
+                if approved and cursor is None:
+                    from core.game_background import observe_browse
+                    background.add_task(observe_browse,db.bind,viewer_id,category,result['results'])
+                return result
+        # Authentication/catalog policy reads must not occupy a pooled connection
+        # while a cold public ranking is waiting on providers.
+        await db.close()
         query = await game_browse.filters(service.sources, category=category,genres=genres,platforms=platforms,
             start=start,end=end,q=q,min_metacritic=min_metacritic,min_igdb_score=min_igdb_score,timeline=timeline,
             hide_erotic_games=hide_erotic,status=status,today=today,policy=policy,**options)
-        prepared_rows = None
-        prepared_total = None
-        prepared_loader = None
-        if (not q and not genres and not platforms and not start and not end
-                and not timeline and not status and not min_metacritic and not min_igdb_score):
-            from core import game_browse_read_model
-            from db import AsyncSessionLocal
-            async def prepared_loader(offset, generation=None):
-                async with AsyncSessionLocal() as prepared_db:
-                    try:
-                        manifest = await game_browse_read_model.read_manifest(prepared_db, category)
-                    except Exception:
-                        # Older disposable schemas can still use the provider path
-                        # until the read-model foundation migration is installed.
-                        return None
-                    if not manifest or not isinstance(manifest.get('count'), int) or manifest['count'] <= 0:
-                        return None
-                    generation = generation or manifest.get('generation')
-                    rows = await game_browse_read_model.read_page(prepared_db, category, offset, generation)
-                    return {'rows': rows or [], 'total': manifest['count'], 'generation': generation}
         if preview:
             return await game_browse.project(db, viewer_id if approved else None,
                                             await browse_preview(db, query, limit))
-        page = await service.page(query,limit=limit,cursor=cursor,prepared_rows=prepared_rows,
-            prepared_total=prepared_total,prepared_loader=prepared_loader,
+        page = await service.page(query,limit=limit,cursor=cursor,
             wait_seconds=.15 if min_metacritic else None)
         result=await game_browse.project(db,viewer_id if approved else None,page)
         if approved and cursor is None and not q and not genres and not platforms and not start and not end and not timeline and not status:
@@ -916,7 +927,7 @@ async def compare_games(username: str, db: DB, viewer: Viewer, response: Respons
                 'status': data.get('status'), 'score': score, 'compare_score': None,
                 'year': data.get('year'), 'image_url': data.get('image_url'),
                 'total_seconds': data.get('total_seconds'), 'genres': data.get('genres', []),
-                'base_work_id': data.get('base_work_id')}
+                'favorite': bool(data.get('favorite')), 'base_work_id': data.get('base_work_id')}
 
     def matches(row):
         return ((not status or row.status == status) and

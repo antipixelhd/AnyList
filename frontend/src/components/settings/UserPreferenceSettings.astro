@@ -8,7 +8,8 @@ import {viewerMediaPreferences} from '../../lib/viewer-media-preferences';
 import {viewerProfilePreferences} from '../../lib/viewer-profile-preferences';
 import type { UserPreferences, PrivacyLevel } from "../../lib/api";
 import '../../styles/profile-color-settings.css';
-import ListsLivePreview from './ListsLivePreview.astro';
+import NavigationBarPreview from './NavigationBarPreview.astro';
+import ListRowPreview from './ListRowPreview.astro';
 
 interface Props { category: 'profile' | 'media' | 'lists' | 'notifications' }
 const { category } = Astro.props;
@@ -168,179 +169,109 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         const showAchOn = trackingPrefs.show_game_achievements !== false;
         const sortValue = trackingPrefs.default_sort || 'title';
         const watchMode = trackingPrefs.watch_state_sync === 'immediate' ? 'immediate' : 'conservative';
+        const previewDomains = {
+          ...trackingPrefs,
+          show_movies_series: showScreen,
+          show_games: showGames,
+          combine_lists: combineListsOn,
+          show_list_counts: showCountsOn,
+          show_game_achievements: showAchOn,
+          default_sort: sortValue,
+        };
         const sortChoices = [
-          ['title', 'Title', 'sort', 'A–Z alphabetical'],
-          ['score', 'Score', 'star', 'Highest rated first'],
-          ['progress', 'Progress', 'hourglass', 'Most watched first'],
-          ['updated', 'Recently updated', 'clock', 'Latest activity first'],
+          ['title', 'Title'],
+          ['score', 'Score'],
+          ['progress', 'Progress'],
+          ['updated', 'Updated'],
         ] as const;
         return <div class="settings-stack lists-settings-stack">
-      <button type="button" class="lists-preview-trigger" data-preview-trigger aria-expanded="false" aria-controls="lists-preview-drawer">
-        <Icon name="eye" aria-hidden="true" /> Preview
-      </button>
-      <aside id="lists-preview-drawer" class="lists-preview-card" aria-label="Live preview of list and navigation settings" data-preview-drawer hidden>
-        <div class="lists-preview-head">
-          <div class="lists-preview-title"><Icon name="eye" aria-hidden="true" /><strong>Live preview</strong></div>
-          <button type="button" class="lists-preview-close" data-preview-close aria-label="Close live preview"><Icon name="close" aria-hidden="true" /></button>
-        </div>
-        <div class="lists-preview-stage"><ListsLivePreview domains={{...trackingPrefs, show_movies_series: showScreen, show_games: showGames, combine_lists: combineListsOn, show_list_counts: showCountsOn, show_game_achievements: showAchOn, default_sort: sortValue}} /></div>
-      </aside>
 
-      <!-- Navigation visibility -->
-      <section data-preview-source>
+      <!-- Navigation -->
+      <section>
         <div class="setting-section-heading">
-          <h2 class="section-headline">Navigation visibility</h2>
-          <p class="setting-description">Choose which media areas appear in your top navigation bar. Hidden areas always stay reachable from direct links and your profile.</p>
+          <h2 class="section-headline">Navigation</h2>
         </div>
-        <div class="lists-domain-grid">
-          <label class="setting-switch-row lists-domain-card" for="show-movies-series">
-            <div class="lists-domain-meta">
-              <span class="lists-icon-tile" aria-hidden="true"><Icon name="film" /></span>
-              <span>
-                <strong>Movies &amp; Series</strong>
-                <small>Show films and TV lists in your main navigation.</small>
-              </span>
-            </div>
-            <input id="show-movies-series" type="checkbox" checked={showScreen}/>
+        <NavigationBarPreview domains={previewDomains} />
+        <div class="settings-rows-panel">
+          <label class="setting-switch-row settings-row-item" for="show-movies-series">
+            <span><strong>Movies &amp; Series</strong></span>
+            <input id="show-movies-series" type="checkbox" checked={showScreen} />
           </label>
-          <label class="setting-switch-row lists-domain-card" for="show-games">
-            <div class="lists-domain-meta">
-              <span class="lists-icon-tile" aria-hidden="true"><Icon name="gamepad" /></span>
-              <span>
-                <strong>Games</strong>
-                <small>Keep your Games List and game browsing in the bar.</small>
-              </span>
-            </div>
-            <input id="show-games" type="checkbox" checked={showGames}/>
+          <label class="setting-switch-row settings-row-item" for="show-games">
+            <span><strong>Games</strong></span>
+            <input id="show-games" type="checkbox" checked={showGames} />
           </label>
         </div>
         <p class="lists-inline-hint" data-nav-both-hidden hidden={showScreen || showGames}>
-          <Icon name="info" />
-          <span>Both areas are hidden from the bar. You can still open any list directly from your profile.</span>
+          Both are hidden from the top bar. Your lists remain accessible from your profile.
         </p>
       </section>
 
-      <!-- List presentation -->
-      <section data-preview-source>
+      <!-- List display -->
+      <section>
         <div class="setting-section-heading">
-          <h2 class="section-headline">List presentation</h2>
-          <p class="setting-description">Control how your lists are grouped, annotated, and ordered by default.</p>
+          <h2 class="section-headline">List display</h2>
         </div>
-        <div class="lists-rows-panel">
-          <label class="setting-switch-row lists-row-item" for="combine-lists">
-            <div class="lists-row-meta">
-              <span class="lists-icon-tile" aria-hidden="true"><Icon name="list" /></span>
-              <span>
-                <strong>Combine movies and series</strong>
-                <small>Use one unified Movie/Series List instead of separate Movies and Series tabs.</small>
-              </span>
-            </div>
+        <div class="settings-rows-panel">
+          <label class="setting-switch-row settings-row-item" for="combine-lists">
+            <span>
+              <strong>Combine movies and series</strong>
+              <small>One Movie/Series List instead of separate tabs.</small>
+            </span>
             <input id="combine-lists" type="checkbox" checked={combineListsOn} />
           </label>
-          <label class="setting-switch-row lists-row-item" for="show-list-counts">
-            <div class="lists-row-meta">
-              <span class="lists-icon-tile" aria-hidden="true"><Icon name="percent" /></span>
-              <span>
-                <strong>Show list counts</strong>
-                <small>Display item totals beside each status section (Watching, Completed, Planning).</small>
-              </span>
-            </div>
-            <input id="show-list-counts" type="checkbox" checked={showCountsOn}/>
+          <label class="setting-switch-row settings-row-item" for="show-list-counts">
+            <span><strong>Show list counts</strong></span>
+            <input id="show-list-counts" type="checkbox" checked={showCountsOn} />
           </label>
-          <label class="setting-switch-row lists-row-item" for="show-game-achievements">
-            <div class="lists-row-meta">
-              <span class="lists-icon-tile" aria-hidden="true"><Icon name="star" /></span>
-              <span>
-                <strong>Show game achievements</strong>
-                <small>Display unlocked achievement counts and completion progress on your Games List.</small>
-              </span>
-            </div>
-            <input id="show-game-achievements" type="checkbox" checked={showAchOn}/>
+          <label class="setting-switch-row settings-row-item" for="show-game-achievements">
+            <span><strong>Show game achievements</strong></span>
+            <input id="show-game-achievements" type="checkbox" checked={showAchOn} />
           </label>
-        </div>
-
-        <div class="lists-subsection">
-          <div class="lists-subsection-head">
-            <label for="default-list-sort" class="lists-subsection-title">Default list sorting</label>
-            <p class="lists-subsection-desc">Applied whenever you open a list without an active sort override.</p>
-          </div>
-          <select id="default-list-sort" data-native-select class="sr-only" tabindex="-1" aria-hidden="true">
-            <option value="title" selected={sortValue === 'title'}>Title</option>
-            <option value="score" selected={sortValue === 'score'}>Score</option>
-            <option value="progress" selected={sortValue === 'progress'}>Progress</option>
-            <option value="updated" selected={sortValue === 'updated'}>Recently updated</option>
-          </select>
-          <div class="lists-sort-grid" role="radiogroup" aria-label="Default list sorting">
-            {sortChoices.map(([value, label, iconName, hint]) => (
-              <button
-                type="button"
-                role="radio"
-                class="lists-sort-option"
-                data-sort-choice={value}
-                aria-checked={sortValue === value}
-              >
-                <span class="lists-sort-option-top">
-                  <Icon name={iconName} />
-                  <strong>{label}</strong>
-                  <span class="lists-sort-option-check" aria-hidden="true"><Icon name="check" /></span>
-                </span>
-                <small>{hint}</small>
-              </button>
-            ))}
+          <div class="settings-row-item settings-segmented-row">
+            <label for="default-list-sort"><strong>Default sort</strong></label>
+            <select id="default-list-sort" data-native-select class="sr-only" tabindex="-1" aria-hidden="true">
+              <option value="title" selected={sortValue === 'title'}>Title</option>
+              <option value="score" selected={sortValue === 'score'}>Score</option>
+              <option value="progress" selected={sortValue === 'progress'}>Progress</option>
+              <option value="updated" selected={sortValue === 'updated'}>Recently updated</option>
+            </select>
+            <div class="settings-segmented" role="radiogroup" aria-label="Default list sorting">
+              {sortChoices.map(([value, label]) => (
+                <button
+                  type="button"
+                  role="radio"
+                  class="settings-segmented-option"
+                  data-sort-choice={value}
+                  aria-checked={sortValue === value}
+                >{label}</button>
+              ))}
+            </div>
           </div>
         </div>
+        <ListRowPreview domains={previewDomains} />
       </section>
 
       <!-- Watch state sync -->
-      <section data-preview-source>
+      <section>
         <div class="setting-section-heading">
           <h2 class="section-headline">Watch state sync</h2>
-          <p class="setting-description">Choose when playback progress from a connected media player automatically moves a title into Watching.</p>
         </div>
         <select id="watch-state-sync" data-native-select class="sr-only" tabindex="-1" aria-hidden="true">
           <option value="conservative" selected={watchMode === 'conservative'}>Conservative</option>
           <option value="immediate" selected={watchMode === 'immediate'}>Immediate</option>
         </select>
-        <div class="lists-mode-grid" role="radiogroup" aria-label="Automatically set Watching">
-          <button
-            type="button"
-            role="radio"
-            class="lists-mode-card"
-            data-watch-mode="conservative"
-            aria-checked={watchMode === 'conservative'}
-          >
-            <div class="lists-mode-top">
-              <span class="lists-mode-title">
-                <span class="lists-icon-tile" aria-hidden="true"><Icon name="circle-check" /></span>
-                <strong>Conservative</strong>
-                <span class="lists-badge">Recommended</span>
-              </span>
-              <span class="lists-mode-state" aria-hidden="true">
-                <span class="lists-mode-state-idle">Select</span>
-                <span class="lists-mode-state-active"><Icon name="check" />Active</span>
-              </span>
+        <div class="settings-rows-panel">
+          <div class="settings-row-item settings-segmented-row">
+            <span>
+              <strong>Automatically set Watching</strong>
+              <small data-watch-mode-summary>{watchMode === 'immediate' ? 'Moves a movie or series to Watching as soon as playback starts.' : 'Waits for one completed episode before moving a series to Watching.'}</small>
+            </span>
+            <div class="settings-segmented" role="radiogroup" aria-label="Automatically set Watching">
+              <button type="button" role="radio" class="settings-segmented-option" data-watch-mode="conservative" aria-checked={watchMode === 'conservative'}>Conservative</button>
+              <button type="button" role="radio" class="settings-segmented-option" data-watch-mode="immediate" aria-checked={watchMode === 'immediate'}>Immediate</button>
             </div>
-            <p>Waits for at least one completed episode before adding a series to Watching. Keeps quick previews and accidental plays off your list.</p>
-          </button>
-          <button
-            type="button"
-            role="radio"
-            class="lists-mode-card"
-            data-watch-mode="immediate"
-            aria-checked={watchMode === 'immediate'}
-          >
-            <div class="lists-mode-top">
-              <span class="lists-mode-title">
-                <span class="lists-icon-tile" aria-hidden="true"><Icon name="play" /></span>
-                <strong>Immediate</strong>
-              </span>
-              <span class="lists-mode-state" aria-hidden="true">
-                <span class="lists-mode-state-idle">Select</span>
-                <span class="lists-mode-state-active"><Icon name="check" />Active</span>
-              </span>
-            </div>
-            <p>Adds a movie or series to Watching the moment playback progress arrives from a connected player.</p>
-          </button>
+          </div>
         </div>
       </section>
 
@@ -751,35 +682,36 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
     const watchStateSync = document.getElementById('watch-state-sync') as HTMLSelectElement | null;
     const sortChoices = [...page.querySelectorAll<HTMLButtonElement>('[data-sort-choice]')];
     const watchModeCards = [...page.querySelectorAll<HTMLButtonElement>('[data-watch-mode]')];
-    const previewDrawer = page.querySelector<HTMLElement>('[data-preview-drawer]');
-    const previewTrigger = page.querySelector<HTMLButtonElement>('[data-preview-trigger]');
-    const previewClose = page.querySelector<HTMLButtonElement>('[data-preview-close]');
-    const previewSources = [...page.querySelectorAll<HTMLElement>('[data-preview-source]')];
-    let previewHideTimer: number | undefined;
-    const setPreviewOpen = (open: boolean) => {
-      if (!previewDrawer) return;
-      window.clearTimeout(previewHideTimer);
-      previewDrawer.hidden = !open;
-      previewDrawer.classList.toggle('is-open', open);
-      previewTrigger?.setAttribute('aria-expanded', String(open));
-    };
-    const schedulePreviewClose = () => {
-      window.clearTimeout(previewHideTimer);
-      previewHideTimer = window.setTimeout(() => setPreviewOpen(false), 350);
-    };
-    previewTrigger?.addEventListener('click', () => setPreviewOpen(previewDrawer?.hidden !== false));
-    previewClose?.addEventListener('click', () => setPreviewOpen(false));
-    previewDrawer?.addEventListener('mouseenter', () => window.clearTimeout(previewHideTimer));
-    previewDrawer?.addEventListener('mouseleave', schedulePreviewClose);
-    previewSources.forEach(source => {
-      source.addEventListener('mouseenter', () => setPreviewOpen(true));
-      source.addEventListener('mouseleave', schedulePreviewClose);
-      source.addEventListener('focusin', () => setPreviewOpen(true));
-      source.addEventListener('change', () => setPreviewOpen(true));
-      source.addEventListener('focusout', event => {
-        if (!source.contains(event.relatedTarget as Node | null)) schedulePreviewClose();
+    const watchModeSummary = page.querySelector<HTMLElement>('[data-watch-mode-summary]');
+    const listPreview = page.querySelector<HTMLElement>('[data-list-preview]');
+    const previewTabs = [...page.querySelectorAll<HTMLButtonElement>('[data-preview-tab]')];
+    let previewMode: 'screen' | 'games' = listPreview?.dataset.previewMode === 'games' ? 'games' : 'screen';
+
+    function sortPreviewRows(container: HTMLElement, activeSort: string) {
+      const entries = [...container.querySelectorAll<HTMLElement>(':scope > [data-preview-entry]')];
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const before = reduced ? null : new Map(entries.map(el => [el, el.getBoundingClientRect().top]));
+      const key = activeSort === 'score' ? 'score' : activeSort === 'progress' ? 'progress' : activeSort === 'updated' ? 'updated' : 'title';
+      entries.sort((a, b) => {
+        if (key === 'title') return (a.dataset.title || '').localeCompare(b.dataset.title || '');
+        return Number(b.dataset[key] || -1) - Number(a.dataset[key] || -1);
       });
-    });
+      entries.forEach(entry => container.append(entry));
+      if (before && !container.closest('[hidden]')) {
+        for (const entry of entries) {
+          const prevTop = before.get(entry);
+          if (prevTop === undefined) continue;
+          const dy = prevTop - entry.getBoundingClientRect().top;
+          if (Math.abs(dy) > 1) {
+            entry.animate(
+              [{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0px)' }],
+              { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+            );
+          }
+        }
+      }
+    }
+
     function syncListsUi() {
       const showScreenEl = document.getElementById('show-movies-series') as HTMLInputElement | null;
       const showGamesEl = document.getElementById('show-games') as HTMLInputElement | null;
@@ -792,35 +724,70 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
       const showAch = showAchEl?.checked ?? true;
       const activeSort = defaultSort?.value || 'title';
       const activeWatchMode = watchStateSync?.value === 'immediate' ? 'immediate' : 'conservative';
+
+      if (previewMode === 'screen' && !showScreen && showGames) previewMode = 'games';
+      if (previewMode === 'games' && !showGames && showScreen) previewMode = 'screen';
+
       for (const btn of sortChoices) {
         btn.setAttribute('aria-checked', String(btn.dataset.sortChoice === activeSort));
       }
       for (const btn of watchModeCards) {
         btn.setAttribute('aria-checked', String(btn.dataset.watchMode === activeWatchMode));
       }
+      if (watchModeSummary) {
+        watchModeSummary.textContent = activeWatchMode === 'immediate'
+          ? 'Moves a movie or series to Watching as soon as playback starts.'
+          : 'Waits for one completed episode before moving a series to Watching.';
+      }
       const toggleAll = (sel: string, hidden: boolean) => page?.querySelectorAll<HTMLElement>(sel).forEach(el => { el.hidden = hidden; });
-      toggleAll('[data-preview-screen]', !showScreen);
-      toggleAll('[data-preview-games]', !showGames);
-      toggleAll('[data-preview-count]', !showCounts);
       toggleAll('[data-preview-nav="combined"]', !showScreen || !combined);
       toggleAll('[data-preview-nav="movies"], [data-preview-nav="series"]', !showScreen || combined);
       toggleAll('[data-preview-nav="games"]', !showGames);
+      toggleAll('[data-nav-both-hidden]', showScreen || showGames);
+      if (listPreview) {
+        listPreview.hidden = !showScreen && !showGames;
+        listPreview.dataset.previewMode = previewMode;
+      }
+      toggleAll('[data-preview-mode-tabs]', !showScreen || !showGames);
+      for (const tab of previewTabs) {
+        tab.setAttribute('aria-selected', String(tab.dataset.previewTab === previewMode));
+      }
+      const titleEl = page?.querySelector<HTMLElement>('[data-preview-section-title]');
+      if (titleEl) titleEl.textContent = previewMode === 'games' ? 'Playing' : 'Watching';
+      toggleAll('[data-preview-screen]', !showScreen || previewMode !== 'screen');
+      toggleAll('[data-preview-games]', !showGames || previewMode !== 'games');
+      toggleAll('[data-preview-count]', !showCounts);
       toggleAll('[data-preview-type-col]', !combined);
       toggleAll('[data-preview-ach-col]', !showAch);
-      toggleAll('[data-preview-empty]', showScreen || showGames);
-      toggleAll('[data-nav-both-hidden]', showScreen || showGames);
       page?.querySelectorAll<HTMLElement>('[data-preview-screen]').forEach(el => { el.dataset.combined = String(combined); });
       page?.querySelectorAll<HTMLElement>('[data-preview-games]').forEach(el => { el.dataset.showAchievements = String(showAch); });
       page?.querySelectorAll<HTMLElement>('[data-preview-screen-rows], [data-preview-game-rows]').forEach(rows => {
-        rows.dataset.previewSort = activeSort;
-        const entries = [...rows.querySelectorAll<HTMLElement>(':scope > [data-preview-entry]')];
-        const key = activeSort === 'score' ? 'score' : activeSort === 'progress' ? 'progress' : activeSort === 'updated' ? 'updated' : 'title';
-        entries.sort((a, b) => {
-          if (key === 'title') return (a.dataset.title || '').localeCompare(b.dataset.title || '');
-          return Number(b.dataset[key] || -1) - Number(a.dataset[key] || -1);
-        }).forEach(entry => rows.append(entry));
+        if (rows.dataset.previewSort !== activeSort) {
+          rows.dataset.previewSort = activeSort;
+          sortPreviewRows(rows, activeSort);
+        }
       });
     }
+    for (const tab of previewTabs) {
+      tab.addEventListener('click', () => {
+        const next = tab.dataset.previewTab === 'games' ? 'games' : 'screen';
+        if (next === previewMode) return;
+        previewMode = next;
+        syncListsUi();
+      });
+    }
+    document.getElementById('show-game-achievements')?.addEventListener('change', () => {
+      if ((document.getElementById('show-games') as HTMLInputElement | null)?.checked !== false) {
+        previewMode = 'games';
+      }
+      syncListsUi();
+    });
+    document.getElementById('combine-lists')?.addEventListener('change', () => {
+      if ((document.getElementById('show-movies-series') as HTMLInputElement | null)?.checked !== false) {
+        previewMode = 'screen';
+      }
+      syncListsUi();
+    });
     for (const btn of sortChoices) {
       btn.addEventListener('click', () => {
         const val = btn.dataset.sortChoice;
@@ -839,7 +806,7 @@ const COUNTRIES = category === 'media' ? (await api.profile.countries(token!)).m
         watchStateSync.dispatchEvent(new Event('change'));
       });
     }
-    for (const id of ['show-movies-series', 'show-games', 'combine-lists', 'show-list-counts', 'show-game-achievements']) {
+    for (const id of ['show-movies-series', 'show-games', 'show-list-counts']) {
       document.getElementById(id)?.addEventListener('change', syncListsUi);
     }
     combineLists?.addEventListener('change', () => saveTrackingPreferences({ combine_lists: combineLists.checked }, combineLists, 'combine_lists'));
