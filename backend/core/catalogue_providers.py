@@ -1,6 +1,7 @@
 """Bounded server-only metadata clients. No user-controlled endpoints/queries."""
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -10,11 +11,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
+import weakref
 
 import httpx
 from sqlalchemy import update, func
 
 from core.config import settings
+from core.fast_json import dumps_bytes, loads as json_loads
 from core.http_tls import default_verification
 from models.catalogue import MetadataProviderBudget
 from .catalogue_normalize import (
@@ -104,6 +107,8 @@ _local_locks = {}
 _local_next = {}
 _local_igdb_slots = None
 _cache = OrderedDict()
+_provider_inflight: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple, list]] = weakref.WeakKeyDictionary()
+_MAX_PROVIDER_INFLIGHT = 128
 _tokens = {}
 _token_locks = {}
 MAX_RESPONSE_BYTES = 4_000_000
@@ -190,26 +195,7 @@ class ProviderHTTP:
         else:
             _local_next[provider] = max(_local_next.get(provider, 0), time.monotonic() + delay)
 
-    async def request(self, provider, method, url, *, cache=True, attempts=3, steam_result=False, raw_body=False, **kwargs):
-        from core.local_authority import forbid_remote
-        forbid_remote(provider)
-        if type(attempts) is not int or not 1 <= attempts <= 3:
-            raise ProviderError('invalid_request')
-        # WDQS and the Action API are separate services. A query-service 429
-        # must not prevent reading explicit entities from the Action API.
-        budget = 'wikidata_query' if provider=='wikidata' and urlsplit(url).hostname=='query.wikidata.org' else provider
-        # Cache keys are digests, never raw credentials. Max 128 responses, 10m.
-        key = hashlib.sha256(
-            json.dumps(
-                [provider, method, url, kwargs, steam_result], sort_keys=True, default=str
-            ).encode()
-        ).hexdigest()
-        if raw_body:
-            cache = False
-        hit = _cache.get(key)
-        if cache and hit and hit[0] > time.monotonic():
-            _cache.move_to_end(key)
-            return json.loads(hit[1])
+    async def _request_uncached(self, provider, budget, method, url, key, *, cache, attempts, steam_result, raw_body, **kwargs):
         owned = self.client is None
         client = self.client or self.open_client()
         try:
@@ -266,7 +252,7 @@ class ProviderHTTP:
                     if raw_body:
                         return bytes(body)
                     try:
-                        data = json.loads(body)
+                        data = json_loads(body)
                     except ValueError:
                         raise ProviderError("invalid_json") from None
                     if isinstance(data, dict) and data.get("errors"):
@@ -274,9 +260,7 @@ class ProviderHTTP:
                     if cache:
                         _cache[key] = (
                             time.monotonic() + 600,
-                            json.dumps(
-                                data, ensure_ascii=False, separators=(",", ":")
-                            ).encode("utf-8"),
+                            dumps_bytes(data),
                         )
                         while (
                             len(_cache) > 128
@@ -296,6 +280,64 @@ class ProviderHTTP:
         finally:
             if owned:
                 await client.aclose()
+
+    async def request(self, provider, method, url, *, cache=True, attempts=3, steam_result=False, raw_body=False, **kwargs):
+        from core.local_authority import forbid_remote
+        forbid_remote(provider)
+        if type(attempts) is not int or not 1 <= attempts <= 3:
+            raise ProviderError('invalid_request')
+        # WDQS and the Action API are separate services. A query-service 429
+        # must not prevent reading explicit entities from the Action API.
+        budget = 'wikidata_query' if provider=='wikidata' and urlsplit(url).hostname=='query.wikidata.org' else provider
+        # Cache keys are digests, never raw credentials. Max 128 responses, 10m.
+        key = hashlib.sha256(
+            json.dumps(
+                [provider, method, url, kwargs, steam_result], sort_keys=True, default=str
+            ).encode()
+        ).hexdigest()
+        if raw_body:
+            cache = False
+        hit = _cache.get(key)
+        if cache and hit and hit[0] > time.monotonic():
+            _cache.move_to_end(key)
+            return json_loads(hit[1])
+        if not cache:
+            return await self._request_uncached(
+                provider, budget, method, url, key,
+                cache=False, attempts=attempts, steam_result=steam_result, raw_body=raw_body, **kwargs,
+            )
+        # Singleflight coalescing for cacheable cold fetches so concurrent misses
+        # for the same upstream resource collapse into one provider request.
+        loop = asyncio.get_running_loop()
+        inflight = _provider_inflight.setdefault(loop, {})
+        flight_key = (key, id(self.client) if self.client is not None else 0, attempts)
+        entry = inflight.get(flight_key)
+        if entry is None and len(inflight) >= _MAX_PROVIDER_INFLIGHT:
+            return await self._request_uncached(
+                provider, budget, method, url, key,
+                cache=True, attempts=attempts, steam_result=steam_result, raw_body=False, **kwargs,
+            )
+        if entry is None:
+            entry = [
+                asyncio.create_task(
+                    self._request_uncached(
+                        provider, budget, method, url, key,
+                        cache=True, attempts=attempts, steam_result=steam_result, raw_body=False, **kwargs,
+                    )
+                ),
+                0,
+            ]
+            inflight[flight_key] = entry
+        entry[1] += 1
+        try:
+            return copy.deepcopy(await asyncio.shield(entry[0]))
+        finally:
+            entry[1] -= 1
+            if entry[1] == 0:
+                inflight.pop(flight_key, None)
+                if not entry[0].done():
+                    entry[0].cancel()
+                entry[0].add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
 
 
 IGDB_FIELDS = (

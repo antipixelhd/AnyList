@@ -11,7 +11,7 @@ import struct
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile, status
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.future import select
@@ -319,17 +319,32 @@ async def get_cache_stats(
 
 @router.get("/maintenance/ram-budget")
 async def get_ram_budget_stats(
+    request: Request,
     _: User = Depends(require_admin),
 ):
     """Inspect variable RAM budget allocations, utilization, hit rates, and soft warnings."""
+    import asyncio
     from core import ram_warmer, read_model_ram
+    from core.fast_json import CODEC_INFO
     from core.ram_budget import budget_manager
     from core.rebuild_coalescer import coalescer
+    from db import POOL_OVERFLOW, POOL_SIZE
+
+    pool = getattr(request.app.state, "read_workers", None)
     return {
         "ram_budget": budget_manager.snapshot(),
         "ram_warmer": ram_warmer.status(),
         "read_model_listener": read_model_ram.listener_status(),
         "rebuild_coalescer": coalescer.stats(),
+        "read_workers": pool.stats() if pool is not None else {
+            "configured_workers": app_settings.api_read_workers,
+            "active_workers": 0,
+        },
+        "runtime": {
+            "loop": type(asyncio.get_running_loop()).__module__,
+            "codecs": CODEC_INFO,
+            "db_pool": {"pool_size": POOL_SIZE, "max_overflow": POOL_OVERFLOW},
+        },
     }
 
 

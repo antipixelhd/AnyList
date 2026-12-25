@@ -9,16 +9,13 @@ live API currently ignores the documented descending sort direction.
 import asyncio
 from collections import OrderedDict
 import hashlib
-import json
 import math
 import time
-import zlib
 from pathlib import Path
-
-import pydantic_core
 
 from core import mdblist
 from core.config import settings
+from core.fast_json import compress_bytes, decompress_bytes, dumps_bytes, loads as json_loads
 
 TRENDING_TTL = 6 * 60 * 60
 CATALOGUE_TTL = 24 * 60 * 60
@@ -34,11 +31,11 @@ _retry_after = {}
 
 
 def _pack_rows(rows: list[dict]) -> bytes:
-    return zlib.compress(pydantic_core.to_json(rows), level=1)
+    return compress_bytes(dumps_bytes(rows), level=1)
 
 
 def _unpack_rows(blob: bytes) -> list[dict]:
-    return pydantic_core.from_json(zlib.decompress(blob))
+    return json_loads(decompress_bytes(blob))
 
 
 def _store_cache(identity: str, stamp: float, rows: list[dict]) -> None:
@@ -90,7 +87,7 @@ def _cached(identity, *, shared=False):
         version = _disk_versions.get(identity)
     if identity not in _cache or version != _disk_versions.get(identity):
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json_loads(path.read_bytes())
             stamp, rows = float(data["fetched_at"]), data["rows"]
             if (
                 math.isfinite(stamp)
@@ -261,7 +258,7 @@ async def _snapshot(feed, key, ttl):
             path = _path(identity)
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_suffix(".tmp")
-            temporary.write_bytes(pydantic_core.to_json({"fetched_at": stamp, "rows": rows}))
+            temporary.write_bytes(dumps_bytes({"fetched_at": stamp, "rows": rows}))
             temporary.replace(path)
         except OSError:
             pass

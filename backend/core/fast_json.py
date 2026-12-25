@@ -1,19 +1,32 @@
-"""Fast JSON response path powered by Rust ``pydantic_core.to_json``.
+"""Fast JSON and zstd codec helpers powered by Rust ``orjson`` / ``pydantic_core`` and ``zstandard``.
 
 FastAPI's normal response handler runs pure-Python ``jsonable_encoder`` and
 stdlib ``json.dumps`` (and re-validates already-constructed ``BaseModel``
 instances when ``response_model`` is set). This module routes plain JSON
 objects and already-validated ``BaseModel`` responses straight through
-``pydantic_core``'s Rust serializer.
+``pydantic_core``'s Rust serializer, parses incoming JSON payloads with Rust
+``orjson.loads``, and compresses in-process cache payloads with ``zstd``.
 """
 
 import json
+import threading
+import zlib
 from datetime import date, datetime
 from decimal import Decimal
 from email.message import Message
 from enum import Enum
 from typing import Any, Callable, Coroutine
 from uuid import UUID
+
+try:
+    import orjson as _orjson
+except ImportError:  # pragma: no cover - fallback for minimal environments
+    _orjson = None
+
+try:
+    import zstandard as _zstandard
+except ImportError:  # pragma: no cover - fallback for minimal environments
+    _zstandard = None
 
 import pydantic_core
 from fastapi import HTTPException, params
@@ -31,6 +44,44 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
+
+_ZSTD_LOCAL = threading.local()
+
+CODEC_INFO: dict[str, str] = {
+    "json_loads": "orjson" if _orjson is not None else "pydantic_core",
+    "json_dumps": "pydantic_core",
+    "compression": "zstd" if _zstandard is not None else "zlib",
+}
+
+
+def loads(data: bytes | bytearray | memoryview | str) -> Any:
+    """Parse UTF-8 JSON bytes or str with Rust ``orjson`` (5-10x faster than stdlib)."""
+    if _orjson is not None:
+        return _orjson.loads(data)
+    return pydantic_core.from_json(data)
+
+
+def compress_bytes(raw: bytes, *, level: int = 1) -> bytes:
+    """Compress ephemeral in-memory bytes using fast ``zstd`` (with ``zlib`` fallback)."""
+    if _zstandard is not None:
+        ctx = getattr(_ZSTD_LOCAL, "compressor", None)
+        if ctx is None or getattr(_ZSTD_LOCAL, "level", None) != level:
+            ctx = _zstandard.ZstdCompressor(level=level)
+            _ZSTD_LOCAL.compressor = ctx
+            _ZSTD_LOCAL.level = level
+        return ctx.compress(raw)
+    return zlib.compress(raw, level=level)
+
+
+def decompress_bytes(blob: bytes) -> bytes:
+    """Decompress ephemeral in-memory bytes produced by ``compress_bytes``."""
+    if _zstandard is not None:
+        dctx = getattr(_ZSTD_LOCAL, "decompressor", None)
+        if dctx is None:
+            dctx = _zstandard.ZstdDecompressor()
+            _ZSTD_LOCAL.decompressor = dctx
+        return dctx.decompress(blob)
+    return zlib.decompress(blob)
 
 
 def _json_default(obj: Any) -> Any:
@@ -118,7 +169,26 @@ class FastJSONRoute(APIRoute):
                                 )
                             else:
                                 is_json = False
-                            body = await request.json() if is_json else body_bytes
+                            if is_json:
+                                try:
+                                    body = loads(body_bytes)
+                                except ValueError as exc:
+                                    pos = getattr(exc, "pos", 0)
+                                    msg = getattr(exc, "msg", str(exc))
+                                    raise RequestValidationError(
+                                        [{
+                                            "type": "json_invalid",
+                                            "loc": ("body", pos),
+                                            "msg": "JSON decode error",
+                                            "input": {},
+                                            "ctx": {"error": msg},
+                                        }],
+                                        body=body_bytes.decode("utf-8", errors="replace"),
+                                    ) from exc
+                            else:
+                                body = body_bytes
+                except RequestValidationError:
+                    raise
                 except json.JSONDecodeError as exc:
                     raise RequestValidationError(
                         [{

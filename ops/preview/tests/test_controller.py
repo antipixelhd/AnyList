@@ -157,13 +157,28 @@ class ControllerTests(unittest.TestCase):
             with patch.object(c, "INSTALL", templates), patch.object(c, "Path", path), patch.object(c, "run") as run:
                 c.Preview.configure_services(p)
             unit = (units / f"anylist-preview-{branch}-frontend.service").read_text()
+            backend_unit = (units / f"anylist-preview-{branch}-backend.service").read_text()
             self.assertNotIn("@FRONTEND_COMMAND@", unit)
+            self.assertNotIn("@NICE@", unit)
+            self.assertNotIn("@DB_POOL_SIZE@", backend_unit)
             if branch == "beta":
                 self.assertIn("Environment=NODE_ENV=production", unit)
                 self.assertIn("ExecStart=/usr/bin/node scripts/serve.mjs", unit)
+                self.assertIn("Nice=0", backend_unit)
+                self.assertIn("CPUWeight=100", backend_unit)
+                self.assertIn("Environment=DATABASE_POOL_SIZE=16", backend_unit)
+                self.assertIn("Environment=API_READ_WORKERS=2", backend_unit)
+                self.assertIn("--loop auto --http auto", backend_unit)
             else:
                 self.assertIn("Environment=NODE_ENV=development", unit)
                 self.assertIn("astro.mjs dev --host 127.0.0.1 --port 8002", unit)
+                self.assertIn("Nice=10", unit)
+                self.assertIn("CPUWeight=25", unit)
+                self.assertIn("Nice=10", backend_unit)
+                self.assertIn("CPUWeight=25", backend_unit)
+                self.assertIn("Environment=DATABASE_POOL_SIZE=4", backend_unit)
+                self.assertIn("Environment=DATABASE_POOL_OVERFLOW=2", backend_unit)
+                self.assertIn("Environment=API_READ_WORKERS=0", backend_unit)
             run.assert_called_once_with(["systemctl", "daemon-reload"])
 
     def test_beta_incompatibility_and_migration_failure_fail_safely(self):

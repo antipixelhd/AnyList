@@ -188,15 +188,24 @@ class Preview:
                      env={**self.env(), "NODE_ENV": "production"})
 
     def configure_services(self):
+        is_beta = self.branch == "beta"
         for part in ("frontend", "backend"):
             template = (INSTALL / (part + ".service.in")).read_text()
             substitutions = {
                 "@BRANCH@": self.branch, "@USER@": self.user,
                 "@FRONTEND_PORT@": str(self.slot["frontend_port"]),
                 "@BACKEND_PORT@": str(self.slot["backend_port"]),
-                "@NODE_ENV@": "production" if self.branch == "beta" else "development",
+                "@NODE_ENV@": "production" if is_beta else "development",
+                # Keep disposable development slots lower-priority with minimal DB
+                # pools so they can never starve prod or beta under peak load.
+                "@NICE@": "0" if is_beta else "10",
+                "@CPU_WEIGHT@": "100" if is_beta else "25",
+                "@IO_PRIORITY@": "4" if is_beta else "6",
+                "@DB_POOL_SIZE@": "16" if is_beta else "4",
+                "@DB_POOL_OVERFLOW@": "8" if is_beta else "2",
+                "@API_READ_WORKERS@": "2" if is_beta else "0",
                 "@FRONTEND_COMMAND@": (
-                    "/usr/bin/node scripts/serve.mjs" if self.branch == "beta" else
+                    "/usr/bin/node scripts/serve.mjs" if is_beta else
                     "/usr/bin/node node_modules/astro/bin/astro.mjs dev --host 127.0.0.1 --port "
                     + str(self.slot["frontend_port"])
                 ),

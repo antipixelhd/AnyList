@@ -14,6 +14,25 @@ class Settings(BaseSettings):
     postgres_port: int = 5432
     database_pool_size: int = Field(default=20, ge=1)
     database_pool_overflow: int = Field(default=10, ge=0)
+    database_reader_pool_size: Optional[int] = Field(default=None, ge=1)
+    database_reader_pool_overflow: Optional[int] = Field(default=None, ge=0)
+
+    def effective_database_pool(self, *, role: str = "primary", reader_count: int | None = None) -> tuple[int, int]:
+        """Return ``(pool_size, max_overflow)`` sized safely across primary and read workers."""
+        if role == "reader":
+            workers = max(1, reader_count if reader_count is not None else (self.api_read_workers or 1))
+            size = (
+                self.database_reader_pool_size
+                if self.database_reader_pool_size is not None
+                else max(4, min(8, self.database_pool_size // workers))
+            )
+            overflow = (
+                self.database_reader_pool_overflow
+                if self.database_reader_pool_overflow is not None
+                else max(2, min(4, self.database_pool_overflow // workers))
+            )
+            return size, overflow
+        return self.database_pool_size, self.database_pool_overflow
 
     secret_key: str
 

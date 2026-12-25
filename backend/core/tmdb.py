@@ -4,11 +4,10 @@ import copy
 import hashlib
 import time
 import weakref
-import zlib
 from contextlib import contextmanager
 import httpx
-import pydantic_core
 from core.config import settings
+from core.fast_json import compress_bytes, decompress_bytes, dumps_bytes, loads as json_loads
 
 TMDB_BASE = "https://api.themoviedb.org/3"
 TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p"
@@ -64,10 +63,11 @@ class _TTLCache:
     """Bounded LRU in-process cache with optional compressed-JSON storage.
 
     When ``compressed_json=True`` (for pure JSON API/snapshot dicts), values are
-    stored as zlib-compressed UTF-8 JSON bytes via ``pydantic_core`` instead of
-    live Python object graphs. That eliminates ``copy.deepcopy`` on every hit
-    (~10x faster reads), slashes RSS by ~15-20x, and enforces soft/hard byte
-    caps coordinated with ``core.ram_budget.budget_manager`` when registered.
+    stored as zstd-compressed UTF-8 JSON bytes via ``pydantic_core``/``orjson``
+    instead of live Python object graphs. That eliminates ``copy.deepcopy`` on
+    every hit (~10x faster reads), slashes RSS by ~15-20x, and enforces
+    soft/hard byte caps coordinated with ``core.ram_budget.budget_manager`` when
+    registered.
     """
 
     _COMPRESS_THRESHOLD = 512
@@ -165,8 +165,8 @@ class _TTLCache:
         self._hits += 1
         self._store.move_to_end(key)
         if self._compressed_json:
-            raw = zlib.decompress(stored) if compressed else stored
-            return pydantic_core.from_json(raw)
+            raw = decompress_bytes(stored) if compressed else stored
+            return json_loads(raw)
         return copy.deepcopy(stored)
 
     def set(self, key: tuple, value, ttl: float) -> None:
@@ -178,10 +178,10 @@ class _TTLCache:
             self._writes = 0
             self._sweep_expired(now)
         if self._compressed_json:
-            raw = pydantic_core.to_json(value)
+            raw = dumps_bytes(value)
             raw_size = len(raw)
             if raw_size >= self._COMPRESS_THRESHOLD:
-                stored = zlib.compress(raw, level=1)
+                stored = compress_bytes(raw, level=1)
                 compressed = True
             else:
                 stored = raw
@@ -441,7 +441,8 @@ async def _request(client, url, headers, params, max_retries):
                 await asyncio.sleep(wait)
                 continue
             r.raise_for_status()
-            data = r.json()
+            content = getattr(r, "content", None)
+            data = json_loads(content) if isinstance(content, (bytes, bytearray)) and content else r.json()
             _breaker_record_success()
             return data
         except _RETRYABLE as e:

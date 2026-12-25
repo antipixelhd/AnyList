@@ -31,6 +31,7 @@ from core.translations import (
 
 logger = logging.getLogger(__name__)
 
+from core.api_roles import reader
 from core.fast_json import FastJSONRoute
 router = APIRouter(route_class=FastJSONRoute)
 
@@ -228,6 +229,7 @@ def _format_list_summary(lst: ListModel, item_count: int, preview_posters: list[
 
 
 @router.get("/public")
+@reader
 async def get_public_lists(
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -294,6 +296,7 @@ async def get_public_lists(
 
 
 @router.get("")
+@reader
 async def get_lists(
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -336,6 +339,7 @@ async def create_list(
 
 
 @router.get("/{list_id}")
+@reader
 async def get_list(
     list_id: int,
     db: AsyncSession = Depends(get_db, scope="function"),

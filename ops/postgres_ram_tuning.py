@@ -20,6 +20,78 @@ def _round_step(value: float, step: int, minimum: int, maximum: int) -> int:
 
 
 @dataclass(frozen=True)
+class SlotPoolSpec:
+    name: str
+    primary_pool_size: int
+    primary_overflow: int
+    read_workers: int = 0
+    reader_pool_size: int | None = None
+    reader_overflow: int | None = None
+    listeners_per_process: int = 1
+
+    def effective_reader_pool(self) -> tuple[int, int]:
+        if self.read_workers <= 0:
+            return 0, 0
+        size = (
+            self.reader_pool_size
+            if self.reader_pool_size is not None
+            else max(4, min(8, self.primary_pool_size // self.read_workers))
+        )
+        overflow = (
+            self.reader_overflow
+            if self.reader_overflow is not None
+            else max(2, min(4, self.primary_overflow // self.read_workers))
+        )
+        return size, overflow
+
+    def steady_connections(self) -> int:
+        r_size, _ = self.effective_reader_pool()
+        processes = 1 + max(0, self.read_workers)
+        return self.primary_pool_size + (r_size * max(0, self.read_workers)) + (processes * self.listeners_per_process)
+
+    def max_connections(self) -> int:
+        r_size, r_over = self.effective_reader_pool()
+        processes = 1 + max(0, self.read_workers)
+        return (
+            self.primary_pool_size
+            + self.primary_overflow
+            + ((r_size + r_over) * max(0, self.read_workers))
+            + (processes * self.listeners_per_process)
+        )
+
+
+@dataclass(frozen=True)
+class ConnectionBudget:
+    per_slot_max: dict[str, int]
+    total_steady: int
+    total_max: int
+    reserved_admin: int
+    recommended_max_connections: int
+
+
+def compute_connection_budget(
+    slots: list[SlotPoolSpec],
+    *,
+    reserved_admin: int = 15,
+) -> ConnectionBudget:
+    """Calculate safe PostgreSQL ``max_connections`` across shared VPS environments."""
+    per_slot = {slot.name: slot.max_connections() for slot in slots}
+    total_steady = sum(slot.steady_connections() for slot in slots)
+    total_max = sum(per_slot.values())
+    raw_target = total_max + max(5, int(reserved_admin))
+    recommended = _round_step(raw_target, step=25, minimum=100, maximum=1000)
+    if recommended < raw_target:
+        recommended += 25
+    return ConnectionBudget(
+        per_slot_max=per_slot,
+        total_steady=total_steady,
+        total_max=total_max,
+        reserved_admin=max(5, int(reserved_admin)),
+        recommended_max_connections=recommended,
+    )
+
+
+@dataclass(frozen=True)
 class PostgresRamPlan:
     budget_mb: int
     max_connections: int

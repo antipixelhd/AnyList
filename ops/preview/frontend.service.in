@@ -7,6 +7,10 @@ Type=simple
 User=@USER@
 Group=@USER@
 WorkingDirectory=/srv/anylist-preview/@BRANCH@/checkout/frontend
+Nice=@NICE@
+CPUWeight=@CPU_WEIGHT@
+IOSchedulingClass=best-effort
+IOSchedulingPriority=@IO_PRIORITY@
 EnvironmentFile=/etc/anylist-preview/@BRANCH@.env
 Environment=NODE_ENV=@NODE_ENV@
 Environment=HOST=127.0.0.1

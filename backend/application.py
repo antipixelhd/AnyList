@@ -160,8 +160,18 @@ async def follow_slot(app, slot, ready=None):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from core.fast_json import CODEC_INFO
+    from db import POOL_OVERFLOW, POOL_SIZE
+
     started = time.monotonic()
     app.state.worker_owner = False
+    loop_name = type(asyncio.get_running_loop()).__module__
+    print(
+        f"ANYLIST_RUNTIME role={app.state.role.value} loop={loop_name} "
+        f"json_loads={CODEC_INFO['json_loads']} compression={CODEC_INFO['compression']} "
+        f"read_workers={settings.api_read_workers} db_pool={POOL_SIZE}+{POOL_OVERFLOW}",
+        flush=True,
+    )
     try:
         slot = os.getenv("ANYLIST_SLOT")
         if app.state.role != ApiRole.PRIMARY:

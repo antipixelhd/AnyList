@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createSsrMicroCache } from './ssr-microcache.mjs';
 
 process.env.ASTRO_NODE_AUTOSTART = 'disabled';
 const { handler } = await import('../dist/server/entry.mjs');
@@ -11,6 +12,15 @@ const port = Number(process.env.PORT || 7330);
 const allowEdgeCdn = !process.env.PREVIEW_SLOT;
 const slotHeader = process.env.ANYLIST_SLOT || '';
 const versionHeader = process.env.APP_VERSION || '';
+const ssrCacheEnabled = !/^(?:0|false|off|no)$/i.test(process.env.ANYLIST_SSR_CACHE_ENABLED ?? '1');
+const ssrMicroCache = createSsrMicroCache({
+  enabled: ssrCacheEnabled,
+  ttlMs: Number(process.env.ANYLIST_SSR_CACHE_TTL_MS || 30_000),
+  swrMs: Number(process.env.ANYLIST_SSR_CACHE_SWR_MS || 60_000),
+  maxBytes: Number(process.env.ANYLIST_SSR_CACHE_MAX_BYTES || 32 * 1024 * 1024),
+  maxEntries: Number(process.env.ANYLIST_SSR_CACHE_MAX_ENTRIES || 512),
+  allowEdgeCdn,
+});
 
 const MIME_TYPES = new Map([
   ['.js', 'text/javascript; charset=utf-8'],
@@ -135,7 +145,7 @@ const server = http.createServer((request, response) => {
     }
   }
 
-  handler(request, response);
+  void ssrMicroCache.handle(request, response, handler, rawPath, rawUrl);
 });
 server.keepAliveTimeout = 65_000;
 server.headersTimeout = 66_000;
@@ -151,4 +161,4 @@ const shutdown = (signal) => {
 };
 process.once('SIGTERM', () => shutdown('SIGTERM'));
 process.once('SIGINT', () => shutdown('SIGINT'));
-server.listen(port, host, () => console.log(`AnyList frontend listening on ${host}:${port} (${staticAssets.size} static assets indexed in RAM)`));
+server.listen(port, host, () => console.log(`AnyList frontend listening on ${host}:${port} (${staticAssets.size} static assets indexed in RAM, ssr_microcache=${ssrCacheEnabled ? 'on' : 'off'})`));

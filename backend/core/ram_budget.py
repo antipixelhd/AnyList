@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 import logging
+import os
 import time
 from typing import Any
 
@@ -383,11 +384,25 @@ def compute_warmer_config(
     )
 
 
+def per_process_budget_mb(total_budget_mb: int, api_read_workers: int = 0) -> int:
+    """Divide ``ANYLIST_RAM_BUDGET_MB`` across primary + N read workers so total RSS stays bounded."""
+    budget = max(0, int(total_budget_mb))
+    workers = max(0, int(api_read_workers))
+    if budget == 0 or workers == 0:
+        return budget
+    share = budget // (1 + workers)
+    # Keep optional RAM tiers active whenever the operator allocated enough aggregate headroom.
+    if budget >= 64 * (1 + workers):
+        return max(64, share)
+    return max(16, share)
+
+
 class RamBudgetManager:
     """Central registry, dynamic resizer, and soft-limit warning tracker."""
 
     def __init__(self) -> None:
-        self._budget_mb: int = settings.anylist_ram_budget_mb
+        reader_count = int(os.getenv("ANYLIST_READER_COUNT", "0") or 0) or settings.api_read_workers
+        self._budget_mb: int = per_process_budget_mb(settings.anylist_ram_budget_mb, reader_count)
         self._wiggle_ratio: float = settings.anylist_ram_wiggle_ratio
         self._warn_ratio: float = settings.anylist_ram_warn_ratio
         self._explicit_warmer: bool | None = settings.anylist_ram_warmer_enabled

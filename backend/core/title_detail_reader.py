@@ -65,7 +65,72 @@ async def detail_seasons(
     return seasons
 
 
-def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool):
+def ram_cached_title_docs(db, media_id: int, *, episodes: bool = False) -> dict | None:
+    """Return push-fresh public title read-model docs from RAM without SQL when all are hot."""
+    from core import movie_read_model, read_model_ram, related_read_model, series_release_index
+
+    if not read_model_ram.enabled():
+        return None
+    rel_key = related_read_model.document_key(False, media_id)
+    rel_hit = read_model_ram.get_push_fresh_document(
+        db, rel_key.namespace, rel_key.identity, rel_key.variant, rel_key.schema_version,
+    )
+    if rel_hit is None:
+        return None
+
+    mkey = movie_read_model.screen_key(media_id, MediaType.movie)
+    movie_hit = read_model_ram.get_push_fresh_document(
+        db, mkey.namespace, mkey.identity, mkey.variant, mkey.schema_version,
+    )
+    if movie_hit is not None:
+        return {
+            'movie_detail': {'payload': movie_hit[0], 'revision': movie_hit[1]},
+            'screen_related': {'payload': rel_hit[0], 'revision': rel_hit[1]},
+        }
+
+    skey = movie_read_model.screen_key(media_id, MediaType.series)
+    series_hit = read_model_ram.get_push_fresh_document(
+        db, skey.namespace, skey.identity, skey.variant, skey.schema_version,
+    )
+    if series_hit is None:
+        return None
+    docs = {
+        'series_detail': {'payload': series_hit[0], 'revision': series_hit[1]},
+        'screen_related': {'payload': rel_hit[0], 'revision': rel_hit[1]},
+    }
+    if not episodes:
+        rkey = series_release_index.key(media_id)
+        rel_idx_hit = read_model_ram.get_push_fresh_document(
+            db, rkey.namespace, rkey.identity, rkey.variant, rkey.schema_version,
+        )
+        if rel_idx_hit is None:
+            return None
+        docs['series_release'] = {'payload': rel_idx_hit[0], 'revision': rel_idx_hit[1]}
+    return docs
+
+
+def _populate_title_docs_ram(db, media_id: int, title_docs: dict | None) -> None:
+    """Populate RAM cache with public title read-model docs fetched in SQL."""
+    from core import movie_read_model, read_model_ram, related_read_model, series_release_index
+
+    if not title_docs or not read_model_ram.enabled():
+        return
+    mapping = {
+        'movie_detail': movie_read_model.screen_key(media_id, MediaType.movie),
+        'series_detail': movie_read_model.screen_key(media_id, MediaType.series),
+        'screen_related': related_read_model.document_key(False, media_id),
+        'series_release': series_release_index.key(media_id),
+    }
+    for ns, doc_key in mapping.items():
+        entry = title_docs.get(ns)
+        if isinstance(entry, dict) and entry.get('payload') is not None and entry.get('revision') is not None:
+            read_model_ram.put_document(
+                db, doc_key.namespace, doc_key.identity, doc_key.variant, doc_key.schema_version,
+                payload=entry['payload'], revision=int(entry['revision']), stale=False,
+            )
+
+
+def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool, include_docs: bool = True):
     from core import movie_read_model, related_read_model, series_release_index
 
     names = []
@@ -109,6 +174,9 @@ def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool):
         query = query.add_columns(func.coalesce(desired, observed).label('library_desired'))
         names.append('library_desired')
 
+    if not include_docs:
+        return query, names
+
     clauses = []
     params = {}
     bind_specs = []
@@ -144,7 +212,7 @@ def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool):
     return query, names
 
 
-def attach_title_read(query, media_id, viewer_id, *, episodes: bool = False):
+def attach_title_read(query, media_id, viewer_id, *, episodes: bool = False, include_docs: bool = True):
     """Attach a warm movie/series detail read onto an outer viewer-context query."""
     tvdb_configured = func.coalesce(
         or_(func.nullif(UserSettings.tvdb_api_key, '').is_not(None),
@@ -160,7 +228,9 @@ def attach_title_read(query, media_id, viewer_id, *, episodes: bool = False):
                      GlobalSettings.show_anime.label('show_anime'), tvdb_configured)
     )
     names = ['Media', 'TrackedEntry', 'favorite_media_id', 'show_anime', 'tvdb_configured']
-    query, detail_names = _attach_title_detail_joins(query, media_id, viewer_id, episodes=episodes)
+    query, detail_names = _attach_title_detail_joins(
+        query, media_id, viewer_id, episodes=episodes, include_docs=include_docs,
+    )
     return query, [*names, *detail_names]
 
 
@@ -175,6 +245,7 @@ async def read_title(
     db, media_id, viewer, background_tasks, episodes, *, profile_loaded=False,
     scores_configured: bool | None = None, prefetched=None,
     tvdb_configured: bool | None = None, has_streaming_library: bool | None = None,
+    ram_docs: dict | None = None,
 ):
     await catalog_access(db, viewer)
     from core import movie_read_model, related_read_model, series_read_model, series_release_index
@@ -187,6 +258,8 @@ async def read_title(
     if prefetched is not None:
         row = prefetched[0]
     else:
+        if ram_docs is None:
+            ram_docs = ram_cached_title_docs(db, media_id, episodes=episodes)
         query = (
             select(Media)
             .where(Media.id == media_id, Media.media_type.in_((MediaType.movie, MediaType.series)))
@@ -212,7 +285,9 @@ async def read_title(
             if not profile_loaded:
                 query = query.add_columns(UserProfileData.minimum_movie_runtime, UserProfileData.excluded_categories).outerjoin(
                     UserProfileData, UserProfileData.user_id == viewer.id)
-        query, _ = _attach_title_detail_joins(query, media_id, viewer.id if viewer else None, episodes=episodes)
+        query, _ = _attach_title_detail_joins(
+            query, media_id, viewer.id if viewer else None, episodes=episodes, include_docs=ram_docs is None,
+        )
         row = (await db.execute(query)).one_or_none()
     if row is None:
         raise HTTPException(404, "Title not found")
@@ -253,7 +328,10 @@ async def read_title(
     from core.screen_primary import screen_primary, snapshot_status
     from core.tracking_metadata import SeriesReleaseRows
 
-    title_docs = getattr(row, 'title_docs', None) or {}
+    sql_title_docs = getattr(row, 'title_docs', None)
+    if sql_title_docs is not None:
+        _populate_title_docs_ram(db, media.id, sql_title_docs)
+    title_docs = sql_title_docs if sql_title_docs is not None else (ram_docs or {})
     model = movie_read_model if media.media_type == MediaType.movie else series_read_model
     release_rows = SeriesReleaseRows(media) if model is series_read_model and not episodes else None
     if use_release_index and release_rows is not None and (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at'):

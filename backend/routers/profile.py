@@ -33,6 +33,7 @@ from models.follows import Follow
 from models.global_settings import GlobalSettings
 from core.config import settings
 from core.backup import AVATAR_WRITE_LOCK_SQL
+from core.api_roles import reader
 from core.fast_json import FastJSONRoute
 import schemas
 
@@ -40,6 +41,7 @@ router = APIRouter(route_class=FastJSONRoute)
 
 
 @router.get("/public-access-status")
+@reader
 async def get_public_access_status(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
@@ -112,6 +114,7 @@ def _latest_episode_per_show_subquery(user_id: int):
 
 
 @router.get("/me", response_model=schemas.UserProfileResponse)
+@reader
 async def get_profile(
     current_user: User = Depends(get_current_user_or_api_key),
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -130,6 +133,7 @@ async def get_profile(
 
 
 @router.get('/me/countries')
+@reader
 async def account_countries(current_user: Annotated[User, Depends(get_current_user)]) -> list[dict[str,str]]:
     import pycountry
     return sorted([{'code':country.alpha_2,'name':country.name} for country in pycountry.countries],key=lambda row:row['name'])
@@ -260,6 +264,7 @@ async def delete_background(db:Annotated[AsyncSession,Depends(get_db, scope="fun
 
 
 @router.get('/background/{user_id}')
+@reader
 async def get_background(user_id:int,db:Annotated[AsyncSession,Depends(get_db, scope="function")],
     current_user:Annotated[User|None,Depends(get_optional_user_or_api_key)]) -> Response:
     _,profile=await _check_profile_access(user_id,current_user,db)
@@ -526,6 +531,7 @@ async def _run_translation_backfill(user_id: int, language: str, tmdb_key: str) 
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.get("/avatar/{user_id}")
+@reader
 async def get_avatar(
     user_id: int,
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -548,6 +554,7 @@ async def get_avatar(
 
 
 @router.get("/search")
+@reader
 async def search_users(
     q: str = "",
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -686,6 +693,7 @@ async def unfollow_user(
 
 
 @router.get('/{user_id}/redirect-target')
+@reader
 async def profile_redirect_target(
     user_id: int,
     db: Annotated[AsyncSession, Depends(get_db, scope='function')],
@@ -702,6 +710,7 @@ async def profile_redirect_target(
 
 
 @router.get("/{user_id}", response_model=schemas.PublicProfileResponse)
+@reader
 async def get_public_profile(
     user_id: int,
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -1060,6 +1069,7 @@ _TOP_RATED_PAGE_SIZE = 24
 
 
 @router.get("/{user_id}/top-rated-movies")
+@reader
 async def get_top_rated_movies(
     user_id: int,
     page: int = Query(1, ge=1),
@@ -1105,6 +1115,7 @@ async def get_top_rated_movies(
 
 
 @router.get("/{user_id}/top-rated-shows")
+@reader
 async def get_top_rated_shows(
     user_id: int,
     page: int = Query(1, ge=1),
@@ -1154,6 +1165,7 @@ _RECENTLY_WATCHED_PAGE_SIZE = 24
 
 
 @router.get("/{user_id}/recently-watched-movies")
+@reader
 async def get_recently_watched_movies(
     user_id: int,
     page: int = Query(1, ge=1),
@@ -1199,6 +1211,7 @@ async def get_recently_watched_movies(
 
 
 @router.get("/{user_id}/recently-watched-shows")
+@reader
 async def get_recently_watched_shows(
     user_id: int,
     page: int = Query(1, ge=1),
@@ -1246,6 +1259,7 @@ async def get_recently_watched_shows(
 
 
 @router.get("/{user_id}/stats")
+@reader
 async def get_user_stats(
     user_id: int,
     since: Optional[DateType] = None,

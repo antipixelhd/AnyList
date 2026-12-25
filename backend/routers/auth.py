@@ -550,13 +550,16 @@ def _page_context_cached_statement(
         user_id_param = bindparam('ctx_user_id', type_=Integer)
         if tag == 'title':
             from core import title_detail_reader
-            _, episodes, _flags = attach_key
+            episodes = attach_key[1]
+            include_docs = attach_key[3] if len(attach_key) > 3 else True
             query, extra_names = title_detail_reader.attach_title_read(
-                query, bindparam('title_media_id', type_=Integer), user_id_param, episodes=episodes,
+                query, bindparam('title_media_id', type_=Integer), user_id_param,
+                episodes=episodes, include_docs=include_docs,
             )
         elif tag == 'game':
             from core import game_read_model
-            _, include_quote, include_related, local_igdb = attach_key
+            include_quote, include_related, local_igdb = attach_key[1:4]
+            meta_only = attach_key[4] if len(attach_key) > 4 else False
             query, extra_names = game_read_model.attach_overview_read(
                 query,
                 bindparam('overview_work_id', type_=Integer),
@@ -565,6 +568,7 @@ def _page_context_cached_statement(
                 include_related=include_related,
                 include_quote=include_quote,
                 local_igdb=local_igdb,
+                meta_only=meta_only,
             )
         elif tag == 'profile':
             from core import profile_overview
@@ -604,7 +608,7 @@ async def detail_page_context(
     include_requirements: bool = True,
 ) -> DetailPageContext:
     from core import (catalogue_detail_reader, game_access, game_offers, game_public_detail, game_read_model,
-                      title_detail_reader)
+                      read_model_ram, related_read_model, title_detail_reader)
     from core.game_source_cache import utcnow
 
     response.headers['Cache-Control'] = 'private, no-store'
@@ -612,12 +616,18 @@ async def detail_page_context(
     use_game_attach = kind == 'game'
     use_game_related = use_game_attach
     attach_spec = None
+    ram_title_docs = None
+    cached_game_doc = None
+    cached_game_rel = None
+    game_meta_only = False
     if kind == 'title':
         title_flags = (True, True, True, True)
-        attach_spec = (
-            ('title', False, title_flags),
-            {'title_media_id': media_id, 'title_doc_identity': str(media_id)},
-        )
+        ram_title_docs = title_detail_reader.ram_cached_title_docs(db, media_id, episodes=False)
+        include_docs = ram_title_docs is None
+        title_params = {'title_media_id': media_id}
+        if include_docs:
+            title_params['title_doc_identity'] = str(media_id)
+        attach_spec = (('title', False, title_flags, include_docs), title_params)
     elif use_game_attach:
         from core.local_authority import is_local
         local_igdb = is_local('igdb')
@@ -632,7 +642,20 @@ async def detail_page_context(
             game_params['overview_edition_clock'] = clock
         if include_quote:
             game_params['overview_quote_region'] = detected_country or 'US'
-        attach_spec = (('game', include_quote, use_game_related, local_igdb), game_params)
+        if read_model_ram.enabled():
+            gkey = game_read_model.key(media_id)
+            cached_game_doc = read_model_ram.get_document_entry(
+                db, gkey.namespace, gkey.identity, gkey.variant, gkey.schema_version,
+            )
+            if use_game_related:
+                rkey = related_read_model.document_key(True, media_id)
+                cached_game_rel = read_model_ram.get_document_entry(
+                    db, rkey.namespace, rkey.identity, rkey.variant, rkey.schema_version,
+                )
+            game_meta_only = bool(
+                cached_game_doc is not None and (not use_game_related or cached_game_rel is not None)
+            )
+        attach_spec = (('game', include_quote, use_game_related, local_igdb, game_meta_only), game_params)
     context_result = await _page_context(
         db, session, True, kind == 'title', None, True, viewer_revision,
         screen_scores=kind == 'title', attach_spec=attach_spec)
@@ -650,10 +673,12 @@ async def detail_page_context(
                 scores_configured=scores_configured, prefetched=prefetched,
                 tvdb_configured=getattr(prefetched[0], 'tvdb_configured', None) if prefetched else None,
                 has_streaming_library=context.has_streaming_library,
+                ram_docs=ram_title_docs,
             )
         elif game_access.allowed(viewer):
             prefetched = ((await game_read_model.unpack_attached_overview(
-                db, extra_values, extra_names, viewer.id, include_related=use_game_related),)
+                db, extra_values, extra_names, viewer.id, include_related=use_game_related,
+                cached_doc=cached_game_doc, cached_rel=cached_game_rel, meta_only=game_meta_only),)
                 if use_game_attach and extra_values is not None else None)
             data = await catalogue_detail_reader.read_media_detail(
                 db, media_id, viewer, background, country=country, compact_redirect=True,

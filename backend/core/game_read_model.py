@@ -209,7 +209,7 @@ def overview_query(include_viewer, include_quote, include_related, local_igdb=Fa
 
 
 def attach_overview_read(query, work_id, viewer_id, country, *, include_related: bool, include_quote: bool | None = None,
-                         local_igdb: bool | None = None):
+                         local_igdb: bool | None = None, meta_only: bool = False):
     """Attach a warm game detail read onto an outer viewer-context query."""
     from core import game_activity, game_offers, game_tracking
     from core.game_imdb_enrichment import CREDIT_OBSERVATION
@@ -238,13 +238,14 @@ def attach_overview_read(query, work_id, viewer_id, country, *, include_related:
         CatalogueIdentity.entity_id == CatalogueEntity.id).correlate(CatalogueEntity).scalar_subquery()
     key_ = key(0)
     document = current_variants_lateral(key_.namespace, 'CAST(catalogue_entities.id AS text)', key_.schema_version, (key_.variant,))
+    doc_payload_col = literal(None, type_=JSONB).label('game_doc_payload') if meta_only else document.c.payload.label('game_doc_payload')
     query = (
         query.outerjoin(CatalogueEntity, and_(CatalogueEntity.id == work_id, games_allowed))
         .outerjoin(document, CatalogueEntity.kind == 'game')
         .add_columns(
             CatalogueEntity,
             case((CatalogueEntity.id.is_not(None), bindings)).label('game_bindings'),
-            document.c.payload.label('game_doc_payload'),
+            doc_payload_col,
             document.c.revision.label('game_doc_revision'),
         )
     )
@@ -285,16 +286,21 @@ def attach_overview_read(query, work_id, viewer_id, country, *, include_related:
         related_key = related_read_model.document_key(True, 0)
         related = current_variants_lateral(related_key.namespace, 'CAST(catalogue_entities.id AS text)',
                                            related_key.schema_version, (related_key.variant,))
+        rel_payload_col = literal(None, type_=JSONB).label('overview_related') if meta_only else related.c.payload.label('overview_related')
         query = query.outerjoin(related, doc_ready).add_columns(
-            related.c.payload.label('overview_related'),
-            case((related.c.payload.is_not(None), GlobalSettings.show_anime)).label('overview_show_anime'),
+            rel_payload_col,
+            related.c.revision.label('overview_related_revision'),
+            case((related.c.revision.is_not(None), GlobalSettings.show_anime)).label('overview_show_anime'),
         )
-        names.extend(('overview_related', 'overview_show_anime'))
+        names.extend(('overview_related', 'overview_related_revision', 'overview_show_anime'))
     return query, names
 
 
-async def unpack_attached_overview(db, values, names, viewer_id: int, *, include_related: bool) -> OverviewInputs:
-    from core import game_activity, game_offers, game_tracking
+async def unpack_attached_overview(
+    db, values, names, viewer_id: int, *, include_related: bool,
+    cached_doc: dict | None = None, cached_rel: dict | None = None, meta_only: bool = False,
+) -> OverviewInputs:
+    from core import game_activity, game_offers, game_tracking, read_model_ram, related_read_model
     from core.game_metadata import native_id
 
     mapping = dict(zip(names, values))
@@ -303,6 +309,38 @@ async def unpack_attached_overview(db, values, names, viewer_id: int, *, include
         return OverviewInputs()
     identities = [ProviderIdentity(*identity) for identity in mapping.get('bindings') or ()]
     payload, revision = mapping.get('payload'), mapping.get('revision')
+    related_payload = mapping.get('overview_related') if include_related else None
+    related_rev = mapping.get('overview_related_revision') if include_related else None
+
+    doc_key = key(work.id)
+    rel_key = related_read_model.document_key(True, work.id) if include_related else None
+    if meta_only:
+        if revision is not None:
+            if cached_doc is not None and int(cached_doc['revision']) == int(revision):
+                payload = cached_doc['payload']
+            else:
+                fresh = await read_document(db, doc_key, allow_stale=False)
+                if fresh is not None:
+                    payload, revision = fresh.payload, fresh.revision
+        if include_related and related_rev is not None:
+            if cached_rel is not None and int(cached_rel['revision']) == int(related_rev):
+                related_payload = cached_rel['payload']
+            else:
+                fresh_rel = await read_document(db, rel_key, allow_stale=False)
+                if fresh_rel is not None:
+                    related_payload = fresh_rel.payload
+    elif read_model_ram.enabled():
+        if payload is not None and revision is not None:
+            read_model_ram.put_document(
+                db, doc_key.namespace, doc_key.identity, doc_key.variant, doc_key.schema_version,
+                payload=payload, revision=int(revision), stale=False,
+            )
+        if include_related and related_payload is not None and related_rev is not None:
+            read_model_ram.put_document(
+                db, rel_key.namespace, rel_key.identity, rel_key.variant, rel_key.schema_version,
+                payload=related_payload, revision=int(related_rev), stale=False,
+            )
+
     viewer_state = None
     friends = None
     if payload is not None and viewer_id is not None:
@@ -323,7 +361,7 @@ async def unpack_attached_overview(db, values, names, viewer_id: int, *, include
     return OverviewInputs(
         work, identities, (Document(payload, revision, False) if payload is not None else None),
         viewer_state, quote, friends,
-        mapping.get('overview_related') if include_related else None,
+        related_payload if include_related else None,
         bool(mapping.get('overview_show_anime')) if include_related else None,
         editions, mapping.get('overview_imdb_dataset'),
         mapping.get('overview_job_headers') if payload is not None else None,

@@ -1,3 +1,4 @@
+import os
 import time
 
 from sqlalchemy import event
@@ -11,11 +12,18 @@ from core.config import settings
 # keeping stale-socket recovery after idle periods or DB restarts.
 _IDLE_PING_SECONDS = 60.0
 
+_PROCESS_ROLE = os.getenv("ANYLIST_PROCESS_ROLE", "primary")
+_READER_COUNT = int(os.getenv("ANYLIST_READER_COUNT", "0") or 0) or None
+POOL_SIZE, POOL_OVERFLOW = settings.effective_database_pool(
+    role=_PROCESS_ROLE,
+    reader_count=_READER_COUNT,
+)
+
 engine = create_async_engine(
     settings.db_url,
     echo=False,
-    pool_size=settings.database_pool_size,
-    max_overflow=settings.database_pool_overflow,
+    pool_size=POOL_SIZE,
+    max_overflow=POOL_OVERFLOW,
     pool_timeout=30,
     pool_recycle=1800,
     pool_pre_ping=False,

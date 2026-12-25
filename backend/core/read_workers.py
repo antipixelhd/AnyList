@@ -47,7 +47,7 @@ class ReadOnlyApp:
         return await self.app(scope, receive, send)
 
 
-def serve_reader(listener, factory, parent_pid):
+def serve_reader(listener, factory, parent_pid, reader_count: int = 1):
     if sys.platform == "linux":
         # A SIGKILL of the API bypasses pool.close(). Do not leave an orphan
         # reader behind when Supervisor restarts the primary.
@@ -58,11 +58,15 @@ def serve_reader(listener, factory, parent_pid):
         if os.getppid() != parent_pid:
             return
 
+    os.environ["ANYLIST_PROCESS_ROLE"] = "reader"
+    os.environ["ANYLIST_READER_COUNT"] = str(max(1, int(reader_count)))
+
     import uvicorn
     from uvicorn.importer import import_from_string
     app = import_from_string(factory)(role=ApiRole.READER)
     config = uvicorn.Config(
         app, host="127.0.0.1", port=listener.getsockname()[1],
+        loop="auto", http="auto",
         access_log=False, log_level="warning", timeout_graceful_shutdown=1,
         proxy_headers=True, forwarded_allow_ips='127.0.0.1',
     )
@@ -73,6 +77,7 @@ def serve_reader(listener, factory, parent_pid):
 class Reader:
     process: multiprocessing.Process
     origin: str
+    inflight: int = 0
 
 
 class ReadWorkerPool:
@@ -83,6 +88,10 @@ class ReadWorkerPool:
         self.cursor = 0
         self.context = multiprocessing.get_context("spawn")
         self.client = None
+        self.proxied_requests = 0
+        self.fallback_requests = 0
+        self.timeouts = 0
+        self.restarts = 0
 
     async def start_reader(self):
         if self.client is None:
@@ -91,7 +100,10 @@ class ReadWorkerPool:
             listener.bind(("127.0.0.1", 0))
             listener.listen(2048)
             origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
-            process = self.context.Process(target=serve_reader, args=(listener, self.factory, os.getpid()))
+            process = self.context.Process(
+                target=serve_reader,
+                args=(listener, self.factory, os.getpid(), self.count),
+            )
             process.start()
             reader = Reader(process, origin)
             try:
@@ -135,6 +147,7 @@ class ReadWorkerPool:
                 await self.stop_reader(reader)
                 try:
                     self.readers[index] = await self.start_reader()
+                    self.restarts += 1
                 except Exception:
                     log.exception("API reader restart failed; primary API continues serving")
 
@@ -167,9 +180,24 @@ class ReadWorkerPool:
         available = [reader for reader in self.readers if reader.process.is_alive()]
         if not available:
             return None
-        reader = available[self.cursor % len(available)]
+        # Least-inflight selection with round-robin tie-breaking avoids queuing
+        # fast requests behind a reader currently servicing a slow cold load.
+        start = self.cursor % len(available)
+        ordered = available[start:] + available[:start]
+        reader = min(ordered, key=lambda item: item.inflight)
         self.cursor += 1
         return reader
+
+    def stats(self) -> dict:
+        return {
+            "configured_workers": self.count,
+            "active_workers": sum(1 for r in self.readers if r.process.is_alive()),
+            "inflight_per_worker": [r.inflight for r in self.readers if r.process.is_alive()],
+            "proxied_requests": self.proxied_requests,
+            "fallback_requests": self.fallback_requests,
+            "timeouts": self.timeouts,
+            "restarts": self.restarts,
+        }
 
 
 @asynccontextmanager
@@ -237,8 +265,13 @@ class ReadWorkerMiddleware:
         path = scope['path']
         screen_read = path.startswith(('/tracking/browse', '/tracking/title/', '/tracking/quick-search',
             '/tracking/contributors/', '/tracking/catalog/'))
-        with foreground_read() if screen_read else nullcontext():
-            await self.proxy(pool, request, scope, receive, send)
+        reader.inflight += 1
+        pool.proxied_requests += 1
+        try:
+            with foreground_read() if screen_read else nullcontext():
+                await self.proxy(pool, request, scope, receive, send)
+        finally:
+            reader.inflight = max(0, reader.inflight - 1)
 
     async def window_upstream(self, client, request, receive):
         async def watch_disconnect():
@@ -285,8 +318,10 @@ class ReadWorkerMiddleware:
                 else:
                     upstream = await pool.client.request("GET", request[0], headers=request[1])
         except (httpx.TimeoutException, asyncio.TimeoutError, aiohttp.ServerTimeoutError):
+            pool.timeouts += 1
             return await JSONResponse({"detail": "API read timed out"}, status_code=504)(scope, receive, send)
         except (httpx.NetworkError, httpx.RemoteProtocolError, aiohttp.ClientError, ConnectionError):
+            pool.fallback_requests += 1
             return await self.app(scope, receive, send)
         completed = False
         try:

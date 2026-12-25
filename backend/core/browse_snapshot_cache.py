@@ -4,11 +4,10 @@ import copy
 import hashlib
 from datetime import date
 
-from fastapi.encoders import jsonable_encoder
-
 from core import browse, tmdb
 from core.config import settings
 from core.discovery_policy import BROWSE_POLICY_VERSION
+from core.fast_json import dumps_bytes, loads as json_loads
 from core.mdblist_discovery import feed_identity
 from core.release_snapshots import ReleaseSnapshots
 
@@ -110,7 +109,7 @@ async def save(key, value):
         return
     # Local cards can include timestamps. Never let a private overlay mutate a
     # pending disk write or a later request, including requests on other workers.
-    public = jsonable_encoder(value)
+    public = json_loads(dumps_bytes(value))
     _memory.set(_mem_key(key), public, TTL)
     await _files.write(key, public)
 
@@ -190,7 +189,7 @@ def save_sections(options, payload):
         and len(shelves) == 4
         and all(isinstance(s, dict) and valid_cards(s.get('results'), 6) for s in shelves)
     ):
-        _memory.set(('sections-only', _mem_key(key)), jsonable_encoder({'sections': shelves, 'notice': None}), TTL)
+        _memory.set(('sections-only', _mem_key(key)), json_loads(dumps_bytes({'sections': shelves, 'notice': None})), TTL)
 
 
 async def stream(db, viewer, options, *, refresh=False):

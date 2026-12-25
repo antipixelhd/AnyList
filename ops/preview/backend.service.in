@@ -7,9 +7,16 @@ Type=simple
 User=@USER@
 Group=@USER@
 WorkingDirectory=/srv/anylist-preview/@BRANCH@/checkout/backend
+Nice=@NICE@
+CPUWeight=@CPU_WEIGHT@
+IOSchedulingClass=best-effort
+IOSchedulingPriority=@IO_PRIORITY@
+Environment=DATABASE_POOL_SIZE=@DB_POOL_SIZE@
+Environment=DATABASE_POOL_OVERFLOW=@DB_POOL_OVERFLOW@
+Environment=API_READ_WORKERS=@API_READ_WORKERS@
 EnvironmentFile=-/etc/anylist-preview/providers.env
 EnvironmentFile=/etc/anylist-preview/@BRANCH@.env
-ExecStart=/srv/anylist-preview/@BRANCH@/.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port @BACKEND_PORT@
+ExecStart=/srv/anylist-preview/@BRANCH@/.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port @BACKEND_PORT@ --loop auto --http auto
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
