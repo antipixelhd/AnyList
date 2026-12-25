@@ -84,8 +84,9 @@ class ScreenDiscoverySettings:
 
 async def screen_discovery_settings(db: AsyncSession, viewer: User | None, *, membership_revision=None) -> ScreenDiscoverySettings:
     if viewer is None:
-        hit, cached_gs = _read_cached_global_settings(db)
-        if hit:
+        from core import read_model_ram
+        if read_model_ram.enabled() and not read_model_ram._in_nested_tx(db):
+            cached_gs = await get_global_settings(db)
             return ScreenDiscoverySettings(
                 allow_guests=bool(cached_gs and cached_gs.enable_logged_out_navigation),
                 show_anime=bool(cached_gs and cached_gs.show_anime),
