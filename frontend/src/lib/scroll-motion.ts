@@ -13,7 +13,7 @@ export function initializeScrollMotion(
   revealClass = "lab-scroll-reveal",
   options: { animateInitial?: boolean; animateVisibleArrivals?: boolean; downwardOnly?: boolean; scaleEntrance?: boolean; once?: boolean; appearedAttribute?: string; prepareBeforeEntry?: boolean; deferHidden?: boolean } = {},
 ) {
-  const scaleTiming = { duration: scaleEntranceDuration, easing: "linear" };
+  const scaleTiming = { id: "browse-scale-entrance", duration: scaleEntranceDuration, easing: "linear" };
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   if (reduced.matches || signal.aborted) return;
   const mobile = matchMedia("(max-width: 650px), (pointer: coarse)");
@@ -109,6 +109,10 @@ export function initializeScrollMotion(
       modules.push(element);
       if ((options.once && appeared.has(element)) || (options.appearedAttribute && element.hasAttribute(options.appearedAttribute))) {
         appeared.add(element);
+        if (options.once) {
+          const idx = modules.indexOf(element);
+          if (idx !== -1) modules.splice(idx, 1);
+        }
         return;
       }
       const bounds = element.getBoundingClientRect();
@@ -278,7 +282,7 @@ export function initializeScrollMotion(
       if (reduced.matches || signal.aborted) return;
       register(false);
       const { top, bottom } = viewport();
-      const visible = modules.filter((element) => {
+      const visible = [...root.querySelectorAll<HTMLElement>(selector)].filter((element) => {
         if (!element.getClientRects().length) return false;
         const bounds = (element.parentElement ?? element).getBoundingClientRect();
         return bounds.top < bottom && bounds.bottom > top;
