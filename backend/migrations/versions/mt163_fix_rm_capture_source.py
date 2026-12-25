@@ -2,7 +2,7 @@
 
 from alembic import op
 
-revision = "mt163_fix_read_model_capture_source"
+revision = "mt163_fix_rm_capture_source"
 down_revision = "mt162_beta_performance_pass"
 branch_labels = None
 depends_on = None
