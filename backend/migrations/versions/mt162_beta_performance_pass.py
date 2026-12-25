@@ -773,11 +773,6 @@ def upgrade() -> None:
             IF TG_OP = 'INSERT' AND TG_ARGV[0] IN ('entity', 'media') THEN
                 RETURN NULL;
             END IF;
-            IF TG_ARGV[0] = 'entity' AND TG_OP = 'UPDATE'
-               AND OLD.kind NOT IN ('movie', 'series', 'person', 'organization')
-               AND NEW.kind NOT IN ('movie', 'series', 'person', 'organization') THEN
-                RETURN NULL;
-            END IF;
             IF TG_OP <> 'INSERT' THEN
                 IF TG_ARGV[1] = 'media_id' THEN
                     old_key := OLD.media_id;

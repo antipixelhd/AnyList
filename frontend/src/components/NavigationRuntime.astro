@@ -564,23 +564,30 @@
       profileTabPosition=undefined;
     });
     let rememberHandle: number | undefined;
+    let rememberUsedIdle = false;
     const cancelScheduledRemember = () => {
       if (rememberHandle === undefined) return;
-      if ('cancelIdleCallback' in window) window.cancelIdleCallback(rememberHandle);
-      else clearTimeout(rememberHandle);
+      const cancelIdle = (globalThis as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+      if (rememberUsedIdle && cancelIdle) cancelIdle(rememberHandle);
+      else window.clearTimeout(rememberHandle);
       rememberHandle = undefined;
+      rememberUsedIdle = false;
     };
     const scheduleRemember = (url: URL, key: string) => {
       cancelScheduledRemember();
       const generation = state.generation;
       const run = () => {
         rememberHandle = undefined;
+        rememberUsedIdle = false;
         if (generation !== state.generation || location.href !== url.href) return;
         if (!state.pages.has(key) || !document.querySelector('[data-contributor-page]')) remember(url, document);
       };
-      if ('requestIdleCallback' in window) {
-        rememberHandle = window.requestIdleCallback(run, { timeout: 1500 });
+      const requestIdle = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      if (requestIdle) {
+        rememberUsedIdle = true;
+        rememberHandle = requestIdle(run, { timeout: 1500 });
       } else {
+        rememberUsedIdle = false;
         rememberHandle = window.setTimeout(run, 150);
       }
     };

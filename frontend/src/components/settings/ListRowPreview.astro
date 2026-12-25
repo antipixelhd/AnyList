@@ -54,8 +54,8 @@ const gameEntries = sortRows([
       <span class="settings-list-preview-count" data-preview-count hidden={!showCounts}>2</span>
     </div>
     <div class="settings-list-preview-tabs" data-preview-mode-tabs hidden={!showScreen || !showGames} role="tablist" aria-label="Preview list type">
-      <button type="button" role="tab" data-preview-tab="screen" aria-selected={String(initialMode === 'screen')}>Movies &amp; Series</button>
-      <button type="button" role="tab" data-preview-tab="games" aria-selected={String(initialMode === 'games')}>Games</button>
+      <button type="button" role="tab" data-preview-tab="screen" aria-selected={initialMode === 'screen' ? 'true' : 'false'}>Movies &amp; Series</button>
+      <button type="button" role="tab" data-preview-tab="games" aria-selected={initialMode === 'games' ? 'true' : 'false'}>Games</button>
     </div>
   </div>
 
