@@ -227,7 +227,8 @@ def project_series(entry, media, episodes, today, owner, *, latest_activity=None
     episode_dates = [(row.season_number, row.release_date, row.id, bool(row.imported)) for row in episodes]
     entry['currently_airing'], entry['next_release_date'] = season_releases.current_airing_details(
         {**data, 'status': data.get('status') or media.status}, episode_dates, release=release)
-    entry['next_release_at'] = release.air_at(entry['next_release_date'])
+    next_air_at = release.air_at(entry['next_release_date'])
+    entry['next_release_at'] = next_air_at.isoformat() if next_air_at else None
     released = sorted(released_episodes(episodes, release), key=lambda row: (row.season_number or 0, row.episode_number or 0))
     watched = {row.id for row in released if row.watched}
     entry['availability_dot'], entry['availability_reason'] = season_releases.availability_dot(

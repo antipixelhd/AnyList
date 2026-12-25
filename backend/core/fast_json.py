@@ -90,7 +90,6 @@ class FastJSONRoute(APIRoute):
         if model_type is not None and not direct_model:
             return super().get_route_handler()
 
-        default_handler = super().get_route_handler() if model_type is not None else None
         by_alias = self.response_model_by_alias
 
         async def app(request: Request) -> Response:

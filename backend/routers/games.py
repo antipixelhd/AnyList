@@ -20,7 +20,6 @@ from core.catalogue import IdentityConflict
 from db import get_db
 from dependencies import get_current_user, get_current_user_or_api_key, get_optional_user_or_api_key, require_admin
 from models import User
-from models.profile import UserProfileData
 from models.catalogue import CatalogueEntity
 from models.games import GameAchievement, GameAchievementUnlock, GameChildState, GameEntry, GameFavorite
 from schemas_games import (AchievementOut, AchievementPage, ChildPatch, FavoritePatch, GameBannerArtworkId,

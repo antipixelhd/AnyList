@@ -58,7 +58,7 @@ async def detail_seasons(
         season['episodes'] = [{
             'id': episode.id, 'episode_number': episode.episode_number,
             'title': episode.title, 'air_date': episode.release_date, 'runtime': episode.runtime,
-            'air_at': release.air_at(episode.release_date),
+            'air_at': air_at.isoformat() if (air_at := release.air_at(episode.release_date)) else None,
             'image': episode.poster_path or (episode.tmdb_data or {}).get('still_path'),
             'watched': episode.id in watched, 'released': episode.id in released_ids,
         } for episode in season_episodes]

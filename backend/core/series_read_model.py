@@ -162,8 +162,9 @@ async def seasons(db, media, viewer, *, include_episodes, background_tasks=None,
         episodes = []
         for row in visible.get(summary.get('season_number'), ()):
             air_date = row['air_date']
+            air_at = release.air_at(air_date)
             episodes.append({field: row[field] for field in ('id', 'episode_number', 'title', 'air_date', 'runtime', 'image')}
-                | {'air_at': release.air_at(air_date), 'watched': row['id'] in watched,
+                | {'air_at': air_at.isoformat() if air_at else None, 'watched': row['id'] in watched,
                    'released': release.is_released(air_date, row['imported'])})
         complete = include_episodes and metadata.get('tracking_catalogue_refreshed_at')
         result.append({**summary, 'episodes': episodes,

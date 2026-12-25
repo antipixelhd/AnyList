@@ -28,7 +28,8 @@ async def series_airing(db, media, status, schedule_fields=None, *, release_rows
     airing, episode = current_airing_episode({**metadata, 'status': 'Returning Series'}, episodes,
         release=release, released_counts=release_rows.released_counts)
     if episode:
-        return {**episode, 'air_at': release.air_at(episode['air_date'])}
+        air_at = release.air_at(episode['air_date'])
+        return {**episode, 'air_at': air_at.isoformat() if air_at else None}
     return {} if airing or status == 'airing' else None
 
 

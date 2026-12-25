@@ -8,13 +8,11 @@ from core.contributor_browse import StaffJob
 from core import settings_store, season_releases, tracking_projection
 import base64
 import binascii
-import json
 import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, Response
-from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, delete, or_, func, case
