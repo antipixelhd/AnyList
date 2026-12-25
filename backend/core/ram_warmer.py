@@ -36,19 +36,43 @@ _MAX_TRACKED_TOUCHES = 4096
 _BATCH_SIZE = 25
 _BATCH_YIELD_SECONDS = 0.05
 
-# Strict priority order for PostgreSQL buffer prewarming. Smallest high-leverage
-# search indexes come first; the ~404 MB catalogue_title_search heap is warmed
-# only when shared_buffers has generous headroom.
+# Data-driven 3-tier priority order for PostgreSQL buffer prewarming (derived
+# from live pg_stat_user_indexes / pg_stat_user_tables scan frequency vs size):
+#   Tier 1 (~115 MB): Per-kind title search GINs, read-model metadata/triggers,
+#     legacy media table, contributor witness work table, user stats & tracking.
+#   Tier 2 (~535 MB): Highest-scan B-trees (catalogue_entities_pkey 14B+ scans,
+#     canonical person index 3.5B+ scans, identity lookup indexes, rank pkey).
+#   Tier 3 (filled as budget allows): Compact title & contributor search heaps.
 _PG_PREWARM_PRIORITY: tuple[str, ...] = (
+    # Tier 1: ultra-high-leverage compact indexes & core tables
     "ix_cts_movie_pairs",
     "ix_cts_series_pairs",
     "ix_cts_game_pairs",
     "read_model_documents_pkey",
     "read_model_documents",
-    "catalogue_contributor_search",
+    "read_model_source_revisions_pkey",
+    "read_model_source_revisions",
+    "read_model_document_dependencies_pkey",
+    "read_model_document_dependencies",
+    "media",
+    "contributor_search_work_pkey",
+    "contributor_search_work",
+    "catalogue_contributor_evidence",
     "user_stats_snapshots",
     "tracked_entries",
+    # Tier 2: hottest B-tree indexes by live scan count
+    "catalogue_entities_pkey",
+    "ix_catalogue_entities_canonical_person_id",
+    "contributor_rank_pkey",
+    "game_list_facts",
+    "ix_catalogue_identity_entity",
+    "ix_catalogue_contributor_root",
+    "catalogue_contributor_search_pkey",
+    "uq_catalogue_identity_reference",
+    # Tier 3: large search heaps (prewarmed when shared_buffers has headroom)
     "catalogue_title_search",
+    "catalogue_contributor_search",
+    "contributor_rank",
 )
 
 
@@ -111,6 +135,7 @@ _last_run_status: dict[str, Any] = {
     "pg_prewarm_budget_mb": None,
     "pg_prewarmed_relations": [],
     "pg_prewarmed_mb": 0.0,
+    "disk_snapshots_warmed": 0,
     "read_models_warmed": 0,
     "stats_overviews_warmed": 0,
     "stopped_early_for_budget": False,
@@ -165,8 +190,8 @@ async def run_pg_prewarm(db) -> tuple[int | None, int, list[dict[str, Any]], flo
     if not shared_buffers_mb:
         return None, 0, [], 0.0
 
-    # Never prewarm more than 40% of PostgreSQL shared_buffers (capped at 2 GiB).
-    prewarm_budget_mb = min(int(shared_buffers_mb * 0.40), 2048)
+    # Never prewarm more than 55% of PostgreSQL shared_buffers (capped at 3 GiB).
+    prewarm_budget_mb = min(int(shared_buffers_mb * 0.55), 3072)
     has_ext = await db.scalar(text("SELECT 1 FROM pg_extension WHERE extname = 'pg_prewarm'"))
     if not has_ext or prewarm_budget_mb < 16:
         return shared_buffers_mb, prewarm_budget_mb, [], 0.0
@@ -342,9 +367,19 @@ async def warm_once(factory=AsyncSessionLocal) -> dict[str, Any]:
     pg_prewarm_budget = 0
     pg_warmed: list[dict[str, Any]] = []
     pg_warmed_mb = 0.0
+    disk_warmed = 0
     docs_warmed = 0
     stats_warmed = 0
     stopped_early = False
+
+    # Pre-load fresh disk Browse & chronological snapshots into RAM immediately.
+    try:
+        from core import browse_snapshot_cache, chronological_discovery
+
+        disk_warmed += await browse_snapshot_cache.warm_from_disk()
+        disk_warmed += await chronological_discovery.warm_from_disk()
+    except Exception:
+        log.debug("Disk snapshot warm skipped", exc_info=True)
 
     async with factory() as db:
         if cfg.pg_prewarm_enabled:
@@ -424,14 +459,15 @@ async def warm_once(factory=AsyncSessionLocal) -> dict[str, Any]:
         "pg_prewarm_budget_mb": pg_prewarm_budget,
         "pg_prewarmed_relations": pg_warmed,
         "pg_prewarmed_mb": pg_warmed_mb,
+        "disk_snapshots_warmed": disk_warmed,
         "read_models_warmed": docs_warmed,
         "stats_overviews_warmed": stats_warmed,
         "stopped_early_for_budget": stopped_early,
     })
     msg = (
         f"ANYLIST_RAM_WARMER completed ms={elapsed_ms:.1f} "
-        f"pg_prewarm_mb={pg_warmed_mb:.2f} read_models={docs_warmed} "
-        f"stats={stats_warmed} stopped_early={stopped_early}"
+        f"pg_prewarm_mb={pg_warmed_mb:.2f} disk_snapshots={disk_warmed} "
+        f"read_models={docs_warmed} stats={stats_warmed} stopped_early={stopped_early}"
     )
     print(msg, flush=True)
     log.info(msg)

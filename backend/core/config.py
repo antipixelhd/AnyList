@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     anylist_ram_wiggle_ratio: float = Field(default=1.20, ge=1.0, le=2.0)
     anylist_ram_warn_ratio: float = Field(default=0.85, ge=0.5, le=1.0)
     anylist_ram_warmer_enabled: Optional[bool] = None
+    anylist_rebuild_debounce_seconds: Optional[float] = Field(default=None, ge=0.0, le=30.0)
     postgres_ram_budget_mb: int = Field(default=0, ge=0, le=65536)
     local_igdb_available: bool = False
     local_screen_search_enabled: bool = False

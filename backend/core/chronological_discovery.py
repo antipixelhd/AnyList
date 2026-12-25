@@ -26,6 +26,15 @@ MAX_SELECTIONS = 8
 _snapshots = ReleaseSnapshots(lambda: settings.data_dir / 'release-selections')
 
 
+async def warm_from_disk(*, limit: int = 64) -> int:
+    """Pre-load fresh 180-day chronological release selections from disk into RAM."""
+    warmed = 0
+    for digest_key, payload, remaining in await _snapshots.load_all_fresh(limit=limit):
+        _cache.set(digest_key, payload, min(FRESH_SECONDS, remaining))
+        warmed += 1
+    return warmed
+
+
 def selection_identity(media_type, filters, lower, upper, show_anime, term):
     # Shelf and View all spell defaults differently; they must share the same
     # public continuation rather than acquire the complete window twice.
@@ -289,7 +298,8 @@ async def page(media_type, key, filters, *, offset=0, show_anime=True, size=24, 
     elif upcoming:
         lower = max(lower or '', (date.today() + timedelta(days=1)).isoformat())
     cache_key = selection_identity(media_type, filters, lower, upper, show_anime, term)
-    selected = _cache.get(cache_key)
+    mem_key = _snapshots.digest(cache_key)
+    selected = _cache.get(mem_key)
     stale = None
     if selected is None:
         saved = await _snapshots.read(cache_key)
@@ -297,7 +307,7 @@ async def page(media_type, key, filters, *, offset=0, show_anime=True, size=24, 
             result, age = saved
             if age < FRESH_SECONDS:
                 selected = result
-                _cache.set(cache_key, result, FRESH_SECONDS - age)
+                _cache.set(mem_key, result, FRESH_SECONDS - age)
             elif cached_only:
                 selected = result
             elif preview:
@@ -322,7 +332,7 @@ async def page(media_type, key, filters, *, offset=0, show_anime=True, size=24, 
                     async with asyncio.timeout(90):
                         result = await _selection(media_type, key, filters, lower, upper, show_anime, term,
                             publish=publish)
-                        _cache.set(cache_key, result, 15 if result.get('incomplete') else FRESH_SECONDS)
+                        _cache.set(mem_key, result, 15 if result.get('incomplete') else FRESH_SECONDS)
                         if entry[4] and not result.get('incomplete'):
                             await _snapshots.write(cache_key, result)
                         return result

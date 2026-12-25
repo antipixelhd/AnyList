@@ -101,9 +101,10 @@ def compute_postgres_ram_plan(
     else:
         wal_buffers_mb = 4
 
-    # Keep pg_prewarm bounded to <= 40% of shared_buffers (capped at 2 GiB) so
-    # prewarming search/read-model indexes never crowds out active queries.
-    prewarm_budget_mb = min(int(shared_buffers_mb * 0.40), 2048)
+    # Keep pg_prewarm bounded to <= 55% of shared_buffers (capped at 3 GiB) so
+    # all ultra-hot B-tree/GIN indexes + core search tables stay locked in RAM
+    # while leaving >= 45% headroom for active query buffers.
+    prewarm_budget_mb = min(int(shared_buffers_mb * 0.55), 3072)
 
     return PostgresRamPlan(
         budget_mb=budget,

@@ -299,8 +299,9 @@ async def get_cache_stats(
     db: AsyncSession = Depends(get_db, scope="function"),
     _: User = Depends(require_admin),
 ):
-    from core import ram_warmer
+    from core import ram_warmer, read_model_ram
     from core.ram_budget import budget_manager
+    from core.rebuild_coalescer import coalescer
     from models.image_cache import ImageCache
     total_size = (await db.execute(select(func.sum(ImageCache.file_size)))).scalar() or 0
     count = (await db.execute(select(func.count(ImageCache.id)))).scalar() or 0
@@ -311,6 +312,8 @@ async def get_cache_stats(
         "limit_gb": gs.image_cache_limit_gb if gs else None,
         "ram_budget": budget_manager.snapshot(),
         "ram_warmer": ram_warmer.status(),
+        "read_model_listener": read_model_ram.listener_status(),
+        "rebuild_coalescer": coalescer.stats(),
     }
 
 
@@ -319,11 +322,14 @@ async def get_ram_budget_stats(
     _: User = Depends(require_admin),
 ):
     """Inspect variable RAM budget allocations, utilization, hit rates, and soft warnings."""
-    from core import ram_warmer
+    from core import ram_warmer, read_model_ram
     from core.ram_budget import budget_manager
+    from core.rebuild_coalescer import coalescer
     return {
         "ram_budget": budget_manager.snapshot(),
         "ram_warmer": ram_warmer.status(),
+        "read_model_listener": read_model_ram.listener_status(),
+        "rebuild_coalescer": coalescer.stats(),
     }
 
 

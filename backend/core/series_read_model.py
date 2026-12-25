@@ -97,21 +97,76 @@ async def _build_seasons(engine, show_id, seasons):
 
 async def prepared_seasons(db, media, version):
     """Use the same SQL snapshot for the parent binding and each independently current season."""
+    from core import read_model_ram
+
     numbers = _season_numbers((media.tmdb_data or {}).get('seasons', []))
-    manifest = current_document(series_release_index.key(media.id)).subquery('release_index')
-    query = select(manifest.c.payload).where(select(Media.id).where(
+    manifest_key = series_release_index.key(media.id)
+
+    # Zero-TOAST RAM fast path when LISTEN push-invalidation is live for this scope.
+    if read_model_ram.enabled():
+        push_manifest = read_model_ram.get_push_fresh_document(
+            db, manifest_key.namespace, manifest_key.identity, manifest_key.variant, manifest_key.schema_version,
+        )
+        if push_manifest is not None and not push_manifest[2]:
+            m_payload = push_manifest[0]
+            show_id = m_payload.get('show')
+            season_rows: dict[int, list] = {}
+            all_warm = not numbers or show_id is None
+            if numbers and show_id is not None:
+                all_warm = True
+                for num in numbers:
+                    s_hit = read_model_ram.get_push_fresh_document(db, _SEASON_NAMESPACE, str(show_id), str(num), _VERSION)
+                    if s_hit is None or s_hit[2]:
+                        all_warm = False
+                        break
+                    season_rows[num] = s_hit[0]['episodes']
+            if all_warm:
+                # Confirm parent Media xmin still matches this request's snapshot.
+                still_current = await db.scalar(select(Media.id).where(Media.id == media.id, PARENT_VERSION == version))
+                if still_current is not None:
+                    return m_payload, season_rows, True
+                return None
+
+    manifest = current_document(manifest_key).subquery('release_index')
+    query = select(manifest.c.payload, manifest.c.revision).where(select(Media.id).where(
         Media.id == media.id, PARENT_VERSION == version).exists())
     if not numbers:
-        payload = await db.scalar(query)
-        return (payload, {}, True) if payload is not None else None
+        row = (await db.execute(query)).one_or_none()
+        if row is not None:
+            payload, m_rev = row
+            if read_model_ram.enabled():
+                read_model_ram.put_document(
+                    db, manifest_key.namespace, manifest_key.identity, manifest_key.variant, manifest_key.schema_version,
+                    payload=payload, revision=m_rev, stale=False,
+                )
+            return payload, {}, True
+        return None
     seasons = current_variants_lateral(_SEASON_NAMESPACE, "(release_index.payload ->> 'show')", _VERSION, map(str, numbers))
-    episodes = (select(func.jsonb_object_agg(seasons.c.variant, seasons.c.payload['episodes']).label('payloads'))
-                .select_from(seasons).lateral())
+    episodes = (select(
+        func.jsonb_object_agg(seasons.c.variant, seasons.c.payload['episodes']).label('payloads'),
+        func.jsonb_object_agg(seasons.c.variant, seasons.c.revision).label('revisions'),
+    ).select_from(seasons).lateral())
     # Keep one release payload on the wire even for series with many seasons.
-    row = (await db.execute(query.select_from(manifest.join(episodes, true())).add_columns(episodes.c.payloads))).one_or_none()
+    row = (await db.execute(
+        query.select_from(manifest.join(episodes, true())).add_columns(episodes.c.payloads, episodes.c.revisions)
+    )).one_or_none()
     if row is not None:
-        payload, current = row
+        payload, m_rev, current, rev_map = row
         season_rows = {int(number): rows for number, rows in (current or {}).items()}
+        if read_model_ram.enabled():
+            read_model_ram.put_document(
+                db, manifest_key.namespace, manifest_key.identity, manifest_key.variant, manifest_key.schema_version,
+                payload=payload, revision=m_rev, stale=False,
+            )
+            show_id = payload.get('show')
+            if show_id is not None and rev_map:
+                for number, ep_rows in season_rows.items():
+                    s_rev = rev_map.get(str(number))
+                    if s_rev is not None:
+                        read_model_ram.put_document(
+                            db, _SEASON_NAMESPACE, str(show_id), str(number), _VERSION,
+                            payload={'episodes': ep_rows}, revision=int(s_rev), stale=False,
+                        )
         return payload, season_rows, payload['show'] is None or season_rows.keys() == numbers
     return None
 

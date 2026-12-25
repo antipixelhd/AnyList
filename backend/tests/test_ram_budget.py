@@ -39,7 +39,7 @@ class TestPostgresRamTuning(unittest.TestCase):
         self.assertEqual(ten_gb.maintenance_work_mem_mb, 640)
         self.assertEqual(ten_gb.work_mem_mb, 32)
         self.assertEqual(ten_gb.wal_buffers_mb, 16)
-        self.assertEqual(ten_gb.prewarm_budget_mb, 1024)
+        self.assertEqual(ten_gb.prewarm_budget_mb, 1408)
 
         huge = postgres_ram_tuning.compute_postgres_ram_plan(65536, max_connections=100)
         self.assertLessEqual(huge.shared_buffers_mb, 8192)
@@ -170,6 +170,71 @@ class TestWarmerHelpers(unittest.TestCase):
         self.assertLessEqual(tracker.size(), 20)
         tracker.decay(0.5)
         self.assertGreater(tracker.size(), 0)
+
+
+class TestPushInvalidationAndCoalescer(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self._orig_budget = ram_budget.budget_manager.budget_mb
+        ram_budget.budget_manager.reconfigure(budget_mb=512)
+        read_model_ram.clear()
+
+    async def asyncTearDown(self):
+        ram_budget.budget_manager.reconfigure(budget_mb=self._orig_budget)
+        read_model_ram.clear()
+        from core.rebuild_coalescer import coalescer
+        coalescer.reset()
+
+    async def test_push_listener_enables_zero_sql_and_invalidates_exact_and_wildcard(self):
+        class FakeBind:
+            url = type("U", (), {"drivername": "postgresql+asyncpg", "host": "127.0.0.1", "port": 5432, "database": "unit"})()
+
+        class FakeDB:
+            bind = FakeBind()
+
+        db = FakeDB()
+        scope = read_model_ram.db_scope(db)
+        read_model_ram.mark_listener_connected(scope)
+        try:
+            read_model_ram.put_document(db, "movie_detail", "10", "original", 3, payload={"t": "A"}, revision=1)
+            read_model_ram.put_document(db, "movie_detail", "11", "original", 3, payload={"t": "B"}, revision=1)
+            hit = read_model_ram.get_push_fresh_document(db, "movie_detail", "10", "original", 3)
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit[0]["t"], "A")
+
+            # Exact push invalidation evicts only key 10, leaving key 11 warm.
+            read_model_ram.apply_invalidation_payload(scope, "movie_detail|10|original|3")
+            self.assertIsNone(read_model_ram.get_push_fresh_document(db, "movie_detail", "10", "original", 3))
+            self.assertIsNotNone(read_model_ram.get_push_fresh_document(db, "movie_detail", "11", "original", 3))
+
+            # Wildcard invalidation clears everything.
+            read_model_ram.apply_invalidation_payload(scope, "*")
+            self.assertIsNone(read_model_ram.get_push_fresh_document(db, "movie_detail", "11", "original", 3))
+        finally:
+            read_model_ram.mark_listener_disconnected(scope)
+
+    async def test_rebuild_coalescer_merges_bursts_and_preserves_trailing_edge(self):
+        import asyncio
+        from core.rebuild_coalescer import RebuildCoalescer
+
+        c = RebuildCoalescer()
+        runs = []
+
+        async def work(tag):
+            runs.append(tag)
+            await asyncio.sleep(0.03)
+
+        # 5 rapid bursts collapse into 1 execution with the latest runner.
+        for i in range(5):
+            c.schedule("profile_list", 42, lambda i=i: work(f"burst-{i}"), delay=0.04)
+        await asyncio.sleep(0.06)
+        # While burst-4 is running, a new write arrives -> triggers exactly 1 trailing rerun.
+        c.schedule("profile_list", 42, lambda: work("trailing"), delay=0.04)
+        await asyncio.sleep(0.12)
+        self.assertEqual(runs, ["burst-4", "trailing"])
+        stats = c.stats()
+        self.assertEqual(stats["executed"], 2)
+        self.assertEqual(stats["trailing_reruns"], 1)
+        self.assertGreaterEqual(stats["coalesced"], 5)
 
 
 if __name__ == "__main__":

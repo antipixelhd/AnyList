@@ -261,6 +261,16 @@ async def read_current_variants(db: AsyncSession, namespace: str, identity: str,
     if not variant_tuple:
         return {}
     if read_model_ram.enabled():
+        push_docs: dict[str, Document] = {}
+        for v in variant_tuple:
+            push_hit = read_model_ram.get_push_fresh_document(db, namespace, identity, v, schema_version)
+            if push_hit is not None:
+                payload, revision, stale = push_hit
+                if not stale:
+                    push_docs[v] = Document(payload, revision, stale)
+        if len(push_docs) == len(variant_tuple):
+            return push_docs
+
         cached_map = {}
         for v in variant_tuple:
             entry = read_model_ram.get_document_entry(db, namespace, identity, v, schema_version)

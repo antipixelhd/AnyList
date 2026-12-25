@@ -165,7 +165,14 @@ async def lifespan(app: FastAPI):
     try:
         slot = os.getenv("ANYLIST_SLOT")
         if app.state.role != ApiRole.PRIMARY:
-            yield
+            from core import read_model_ram
+            inval_task = asyncio.create_task(read_model_ram.listen_loop()) if read_model_ram.enabled() else None
+            try:
+                yield
+            finally:
+                if inval_task is not None:
+                    inval_task.cancel()
+                    await asyncio.gather(inval_task, return_exceptions=True)
         elif slot:
             if slot not in ("blue", "green") or (CONTROL / "active").read_text().strip() not in ("blue", "green"):
                 raise RuntimeError("Invalid production slot configuration")

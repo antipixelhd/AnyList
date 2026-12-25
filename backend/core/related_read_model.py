@@ -35,6 +35,11 @@ def current(game, identity):
 
 
 def schedule(background, engine, identity, *, game=False):
+    from core.rebuild_coalescer import coalescer, debounce_seconds
+
+    if debounce_seconds() > 0:
+        coalescer.schedule('related_detail', (id(engine), identity, bool(game)), lambda: _run_build(engine, identity, game))
+        return
     background.add_task(_run_build, engine, identity, game)
 
 

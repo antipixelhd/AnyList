@@ -87,16 +87,21 @@ _provider_files = ReleaseSnapshots(
     lambda: settings.data_dir / 'browse-provider-facets', accept=_valid_providers, max_age=PROVIDER_TTL)
 
 
+def _mem_key(key):
+    return ReleaseSnapshots.digest(key)
+
+
 async def read_saved(key):
     if key is None:
         return None
-    value = _memory.get(key)
+    mkey = _mem_key(key)
+    value = _memory.get(mkey)
     if value is not None:
         return value
     saved = await _files.read(key)
     if saved:
         value, age = saved
-        _memory.set(key, value, TTL - age)
+        _memory.set(mkey, value, TTL - age)
         return value
 
 
@@ -106,7 +111,7 @@ async def save(key, value):
     # Local cards can include timestamps. Never let a private overlay mutate a
     # pending disk write or a later request, including requests on other workers.
     public = jsonable_encoder(value)
-    _memory.set(key, public, TTL)
+    _memory.set(_mem_key(key), public, TTL)
     await _files.write(key, public)
 
 
@@ -114,13 +119,14 @@ async def provider_options(media_type, region, key):
     if not key:
         return [], 'A TMDB key is needed to load streaming services.'
     cache_key = ('providers-v1', media_type, region)
-    cached = _provider_memory.get(cache_key)
+    mkey = _mem_key(cache_key)
+    cached = _provider_memory.get(mkey)
     if cached is not None:
         return cached, None
     saved = await _provider_files.read(cache_key)
     if saved:
         items, age = saved
-        _provider_memory.set(cache_key, items, PROVIDER_TTL - age)
+        _provider_memory.set(mkey, items, PROVIDER_TTL - age)
         return items, None
     try:
         kind = 'movie' if media_type == 'movie' else 'tv'
@@ -128,11 +134,23 @@ async def provider_options(media_type, region, key):
                                headers=tmdb.get_headers(key), params={'watch_region': region})
         items = [{'id': p['provider_id'], 'name': p['provider_name']} for p in data.get('results', [])]
         if items:
-            _provider_memory.set(cache_key, items, PROVIDER_TTL)
+            _provider_memory.set(mkey, items, PROVIDER_TTL)
             await _provider_files.write(cache_key, items)
         return items, None
     except Exception:
         return [], 'Streaming services are temporarily unavailable.'
+
+
+async def warm_from_disk(*, limit: int = 64) -> int:
+    """Pre-load fresh Browse & watch-provider disk snapshots into RAM on boot."""
+    warmed = 0
+    for digest_key, payload, remaining in await _files.load_all_fresh(limit=limit):
+        _memory.set(digest_key, payload, remaining)
+        warmed += 1
+    for digest_key, items, remaining in await _provider_files.load_all_fresh(limit=limit):
+        _provider_memory.set(digest_key, items, remaining)
+        warmed += 1
+    return warmed
 
 
 async def facets(db, media_type, region, providers, genres=()):
@@ -153,7 +171,7 @@ async def read_sections(db, viewer, options):
         await attach_contributor_editor_context(db, viewer, rows, include_background=True)
         return {'sections': cached['sections'], 'notice': None}
     if key is not None:
-        sections_only = _memory.get(('sections-only', key))
+        sections_only = _memory.get(('sections-only', _mem_key(key)))
         if sections_only is not None:
             rows = [row for shelf in sections_only['sections'] for row in shelf['results']]
             await attach_contributor_editor_context(db, viewer, rows, include_background=True)
@@ -172,7 +190,7 @@ def save_sections(options, payload):
         and len(shelves) == 4
         and all(isinstance(s, dict) and valid_cards(s.get('results'), 6) for s in shelves)
     ):
-        _memory.set(('sections-only', key), jsonable_encoder({'sections': shelves, 'notice': None}), TTL)
+        _memory.set(('sections-only', _mem_key(key)), jsonable_encoder({'sections': shelves, 'notice': None}), TTL)
 
 
 async def stream(db, viewer, options, *, refresh=False):

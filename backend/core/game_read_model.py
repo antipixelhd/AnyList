@@ -151,8 +151,8 @@ def key(work_id):
     return DocumentKey('game_detail', str(work_id), 'original', 2)
 
 
-@lru_cache(maxsize=16)
-def overview_query(include_viewer, include_quote, include_related, local_igdb=False):
+@lru_cache(maxsize=32)
+def overview_query(include_viewer, include_quote, include_related, local_igdb=False, meta_only=False):
     from core import game_activity, game_tracking
     from core.game_imdb_enrichment import CREDIT_OBSERVATION
     from core.game_imdb_bindings import DISPLAY_BINDING_FIELDS
@@ -170,7 +170,8 @@ def overview_query(include_viewer, include_quote, include_related, local_igdb=Fa
         CatalogueIdentity.entity_id == CatalogueEntity.id).correlate(CatalogueEntity).scalar_subquery()
     key_ = key(0)
     document = current_variants_lateral(key_.namespace, 'CAST(catalogue_entities.id AS text)', key_.schema_version, (key_.variant,))
-    query = (select(CatalogueEntity, bindings, document.c.payload, document.c.revision)
+    doc_payload_col = literal(None, type_=JSONB).label('payload') if meta_only else document.c.payload
+    query = (select(CatalogueEntity, bindings, doc_payload_col, document.c.revision)
         .select_from(CatalogueEntity).outerjoin(document, CatalogueEntity.kind == 'game')
         .where(CatalogueEntity.id == work_id))
     if include_viewer:
@@ -198,9 +199,12 @@ def overview_query(include_viewer, include_quote, include_related, local_igdb=Fa
         related = current_variants_lateral(related_key.namespace, 'CAST(catalogue_entities.id AS text)',
                                            related_key.schema_version, (related_key.variant,))
         show_anime = select(GlobalSettings.show_anime).where(GlobalSettings.id == 1).scalar_subquery()
-        query = query.add_columns(related.c.payload.label('overview_related'),
-            case((related.c.payload.is_not(None), show_anime)).label('overview_show_anime')).outerjoin(
-            related, document.c.revision.is_not(None))
+        rel_payload_col = literal(None, type_=JSONB).label('overview_related') if meta_only else related.c.payload.label('overview_related')
+        query = query.add_columns(
+            rel_payload_col,
+            related.c.revision.label('overview_related_revision'),
+            case((related.c.revision.is_not(None), show_anime)).label('overview_show_anime'),
+        ).outerjoin(related, document.c.revision.is_not(None))
     return query
 
 
@@ -328,12 +332,28 @@ async def unpack_attached_overview(db, values, names, viewer_id: int, *, include
 
 
 async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include_related=False):
-    from core import game_activity, game_offers, game_tracking
+    from core import game_activity, game_offers, game_tracking, ram_warmer, read_model_ram, related_read_model
     from core.game_metadata import native_id
     from core.local_authority import is_local
 
     local_igdb = is_local('igdb')
-    query = overview_query(viewer_id is not None, quote_region is not None, include_related, local_igdb)
+    doc_key = key(work_id)
+    rel_key = related_read_model.document_key(True, work_id) if include_related else None
+    use_ram = read_model_ram.enabled()
+    cached_doc = (
+        read_model_ram.get_document_entry(db, doc_key.namespace, doc_key.identity, doc_key.variant, doc_key.schema_version)
+        if use_ram else None
+    )
+    cached_rel = (
+        read_model_ram.get_document_entry(db, rel_key.namespace, rel_key.identity, rel_key.variant, rel_key.schema_version)
+        if (use_ram and rel_key is not None) else None
+    )
+    # Skip transferring large game_detail/game_related JSONB payloads when warm in RAM.
+    meta_only = bool(cached_doc is not None and (not include_related or cached_rel is not None))
+    if use_ram:
+        ram_warmer.record_touch('read_model', f'{doc_key.namespace}:{doc_key.identity}:{doc_key.variant}:{doc_key.schema_version}')
+
+    query = overview_query(viewer_id is not None, quote_region is not None, include_related, local_igdb, meta_only=meta_only)
     clock = utcnow()
     params = {'overview_work_id': work_id, 'overview_viewer_id': viewer_id,
         'overview_quote_region': quote_region,
@@ -344,6 +364,36 @@ async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include
     if row is None:
         return OverviewInputs()
     work, bindings, payload, revision = row[:4]
+    related_payload = row.overview_related if include_related else None
+    related_rev = row.overview_related_revision if include_related else None
+
+    if meta_only:
+        if revision is not None:
+            if cached_doc is not None and int(cached_doc['revision']) == int(revision):
+                payload = cached_doc['payload']
+            else:
+                fresh = await read_document(db, doc_key, allow_stale=False)
+                if fresh is not None:
+                    payload, revision = fresh.payload, fresh.revision
+        if include_related and related_rev is not None:
+            if cached_rel is not None and int(cached_rel['revision']) == int(related_rev):
+                related_payload = cached_rel['payload']
+            else:
+                fresh_rel = await read_document(db, rel_key, allow_stale=False)
+                if fresh_rel is not None:
+                    related_payload = fresh_rel.payload
+    elif use_ram:
+        if payload is not None and revision is not None:
+            read_model_ram.put_document(
+                db, doc_key.namespace, doc_key.identity, doc_key.variant, doc_key.schema_version,
+                payload=payload, revision=revision, stale=False,
+            )
+        if include_related and related_payload is not None and related_rev is not None:
+            read_model_ram.put_document(
+                db, rel_key.namespace, rel_key.identity, rel_key.variant, rel_key.schema_version,
+                payload=related_payload, revision=related_rev, stale=False,
+            )
+
     identities = [ProviderIdentity(*identity) for identity in bindings or ()]
     viewer_state = None
     friends = None
@@ -361,7 +411,7 @@ async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include
         editions = {'editions': row.overview_editions, 'status': {'state': 'ready'}}
     return OverviewInputs(work, identities, (
         Document(payload, revision, False) if payload is not None else None), viewer_state, quote, friends,
-        row.overview_related if include_related else None, bool(row.overview_show_anime) if include_related else None,
+        related_payload if include_related else None, bool(row.overview_show_anime) if include_related else None,
         editions, row.overview_imdb_dataset,
         row.overview_job_headers if payload is not None else None,
         bool(row.overview_has_shared_credit) if payload is not None else False)
@@ -389,6 +439,11 @@ async def check_with_related_cards(db, work_id, document):
 
 
 def schedule(background, engine, work_id):
+    from core.rebuild_coalescer import coalescer, debounce_seconds
+
+    if debounce_seconds() > 0:
+        coalescer.schedule('game_detail', (id(engine), work_id), lambda: _run_build(engine, work_id))
+        return
     background.add_task(_run_build, engine, work_id)
 
 

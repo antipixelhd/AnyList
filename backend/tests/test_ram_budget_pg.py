@@ -40,6 +40,7 @@ class TestRamBudgetPostgreSQL(unittest.IsolatedAsyncioTestCase):
                     "mt108_read_model_foundation",
                     "mt147_read_model_push_invalidation",
                     "mt150_read_model_field_scopes",
+                    "mt164_rm_ram_notify",
                 )
                 for name in (names if direction == "upgrade" else reversed(names)):
                     migration = importlib.import_module("migrations.versions." + name)
@@ -140,6 +141,63 @@ class TestRamBudgetPostgreSQL(unittest.IsolatedAsyncioTestCase):
             entry = read_model_ram.get_document_entry(db, key.namespace, key.identity, key.variant, key.schema_version)
             self.assertIsNotNone(entry)
             self.assertEqual(entry["payload"]["title"], "Warmed Movie")
+
+
+    async def test_mt164_notify_trigger_drives_zero_sql_push_invalidation(self):
+        import asyncio
+
+        key = read_models.DocumentKey("movie_detail", str(self.media_id), "original", 3)
+        source = read_models.Source("media", self.media_id)
+        async with self.Session.begin() as db:
+            revs = await read_models.observe_sources(db, [source])
+            await read_models.publish(db, key, revs, {"title": "Push V1", "pad": "a" * 1000})
+
+        scope = read_model_ram.scope_from_url(self.engine.url)
+        received = asyncio.Event()
+        async with self.engine.connect() as listen_conn:
+            listen_conn = await listen_conn.execution_options(isolation_level="AUTOCOMMIT")
+            raw = await listen_conn.get_raw_connection()
+            driver_conn = raw.driver_connection
+
+            def _on_notify(_c, _pid, _ch, payload):
+                read_model_ram.apply_invalidation_payload(scope, payload)
+                received.set()
+
+            await driver_conn.add_listener(read_model_ram.RM_NOTIFY_CHANNEL, _on_notify)
+            read_model_ram.mark_listener_connected(scope)
+            try:
+                # Populate RAM after LISTEN became active.
+                async with self.Session() as db:
+                    doc1 = await read_models.read_document(db, key, allow_stale=False)
+                    self.assertEqual(doc1.payload["title"], "Push V1")
+
+                # Second read executes ZERO SQL statements!
+                sql_log: list[str] = []
+
+                def _capture(conn, cursor, statement, parameters, context, executemany):
+                    sql_log.append(statement)
+
+                event.listen(self.engine.sync_engine, "before_cursor_execute", _capture)
+                try:
+                    async with self.Session() as db:
+                        doc2 = await read_models.read_document(db, key, allow_stale=False)
+                        self.assertEqual(doc2.payload["title"], "Push V1")
+                    self.assertEqual(sql_log, [])
+                finally:
+                    event.remove(self.engine.sync_engine, "before_cursor_execute", _capture)
+
+                # Updating read_model_documents fires mt164 NOTIFY and evicts RAM immediately.
+                async with self.Session.begin() as db:
+                    revs = await read_models.observe_sources(db, [source])
+                    await read_models.publish(db, key, revs, {"title": "Push V2", "pad": "b" * 1000})
+
+                await asyncio.wait_for(received.wait(), timeout=3.0)
+                async with self.Session() as db:
+                    doc3 = await read_models.read_document(db, key, allow_stale=False)
+                    self.assertEqual(doc3.payload["title"], "Push V2")
+            finally:
+                read_model_ram.mark_listener_disconnected(scope)
+                await driver_conn.remove_listener(read_model_ram.RM_NOTIFY_CHANNEL, _on_notify)
 
 
 if __name__ == "__main__":
