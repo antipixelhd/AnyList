@@ -5,6 +5,8 @@ Sync callers with an already-loaded UserSettings row resolve the global fallback
 afresh, preserving the lookup behavior of long-running jobs.
 """
 from dataclasses import dataclass, field
+import time
+from types import SimpleNamespace
 
 from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +17,54 @@ from core.countries import country_code
 from models.global_settings import GlobalSettings
 from models.profile import UserProfileData
 from models.users import User, UserSettings
+
+# Short TTL in-process cache for the single-row GlobalSettings table (active only
+# when ANYLIST_RAM_BUDGET_MB >= 64 and outside nested test transactions). Cuts
+# 1 full PostgreSQL transaction round-trip off every warm read-only API call.
+_GLOBAL_SETTINGS_TTL = 5.0
+_global_settings_cache: dict[str, tuple[float, SimpleNamespace | None]] = {}
+_GS_COLUMNS = tuple(col.key for col in GlobalSettings.__table__.columns)
+
+
+def _snapshot_global_settings(row: GlobalSettings | None) -> SimpleNamespace | None:
+    if row is None:
+        return None
+    return SimpleNamespace(**{col: getattr(row, col, None) for col in _GS_COLUMNS})
+
+
+def invalidate_global_settings_cache(db: AsyncSession | None = None) -> None:
+    if db is None:
+        _global_settings_cache.clear()
+        return
+    from core import read_model_ram
+    scope = read_model_ram.db_scope(db)
+    if scope is None:
+        _global_settings_cache.clear()
+    else:
+        _global_settings_cache.pop(scope, None)
+
+
+def _read_cached_global_settings(db: AsyncSession) -> tuple[bool, SimpleNamespace | None]:
+    from core import read_model_ram
+    if not read_model_ram.enabled() or read_model_ram._in_nested_tx(db):
+        return False, None
+    scope = read_model_ram.db_scope(db)
+    if scope is None:
+        return False, None
+    entry = _global_settings_cache.get(scope)
+    if entry is not None and time.monotonic() < entry[0]:
+        return True, entry[1]
+    return False, None
+
+
+def _store_cached_global_settings(db: AsyncSession, row: GlobalSettings | None) -> None:
+    from core import read_model_ram
+    if not read_model_ram.enabled() or read_model_ram._in_nested_tx(db):
+        return
+    scope = read_model_ram.db_scope(db)
+    if scope is None:
+        return
+    _global_settings_cache[scope] = (time.monotonic() + _GLOBAL_SETTINGS_TTL, _snapshot_global_settings(row))
 
 
 @dataclass(frozen=True)
@@ -33,6 +83,20 @@ class ScreenDiscoverySettings:
 
 
 async def screen_discovery_settings(db: AsyncSession, viewer: User | None, *, membership_revision=None) -> ScreenDiscoverySettings:
+    if viewer is None:
+        hit, cached_gs = _read_cached_global_settings(db)
+        if hit:
+            return ScreenDiscoverySettings(
+                allow_guests=bool(cached_gs and cached_gs.enable_logged_out_navigation),
+                show_anime=bool(cached_gs and cached_gs.show_anime),
+                country=None,
+                minimum_runtime=None,
+                excluded_categories=None,
+                include_rereleases=False,
+                tmdb_key=get_server_tmdb_key(cached_gs),
+                mdblist_key=cached_gs.mdblist_api_key if cached_gs else None,
+                membership_current=False,
+            )
     # The anchor preserves one row for guests and installations without a global settings row.
     anchor = select(literal(1).label('id')).subquery()
     query = (select(GlobalSettings, anchor.c.id).select_from(anchor)
@@ -84,9 +148,15 @@ def get_server_tvdb_credentials(global_settings: GlobalSettings | None) -> tuple
 async def get_global_settings(db: AsyncSession, *, cached: bool = True) -> GlobalSettings | None:
     if cached and "global_settings" in db.info:
         return db.info["global_settings"]
+    if cached:
+        hit, snap = _read_cached_global_settings(db)
+        if hit:
+            db.info["global_settings"] = snap
+            return snap
     row = (await db.execute(select(GlobalSettings).where(GlobalSettings.id == 1))).scalar_one_or_none()
     if cached:
         db.info["global_settings"] = row
+        _store_cached_global_settings(db, row)
     return row
 
 

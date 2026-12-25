@@ -347,5 +347,108 @@ class TestSignedInPublicRamOverlay(unittest.TestCase):
         self.assertNotIn("payload AS overview_related", str(q_meta))
 
 
+class TestBrowseSectionsAndGlobalSettingsCache(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self._orig_budget = ram_budget.budget_manager.budget_mb
+        ram_budget.budget_manager.reconfigure(budget_mb=512)
+        from core import browse_snapshot_cache, settings_store
+        browse_snapshot_cache._memory.clear()
+        settings_store.invalidate_global_settings_cache()
+
+    async def asyncTearDown(self):
+        from core import browse_snapshot_cache, settings_store
+        browse_snapshot_cache._memory.clear()
+        settings_store.invalidate_global_settings_cache()
+        ram_budget.budget_manager.reconfigure(budget_mb=self._orig_budget)
+
+    async def test_browse_sections_caches_without_mdblist_key_and_coalesces_concurrent_misses(self):
+        from core import browse_snapshot_cache
+
+        options = {
+            "media_type": "movie",
+            "region": "US",
+            "show_anime": False,
+            "key": None,
+            "mdblist_key": None,
+            "min_runtime": 0,
+            "excluded_genres": (),
+            "min_votes": 0,
+            "min_popularity": 0,
+            "require_release": False,
+            "require_poster": False,
+            "include_rereleases": False,
+            "audience_curation": True,
+            "unfiltered": False,
+            "min_score": 0,
+        }
+        self.assertIsNotNone(browse_snapshot_cache.sections_identity(options))
+
+        calls = 0
+
+        async def fake_builder(db, viewer, **kw):
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0.02)
+            card = {"id": 1, "type": "movie", "title": "Matrix"}
+            return {
+                "sections": [
+                    {"filters": {"sort": s}, "results": [dict(card)]}
+                    for s in ("trending", "newest", "popular", "score")
+                ],
+                "notice": None,
+            }
+
+        results = await asyncio.gather(
+            *(browse_snapshot_cache.load_or_build_sections(None, None, options, fake_builder) for _ in range(10))
+        )
+        self.assertEqual(calls, 1)
+        self.assertEqual(len(results), 10)
+        # Subsequent call hits RAM cache with 0 builder invocations.
+        hit = await browse_snapshot_cache.load_or_build_sections(None, None, options, fake_builder)
+        self.assertEqual(calls, 1)
+        self.assertEqual(len(hit["sections"]), 4)
+
+    async def test_global_settings_snapshot_cache_and_invalidation(self):
+        from core import settings_store
+
+        class FakeBind:
+            url = SimpleNamespace(drivername="postgresql+asyncpg", host="127.0.0.1", port=5432, database="gs_unit")
+
+        exec_calls = 0
+
+        class FakeScalarResult:
+            def __init__(self, row):
+                self._row = row
+
+            def scalar_one_or_none(self):
+                return self._row
+
+        class FakeDB:
+            bind = FakeBind()
+
+            def __init__(self):
+                self.info = {}
+
+            async def execute(self, stmt):
+                nonlocal exec_calls
+                exec_calls += 1
+                return FakeScalarResult(SimpleNamespace(enable_logged_out_navigation=True, show_anime=True))
+
+        gs1 = await settings_store.get_global_settings(FakeDB())
+        self.assertTrue(gs1.enable_logged_out_navigation)
+        self.assertEqual(exec_calls, 1)
+
+        # Fresh session hits in-process snapshot cache with 0 SQL.
+        gs2 = await settings_store.get_global_settings(FakeDB())
+        self.assertTrue(gs2.enable_logged_out_navigation)
+        self.assertEqual(exec_calls, 1)
+
+        # Explicit invalidation forces next read to hit SQL.
+        settings_store.invalidate_global_settings_cache(FakeDB())
+        gs3 = await settings_store.get_global_settings(FakeDB())
+        self.assertTrue(gs3.show_anime)
+        self.assertEqual(exec_calls, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

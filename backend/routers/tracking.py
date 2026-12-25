@@ -1764,15 +1764,8 @@ async def browse_sections(response: Response, media_type: Literal['movie', 'seri
             headers={'Cache-Control': 'private, no-store', 'X-Accel-Buffering': 'no'})
     try:
         # Reuse the prepared public snapshot for non-streaming requests too
-        # while keeping the exact non-streaming response contract.
-        cached = await browse_snapshot_cache.read_sections(db, viewer, options)
-        if cached is not None:
-            return cached
-        if viewer is None:
-            result = await sections(db, None, **options)
-            browse_snapshot_cache.save_sections(options, result)
-            return result
-        return await sections(db, viewer, **options)
+        # (including signed-in viewers via thin overlay) with singleflight coalescing.
+        return await browse_snapshot_cache.load_or_build_sections(db, viewer, options, sections)
     except Exception:
         raise HTTPException(502, 'Unable to load titles. Try again.')
 

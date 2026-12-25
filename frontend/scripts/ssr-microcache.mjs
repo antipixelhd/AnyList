@@ -8,9 +8,17 @@ const CRAWLER_UA_RE =
 // Strict allowlist of public catalog / marketing SSR routes eligible for
 // anonymous micro-caching and singleflight coalescing. User-owned pages
 // (/user/*, /profile/*, /list/*, /stats/*), settings, admin, auth, and
-// API/proxy paths are intentionally excluded.
+// private API paths are intentionally excluded.
 const PUBLIC_SSR_PATH_RE =
   /^(?:\/|\/browse(?:\/(?:staff|studios))?|\/title\/[1-9]\d*|\/games\/[1-9]\d*|\/(?:person|studio|actors)\/(?:(?:catalogue|tmdb)(?:%3[Aa]|:))?[1-9]\d*|\/network\/[1-9]\d*|\/media\/(?:movie|episode)\/[1-9]\d*|\/show\/(?:tvdb\/)?[1-9]\d*|\/movies|\/shows|\/airing-today|\/trending\/(?:movies|shows)|\/about|\/privacy|\/impressum|\/legal-notice)\/?$/;
+
+// Strict allowlist of read-only public catalog JSON API proxy routes eligible
+// for short-TTL anonymous micro-caching + singleflight when the request carries
+// ZERO auth cookies, Authorization headers, API keys, or streaming flags.
+const PUBLIC_API_PATH_RE =
+  /^\/api\/proxy\/(?:tracking\/(?:browse(?:\/(?:sections|facets|tags))?|games\/browse|title\/[1-9]\d*|contributors\/(?:person|actor|staff|studio)\/(?:catalogue|tmdb)(?:%3[Aa]|:)[1-9]\d*)|catalogue\/entities\/[1-9]\d*\/public-details|profile\/public-access-status)\/?$/;
+
+const API_DISALLOWED_QUERY_RE = /(?:^|[?&])(?:token|api_key|stream)=/i;
 
 // Only harmless display/region cookies are permitted on cached anonymous pages.
 // Any other cookie (including `token`, `anylist_<slot>_token`, session, CSRF,
@@ -34,6 +42,10 @@ const HOP_BY_HOP = new Set([
 
 export function isPublicSsrPath(pathname) {
   return typeof pathname === 'string' && PUBLIC_SSR_PATH_RE.test(pathname);
+}
+
+export function isPublicApiPath(pathname) {
+  return typeof pathname === 'string' && PUBLIC_API_PATH_RE.test(pathname);
 }
 
 /**
@@ -62,7 +74,9 @@ export function parseSafeAnonymousCookies(cookieHeader) {
 export function cacheKeyForRequest(request, rawPath, rawUrl) {
   const method = request.method || 'GET';
   if (method !== 'GET' && method !== 'HEAD') return null;
-  if (!isPublicSsrPath(rawPath)) return null;
+  const isHtml = isPublicSsrPath(rawPath);
+  const isApi = !isHtml && isPublicApiPath(rawPath);
+  if (!isHtml && !isApi) return null;
 
   const headers = request.headers || {};
   if (
@@ -82,12 +96,14 @@ export function cacheKeyForRequest(request, rawPath, rawUrl) {
   const cookieVariant = parseSafeAnonymousCookies(headers.cookie);
   if (cookieVariant === null) return null;
 
+  if (isApi && API_DISALLOWED_QUERY_RE.test(rawUrl)) return null;
+
   const ua = String(headers['user-agent'] || '');
-  const variant = CRAWLER_UA_RE.test(ua) ? 'crawler' : 'browser';
+  const variant = isApi ? 'api' : (CRAWLER_UA_RE.test(ua) ? 'crawler' : 'browser');
   const normalizedUrl = rawUrl.length > 512 ? null : rawUrl;
   if (!normalizedUrl) return null;
 
-  return `${variant}|${cookieVariant}|${normalizedUrl}`;
+  return `${variant}|${isApi ? '' : cookieVariant}|${normalizedUrl}`;
 }
 
 function getHeaderCI(headersObj, target) {
@@ -98,12 +114,15 @@ function getHeaderCI(headersObj, target) {
   return undefined;
 }
 
-export function isCacheableCapturedResponse(captured, maxEntryBytes) {
+export function isCacheableCapturedResponse(captured, maxEntryBytes, { isApi = false } = {}) {
   if (!captured || captured.statusCode !== 200) return false;
   if (captured.body.byteLength > maxEntryBytes) return false;
-  const contentType = String(getHeaderCI(captured.headers, 'content-type') || '').toLowerCase();
-  if (!contentType.includes('text/html')) return false;
   if (getHeaderCI(captured.headers, 'set-cookie') !== undefined) return false;
+  const contentType = String(getHeaderCI(captured.headers, 'content-type') || '').toLowerCase();
+  if (isApi) {
+    return contentType.includes('application/json');
+  }
+  if (!contentType.includes('text/html')) return false;
   const cc = String(getHeaderCI(captured.headers, 'cache-control') || '').toLowerCase();
   if (/\b(?:private|no-store|no-cache)\b/.test(cc)) return false;
   return true;
@@ -269,6 +288,8 @@ export function createSsrMicroCache({
   enabled = true,
   ttlMs = 30_000,
   swrMs = 60_000,
+  apiTtlMs = 15_000,
+  apiSwrMs = 30_000,
   maxBytes = 32 * 1024 * 1024,
   maxEntries = 512,
   maxEntryBytes = 1024 * 1024,
@@ -296,7 +317,7 @@ export function createSsrMicroCache({
     totalBytes -= existing.body.byteLength;
   }
 
-  function put(key, captured) {
+  function put(key, captured, { isApi = false } = {}) {
     const size = captured.body.byteLength;
     if (size > maxBytes || size > maxEntryBytes) return;
     if (store.has(key)) evictKey(key);
@@ -306,13 +327,15 @@ export function createSsrMicroCache({
       stats.evictions += 1;
     }
     const ts = now();
+    const entryTtl = isApi ? apiTtlMs : ttlMs;
+    const entrySwr = isApi ? apiSwrMs : swrMs;
     store.set(key, {
       statusCode: captured.statusCode,
       headers: captured.headers,
       body: captured.body,
       etag: captured.etag,
-      freshUntil: ts + ttlMs,
-      staleUntil: ts + ttlMs + swrMs,
+      freshUntil: ts + entryTtl,
+      staleUntil: ts + entryTtl + entrySwr,
     });
     totalBytes += size;
   }
@@ -326,14 +349,14 @@ export function createSsrMicroCache({
     return raw.split(',').some((part) => strip(part) === target);
   }
 
-  function writeCaptured(request, response, method, captured, cacheState) {
+  function writeCaptured(request, response, method, captured, cacheState, { isApi = false } = {}) {
     if (response.writableEnded || response.destroyed) return;
     response.statusCode = captured.statusCode;
     for (const [k, v] of Object.entries(captured.headers)) {
       if (v !== undefined) response.setHeader(k, v);
     }
     response.setHeader('X-AnyList-SSR-Cache', cacheState);
-    const cacheable = cacheState === 'HIT' || cacheState === 'STALE' || isCacheableCapturedResponse(captured, maxEntryBytes);
+    const cacheable = cacheState === 'HIT' || cacheState === 'STALE' || isCacheableCapturedResponse(captured, maxEntryBytes, { isApi });
     if (cacheable && captured.etag && !response.hasHeader('ETag')) {
       response.setHeader('ETag', captured.etag);
     }
@@ -345,11 +368,11 @@ export function createSsrMicroCache({
       }
     };
     if (cacheable) {
-      if (allowEdgeCdn && !response.hasHeader('Cache-Control')) {
+      if (!isApi && allowEdgeCdn && !response.hasHeader('Cache-Control')) {
         const sMax = Math.max(1, Math.floor(ttlMs / 1000));
         const swr = Math.max(0, Math.floor(swrMs / 1000));
         response.setHeader('Cache-Control', `public, max-age=0, s-maxage=${sMax}, stale-while-revalidate=${swr}`);
-      } else if (!allowEdgeCdn && !response.hasHeader('Cache-Control')) {
+      } else if (!response.hasHeader('Cache-Control')) {
         response.setHeader('Cache-Control', 'private, no-cache');
       }
       appendVary('Cookie');
@@ -418,7 +441,7 @@ export function createSsrMicroCache({
     return capture._done;
   }
 
-  function runSingleflight(key, handler, request) {
+  function runSingleflight(key, handler, request, { isApi = false } = {}) {
     let promise = inflight.get(key);
     if (promise) {
       stats.coalesced += 1;
@@ -426,8 +449,8 @@ export function createSsrMicroCache({
     }
     promise = captureRender(handler, request)
       .then((captured) => {
-        if (isCacheableCapturedResponse(captured, maxEntryBytes)) {
-          put(key, captured);
+        if (isCacheableCapturedResponse(captured, maxEntryBytes, { isApi })) {
+          put(key, captured, { isApi });
         }
         return captured;
       })
@@ -438,12 +461,12 @@ export function createSsrMicroCache({
     return promise;
   }
 
-  function triggerRevalidate(key, handler, request) {
+  function triggerRevalidate(key, handler, request, { isApi = false } = {}) {
     if (revalidating.has(key) || inflight.has(key)) return;
     const promise = captureRender(handler, request)
       .then((captured) => {
-        if (isCacheableCapturedResponse(captured, maxEntryBytes)) {
-          put(key, captured);
+        if (isCacheableCapturedResponse(captured, maxEntryBytes, { isApi })) {
+          put(key, captured, { isApi });
         }
       })
       .catch(() => {
@@ -467,6 +490,7 @@ export function createSsrMicroCache({
       return handler(request, response);
     }
 
+    const isApi = key.startsWith('api|');
     const method = request.method || 'GET';
     const ts = now();
     const entry = store.get(key);
@@ -476,15 +500,15 @@ export function createSsrMicroCache({
         store.delete(key);
         store.set(key, entry);
         stats.hits += 1;
-        writeCaptured(request, response, method, entry, 'HIT');
+        writeCaptured(request, response, method, entry, 'HIT', { isApi });
         return;
       }
       if (ts < entry.staleUntil) {
         store.delete(key);
         store.set(key, entry);
         stats.staleHits += 1;
-        writeCaptured(request, response, method, entry, 'STALE');
-        triggerRevalidate(key, handler, request);
+        writeCaptured(request, response, method, entry, 'STALE', { isApi });
+        triggerRevalidate(key, handler, request, { isApi });
         return;
       }
       evictKey(key);
@@ -492,8 +516,8 @@ export function createSsrMicroCache({
 
     stats.misses += 1;
     try {
-      const captured = await runSingleflight(key, handler, request);
-      writeCaptured(request, response, method, captured, 'MISS');
+      const captured = await runSingleflight(key, handler, request, { isApi });
+      writeCaptured(request, response, method, captured, 'MISS', { isApi });
     } catch (err) {
       if (!response.headersSent && !response.writableEnded) {
         response.statusCode = 500;

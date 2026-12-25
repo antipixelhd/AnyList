@@ -160,6 +160,35 @@ async def facets(db, media_type, region, providers, genres=()):
     return {'genres': options, 'providers': services or await browse.local_providers(db, region), 'notice': notice}
 
 
+_sections_inflight: dict[tuple, asyncio.Task] = {}
+
+
+def sections_identity(options):
+    """RAM cache key for non-streaming Browse shelves, including local-only installs without MDBList."""
+    if (options.get('min_score') or options.get('unfiltered')
+            or not options.get('audience_curation', True)):
+        return None
+    day = date.today().isoformat()
+    if (options.get('end') not in (None, day)
+            or any(options.get(f) for f in ('term', 'source', 'cursor', 'genres', 'start',
+                                            'status', 'provider', 'cinema'))):
+        return None
+    kind = options['media_type']
+    key = options.get('key')
+    key_digest = hashlib.sha256(key.encode()).digest() if isinstance(key, str) and key else b'no-tmdb'
+    mdblist_key = options.get('mdblist_key')
+    scope = (
+        feed_identity(kind, 'popular', mdblist_key)
+        if isinstance(mdblist_key, str) and mdblist_key
+        else 'no-mdblist'
+    )
+    return ('sections-v1', BROWSE_POLICY_VERSION, day, scope, kind, options['region'],
+            options['show_anime'], options['min_runtime'], tuple(sorted(options['excluded_genres'])),
+            options.get('min_votes', 0), options.get('min_popularity', 0),
+            bool(options.get('require_release')), bool(options.get('require_poster')),
+            bool(options.get('include_rereleases')), key_digest)
+
+
 async def read_sections(db, viewer, options):
     """Serve non-streaming Browse sections from the shared snapshot cache when fresh."""
     from core.tracking_editor import attach_contributor_editor_context
@@ -169,8 +198,9 @@ async def read_sections(db, viewer, options):
         rows = [row for shelf in cached['sections'] for row in shelf['results']]
         await attach_contributor_editor_context(db, viewer, rows, include_background=True)
         return {'sections': cached['sections'], 'notice': None}
-    if key is not None:
-        sections_only = _memory.get(('sections-only', _mem_key(key)))
+    skey = sections_identity(options)
+    if skey is not None:
+        sections_only = _memory.get(('sections-only', _mem_key(skey)))
         if sections_only is not None:
             rows = [row for shelf in sections_only['sections'] for row in shelf['results']]
             await attach_contributor_editor_context(db, viewer, rows, include_background=True)
@@ -180,8 +210,8 @@ async def read_sections(db, viewer, options):
 
 def save_sections(options, payload):
     """Cache public non-streaming Browse sections in RAM when complete and viewer-free."""
-    key = identity(options)
-    if key is None or not isinstance(payload, dict) or payload.get('notice'):
+    skey = sections_identity(options)
+    if skey is None or not isinstance(payload, dict) or payload.get('notice'):
         return
     shelves = payload.get('sections')
     if (
@@ -189,7 +219,43 @@ def save_sections(options, payload):
         and len(shelves) == 4
         and all(isinstance(s, dict) and valid_cards(s.get('results'), 6) for s in shelves)
     ):
-        _memory.set(('sections-only', _mem_key(key)), json_loads(dumps_bytes({'sections': shelves, 'notice': None})), TTL)
+        _memory.set(('sections-only', _mem_key(skey)), json_loads(dumps_bytes({'sections': shelves, 'notice': None})), TTL)
+
+
+async def load_or_build_sections(db, viewer, options, builder):
+    """Serve Browse sections from RAM or build once with singleflight coalescing, then attach viewer overlay."""
+    from core.tracking_editor import attach_contributor_editor_context
+
+    cached = await read_sections(db, viewer, options)
+    if cached is not None:
+        return cached
+    skey = sections_identity(options)
+    if skey is None:
+        return await builder(db, viewer, **options)
+
+    flight_key = _mem_key(skey)
+    task = _sections_inflight.get(flight_key)
+    if task is None:
+        async def _build():
+            public = await builder(db, None, **options)
+            save_sections(options, public)
+            return public
+        task = asyncio.create_task(_build())
+        _sections_inflight[flight_key] = task
+        try:
+            public = await task
+        finally:
+            if _sections_inflight.get(flight_key) is task:
+                _sections_inflight.pop(flight_key, None)
+    else:
+        public = await asyncio.shield(task)
+
+    if viewer is None:
+        return copy.deepcopy(public) if task is not None else public
+    result = copy.deepcopy(public)
+    rows = [row for shelf in result.get('sections', []) for row in shelf.get('results', [])]
+    await attach_contributor_editor_context(db, viewer, rows, include_background=True)
+    return result
 
 
 async def stream(db, viewer, options, *, refresh=False):

@@ -78,6 +78,7 @@ async def update_global_settings(
     await db.refresh(gs)
     from core import local_search_ram
     local_search_ram.clear()
+    settings_store.invalidate_global_settings_cache(db)
     return gs
 
 

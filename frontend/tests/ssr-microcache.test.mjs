@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   cacheKeyForRequest,
   createSsrMicroCache,
+  isPublicApiPath,
   isPublicSsrPath,
   parseSafeAnonymousCookies,
 } from '../scripts/ssr-microcache.mjs';
@@ -65,7 +66,40 @@ test('route allowlist and strict anonymous cookie parsing reject private/auth re
   assert.equal(isPublicSsrPath('/list/5'), false);
   assert.equal(isPublicSsrPath('/settings'), false);
   assert.equal(isPublicSsrPath('/api/proxy/tracking/browse'), false);
+  assert.equal(isPublicApiPath('/api/proxy/tracking/browse'), true);
+  assert.equal(isPublicApiPath('/api/proxy/tracking/browse/sections'), true);
+  assert.equal(isPublicApiPath('/api/proxy/tracking/games/browse'), true);
+  assert.equal(isPublicApiPath('/api/proxy/tracking/title/42'), true);
+  assert.equal(isPublicApiPath('/api/proxy/tracking/contributors/studio/tmdb:420'), true);
+  assert.equal(isPublicApiPath('/api/proxy/profile/me'), false);
+  assert.equal(isPublicApiPath('/api/proxy/auth/page-context'), false);
   assert.equal(isPublicSsrPath('/login'), false);
+
+  // Query tokens/api_keys/streams always bypass public API cache.
+  assert.equal(
+    cacheKeyForRequest(
+      makeReq('/api/proxy/tracking/browse/sections?media_type=movie&stream=true'),
+      '/api/proxy/tracking/browse/sections',
+      '/api/proxy/tracking/browse/sections?media_type=movie&stream=true',
+    ),
+    null,
+  );
+  assert.equal(
+    cacheKeyForRequest(
+      makeReq('/api/proxy/tracking/browse?q=test&api_key=secret'),
+      '/api/proxy/tracking/browse',
+      '/api/proxy/tracking/browse?q=test&api_key=secret',
+    ),
+    null,
+  );
+  assert.equal(
+    cacheKeyForRequest(
+      makeReq('/api/proxy/tracking/browse?q=test', { headers: { Cookie: 'token=jwt' } }),
+      '/api/proxy/tracking/browse',
+      '/api/proxy/tracking/browse?q=test',
+    ),
+    null,
+  );
 
   assert.equal(parseSafeAnonymousCookies(''), '');
   assert.equal(
@@ -264,6 +298,45 @@ test('LRU byte and entry caps bound memory usage', async () => {
   assert.equal(cache.stats().entries, 2);
   assert.equal(cache.stats().bytes, 80);
   assert.equal(cache.stats().evictions, 1);
+});
+
+test('public catalog JSON proxy routes micro-cache for anonymous callers and bypass for authenticated callers', async () => {
+  let calls = 0;
+  const cache = createSsrMicroCache({ apiTtlMs: 15_000, apiSwrMs: 30_000 });
+  const handler = async (_req, res) => {
+    calls += 1;
+    await new Promise((r) => setTimeout(r, 15));
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.end(JSON.stringify({ sections: [{ id: calls }] }));
+  };
+
+  const url = '/api/proxy/tracking/browse/sections?media_type=movie';
+  const path = '/api/proxy/tracking/browse/sections';
+  const burst = await Promise.all(
+    Array.from({ length: 15 }, async () => {
+      const res = new MockResponse();
+      await cache.handle(makeReq(url), res, handler, path, url);
+      return res.done;
+    }),
+  );
+  assert.equal(calls, 1);
+  assert.equal(burst.every((r) => r.statusCode === 200 && r.body === '{"sections":[{"id":1}]}'), true);
+
+  // Subsequent anonymous call is a cache HIT.
+  const hitRes = new MockResponse();
+  await cache.handle(makeReq(url), hitRes, handler, path, url);
+  const hit = await hitRes.done;
+  assert.equal(calls, 1);
+  assert.equal(hit.headers['x-anylist-ssr-cache'], 'HIT');
+
+  // Authenticated caller with session cookie bypasses completely and hits backend.
+  const authRes = new MockResponse();
+  await cache.handle(makeReq(url, { headers: { Cookie: 'anylist_beta_token=secret' } }), authRes, handler, path, url);
+  const auth = await authRes.done;
+  assert.equal(calls, 2);
+  assert.equal(auth.headers['x-anylist-ssr-cache'], undefined);
+  assert.equal(auth.body, '{"sections":[{"id":2}]}');
 });
 
 test('Uint8Array chunks preserve UTF-8 HTML bytes, support ETag/304, and serve cached Brotli when requested', async () => {
