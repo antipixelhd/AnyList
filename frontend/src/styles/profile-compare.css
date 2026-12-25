@@ -207,6 +207,7 @@
   transition:background-color .15s ease,color .15s ease
 }
 #entry-groups .compare-section .compare-row .entry-thumbnail {
+  grid-area:auto;
   position:relative;
   min-width:var(--list-cover-column-width);
   max-width:var(--list-cover-column-width);
@@ -420,13 +421,27 @@
   #entry-groups .compare-section .compare-head {
     /* Let Title take only its natural word width so username expands left into the free header space. */
     grid-template-columns:var(--list-cover-column-width) auto minmax(52px,1fr) 56px;
-    column-gap:8px;
+    column-gap:6px;
     padding:6px var(--list-row-inline-padding)
   }
   #entry-groups .compare-section .compare-row {
     grid-template-columns:var(--list-cover-column-width) minmax(0,1fr) 52px 56px;
+    grid-template-areas:"cover title target viewer";
+    grid-template-rows:auto;
     column-gap:8px;
     padding:12px var(--list-row-inline-padding)
+  }
+  #entry-groups .compare-section .compare-row .entry-thumbnail {
+    grid-area:cover
+  }
+  #entry-groups .compare-section .compare-row .compare-title {
+    grid-area:title
+  }
+  #entry-groups .compare-section .compare-row .compare-score-target {
+    grid-area:target
+  }
+  #entry-groups .compare-section .compare-row .compare-score-viewer {
+    grid-area:viewer
   }
   #entry-groups .compare-section .compare-title-col {
     padding:0;
@@ -441,8 +456,8 @@
   .compare-sort-btn {
     justify-content:flex-end;
     min-height:36px;
-    padding:4px 0 4px 6px;
-    gap:5px;
+    padding:4px 0;
+    gap:4px;
     font-size:var(--type-compact-heading-size);
     line-height:16px
   }

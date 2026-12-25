@@ -517,7 +517,7 @@ export function mountProfileCompare(host: CompareHost) {
             const nextSort: CompareSort = sortBtn.dataset.compareSort === 'viewer' ? 'viewer' : 'target';
             if (nextSort === sort) return;
             sort = nextSort;
-            void refreshCompare('update', sortBtn);
+            void refreshCompare('update');
           }, {signal});
         });
         const windowEl = section.querySelector<HTMLElement>('[data-compare-window]')!;
@@ -965,7 +965,7 @@ export function mountProfileCompare(host: CompareHost) {
     };
   };
 
-  const refreshCompare = async (mode: 'enter' | 'update', focusTarget?: HTMLButtonElement) => {
+  const refreshCompare = async (mode: 'enter' | 'update') => {
     fetchController?.abort();
     rowFetchController?.abort();
     const currentFetch = new AbortController();
@@ -1061,7 +1061,6 @@ export function mountProfileCompare(host: CompareHost) {
         const sortName = sort === 'viewer' ? 'your score' : `${username}'s score`;
         liveRegion.textContent = `${selection.total} compared ${selection.total === 1 ? 'entry' : 'entries'}, sorted by ${sortName}`;
       }
-      if (focusTarget && focusTarget.isConnected) focusTarget.focus({preventScroll: true});
     } catch (err) {
       if ((err as Error)?.name === 'AbortError' || readSignal.aborted) return;
       if (mode === 'enter') {
