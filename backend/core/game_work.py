@@ -109,7 +109,7 @@ async def active_search_targets(db, prefix: str | tuple[str, ...]) -> set[str]:
     Avoids evaluating a correlated EXISTS subquery over search_demand for every
     due snapshot row inside ORDER BY (previously tens of millions of seq scans).
     """
-    from models.game_runner import SearchDemand
+    from models.search_demand import SearchDemand
     prefixes = (prefix,) if isinstance(prefix, str) else prefix
     rows = await db.scalars(select(SearchDemand.targets).where(SearchDemand.expires_at > now()))
     matched: set[str] = set()

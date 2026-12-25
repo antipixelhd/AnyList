@@ -428,14 +428,13 @@ async def warm_once(factory=AsyncSessionLocal) -> dict[str, Any]:
         "stats_overviews_warmed": stats_warmed,
         "stopped_early_for_budget": stopped_early,
     })
-    log.info(
-        "ANYLIST_RAM_WARMER completed ms=%.1f pg_prewarm_mb=%.2f read_models=%d stats=%d stopped_early=%s",
-        elapsed_ms,
-        pg_warmed_mb,
-        docs_warmed,
-        stats_warmed,
-        stopped_early,
+    msg = (
+        f"ANYLIST_RAM_WARMER completed ms={elapsed_ms:.1f} "
+        f"pg_prewarm_mb={pg_warmed_mb:.2f} read_models={docs_warmed} "
+        f"stats={stats_warmed} stopped_early={stopped_early}"
     )
+    print(msg, flush=True)
+    log.info(msg)
     return status()
 
 

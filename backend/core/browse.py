@@ -973,6 +973,7 @@ async def _unified_local_screen_search(
 ):
     """Single-session, zero-write, deduplicated CatalogueEntity + legacy Media search
     with live authoritative visibility checks and HMAC-signed keyset pagination."""
+    from core import local_search_ram
     from core.browse_cursor import encode_keyset_cursor
     from core.catalog_search import known_result_visible, media_search_rank
     from core.screen_local_search import (
@@ -980,6 +981,19 @@ async def _unified_local_screen_search(
         authoritative_catalogue_visibility,
         local_screen_candidates,
     )
+
+    public_page_key = None
+    if (
+        viewer is None and not preview and not show_season
+        and context_media is None and local_search_ram.enabled(db)
+    ):
+        public_page_key = local_search_ram.make_key(
+            db, 'browse_local_page', media_type, (term or '').strip().casefold(),
+            int(page), keyset_bound, bool(show_anime), filters,
+        )
+        cached_page = local_search_ram.get(public_page_key)
+        if cached_page is not None:
+            return cached_page
 
     predicate = {k: v for k, v in filters.items() if k != 'sort'}
     exact_filters = {**predicate, 'min_votes': 0, 'min_popularity': 0}
@@ -1210,7 +1224,7 @@ async def _unified_local_screen_search(
     if show_season:
         await attach_ranked_seasons(db, results[:season_context_size], media_by_id, remote_by_id, None)
 
-    return {
+    response_page = {
         "results": results,
         "page": page,
         "cursor": next_cursor,
@@ -1220,6 +1234,9 @@ async def _unified_local_screen_search(
         "partial": bool(cat_partial or legacy_partial),
         **({'membership_reused': True} if membership_reused else {}),
     }
+    if public_page_key is not None:
+        local_search_ram.set_result(public_page_key, response_page, is_empty=not results)
+    return response_page
 
 
 async def browse_page(

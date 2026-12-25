@@ -1765,6 +1765,10 @@ async def browse_sections(response: Response, media_type: Literal['movie', 'seri
         cached = await browse_snapshot_cache.read_sections(db, viewer, options)
         if cached is not None:
             return cached
+        if viewer is None:
+            result = await sections(db, None, **options)
+            browse_snapshot_cache.save_sections(options, result)
+            return result
         return await sections(db, viewer, **options)
     except Exception:
         raise HTTPException(502, 'Unable to load titles. Try again.')

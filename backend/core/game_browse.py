@@ -514,6 +514,20 @@ class GameBrowse:
             if public.get('verification_pending') and cached.get('error'):
                 public={**public,'verification_pending':False,'verification_error':cached['error']}
         elif is_local('igdb') and query['q'] and not cursor and not query['min_metacritic']:
+            from core import local_search_ram
+
+            ram_key = local_search_ram.make_key(
+                self.sources.cache.sessions, 'game_browse_local_search_page',
+                scope, int(limit), bool(query.get('hide_erotic_games', True)),
+            )
+            ram_hit = local_search_ram.get(ram_key) if ram_key is not None else None
+            if ram_hit is not None and ram_hit['public'].get('expires', 0) > time.time() + 30:
+                public = ram_hit['public']
+                key = ram_hit['key']
+                return ({name: public[name] for name in ('has_more', 'partial', 'coverage_limited', 'stale', 'source', 'source_at', 'fetched_at')} | {
+                    'rows': public['rows'],
+                    'cursor': encode_cursor(scope, key, public['expires']) if public['has_more'] else None,
+                })
             # Local indexed text search reads fresh PostgreSQL directly (zero write
             # amplification and immediate visibility of inserts/renames/removals).
             public = await load()
@@ -522,6 +536,8 @@ class GameBrowse:
                 async def _keep():
                     return public
                 await self.sources.cache.get('igdb', 'game_browse_pages', key, _keep, ttl=PAGE_AGE, max_stale=PAGE_AGE)
+            if ram_key is not None and not public.get('verification_pending') and not public.get('verification_error'):
+                local_search_ram.set_result(ram_key, {'public': public, 'key': key}, is_empty=not public.get('rows'))
         else:
             public=(await self.sources.cache.get('igdb','game_browse_pages',key,load,ttl=PAGE_AGE,max_stale=PAGE_AGE,**freshness))['data']
         if public['expires']<=time.time():

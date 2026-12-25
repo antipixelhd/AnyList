@@ -152,7 +152,27 @@ async def read_sections(db, viewer, options):
         rows = [row for shelf in cached['sections'] for row in shelf['results']]
         await attach_contributor_editor_context(db, viewer, rows, include_background=True)
         return {'sections': cached['sections'], 'notice': None}
+    if key is not None:
+        sections_only = _memory.get(('sections-only', key))
+        if sections_only is not None:
+            rows = [row for shelf in sections_only['sections'] for row in shelf['results']]
+            await attach_contributor_editor_context(db, viewer, rows, include_background=True)
+            return {'sections': sections_only['sections'], 'notice': sections_only.get('notice')}
     return None
+
+
+def save_sections(options, payload):
+    """Cache public non-streaming Browse sections in RAM when complete and viewer-free."""
+    key = identity(options)
+    if key is None or not isinstance(payload, dict) or payload.get('notice'):
+        return
+    shelves = payload.get('sections')
+    if (
+        isinstance(shelves, list)
+        and len(shelves) == 4
+        and all(isinstance(s, dict) and valid_cards(s.get('results'), 6) for s in shelves)
+    ):
+        _memory.set(('sections-only', key), jsonable_encoder({'sections': shelves, 'notice': None}), TTL)
 
 
 async def stream(db, viewer, options, *, refresh=False):
