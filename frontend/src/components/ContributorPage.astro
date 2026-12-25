@@ -39,7 +39,7 @@ const loadPage=(query:URLSearchParams):Promise<ContributorPage>=>{
   if (deferCold) initialParams.set('defer_cold','true');
   return tracker(`${endpoint}?${initialParams}`,Astro.locals.token,true).then(filterContributorCategories);
 };
-Astro.response.headers.set('Cache-Control', 'private, no-store');
+if (signedIn) Astro.response.headers.set('Cache-Control', 'private, no-store');
 let data: ContributorPage | null = null, error = '';
 try {
   if (!key) throw new Error('Not found.');

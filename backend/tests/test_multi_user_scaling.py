@@ -113,10 +113,20 @@ class TestMultiWorkerPoolAndBudget(unittest.TestCase):
         picked_b = pool.choose()
         self.assertEqual({picked_a.origin, picked_b.origin}, {r1.origin, r2.origin})
 
+        # Under high concurrency when all readers are busy, choose_or_local spills to primary (None).
+        r0.inflight = 3
+        r1.inflight = 2
+        r2.inflight = 2
+        pool.primary_inflight = 0
+        self.assertIsNone(pool.choose_or_local())
+        pool.primary_inflight = 1
+        self.assertIsNotNone(pool.choose_or_local())
+
         stats = pool.stats()
         self.assertEqual(stats["configured_workers"], 3)
         self.assertEqual(stats["active_workers"], 3)
-        self.assertEqual(stats["inflight_per_worker"], [3, 1, 1])
+        self.assertEqual(stats["primary_inflight"], 1)
+        self.assertEqual(stats["inflight_per_worker"], [3, 2, 2])
 
     def test_vps_connection_budget_fits_shared_preview_postgres(self):
         budget = postgres_ram_tuning.compute_connection_budget([

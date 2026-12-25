@@ -89,6 +89,8 @@ class ReadWorkerPool:
         self.context = multiprocessing.get_context("spawn")
         self.client = None
         self.proxied_requests = 0
+        self.local_requests = 0
+        self.primary_inflight = 0
         self.fallback_requests = 0
         self.timeouts = 0
         self.restarts = 0
@@ -188,12 +190,28 @@ class ReadWorkerPool:
         self.cursor += 1
         return reader
 
+    def choose_or_local(self):
+        """Return a Reader to proxy to, or None to serve directly on primary with zero hop.
+
+        Slightly prefers readers (+1 bias on primary) so low-concurrency reads stay
+        off primary, while high-concurrency spikes automatically spill across all
+        (1 + N) cores without wasting primary CPU solely on loopback HTTP proxying.
+        """
+        reader = self.choose()
+        if reader is None:
+            return None
+        if self.primary_inflight + 1 < reader.inflight:
+            return None
+        return reader
+
     def stats(self) -> dict:
         return {
             "configured_workers": self.count,
             "active_workers": sum(1 for r in self.readers if r.process.is_alive()),
+            "primary_inflight": self.primary_inflight,
             "inflight_per_worker": [r.inflight for r in self.readers if r.process.is_alive()],
             "proxied_requests": self.proxied_requests,
+            "local_requests": self.local_requests,
             "fallback_requests": self.fallback_requests,
             "timeouts": self.timeouts,
             "restarts": self.restarts,
@@ -236,9 +254,14 @@ class ReadWorkerMiddleware:
         if any(name.lower() == b"transfer-encoding" or name.lower() == b"content-length" and value != b"0"
                for name, value in scope["headers"]):
             return await self.app(scope, receive, send)
-        reader = pool.choose()
+        reader = pool.choose_or_local()
         if reader is None:
-            return await self.app(scope, receive, send)
+            pool.primary_inflight += 1
+            pool.local_requests += 1
+            try:
+                return await self.app(scope, receive, send)
+            finally:
+                pool.primary_inflight = max(0, pool.primary_inflight - 1)
         raw_path = scope.get("raw_path", scope["path"].encode())
         if scope.get("query_string"):
             raw_path += b"?" + scope["query_string"]
