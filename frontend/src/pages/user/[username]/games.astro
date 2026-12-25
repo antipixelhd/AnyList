@@ -4,6 +4,7 @@ import Tracker from '../../../layouts/Tracker.astro';
 import ProfileHeader from '../../../components/ProfileHeader.astro';
 import ProfileListFilters from '../../../components/ProfileListFilters.astro';
 import ProfileListTableHead from '../../../components/ProfileListTableHead.astro';
+import Icon from '../../../components/Icon.astro';
 import {tracker,trackerFailure} from '../../../lib/tracker';
 import {categoryChoices,defaultGameCategories} from '../../../lib/list-categories.ts';
 const gameStatuses=categoryChoices(defaultGameCategories());
@@ -31,7 +32,7 @@ const showAchievements=preferences.show_game_achievements;
       <ProfileListFilters categoryPresentation={categoryPresentation} categoryOwner={owner} statuses={resolvedStatuses} counts={data.status_counts} genres={data.genres} years={data.years} status={query.get('status')||'all'} sort={query.get('sort')||'title'} defaultSort={preferences.default_sort} query={query.get('q')||''} genre={query.get('genre')||''} year={query.get('year')||''} favorites={query.has('favorites')} progressLabel="Hours"/>
 
       <div class="list-content">
-        <div class="list-toolbar"><span class="sr-only" aria-live="polite">{`${data.total} entries`}</span>{!owner&&Astro.locals.user&&<button type="button" class="compare-profile-button" data-profile-compare data-compare-username={Astro.params.username} data-compare-domain="game">Compare</button>}</div>
+        <div class="list-toolbar"><span class="sr-only" aria-live="polite">{`${data.total} entries`}</span>{!owner&&Astro.locals.user&&<button type="button" class="compare-profile-button" data-profile-compare data-compare-username={Astro.params.username} data-compare-domain="game" data-compare-active="false"><span class="compare-btn-icon" data-compare-icon="enter"><Icon name="compare"/></span><span class="compare-btn-icon" data-compare-icon="exit"><Icon name="close"/></span><span data-compare-label>Compare</span></button>}</div>
         <div id="entry-groups" class="game-entry-groups" data-game-groups>
           {resolvedStatuses.map(([status,label]:readonly [string,string])=>{const rows=entries.filter((entry:any)=>entry.status===status);return <section class="status-section" data-list-group={status} hidden={!data.group_counts[status]}><h2>{label}</h2><div class="entry-table">
             <ProfileListTableHead game {showAchievements}/>
@@ -44,7 +45,6 @@ const showAchievements=preferences.show_game_achievements;
     <div id="cover-preview" aria-hidden="true" hidden><img alt=""/></div>
     <template data-list-row-template><GameListRows entries={[{subject:{catalogue_id:1},title:"",notes:"Note",replay_count:1}]} {owner} {showAchievements} template/></template>
     <script id="virtual-list-page" type="application/json" set:html={JSON.stringify(data).replaceAll('<','\\u003c')}/>
-    <script src="../../../lib/profile-compare.ts"></script>
     <script is:inline data-astro-rerun>
       (()=>{if(performance.getEntriesByType('navigation')[0]?.type!=='navigate'||history.state)return;const tabs=document.querySelector('.profile-tabs');if(tabs)window.scrollTo(0,window.scrollY+tabs.getBoundingClientRect().top);})();
     </script>

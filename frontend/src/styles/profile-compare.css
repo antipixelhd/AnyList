@@ -1,0 +1,516 @@
+/* Inline profile score comparison: mirrored status layout, desktop toolbar, and mobile FAB/cancel controls. */
+.list-content > .list-toolbar:has(.compare-profile-button) {
+  display:flex;
+  align-items:center;
+  justify-content:flex-end;
+  gap:8px;
+  top:12px
+}
+
+.compare-profile-button {
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  min-height:34px;
+  padding:6px 13px;
+  border:0;
+  border-radius:6px;
+  background:var(--panel);
+  color:var(--text);
+  font:600 var(--type-meta-size)/1 var(--font-body);
+  cursor:pointer;
+  transition:background-color 150ms ease,color 150ms ease,opacity 150ms ease
+}
+.compare-profile-button .compare-btn-icon {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  font-size:13px;
+  line-height:1
+}
+.compare-profile-button[data-compare-active="false"] [data-compare-icon="exit"],
+.compare-profile-button[data-compare-active="true"] [data-compare-icon="enter"] {
+  display:none
+}
+.compare-profile-button[data-compare-active="false"] [data-compare-icon="enter"] {
+  color:var(--blue)
+}
+.compare-profile-button:hover,
+.compare-profile-button:focus-visible {
+  outline:none;
+  background:color-mix(in srgb,var(--blue) 16%,var(--panel));
+  color:var(--white)
+}
+.compare-profile-button[data-compare-active="true"] {
+  background:color-mix(in srgb,var(--alert) 18%,var(--panel));
+  color:#ffbeca
+}
+.compare-profile-button[data-compare-active="true"]:hover,
+.compare-profile-button[data-compare-active="true"]:focus-visible {
+  background:color-mix(in srgb,var(--alert) 30%,var(--panel));
+  color:#fff
+}
+.compare-profile-button[data-compare-loading] {
+  opacity:.72
+}
+
+.compare-mode-switch {
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  padding:3px;
+  border-radius:6px;
+  background:var(--panel)
+}
+.compare-mode-switch[hidden] {
+  display:none
+}
+.compare-mode-switch button {
+  min-height:28px;
+  padding:4px 11px;
+  border:0;
+  border-radius:4px;
+  background:transparent;
+  color:var(--muted);
+  font:600 12.5px/1 var(--font-body);
+  cursor:pointer;
+  transition:background-color 140ms ease,color 140ms ease
+}
+.compare-mode-switch button:hover,
+.compare-mode-switch button:focus-visible {
+  outline:none;
+  color:var(--white)
+}
+.compare-mode-switch button[aria-checked="true"] {
+  background:var(--field);
+  color:var(--white)
+}
+
+/* Reserve horizontal room on the first visible status heading so it never collides with toolbar controls. */
+[data-virtual-list]:has(.compare-profile-button) .status-section:nth-child(1 of :not([hidden])) h2 {
+  padding-right:132px
+}
+[data-virtual-list][data-compare-active="true"] .status-section:nth-child(1 of :not([hidden])) h2 {
+  padding-right:276px
+}
+[data-virtual-list][data-compare-empty="true"] .list-content > .list-toolbar {
+  position:static;
+  margin:0 0 16px
+}
+
+/* Standalone compare table classes prevent route-scoped list/game grid areas from colliding on mobile. */
+#entry-groups .compare-section .compare-table {
+  display:block;
+  padding:8px 0;
+  box-shadow:0 2px 20px rgba(49,54,68,.09)
+}
+#entry-groups .compare-section .compare-head,
+#entry-groups .compare-section .compare-row {
+  display:grid;
+  grid-template-columns:var(--list-cover-column-width) minmax(0,5fr) minmax(108px,1.25fr) minmax(88px,1fr);
+  align-items:center;
+  gap:0;
+  padding:0;
+  min-height:0
+}
+#entry-groups .compare-section .compare-head {
+  min-height:36px
+}
+#entry-groups .compare-section .compare-cover-col {
+  height:0;
+  padding:0
+}
+#entry-groups .compare-section .compare-title-col {
+  min-width:0;
+  padding:18px 20px 20px 15px;
+  color:var(--text-data);
+  font-size:var(--type-table-heading-size);
+  font-weight:var(--type-table-heading-weight);
+  line-height:17.25px
+}
+#entry-groups .compare-section .compare-head-cell {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  min-width:0;
+  padding:12px 6px 14px
+}
+.compare-sort-btn {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  min-width:0;
+  max-width:100%;
+  min-height:28px;
+  padding:4px 8px;
+  border:0;
+  border-radius:4px;
+  background:transparent;
+  color:var(--muted);
+  font:var(--type-table-heading-weight) var(--type-table-heading-size)/17.25px var(--font-body);
+  cursor:pointer;
+  transition:color 140ms ease,background-color 140ms ease
+}
+.compare-sort-name {
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.compare-sort-btn:hover,
+.compare-sort-btn:focus-visible {
+  outline:none;
+  background:var(--field);
+  color:var(--white)
+}
+.compare-sort-btn[aria-pressed="true"] {
+  color:var(--white)
+}
+.compare-color-dot {
+  width:7px;
+  height:7px;
+  flex:none;
+  border-radius:50%;
+  background:var(--compare-target,var(--blue))
+}
+.compare-sort-viewer .compare-color-dot {
+  background:var(--compare-viewer,var(--blue))
+}
+.compare-sort-caret {
+  display:none;
+  align-items:center;
+  flex:none;
+  opacity:.85
+}
+.compare-sort-caret-svg {
+  width:8px;
+  height:10px;
+  display:block
+}
+.compare-sort-btn[aria-pressed="true"] .compare-sort-caret {
+  display:inline-flex
+}
+
+.compare-list-window {
+  position:relative;
+  overflow-anchor:none
+}
+.compare-entry-slot {
+  position:absolute;
+  inset:0 0 auto
+}
+#entry-groups .compare-section .compare-row {
+  min-height:var(--list-row-height,56px);
+  color:var(--text-data);
+  font-weight:var(--type-row-weight);
+  transition:background-color .15s ease,color .15s ease
+}
+#entry-groups .compare-section .compare-row .entry-thumbnail {
+  position:relative;
+  min-width:var(--list-cover-column-width);
+  max-width:var(--list-cover-column-width);
+  height:var(--list-cover-width)
+}
+#entry-groups .compare-section .compare-row .entry-cover {
+  display:block;
+  width:var(--list-cover-width);
+  height:var(--list-cover-width);
+  margin-left:auto;
+  border-radius:3px;
+  object-fit:cover
+}
+#entry-groups .compare-section .compare-title {
+  display:flex;
+  align-items:center;
+  min-width:0;
+  padding:18px 20px 18px 15px;
+  color:var(--text-data);
+  font-size:var(--type-row-size);
+  font-weight:var(--type-row-weight);
+  line-height:17.25px
+}
+#entry-groups .compare-section .compare-title .list-title-main {
+  display:flex;
+  align-items:center;
+  min-width:0;
+  width:100%
+}
+#entry-groups .compare-section .compare-title .entry-title-link {
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  max-width:100%;
+  color:var(--text-data);
+  font-size:var(--type-row-size);
+  font-weight:var(--type-row-weight);
+  line-height:20px;
+  transition:color .15s ease
+}
+#entry-groups .compare-section .compare-score {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  min-width:0;
+  padding:6px;
+  font-size:var(--type-row-size);
+  font-weight:var(--type-row-weight);
+  line-height:17.25px;
+  font-variant-numeric:tabular-nums;
+  transition:color .15s ease
+}
+#entry-groups .compare-section .compare-score-target {
+  color:var(--compare-target,var(--blue))
+}
+#entry-groups .compare-section .compare-score-viewer {
+  color:var(--compare-viewer,var(--blue))
+}
+.tracker #entry-groups .compare-section .compare-row:is(:hover,:has(:focus-visible)) {
+  --text:#fff;
+  --text-data:#fff;
+  --muted:#fff;
+  --bright:#fff;
+  background:var(--blue);
+  color:#fff
+}
+.tracker #entry-groups .compare-section .compare-row:is(:hover,:has(:focus-visible)) :is(a,.compare-score) {
+  color:#fff
+}
+
+.compare-empty-state .compare-show-all-btn {
+  margin-top:6px
+}
+
+.compare-motion-layer {
+  position:absolute;
+  inset:0;
+  z-index:4;
+  pointer-events:none;
+  overflow:visible
+}
+.compare-motion-row-ghost {
+  position:absolute;
+  margin:0;
+  background:var(--panel);
+  transform-origin:center top;
+  will-change:transform,opacity
+}
+.compare-motion-cell-ghost {
+  position:absolute;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  color:var(--text-data);
+  font-size:var(--type-row-size);
+  font-weight:var(--type-row-weight);
+  white-space:nowrap;
+  will-change:transform,opacity
+}
+.compare-motion-cell-ghost.is-header {
+  font-size:var(--type-table-heading-size);
+  font-weight:var(--type-table-heading-weight)
+}
+
+/* Mobile floating compare trigger (above nav) and red X cancel control (replaces nav while active). */
+.mobile-compare-portal {
+  display:none
+}
+@media (max-width:1040px) {
+  .compare-profile-button {
+    display:none
+  }
+  [data-virtual-list]:has(.compare-profile-button) .status-section:nth-child(1 of :not([hidden])) h2 {
+    padding-right:0
+  }
+  [data-virtual-list][data-compare-active="true"] .status-section:nth-child(1 of :not([hidden])) h2 {
+    padding-right:148px
+  }
+  .mobile-compare-portal {
+    display:block
+  }
+  .mobile-compare-portal[hidden],
+  .mobile-compare-portal [hidden] {
+    display:none !important
+  }
+  .mobile-compare-fab,
+  .mobile-compare-cancel {
+    position:fixed;
+    right:max(20px,env(safe-area-inset-right));
+    z-index:81;
+    display:grid;
+    place-items:center;
+    width:50px;
+    height:50px;
+    padding:0;
+    border:0;
+    border-radius:6px;
+    box-shadow:0 8px 32px rgb(0 0 0 / 18%);
+    -webkit-tap-highlight-color:transparent;
+    cursor:pointer;
+    transition:background-color .14s ease,color .14s ease,opacity .14s ease,transform .18s cubic-bezier(.22,1,.36,1)
+  }
+  .mobile-compare-fab {
+    bottom:calc(max(20px,env(safe-area-inset-bottom)) + 62px);
+    background:#151f2e;
+    color:var(--blue,#3db4f2);
+    font-size:21px
+  }
+  .mobile-compare-fab:focus-visible {
+    outline:none;
+    background:#23364a
+  }
+  .mobile-compare-fab[data-compare-loading] {
+    opacity:.72
+  }
+  .mobile-compare-cancel {
+    bottom:max(20px,env(safe-area-inset-bottom));
+    background:color-mix(in srgb,var(--alert,#e85d7d) 14%,#151f2e);
+    color:var(--alert,#e85d7d);
+    font-size:25px
+  }
+  .mobile-compare-cancel:focus-visible {
+    outline:none;
+    background:color-mix(in srgb,var(--alert,#e85d7d) 24%,#151f2e);
+    color:#ffbeca
+  }
+  @media (hover:hover) {
+    .mobile-compare-fab:hover {
+      background:#1d2b40;
+      color:#fff
+    }
+    .mobile-compare-cancel:hover {
+      background:color-mix(in srgb,var(--alert,#e85d7d) 24%,#151f2e);
+      color:#ffbeca
+    }
+  }
+  .mobile-compare-portal .ui-icon {
+    display:inline-grid;
+    place-items:center;
+    line-height:1
+  }
+  .mobile-compare-portal .ui-icon-svg {
+    width:1em;
+    height:1em;
+    fill:currentColor
+  }
+  /* Keep the floating compare button clear when the mobile navigation menu is open. */
+  body:has(.mobile-navigation-panel:popover-open) .mobile-compare-fab {
+    opacity:0;
+    pointer-events:none;
+    transform:translateY(6px)
+  }
+  /* While comparing on mobile, the bottom-right slot becomes the red X cancel button. */
+  body[data-profile-compare-active="true"] .mobile-navigation-trigger {
+    opacity:0;
+    pointer-events:none;
+    visibility:hidden
+  }
+}
+
+@media (max-width:650px) {
+  .list-content > .list-toolbar:has(.compare-profile-button) {
+    top:-4px;
+    right:0
+  }
+  .compare-mode-switch button {
+    min-height:32px;
+    padding:5px 12px;
+    font-size:12.5px
+  }
+  #entry-groups .compare-section .compare-head {
+    /* Let Title take only its natural word width so username expands left into the free header space. */
+    grid-template-columns:var(--list-cover-column-width) auto minmax(52px,1fr) 56px;
+    column-gap:8px;
+    padding:6px var(--list-row-inline-padding)
+  }
+  #entry-groups .compare-section .compare-row {
+    grid-template-columns:var(--list-cover-column-width) minmax(0,1fr) 52px 56px;
+    column-gap:8px;
+    padding:12px var(--list-row-inline-padding)
+  }
+  #entry-groups .compare-section .compare-title-col {
+    padding:0;
+    font-size:var(--type-compact-heading-size);
+    font-weight:var(--type-compact-heading-weight);
+    line-height:16px
+  }
+  #entry-groups .compare-section .compare-head-cell {
+    justify-content:flex-end;
+    padding:0
+  }
+  .compare-sort-btn {
+    justify-content:flex-end;
+    min-height:36px;
+    padding:4px 0 4px 6px;
+    gap:5px;
+    font-size:var(--type-compact-heading-size);
+    line-height:16px
+  }
+  .compare-sort-btn:hover,
+  .compare-sort-btn:focus-visible {
+    background:transparent
+  }
+  .compare-color-dot {
+    width:6px;
+    height:6px
+  }
+  .compare-sort-caret-svg {
+    width:7px;
+    height:9px
+  }
+  #entry-groups .compare-section .compare-row .entry-cover {
+    margin-left:0
+  }
+  #entry-groups .compare-section .compare-title {
+    padding:0;
+    font-size:var(--type-compact-row-size);
+    font-weight:var(--type-compact-row-weight);
+    line-height:18px
+  }
+  #entry-groups .compare-section .compare-title .entry-title-link {
+    font-size:var(--type-compact-row-size);
+    font-weight:600;
+    line-height:18px
+  }
+  #entry-groups .compare-section .compare-score {
+    justify-content:flex-end;
+    text-align:right;
+    padding:0;
+    font-size:var(--type-compact-row-size);
+    font-weight:600;
+    line-height:18px
+  }
+  /* Avoid sticky hover highlight on touch devices after tapping a row. */
+  @media (hover:none) {
+    .tracker #entry-groups .compare-section .compare-row:hover {
+      --text:rgb(159, 173, 189);
+      --text-data:var(--text);
+      --muted:rgb(114, 138, 161);
+      --bright:var(--text);
+      background:transparent;
+      color:var(--text-data)
+    }
+    .tracker #entry-groups .compare-section .compare-row:hover a {
+      color:var(--text-data)
+    }
+    .tracker #entry-groups .compare-section .compare-row:hover .compare-score-target {
+      color:var(--compare-target,var(--blue))
+    }
+    .tracker #entry-groups .compare-section .compare-row:hover .compare-score-viewer {
+      color:var(--compare-viewer,var(--blue))
+    }
+  }
+}
+
+@media (prefers-reduced-motion:reduce) {
+  .compare-profile-button,
+  .compare-mode-switch button,
+  .compare-sort-btn,
+  .compare-sort-caret,
+  #entry-groups .compare-section .compare-row,
+  #entry-groups .compare-section .compare-row :is(a,.compare-score),
+  .mobile-compare-fab,
+  .mobile-compare-cancel {
+    transition:none
+  }
+}

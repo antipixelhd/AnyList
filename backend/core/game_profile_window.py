@@ -204,52 +204,38 @@ WITH target AS (
         WHERE user_id = a.id AND base_entry_id IS NOT NULL
     ) m
     LEFT JOIN game_favorites f ON f.user_id = a.id AND f.work_id = m.work_id
-), viewer_members AS (
-    SELECT m.work_id, m.status, m.score, m.total_seconds, m.base_work_id,
-           f.work_id IS NOT NULL AS favorite
-    FROM (
-        SELECT work_id, status, score, total_seconds, NULL::integer AS base_work_id
-        FROM game_entries WHERE user_id = :viewer
-        UNION ALL
-        SELECT work_id, status, score, NULL, base_work_id FROM game_child_states
-        WHERE user_id = :viewer AND base_entry_id IS NOT NULL
-    ) m
-    LEFT JOIN game_favorites f ON f.user_id = :viewer AND f.work_id = m.work_id
-), target_filtered AS (
-    SELECT t.*, c.title, c.year, c.genres
+), viewer_scores AS (
+    SELECT work_id, score FROM game_entries WHERE user_id = :viewer AND score IS NOT NULL
+    UNION ALL
+    SELECT work_id, score FROM game_child_states
+    WHERE user_id = :viewer AND base_entry_id IS NOT NULL AND score IS NOT NULL
+), eligible AS (
+    SELECT
+        t.work_id AS id,
+        t.status AS status,
+        t.score AS score,
+        v.score AS compare_score,
+        c.year AS year,
+        t.total_seconds AS total_seconds,
+        c.genres AS genres,
+        t.favorite AS favorite,
+        t.base_work_id AS base_work_id
     FROM target_members t
     JOIN game_list_facts c ON c.id = t.work_id
-    WHERE (CAST(:status AS text) IS NULL OR t.status = :status)
-      AND (:search = '' OR strpos(c.title, lower(:search)) > 0)
+    LEFT JOIN viewer_scores v ON v.work_id = t.work_id
+    WHERE (:search = '' OR strpos(c.title, lower(:search)) > 0)
       AND (:genre = '' OR :genre = ANY(c.genres))
       AND (CAST(:year AS text) IS NULL OR c.year = :year)
       AND (NOT :favorites OR t.favorite)
-), viewer_filtered AS (
-    SELECT v.*, c.title, c.year, c.genres
-    FROM viewer_members v
-    JOIN game_list_facts c ON c.id = v.work_id
-    WHERE (CAST(:status AS text) IS NULL OR v.status = :status)
-      AND (:search = '' OR strpos(c.title, lower(:search)) > 0)
-      AND (:genre = '' OR :genre = ANY(c.genres))
-      AND (CAST(:year AS text) IS NULL OR c.year = :year)
-      AND (NOT :favorites OR v.favorite)
+      AND (:show_all OR (t.score IS NOT NULL AND v.score IS NOT NULL))
 ), joined AS (
     SELECT
-        coalesce(t.work_id, v.work_id) AS id,
-        coalesce(t.status, v.status) AS status,
-        t.score AS score,
-        v.score AS compare_score,
-        coalesce(t.year, v.year) AS year,
-        coalesce(t.total_seconds, v.total_seconds) AS total_seconds,
-        coalesce(t.genres, v.genres) AS genres,
-        coalesce(t.favorite, v.favorite, false) AS favorite,
-        coalesce(t.base_work_id, v.base_work_id) AS base_work_id,
+        el.*,
         e.name AS title,
         e.image_url AS image_url
-    FROM target_filtered t
-    FULL OUTER JOIN viewer_filtered v ON v.work_id = t.work_id
-    JOIN catalogue_entities e ON e.id = coalesce(t.work_id, v.work_id) AND e.kind = 'game'
-    WHERE (:show_all OR (t.score IS NOT NULL AND v.score IS NOT NULL))
+    FROM eligible el
+    JOIN catalogue_entities e ON e.id = el.id AND e.kind = 'game'
+    WHERE (CAST(:status AS text) IS NULL OR el.status = :status)
 )
 SELECT t.id, t.username, t.owner, t.public, t.profile_color, t.has_avatar, t.background_url, t.background_crop,
        (SELECT image_cache_enabled FROM global_settings WHERE id = 1) AS image_cache_enabled,
@@ -257,6 +243,10 @@ SELECT t.id, t.username, t.owner, t.public, t.profile_color, t.has_avatar, t.bac
        EXISTS(SELECT FROM follows WHERE follower_id = t.id AND following_id = :viewer) AS follows_you,
        (SELECT combine_lists FROM tracking_preferences WHERE user_id = t.id) AS combine_lists,
        (SELECT coalesce(profile_color, '#3db4f2') FROM user_profiles WHERE user_id = :viewer) AS viewer_profile_color,
+       (SELECT coalesce(jsonb_object_agg(s.status, s.n), '{}'::jsonb)
+        FROM (SELECT status, count(*) AS n FROM eligible GROUP BY status) s) AS status_counts,
+       (SELECT coalesce(jsonb_object_agg(g.status, g.n), '{}'::jsonb)
+        FROM (SELECT status, count(*) AS n FROM joined GROUP BY status) g) AS group_counts,
        (SELECT coalesce(jsonb_agg(jsonb_build_object(
             'id', j.id, 'title', coalesce(j.title, ''), 'type', 'game',
             'status', j.status, 'score', j.score, 'compare_score', j.compare_score,
@@ -275,7 +265,7 @@ FROM target t
 
 
 async def compare_games_fast(db, username, viewer, *, show_all, sort, status, q, genre, year, favorites):
-    """Compare two users' Games lists in one compact SQL join without hydrating full entities."""
+    """Compare two users' Games lists in one compact SQL join mirroring the viewed profile's statuses."""
     params = dict(
         username=username, viewer=viewer.id, show_all=bool(show_all), sort=sort,
         status=status, search=q.strip(), genre=genre, year=year, favorites=bool(favorites),
@@ -301,6 +291,6 @@ async def compare_games_fast(db, username, viewer, *, show_all, sort, status, q,
         'total': len(rows),
         'profile': header,
         'viewer_profile_color': row.viewer_profile_color or '#3db4f2',
-        'group_counts': {},
-        'status_counts': {},
+        'group_counts': dict(row.group_counts or {}),
+        'status_counts': dict(row.status_counts or {}),
     }
