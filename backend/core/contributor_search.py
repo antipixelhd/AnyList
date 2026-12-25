@@ -408,7 +408,7 @@ async def _discover_candidates(db, viewer, term, kind, key):
     return groups, failed
 
 
-_candidate_cache = tmdb._TTLCache(maxsize=128)
+_candidate_cache = tmdb._TTLCache(maxsize=128, budget_name="contributor_candidates")
 
 
 async def screen_matches(db, viewer, term, kind, section_pending=None):

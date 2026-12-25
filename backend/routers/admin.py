@@ -76,6 +76,8 @@ async def update_global_settings(
 
     await db.commit()
     await db.refresh(gs)
+    from core import local_search_ram
+    local_search_ram.clear()
     return gs
 
 
@@ -297,6 +299,8 @@ async def get_cache_stats(
     db: AsyncSession = Depends(get_db, scope="function"),
     _: User = Depends(require_admin),
 ):
+    from core import ram_warmer
+    from core.ram_budget import budget_manager
     from models.image_cache import ImageCache
     total_size = (await db.execute(select(func.sum(ImageCache.file_size)))).scalar() or 0
     count = (await db.execute(select(func.count(ImageCache.id)))).scalar() or 0
@@ -305,7 +309,33 @@ async def get_cache_stats(
         "total_size_bytes": total_size,
         "entry_count": count,
         "limit_gb": gs.image_cache_limit_gb if gs else None,
+        "ram_budget": budget_manager.snapshot(),
+        "ram_warmer": ram_warmer.status(),
     }
+
+
+@router.get("/maintenance/ram-budget")
+async def get_ram_budget_stats(
+    _: User = Depends(require_admin),
+):
+    """Inspect variable RAM budget allocations, utilization, hit rates, and soft warnings."""
+    from core import ram_warmer
+    from core.ram_budget import budget_manager
+    return {
+        "ram_budget": budget_manager.snapshot(),
+        "ram_warmer": ram_warmer.status(),
+    }
+
+
+@router.post("/maintenance/clear-ram-cache")
+async def clear_ram_cache(
+    _: User = Depends(require_admin),
+):
+    """Clear all in-process RAM-budgeted caches and reset warning history."""
+    from core.ram_budget import budget_manager
+    cleared = budget_manager.clear_all()
+    budget_manager.reset_warnings()
+    return {"status": "success", "cleared_entries": cleared}
 
 
 @router.post("/maintenance/clear-cache")

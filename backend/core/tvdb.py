@@ -47,7 +47,7 @@ def set_subscriber_pin(api_key: str | None, pin: str | None) -> None:
 
 from core.tmdb import _TTLCache
 
-_cache = _TTLCache(maxsize=2000, compressed_json=True, max_bytes=16 * 1024 * 1024)
+_cache = _TTLCache(maxsize=2000, compressed_json=True, max_bytes=16 * 1024 * 1024, budget_name="tvdb_http")
 _http_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
 
 

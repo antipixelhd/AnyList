@@ -48,18 +48,57 @@ def screen_key(owner_id, scope, progress):
 
 async def screen_members(db, background, owner_id, scope, *, progress, cap=None, placements=None, show_anime=None,
                          schedule_build=True, canonical=None):
-    current = read_models.current_document(screen_key(owner_id, scope, progress)).subquery()
-    if show_anime is not None and canonical is None:
-        payload = await db.scalar(select(current.c.payload))
+    from core import read_model_ram
+
+    doc_key = screen_key(owner_id, scope, progress)
+    cached_entry = (
+        read_model_ram.get_document_entry(db, doc_key.namespace, doc_key.identity, doc_key.variant, doc_key.schema_version)
+        if read_model_ram.enabled() else None
+    )
+    current = read_models.current_document(doc_key).subquery()
+    if cached_entry is not None:
+        # Revision-only check avoids transferring up to 256 KB of JSONB over the wire.
+        if show_anime is not None and canonical is None:
+            doc_rev = await db.scalar(select(current.c.revision))
+        else:
+            visible = (select(GlobalSettings.id).where(GlobalSettings.id == 1, GlobalSettings.show_anime.is_(True)).exists()
+                       if show_anime is None else literal(show_anime))
+            query = select(visible, select(current.c.revision).scalar_subquery())
+            if canonical is not None:
+                query = query.add_columns(screen_membership.revision(owner_id))
+            show_anime, doc_rev, *revision = (await db.execute(query)).one()
+            if canonical is not None:
+                canonical.revision = revision[0]
+        if doc_rev is not None and int(doc_rev) == int(cached_entry['revision']):
+            payload = cached_entry['payload']
+        elif doc_rev is None:
+            payload = None
+        else:
+            row = (await db.execute(select(current.c.payload, current.c.revision))).one_or_none()
+            payload = row.payload if row is not None else None
+            if row is not None:
+                read_model_ram.put_document(
+                    db, doc_key.namespace, doc_key.identity, doc_key.variant, doc_key.schema_version,
+                    payload=row.payload, revision=row.revision, stale=False,
+                )
     else:
-        visible = (select(GlobalSettings.id).where(GlobalSettings.id == 1, GlobalSettings.show_anime.is_(True)).exists()
-                   if show_anime is None else literal(show_anime))
-        query = select(visible, select(current.c.payload).scalar_subquery())
-        if canonical is not None:
-            query = query.add_columns(screen_membership.revision(owner_id))
-        show_anime, payload, *revision = (await db.execute(query)).one()
-        if canonical is not None:
-            canonical.revision = revision[0]
+        if show_anime is not None and canonical is None:
+            row = (await db.execute(select(current.c.payload, current.c.revision))).one_or_none()
+            payload, doc_rev = (row.payload, row.revision) if row is not None else (None, None)
+        else:
+            visible = (select(GlobalSettings.id).where(GlobalSettings.id == 1, GlobalSettings.show_anime.is_(True)).exists()
+                       if show_anime is None else literal(show_anime))
+            query = select(visible, select(current.c.payload).scalar_subquery(), select(current.c.revision).scalar_subquery())
+            if canonical is not None:
+                query = query.add_columns(screen_membership.revision(owner_id))
+            show_anime, payload, doc_rev, *revision = (await db.execute(query)).one()
+            if canonical is not None:
+                canonical.revision = revision[0]
+        if payload is not None and doc_rev is not None and read_model_ram.enabled():
+            read_model_ram.put_document(
+                db, doc_key.namespace, doc_key.identity, doc_key.variant, doc_key.schema_version,
+                payload=payload, revision=doc_rev, stale=False,
+            )
     if payload is None:
         if schedule_build:
             background.add_task(_run_build, db.bind, owner_id, scope, progress)
@@ -88,12 +127,11 @@ async def screen_members(db, background, owner_id, scope, *, progress, cap=None,
 
 
 async def game_members(db, background, owner_id):
-    current = read_models.current_document(screen_key(owner_id, 'game', False)).subquery()
-    payload = await db.scalar(select(current.c.payload))
-    if payload is None:
+    doc = await read_models.read_document(db, screen_key(owner_id, 'game', False), allow_stale=False)
+    if doc is None:
         background.add_task(_run_build, db.bind, owner_id, 'game', False)
         return None
-    return payload['rows']
+    return doc.payload['rows']
 
 
 def decode_inputs(inputs):

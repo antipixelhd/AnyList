@@ -29,7 +29,7 @@ JOBS = {
     'cinematography': ROLE_GROUPS[4],
     'editing': ROLE_GROUPS[5],
 }
-_pages = _TTLCache(maxsize=96, compressed_json=True, max_bytes=8 * 1024 * 1024)
+_pages = _TTLCache(maxsize=96, compressed_json=True, max_bytes=8 * 1024 * 1024, budget_name="contributor_browse")
 _query_slots = asyncio.Semaphore(2)
 
 

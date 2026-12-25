@@ -27,7 +27,7 @@ def valid_page(payload):
     )
 
 
-_pages = _TTLCache(maxsize=64, compressed_json=True, max_bytes=8 * 1024 * 1024)
+_pages = _TTLCache(maxsize=64, compressed_json=True, max_bytes=8 * 1024 * 1024, budget_name="screen_browse_pages")
 _files = ReleaseSnapshots(lambda: settings.data_dir / 'screen-ranked-pages', accept=valid_page, max_age=TTL)
 _pending = {}
 

@@ -86,8 +86,26 @@ def name_query(kind, domain, size, mode, branded, preview, multiword=False):
     """)
 
 
+_INDEXED_NAME_FIELDS = (
+    'entity_id', 'kind', 'name', 'image_url', 'work_count', 'actor_count',
+    'staff_count', 'roles', 'game_work_count', 'game_actor_count',
+    'game_staff_count', 'game_roles', 'department', 'tmdb_id', 'search_text',
+    'typo_similarity',
+)
+
+
 async def indexed_names(db, term, kind, domain, *, preview=False):
+    from core import local_search_ram
     from core.contributor_search import _local_search_slots
+
+    cache_key = local_search_ram.make_key(
+        db, 'contrib_names', (term or '').strip().casefold(), kind, domain, bool(preview),
+    )
+    if cache_key is not None:
+        cached = local_search_ram.get(cache_key)
+        if cached is not None:
+            return [SimpleNamespace(**row) for row in cached]
+
     members = matching_studio_members(term) if kind in ('all','studio') and domain != 'game' else ()
     async def lookup(value, mode):
         branded = mode == 'literal' and bool(members)
@@ -101,6 +119,18 @@ async def indexed_names(db, term, kind, domain, *, preview=False):
         return [SimpleNamespace(**row._mapping,
                     typo_similarity=SequenceMatcher(None, search_normalize(term), search_normalize(row.name)).ratio())
                 for row in batch if matches_partial(term,row.search_text)]
+
+    def _finish(result_rows):
+        if cache_key is not None:
+            serialized = []
+            for r in result_rows:
+                item = {}
+                for field in _INDEXED_NAME_FIELDS:
+                    if hasattr(r, field):
+                        item[field] = getattr(r, field)
+                serialized.append(item)
+            local_search_ram.set_result(cache_key, serialized, is_empty=not serialized)
+        return result_rows
 
     async with _local_search_slots:
         rows = await lookup(term, 'literal')
@@ -119,18 +149,18 @@ async def indexed_names(db, term, kind, domain, *, preview=False):
                         if row.entity_id not in seen and row.kind == 'person'
                         and matches_partial(term, row.name))
         if rows or len(term) < 3:
-            return rows
+            return _finish(rows)
         fuzzy = len(term) >= 5 and normalized(term)
         if fuzzy:
             rows = retain(await lookup(term[:max(3,min(len(term)//2,6))], 'stem'))
             if rows:
-                return rows
+                return _finish(rows)
         if preview:
-            return []
+            return _finish([])
         rows = await lookup(term, 'contains')
         if rows or not fuzzy:
-            return rows
-        return retain(await lookup(term, 'similar'))
+            return _finish(rows)
+        return _finish(retain(await lookup(term, 'similar')))
 
 
 # The name index bounds the roots before any work reads. Resolve aliases at

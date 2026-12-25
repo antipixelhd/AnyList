@@ -1,0 +1,459 @@
+"""Low-churn priority target warmer and zero-write interaction tracker.
+
+Keeps high-value PostgreSQL indexes and compressed read-model documents warm in
+RAM without creating DB write amplification or buffer churn:
+
+1. **Zero-write in-memory TouchTracker**: records hot read-model keys and search
+   terms purely in a bounded in-memory dict (max 4,096 entries, periodic decay,
+   0 SQL queries, 0 DB writes).
+2. **Adaptive PostgreSQL ``pg_prewarm``**: inspects the live ``SHOW shared_buffers``
+   setting at runtime and warms up to 40% of ``shared_buffers`` in strict priority
+   order (per-kind search GIN indexes first, then read_model_documents, then
+   catalogue_title_search heap only when shared_buffers is large enough).
+3. **Priority target RAM warming**: on a slow 20-minute cadence (plus a delayed
+   post-boot pass), discovers top user-list titles, automatic-mapper priority
+   items, browse feeds, and recently touched read models (strictly read-only),
+   yielding gently between small batches and stopping early at 75% of soft RAM
+   budget.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+import logging
+import re
+import time
+from typing import Any
+
+from sqlalchemy import text
+
+from core.ram_budget import budget_manager
+from db import AsyncSessionLocal
+
+log = logging.getLogger(__name__)
+
+_MAX_TRACKED_TOUCHES = 4096
+_BATCH_SIZE = 25
+_BATCH_YIELD_SECONDS = 0.05
+
+# Strict priority order for PostgreSQL buffer prewarming. Smallest high-leverage
+# search indexes come first; the ~404 MB catalogue_title_search heap is warmed
+# only when shared_buffers has generous headroom.
+_PG_PREWARM_PRIORITY: tuple[str, ...] = (
+    "ix_cts_movie_pairs",
+    "ix_cts_series_pairs",
+    "ix_cts_game_pairs",
+    "read_model_documents_pkey",
+    "read_model_documents",
+    "catalogue_contributor_search",
+    "user_stats_snapshots",
+    "tracked_entries",
+    "catalogue_title_search",
+)
+
+
+class TouchTracker:
+    """Bounded, zero-DB-write frequency tracker for recently interacted targets."""
+
+    def __init__(self, max_keys: int = _MAX_TRACKED_TOUCHES) -> None:
+        self._max_keys = max_keys
+        self._counts: dict[tuple[str, str], float] = {}
+        self._last_decay = time.monotonic()
+
+    def record(self, kind: str, key: str) -> None:
+        if not key:
+            return
+        now = time.monotonic()
+        if now - self._last_decay >= 1800.0:
+            self.decay()
+            self._last_decay = now
+        pair = (kind, key)
+        if pair not in self._counts and len(self._counts) >= self._max_keys:
+            # Drop the lowest-scored 10% in one pass to stay strictly bounded.
+            cutoff = max(1, self._max_keys // 10)
+            victims = sorted(self._counts.items(), key=lambda kv: kv[1])[:cutoff]
+            for victim_key, _ in victims:
+                self._counts.pop(victim_key, None)
+        self._counts[pair] = self._counts.get(pair, 0.0) + 1.0
+
+    def decay(self, factor: float = 0.5) -> None:
+        drop = []
+        for k, score in self._counts.items():
+            new_score = score * factor
+            if new_score < 0.25:
+                drop.append(k)
+            else:
+                self._counts[k] = new_score
+        for k in drop:
+            self._counts.pop(k, None)
+
+    def top(self, kind: str, limit: int) -> list[str]:
+        if limit <= 0:
+            return []
+        matched = [(score, key) for (k, key), score in self._counts.items() if k == kind]
+        matched.sort(reverse=True)
+        return [key for _, key in matched[:limit]]
+
+    def clear(self) -> None:
+        self._counts.clear()
+
+    def size(self) -> int:
+        return len(self._counts)
+
+
+_touches = TouchTracker()
+
+_last_run_status: dict[str, Any] = {
+    "runs": 0,
+    "last_run_at": None,
+    "last_duration_ms": None,
+    "pg_shared_buffers_mb": None,
+    "pg_prewarm_budget_mb": None,
+    "pg_prewarmed_relations": [],
+    "pg_prewarmed_mb": 0.0,
+    "read_models_warmed": 0,
+    "stats_overviews_warmed": 0,
+    "stopped_early_for_budget": False,
+}
+
+
+def record_touch(kind: str, key: str) -> None:
+    if budget_manager.budget_mb <= 0:
+        return
+    _touches.record(kind, key)
+
+
+def status() -> dict[str, Any]:
+    return {
+        **_last_run_status,
+        "tracked_touches": _touches.size(),
+        "config": {
+            "enabled": budget_manager.warmer_config().enabled,
+            "max_read_model_targets": budget_manager.warmer_config().max_read_model_targets,
+            "pg_prewarm_enabled": budget_manager.warmer_config().pg_prewarm_enabled,
+            "interval_seconds": budget_manager.warmer_config().interval_seconds,
+        },
+    }
+
+
+def parse_pg_size_mb(raw: str | None) -> int | None:
+    """Parse PostgreSQL SHOW shared_buffers strings like '2560MB', '2GB', '128MB', '16384kB'."""
+    if not raw:
+        return None
+    m = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]+)?\s*", str(raw))
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = (m.group(2) or "MB").lower()
+    if unit == "tb":
+        return int(val * 1024 * 1024)
+    if unit == "gb":
+        return int(val * 1024)
+    if unit == "mb":
+        return int(val)
+    if unit == "kb":
+        return max(1, int(val / 1024))
+    if unit in ("b", "bytes"):
+        return max(1, int(val / (1024 * 1024)))
+    return int(val)
+
+
+async def run_pg_prewarm(db) -> tuple[int | None, int, list[dict[str, Any]], float]:
+    """Adaptively prewarm high-value PostgreSQL indexes/tables into shared_buffers."""
+    raw_sb = await db.scalar(text("SHOW shared_buffers"))
+    shared_buffers_mb = parse_pg_size_mb(raw_sb)
+    if not shared_buffers_mb:
+        return None, 0, [], 0.0
+
+    # Never prewarm more than 40% of PostgreSQL shared_buffers (capped at 2 GiB).
+    prewarm_budget_mb = min(int(shared_buffers_mb * 0.40), 2048)
+    has_ext = await db.scalar(text("SELECT 1 FROM pg_extension WHERE extname = 'pg_prewarm'"))
+    if not has_ext or prewarm_budget_mb < 16:
+        return shared_buffers_mb, prewarm_budget_mb, [], 0.0
+
+    size_rows = (
+        await db.execute(
+            text("""
+                SELECT c.relname, pg_relation_size(c.oid) AS rel_bytes
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public'
+                  AND c.relname = ANY(:names)
+            """),
+            {"names": list(_PG_PREWARM_PRIORITY)},
+        )
+    ).all()
+    sizes = {name: int(rel_bytes or 0) for name, rel_bytes in size_rows}
+
+    budget_bytes = prewarm_budget_mb * 1024 * 1024
+    used_bytes = 0
+    warmed: list[dict[str, Any]] = []
+    for relname in _PG_PREWARM_PRIORITY:
+        rel_bytes = sizes.get(relname)
+        if not rel_bytes:
+            continue
+        if used_bytes + rel_bytes > budget_bytes:
+            continue
+        blocks = await db.scalar(text("SELECT pg_prewarm(CAST(:rel AS regclass), 'buffer')"), {"rel": relname})
+        used_bytes += rel_bytes
+        warmed.append({
+            "relation": relname,
+            "size_mb": round(rel_bytes / (1024 * 1024), 2),
+            "blocks": int(blocks or 0),
+        })
+        await asyncio.sleep(0.02)
+
+    return shared_buffers_mb, prewarm_budget_mb, warmed, round(used_bytes / (1024 * 1024), 2)
+
+
+async def _collect_priority_read_model_keys(db, max_targets: int) -> list[tuple[str, str, str, int]]:
+    """Discover priority read-model documents without adding DB write churn."""
+    keys: list[tuple[str, str, str, int]] = []
+    seen: set[tuple[str, str, str, int]] = set()
+
+    def _add(ns: str, ident: str, variant: str, ver: int) -> None:
+        if len(keys) >= max_targets:
+            return
+        k = (str(ns), str(ident), str(variant), int(ver))
+        if k not in seen:
+            seen.add(k)
+            keys.append(k)
+
+    # 1. Always prioritize public game_browse_feed manifests & sections first.
+    rows = (
+        await db.execute(
+            text("""
+                SELECT namespace, identity, variant, schema_version
+                FROM read_model_documents
+                WHERE namespace = 'game_browse_feed'
+                  AND variant = 'manifest'
+                  AND NOT deleted
+                LIMIT 20
+            """)
+        )
+    ).all()
+    for ns, ident, variant, ver in rows:
+        _add(ns, ident, variant, ver)
+
+    # 2. Recently interacted read-model keys from zero-write in-memory TouchTracker.
+    for raw_key in _touches.top("read_model", min(200, max_targets)):
+        parts = raw_key.rsplit(":", 3)
+        if len(parts) == 4 and parts[3].isdigit():
+            _add(parts[0], parts[1], parts[2], int(parts[3]))
+
+    # 3. Top user-list movies/series (same priority intuition as the background mapper).
+    remaining = max_targets - len(keys)
+    if remaining > 0:
+        list_media = (
+            await db.execute(
+                text("""
+                    SELECT d.namespace, d.identity, d.variant, d.schema_version
+                    FROM (
+                        SELECT media_id, count(*) AS users
+                        FROM tracked_entries
+                        GROUP BY media_id
+                        ORDER BY users DESC, media_id DESC
+                        LIMIT :lim
+                    ) top_m
+                    JOIN read_model_documents d
+                      ON d.identity = CAST(top_m.media_id AS text)
+                     AND d.namespace IN ('movie_detail', 'series_detail', 'screen_related')
+                     AND NOT d.deleted
+                     AND NOT d.stale
+                    LIMIT :lim
+                """),
+                {"lim": min(remaining, 250)},
+            )
+        ).all()
+        for ns, ident, variant, ver in list_media:
+            _add(ns, ident, variant, ver)
+
+    # 4. Priority game mapper items (user lists, viewed games, browse highlights).
+    remaining = max_targets - len(keys)
+    if remaining > 0:
+        try:
+            mapper_games = (
+                await db.execute(
+                    text("""
+                        SELECT d.namespace, d.identity, d.variant, d.schema_version
+                        FROM (
+                            SELECT entity_id, category, weight
+                            FROM game_mapper_items
+                            WHERE entity_id IS NOT NULL
+                              AND category IN (1, 2, 3)
+                            ORDER BY category ASC, weight DESC, entity_id DESC
+                            LIMIT :lim
+                        ) top_g
+                        JOIN read_model_documents d
+                          ON d.identity = CAST(top_g.entity_id AS text)
+                         AND d.namespace IN ('game_detail', 'game_related')
+                         AND NOT d.deleted
+                         AND NOT d.stale
+                        LIMIT :lim
+                    """),
+                    {"lim": min(remaining, 200)},
+                )
+            ).all()
+            for ns, ident, variant, ver in mapper_games:
+                _add(ns, ident, variant, ver)
+        except Exception:
+            # Table may not exist in minimal unit-test schemas; skip cleanly.
+            pass
+
+    # 5. Fill remaining target budget with active non-stale read models (profile
+    # lists, contributor careers, and title details).
+    remaining = max_targets - len(keys)
+    if remaining > 0:
+        recent_docs = (
+            await db.execute(
+                text("""
+                    SELECT namespace, identity, variant, schema_version
+                    FROM read_model_documents
+                    WHERE NOT deleted
+                      AND NOT stale
+                      AND namespace IN (
+                          'screen_studio', 'screen_contributor',
+                          'movie_detail', 'series_detail', 'game_detail',
+                          'profile_movie_membership', 'profile_series_membership',
+                          'profile_game_membership', 'profile_screen_inputs'
+                      )
+                    ORDER BY revision DESC
+                    LIMIT :lim
+                """),
+                {"lim": remaining},
+            )
+        ).all()
+        for ns, ident, variant, ver in recent_docs:
+            _add(ns, ident, variant, ver)
+
+    return keys
+
+
+async def warm_once(factory=AsyncSessionLocal) -> dict[str, Any]:
+    """Execute one bounded, low-churn warming pass across PG and RAM caches."""
+    from core import read_model_ram
+
+    cfg = budget_manager.warmer_config()
+    if not cfg.enabled:
+        return status()
+
+    started = time.monotonic()
+    pg_sb_mb = None
+    pg_prewarm_budget = 0
+    pg_warmed: list[dict[str, Any]] = []
+    pg_warmed_mb = 0.0
+    docs_warmed = 0
+    stats_warmed = 0
+    stopped_early = False
+
+    async with factory() as db:
+        if cfg.pg_prewarm_enabled:
+            try:
+                pg_sb_mb, pg_prewarm_budget, pg_warmed, pg_warmed_mb = await run_pg_prewarm(db)
+            except Exception as err:
+                log.debug("PostgreSQL pg_prewarm skipped (%s)", type(err).__name__)
+
+        if read_model_ram.enabled() and cfg.max_read_model_targets > 0:
+            target_keys = await _collect_priority_read_model_keys(db, cfg.max_read_model_targets)
+            for idx in range(0, len(target_keys), _BATCH_SIZE):
+                if budget_manager.total_ratio() >= cfg.stop_at_budget_ratio:
+                    stopped_early = True
+                    break
+                batch = target_keys[idx:idx + _BATCH_SIZE]
+                for ns, ident, variant, ver in batch:
+                    if budget_manager.total_ratio() >= cfg.stop_at_budget_ratio:
+                        stopped_early = True
+                        break
+                    # Skip already-warm documents unless their revision changed.
+                    existing = read_model_ram.get_document_entry(db, ns, ident, variant, ver)
+                    if existing is not None:
+                        continue
+                    row = (
+                        await db.execute(
+                            text("""
+                                SELECT payload, revision, stale
+                                FROM read_model_documents
+                                WHERE (namespace, identity, variant, schema_version)
+                                    = (:ns, :ident, :variant, :ver)
+                                  AND NOT deleted
+                            """),
+                            {"ns": ns, "ident": ident, "variant": variant, "ver": ver},
+                        )
+                    ).one_or_none()
+                    if row is not None:
+                        read_model_ram.put_document(
+                            db, ns, ident, variant, ver,
+                            payload=row.payload, revision=row.revision, stale=row.stale,
+                        )
+                        docs_warmed += 1
+                await asyncio.sleep(_BATCH_YIELD_SECONDS)
+
+        if read_model_ram.stats_enabled() and not stopped_early:
+            try:
+                stat_rows = (
+                    await db.execute(
+                        text("""
+                            SELECT s.user_id, s.id, s.payload
+                            FROM user_stats_state st
+                            JOIN user_stats_snapshots s
+                              ON s.id = st.active_snapshot_id AND s.user_id = st.user_id
+                            ORDER BY s.computed_at DESC NULLS LAST
+                            LIMIT :lim
+                        """),
+                        {"lim": min(50, max(10, cfg.max_read_model_targets // 10))},
+                    )
+                ).all()
+                for user_id, generation, payload in stat_rows:
+                    if budget_manager.total_ratio() >= cfg.stop_at_budget_ratio:
+                        stopped_early = True
+                        break
+                    if not isinstance(payload, dict):
+                        continue
+                    for media_type, overview in payload.items():
+                        read_model_ram.put_stats_overview(db, user_id, generation, media_type, overview)
+                        stats_warmed += 1
+            except Exception as err:
+                log.debug("Stats overview warm skipped (%s)", type(err).__name__)
+
+    elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
+    _last_run_status.update({
+        "runs": int(_last_run_status["runs"]) + 1,
+        "last_run_at": datetime.now(timezone.utc).isoformat(),
+        "last_duration_ms": elapsed_ms,
+        "pg_shared_buffers_mb": pg_sb_mb,
+        "pg_prewarm_budget_mb": pg_prewarm_budget,
+        "pg_prewarmed_relations": pg_warmed,
+        "pg_prewarmed_mb": pg_warmed_mb,
+        "read_models_warmed": docs_warmed,
+        "stats_overviews_warmed": stats_warmed,
+        "stopped_early_for_budget": stopped_early,
+    })
+    log.info(
+        "ANYLIST_RAM_WARMER completed ms=%.1f pg_prewarm_mb=%.2f read_models=%d stats=%d stopped_early=%s",
+        elapsed_ms,
+        pg_warmed_mb,
+        docs_warmed,
+        stats_warmed,
+        stopped_early,
+    )
+    return status()
+
+
+async def scheduler() -> None:
+    """Low-churn periodic warmer integrated into application background_jobs()."""
+    cfg = budget_manager.warmer_config()
+    if not cfg.enabled:
+        # Sleep quietly until cancelled when RAM budget is disabled or small.
+        while True:
+            await asyncio.sleep(3600)
+    await asyncio.sleep(cfg.startup_delay_seconds)
+    while True:
+        try:
+            cfg = budget_manager.warmer_config()
+            if cfg.enabled:
+                await warm_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("RAM priority warmer cycle failed; will retry next cadence", exc_info=True)
+        await asyncio.sleep(max(300, budget_manager.warmer_config().interval_seconds))

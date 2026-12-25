@@ -105,6 +105,23 @@ _READ_QUERY = """
         = (:namespace, {identity}, :schema_version)
       AND NOT document.deleted
 """
+_READ_META = text("""
+    SELECT document.revision, document.stale
+    FROM read_model_documents AS document
+    WHERE (document.namespace, document.identity, document.schema_version)
+        = (:namespace, :identity, :schema_version)
+      AND NOT document.deleted
+      AND document.variant = :variant
+""")
+_READ_VARIANTS_META = text("""
+    SELECT document.variant, document.revision, document.stale
+    FROM read_model_documents AS document
+    WHERE (document.namespace, document.identity, document.schema_version)
+        = (:namespace, :identity, :schema_version)
+      AND NOT document.deleted
+      AND NOT document.stale
+      AND document.variant IN :variants
+""").bindparams(bindparam('variants', expanding=True))
 _READ = text(_READ_QUERY.format(identity=':identity', extra='') + ' AND document.variant = :variant')
 _READ_WITH_DEPENDENCIES = text(_READ_QUERY.format(identity=':identity', extra=', document.dependencies') + ' AND document.variant = :variant')
 _READ_VARIANTS = text(_READ_QUERY.format(identity=':identity', extra='') + ' AND NOT document.stale AND document.variant IN :variants').bindparams(
@@ -161,6 +178,8 @@ async def publish(
     written = (await db.execute(_PUBLISH, {**params, 'payload': payload, 'dependencies': dependencies})).scalar_one_or_none()
     if written is not None:
         await db.execute(_SYNC_DEPENDENCIES, {**params, **_source_arrays(ordered)})
+    from core import read_model_ram
+    read_model_ram.invalidate_document(db, key.namespace, key.identity, key.variant, key.schema_version)
     return True
 
 
@@ -177,9 +196,38 @@ async def available_document(
 
 async def read_document(db: AsyncSession, key: DocumentKey, *, allow_stale: bool = True) -> Document | None:
     """Read shared data after access is checked, or from a local builder."""
-    row = (await db.execute(_READ, asdict(key))).one_or_none()
+    from core import read_model_ram, ram_warmer
+
+    params = asdict(key)
+    if read_model_ram.enabled():
+        ram_warmer.record_touch('read_model', f'{key.namespace}:{key.identity}:{key.variant}:{key.schema_version}')
+        fast = read_model_ram.get_fast_document(db, key.namespace, key.identity, key.variant, key.schema_version)
+        if fast is not None:
+            payload, revision, stale = fast
+            if stale and not allow_stale:
+                return None
+            return Document(payload, revision, stale)
+        cached = read_model_ram.get_document_entry(db, key.namespace, key.identity, key.variant, key.schema_version)
+        if cached is not None:
+            meta = (await db.execute(_READ_META, params)).one_or_none()
+            if meta is None:
+                read_model_ram.invalidate_document(db, key.namespace, key.identity, key.variant, key.schema_version)
+                return None
+            if meta.stale and not allow_stale:
+                return None
+            if int(meta.revision) == int(cached['revision']):
+                return Document(cached['payload'], meta.revision, meta.stale)
+
+    row = (await db.execute(_READ, params)).one_or_none()
     if row is None or row.stale and not allow_stale:
+        if row is None and read_model_ram.enabled():
+            read_model_ram.invalidate_document(db, key.namespace, key.identity, key.variant, key.schema_version)
         return None
+    if read_model_ram.enabled():
+        read_model_ram.put_document(
+            db, key.namespace, key.identity, key.variant, key.schema_version,
+            payload=row.payload, revision=row.revision, stale=row.stale,
+        )
     return Document(row.payload, row.revision, row.stale)
 
 
@@ -207,9 +255,52 @@ def current_profile_document(namespace: str, variant: str, schema_version: int, 
 async def read_current_variants(db: AsyncSession, namespace: str, identity: str, schema_version: int,
                                 variants: Iterable[str]) -> dict[str, Document]:
     """Load related current documents after the route has checked access."""
+    from core import read_model_ram
+
+    variant_tuple = tuple(variants)
+    if not variant_tuple:
+        return {}
+    if read_model_ram.enabled():
+        cached_map = {}
+        for v in variant_tuple:
+            entry = read_model_ram.get_document_entry(db, namespace, identity, v, schema_version)
+            if entry is not None:
+                cached_map[v] = entry
+        if len(cached_map) == len(variant_tuple):
+            meta_rows = (await db.execute(_READ_VARIANTS_META, dict(
+                namespace=namespace, identity=identity, schema_version=schema_version, variants=variant_tuple,
+            ))).all()
+            result: dict[str, Document] = {}
+            missing_variants: list[str] = []
+            for row in meta_rows:
+                entry = cached_map.get(row.variant)
+                if entry is not None and int(entry['revision']) == int(row.revision):
+                    result[row.variant] = Document(entry['payload'], row.revision, row.stale)
+                else:
+                    missing_variants.append(row.variant)
+            if not missing_variants:
+                return result
+            refreshed = await db.execute(_READ_VARIANTS, dict(
+                namespace=namespace, identity=identity, schema_version=schema_version, variants=tuple(missing_variants),
+            ))
+            for row in refreshed:
+                read_model_ram.put_document(
+                    db, namespace, identity, row.variant, schema_version,
+                    payload=row.payload, revision=row.revision, stale=row.stale,
+                )
+                result[row.variant] = Document(row.payload, row.revision, row.stale)
+            return result
+
     rows = await db.execute(_READ_VARIANTS, dict(namespace=namespace, identity=identity,
-        schema_version=schema_version, variants=tuple(variants)))
-    return {row.variant: Document(row.payload, row.revision, row.stale) for row in rows}
+        schema_version=schema_version, variants=variant_tuple))
+    docs = {row.variant: Document(row.payload, row.revision, row.stale) for row in rows}
+    if read_model_ram.enabled():
+        for variant, doc in docs.items():
+            read_model_ram.put_document(
+                db, namespace, identity, variant, schema_version,
+                payload=doc.payload, revision=doc.revision, stale=doc.stale,
+            )
+    return docs
 
 
 def current_variants_lateral(namespace: str, identity_sql: str, schema_version: int, variants: Iterable[str]):

@@ -167,12 +167,18 @@ async def scheduler():
 
 
 async def read_overview(db, username, viewer, media_type):
+    from core import read_model_ram
+
     state, snapshot = UserStatsState, UserStatsSnapshot
+    use_ram = read_model_ram.stats_enabled()
     query = profile_context_query(username, viewer, include_preferences=False).add_columns(
         state.user_id.label('stats_owner'), state.next_due_at, state.error_code,
         state.lease_token, state.lease_until, snapshot.id.label('generation'),
-        snapshot.contract_version, snapshot.computed_at, snapshot.payload[media_type].label('overview'),
-    ).outerjoin(state, state.user_id == User.id).outerjoin(snapshot, (
+        snapshot.contract_version, snapshot.computed_at,
+    )
+    if not use_ram:
+        query = query.add_columns(snapshot.payload[media_type].label('overview'))
+    query = query.outerjoin(state, state.user_id == User.id).outerjoin(snapshot, (
         snapshot.id == state.active_snapshot_id) & (snapshot.user_id == state.user_id))
     row = (await db.execute(query)).one_or_none()
     header = authorize_profile_context(row, viewer)
@@ -183,7 +189,20 @@ async def read_overview(db, username, viewer, media_type):
         await db.commit()
         due = now
     outdated = row.generation is not None and row.contract_version != CONTRACT_VERSION
-    overview = row.overview
+    if use_ram:
+        if row.generation is None:
+            overview = None
+        else:
+            hit, overview = read_model_ram.get_stats_overview(db, row.id, row.generation, media_type)
+            if not hit:
+                overview = await db.scalar(
+                    select(snapshot.payload[media_type]).where(
+                        snapshot.id == row.generation, snapshot.user_id == row.id
+                    )
+                )
+                read_model_ram.put_stats_overview(db, row.id, row.generation, media_type, overview)
+    else:
+        overview = row.overview
     if outdated:
         # Calculation revisions can retain a readable shape. Keep the durable
         # pointer until atomic publication; never discard the last good result

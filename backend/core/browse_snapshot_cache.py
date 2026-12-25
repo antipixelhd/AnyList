@@ -71,7 +71,7 @@ def valid_cards(rows, limit):
         and not {'entry', 'editor_library', 'favorite', 'notes'}.intersection(row) for row in rows)
 
 
-_memory = tmdb._TTLCache(maxsize=64, compressed_json=True, max_bytes=12 * 1024 * 1024)
+_memory = tmdb._TTLCache(maxsize=64, compressed_json=True, max_bytes=12 * 1024 * 1024, budget_name="browse_snapshots")
 _files = ReleaseSnapshots(lambda: settings.data_dir / 'browse-snapshots', accept=valid_payload, max_age=TTL)
 PROVIDER_TTL = 24 * 3600
 
@@ -82,7 +82,7 @@ def _valid_providers(value):
         for item in value))
 
 
-_provider_memory = tmdb._TTLCache(maxsize=64, compressed_json=True, max_bytes=2 * 1024 * 1024)
+_provider_memory = tmdb._TTLCache(maxsize=64, compressed_json=True, max_bytes=2 * 1024 * 1024, budget_name="browse_providers")
 _provider_files = ReleaseSnapshots(
     lambda: settings.data_dir / 'browse-provider-facets', accept=_valid_providers, max_age=PROVIDER_TTL)
 

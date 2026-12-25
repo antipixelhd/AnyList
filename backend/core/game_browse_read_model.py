@@ -73,9 +73,35 @@ async def read_manifest(db, category: str):
 
 
 async def read_all_manifests(db, categories=CATEGORY_ORDER) -> dict[str, dict]:
+    from core import read_model_ram
+
     valid = tuple(category for category in categories if category in PREPARED_CATEGORIES)
     if not valid:
         return {}
+    if read_model_ram.enabled():
+        cached: dict[str, dict] = {}
+        missing: list[str] = []
+        for cat in valid:
+            fast = read_model_ram.get_fast_document(db, NAMESPACE, cat, 'manifest', SCHEMA_VERSION)
+            if fast is not None and isinstance(fast[0], dict):
+                cached[cat] = fast[0]
+            else:
+                missing.append(cat)
+        if not missing:
+            return cached
+        rows = await db.execute(_READ_MANIFESTS, {
+            'namespace': NAMESPACE,
+            'identities': tuple(missing),
+            'schema_version': SCHEMA_VERSION,
+        })
+        for identity, payload in rows:
+            if isinstance(payload, dict):
+                cached[identity] = payload
+                read_model_ram.put_document(
+                    db, NAMESPACE, identity, 'manifest', SCHEMA_VERSION,
+                    payload=payload, revision=1, stale=False,
+                )
+        return cached
     rows = await db.execute(_READ_MANIFESTS, {
         'namespace': NAMESPACE,
         'identities': valid,

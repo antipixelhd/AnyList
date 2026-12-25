@@ -123,6 +123,16 @@ async def game_cards(db, term, rows, hide):
 
 async def title_candidates(db, term, kinds, *, typo_only=False):
     """Share prefix, exact and token-checked typo retrieval across both search surfaces."""
+    from core import local_search_ram
+
+    cache_key = local_search_ram.make_key(
+        db, 'quick_titles', (term or '').strip().casefold(), tuple(kinds), bool(typo_only),
+    )
+    if cache_key is not None:
+        cached = local_search_ram.get(cache_key)
+        if cached is not None:
+            return [SimpleNamespace(**row) for row in cached]
+
     async def lookup(value):
         value, upper = prefix_bounds(value)
         return (await db.execute(title_query(kinds, min(5, len(value))),
@@ -138,7 +148,21 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
                                  {'names': sorted(names)})).all()
     if not rows and len(term) >= 5:
         rows = [r for r in await lookup(term[:3]) if matches_partial(term, r.name)]
-    return [r for r in rows if r.native and r.native.isdecimal() and 0 < int(r.native) <= 2147483647]
+    result = [r for r in rows if r.native and r.native.isdecimal() and 0 < int(r.native) <= 2147483647]
+    if cache_key is not None:
+        serialized = [
+            {
+                'id': r.id,
+                'kind': r.kind,
+                'name': r.name,
+                'image_url': r.image_url,
+                'attributes': r.attributes,
+                'native': r.native,
+            }
+            for r in result
+        ]
+        local_search_ram.set_result(cache_key, serialized, is_empty=not serialized)
+    return result
 
 
 async def suggestions(db, viewer, term, screen, games, area):

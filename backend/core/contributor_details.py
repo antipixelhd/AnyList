@@ -660,11 +660,25 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                            source="", sharing=False, role=None, include_tab_snapshot=False, category_candidates=False,
                            membership_revision=None, prefetched_career=None, prefetched_tmdb_key=_UNSET,
                            defer_cold=False):
+    from core import local_search_ram
     from core.game_access import allowed, require
     from core.screen_membership import bounded_work_ids
     if media_type == 'game':
         require(viewer)
     games = media_type == "game"
+    public_cache_key = None
+    if (
+        viewer is None and not games and not sharing and not defer_cold
+        and list_scope == "all" and not status
+    ):
+        public_cache_key = local_search_ram.make_key(
+            db, 'public_contributor_page', kind, key, media_type, int(page),
+            cursor, source, role, bool(include_tab_snapshot), bool(category_candidates),
+        )
+        if public_cache_key is not None:
+            cached_page = local_search_ram.get(public_cache_key)
+            if cached_page is not None:
+                return cached_page
     if not viewer or games or list_scope != 'all' or status:
         membership_revision = None
     unified = kind == "person"
@@ -1205,7 +1219,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
             prepared_tabs=(career['tabs'] or {}) if career is not None and 'tabs' in career else None,
             prepared_screen=prepared_screen,screen_current=bool(prepared_screen),
             game_evidence=game_evidence)
-    return {"kind": kind, "key": resolved_key, "name": name, **tabs, **client_categories, **reused_membership,
+    response_payload = {"kind": kind, "key": resolved_key, "name": name, **tabs, **client_categories, **reused_membership,
         **({'role_options': role_options, 'primary_label': primary_label} if unified else {}),
         "banner": banner,
         "image": profile_image,
@@ -1219,6 +1233,15 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         **({'game_person_status':{key:value for key,value in imdb_state.items() if key!='profile'}} if imdb_state else {}),
         **({'game_company_status':company_state} if company_state else {}),
         **({'share_summary':share_summary} if sharing else {})}
+    if (
+        public_cache_key is not None
+        and not notice
+        and not profile_pending
+        and not imdb_state
+        and not company_state
+    ):
+        local_search_ram.set_result(public_cache_key, response_payload, is_empty=not works)
+    return response_payload
 
 
 async def read_contributor_details(db, viewer, kind, contributor_key, **options):

@@ -66,8 +66,8 @@ class _TTLCache:
     When ``compressed_json=True`` (for pure JSON API/snapshot dicts), values are
     stored as zlib-compressed UTF-8 JSON bytes via ``pydantic_core`` instead of
     live Python object graphs. That eliminates ``copy.deepcopy`` on every hit
-    (~10x faster reads), slashes RSS by ~15-20x, and enforces a hard byte cap
-    alongside ``maxsize`` + periodic expired-entry sweeping.
+    (~10x faster reads), slashes RSS by ~15-20x, and enforces soft/hard byte
+    caps coordinated with ``core.ram_budget.budget_manager`` when registered.
     """
 
     _COMPRESS_THRESHOLD = 512
@@ -78,32 +78,91 @@ class _TTLCache:
         *,
         compressed_json: bool = False,
         max_bytes: int | None = None,
+        budget_name: str | None = None,
     ):
-        self._store: OrderedDict[tuple, tuple[float, object, int, bool]] = OrderedDict()
+        # entry tuple: (expires_at, stored, stored_bytes, raw_bytes, compressed)
+        self._store: OrderedDict[tuple, tuple[float, object, int, int, bool]] = OrderedDict()
         self._maxsize = maxsize
         self._compressed_json = compressed_json
+        self._soft_max_bytes = max_bytes
         self._max_bytes = max_bytes
+        self._enabled = maxsize > 0
+        self._budget_name = budget_name
+        self._manager = None
         self._total_bytes = 0
+        self._total_raw_bytes = 0
+        self._hits = 0
+        self._misses = 0
+        self._evictions = 0
         self._writes = 0
+        if budget_name is not None:
+            from core.ram_budget import budget_manager
+            budget_manager.register(budget_name, self)
 
-    def _evict(self, key: tuple) -> None:
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    @property
+    def total_bytes(self) -> int:
+        return self._total_bytes
+
+    def __len__(self) -> int:
+        return len(self._store)
+
+    def apply_allocation(self, alloc, *, manager=None) -> None:
+        self._manager = manager
+        self._enabled = bool(alloc.enabled and alloc.maxsize > 0)
+        self._maxsize = alloc.maxsize
+        if self._compressed_json:
+            self._soft_max_bytes = alloc.soft_max_bytes
+            self._max_bytes = alloc.hard_max_bytes
+        else:
+            self._soft_max_bytes = None
+            self._max_bytes = None
+        if not self._enabled:
+            self.clear()
+            return
+        while len(self._store) > self._maxsize or (
+            self._max_bytes is not None
+            and self._store
+            and self._total_bytes > self._max_bytes
+        ):
+            oldest_key = next(iter(self._store))
+            self._evict(oldest_key, count_eviction=True)
+
+    def _evict(self, key: tuple, *, count_eviction: bool = False) -> None:
         old = self._store.pop(key, None)
         if old is not None:
             self._total_bytes -= old[2]
+            self._total_raw_bytes -= old[3]
+            if count_eviction:
+                self._evictions += 1
 
     def _sweep_expired(self, now: float) -> None:
         expired = [k for k, entry in self._store.items() if now >= entry[0]]
         for k in expired:
             self._evict(k)
 
+    def delete(self, key: tuple) -> bool:
+        if key in self._store:
+            self._evict(key)
+            return True
+        return False
+
     def get(self, key: tuple):
+        if not self._enabled:
+            return None
         entry = self._store.get(key)
         if entry is None:
+            self._misses += 1
             return None
-        expires_at, stored, _size, compressed = entry
+        expires_at, stored, _size, _raw_size, compressed = entry
         if time.monotonic() >= expires_at:
             self._evict(key)
+            self._misses += 1
             return None
+        self._hits += 1
         self._store.move_to_end(key)
         if self._compressed_json:
             raw = zlib.decompress(stored) if compressed else stored
@@ -111,6 +170,8 @@ class _TTLCache:
         return copy.deepcopy(stored)
 
     def set(self, key: tuple, value, ttl: float) -> None:
+        if not self._enabled or self._maxsize <= 0:
+            return
         now = time.monotonic()
         self._writes += 1
         if self._writes >= 64:
@@ -118,7 +179,8 @@ class _TTLCache:
             self._sweep_expired(now)
         if self._compressed_json:
             raw = pydantic_core.to_json(value)
-            if len(raw) >= self._COMPRESS_THRESHOLD:
+            raw_size = len(raw)
+            if raw_size >= self._COMPRESS_THRESHOLD:
                 stored = zlib.compress(raw, level=1)
                 compressed = True
             else:
@@ -131,6 +193,7 @@ class _TTLCache:
             stored = copy.deepcopy(value)
             compressed = False
             size = 0
+            raw_size = 0
         if key in self._store:
             self._evict(key)
         while len(self._store) >= self._maxsize or (
@@ -139,16 +202,36 @@ class _TTLCache:
             and self._total_bytes + size > self._max_bytes
         ):
             oldest_key = next(iter(self._store))
-            self._evict(oldest_key)
-        self._store[key] = (now + ttl, stored, size, compressed)
+            self._evict(oldest_key, count_eviction=True)
+        self._store[key] = (now + ttl, stored, size, raw_size, compressed)
         self._total_bytes += size
+        self._total_raw_bytes += raw_size
+        if (
+            self._manager is not None
+            and self._soft_max_bytes
+            and self._total_bytes >= int(self._soft_max_bytes * self._manager.warn_ratio)
+        ):
+            self._manager.observe_usage(
+                self._budget_name, self._total_bytes, self._soft_max_bytes, self._max_bytes
+            )
 
     def clear(self) -> None:
         self._store.clear()
         self._total_bytes = 0
+        self._total_raw_bytes = 0
+
+    def stats(self) -> dict:
+        return {
+            "entries": len(self._store),
+            "bytes": self._total_bytes,
+            "raw_bytes": self._total_raw_bytes,
+            "hits": self._hits,
+            "misses": self._misses,
+            "evictions": self._evictions,
+        }
 
 
-_cache = _TTLCache(maxsize=2000, compressed_json=True, max_bytes=24 * 1024 * 1024)
+_cache = _TTLCache(maxsize=2000, compressed_json=True, max_bytes=24 * 1024 * 1024, budget_name="tmdb_http")
 
 
 def _cached_response(url, params):

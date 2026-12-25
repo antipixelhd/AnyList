@@ -63,6 +63,14 @@ class Settings(BaseSettings):
     game_background_mapper_enabled: bool = True
     catalogue_worker_mode: Literal["embedded", "external"] = "embedded"
     api_read_workers: int = Field(default=0, ge=0, le=8)
+    # Shared soft RAM budget (MiB) across in-process compressed caches, RAM-resident
+    # read models, local search caching, and low-churn priority warming.
+    # 0 = legacy conservative defaults (optional RAM tiers stay disabled).
+    anylist_ram_budget_mb: int = Field(default=0, ge=0, le=32768)
+    anylist_ram_wiggle_ratio: float = Field(default=1.20, ge=1.0, le=2.0)
+    anylist_ram_warn_ratio: float = Field(default=0.85, ge=0.5, le=1.0)
+    anylist_ram_warmer_enabled: Optional[bool] = None
+    postgres_ram_budget_mb: int = Field(default=0, ge=0, le=65536)
     local_igdb_available: bool = False
     local_screen_search_enabled: bool = False
     local_contributor_search_enabled: bool = False

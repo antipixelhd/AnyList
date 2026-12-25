@@ -20,7 +20,7 @@ EVIDENCE_SECONDS = 2 * 3600
 PROVIDER_PAGES = 6
 WINDOW_DAYS = 180
 CURSOR_STRIDE = 10_000
-_cache = tmdb._TTLCache(maxsize=64)
+_cache = tmdb._TTLCache(maxsize=64, budget_name="chronological_discovery")
 _pending = {}
 MAX_SELECTIONS = 8
 _snapshots = ReleaseSnapshots(lambda: settings.data_dir / 'release-selections')

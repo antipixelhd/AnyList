@@ -18,7 +18,7 @@ _runtime_retry = tmdb._TTLCache(maxsize=512)
 _RUNTIME_RETRY_SECONDS = 30
 _category_retry = tmdb._TTLCache(maxsize=512)
 _CATEGORY_RETRY_SECONDS = 30
-_category_evidence = tmdb._TTLCache(maxsize=512)
+_category_evidence = tmdb._TTLCache(maxsize=512, budget_name="catalog_category_evidence")
 _CATEGORY_EVIDENCE_SECONDS = 1800
 
 

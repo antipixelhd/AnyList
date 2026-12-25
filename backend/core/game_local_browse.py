@@ -753,7 +753,33 @@ async def local_catalogue_feed(
 
     mode = search_mode
     if q:
+        from core import local_search_ram, ram_warmer
+
         q_clean = q.strip()
+        cache_key = local_search_ram.make_key(
+            sessions,
+            'game_search',
+            sort,
+            int(offset),
+            tuple(sorted(genres)),
+            tuple(sorted(platforms)),
+            start,
+            end,
+            cutoff,
+            q_clean.casefold(),
+            int(mode),
+            bool(ascending),
+        )
+        if cache_key is not None:
+            ram_warmer.record_touch('search_game', q_clean.casefold())
+            cached = local_search_ram.get(cache_key)
+            if cached is not None:
+                return {
+                    'data': cached,
+                    'stale': False,
+                    'error': None,
+                    'fetched_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+                }
         effective_q = broader_query(q_clean) if mode else q_clean
         candidates, verified_expansions = await _query_local_text_indexed(
             sessions, effective_q or q_clean, is_broader=bool(mode)
@@ -798,14 +824,17 @@ async def local_catalogue_feed(
         page_slice = matched[offset:offset + 100]
         rows = [{**value, 'source_rank': offset + idx + 1} for idx, (_, value) in enumerate(page_slice)]
         has_more = len(matched) > offset + len(page_slice)
+        payload_data = {
+            'rows': rows,
+            'has_more': has_more,
+            'next_offset': offset + len(page_slice),
+            'search_mode': mode,
+            'source': 'Local IGDB search',
+        }
+        if cache_key is not None:
+            local_search_ram.set_result(cache_key, payload_data, is_empty=not rows)
         return {
-            'data': {
-                'rows': rows,
-                'has_more': has_more,
-                'next_offset': offset + len(page_slice),
-                'search_mode': mode,
-                'source': 'Local IGDB search',
-            },
+            'data': payload_data,
             'stale': False,
             'error': None,
             'fetched_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
@@ -813,6 +842,31 @@ async def local_catalogue_feed(
 
     # Non-search Browse: push ALL filters into SQL BEFORE ordering & pagination so
     # future/other-genre/other-platform rows never crowd out eligible results.
+    from core import local_search_ram
+
+    browse_cache_key = local_search_ram.make_key(
+        sessions,
+        'game_browse',
+        sort,
+        int(offset),
+        tuple(sorted(genres)),
+        tuple(sorted(platforms)),
+        start,
+        end,
+        cutoff,
+        bool(ascending),
+        rule,
+    )
+    if browse_cache_key is not None:
+        cached = local_search_ram.get(browse_cache_key)
+        if cached is not None:
+            return {
+                'data': cached,
+                'stale': False,
+                'error': None,
+                'fetched_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+            }
+
     rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
     hypes_expr = func.coalesce(cast(CatalogueEntity.attributes['hypes'].astext, Integer), 0)
     score_expr = func.coalesce(cast(CatalogueEntity.attributes['total_rating'].astext, Float), 0.0)
@@ -910,14 +964,17 @@ async def local_catalogue_feed(
             break
 
     has_more = len(raw_rows) == 150 or consumed < len(raw_rows)
+    browse_data = {
+        'rows': rows,
+        'has_more': has_more,
+        'next_offset': offset + consumed,
+        'search_mode': 0,
+        'source': 'Local IGDB catalogue',
+    }
+    if browse_cache_key is not None:
+        local_search_ram.set_result(browse_cache_key, browse_data, is_empty=not rows)
     return {
-        'data': {
-            'rows': rows,
-            'has_more': has_more,
-            'next_offset': offset + consumed,
-            'search_mode': 0,
-            'source': 'Local IGDB catalogue',
-        },
+        'data': browse_data,
         'stale': False,
         'error': None,
         'fetched_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),

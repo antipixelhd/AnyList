@@ -956,7 +956,7 @@ async def background_jobs():
 @asynccontextmanager
 async def _background_jobs():
     """Run HTTP service maintenance and optionally host the catalogue worker."""
-    from core import activity_cards, worker_signals
+    from core import activity_cards, ram_warmer, worker_signals
     from core.catalogue_worker import run_catalogue_worker
     from core.config import settings
     from core.season_completion import scheduler as season_completion
@@ -969,6 +969,7 @@ async def _background_jobs():
     async with running_jobs(
         *catalogue,
         *activity,
+        ram_warmer.scheduler,
         season_completion,
         statistics_scheduler,
         _auto_sync_scheduler,

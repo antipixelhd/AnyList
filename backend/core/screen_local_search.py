@@ -570,6 +570,8 @@ async def _ranked_screen_catalogue(
     preview: bool = False,
     typo_only: bool = False,
 ) -> tuple[list[dict], bool]:
+    from core import local_search_ram, ram_warmer
+
     q = (query or '').strip()
     if len(q) < 2:
         return [], False
@@ -581,6 +583,25 @@ async def _ranked_screen_catalogue(
     if tier1_only:
         flt.setdefault('min_popularity', TIER1_MIN_POPULARITY)
         flt.setdefault('min_votes', TIER1_MIN_VOTES)
+
+    cache_key = local_search_ram.make_key(
+        db,
+        'screen_title',
+        q.casefold(),
+        tuple(kinds),
+        int(limit),
+        int(min_runtime or 0),
+        tuple(sorted(excluded)),
+        bool(tier1_only),
+        flt,
+        bool(preview),
+        bool(typo_only),
+    )
+    if cache_key is not None:
+        ram_warmer.record_touch('search_screen', f'{media_type or "all"}:{q.casefold()}')
+        cached = local_search_ram.get(cache_key)
+        if cached is not None:
+            return cached['results'], bool(cached['partial'])
 
     branch_limit = FIXED_CANDIDATE_WINDOW if limit == FIXED_CANDIDATE_WINDOW else min(max(200, limit + 100), 1000)
     if preview or typo_only:
@@ -666,7 +687,14 @@ async def _ranked_screen_catalogue(
 
     results.sort(key=lambda r: (0 if r['_exact'] else 1, -r['_rank'], -r['popularity'], -r['vote_count'], r['entity_id']))
     partial = saturated or len(results) > limit
-    return results[:limit], partial
+    final_results = results[:limit]
+    if cache_key is not None:
+        local_search_ram.set_result(
+            cache_key,
+            {'results': final_results, 'partial': partial},
+            is_empty=not final_results,
+        )
+    return final_results, partial
 
 
 async def search_local_screen_catalogue(
