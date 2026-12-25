@@ -984,12 +984,13 @@ async def _unified_local_screen_search(
 
     public_page_key = None
     if (
-        viewer is None and not preview and not show_season
+        viewer is None and not preview
         and context_media is None and local_search_ram.enabled(db)
     ):
         public_page_key = local_search_ram.make_key(
             db, 'browse_local_page', media_type, (term or '').strip().casefold(),
-            int(page), keyset_bound, bool(show_anime), filters,
+            int(page), keyset_bound, bool(show_anime), bool(show_season),
+            int(season_context_size or 0), filters,
         )
         cached_page = local_search_ram.get(public_page_key)
         if cached_page is not None:

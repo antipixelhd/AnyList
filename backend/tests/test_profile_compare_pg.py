@@ -36,7 +36,7 @@ class ProfileCompareTests(unittest.IsolatedAsyncioTestCase):
         self.app.include_router(games_router)
 
         async with self.Session.begin() as db:
-            target = User(username='alice', email='alice@example.test', password_hash='x', is_active=True)
+            target = User(username='alice', email='alice@example.test', password_hash='x', api_key='alice-compare-key')
             db.add(target)
             await db.flush()
             db.add(UserProfileData(user_id=target.id, privacy_level=PrivacyLevel.public, profile_color='#e85d7d'))
