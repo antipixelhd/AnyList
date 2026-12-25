@@ -24,6 +24,7 @@
   import {settleNavigationContent,settleProfileTab,cancelLoadingReveals} from '../lib/loading-reveal';
   import {browseReturnTarget,isReturnViewTrackingWrite,returnViews,returnViewKey,returnViewIdentity,type CaptureReturnView} from '../lib/return-view-cache';
   import {clearProfileSessionCache} from '../lib/profile-session-cache';
+  import {createEtagFetch, type EtagFetchController} from '../lib/etag-fetch';
   wirePasswordToggles();
 
   type CachedPage = { html: string; bytes: number; storedAt: number; predicted?:boolean; requiresGamesAccess?:boolean };
@@ -38,6 +39,7 @@
     initialized?: boolean;
     alignListLanding?: boolean;
     originalFetch?: typeof window.fetch;
+    etagFetch?: EtagFetchController;
     prediction?: ReturnType<typeof createPrediction<CachedPage>>;
     predictionNavigation?: {key:string;signal:AbortSignal;generation:number};
     predictionBudget?: number;
@@ -82,6 +84,7 @@
     detailHints.scope(user);
     if (state.user === user) return;
     clearProfileSessionCache();
+    state.etagFetch?.clear();
     state.user = user;
     clearPages();
   }
@@ -232,8 +235,13 @@
       state.usedCached.delete(key);
       return;
     }
-    const generation = state.generation;
     const contributor = document.querySelector<HTMLElement>('[data-contributor-page]');
+    const cached = state.pages.get(key);
+    if (!contributor && cached && !cached.predicted && Date.now() - cached.storedAt < 15_000) {
+      state.usedCached.delete(key);
+      return;
+    }
+    const generation = state.generation;
     try {
       // A cached article is already visible. Complete a cold refresh in this
       // background request so validation can never downgrade it to a shell.
@@ -312,10 +320,11 @@
       try { clearStoredBrowseCache(window.sessionStorage); } catch { /* Storage is optional. */ }
     });
     state.originalFetch = window.fetch.bind(window);
+    state.etagFetch = createEtagFetch(state.originalFetch, currentUser);
     const lifetime=new AbortController();
     state.prediction=createPrediction<CachedPage>(async(href,signal)=>{
       const url=new URL(href),generation=state.generation,user=state.user;
-      const response=await state.originalFetch!(href,{signal:AbortSignal.any([signal,AbortSignal.timeout(6000)]),credentials:'same-origin',cache:'no-store',headers:{Accept:'text/html'}});
+      const response=await state.originalFetch!(href,{signal:AbortSignal.any([signal,AbortSignal.timeout(6000)]),credentials:'same-origin',cache:'no-store',priority:'low',headers:{Accept:'text/html'}});
       if(!response.ok||response.redirected||!response.headers.get('content-type')?.includes('text/html'))throw new Error('Prediction unavailable');
       const html=await response.text(),sources=predictionManifest(html,user,reusableGamesPage(url));
       if(signal.aborted||generation!==state.generation||!sources)throw new Error('Prediction invalidated');
@@ -328,7 +337,7 @@
     },lifetime.signal);
     state.previewPrediction=createPrediction<EditorTitle>(async(path,signal)=>{
       const generation=state.generation,user=state.user;
-      const response=await state.originalFetch!(path,{signal:AbortSignal.any([signal,AbortSignal.timeout(6000)]),cache:'no-store'});
+      const response=await state.originalFetch!(path,{signal:AbortSignal.any([signal,AbortSignal.timeout(6000)]),cache:'no-store',priority:'low'});
       if(!response.ok)throw new Error('Preview unavailable');
       const title=await response.json();
       if(signal.aborted||generation!==state.generation||user!==currentUser())throw new Error('Preview invalidated');
@@ -394,7 +403,7 @@
           return new Response(page.html,{headers:{'Content-Type':'text/html'}});
         }
       }
-      return state.originalFetch!(input,init);
+      return state.etagFetch!.fetch(input,init);
     };
     window.fetch = mutationFetch(navigationFetch, location.href, url => {
       if(url.pathname!=='/api/proxy/tracking/recent-events/seen')clearProfileSessionCache();
@@ -411,6 +420,7 @@
       const form = event.target as HTMLFormElement;
       if (new URL(form.action, location.href).pathname === '/logout') {
         clearProfileSessionCache();
+        state.etagFetch?.clear();
         clearPages();
         returnViews.clear();
         lastBrowseView=undefined;

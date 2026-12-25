@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 MediaScope = Literal["all", "movie", "series"]
+ScreenStatsSection = Literal["overview", "genres", "actors", "studios", "staff"]
 
 
 class MetricGroup(BaseModel):

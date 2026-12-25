@@ -1,6 +1,6 @@
 ---
 import Icon from './Icon.astro';
-import {artwork} from '../lib/tracker';
+import {responsiveArtwork} from '../lib/responsive-artwork';
 import {staffJobs, type ContributorBrowseCard} from '../lib/contributor-browse';
 
 interface Props {
@@ -16,7 +16,11 @@ const jobLabel = job && staffJobs.find(([key]) => key === job)?.[1];
 ---
 <ul class:list={['contributor-directory-grid', {'directory-studios':!people, 'directory-preview':preview}]}>
   {cards.map((card, index) => {
-    const image = artwork(card.image, 'w342', 'direct');
+    const image = responsiveArtwork(card.image, {
+      size: 'w342',
+      sizes: '(max-width:420px) 46vw, (max-width:650px) 30vw, 165px',
+      route: 'direct',
+    });
     const type = scope === 'all' ? card.domain : scope;
     const params = new URLSearchParams();
     if (type && type !== 'screen') params.set('media_type', type);
@@ -26,7 +30,7 @@ const jobLabel = job && staffJobs.find(([key]) => key === job)?.[1];
     return <li>
       <a href={detail} class="directory-card">
         <div class="directory-art">
-          {image ? <img src={image} alt="" loading={eager && index < 6 ? 'eager' : 'lazy'} decoding="async"/> : <Icon name={people ? 'user' : 'building'}/>}
+          {image?.src ? <img src={image.src} srcset={image.srcset} sizes={image.sizes} alt="" loading={eager && index < 4 ? 'eager' : 'lazy'} decoding="async"/> : <Icon name={people ? 'user' : 'building'}/>}
         </div>
         <span class="directory-name">{card.name}</span>
         {department && <span class="directory-department">{department}</span>}

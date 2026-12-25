@@ -265,3 +265,65 @@ test('LRU byte and entry caps bound memory usage', async () => {
   assert.equal(cache.stats().bytes, 80);
   assert.equal(cache.stats().evictions, 1);
 });
+
+test('Uint8Array chunks preserve UTF-8 HTML bytes, support ETag/304, and serve cached Brotli when requested', async () => {
+  const zlib = await import('node:zlib');
+  const cache = createSsrMicroCache({ ttlMs: 30_000, swrMs: 60_000, allowEdgeCdn: false });
+  const html = `<!DOCTYPE html><html lang="en"><head><title>Browse · AnyList</title></head><body>${'<p>Hello AnyList</p>'.repeat(120)}</body></html>`;
+  const encoder = new TextEncoder();
+
+  const handler = (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    // Simulate @astrojs/node writing raw Uint8Array (non-Buffer) chunks.
+    const bytes = encoder.encode(html);
+    res.write(bytes.subarray(0, 64));
+    res.end(bytes.subarray(64));
+  };
+
+  // 1. Plain request preserves exact UTF-8 HTML (never comma-separated bytes!) and sets ETag.
+  const r1 = new MockResponse();
+  await cache.handle(makeReq('/browse'), r1, handler, '/browse', '/browse');
+  const out1 = await r1.done;
+  assert.equal(out1.statusCode, 200);
+  assert.equal(out1.body, html);
+  assert.match(out1.headers.etag || '', /^W\/"/);
+
+  // 2. Conditional If-None-Match returns 0-byte 304 Not Modified.
+  const r304 = new MockResponse();
+  await cache.handle(
+    makeReq('/browse', { headers: { 'If-None-Match': out1.headers.etag } }),
+    r304,
+    handler,
+    '/browse',
+    '/browse',
+  );
+  const out304 = await r304.done;
+  assert.equal(out304.statusCode, 304);
+  assert.equal(out304.body, '');
+
+  // 3. Accept-Encoding: br serves pre-compressed Brotli body from cached entry.
+  const brChunks = [];
+  const brRes = new MockResponse();
+  brRes.end = (body) => {
+    if (body) brChunks.push(Buffer.from(body));
+    brRes.headersSent = true;
+    brRes.writableEnded = true;
+    brRes._resolve({
+      statusCode: brRes.statusCode,
+      headers: Object.fromEntries(brRes.headers.entries()),
+      raw: Buffer.concat(brChunks),
+    });
+  };
+  await cache.handle(
+    makeReq('/browse', { headers: { 'Accept-Encoding': 'gzip, br' } }),
+    brRes,
+    handler,
+    '/browse',
+    '/browse',
+  );
+  const outBr = await brRes.done;
+  assert.equal(outBr.statusCode, 200);
+  assert.equal(outBr.headers['content-encoding'], 'br');
+  assert.equal(zlib.brotliDecompressSync(outBr.raw).toString('utf8'), html);
+  assert.ok(outBr.raw.byteLength < Buffer.byteLength(html) / 5);
+});

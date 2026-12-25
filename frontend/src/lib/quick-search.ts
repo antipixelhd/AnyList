@@ -12,6 +12,7 @@ import {gameResultHref,resolveGameId,type GameSearchResult} from './game-discove
 let pageListeners: AbortController;
 let mountedDialog:HTMLDialogElement|null=null;
 const SEARCH_DEBOUNCE_MS = 300;
+const PREVIEW_DEBOUNCE_MS = 75;
 const SKELETON_DELAY_MS = 120;
 const PROGRESS_DELAY_MS = 150;
 const RESULT_LIMIT = 8;
@@ -71,6 +72,7 @@ export function mountQuickSearch() {
   let controller: AbortController | null = null;
   let preview: AbortController | null = null;
   let timer = 0;
+  let previewTimer = 0;
   let revealTimer = 0;
   let progressTimer = 0;
   let revealed = false;
@@ -300,6 +302,7 @@ export function mountQuickSearch() {
   }
   function stopSearch() {
     clearTimeout(timer);
+    clearTimeout(previewTimer);
     clearTimeout(revealTimer);
     clearTimeout(progressTimer);
     controller?.abort();
@@ -512,23 +515,25 @@ export function mountQuickSearch() {
     if (query.length < 2) return;
     // Only the complete search (including possible provider misses) waits for typing to settle.
     timer = window.setTimeout(search, SEARCH_DEBOUNCE_MS);
-    const current = preview = new AbortController();
-    for (const area of ['titles','contributors'] as const) {
-      void searchReader.preview(query, showMoviesSeries(), showGames(), current.signal, area).then(data => {
-        if (!data || current !== preview || current.signal.aborted) return;
-        if (area === 'titles') {
-          latest.movie = unique<MediaSearchResult>(data.movie || []);
-          latest.series = unique<MediaSearchResult>(data.series || []);
-          latest.all = rankCombinedMedia(latest.movie, latest.series);
-          latest.game = unique<GameSearchResult>(data.game || []);
-        } else {
-          contributors = mergeContributorResults(contributors, data);
-        }
-        panelOrder().forEach(kind => pending.add(kind));
-        revealed = true;
-        render();
-      }).catch(() => { /* The complete search handles errors and retries. */ });
-    }
+    previewTimer = window.setTimeout(() => {
+      const current = preview = new AbortController();
+      for (const area of ['titles','contributors'] as const) {
+        void searchReader.preview(query, showMoviesSeries(), showGames(), current.signal, area).then(data => {
+          if (!data || current !== preview || current.signal.aborted) return;
+          if (area === 'titles') {
+            latest.movie = unique<MediaSearchResult>(data.movie || []);
+            latest.series = unique<MediaSearchResult>(data.series || []);
+            latest.all = rankCombinedMedia(latest.movie, latest.series);
+            latest.game = unique<GameSearchResult>(data.game || []);
+          } else {
+            contributors = mergeContributorResults(contributors, data);
+          }
+          panelOrder().forEach(kind => pending.add(kind));
+          revealed = true;
+          render();
+        }).catch(() => { /* The complete search handles errors and retries. */ });
+      }
+    }, PREVIEW_DEBOUNCE_MS);
   },{signal:pageListeners.signal});
   function refreshPolicy() {
     if (dialog.open && prepareSearch(false).length >= 2) void search();

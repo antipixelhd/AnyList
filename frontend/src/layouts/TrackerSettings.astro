@@ -9,6 +9,7 @@ import '../styles/footer.css';
 import SiteFooter from '../components/SiteFooter.astro';
 import '../styles/profile-theme.css';
 import Icon from '../components/Icon.astro';
+import IconSprite from '../components/IconSprite.astro';
 import AppBar from '../components/AppBar.astro';
 import QuickRating from '../components/QuickRating.astro';
 import AttentionPrompt from '../components/AttentionPrompt.astro';
@@ -33,6 +34,7 @@ import {viewerProfilePreferences} from '../lib/viewer-profile-preferences';
 
 const { title = 'Settings' } = Astro.props;
 const { user } = Astro.locals;
+(Astro.locals as Record<string, unknown>).__hasIconSprite = true;
 const viewerTheme = await viewerProfileTheme(Astro.locals.token,viewerProfilePreferences(Astro.locals));
 const activeColor = viewerTheme.applySiteWide ? viewerTheme.profileColor : undefined;
 const pathname = Astro.url.pathname;
@@ -55,6 +57,7 @@ const pathname = Astro.url.pathname;
     <ClientRouter fallback="swap" />
   </head>
   <body class:list={['tracker', 'settings-app', { 'connections-settings-page': pathname === '/connections' }]} data-cache-user={user?.id ?? 'anonymous'} data-cache-username={user?.username} data-games-approved={String(user?.can_access_games===true)} data-theme-viewer-color={viewerTheme.profileColor} data-theme-site-wide={String(viewerTheme.applySiteWide)} data-theme-active={activeColor ? '' : undefined} style={activeColor ? `--blue: ${activeColor}` : undefined}>
+    <IconSprite />
     <a class="skip-link" href="#settings-content">Skip to settings</a>
     <AppBar />
 

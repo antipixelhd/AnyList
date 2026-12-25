@@ -3,7 +3,6 @@ import {acceptGameCategories} from './game-category-store.ts';
 import {initializeEntryAnnotations} from './entry-annotations';
 import {editorStore,type EditorTitle} from './editor-store';
 import {ProfileListIndex,entryId,residentListFresh,type ListIndexResponse,type ListState} from './profile-list-index';
-import {mountProfileCompare} from './profile-compare';
 import {publishViewerCompareIndex} from './profile-compare-data';
 import {viewerMembership} from './viewer-membership';
 import {mountListCoverPreview} from './list-cover-preview';
@@ -640,48 +639,51 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
         node.textContent=String(node.dataset.listStatusCount==='all'?totalCount:statusCounts[node.dataset.listStatusCount!]||0);
       });
     };
-    mountProfileCompare({
-      root,
-      panel,
-      signal,
-      domain,
-      scope,
-      endpoint,
-      getStatuses:()=>adapter.statuses,
-      getIndexSnapshot:()=>index.snapshot(),
-      publishTargetIndex(snapshot){
-        checkedAt=Date.now();
-        residentDisplay=false;
-        index.publish(snapshot);
-        local=index.select(query);
-        root.dataset.listIndex=local?'ready':'server';
-      },
-      getState:id=>states.get(id),
-      rememberState:state=>rememberRead(state),
-      setCompareActive(active){
-        if(active){
-          root.dataset.compareActive='true';
-          return;
-        }
-        delete root.dataset.compareActive;
-        if(dirty){
-          dirty=false;
-          reset();
-          if(local)render();
-        }else{
-          groups.forEach(group=>{
-            const count=counts[group.dataset.listWindow!]||0;
-            group.closest<HTMLElement>('[data-list-group]')!.hidden=!count;
-          });
-          root.querySelector<HTMLElement>('#list-empty')!.hidden=total!==0;
-          render();
-        }
-      },
-      setStatusCounts(compareCounts){
-        if(compareCounts)applyStatusCounts(compareCounts);
-        else applyStatusCounts(JSON.parse(root.dataset.statusCounts||'{}'));
-      },
-      refreshCoverPreview:()=>preview.refresh(),
+    void import('./profile-compare').then(({mountProfileCompare})=>{
+      if(signal.aborted)return;
+      mountProfileCompare({
+        root,
+        panel,
+        signal,
+        domain,
+        scope,
+        endpoint,
+        getStatuses:()=>adapter.statuses,
+        getIndexSnapshot:()=>index.snapshot(),
+        publishTargetIndex(snapshot){
+          checkedAt=Date.now();
+          residentDisplay=false;
+          index.publish(snapshot);
+          local=index.select(query);
+          root.dataset.listIndex=local?'ready':'server';
+        },
+        getState:id=>states.get(id),
+        rememberState:state=>rememberRead(state),
+        setCompareActive(active){
+          if(active){
+            root.dataset.compareActive='true';
+            return;
+          }
+          delete root.dataset.compareActive;
+          if(dirty){
+            dirty=false;
+            reset();
+            if(local)render();
+          }else{
+            groups.forEach(group=>{
+              const count=counts[group.dataset.listWindow!]||0;
+              group.closest<HTMLElement>('[data-list-group]')!.hidden=!count;
+            });
+            root.querySelector<HTMLElement>('#list-empty')!.hidden=total!==0;
+            render();
+          }
+        },
+        setStatusCounts(compareCounts){
+          if(compareCounts)applyStatusCounts(compareCounts);
+          else applyStatusCounts(JSON.parse(root.dataset.statusCounts||'{}'));
+        },
+        refreshCoverPreview:()=>preview.refresh(),
+      });
     });
   }
   controls.sync(query.get('status')||'all',defaultSort);schedule();queueWarm();

@@ -1,124 +1,9 @@
 ---
 import { icon } from '@fortawesome/fontawesome-svg-core';
-import {
-  faArrowRight,
-  faArrowsRotate,
-  faShuffle,
-  faBell,
-  faBuilding,
-  faCalendarDays,
-  faDesktop,
-  faDivide,
-  faHourglassHalf,
-  faPercent,
-  faCheck,
-  faChevronDown,
-  faChevronLeft,
-  faChevronRight,
-  faMagnifyingGlassPlus,
-  faCircleExclamation,
-  faCircleCheck,
-  faCircleInfo,
-  faCompass,
-  faClock,
-  faComment,
-  faEllipsis,
-  faEye,
-  faEyeSlash,
-  faArrowUpRightFromSquare,
-  faFilm,
-  faFloppyDisk,
-  faGamepad,
-  faGear,
-  faGlobe,
-  faHeart,
-  faHouse,
-  faInbox,
-  faLink,
-  faList,
-  faLock,
-  faMagnifyingGlass,
-  faPen,
-  faPlug,
-  faPlay,
-  faPlus,
-  faRotateLeft,
-  faRotateRight,
-  faRightFromBracket,
-  faScaleBalanced,
-  faSliders,
-  faSort,
-  faTableCellsLarge,
-  faStar,
-  faTrash,
-  faTv,
-  faTriangleExclamation,
-  faUser,
-  faUsers,
-  faXmark,
-  type IconDefinition,
-} from '@fortawesome/free-solid-svg-icons';
-
-const icons: Record<string, IconDefinition> = {
-  'arrow-right': faArrowRight,
-  'arrows-rotate': faArrowsRotate,
-  shuffle: faShuffle,
-  bell: faBell,
-  building: faBuilding,
-  calendar: faCalendarDays,
-  display: faDesktop,
-  divide: faDivide,
-  hourglass: faHourglassHalf,
-  percent: faPercent,
-  check: faCheck,
-  'circle-check': faCircleCheck,
-  'chevron-down': faChevronDown,
-  'chevron-left': faChevronLeft,
-  'chevron-right': faChevronRight,
-  'zoom-in': faMagnifyingGlassPlus,
-  error: faCircleExclamation,
-  info: faCircleInfo,
-  clock: faClock,
-  comment: faComment,
-  browse: faCompass,
-  ellipsis: faEllipsis,
-  eye: faEye,
-  'eye-slash': faEyeSlash,
-  external: faArrowUpRightFromSquare,
-  film: faFilm,
-  save: faFloppyDisk,
-  gamepad: faGamepad,
-  gear: faGear,
-  globe: faGlobe,
-  heart: faHeart,
-  home: faHouse,
-  inbox: faInbox,
-  link: faLink,
-  list: faList,
-  lock: faLock,
-  search: faMagnifyingGlass,
-  edit: faPen,
-  plug: faPlug,
-  play: faPlay,
-  plus: faPlus,
-  undo: faRotateLeft,
-  'progress-next': faRotateRight,
-  'sign-out': faRightFromBracket,
-  compare: faScaleBalanced,
-  sliders: faSliders,
-  sort: faSort,
-  grid: faTableCellsLarge,
-  star: faStar,
-  trash: faTrash,
-  tv: faTv,
-  warning: faTriangleExclamation,
-  user: faUser,
-  users: faUsers,
-  close: faXmark,
-};
+import { ICONS, renderSpriteIconHtml } from '../lib/icon-sprite';
 
 interface Props {
-  name: keyof typeof icons | string;
+  name: keyof typeof ICONS | string;
   label?: string;
   class?: string;
   fixedWidth?: boolean;
@@ -126,11 +11,11 @@ interface Props {
 }
 
 const iconHtmlCache = new Map<string, string>();
-function renderIconHtml(name: string, label: string | undefined, className: string, fixedWidth: boolean, rotate: number | undefined): string {
+function renderInlineIconHtml(name: string, label: string | undefined, className: string, fixedWidth: boolean, rotate: number | undefined): string {
   const key = `${name}|${label ?? ''}|${className}|${fixedWidth ? 1 : 0}|${rotate ?? ''}`;
   const cached = iconHtmlCache.get(key);
   if (cached !== undefined) return cached;
-  const definition = icons[name];
+  const definition = ICONS[name];
   if (!definition) throw new Error(`Unknown Font Awesome icon: ${name}`);
   const attributes: Record<string, string> = label
     ? { role: 'img', 'aria-label': label }
@@ -145,6 +30,9 @@ function renderIconHtml(name: string, label: string | undefined, className: stri
 }
 
 const { name, label, class: className = '', fixedWidth = false, rotate } = Astro.props;
-const renderedHtml = renderIconHtml(name, label, className, fixedWidth, rotate);
+const useSprite = Boolean((Astro.locals as Record<string, unknown>).__hasIconSprite || Astro.locals.profilePanel);
+const renderedHtml = useSprite
+  ? renderSpriteIconHtml(String(name), label, className, fixedWidth, rotate)
+  : renderInlineIconHtml(String(name), label, className, fixedWidth, rotate);
 ---
 <span class="ui-icon" set:html={renderedHtml} />

@@ -217,7 +217,7 @@ async def publish(db, category: str, rows: list[dict], *, source: str | None = N
               AND schema_version = :schema_version
               AND variant LIKE 'g:%:page:%'
               AND variant NOT LIKE :new_pattern
-              AND (:old_pattern IS NULL OR variant NOT LIKE :old_pattern)
+              AND (CAST(:old_pattern AS text) IS NULL OR variant NOT LIKE CAST(:old_pattern AS text))
         """), {'namespace': NAMESPACE, 'identity': category,
                 'schema_version': SCHEMA_VERSION,
                 'new_pattern': f'g:{generation}:page:%',

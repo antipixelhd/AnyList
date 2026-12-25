@@ -59,7 +59,7 @@ const mobileNavigation = appMobileNavigation({profile, pathname, signedIn: !!use
 <header class:list={['topbar', {'appbar-hidden': initiallyHidden, 'appbar-fade-capable': fadesAtTop, 'appbar-at-top': detailRoute}]} data-appbar>
   <div class="appbar-inner">
     <a class="brand" href="/home" aria-label="AnyList home">
-      <BrandMark size={34}/>
+      <BrandMark size={34} loading="lazy"/>
     </a>
     <nav class="appbar-nav" aria-label="Main navigation" data-desktop-main-nav data-profile-base={profile} data-media-domains={JSON.stringify(domains)} transition:persist="desktop-main-nav">
       {primaryItems.map(item => <a href={item.href} aria-current={item.active?'page':undefined}>{item.label}</a>)}
@@ -95,7 +95,7 @@ const mobileNavigation = appMobileNavigation({profile, pathname, signedIn: !!use
         <button class="appbar-icon-link quick-search-trigger" type="button" aria-label="Fast search" aria-haspopup="dialog" data-quick-search-open><Icon name="search"/></button>
         <a class:list={{'profile-action': true, active: pathname.startsWith('/user/')}} href={profile} aria-label={`Open ${user.display_name || user.username}'s profile`} data-appbar-avatar data-profile-avatar-fallback={(user.display_name || user.username).slice(0,1).toUpperCase()}>
           {avatarUrl
-            ? <img src={avatarUrl} alt="" />
+            ? <img src={avatarUrl} loading="lazy" decoding="async" alt="" />
             : <span aria-hidden="true">{(user.display_name || user.username).slice(0,1).toUpperCase()}</span>}
         </a>
         <a class:list={{'appbar-icon-link': true, active: pathname === '/recent-events'}} href="/recent-events" aria-label={notificationLabel} aria-current={pathname === '/recent-events' ? 'page' : undefined} data-notification-link>

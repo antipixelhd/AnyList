@@ -48,7 +48,7 @@ try {
     const raw=seed?.data??await tracker(`games/users/${encodeURIComponent(username!)}/statistics?${gameStatisticsParams(section,gameQuery.sort,1)}`,Astro.locals.token);
     data=gameStatisticsView(raw as GameStatsResponse,gameQuery.sort);
   }else{
-    data=(seed?.data as OverviewResponse|null|undefined)??await tracker(`profile/${encodeURIComponent(username!)}/stats/overview?media_type=${media}`,Astro.locals.token);
+    data=(seed?.data as OverviewResponse|null|undefined)??await tracker(`profile/${encodeURIComponent(username!)}/stats/overview?media_type=${media}&section=${section}`,Astro.locals.token);
   }
 }
 catch (cause) { const failure=trackerFailure(cause);error=failure.message;Astro.response.status=failure.status; }

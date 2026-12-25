@@ -40,3 +40,9 @@ test('a failed selected image does not strand the remaining gallery',async()=>{
   await preloadDetailGallery(0,3,index=>{started.push(index);return index===0?Promise.reject(Error('Unavailable')):undefined;},()=>true);
   assert.deepEqual(started,[0,1,2]);
 });
+
+test('bounded maxDistance preloads only immediate swipe neighbors on mobile/constrained networks',async()=>{
+  const started=[];
+  await preloadDetailGallery(5,36,index=>{started.push(index);return undefined;},()=>true,1);
+  assert.deepEqual(started,[5,6,4]);
+});

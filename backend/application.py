@@ -22,6 +22,7 @@ from core.access_log import install as install_access_log_redaction
 from core.api_roles import ApiRole, ReaderRoutes
 from core.config import settings
 from core.fast_json import FastJSONResponse
+from core.http_cache import ConditionalETagMiddleware
 from core.game_work import GameWorkMiddleware
 from core.limiter import GlobalRateLimitMiddleware, limiter
 from core.read_workers import ReadOnlyApp, ReadWorkerMiddleware, read_workers
@@ -220,6 +221,7 @@ async def close_clients():
     await tmdb.close()
     await tvdb.close()
     await mdblist.close()
+    await media.close_rpdb_client()
 
     await engine.dispose()
 
@@ -244,6 +246,7 @@ def create_app(*, role: ApiRole | str = ApiRole.PRIMARY) -> FastAPI:
     if app.state.role == ApiRole.PRIMARY:
         app.add_middleware(GlobalRateLimitMiddleware)
     app.add_middleware(GameWorkMiddleware)
+    app.add_middleware(ConditionalETagMiddleware)
     if app.state.role == ApiRole.PRIMARY:
         app.add_middleware(ReadWorkerMiddleware)
     else:

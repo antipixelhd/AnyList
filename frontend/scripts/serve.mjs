@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { createSsrMicroCache } from './ssr-microcache.mjs';
 
 process.env.ASTRO_NODE_AUTOSTART = 'disabled';
@@ -75,9 +76,14 @@ function cacheHeadersFor(pathname) {
   };
 }
 
-// Pre-index dist/client in RAM once at startup so static assets are served
-// in O(1) without per-request fs.stat calls, and SSR / /api/proxy/* requests
-// bypass static-file disk probing altogether.
+const COMPRESSIBLE_EXTS = new Set([
+  '.js', '.mjs', '.css', '.html', '.json', '.webmanifest', '.svg', '.txt', '.xml',
+]);
+const MIN_COMPRESS_BYTES = 1024;
+
+// Pre-index dist/client in RAM once at startup (including pre-compressed .br
+// and .gz variants for text assets) so static assets are served in O(1)
+// without per-request fs.stat or runtime compression CPU.
 const clientDir = fileURLToPath(new URL('../dist/client', import.meta.url));
 const staticAssets = new Map();
 function indexStaticAssets(dir, prefix = '') {
@@ -90,11 +96,32 @@ function indexStaticAssets(dir, prefix = '') {
     } else if (entry.isFile()) {
       const buf = fs.readFileSync(full);
       const ext = path.extname(entry.name).toLowerCase();
-      const etag = `"${createHash('sha1').update(buf).digest('base64url').slice(0, 16)}"`;
+      const baseHash = createHash('sha1').update(buf).digest('base64url').slice(0, 16);
+      const etag = `"${baseHash}"`;
       const { cacheControl, cdnCacheControl } = cacheHeadersFor(urlPath);
+      let brBuf = null;
+      let gzBuf = null;
+      if (COMPRESSIBLE_EXTS.has(ext) && buf.byteLength >= MIN_COMPRESS_BYTES) {
+        const br = zlib.brotliCompressSync(buf, {
+          params: {
+            [zlib.constants.BROTLI_PARAM_QUALITY]: 6,
+            [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+          },
+        });
+        if (br.byteLength < buf.byteLength) brBuf = br;
+        const gz = zlib.gzipSync(buf, { level: 6 });
+        if (gz.byteLength < buf.byteLength) gzBuf = gz;
+      }
       staticAssets.set(urlPath, {
         buf,
         length: String(buf.byteLength),
+        brBuf,
+        brLength: brBuf ? String(brBuf.byteLength) : null,
+        brEtag: brBuf ? `"${baseHash}-br"` : null,
+        gzBuf,
+        gzLength: gzBuf ? String(gzBuf.byteLength) : null,
+        gzEtag: gzBuf ? `"${baseHash}-gz"` : null,
+        compressible: Boolean(brBuf || gzBuf),
         contentType: MIME_TYPES.get(ext) || 'application/octet-stream',
         etag,
         cacheControl,
@@ -104,6 +131,17 @@ function indexStaticAssets(dir, prefix = '') {
   }
 }
 indexStaticAssets(clientDir);
+
+function pickStaticVariant(asset, acceptEncoding) {
+  const ae = String(acceptEncoding || '').toLowerCase();
+  if (asset.brBuf && /\bbr\b/.test(ae)) {
+    return { buf: asset.brBuf, length: asset.brLength, etag: asset.brEtag, encoding: 'br' };
+  }
+  if (asset.gzBuf && /\bgzip\b/.test(ae)) {
+    return { buf: asset.gzBuf, length: asset.gzLength, etag: asset.gzEtag, encoding: 'gzip' };
+  }
+  return { buf: asset.buf, length: asset.length, etag: asset.etag, encoding: null };
+}
 
 const server = http.createServer((request, response) => {
   if (slotHeader) {
@@ -127,20 +165,23 @@ const server = http.createServer((request, response) => {
       }
     }
     if (asset) {
+      const variant = pickStaticVariant(asset, request.headers['accept-encoding']);
       response.setHeader('Cache-Control', asset.cacheControl);
       if (asset.cdnCacheControl) response.setHeader('Cloudflare-CDN-Cache-Control', asset.cdnCacheControl);
-      response.setHeader('ETag', asset.etag);
+      if (asset.compressible) response.setHeader('Vary', 'Accept-Encoding');
+      response.setHeader('ETag', variant.etag);
       response.setHeader('X-Content-Type-Options', 'nosniff');
       const inm = request.headers['if-none-match'];
-      if (inm && (inm === asset.etag || inm === `W/${asset.etag}` || inm.includes(asset.etag))) {
+      if (inm && (inm === variant.etag || inm === `W/${variant.etag}` || inm.includes(variant.etag))) {
         response.statusCode = 304;
         response.end();
         return;
       }
       response.statusCode = 200;
       response.setHeader('Content-Type', asset.contentType);
-      response.setHeader('Content-Length', asset.length);
-      response.end(method === 'HEAD' ? undefined : asset.buf);
+      if (variant.encoding) response.setHeader('Content-Encoding', variant.encoding);
+      response.setHeader('Content-Length', variant.length);
+      response.end(method === 'HEAD' ? undefined : variant.buf);
       return;
     }
   }

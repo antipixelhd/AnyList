@@ -14,6 +14,7 @@ import {bindDetailImageZoom} from './detail-image-zoom';
 import {editorStore} from './editor-store';
 import {createDetailViewerImageLoader} from './detail-viewer-image';
 import {preloadDetailGallery} from './detail-gallery-preload';
+import {predictionAllowed} from './predictive-loading';
 import {bindDetailViewerFrame} from './detail-viewer-frame';
 import {detailHeroArtwork,detailSceneArtwork} from './detail-artwork';
 import {commitDetailHero,nextDetailHero,publishDetailArtwork} from './detail-hero';
@@ -230,15 +231,21 @@ export function mountDetailImages(root:HTMLElement,info:any,signal:AbortSignal,s
     }
     // Keep every decoded slide. Only bulk admission waits for the selected
     // image; selecting/swiping to another slide always prepares it immediately.
+    // On mobile or slow/Save-Data connections, preload only immediate swipe
+    // neighbors (±1) instead of downloading 10-30+ full-resolution gallery
+    // images up front.
+    const compactLightbox=matchMedia('(max-width: 650px), (hover: none) and (pointer: coarse)').matches||!predictionAllowed();
     if(active==='hero')prepareImage(current);
     else void preloadDetailGallery(current,rows.length,prepareImage,()=>
-      !signal.aborted&&lightbox.open&&active===group&&galleries[group]===rows);
+      !signal.aborted&&lightbox.open&&active===group&&galleries[group]===rows,compactLightbox?1:Infinity);
   };
   const prepareImage=(index:number,exposed=false):Promise<boolean>|undefined=>{
     if(!lightbox.open||signal.aborted)return;
     const group=active,original=galleries[group][index];
     if(!original)return;
-    const url=responsiveArtwork(original,{size:group==='posters'?'w780':'original',route:'auto'})?.src;
+    const compactViewport=matchMedia('(max-width: 650px)').matches||!predictionAllowed();
+    const viewerSize=group==='posters'?(compactViewport?'w500':'w780'):(compactViewport?'w1280':'original');
+    const url=responsiveArtwork(original,{size:viewerSize,route:'auto'})?.src;
     const slide=carousel.slide(index);
     if(!url||!slide)return;
     const urgent=index===current||exposed;

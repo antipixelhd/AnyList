@@ -109,7 +109,10 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
         console.error('Proxy refused to forward an unexpected redirect');
         return new Response(null, { status: 502 });
       }
-      return new Response(null, { status: res.status, headers: { Location: location } });
+      const redirectHeaders: Record<string, string> = { Location: location };
+      const redirectCc = res.headers.get("Cache-Control");
+      if (redirectCc) redirectHeaders["Cache-Control"] = redirectCc;
+      return new Response(null, { status: res.status, headers: redirectHeaders });
     }
   }
 
@@ -139,7 +142,7 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
     responseHeaders.set('Cloudflare-CDN-Cache-Control', 'public, s-maxage=86400');
   }
 
-  if (request.method === 'HEAD') {
+  if (request.method === 'HEAD' || res.status === 204 || res.status === 304) {
     void res.body?.cancel().catch(() => {});
     return new Response(null, { status: res.status, headers: responseHeaders });
   }

@@ -2146,7 +2146,7 @@ async def serve_image(
     gs = await settings_store.get_global_settings(db)
 
     if not gs or not gs.image_cache_enabled:
-        return RedirectResponse(upstream)
+        return RedirectResponse(upstream, headers={"Cache-Control": "public, max-age=86400"})
 
     if size != TVDB_SIZE and size not in ALLOWED_SIZES and size not in ARTWORK_ORIGINS:
         raise HTTPException(status_code=400, detail="Invalid image size")
@@ -2155,7 +2155,7 @@ async def serve_image(
 
     local_path_str = await download_and_cache_image(db, size, path)
     if not local_path_str:
-        return RedirectResponse(upstream)
+        return RedirectResponse(upstream, headers={"Cache-Control": "public, max-age=3600"})
 
     # Eviction pruning check in background
     bg_tasks = BackgroundTask(prune_cache_bg, limit_gb=gs.image_cache_limit_gb)
@@ -2169,6 +2169,25 @@ async def serve_image(
 
 _RPDB_PROVIDERS = {"tmdb", "tvdb", "imdb"}
 _RPDB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,64}$")
+_RPDB_CLIENT: httpx.AsyncClient | None = None
+
+
+def _rpdb_client() -> httpx.AsyncClient:
+    global _RPDB_CLIENT
+    if _RPDB_CLIENT is None or _RPDB_CLIENT.is_closed:
+        _RPDB_CLIENT = httpx.AsyncClient(
+            timeout=10.0,
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+        )
+    return _RPDB_CLIENT
+
+
+async def close_rpdb_client() -> None:
+    global _RPDB_CLIENT
+    if _RPDB_CLIENT is not None and not _RPDB_CLIENT.is_closed:
+        await _RPDB_CLIENT.aclose()
+    _RPDB_CLIENT = None
 
 
 @router.get("/rating-poster/{provider}/{rpdb_id}")
@@ -2223,8 +2242,7 @@ async def serve_rating_poster(
         f"/{provider}/poster-default/{rpdb_id}.jpg?fallback=true"
     )
     try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-            resp = await client.get(url)
+        resp = await _rpdb_client().get(url)
     except httpx.HTTPError:
         return _to_fallback()
 

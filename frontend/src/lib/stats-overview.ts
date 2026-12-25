@@ -336,8 +336,7 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     syncLinks();updateDomainControls();
     // A section is committed with its data in one task. Keep the outgoing
     // panel painted during cold reads; never expose an unpopulated grid.
-    if(domain==='game'||domainChanged)void loader.load(media);
-    else render(response);
+    void loader.load(media);
   }
   root.addEventListener('anylist:statistics-domain-section',event=>{const next=(event as CustomEvent<{section:string}>).detail.section;if(next!==section)selectSection(next,false);},{signal:events.signal});
   root.addEventListener('profile-section-change', event => selectSection((event as CustomEvent).detail.value,true,(event.target as HTMLElement).closest<HTMLElement>('[data-statistics-domain]')?.dataset.statisticsDomain as StatisticsDomain||domain), { signal: events.signal });

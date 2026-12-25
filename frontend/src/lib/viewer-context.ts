@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {gameStatsQuery} from './game-statistics-data.ts';
+import {statisticsSection} from './unified-statistics-data.ts';
 import {profilePanelKey} from './profile-panel.ts';
 import {localMediaId} from './media-detail-data.ts';
 import {metadataKey} from './catalogue-key.ts';
@@ -131,7 +132,7 @@ async function readViewerContext(
     const media=search.get('media');
     const {section,sort}=gameStatsQuery(search);
     const params=games?{domain:'game',section,sort}:
-      {domain:'screen',media_type:media==='movie'||media==='series'?media:'all'};
+      {domain:'screen',media_type:media==='movie'||media==='series'?media:'all',section:statisticsSection('screen',search.get('section')||'overview')};
     const response=await auth.statisticsPageContext(token,route.username,{
       ...params,include_notifications:!request.profilePanel,
       ...(libraryAvailability&&{include_library_availability:true}),

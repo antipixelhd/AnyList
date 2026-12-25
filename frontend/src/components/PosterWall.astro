@@ -37,9 +37,11 @@ const pwColumns: { poster: (typeof posters)[number] | null; depth: number }[][] 
           poster ? (
             <div class="pw-card pw-card--poster">
               <img
-                {...responsiveArtwork(poster.poster_path, { size: "w342", route:'direct', sizes: "clamp(140px, 13vw, 210px)" })}
+                {...responsiveArtwork(poster.poster_path, { size: "w185", route:'direct', sizes: "(max-width: 650px) 140px, 185px" })}
                 alt=""
                 loading="lazy"
+                fetchpriority="low"
+                decoding="async"
                 referrerpolicy="no-referrer"
               />
             </div>

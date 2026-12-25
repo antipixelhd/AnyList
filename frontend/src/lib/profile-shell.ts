@@ -462,10 +462,16 @@ function setup(){
     if(active.startsWith('stats')||active==='social')return;
     const links=[...nav.querySelectorAll<HTMLAnchorElement>('a[href]')].map(target);
     const missing=links.filter(next=>next&&next.key!=='social'&&!attempted.has(next.key)&&!panels.get(next.key)?.ready&&next.key!==active);
-    const lighter=missing.filter(next=>next&&!next.key.startsWith('stats'));
-    const candidates=lighter.length?lighter:missing;
-    const cached=candidates.find(next=>next&&(panels.has(next.key)||savedPanels?.get(returnViewKey(new URL(next.url)))||owner&&returnViews.get(returnViewKey(new URL(next.url)))));
-    const next=cached||(predictionAllowed()?candidates[0]:undefined);
+    // Keep heavy tabs (stats with Chart.js, favorites with 30+ posters) on
+    // hover/click intent rather than downloading them speculatively on boot.
+    const lighter=missing.filter(next=>next&&!next.key.startsWith('stats')&&next.key!=='favorites');
+    const cached=lighter.find(next=>next&&(panels.has(next.key)||savedPanels?.get(returnViewKey(new URL(next.url)))||owner&&returnViews.get(returnViewKey(new URL(next.url)))));
+    // On mobile / touch devices, avoid eagerly fetching unvisited sibling tabs
+    // (which downloads hidden list JSON + dozens of offscreen covers); only
+    // re-prepare already-cached panels. Desktop still warms lighter tabs and
+    // preserves 180ms hover-intent prefetch on every tab link.
+    const desktopHover=matchMedia('(hover: hover) and (pointer: fine)').matches;
+    const next=cached||(desktopHover&&predictionAllowed()?lighter[0]:undefined);
     if(!next){savedPanels?.flush();return;}
     attempted.add(next.key);warming=true;
     const request=new AbortController();

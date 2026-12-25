@@ -64,7 +64,7 @@ from core.nuvio import NuvioAPIError, parse_profile_id
 import schemas
 from schemas_contributors import ContributorMediaScope, ContributorPage, ListScope, PersonCreditRole
 from schemas_game_statistics import GameStatsResponse, GameStatsSection, GameStatsSort
-from schemas_statistics import MediaScope, OverviewResponse
+from schemas_statistics import MediaScope, OverviewResponse, ScreenStatsSection
 from dependencies import get_current_user, invalid_session, strict_session_claims, _work_user, DEVICE_TOKEN_TYPE, oauth2_scheme
 from fastapi import File, UploadFile
 
@@ -832,7 +832,7 @@ async def statistics_page_context(
     response: Response,
     domain: Literal['screen', 'game'] = 'screen',
     media_type: MediaScope = 'all',
-    section: GameStatsSection = 'overview',
+    section: GameStatsSection | ScreenStatsSection = 'overview',
     sort: GameStatsSort = 'count',
     include_notifications: bool = True,
     include_library_availability: bool = False,
@@ -848,10 +848,16 @@ async def statistics_page_context(
     try:
         if domain == 'game':
             game_access.require(current_user)
+            game_section = section if section in ('overview', 'genres', 'developers', 'publishers', 'actors', 'staff') else 'overview'
             data = GameStatsResponse.model_validate(await game_statistics.read(
-                db, username, current_user, section, sort=sort, include_sorts=section != 'overview'))
+                db, username, current_user, game_section, sort=sort, include_sorts=game_section != 'overview'))
         else:
-            data = OverviewResponse.model_validate(await statistics_snapshots.read_overview(db, username, current_user, media_type))
+            screen_section = section if section in ('overview', 'genres', 'actors', 'studios', 'staff') else 'overview'
+            data = OverviewResponse.model_validate(
+                await statistics_snapshots.read_overview(
+                    db, username, current_user, media_type, section=screen_section
+                )
+            )
         statistics = StatisticsPageData(status_code=200, data=data)
     except HTTPException as error:
         if error.status_code not in (403, 404):

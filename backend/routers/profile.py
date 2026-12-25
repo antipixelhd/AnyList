@@ -4,7 +4,7 @@ import asyncio
 from collections import defaultdict
 from html import escape
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile, File, Form
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, UploadFile, File, Form
 from fastapi.responses import FileResponse, Response, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -270,10 +270,11 @@ async def get_background(user_id:int,db:Annotated[AsyncSession,Depends(get_db, s
     _,profile=await _check_profile_access(user_id,current_user,db)
     if not profile or not profile.background_url:raise HTTPException(404,'No profile background')
     from core import profile_images
+    headers={'Cache-Control':'private, no-cache','Vary':'Authorization, Cookie'}
     if profile.background_url==profile_images.background_route(user_id):
         path=settings.data_dir/'avatars'/profile_images.filename(user_id,'background')
         if not path.is_file() or path.is_symlink():raise HTTPException(404,'No profile background')
-        return FileResponse(path,media_type='image/webp',headers={'Cache-Control':'private, no-store'})
+        return FileResponse(path,media_type='image/webp',headers=headers)
     from core.image_cache import download_and_cache_image,parse_image_url,prune_cache_bg
     size,path=parse_image_url(profile.background_url)
     config=await settings_store.get_global_settings(db)
@@ -281,8 +282,8 @@ async def get_background(user_id:int,db:Annotated[AsyncSession,Depends(get_db, s
         local=await download_and_cache_image(db,size,path)
         if local:
             from starlette.background import BackgroundTask
-            return FileResponse(local,media_type='image/jpeg' if size=='metahub' else None,headers={'Cache-Control':'private, no-store'},background=BackgroundTask(prune_cache_bg,limit_gb=config.image_cache_limit_gb))
-    return RedirectResponse(profile.background_url,headers={'Cache-Control':'private, no-store'})
+            return FileResponse(local,media_type='image/jpeg' if size=='metahub' else None,headers=headers,background=BackgroundTask(prune_cache_bg,limit_gb=config.image_cache_limit_gb))
+    return RedirectResponse(profile.background_url,headers=headers)
 
 
 @router.delete("/me/avatar")
@@ -534,6 +535,7 @@ async def _run_translation_backfill(user_id: int, language: str, tmdb_key: str) 
 @reader
 async def get_avatar(
     user_id: int,
+    request: Request,
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User | None = Depends(get_optional_user_or_api_key),
 ):
@@ -543,14 +545,20 @@ async def get_avatar(
     profile = result.scalar_one_or_none()
     name = profile.avatar_path if profile else None
     path = settings.data_dir / "avatars" / name if name in (f"{user_id}.jpg", f"{user_id}.png", f"{user_id}.webp") else None
+    headers = {"Cache-Control": "private, no-cache", "Vary": "Authorization, Cookie"}
     if not path or not path.is_file() or path.is_symlink():
         initial = escape((user.username.strip()[:1] or "?").upper())
         svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 140"><rect width="140" height="140" fill="#2b435a"/><text x="70" y="92" text-anchor="middle" fill="#badcf5" font-family="sans-serif" font-size="70" font-weight="700">{initial}</text></svg>'
-        return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "private, no-store"})
+        from core.http_cache import etag_matches, weak_etag_for_bytes
+        etag = weak_etag_for_bytes(svg.encode("utf-8"))
+        headers["ETag"] = etag
+        if etag_matches(request.headers.get("if-none-match"), etag):
+            return Response(status_code=304, headers=headers)
+        return Response(svg, media_type="image/svg+xml", headers=headers)
 
     ext = path.suffix.lstrip(".")
     media_type = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}.get(ext, "image/jpeg")
-    return FileResponse(str(path), media_type=media_type, headers={"Cache-Control": "private, no-store"})
+    return FileResponse(str(path), media_type=media_type, headers=headers)
 
 
 @router.get("/search")

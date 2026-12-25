@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import zlib from 'node:zlib';
 
 const CRAWLER_UA_RE =
   /(?:Discordbot|WhatsApp|TelegramBot|Twitterbot|facebookexternalhit|Facebot|Slackbot|LinkedInBot|SkypeUriPreview|Applebot)/i;
@@ -194,13 +196,21 @@ class CaptureResponse extends EventEmitter {
     return this;
   }
 
+  _toBuffer(chunk, encoding) {
+    if (Buffer.isBuffer(chunk)) return chunk;
+    if (ArrayBuffer.isView(chunk)) {
+      return Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    }
+    return Buffer.from(String(chunk), encoding || 'utf8');
+  }
+
   write(chunk, encoding, cb) {
     if (typeof encoding === 'function') {
       cb = encoding;
       encoding = undefined;
     }
-    if (chunk !== undefined && chunk !== null && chunk.length !== 0) {
-      this._chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), encoding || 'utf8'));
+    if (chunk !== undefined && chunk !== null && (chunk.byteLength ?? chunk.length) !== 0) {
+      this._chunks.push(this._toBuffer(chunk, encoding));
     }
     this.headersSent = true;
     if (typeof cb === 'function') cb();
@@ -216,8 +226,8 @@ class CaptureResponse extends EventEmitter {
       cb = encoding;
       encoding = undefined;
     }
-    if (chunk !== undefined && chunk !== null && chunk.length !== 0) {
-      this._chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), encoding || 'utf8'));
+    if (chunk !== undefined && chunk !== null && (chunk.byteLength ?? chunk.length) !== 0) {
+      this._chunks.push(this._toBuffer(chunk, encoding));
     }
     this.headersSent = true;
     this.writableEnded = true;
@@ -229,10 +239,15 @@ class CaptureResponse extends EventEmitter {
       }
     }
     const body = this._chunks.length === 1 ? this._chunks[0] : Buffer.concat(this._chunks);
+    const existingEtag = getHeaderCI(headers, 'etag');
+    const etag = existingEtag
+      ? String(existingEtag)
+      : `W/"${createHash('sha1').update(body).digest('base64url').slice(0, 16)}"`;
     this._resolve({
       statusCode: this.statusCode,
       headers,
       body,
+      etag,
     });
     if (typeof cb === 'function') cb();
     this.emit('finish');
@@ -295,32 +310,93 @@ export function createSsrMicroCache({
       statusCode: captured.statusCode,
       headers: captured.headers,
       body: captured.body,
+      etag: captured.etag,
       freshUntil: ts + ttlMs,
       staleUntil: ts + ttlMs + swrMs,
     });
     totalBytes += size;
   }
 
-  function writeCaptured(response, method, captured, cacheState) {
+  function matchesIfNoneMatch(inm, etag) {
+    if (!inm || !etag) return false;
+    const raw = String(inm).trim();
+    if (raw === '*') return true;
+    const strip = (tag) => tag.trim().replace(/^W\//i, '');
+    const target = strip(etag);
+    return raw.split(',').some((part) => strip(part) === target);
+  }
+
+  function writeCaptured(request, response, method, captured, cacheState) {
     if (response.writableEnded || response.destroyed) return;
     response.statusCode = captured.statusCode;
     for (const [k, v] of Object.entries(captured.headers)) {
       if (v !== undefined) response.setHeader(k, v);
     }
     response.setHeader('X-AnyList-SSR-Cache', cacheState);
-    if (allowEdgeCdn && (cacheState === 'HIT' || cacheState === 'STALE' || isCacheableCapturedResponse(captured, maxEntryBytes))) {
-      if (!response.hasHeader('Cache-Control')) {
+    const cacheable = cacheState === 'HIT' || cacheState === 'STALE' || isCacheableCapturedResponse(captured, maxEntryBytes);
+    if (cacheable && captured.etag && !response.hasHeader('ETag')) {
+      response.setHeader('ETag', captured.etag);
+    }
+    const existingVary = String(response.getHeader('Vary') || '');
+    const appendVary = (token) => {
+      const current = String(response.getHeader('Vary') || existingVary);
+      if (!new RegExp(`\\b${token}\\b`, 'i').test(current)) {
+        response.setHeader('Vary', current ? `${current}, ${token}` : token);
+      }
+    };
+    if (cacheable) {
+      if (allowEdgeCdn && !response.hasHeader('Cache-Control')) {
         const sMax = Math.max(1, Math.floor(ttlMs / 1000));
         const swr = Math.max(0, Math.floor(swrMs / 1000));
         response.setHeader('Cache-Control', `public, max-age=0, s-maxage=${sMax}, stale-while-revalidate=${swr}`);
+      } else if (!allowEdgeCdn && !response.hasHeader('Cache-Control')) {
+        response.setHeader('Cache-Control', 'private, no-cache');
       }
-      const existingVary = String(response.getHeader('Vary') || '');
-      if (!/\bcookie\b/i.test(existingVary)) {
-        response.setHeader('Vary', existingVary ? `${existingVary}, Cookie` : 'Cookie');
+      appendVary('Cookie');
+    }
+    if (
+      captured.statusCode === 200 &&
+      cacheable &&
+      captured.etag &&
+      matchesIfNoneMatch(request?.headers?.['if-none-match'], captured.etag)
+    ) {
+      response.statusCode = 304;
+      response.end();
+      return;
+    }
+    let outBody = captured.body;
+    const ae = String(request?.headers?.['accept-encoding'] || '').toLowerCase();
+    const alreadyEncoded = response.hasHeader('Content-Encoding');
+    if (!alreadyEncoded && captured.statusCode === 200 && captured.body.byteLength >= 1024 && ae) {
+      if (/\bbr\b/.test(ae)) {
+        if (captured.brBody === undefined) {
+          const compressed = zlib.brotliCompressSync(captured.body, {
+            params: {
+              [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+              [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+            },
+          });
+          captured.brBody = compressed.byteLength < captured.body.byteLength ? compressed : null;
+        }
+        if (captured.brBody) {
+          outBody = captured.brBody;
+          response.setHeader('Content-Encoding', 'br');
+          appendVary('Accept-Encoding');
+        }
+      } else if (/\bgzip\b/.test(ae)) {
+        if (captured.gzBody === undefined) {
+          const compressed = zlib.gzipSync(captured.body, { level: 5 });
+          captured.gzBody = compressed.byteLength < captured.body.byteLength ? compressed : null;
+        }
+        if (captured.gzBody) {
+          outBody = captured.gzBody;
+          response.setHeader('Content-Encoding', 'gzip');
+          appendVary('Accept-Encoding');
+        }
       }
     }
-    response.setHeader('Content-Length', String(captured.body.byteLength));
-    response.end(method === 'HEAD' ? undefined : captured.body);
+    response.setHeader('Content-Length', String(outBody.byteLength));
+    response.end(method === 'HEAD' ? undefined : outBody);
   }
 
   function captureRender(handler, request) {
@@ -400,14 +476,14 @@ export function createSsrMicroCache({
         store.delete(key);
         store.set(key, entry);
         stats.hits += 1;
-        writeCaptured(response, method, entry, 'HIT');
+        writeCaptured(request, response, method, entry, 'HIT');
         return;
       }
       if (ts < entry.staleUntil) {
         store.delete(key);
         store.set(key, entry);
         stats.staleHits += 1;
-        writeCaptured(response, method, entry, 'STALE');
+        writeCaptured(request, response, method, entry, 'STALE');
         triggerRevalidate(key, handler, request);
         return;
       }
@@ -417,7 +493,7 @@ export function createSsrMicroCache({
     stats.misses += 1;
     try {
       const captured = await runSingleflight(key, handler, request);
-      writeCaptured(response, method, captured, 'MISS');
+      writeCaptured(request, response, method, captured, 'MISS');
     } catch (err) {
       if (!response.headersSent && !response.writableEnded) {
         response.statusCode = 500;

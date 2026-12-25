@@ -80,9 +80,13 @@ if (!staticBrowse && !params.get('q')?.trim()) {
     const isDefaultTimeline =
       view === 'timeline' && !hasBrowseFilters(initialBrowseValues) && initialBrowseValues.get('sort') !== 'upcoming';
     const initialBrowseParams = browseRequestParams(initialBrowseValues);
-    preloadFetches.push(
-      `/api/proxy/tracking/browse?${initialBrowseParams}${isDefaultTimeline ? '&with_facets=true' : ''}`,
-    );
+    // Signed-in visits attach a viewer membership_revision query parameter in
+    // browse.ts, which would mismatch a bare preload URL and trigger a duplicate fetch.
+    if (!Astro.locals.user) {
+      preloadFetches.push(
+        `/api/proxy/tracking/browse?${initialBrowseParams}${isDefaultTimeline ? '&with_facets=true' : ''}`,
+      );
+    }
     if (!isDefaultTimeline) {
       preloadFetches.push(`/api/proxy/tracking/browse/facets?${new URLSearchParams({
         media_type: type,

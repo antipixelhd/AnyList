@@ -104,7 +104,7 @@ async function setup(){
   }
   const tabs=createBrowseTabs<HTMLElement>(async(tab,requestSignal)=>{
     const url=target(tab);
-    const response=await fetch(url,{signal:requestSignal,credentials:'same-origin',headers:{Accept:'text/html'}});
+    const response=await fetch(url,{signal:requestSignal,credentials:'same-origin',priority:wanted===tab?'auto':'low',headers:{Accept:'text/html'}});
     if(!response.ok||response.redirected)throw new Error('Unable to load this tab.');
     const html=await response.text();
     if(requestSignal.aborted||!predictionManifest(html,viewer||'anonymous',tab==='game'))throw new Error('Account changed.');

@@ -5,10 +5,21 @@ beta.anylist.win {
     respond @outside_cloudflare 403
     header {
         Strict-Transport-Security "max-age=31536000"
-        Cache-Control "private, no-store"
+        ?Cache-Control "private, no-store"
+        Cloudflare-CDN-Cache-Control "no-store"
         X-Robots-Tag "noindex, nofollow, noarchive"
         X-AnyList-Public-Beta "@MODE@"
         -Server
+    }
+    @beta_immutable_assets path /_astro/*
+    header @beta_immutable_assets {
+        Cache-Control "private, max-age=31536000, immutable"
+        Cloudflare-CDN-Cache-Control "no-store"
+    }
+    @beta_static_assets path /fonts/* /font/* /favicon* /apple-touch-icon* /icon-*.png /brand-mark.*
+    header @beta_static_assets {
+        Cache-Control "private, max-age=604800"
+        Cloudflare-CDN-Cache-Control "no-store"
     }
     @ROUTE@
 }

@@ -82,10 +82,6 @@ export function bindPredictionIntent(root:Document|HTMLElement,signal:AbortSigna
     if(target&&!target.contains((event as PointerEvent).relatedTarget as Node|null))clear();
   },{signal});
   root.addEventListener('focusout',clear,{signal});
-  root.addEventListener('pointerdown',event=>{
-    if(navigating||(event as PointerEvent).pointerType!=='touch'||!predictionAllowed())return;
-    const link=linkFor(event);if(link)predict(link);
-  },{signal,passive:true});
   documentRoot.addEventListener('astro:before-preparation',()=>{navigating=true;clear();},{signal});
   documentRoot.addEventListener('astro:page-load',()=>{navigating=false;},{signal});
   signal.addEventListener('abort',clear,{once:true});

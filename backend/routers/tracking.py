@@ -30,7 +30,7 @@ from models.base import MediaType, PrivacyLevel
 from models.tracking import MediaFavorite, TrackedEntry, TrackingActivity, TrackingDeliveryJob, TrackingDeletion, TrackingPreferences, SyncReview, StreamBaseline, ProviderIgnore, ProviderMatch, StreamAction, CloudAction
 from models.sync import SyncJob
 from schemas_list_categories import CategoryPatch, CategoryPresentation
-from schemas_statistics import MediaScope, OverviewResponse, StudioDetail, PersonDetail, StatisticsRefresh
+from schemas_statistics import MediaScope, OverviewResponse, ScreenStatsSection, StudioDetail, PersonDetail, StatisticsRefresh
 from schemas_contributors import (
     ContributorAvailability, ContributorEpisodeCredits, ContributorImages, ContributorKind,
     ContributorMediaScope, ContributorPage, ListScope, PersonCreditRole,
@@ -1520,11 +1520,14 @@ async def profile_stats_overview(
     db: Annotated[AsyncSession, Depends(get_db, scope="function")],
     viewer: Annotated[User | None, Depends(get_optional_user_or_api_key)],
     media_type: Annotated[MediaScope, Query()] = "all",
+    section: Annotated[ScreenStatsSection | None, Query()] = None,
 ) -> OverviewResponse:
     from core.statistics_snapshots import read_overview
 
     response.headers["Cache-Control"] = "private, no-store"
-    return OverviewResponse.model_validate(await read_overview(db, username, viewer, media_type))
+    return OverviewResponse.model_validate(
+        await read_overview(db, username, viewer, media_type, section=section)
+    )
 
 
 @router.get('/people/{username}/overview')

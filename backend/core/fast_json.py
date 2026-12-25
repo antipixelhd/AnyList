@@ -136,12 +136,12 @@ class FastJSONRoute(APIRoute):
             and self.response_model_exclude is None
             and not self.response_model_exclude_unset
             and not self.response_model_exclude_defaults
-            and not self.response_model_exclude_none
         )
         if model_type is not None and not direct_model:
             return super().get_route_handler()
 
         by_alias = self.response_model_by_alias
+        exclude_none = self.response_model_exclude_none
 
         async def app(request: Request) -> Response:
             body: Any = None
@@ -239,7 +239,7 @@ class FastJSONRoute(APIRoute):
                     payload_bytes = (
                         b""
                         if not is_body_allowed_for_status_code(status_code)
-                        else raw_response.model_dump_json(by_alias=by_alias).encode("utf-8")
+                        else raw_response.model_dump_json(by_alias=by_alias, exclude_none=exclude_none).encode("utf-8")
                     )
                     response = Response(
                         content=payload_bytes,
@@ -259,7 +259,7 @@ class FastJSONRoute(APIRoute):
                 payload_bytes = (
                     b""
                     if not is_body_allowed_for_status_code(status_code)
-                    else validated.model_dump_json(by_alias=by_alias).encode("utf-8")
+                    else validated.model_dump_json(by_alias=by_alias, exclude_none=exclude_none).encode("utf-8")
                 )
                 response = Response(
                     content=payload_bytes,
