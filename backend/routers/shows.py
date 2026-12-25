@@ -69,7 +69,8 @@ from core.translations import (
     apply_translations,
 )
 
-router = APIRouter()
+from core.fast_json import FastJSONRoute
+router = APIRouter(route_class=FastJSONRoute)
 
 
 async def _enrich_tvdb_seasons(

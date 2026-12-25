@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
 
 from sqlalchemy import BigInteger, Boolean, String, bindparam, select, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -38,21 +38,27 @@ class Document:
 _OBSERVE = """
     SELECT keys.scope, keys.source_id, coalesce(source.revision, 0) AS revision,
            coalesce(source.deleted, false) AS deleted
-    FROM jsonb_to_recordset(:sources) AS keys(scope text, source_id bigint)
+    FROM unnest(CAST(:scopes AS text[]), CAST(:source_ids AS bigint[])) AS keys(scope, source_id)
     {join} read_model_source_revisions AS source USING (scope, source_id)
     ORDER BY keys.scope, keys.source_id
 """
-_READ_REVISIONS = text(_OBSERVE.format(join='LEFT JOIN')).bindparams(bindparam('sources', type_=JSONB))
+_READ_REVISIONS = text(_OBSERVE.format(join='LEFT JOIN')).bindparams(
+    bindparam('scopes', type_=ARRAY(String)), bindparam('source_ids', type_=ARRAY(BigInteger))
+)
 _LOCK_REVISIONS = text(
     _OBSERVE.format(join='JOIN') + ' FOR SHARE OF source'
-).bindparams(bindparam('sources', type_=JSONB))
+).bindparams(
+    bindparam('scopes', type_=ARRAY(String)), bindparam('source_ids', type_=ARRAY(BigInteger))
+)
 _REGISTER_SOURCES = text("""
     INSERT INTO read_model_source_revisions (scope, source_id)
     SELECT scope, source_id
-    FROM jsonb_to_recordset(:sources) AS keys(scope text, source_id bigint)
+    FROM unnest(CAST(:scopes AS text[]), CAST(:source_ids AS bigint[])) AS keys(scope, source_id)
     ORDER BY scope, source_id
     ON CONFLICT (scope, source_id) DO NOTHING
-""").bindparams(bindparam('sources', type_=JSONB))
+""").bindparams(
+    bindparam('scopes', type_=ARRAY(String)), bindparam('source_ids', type_=ARRAY(BigInteger))
+)
 _PUBLISH = text("""
     INSERT INTO read_model_documents (
         namespace, identity, variant, schema_version, payload, dependencies, stale, deleted
@@ -73,7 +79,7 @@ _PUBLISH = text("""
 _SYNC_DEPENDENCIES = text("""
     WITH desired AS (
         SELECT scope, source_id
-        FROM jsonb_to_recordset(:sources) AS keys(scope text, source_id bigint)
+        FROM unnest(CAST(:scopes AS text[]), CAST(:source_ids AS bigint[])) AS keys(scope, source_id)
     ), removed AS (
         DELETE FROM read_model_document_dependencies AS dep
         WHERE (dep.namespace, dep.identity, dep.variant, dep.schema_version)
@@ -89,7 +95,9 @@ _SYNC_DEPENDENCIES = text("""
     SELECT d.scope, d.source_id, :namespace, :identity, :variant, :schema_version
     FROM desired d
     ON CONFLICT (scope, source_id, namespace, identity, variant, schema_version) DO NOTHING
-""").bindparams(bindparam('sources', type_=JSONB))
+""").bindparams(
+    bindparam('scopes', type_=ARRAY(String)), bindparam('source_ids', type_=ARRAY(BigInteger))
+)
 _READ_QUERY = """
     SELECT document.payload, document.revision, document.stale, document.variant{extra}
     FROM read_model_documents AS document
@@ -103,10 +111,19 @@ _READ_VARIANTS = text(_READ_QUERY.format(identity=':identity', extra='') + ' AND
     bindparam('variants', expanding=True))
 
 
+def _source_arrays(ordered_sources: list[Source]) -> dict[str, list]:
+    return {
+        'scopes': [s.scope for s in ordered_sources],
+        'source_ids': [s.source_id for s in ordered_sources],
+    }
+
+
 async def observe_sources(db: AsyncSession, sources: Iterable[Source]) -> dict[Source, SourceRevision]:
     """Capture each revision before reading the corresponding projection inputs."""
-    keys = [asdict(source) for source in sorted(set(sources))]
-    result = await db.execute(_READ_REVISIONS, {'sources': keys})
+    ordered = sorted(set(sources))
+    if not ordered:
+        return {}
+    result = await db.execute(_READ_REVISIONS, _source_arrays(ordered))
     return {Source(scope, identifier): SourceRevision(revision, deleted)
             for scope, identifier, revision, deleted in result}
 
@@ -117,18 +134,19 @@ async def lock_sources(db: AsyncSession, expected: Mapping[Source, SourceRevisio
         raise ValueError('A shared document requires an authoritative dependency')
     if any(revision.deleted for revision in expected.values()):
         return False
-    sources = [asdict(source) for source in sorted(expected)]
+    ordered = sorted(expected)
+    arrays = _source_arrays(ordered)
     # Register untouched pre-migration keys so a concurrent writer and
     # publication always serialize on the same row, even on a first build.
-    await db.execute(_REGISTER_SOURCES, {'sources': sources})
-    current = await db.execute(_LOCK_REVISIONS, {'sources': sources})
+    await db.execute(_REGISTER_SOURCES, arrays)
+    current = await db.execute(_LOCK_REVISIONS, arrays)
     revisions = {Source(scope, identifier): SourceRevision(revision, deleted)
                  for scope, identifier, revision, deleted in current}
     return revisions == expected
 
 
 def encode_dependencies(expected: Mapping[Source, SourceRevision]) -> list[dict]:
-    return [{**asdict(source), 'revision': expected[source].revision} for source in sorted(expected)]
+    return [{'scope': s.scope, 'source_id': s.source_id, 'revision': expected[s].revision} for s in sorted(expected)]
 
 
 async def publish(
@@ -137,12 +155,12 @@ async def publish(
     """Stage an atomic replacement. The caller owns commit and transaction retries."""
     if not await lock_sources(db, expected):
         return False
-    dependencies = encode_dependencies(expected)
+    ordered = sorted(expected)
+    dependencies = [{'scope': s.scope, 'source_id': s.source_id, 'revision': expected[s].revision} for s in ordered]
     params = asdict(key)
     written = (await db.execute(_PUBLISH, {**params, 'payload': payload, 'dependencies': dependencies})).scalar_one_or_none()
     if written is not None:
-        sources = [asdict(source) for source in sorted(expected)]
-        await db.execute(_SYNC_DEPENDENCIES, {**params, 'sources': sources})
+        await db.execute(_SYNC_DEPENDENCIES, {**params, **_source_arrays(ordered)})
     return True
 
 

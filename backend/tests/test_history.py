@@ -437,8 +437,7 @@ class GetNowPlayingEpisodeOrderTests(unittest.IsolatedAsyncioTestCase):
             tmdb_episode_id=1, tmdb_season_number=4, tmdb_episode_number=12,
         )
         db = _FakeSession([
-            [(session, media)],  # main PlaybackSession+Media query
-            show,                # per-session Show lookup
+            [(session, media, show)],  # main PlaybackSession+Media+Show query
             None,                # get_user_metadata_language - none set
             [preference],        # get_order_keys_for_series
             [pos],               # get_positions_for_series
@@ -463,8 +462,7 @@ class GetNowPlayingEpisodeOrderTests(unittest.IsolatedAsyncioTestCase):
             started_at=datetime(2026, 1, 1), updated_at=datetime(2026, 1, 1),
         )
         db = _FakeSession([
-            [(session, media)],  # main PlaybackSession+Media query
-            show,                # per-session Show lookup
+            [(session, media, show)],  # main PlaybackSession+Media+Show query
             None,                # get_user_metadata_language - none set
             [],                  # get_order_keys_for_series - no non-aired pref
         ])
@@ -500,8 +498,7 @@ class GetNowPlayingTranslationTests(unittest.IsolatedAsyncioTestCase):
             show_id=1, title="Show FR", overview=None, tagline=None, poster_path=None,
         )
         db = _FakeSession([
-            [(session, media)],   # main PlaybackSession+Media query
-            show,                 # per-session Show lookup
+            [(session, media, show)],   # main PlaybackSession+Media+Show query
             ("fr",),              # get_user_metadata_language
             [media_translation],  # get_media_translations
             [show_translation],   # get_show_translations
@@ -529,7 +526,7 @@ class GetNowPlayingCreditsStingerTests(unittest.IsolatedAsyncioTestCase):
             state="playing", progress_percent=0.1, progress_seconds=60,
             started_at=datetime(2026, 1, 1), updated_at=datetime(2026, 1, 1),
         )
-        db = _FakeSession([[(session, media)], None])  # trailing None: get_user_metadata_language
+        db = _FakeSession([[(session, media, None)], None])  # trailing None: get_user_metadata_language
 
         result = await history.get_now_playing(db=db, current_user=SimpleNamespace(id=7))
 
@@ -544,7 +541,7 @@ class GetNowPlayingCreditsStingerTests(unittest.IsolatedAsyncioTestCase):
             state="playing", progress_percent=0.1, progress_seconds=60,
             started_at=datetime(2026, 1, 1), updated_at=datetime(2026, 1, 1),
         )
-        db = _FakeSession([[(session, media)], None])  # trailing None: get_user_metadata_language
+        db = _FakeSession([[(session, media, None)], None])  # trailing None: get_user_metadata_language
 
         result = await history.get_now_playing(db=db, current_user=SimpleNamespace(id=7))
 

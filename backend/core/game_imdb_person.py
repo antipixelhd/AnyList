@@ -452,13 +452,14 @@ class GameIMDbPersonEnrichment:
             job.next_attempt_at=now()+timedelta(seconds=min(3600,delay));await db.commit()
 
     async def tick(self):
-        from core.game_work import eligible_jobs, job_order
+        from core.game_work import active_search_targets, eligible_jobs, job_order
         from core.game_person_identity import JOB as IDENTITY_JOB,GamePersonIdentity
         async with self.sessions() as db:
+            demanded = await active_search_targets(db, (f'job:imdb:{JOB}:', f'job:imdb:{IDENTITY_JOB}:'))
             queued=(await db.execute(select(MetadataSnapshot.kind,MetadataSnapshot.external_id).where(MetadataSnapshot.provider=='imdb',
                 MetadataSnapshot.kind.in_((JOB,IDENTITY_JOB)),eligible_jobs(),
                 MetadataSnapshot.next_attempt_at<=now(),or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
-                .order_by(job_order(),case((MetadataSnapshot.payload['projection_only'].astext=='true',0),
+                .order_by(job_order(demanded),case((MetadataSnapshot.payload['projection_only'].astext=='true',0),
                     (MetadataSnapshot.kind==JOB,1),else_=2),
                     MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(1))).one_or_none()
         if queued:

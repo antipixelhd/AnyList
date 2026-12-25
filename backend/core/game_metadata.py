@@ -346,13 +346,14 @@ class GameMetadata:
         from core.local_authority import is_local
         if is_local('igdb'):
             return False
-        from core.game_work import eligible_jobs, job_order
+        from core.game_work import active_search_targets, eligible_jobs, job_order
         async with self.factory() as db:
+            demanded = await active_search_targets(db, 'job:igdb:game:')
             jobs=(await db.execute(select(MetadataSnapshot.external_id,MetadataSnapshot.entity_id,MetadataSnapshot.coverage['priority'].astext,
                 MetadataSnapshot.coverage['requested_at'].astext,MetadataSnapshot.error_code,MetadataSnapshot.coverage['primary_only'].as_boolean()).where(
                 MetadataSnapshot.provider=='igdb',MetadataSnapshot.kind=='game',MetadataSnapshot.entity_id.is_not(None),eligible_jobs(),
                 MetadataSnapshot.next_attempt_at<=now(),or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
-                .order_by(job_order(),case((MetadataSnapshot.coverage['priority'].astext=='background',1),else_=0),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(2))).all()
+                .order_by(job_order(demanded),case((MetadataSnapshot.coverage['priority'].astext=='background',1),else_=0),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(2))).all()
         # One background primary at a time reserves capacity for a page click.
         background_started=False
         for native,expected,background_job,requested,error,primary_only in jobs:

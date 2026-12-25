@@ -386,6 +386,11 @@ async def _fetch_screen_candidates_indexed(
     """Run separate indexed branches (exact lower name, exact lower original_title,
     exact alias, pg_trgm name, pg_trgm original_title, partial pg_trgm aliases) with
     SQL viewer filters pushed down BEFORE branch limits."""
+    from core.title_search_index import cts_available, fetch_screen_candidates_fast
+    if await cts_available(db):
+        return await fetch_screen_candidates_fast(
+            db, q, kinds, branch_limit=branch_limit, sql_filters=sql_filters
+        )
     q_lower = q.lower()
     orig_expr = func.coalesce(
         CatalogueEntity.attributes['original_title'].astext,

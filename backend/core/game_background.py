@@ -615,8 +615,8 @@ class GameBackground:
                         GameMapperItem.next_at,GameMapperItem.key).limit(1))
                 if item:
                     runner.payload={**runner.payload,'current':item.key}
-                deep_count=await db.scalar(select(func.count()).select_from(GameMapperItem).where(
-                    GameMapperItem.kind=='game',GameMapperItem.category==4,GameMapperItem.next_at<=now(),GameMapperItem.weight>0))
+                has_deep_due=await db.scalar(select(GameMapperItem.key).where(
+                    GameMapperItem.kind=='game',GameMapperItem.category==4,GameMapperItem.next_at<=now(),GameMapperItem.weight>0).limit(1)) is not None
                 await db.commit()
             scan_stage=None
             try:
@@ -627,7 +627,7 @@ class GameBackground:
                     elif (not item or item.category>=3) and runner.payload.get('highlights_due','')<=now().isoformat():
                         scan_stage='highlights_due'
                         await self.seed_browse(runner,highlights=True)
-                    elif (not item or item.category==4) and deep_count==0 and runner.payload.get('browse_due','')<=now().isoformat():
+                    elif (not item or item.category==4) and not has_deep_due and runner.payload.get('browse_due','')<=now().isoformat():
                         scan_stage='browse_due'
                         await self.seed_browse(runner)
                     elif item:
@@ -656,17 +656,20 @@ class GameBackground:
                         await db.commit()
                 return False
             except Exception as error:
+                code = getattr(error, 'code', None) or 'retry_pending'
+                min_delay = 6 * 3600 if code in ('forbidden', 'not_entitled', 'missing_credentials', 'local_authority_only') else 300 if code == 'rate_limited' else 60
                 async with self.sessions() as db:
-                    retry=now()+timedelta(seconds=max(60,getattr(error,'retry_after',0) or 0))
+                    retry=now()+timedelta(seconds=max(min_delay,getattr(error,'retry_after',0) or 0))
                     if scan_stage:
                         stored=await db.get(GameMapperState,1)
                         stored.payload={**stored.payload,scan_stage:retry.isoformat()}
                     elif item:
                         stored=await db.get(GameMapperItem,item.key)
-                        stored.error=getattr(error,'code','retry_pending')
+                        stored.error=code
                         stored.next_at=retry
                     await db.commit()
-                log.warning('Automatic game mapping will retry (%s)',type(error).__name__)
+                self._consecutive_provider_errors = getattr(self, '_consecutive_provider_errors', 0) + 1
+                log.warning('Automatic game mapping will retry (%s: %s)', type(error).__name__, code)
                 return False
             finally:
                 async with self.sessions() as db:
@@ -744,9 +747,13 @@ async def scheduler():
             except Exception:
                 log.exception('Automatic game runner will retry')
                 worked=False
-            if worked:await asyncio.sleep(0.5)
+            if worked:
+                service._consecutive_provider_errors = 0
+                await asyncio.sleep(0.5)
             else:
-                await waiter.wait(30)
+                failures = getattr(service, '_consecutive_provider_errors', 0)
+                backoff = min(3600, 30 * (2 ** min(7, failures))) if failures > 0 else 120
+                await waiter.wait(backoff)
     finally:
         _wake=None
         await service.close()

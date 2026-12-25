@@ -647,23 +647,24 @@ def build_game_text_branch_queries(term, *, is_broader=False):
 
 
 async def _query_local_text_indexed(sessions, term, *, is_broader=False):
-    """Run separate indexed branches (exact lower(name), pg_trgm name, partial alias pg_trgm)
-    so PostgreSQL never falls back to a sequential scan and exact matches are never crowded out."""
-    branches = build_game_text_branch_queries(term, is_broader=is_broader)
-    results = []
-    seen_entities = set()
-
-    def _add(batch):
-        for entity, ext_id in batch:
-            if entity.id not in seen_entities:
-                seen_entities.add(entity.id)
-                results.append((entity, ext_id))
+    """Run indexed branches against compact `catalogue_title_search` when migrated,
+    falling back to `catalogue_entities` on bare unmigrated test fixtures."""
+    from core.title_search_index import cts_available, fetch_game_text_fast
 
     async with sessions() as db:
-        for name, stmt in branches:
-            if name.startswith('trgm_') and name != 'trgm_0' and len(results) >= 400:
-                continue
-            _add((await db.execute(stmt)).all())
+        if await cts_available(db):
+            results = await fetch_game_text_fast(db, term, is_broader=is_broader)
+        else:
+            branches = build_game_text_branch_queries(term, is_broader=is_broader)
+            results = []
+            seen_entities = set()
+            for name, stmt in branches:
+                if name.startswith('trgm_') and name != 'trgm_0' and len(results) >= 400:
+                    continue
+                for entity, ext_id in (await db.execute(stmt)).all():
+                    if entity.id not in seen_entities:
+                        seen_entities.add(entity.id)
+                        results.append((entity, ext_id))
 
         # Verify expansion parents in one batch query.
         exp_entities = [e for e, _ in results if (e.attributes or {}).get('game_class') == 'expansion']

@@ -18,7 +18,8 @@ from core.series_editor import editor_context, editor_summary
 from core.tracking_access import anime_is_visible
 from core.tracking_projection import is_anime
 
-router = APIRouter(prefix='/tracking/entry', tags=['tracking'])
+from core.fast_json import FastJSONRoute
+router = APIRouter(prefix='/tracking/entry', tags=['tracking'], route_class=FastJSONRoute)
 Database = Annotated[AsyncSession, Depends(get_db, scope="function")]
 Viewer = Annotated[User, Depends(get_tracking_write_user)]
 

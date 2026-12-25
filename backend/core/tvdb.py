@@ -10,10 +10,14 @@ from settings register its PIN via ``set_subscriber_pin`` so every downstream
 request for that key picks it up.
 """
 import asyncio
+from contextlib import asynccontextmanager
 import time
 from urllib.parse import parse_qs, urlsplit
+import weakref
 
 import httpx
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 TVDB_BASE = "https://api4.thetvdb.com/v4"
 
@@ -41,33 +45,34 @@ def set_subscriber_pin(api_key: str | None, pin: str | None) -> None:
         _subscriber_pins.pop(api_key, None)
 
 
-class _TTLCache:
-    """Minimal bounded in-process cache: TTL expiry checked lazily on read, oldest
-    entry evicted on overflow (dict insertion order). No shared/multi-worker
-    guarantees - fine here since scrob runs a single uvicorn process. Mirrors
-    core/tmdb.py's _TTLCache exactly."""
+from core.tmdb import _TTLCache
 
-    def __init__(self, maxsize: int = 2000):
-        self._store: dict[tuple, tuple[float, dict]] = {}
-        self._maxsize = maxsize
-
-    def get(self, key: tuple):
-        entry = self._store.get(key)
-        if entry is None:
-            return None
-        expires_at, value = entry
-        if time.monotonic() >= expires_at:
-            del self._store[key]
-            return None
-        return value
-
-    def set(self, key: tuple, value: dict, ttl: float) -> None:
-        if key not in self._store and len(self._store) >= self._maxsize:
-            self._store.pop(next(iter(self._store)))
-        self._store[key] = (time.monotonic() + ttl, value)
+_cache = _TTLCache(maxsize=2000, compressed_json=True, max_bytes=16 * 1024 * 1024)
+_http_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
 
 
-_cache = _TTLCache()
+@asynccontextmanager
+async def _http_client():
+    if httpx.AsyncClient is not _REAL_ASYNC_CLIENT:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+            yield client
+        return
+    loop = asyncio.get_running_loop()
+    client = _http_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0),
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+        )
+        _http_clients[loop] = client
+    yield client
+
+
+async def close() -> None:
+    for client in list(_http_clients.values()):
+        if not client.is_closed:
+            await client.aclose()
+    _http_clients.clear()
 
 # BCP 47 (metadata_language) → ISO 639-3 used by TVDB
 _TVDB_LANG: dict[str, str] = {
@@ -137,14 +142,14 @@ async def _get_token(api_key: str, pin: str | None = None) -> str:
         body = {"apikey": api_key}
         if pin:
             body["pin"] = pin
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+        async with _http_client() as client:
             r = await client.post(
                 f"{TVDB_BASE}/login",
                 json=body,
                 headers={"Content-Type": "application/json", "Accept": "application/json"},
             )
-            r.raise_for_status()
-            data = r.json()
+        r.raise_for_status()
+        data = r.json()
 
         payload = data.get("data") if isinstance(data, dict) else None
         token = payload.get("token") if isinstance(payload, dict) else None
@@ -175,17 +180,17 @@ async def _get(
             return cached
 
     token = await _get_token(api_key)
-    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+    async with _http_client() as client:
         r = await client.get(
             f"{TVDB_BASE}{path}",
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
             params=params or {},
         )
-        r.raise_for_status()
-        data = r.json()
-        if cache_key is not None:
-            _cache.set(cache_key, data, cache_ttl)
-        return data
+    r.raise_for_status()
+    data = r.json()
+    if cache_key is not None:
+        _cache.set(cache_key, data, cache_ttl)
+    return data
 
 
 async def validate_api_key(api_key: str, pin: str | None = None) -> bool:

@@ -35,7 +35,8 @@ from models.show import Show as ShowModel
 from models.users import User, UserSettings
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+from core.fast_json import FastJSONRoute
+router = APIRouter(route_class=FastJSONRoute)
 
 MOVIE_GENRE_IDS: dict[str, int] = {
     "Action": 28, "Adventure": 12, "Animation": 16, "Comedy": 35,

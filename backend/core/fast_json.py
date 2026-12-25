@@ -1,8 +1,10 @@
-"""Small JSON response path for untyped read endpoints.
+"""Fast JSON response path powered by Rust ``pydantic_core.to_json``.
 
-FastAPI's normal response handler runs ``jsonable_encoder`` for every plain
-object. The hot catalogue routes already return JSON-compatible dictionaries,
-so this route keeps those values intact until the stdlib encoder's C path.
+FastAPI's normal response handler runs pure-Python ``jsonable_encoder`` and
+stdlib ``json.dumps`` (and re-validates already-constructed ``BaseModel``
+instances when ``response_model`` is set). This module routes plain JSON
+objects and already-validated ``BaseModel`` responses straight through
+``pydantic_core``'s Rust serializer.
 """
 
 import json
@@ -13,10 +15,11 @@ from enum import Enum
 from typing import Any, Callable, Coroutine
 from uuid import UUID
 
+import pydantic_core
 from fastapi import HTTPException, params
 from fastapi.datastructures import DefaultPlaceholder
 from fastapi.encoders import jsonable_encoder
-from fastapi.exceptions import RequestValidationError
+from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.routing import (
     APIRoute,
     _build_response_args,
@@ -25,7 +28,7 @@ from fastapi.routing import (
     solve_dependencies,
 )
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
 
@@ -48,31 +51,47 @@ def _json_default(obj: Any) -> Any:
     return jsonable_encoder(obj)
 
 
+def dumps_bytes(content: Any) -> bytes:
+    """Serialize any JSON-compatible value directly to UTF-8 JSON bytes in Rust."""
+    return pydantic_core.to_json(content, fallback=_json_default)
+
+
 class FastJSONResponse(Response):
     media_type = "application/json"
 
     def render(self, content: Any) -> bytes:
-        return json.dumps(
-            content,
-            ensure_ascii=False,
-            allow_nan=False,
-            separators=(",", ":"),
-            default=_json_default,
-        ).encode("utf-8")
+        return dumps_bytes(content)
 
 
 class FastJSONRoute(APIRoute):
-    """Use ``FastJSONResponse`` for response-model-free JSON endpoints."""
+    """Use ``FastJSONResponse`` / direct Rust model serialization for JSON endpoints."""
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         # Explicit non-JSON response classes and generators retain FastAPI's
         # complete response handling, including streaming and file responses.
         response_class = self.response_class
-        if self.response_model is not None or (
+        if (
             not isinstance(response_class, DefaultPlaceholder)
             and not issubclass(response_class, JSONResponse)
+            and not issubclass(response_class, FastJSONResponse)
         ) or self.dependant.is_async_gen_callable or self.dependant.is_gen_callable:
             return super().get_route_handler()
+
+        model_type = self.response_model
+        direct_model = (
+            isinstance(model_type, type)
+            and issubclass(model_type, BaseModel)
+            and self.response_model_include is None
+            and self.response_model_exclude is None
+            and not self.response_model_exclude_unset
+            and not self.response_model_exclude_defaults
+            and not self.response_model_exclude_none
+        )
+        if model_type is not None and not direct_model:
+            return super().get_route_handler()
+
+        default_handler = super().get_route_handler() if model_type is not None else None
+        by_alias = self.response_model_by_alias
 
         async def app(request: Request) -> Response:
             body: Any = None
@@ -145,6 +164,42 @@ class FastJSONRoute(APIRoute):
                 status_code=self.status_code,
                 solved_result=solved,
             )
+            status_code = response_args.get("status_code", 200)
+            if direct_model:
+                if type(raw_response) is model_type:
+                    payload_bytes = (
+                        b""
+                        if not is_body_allowed_for_status_code(status_code)
+                        else raw_response.model_dump_json(by_alias=by_alias).encode("utf-8")
+                    )
+                    response = Response(
+                        content=payload_bytes,
+                        media_type="application/json",
+                        **response_args,
+                    )
+                    response.headers.raw.extend(solved.response.headers.raw)
+                    return response
+                # Dict or subclass returned for a BaseModel response_model: validate once
+                # via Pydantic in Rust and serialize directly to UTF-8 JSON bytes.
+                try:
+                    validated = model_type.model_validate(raw_response, from_attributes=True)
+                except ValidationError as exc:
+                    raise ResponseValidationError(
+                        errors=exc.errors(), body=raw_response
+                    ) from exc
+                payload_bytes = (
+                    b""
+                    if not is_body_allowed_for_status_code(status_code)
+                    else validated.model_dump_json(by_alias=by_alias).encode("utf-8")
+                )
+                response = Response(
+                    content=payload_bytes,
+                    media_type="application/json",
+                    **response_args,
+                )
+                response.headers.raw.extend(solved.response.headers.raw)
+                return response
+
             response = FastJSONResponse(raw_response, **response_args)
             if not is_body_allowed_for_status_code(response.status_code):
                 response.body = b""

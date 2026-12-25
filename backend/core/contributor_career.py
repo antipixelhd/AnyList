@@ -293,15 +293,40 @@ def _timeline_awards_subquery():
     """).columns(column('awards', JSONB)).scalar_subquery()
 
 
-def _studio_page1_lateral():
+def _studio_page1_lateral(*, signed_in: bool = True, user_id_sql: str = 'users.id'):
     """Project only the first page of eligible studio works plus summary metadata for large studios."""
     from core.result_categories import EXCLUDABLE_CATEGORIES
 
-    return text("""
+    list_count_sql = (
+        f"""(
+                    SELECT count(DISTINCT te.media_id)::integer
+                    FROM all_matched_ids ami
+                    JOIN tracked_entries te ON te.user_id = {user_id_sql} AND te.media_id = ami.id
+                )"""
+        if signed_in else "NULL::integer"
+    )
+    id_sets_ctes = (
+        """, id_sets AS (
+                SELECT
+                    coalesce(array_agg(DISTINCT (w ->> 'id')::integer) FILTER (WHERE (w ->> 'id') ~ '^[1-9][0-9]{0,9}$'), ARRAY[]::integer[]) AS media_ids,
+                    coalesce(array_agg(DISTINCT (w ->> 'tmdb_id')::integer) FILTER (WHERE (w ->> 'tmdb_id') ~ '^[1-9][0-9]{0,9}$' AND (w ->> 'type') = 'movie'), ARRAY[]::integer[]) AS movie_tmdbs,
+                    coalesce(array_agg(DISTINCT (w ->> 'tmdb_id')::integer) FILTER (WHERE (w ->> 'tmdb_id') ~ '^[1-9][0-9]{0,9}$' AND (w ->> 'type') = 'series'), ARRAY[]::integer[]) AS series_tmdbs
+                FROM eligible
+            ), all_matched_ids AS (
+                SELECT m.id FROM id_sets s JOIN media m ON m.id = ANY(s.media_ids) WHERE cardinality(s.media_ids) > 0
+                UNION
+                SELECT m.id FROM id_sets s JOIN media m ON m.media_type = 'movie'::mediatype AND m.tmdb_id = ANY(s.movie_tmdbs) WHERE cardinality(s.movie_tmdbs) > 0
+                UNION
+                SELECT m.id FROM id_sets s JOIN media m ON m.media_type = 'series'::mediatype AND m.tmdb_id = ANY(s.series_tmdbs) WHERE cardinality(s.series_tmdbs) > 0
+            )"""
+        if signed_in else ""
+    )
+
+    return text(f"""
         SELECT CASE WHEN (
             career_timeline_pages.pages IS NOT NULL
             AND jsonb_typeof(career_doc.career -> 'profile') = 'object'
-            AND career_doc.career -> 'profile' <> '{}'::jsonb
+            AND career_doc.career -> 'profile' <> '{{}}'::jsonb
             AND jsonb_typeof(career_doc.career -> 'views' -> 'studio' -> 'works') = 'array'
             AND jsonb_array_length(career_doc.career -> 'views' -> 'studio' -> 'works') > 48
             AND (
@@ -330,7 +355,7 @@ def _studio_page1_lateral():
                 )
             ), timeline_keys AS (
                 SELECT DISTINCT split_part(tp.key, ':', 1) AS kind,
-                       CASE WHEN (row_el ->> 'id') ~ '^[1-9][0-9]{0,9}$' THEN (row_el ->> 'id')::integer END AS tmdb_id
+                       CASE WHEN (row_el ->> 'id') ~ '^[1-9][0-9]{{0,9}}$' THEN (row_el ->> 'id')::integer END AS tmdb_id
                 FROM jsonb_each(career_timeline_pages.pages) AS tp(key, val)
                 CROSS JOIN LATERAL jsonb_array_elements(
                     CASE WHEN jsonb_typeof(tp.val -> 'rows') = 'array' THEN tp.val -> 'rows' ELSE '[]'::jsonb END
@@ -345,19 +370,7 @@ def _studio_page1_lateral():
                 FROM matching_scope
                 ORDER BY ord
                 LIMIT 24
-            ), id_sets AS (
-                SELECT
-                    coalesce(array_agg(DISTINCT (w ->> 'id')::integer) FILTER (WHERE (w ->> 'id') ~ '^[1-9][0-9]{0,9}$'), ARRAY[]::integer[]) AS media_ids,
-                    coalesce(array_agg(DISTINCT (w ->> 'tmdb_id')::integer) FILTER (WHERE (w ->> 'tmdb_id') ~ '^[1-9][0-9]{0,9}$' AND (w ->> 'type') = 'movie'), ARRAY[]::integer[]) AS movie_tmdbs,
-                    coalesce(array_agg(DISTINCT (w ->> 'tmdb_id')::integer) FILTER (WHERE (w ->> 'tmdb_id') ~ '^[1-9][0-9]{0,9}$' AND (w ->> 'type') = 'series'), ARRAY[]::integer[]) AS series_tmdbs
-                FROM eligible
-            ), all_matched_ids AS (
-                SELECT m.id FROM id_sets s JOIN media m ON m.id = ANY(s.media_ids) WHERE cardinality(s.media_ids) > 0
-                UNION
-                SELECT m.id FROM id_sets s JOIN media m ON m.media_type = 'movie'::mediatype AND m.tmdb_id = ANY(s.movie_tmdbs) WHERE cardinality(s.movie_tmdbs) > 0
-                UNION
-                SELECT m.id FROM id_sets s JOIN media m ON m.media_type = 'series'::mediatype AND m.tmdb_id = ANY(s.series_tmdbs) WHERE cardinality(s.series_tmdbs) > 0
-            )
+            ){id_sets_ctes}
             SELECT jsonb_build_object(
                 'known_works', (SELECT count(*)::integer FROM eligible),
                 'has_more_local', (SELECT count(*)::integer > 24 FROM matching_scope),
@@ -371,14 +384,10 @@ def _studio_page1_lateral():
                     FROM eligible e
                     JOIN timeline_keys tk
                       ON tk.kind = (e.w ->> 'type')
-                     AND (e.w ->> 'tmdb_id') ~ '^[1-9][0-9]{0,9}$'
+                     AND (e.w ->> 'tmdb_id') ~ '^[1-9][0-9]{{0,9}}$'
                      AND tk.tmdb_id = (e.w ->> 'tmdb_id')::integer
                 ), '[]'::jsonb),
-                'list_count', (
-                    SELECT count(DISTINCT te.media_id)::integer
-                    FROM all_matched_ids ami
-                    JOIN tracked_entries te ON te.user_id = users.id AND te.media_id = ami.id
-                )
+                'list_count', {list_count_sql}
             )
         ) END AS slice
         OFFSET 0
@@ -511,7 +520,7 @@ def _viewer_overlay_subquery(viewer_id_sql: str, *, include_timeline: bool, use_
 
 @lru_cache(maxsize=64)
 def read_statement(kind, key_namespace, *, role, include_studio_pages, include_tab_snapshot, signed_in, include_games,
-                   check_membership=False, include_viewer_overlay=False):
+                   check_membership=False, include_viewer_overlay=False, slice_studio_page1=False):
     from core.contributor_details import contributor_binding, contributor_binding_columns
 
     resolved = contributor_binding(kind, key_namespace,
@@ -531,12 +540,22 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
     content = current.c.career
     prefs = UserProfileData
     settings = GlobalSettings
+    use_studio_slice = bool(slice_studio_page1 and kind == 'studio' and include_studio_pages)
+    studio_slice = _studio_page1_lateral(signed_in=signed_in, user_id_sql=':viewer_id') if use_studio_slice else None
     # Read the profile's soft expiry without loading the upstream payload.
     selected = role if kind == 'person' else kind
     views = content['views']
     if selected:
         views = func.jsonb_build_object(selected, views[selected], type_=JSONB)
+    if studio_slice is not None:
+        views = case(
+            (studio_slice.c.slice.is_not(None),
+             func.jsonb_build_object('studio', func.jsonb_build_object('works', studio_slice.c.slice['works']), type_=JSONB)),
+            else_=views,
+        )
     fields = ['views', views, 'counts', content['counts'], 'profile', page_profile(kind, content), 'legacy', content['legacy']]
+    if studio_slice is not None:
+        fields.extend(('studio_slice', studio_slice.c.slice))
     if check_membership:
         current_membership = screen_membership.is_current(bindparam('viewer_id', type_=BigInteger),
             settings.show_anime, bindparam('membership_revision', type_=String))
@@ -593,7 +612,7 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
             'timeline', timeline_pages.c.pages,
             'timeline_awards', case((excludes_awards & timeline_pages.c.pages.is_not(None), _timeline_awards_subquery()))))
     if signed_in and include_viewer_overlay:
-        overlay_sub = _viewer_overlay_subquery(':viewer_id', include_timeline=include_studio_pages)
+        overlay_sub = _viewer_overlay_subquery(':viewer_id', include_timeline=include_studio_pages, use_studio_slice=use_studio_slice)
         fields.extend(('viewer_overlay', overlay_sub))
     result = func.jsonb_build_object(*fields, type_=JSONB)
     counts = ContributorSearch
@@ -610,15 +629,19 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
         ).outerjoin(current, true())
     if timeline_pages is not None:
         statement = statement.outerjoin(timeline_pages, true())
-    return (statement
+    statement = (statement
         .outerjoin(ContributorEvidence, observation(kind, native))
         .outerjoin(settings, settings.id == 1)
         .outerjoin(prefs, prefs.user_id == bindparam('viewer_id', type_=BigInteger) if signed_in else false())
         .outerjoin(counts, counts.entity_id == entity_id if kind == 'person' or include_tab_snapshot and include_games else false()))
+    if studio_slice is not None:
+        statement = statement.outerjoin(studio_slice, timeline_pages.c.pages.is_not(None))
+    return statement
 
 
 async def read(db, kind, route_key, viewer, *, role, studio_pages=(), include_tab_snapshot=False,
-               membership_revision=None, include_viewer_overlay=False):
+               membership_revision=None, include_viewer_overlay=False, slice_studio_page1=False,
+               media_type='all'):
     from core.contributor_details import contributor_route_key
     from core.game_access import allowed
 
@@ -626,10 +649,14 @@ async def read(db, kind, route_key, viewer, *, role, studio_pages=(), include_ta
     statement = read_statement(kind, namespace, role=role, include_studio_pages=bool(studio_pages),
         include_tab_snapshot=include_tab_snapshot, signed_in=viewer is not None, include_games=allowed(viewer),
         check_membership=membership_revision is not None,
-        include_viewer_overlay=bool(include_viewer_overlay and viewer is not None))
-    row = (await db.execute(statement, {'route_key': raw_id, 'route_native': native, 'observed_at': evidence.now(),
+        include_viewer_overlay=bool(include_viewer_overlay and viewer is not None),
+        slice_studio_page1=bool(slice_studio_page1 and kind == 'studio' and studio_pages))
+    params = {'route_key': raw_id, 'route_native': native, 'observed_at': evidence.now(),
         'timeline_slots': studio_pages, 'viewer_id': viewer.id if viewer else None,
-        'membership_revision': membership_revision})).one_or_none()
+        'membership_revision': membership_revision}
+    if slice_studio_page1 and kind == 'studio' and studio_pages:
+        params['contrib_media_type'] = media_type
+    row = (await db.execute(statement, params)).one_or_none()
     if row is None:
         return None, None, False
     entity, native, identities, *prepared, observed = row

@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from typing import Any
+import weakref
 
 import httpx
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +65,33 @@ def _retry_after(response: httpx.Response) -> float | None:
         return None
 
 
+_http_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+
+
+@asynccontextmanager
+async def _http_client() -> AsyncIterator[httpx.AsyncClient]:
+    if httpx.AsyncClient is not _REAL_ASYNC_CLIENT:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            yield client
+        return
+    loop = asyncio.get_running_loop()
+    client = _http_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=60.0,
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+        _http_clients[loop] = client
+    yield client
+
+
+async def close() -> None:
+    for client in list(_http_clients.values()):
+        if not client.is_closed:
+            await client.aclose()
+    _http_clients.clear()
+
+
 async def _request(
     method: str,
     path: str,
@@ -77,7 +108,7 @@ async def _request(
     query["apikey"] = api_key
     for attempt in range(rate_limit_retries + 1):
         try:
-            async with httpx.AsyncClient(timeout=60.0) as client:
+            async with _http_client() as client:
                 response = await client.request(
                     method,
                     f"{MDBLIST_BASE}{path}",

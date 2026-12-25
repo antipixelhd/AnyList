@@ -103,11 +103,34 @@ def eligible_jobs(provider=None, kind=None):
         effective_priority() == Priority.AUTOMATIC).exists()
 
 
-def job_order():
+async def active_search_targets(db, prefix: str | tuple[str, ...]) -> set[str]:
+    """Fetch active search_demand target keys once per poll via ix_search_demand_expiry.
+
+    Avoids evaluating a correlated EXISTS subquery over search_demand for every
+    due snapshot row inside ORDER BY (previously tens of millions of seq scans).
+    """
+    from models.game_runner import SearchDemand
+    prefixes = (prefix,) if isinstance(prefix, str) else prefix
+    rows = await db.scalars(select(SearchDemand.targets).where(SearchDemand.expires_at > now()))
+    matched: set[str] = set()
+    for targets in rows:
+        if not targets:
+            continue
+        for item in targets:
+            if isinstance(item, str) and item.startswith(prefixes):
+                matched.add(item)
+    return matched
+
+
+def job_order(demanded_keys: set[str] | frozenset[str] | None = None):
     key = ('job:' + MetadataSnapshot.provider + ':' + MetadataSnapshot.kind + ':' + MetadataSnapshot.external_id)
-    from core.search_demand import active
     normal = func.coalesce(select(effective_priority()).where(GameWorkDemand.key == key).scalar_subquery(), Priority.FINISH)
-    return func.least(normal, case((active(key), int(Priority.FIRST_WORKS)), else_=int(Priority.AUTOMATIC)))
+    if demanded_keys is None:
+        from core.search_demand import active
+        return func.least(normal, case((active(key), int(Priority.FIRST_WORKS)), else_=int(Priority.AUTOMATIC)))
+    if not demanded_keys:
+        return normal
+    return func.least(normal, case((key.in_(sorted(demanded_keys)), int(Priority.FIRST_WORKS)), else_=int(Priority.AUTOMATIC)))
 
 
 @asynccontextmanager
@@ -205,7 +228,7 @@ class Dispatcher:
                 key=(id(asyncio.get_running_loop()),id(self.sessions.kw.get('bind')),provider)
                 if time.monotonic()>=_housekeeping.get(key,0):
                     await prune_ephemeral(db)
-                    _housekeeping[key]=time.monotonic()+30
+                    _housekeeping[key]=time.monotonic()+900
                     _housekeeping.move_to_end(key)
                     while len(_housekeeping)>32:_housekeeping.popitem(last=False)
                 inserted=await db.scalar(text('''INSERT INTO game_provider_tickets
@@ -320,7 +343,7 @@ class Dispatcher:
                     future.set_exception(ProviderError('rate_limited', delay))
                     return 0
                 if delay:
-                    return min(.15, delay)
+                    return min(1.0, delay)
                 # Background can use two positions, but never the foreground
                 # reserve. Direct work takes its reserve first, then borrows.
                 indices=((2,0,1) if rank[0]==Priority.DIRECT else (0,1)) if ticket.provider=='igdb' else (0,)
@@ -413,14 +436,35 @@ async def provider_slot(sessions, provider):
 
 
 class GameWorkMiddleware:
+    _GAME_PATHS = (
+        '/tracking/games/',
+        '/tracking/contributors/',
+        '/tracking/quick-search/',
+        '/tracking/search',
+        '/catalogue/',
+        '/steam/',
+        '/admin/data-health/',
+        '/auth/page-context/',
+    )
+
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http':
             return await self.app(scope, receive, send)
-        headers = dict(scope.get('headers', []))
-        credential = headers.get(b'authorization') or headers.get(b'x-api-key') or str(scope.get('client', ('anonymous',))[0]).encode()
+        path = scope.get('path') or ''
+        if not path.startswith(self._GAME_PATHS):
+            return await self.app(scope, receive, send)
+        credential = None
+        for name, value in scope.get('headers', ()):
+            if name == b'authorization':
+                credential = value
+                break
+            if name == b'x-api-key' and credential is None:
+                credential = value
+        if credential is None:
+            credential = str(scope.get('client', ('anonymous',))[0]).encode()
         owner = 'viewer:' + hashlib.sha256(credential).hexdigest()[:32]
         with work_context(Priority.DIRECT, owner, replace=True):
             await self.app(scope, receive, send)

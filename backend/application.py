@@ -21,6 +21,7 @@ from core import netflix_sessions, scheduler
 from core.access_log import install as install_access_log_redaction
 from core.api_roles import ApiRole, ReaderRoutes
 from core.config import settings
+from core.fast_json import FastJSONResponse
 from core.game_work import GameWorkMiddleware
 from core.limiter import GlobalRateLimitMiddleware, limiter
 from core.read_workers import ReadOnlyApp, ReadWorkerMiddleware, read_workers
@@ -190,14 +191,18 @@ async def close_clients():
     from core import (
         chronological_discovery,
         game_metadata,
+        mdblist,
         tmdb,
         tracking_episode_loading,
+        tvdb,
     )
 
     await game_metadata.close(engine)
     await tracking_episode_loading.close()
     await chronological_discovery.close()
     await tmdb.close()
+    await tvdb.close()
+    await mdblist.close()
 
     await engine.dispose()
 
@@ -211,6 +216,7 @@ def create_app(*, role: ApiRole | str = ApiRole.PRIMARY) -> FastAPI:
         title="AnyList",
         version=settings.app_version,
         lifespan=lifespan,
+        default_response_class=FastJSONResponse,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -242,14 +248,16 @@ def create_app(*, role: ApiRole | str = ApiRole.PRIMARY) -> FastAPI:
 
     # The backend is internal-only (localhost), but lock CORS to the configured
     # frontend origin as defence-in-depth. The backend uses Bearer token auth only
-    # (no cookies), so allow_credentials is not needed.
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[settings.server_url],
-        allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # (no cookies), so allow_credentials is not needed. Internal read workers sit
+    # behind the primary's middleware and do not need a second CORS wrapper.
+    if app.state.role == ApiRole.PRIMARY:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=[settings.server_url],
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     app.include_router(season_tracking.router)
     app.include_router(catalogue.router)

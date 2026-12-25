@@ -37,7 +37,8 @@ from core.watch_dates import inferred_watch_datetime, normalize_watch_datetime
 from models.users import User
 import core.trakt as trakt_client
 
-router = APIRouter()
+from core.fast_json import FastJSONRoute
+router = APIRouter(route_class=FastJSONRoute)
 logger = logging.getLogger(__name__)
 
 
@@ -192,7 +193,7 @@ async def get_now_playing(
 ):
     """Active playback sessions for the current user."""
     result = await db.execute(
-        select(PlaybackSession, Media)
+        select(PlaybackSession, Media, Show)
         .join(Media, Media.id == PlaybackSession.media_id)
         .outerjoin(Show, Show.id == Media.show_id)
         .where(PlaybackSession.user_id == current_user.id)
@@ -203,7 +204,7 @@ async def get_now_playing(
     # media_id -> show_id, for the translation overlay below - not itself part
     # of the response, just tracked alongside the loop that already knows it.
     show_id_by_media_id: dict[int, int] = {}
-    for session, media in rows:
+    for session, media, show in rows:
         item: dict = {
             "session_key": session.session_key,
             "source": session.source,
@@ -227,17 +228,14 @@ async def get_now_playing(
                 "has_post_credits_scene": (media.tmdb_data or {}).get("has_post_credits_scene", False),
             },
         }
-        if media.media_type == MediaType.episode and media.show_id:
-            show_result = await db.execute(select(Show).where(Show.id == media.show_id))
-            show = show_result.scalar_one_or_none()
-            if show:
-                item["media"]["show_title"] = show.title
-                item["media"]["show_tmdb_id"] = show.tmdb_id
-                item["media"]["show_tvdb_id"] = show.tvdb_id
-                item["media"]["show_poster_path"] = show.poster_path
-                item["media"]["show_backdrop_path"] = show.backdrop_path
-                show_id_by_media_id[media.id] = media.show_id
-        elif media.media_type == MediaType.episode:
+        if media.media_type == MediaType.episode and show:
+            item["media"]["show_title"] = show.title
+            item["media"]["show_tmdb_id"] = show.tmdb_id
+            item["media"]["show_tvdb_id"] = show.tvdb_id
+            item["media"]["show_poster_path"] = show.poster_path
+            item["media"]["show_backdrop_path"] = show.backdrop_path
+            show_id_by_media_id[media.id] = show.id
+        elif media.media_type == MediaType.episode and not media.show_id:
             hint = (media.tmdb_data or {}).get("show_title")
             if hint:
                 item["media"]["show_title"] = hint

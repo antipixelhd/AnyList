@@ -147,6 +147,9 @@ async def backfill_catalogue_countries(db, providers, *, limit=BATCH_SIZE, force
     for provider, kind, namespace in [('tmdb', 'movie', 'tmdb.movie'), ('tmdb', 'series', 'tmdb.series'),
                                       ('tvdb', 'movie', 'tvdb.movie'), ('tvdb', 'series', 'tvdb.series'),
                                       ('igdb', 'game', 'igdb.game')]:
+        from core.local_authority import is_local
+        if provider == 'igdb' and is_local('igdb'):
+            continue
         try:
             providers.validate(provider, kind)
         except ProviderError as exc:

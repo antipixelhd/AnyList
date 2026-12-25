@@ -347,8 +347,9 @@ def local_query(
     ids_only=False, fuzzy=True, use_facts=None,
 ):
     use_facts = (
-        bool(term) and not provider and not cinema and not mdblist_key
+        bool(term) and not provider and not cinema
         and status not in ('airing', 'returning')
+        and not (sort in IMDB_SORTS and mdblist_discovery.cached_rows(media_type, sort, mdblist_key))
         if use_facts is None else bool(use_facts)
     )
     facts = MEDIA_SEARCH_FACTS.alias('msf') if use_facts else None
@@ -550,8 +551,10 @@ def local_query(
 async def fetch_local_rows(db, media_type, *, term, show_anime, mdblist_key=None, offset=0, limit=PAGE_SIZE + 1, **filters):
     """Rank compact search facts first so PostgreSQL never joins or sorts wide Media rows."""
     dialect = getattr(getattr(db, 'bind', None), 'dialect', None)
+    sort = filters.get('sort', 'popular')
     use_facts = (bool(term) and not filters.get('provider') and not filters.get('cinema')
-                 and not mdblist_key and filters.get('status', '') not in ('airing', 'returning')
+                 and filters.get('status', '') not in ('airing', 'returning')
+                 and not (sort in IMDB_SORTS and mdblist_discovery.cached_rows(media_type, sort, mdblist_key))
                  and (dialect is None or dialect.name == 'postgresql'))
     if not use_facts:
         query = local_query(media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key,
@@ -1026,7 +1029,7 @@ async def _unified_local_screen_search(
     legacy_all = []
     if not preview:
         legacy_all = await fetch_local_rows(db, media_type, term=term, show_anime=show_anime,
-                                            mdblist_key=mdblist_key, limit=FIXED_CANDIDATE_WINDOW + 1, **filters)
+                                            mdblist_key=None, limit=FIXED_CANDIDATE_WINDOW + 1, **filters)
     legacy_partial = len(legacy_all) > FIXED_CANDIDATE_WINDOW
     legacy_rows = legacy_all[:FIXED_CANDIDATE_WINDOW]
 
@@ -1649,14 +1652,17 @@ async def local_providers(db, region):
         rows = await db.execute(
             text("""
             SELECT DISTINCT (provider->>'provider_id')::integer AS id, provider->>'provider_name' AS name
-            FROM media, LATERAL jsonb_path_query(tmdb_data, CAST(:path AS jsonpath)) AS provider
-            WHERE provider->>'provider_id' ~ '^[0-9]+$' AND provider->>'provider_name' IS NOT NULL
+            FROM media, LATERAL jsonb_path_query(tmdb_data->'watch_providers', CAST(:path AS jsonpath)) AS provider
+            WHERE media_type IN ('movie', 'series')
+              AND tmdb_data ? 'watch_providers'
+              AND provider->>'provider_id' ~ '^[0-9]+$'
+              AND provider->>'provider_name' IS NOT NULL
             ORDER BY name
         """),
-            {"path": f"$.watch_providers.{region}.** ? (@.provider_id != null && @.provider_name != null)"},
+            {"path": f"$.{region}.** ? (@.provider_id != null && @.provider_name != null)"},
         )
         result = [dict(row) for row in rows.mappings()]
-        _LOCAL_PROVIDER_CACHE[region] = (now + 60, result)
+        _LOCAL_PROVIDER_CACHE[region] = (now + 1800, result)
         return [dict(row) for row in result]
 
 

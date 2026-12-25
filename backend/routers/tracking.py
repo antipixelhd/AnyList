@@ -748,15 +748,16 @@ async def person(username: str, background: BackgroundTasks, db: AsyncSession = 
 
     profile = await profile_social.read(db, background, username, viewer, counts=True)
     user_id = profile['id']
+    show_anime = await anime_is_visible(db)
     entries = (await db.execute(select(TrackedEntry, Media).join(Media, Media.id == TrackedEntry.media_id).where(TrackedEntry.user_id == user_id))).all()
-    if not await anime_is_visible(db):entries=[row for row in entries if not tracking_projection.is_anime(row[1])]
+    if not show_anime:
+        entries = [row for row in entries if not tracking_projection.is_anime(row[1])]
     scores = [score for entry, _ in entries if (score := effective_score(entry.rating_mode, entry.manual_score, entry.season_scores)) is not None]
     activity_rows = (await db.execute(select(TrackingActivity, Media).join(Media, Media.id == TrackingActivity.media_id)
         .where(TrackingActivity.user_id == user_id).order_by(TrackingActivity.created_at.desc()).limit(60))).all()
-    if not await anime_is_visible(db):
+    if not show_anime:
         activity_rows = [row for row in activity_rows if not tracking_projection.is_anime(row[1])]
-    prefs=await db.get(TrackingPreferences,user_id)
-    show_anime = await anime_is_visible(db)
+    prefs = await db.get(TrackingPreferences, user_id)
     favorite_media = {m.id: m for e, m in entries if e.favorite}
     for m in await db.scalars(select(Media).join(MediaFavorite, MediaFavorite.media_id == Media.id).where(MediaFavorite.user_id == user_id)):
         if show_anime or not tracking_projection.is_anime(m):
@@ -1336,22 +1337,78 @@ async def profile_list_compare(username: str, media_type: ScreenListScope, db: S
     rows, keeping private editor state out of the response.
     """
     from core import screen_list
-    from core.tracking_access import profile_header, profile_access
+    from core.tracking_access import anime_is_visible, profile_header, profile_access
     from models.profile import UserProfileData
 
     response.headers['Cache-Control'] = 'private, no-store'
     target, target_owner = await profile_access(db, username, viewer)
     if target_owner:
         raise HTTPException(400, 'A profile cannot be compared with itself')
-    target_rows = await screen_list.rows_for_profile(db, target.id, viewer, False, media_type)
-    viewer_rows = await screen_list.rows_for_profile(db, viewer.id, viewer, True, media_type)
+    show_anime = await anime_is_visible(db)
+    target_placements, viewer_placements = {}, {}
+    target_members = await screen_list.members(
+        db, target.id, media_type, progress=False, placements=target_placements, show_anime=show_anime
+    ) or []
+    viewer_members = await screen_list.members(
+        db, viewer.id, media_type, progress=False, placements=viewer_placements, show_anime=show_anime
+    ) or []
 
-    def key(row):
-        return row.get('list_id', row.get('id'))
+    search = q.strip().casefold()
+
+    def matches_member(member):
+        return (
+            (not status or member.status == status)
+            and (not search or search in member.title)
+            and (not genre or genre in member.genres)
+            and (not year or member.year == year)
+            and (not favorites or member.favorite is True)
+        )
+
+    target_map = {m.id: m for m in target_members if matches_member(m)}
+    viewer_map = {m.id: m for m in viewer_members if matches_member(m)}
+    shared = [
+        identifier for identifier, member in target_map.items()
+        if member.score is not None
+        and viewer_map.get(identifier) is not None
+        and viewer_map[identifier].score is not None
+    ]
+    identifiers = list(dict.fromkeys((list(target_map) + list(viewer_map)) if show_all else shared))
+
+    if not identifiers:
+        profile = await profile_header(db, target, False, viewer)
+        viewer_profile = await db.scalar(select(UserProfileData).where(UserProfileData.user_id == viewer.id))
+        return {
+            'results': [], 'total': 0, 'profile': profile,
+            'viewer_profile_color': viewer_profile.profile_color if viewer_profile else '#3db4f2',
+            'group_counts': {}, 'status_counts': {},
+        }
+
+    # Hydrate ONLY the matched/surviving rows instead of both users' entire lists.
+    target_ids = [i for i in identifiers if i in target_map]
+    viewer_only_ids = [i for i in identifiers if i not in target_map and i in viewer_map]
+    hydrated_target = {
+        row.get('list_id', row.get('id')): row
+        for row in (
+            await screen_list.rows_for_profile(
+                db, target.id, viewer, False, media_type, target_ids,
+                placements=target_placements, show_anime=show_anime,
+            ) if target_ids else []
+        )
+    }
+    hydrated_viewer = {
+        row.get('list_id', row.get('id')): row
+        for row in (
+            await screen_list.rows_for_profile(
+                db, viewer.id, viewer, True, media_type, viewer_only_ids,
+                placements=viewer_placements, show_anime=show_anime,
+            ) if viewer_only_ids else []
+        )
+    }
 
     def compact(row, score):
         return {
-            'id': row.get('id'), 'list_id': key(row), 'title': row.get('title', ''),
+            'id': row.get('id'), 'list_id': row.get('list_id', row.get('id')),
+            'title': row.get('title', ''),
             'series_title': row.get('series_title'), 'type': row.get('type'),
             'status': row.get('status'), 'score': score, 'year': row.get('year'),
             'poster': row.get('poster'), 'progress': row.get('progress'),
@@ -1359,23 +1416,16 @@ async def profile_list_compare(username: str, media_type: ScreenListScope, db: S
             'favorite': bool(row.get('favorite')), 'list_season': row.get('list_season'),
         }
 
-    def matches(row):
-        return ((not status or row.get('status') == status) and
-                (not q.strip() or q.strip().casefold() in str(row.get('title') or '').casefold()) and
-                (not genre or genre in (row.get('genres') or [])) and
-                (not year or row.get('year') == year) and
-                (not favorites or row.get('favorite') is True))
-    target_map = {key(row): row for row in target_rows if matches(row)}
-    viewer_map = {key(row): row for row in viewer_rows if matches(row)}
-    shared = [identifier for identifier, row in target_map.items()
-              if row.get('score') is not None and viewer_map.get(identifier, {}).get('score') is not None]
-    identifiers = list(dict.fromkeys((list(target_map) + list(viewer_map)) if show_all else shared))
     rows = []
     for identifier in identifiers:
-        target_row, viewer_row = target_map.get(identifier), viewer_map.get(identifier)
-        base = target_row or viewer_row
-        rows.append({**compact(base, target_row.get('score') if target_row else None),
-                     'compare_score': viewer_row.get('score') if viewer_row else None})
+        t_member, v_member = target_map.get(identifier), viewer_map.get(identifier)
+        base_row = hydrated_target.get(identifier) or hydrated_viewer.get(identifier)
+        if base_row is None:
+            continue
+        rows.append({
+            **compact(base_row, t_member.score if t_member else None),
+            'compare_score': v_member.score if v_member else None,
+        })
     score = (lambda row: row['score'] if sort == 'target' else row['compare_score'])
     rows.sort(key=lambda row: (score(row) is None, -(score(row) or 0), str(row.get('title') or '').lower(), row['list_id']))
 
@@ -1704,16 +1754,21 @@ async def browse_sections(response: Response, media_type: Literal['movie', 'seri
                               unfiltered=unfiltered, min_score=min_score)
     options['include_rereleases'] = settings.include_rereleases
     if stream:
+        from core.fast_json import dumps_bytes
         async def updates():
             try:
                 async for update in browse_snapshot_cache.stream(db, viewer, options):
-                    yield json.dumps(jsonable_encoder(update), separators=(',', ':')) + '\n'
+                    yield dumps_bytes(update) + b'\n'
             except Exception:
-                yield json.dumps({'error': 'Unable to load titles. Try again.'}) + '\n'
+                yield b'{"error":"Unable to load titles. Try again."}\n'
         return StreamingResponse(updates(), media_type='application/x-ndjson',
             headers={'Cache-Control': 'private, no-store', 'X-Accel-Buffering': 'no'})
     try:
-        # The no-JS route uses its existing non-streaming contract.
+        # Reuse the prepared public snapshot for non-streaming requests too
+        # while keeping the exact non-streaming response contract.
+        cached = await browse_snapshot_cache.read_sections(db, viewer, options)
+        if cached is not None:
+            return cached
         return await sections(db, viewer, **options)
     except Exception:
         raise HTTPException(502, 'Unable to load titles. Try again.')

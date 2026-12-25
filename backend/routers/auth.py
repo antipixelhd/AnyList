@@ -833,7 +833,7 @@ async def statistics_page_context(
             raise
         # A denied target keeps its page status without invalidating the viewer's session.
         statistics = StatisticsPageData(status_code=error.status_code, data=None)
-    return StatisticsPageContext(**dict(context), statistics=statistics)
+    return _json_model_response(StatisticsPageContext(**dict(context), statistics=statistics))
 
 
 async def _page_context(

@@ -95,11 +95,15 @@ async def studio_detail(db, key):
             return await studio_detail(db, f"catalogue:{mapping.entity_id}")
     metadata = {}
     if native:
+        from models.base import MediaType
         from models.media import Media
         # These are shared provider metadata, never a user's lists or ratings.
-        raw = await db.scalar(select(Media.tmdb_data).where(
-            Media.tmdb_data.contains({"production_companies": [{"id": int(native)}]})).order_by(Media.id).limit(1))
-        record = next((p for p in (raw or {}).get("production_companies") or [] if str(p.get("id")) == native), None)
+        # Match ix_media_tmdb_production_companies_gin (media_type IN movie/series + tmdb_data->'production_companies').
+        companies = await db.scalar(select(Media.tmdb_data["production_companies"]).where(
+            Media.media_type.in_((MediaType.movie, MediaType.series)),
+            Media.tmdb_data["production_companies"].contains([{"id": int(native)}]),
+        ).order_by(Media.id).limit(1))
+        record = next((p for p in (companies or []) if str(p.get("id")) == native), None)
         if not record:
             cached = await db.scalar(select(TitleCredits.studios).where(
                 TitleCredits.studios.contains([{"id": int(native)}])).limit(1))

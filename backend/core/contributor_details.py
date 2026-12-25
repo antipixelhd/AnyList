@@ -378,10 +378,40 @@ async def provider_category_flags(db, works, *, studio):
     candidates = provider_category_candidates(works)
     if candidates is None:
         return {}
-    categories = [AWARDS_SHOW] if studio else sorted(EXCLUDABLE_CATEGORIES)
-    checks = [category_evidence(candidates, (category,)) for category in categories]
-    return {key: [category for category, present in zip(categories, values, strict=True) if present]
-            for key, *values in await db.execute(select(candidates.c.work_key, *checks))}
+    snapshot = MetadataSnapshot
+    if studio:
+        # Hit ix_catalogue_snapshot_awards_entity directly instead of detoasting
+        # every work's full MetadataSnapshot payload in correlated subqueries.
+        rows = await db.scalars(
+            select(candidates.c.work_key)
+            .distinct()
+            .select_from(
+                candidates.join(snapshot, snapshot.entity_id == candidates.c.entity_id)
+            )
+            .where(
+                snapshot.provider.in_(('tmdb', 'tvdb')),
+                snapshot.kind.in_(('movie', 'series')),
+                category_exclusion(snapshot.payload, (AWARDS_SHOW,)),
+            )
+        )
+        return {key: [AWARDS_SHOW] for key in rows}
+    categories = sorted(EXCLUDABLE_CATEGORIES)
+    agg_checks = [func.bool_or(category_exclusion(snapshot.payload, (category,))) for category in categories]
+    rows = await db.execute(
+        select(candidates.c.work_key, *agg_checks)
+        .select_from(
+            candidates.join(snapshot, snapshot.entity_id == candidates.c.entity_id)
+        )
+        .where(
+            snapshot.provider.in_(('tmdb', 'tvdb')),
+            snapshot.kind.in_(('movie', 'series')),
+        )
+        .group_by(candidates.c.work_key)
+    )
+    return {
+        key: [category for category, present in zip(categories, values, strict=True) if present]
+        for key, *values in rows
+    }
 
 
 def studio_positions(cursor):
@@ -650,6 +680,10 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
     provider_timeline = kind == 'studio' and not games and source != 'local' and list_scope != 'in' and not status
     studio_pages = studio_page_slots(media_type, cursor) if provider_timeline else []
     use_career = not games and not sharing
+    can_slice_studio = bool(
+        kind == 'studio' and studio_pages and page == 1 and not cursor
+        and list_scope == 'all' and not status and not sharing
+    )
     prepared = None
     observed = False
     if use_career:
@@ -660,6 +694,7 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
                 db, kind, key, viewer, role=role, studio_pages=studio_pages,
                 include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision,
                 include_viewer_overlay=bool(viewer and membership_revision is None),
+                slice_studio_page1=can_slice_studio, media_type=media_type,
             )
     else:
         resolved = await resolve_contributor(db, kind, key, include_identities=True)
@@ -690,7 +725,8 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         if prepared is None and not cursor and can_build and await contributor_career.build(db, kind, identity, native):
             resolved, prepared, _ = await contributor_career.read(db, kind, key, viewer, role=role, studio_pages=studio_pages,
                 include_tab_snapshot=include_tab_snapshot, membership_revision=membership_revision,
-                include_viewer_overlay=bool(viewer and membership_revision is None))
+                include_viewer_overlay=bool(viewer and membership_revision is None),
+                slice_studio_page1=can_slice_studio, media_type=media_type)
             if resolved is None:
                 return None
             entity, native, identities = resolved

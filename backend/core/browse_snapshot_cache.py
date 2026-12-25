@@ -18,7 +18,8 @@ TTL = 75 * 60
 
 def identity(options, *, timeline=False):
     """Public first pages: default category shelves and today's Newest/Timeline (including genres)."""
-    if (not options['key'] or options.get('min_score') or options.get('unfiltered')
+    key = options.get('key')
+    if (not isinstance(key, str) or not key or options.get('min_score') or options.get('unfiltered')
             or not options.get('audience_curation', True)):
         return None
     day = date.today().isoformat()
@@ -33,12 +34,13 @@ def identity(options, *, timeline=False):
             return None
         scope = ('timeline', tuple(sorted(genres))) if genres else 'timeline'
     else:
-        if (not options.get('mdblist_key')
+        mdblist_key = options.get('mdblist_key')
+        if (not isinstance(mdblist_key, str) or not mdblist_key
                 or options.get('end') not in (None, day)
                 or any(options.get(f) for f in ('term', 'source', 'cursor', 'genres', 'start',
                                                 'status', 'provider', 'cinema'))):
             return None
-        scope = feed_identity(kind, 'popular', options['mdblist_key'])
+        scope = feed_identity(kind, 'popular', mdblist_key)
     return ('display-v3', BROWSE_POLICY_VERSION, day, scope, kind, options['region'],
             options['show_anime'], options['min_runtime'], tuple(sorted(options['excluded_genres'])),
             options.get('min_votes', 0), options.get('min_popularity', 0),
@@ -69,7 +71,7 @@ def valid_cards(rows, limit):
         and not {'entry', 'editor_library', 'favorite', 'notes'}.intersection(row) for row in rows)
 
 
-_memory = tmdb._TTLCache(maxsize=128)
+_memory = tmdb._TTLCache(maxsize=64, compressed_json=True, max_bytes=12 * 1024 * 1024)
 _files = ReleaseSnapshots(lambda: settings.data_dir / 'browse-snapshots', accept=valid_payload, max_age=TTL)
 PROVIDER_TTL = 24 * 3600
 
@@ -80,7 +82,7 @@ def _valid_providers(value):
         for item in value))
 
 
-_provider_memory = tmdb._TTLCache(maxsize=64)
+_provider_memory = tmdb._TTLCache(maxsize=64, compressed_json=True, max_bytes=2 * 1024 * 1024)
 _provider_files = ReleaseSnapshots(
     lambda: settings.data_dir / 'browse-provider-facets', accept=_valid_providers, max_age=PROVIDER_TTL)
 
@@ -139,6 +141,18 @@ async def facets(db, media_type, region, providers, genres=()):
     options = [{'id': i, 'name': browse.GENRES[i]} for i in sorted(allowed, key=browse.GENRES.get)]
     options.extend({'id': value, 'name': value[5:]} for value in genres if isinstance(value, str))
     return {'genres': options, 'providers': services or await browse.local_providers(db, region), 'notice': notice}
+
+
+async def read_sections(db, viewer, options):
+    """Serve non-streaming Browse sections from the shared snapshot cache when fresh."""
+    from core.tracking_editor import attach_contributor_editor_context
+    key = identity(options)
+    cached = await read_saved(key)
+    if cached:
+        rows = [row for shelf in cached['sections'] for row in shelf['results']]
+        await attach_contributor_editor_context(db, viewer, rows, include_background=True)
+        return {'sections': cached['sections'], 'notice': None}
+    return None
 
 
 async def stream(db, viewer, options, *, refresh=False):

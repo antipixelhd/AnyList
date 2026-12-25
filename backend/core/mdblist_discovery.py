@@ -7,11 +7,15 @@ live API currently ignores the documented descending sort direction.
 """
 
 import asyncio
+from collections import OrderedDict
 import hashlib
 import json
 import math
 import time
+import zlib
 from pathlib import Path
+
+import pydantic_core
 
 from core import mdblist
 from core.config import settings
@@ -19,11 +23,31 @@ from core.config import settings
 TRENDING_TTL = 6 * 60 * 60
 CATALOGUE_TTL = 24 * 60 * 60
 MAX_STALE = 7 * 24 * 60 * 60
+_MAX_CACHE_ENTRIES = 6
 # Public community catalogues, not user watchlists. Override if a list is retired.
-_cache = {}
+# Store zlib-compressed JSON bytes instead of 50K live Python dicts per feed
+# (~15-25x smaller RSS) with a bounded LRU cap.
+_cache: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
 _disk_versions = {}
 _locks = {}
 _retry_after = {}
+
+
+def _pack_rows(rows: list[dict]) -> bytes:
+    return zlib.compress(pydantic_core.to_json(rows), level=1)
+
+
+def _unpack_rows(blob: bytes) -> list[dict]:
+    return pydantic_core.from_json(zlib.decompress(blob))
+
+
+def _store_cache(identity: str, stamp: float, rows: list[dict]) -> None:
+    if identity in _cache:
+        _cache.pop(identity)
+    while len(_cache) >= _MAX_CACHE_ENTRIES:
+        evicted, _ = _cache.popitem(last=False)
+        _disk_versions.pop(evicted, None)
+    _cache[identity] = (stamp, _pack_rows(rows))
 
 
 class DiscoveryUnavailable(RuntimeError):
@@ -80,13 +104,16 @@ def _cached(identity, *, shared=False):
                 )
             ):
                 if identity not in _cache or stamp >= _cache[identity][0]:
-                    _cache[identity] = stamp, rows
+                    _store_cache(identity, stamp, rows)
                 if shared:
                     _disk_versions[identity] = version
         except (OSError, ValueError, KeyError, TypeError):
             pass
     cached = _cache.get(identity)
-    return cached if cached and 0 <= time.time() - cached[0] < MAX_STALE else None
+    if cached and 0 <= time.time() - cached[0] < MAX_STALE:
+        _cache.move_to_end(identity)
+        return cached[0], _unpack_rows(cached[1])
+    return None
 
 
 def _number(value, maximum=None):
@@ -229,14 +256,12 @@ async def _snapshot(feed, key, ttl):
                 "MDBList discovery is temporarily unavailable"
             ) from exc
         stamp = time.time()
-        _cache[identity] = stamp, rows
+        _store_cache(identity, stamp, rows)
         try:
             path = _path(identity)
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_suffix(".tmp")
-            temporary.write_text(
-                json.dumps({"fetched_at": stamp, "rows": rows}), encoding="utf-8"
-            )
+            temporary.write_bytes(pydantic_core.to_json({"fetched_at": stamp, "rows": rows}))
             temporary.replace(path)
         except OSError:
             pass
