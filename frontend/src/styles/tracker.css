@@ -2,7 +2,6 @@
 @import "./tracker-core.css";
 @import "./tracker-list.css";
 @import "./tracker-dashboard.css";
-@import "./tracker-settings.css";
 @import "./tracker-details.css";
 @import "./tracker-controls.css";
 @import "./tracker-activity.css";
@@ -18,7 +17,6 @@
 @import "./tracker-availability.css";
 @import "./tracker-list-table-layout.css";
 @import "./virtual-profile-list.css";
-@import "./tracker-netflix-import.css";
 @import "./tracker-dropdown.css";
 @import "./tab-controls.css";
 @import "./font-roles.css";

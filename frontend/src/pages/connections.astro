@@ -14,6 +14,7 @@ import SteamSettings from "../components/settings/SteamSettings.astro";
 import MetadataConnections from '../components/MetadataConnections.astro';
 import Icon from '../components/Icon.astro';
 import TrackerSettings from "../layouts/TrackerSettings.astro";
+import "../styles/tracker-netflix-import.css";
 import { api } from "../lib/api";
 import type { DeviceGrant } from "../lib/api";
 import { connectionIconHtml } from "../lib/connectionIcons";
@@ -23,15 +24,16 @@ import { connectionSection, connectionSections } from "../lib/settings-navigatio
 const section = connectionSection(Astro.url);
 const title = connectionSections[section];
 const { token } = Astro.locals;
-const [settings, me, connections, seasonOverrides, deviceGrants, pullSchedule] = await Promise.all([
+const [settings, me, connections, seasonOverrides, deviceGrants, pullSchedule, activeImportState] = await Promise.all([
   api.auth.getSettings(token!),
-  api.auth.me(token!),
+  Astro.locals.user ? Promise.resolve(Astro.locals.user) : api.auth.me(token!),
   api.auth.getConnections(token!),
   api.sync.getSeasonOverrides(token!).catch(() => []),
   api.auth.deviceGrants(token!).catch(() => [] as DeviceGrant[]),
   api.sync.getPullSchedule(token!),
+  api.auth.getActiveImport(token!),
 ]);
-const {active: activeImport} = await api.auth.getActiveImport(token!);
+const {active: activeImport} = activeImportState;
 const hasTmdbKey = settings.has_effective_tmdb_key;
 const mediaPlayersCount = connections.filter(conn => conn.type !== 'steam').length;
 const steamConnectedCount = connections.filter(conn => conn.type === 'steam').length;

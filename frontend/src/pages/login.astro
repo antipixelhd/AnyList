@@ -11,15 +11,21 @@ if (Astro.url.searchParams.get("email_changed") === "true") success = "Email add
 let showTotpStep = false;
 let tempToken = "";
 
-const oidcConfig: OidcConfig = await api.auth.oidcConfig().catch(() => ({
-  enabled: false,
-  provider_name: "SSO",
-  disable_password_login: false,
-}));
-
-const { enabled: registrationEnabled, smtp_configured: smtpConfigured } = await api.auth.registrationStatus().catch(() => ({ enabled: false, smtp_configured: false }));
-const { has_users: hasUsers } = await api.auth.hasUsers().catch(() => ({ has_users: true }));
-const { enable_logged_out_navigation: showNav } = await api.profile.publicAccessStatus().catch(() => ({ enable_logged_out_navigation: false }));
+const [
+  oidcConfig,
+  { enabled: registrationEnabled, smtp_configured: smtpConfigured },
+  { has_users: hasUsers },
+  { enable_logged_out_navigation: showNav },
+] = await Promise.all([
+  api.auth.oidcConfig().catch((): OidcConfig => ({
+    enabled: false,
+    provider_name: "SSO",
+    disable_password_login: false,
+  })),
+  api.auth.registrationStatus().catch(() => ({ enabled: false, smtp_configured: false })),
+  api.auth.hasUsers().catch(() => ({ has_users: true })),
+  api.profile.publicAccessStatus().catch(() => ({ enable_logged_out_navigation: false })),
+]);
 
 const nextPath = safeReturnPath(Astro.url.searchParams.get("next"));
 

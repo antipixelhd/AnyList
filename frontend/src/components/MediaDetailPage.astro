@@ -163,7 +163,21 @@ const encode=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c');
       {gameTitle&&<div class="game-banner-controls"><button class="lab-hero-art-button" type="button" data-detail-image={backdrop?.src} hidden={!backdrop} aria-label="Expand artwork"><Icon name="zoom-in"/></button>{signedIn&&!publicGame&&<><button type="button" class="game-banner-settings-button" popovertarget="game-banner-settings" aria-label="Banner settings"><Icon name="sliders"/></button><div id="game-banner-settings" class="game-banner-settings" popover><label><span>Use animated banner</span><input type="checkbox" role="switch" data-banner-setting="animated"/></label><label><span>Cycle banners</span><input type="checkbox" role="switch" data-banner-setting="cycle"/></label><p data-banner-status hidden></p></div></>}</div>}
     </div>
   </header>
-  {signedIn&&trackable&&<script id="title-editor-data" type="application/json" set:html={encode({...title,detail_creators:creators.map(person=>person.name),detail_has_backdrop:reserveBackdrop,people:undefined,organizations:undefined,posters:undefined,artwork:undefined,relations:undefined,similar:undefined,game_banner:undefined,editor_library:{available:!!library?.connections?.length,desired:library?.desired===true}})}/>}
+  {signedIn&&trackable&&<script id="title-editor-data" type="application/json" set:html={encode({
+    id:title.id,tmdb_id:title.tmdb_id,type:title.type,title:title.title,
+    subject:title.subject,game_class:title.game_class,base_work_id:title.base_work_id,
+    game_state:title.game_state,poster:title.poster,backdrop:title.backdrop,
+    backdrop_mobile:title.backdrop_mobile,editor_hero:title.editor_hero,
+    pinned_banner:title.pinned_banner,backdrop_fallbacks:title.backdrop_fallbacks,
+    background_status:title.background_status,entry:title.entry,favorite:title.favorite,
+    overview:title.overview,runtime:title.runtime,release_date:title.release_date,year:title.year,
+    original_title:title.original_title,tagline:title.tagline,
+    game_metadata_status:title.game_metadata_status,primary_status:title.primary_status,
+    genres:title.genres,tmdb_score:title.tmdb_score,progress_positions:title.progress_positions,
+    editor_progress:title.editor_progress,seasons:title.seasons,episodes_loaded:title.episodes_loaded,
+    detail_creators:creators.map(person=>person.name),detail_has_backdrop:reserveBackdrop,
+    editor_library:{available:!!library?.connections?.length,desired:library?.desired===true},
+  })}/>}
   <div class="lab-layout">
     <aside class="lab-sidebar">
       {(signedIn&&trackable||showLoggedOutCta)&&<section class="lab-tracking media-tracking" aria-label="Your tracking">

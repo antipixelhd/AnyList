@@ -42,6 +42,10 @@ export function initializeScrollMotion(
     pending.get(element)?.cancel();
     element.classList.remove(revealClass);
     pending.delete(element);
+    if (options.once && appeared.has(element)) {
+      const idx = modules.indexOf(element);
+      if (idx !== -1) modules.splice(idx, 1);
+    }
   };
   const start = (element: HTMLElement) => {
     markAppeared(element);
@@ -111,6 +115,10 @@ export function initializeScrollMotion(
       if (!visible && options.animateVisibleArrivals === false) return;
       if (visible && bounds.top < viewport().bottom) {
         markAppeared(element);
+        if (options.once) {
+          const idx = modules.indexOf(element);
+          if (idx !== -1) modules.splice(idx, 1);
+        }
         const animate = initialRegistration ? options.animateInitial !== false : options.animateVisibleArrivals !== false;
         if (animateArrivals && animate && bounds.bottom > 0) enter(element);
         return;
@@ -131,13 +139,15 @@ export function initializeScrollMotion(
     const { top: viewportTop, bottom } = viewport();
     // Batch position reads before starting/cancelling animations. Use the
     // unshifted box, so the entrance itself cannot move its trigger point.
+    if (!modules.length) return;
     const positions = modules
       .filter((element) => element.isConnected)
       .map((element) => {
         const animation = pending.get(element);
         const visible = !!element.getClientRects().length;
-        const shift =
-          parseFloat(getComputedStyle(element).translate.split(" ")[1]) || 0;
+        const shift = animation
+          ? parseFloat(getComputedStyle(element).translate.split(" ")[1]) || 0
+          : 0;
         // Measure the card's reserved box, not its temporarily scaled poster.
         const bounds = options.scaleEntrance
           ? (element.parentElement ?? element).getBoundingClientRect()

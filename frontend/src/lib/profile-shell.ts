@@ -426,10 +426,11 @@ function setup(){
       if(!detail.saved)return;
     }else if(panel.kind.startsWith('stats')){
       const stats=copy.querySelector<HTMLElement>('[data-integrated-statistics]');
+      const statsStatus=stats?.dataset.statsStatus || (stats?.dataset.initial ? JSON.parse(stats.dataset.initial).status : '');
       if(!stats||stats.querySelector('.overview-results')?.hasAttribute('hidden')||
         Number(new URL(panel.root.dataset.profileUrl||panel.url).searchParams.get('page')||1)!==1||
         stats.dataset.section!=='overview'||stats.dataset.media!=='all'||
-        JSON.parse(stats.dataset.initial||'{}').status!=='ready')return;
+        statsStatus!=='ready')return;
     }else if(!panel.summary||panel.kind==='social'&&panel.root.querySelector('[data-social-panel="search"]:not([hidden])'))return;
     copy.querySelectorAll('.virtual-list-error,[data-profile-switch-error]').forEach(error=>error.remove());
     copy.querySelectorAll('dialog[open]').forEach(dialog=>dialog.removeAttribute('open'));

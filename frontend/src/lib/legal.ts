@@ -26,7 +26,7 @@ export function legalConfig(): Promise<LegalPublication> {
       const config = Object.fromEntries(Object.keys(emptyLegalConfig).map(key => [key, typeof data[key] === 'string' ? data[key] : ''])) as unknown as LegalConfig;
       config.privacy_email ||= config.contact_email;
       const result = data.enabled === true && !legalDraft(config) ? {...config, enabled:true} : empty;
-      expires = Date.now() + (result.enabled ? SUCCESS_TTL : RETRY_TTL);
+      expires = Date.now() + SUCCESS_TTL;
       return result;
     } catch { return empty; }
   })();

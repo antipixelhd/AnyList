@@ -179,10 +179,17 @@ const mobileNavigation = appMobileNavigation({profile, pathname, signedIn: !!use
     let keyboardFocus = false;
     let wheelDown = false;
     let releaseAppearance:(()=>void)|undefined;
-    const mobile = () => matchMedia('(max-width:1040px)').matches;
+    let pointerInsideAppbar = false;
+    let cachedAppbarHeight = appbar.offsetHeight;
+    const appbarSizeObserver = new ResizeObserver(() => { cachedAppbarHeight = appbar.offsetHeight; });
+    appbarSizeObserver.observe(appbar);
+    appbarListeners.signal.addEventListener('abort', () => appbarSizeObserver.disconnect(), { once: true });
+    const mobileQuery = matchMedia('(max-width:1040px)');
+    const mobile = () => mobileQuery.matches;
     const topThreshold = () => mobile() ? 16 : 0;
     const syncTopFade = (y: number) => appbar.classList.toggle('appbar-at-top', !mobile() && y <= 0);
     const clearPointerState = () => {
+      pointerInsideAppbar = false;
       appbar.classList.remove('appbar-pointer-active');
     };
     const clearHoveredLink = () => {
@@ -190,6 +197,7 @@ const mobileNavigation = appMobileNavigation({profile, pathname, signedIn: !!use
     };
     const syncPointerState = (event: PointerEvent) => {
       if (event.pointerType === 'touch') return;
+      pointerInsideAppbar = true;
       appbar.classList.add('appbar-pointer-active');
       const hoveredLink = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('.appbar-nav a') : null;
       if (!hoveredLink || !appbar.contains(hoveredLink)) return;
@@ -264,13 +272,13 @@ const mobileNavigation = appMobileNavigation({profile, pathname, signedIn: !!use
     }, { signal: appbarListeners.signal });
     appbar.addEventListener('pointerleave', clearPointerState, { signal: appbarListeners.signal });
     document.addEventListener('pointermove', event => {
-      if (event.pointerType === 'touch') return;
+      if (!pointerInsideAppbar || event.pointerType === 'touch') return;
       const hoveredLink = event.target instanceof Element ? event.target.closest('.appbar-nav a') : null;
       if (!hoveredLink || !appbar.contains(hoveredLink)) {
         if (!appbar.contains(event.target as Node)) clearPointerState();
         clearHoveredLink();
       }
-    }, { signal: appbarListeners.signal });
+    }, { passive: true, signal: appbarListeners.signal });
     window.addEventListener('blur', () => {
       clearPointerState();
       clearHoveredLink();
@@ -320,7 +328,7 @@ const mobileNavigation = appMobileNavigation({profile, pathname, signedIn: !!use
       if (delta === 0) return;
       const ownsFocus = keyboardFocus && appbar.contains(document.activeElement);
       const isMobile = mobile();
-      const hideAfter = isMobile ? appbar.offsetHeight : 0;
+      const hideAfter = isMobile ? cachedAppbarHeight : 0;
       syncTopFade(currentY);
       if (currentY <= topThreshold() || delta < -4 || ownsFocus) reveal();
       else if ((delta > 6 || (!isMobile && wheelDown && delta > 0)) && currentY > hideAfter) {

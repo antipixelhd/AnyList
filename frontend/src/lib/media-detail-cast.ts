@@ -313,8 +313,14 @@ export function mountDetailCast(root: HTMLElement, signal: AbortSignal, info:any
     creditsReady:gamePage?gameCreditsReady(info.gamePrimaryPending,info.characterStatus):
       !info.screenPrimaryPending&&info.creditsPending===false,
     ...(gamePage?{source:{people:`/api/proxy/tracking/games/works/${info.id}/credits`}}:{}),
-    primaryReady:()=>waitForDetailPortraits([...root.querySelectorAll<HTMLImageElement>('[data-credit-preview] img')],signal),warm});
+    primaryReady:()=>waitForDetailPortraits([...root.querySelectorAll<HTMLImageElement>('[data-credit-preview] img')],signal),warm:()=>{}});
   if(backgroundAvailable)background.start(!!info.gameCredits||!!info.screenPrimaryPending||!root.querySelector('[data-credit-preview] [data-person-id]'));
+  const warmCharactersOnIntent=(event:Event)=>{
+    const button=(event.target as Element|null)?.closest<HTMLButtonElement>('[data-cast-mode="characters"]');
+    if(button&&!button.disabled)warm();
+  };
+  root.addEventListener('pointerover',warmCharactersOnIntent,{passive:true,signal});
+  root.addEventListener('focusin',warmCharactersOnIntent,{signal});
   root.addEventListener('click',event=>{
     const button=(event.target as Element).closest<HTMLButtonElement>('[data-cast-mode]');
     if((event.target as Element).closest('[data-detail-people-retry]')){void background.retry();return;}

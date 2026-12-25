@@ -5,7 +5,7 @@
 //   - /api/proxy/*: NetworkOnly — library data must always be fresh
 //   - Navigation (HTML pages): NetworkFirst, offline fallback if all fail
 
-const SHELL_CACHE  = 'media-tracker-shell-v4';
+const SHELL_CACHE  = 'media-tracker-shell-v5';
 
 // ── Install ───────────────────────────────────────────────────────────────────
 self.addEventListener('install', (event) => {
@@ -15,13 +15,16 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
 
-// ── Activate — prune old caches ───────────────────────────────────────────────
+// ── Activate — prune old caches & enable navigation preload ──────────────────
 self.addEventListener('activate', (event) => {
   const keep = [SHELL_CACHE];
   event.waitUntil(
-    caches.keys().then(keys =>
-      Promise.all(keys.filter(k => !keep.includes(k)).map(k => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    Promise.all([
+      caches.keys().then(keys =>
+        Promise.all(keys.filter(k => !keep.includes(k)).map(k => caches.delete(k)))
+      ),
+      self.registration.navigationPreload ? self.registration.navigationPreload.enable().catch(() => {}) : Promise.resolve(),
+    ]).then(() => self.clients.claim())
   );
 });
 
@@ -63,17 +66,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Hashed build assets and static fonts/icons are immutable for their URL.
-  // Serve them from the shell cache without putting a cache write on the
-  // critical request path. Development URLs are excluded above.
-  if (url.pathname.startsWith('/_astro/') || isStaticAsset(url.pathname)) {
+  // Hashed build assets are served with immutable 1-year HTTP caching. Let
+  // the browser's native HTTP/memory cache handle them directly without
+  // service worker IPC overhead or duplicate Cache Storage writes.
+  if (url.pathname.startsWith('/_astro/')) {
+    return;
+  }
+
+  // Static fonts and icons: cache-first in the shell cache.
+  if (isStaticAsset(url.pathname)) {
     event.respondWith(cacheFirstStatic(request, SHELL_CACHE, event));
     return;
   }
 
-  // Navigation (HTML pages): network-first, offline fallback
+  // Navigation (HTML pages): network-first with navigation preload, offline fallback
   if (request.mode === 'navigate') {
-    event.respondWith(networkFirstWithOffline(request));
+    event.respondWith(networkFirstWithOffline(event));
     return;
   }
 });
@@ -129,12 +137,14 @@ function eventCachePut(request, response, cacheName) {
   return caches.open(cacheName).then(cache => cache.put(request, response)).catch(() => {});
 }
 
-async function networkFirstWithOffline(request) {
+async function networkFirstWithOffline(event) {
   try {
-    const response = await fetch(request);
+    const preloaded = await event.preloadResponse;
+    if (preloaded) return preloaded;
+    const response = await fetch(event.request);
     return response;
   } catch {
-    const cached = await caches.match(request);
+    const cached = await caches.match(event.request);
     if (cached) return cached;
     return caches.match('/offline.html');
   }

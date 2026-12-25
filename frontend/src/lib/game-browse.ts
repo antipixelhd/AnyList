@@ -120,7 +120,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   };
   const json=async(path:string,requestSignal:AbortSignal,preview=false)=>{
     const cached=cache.get(path);if(cached)return reconcile(cached,-1);
-    const started=writeVersion,response=await fetch(`/api/proxy/tracking/${path}`,{signal:requestSignal});
+    const started=writeVersion,response=await fetch(`/api/proxy/tracking/${path}`,{signal:requestSignal,credentials:'include'});
     const body=await response.json().catch(()=>null);
     if(!response.ok)throw new BrowseReadError(typeof body?.detail==='string'?body.detail:'Unable to load games. Try again.',response.status);
     if(!Array.isArray(body?.results))throw new Error('Unable to load games. Try again.');
@@ -230,7 +230,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     menu.inert=pending||!facetsReady;menu.setAttribute('aria-busy',String(pending));
   });
   const facetLoader=createBrowseFacetLoader(async(requestSignal)=>{
-    const response=await fetch('/api/proxy/tracking/games/browse/facets',{signal:requestSignal});
+    const response=await fetch('/api/proxy/tracking/games/browse/facets',{signal:requestSignal,credentials:'include'});
     if(!response.ok||response.redirected)throw new Error('Filters unavailable');
     const data=await response.json();
     if(!Array.isArray(data.genres)||!Array.isArray(data.platform_groups)||data.platform_groups.some((group:any)=>!Array.isArray(group.devices)))throw new Error('Invalid filters');
@@ -296,7 +296,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     const timings=new Map(missing.map(key=>[key,trackBrowseSkeleton(find(`[data-game-shelf="${key}"]`).querySelector<HTMLElement>('[data-game-shelf-cards]')!)]));
     try{
       const started=writeVersion;
-      const response=await fetch('/api/proxy/tracking/games/browse/sections',{signal:requestSignal});
+      const response=await fetch('/api/proxy/tracking/games/browse/sections',{signal:requestSignal,credentials:'include'});
       if(response.ok){
         const body=await response.json().catch(()=>null) as {sections?:{key:string;payload:Payload|null}[]}|null;
         if(!signal.aborted&&!requestSignal.aborted&&epoch===generation&&Array.isArray(body?.sections)){

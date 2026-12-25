@@ -138,7 +138,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // A separate /auth/me preflight adds a round trip to every request without
   // strengthening that check. Keep cookie-write CSRF protection above this.
   // These private fragments validate their own session and load their data with it.
-  if ((token && pathname.startsWith('/api/proxy/')) || /^\/partials\/home-sidebar\/?$/.test(pathname) ||
+  if ((token && (pathname.startsWith('/api/proxy/') || (context.request.method === 'GET' && /^\/(?:(?:title|games)\/[1-9]\d*\/social|partials\/(?:recommendations|person-credits))\/?$/.test(pathname)))) || /^\/partials\/home-sidebar\/?$/.test(pathname) ||
       (context.request.method === 'GET' && /^\/title\/[1-9]\d*\/seasons\/?$/.test(pathname))) {
     context.locals.token = token;
     const response = await next();

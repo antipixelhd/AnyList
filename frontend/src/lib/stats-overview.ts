@@ -6,8 +6,7 @@ import {statisticValue} from './statistic-value';
 import {bindPredictionIntent,predictionAllowed} from './predictive-loading';
 import {initializeProfileSections} from './profile-section-selector';
 import {panelActive,panelUrl,setPanelUrl,profileRefreshAge} from './profile-panel';
-import Chart from 'chart.js/auto';
-import type { ChartOptions } from 'chart.js';
+import { Chart, type ChartOptions } from './stats-chart';
 import type { ChartMetric, MediaScope, MetricGroup, Overview, OverviewResponse } from './stats-overview-data';
 import { barChartRows, displayNumber, distributionColor, distributionRows, headlineValues, knownRows, metricLabels, metricValue, watchYearRows } from './stats-overview-data';
 import { overviewPollDelay } from './stats-overview-request';
@@ -32,7 +31,9 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   if (mounted.has(root)) return;
   mounted.add(root);
   const node = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
-  let response: OverviewResponse = JSON.parse(root.dataset.initial || '{}');
+  const initialScript = root.querySelector<HTMLScriptElement>('#stats-initial-data');
+  let response: OverviewResponse = JSON.parse(initialScript?.textContent || root.dataset.initial || '{}');
+  let lastSerializedResponse: OverviewResponse | null = response;
   let domain:StatisticsDomain=root.dataset.domain==='game'?'game':'screen';
   let page=1;
   let media: MediaScope = root.dataset.media as MediaScope;
@@ -213,14 +214,26 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
     if(!matchesSelection(next))return;
     renderNow(next,initial||paintedView!==`${domain}:${section}`);
   }
+  const themeVars = ['--stats-cyan', '--stats-axis-background', '--text-data', '--bright'] as const;
+  let lastThemeSignature = '';
+  const resolveTheme = () => {
+    colors.clear();
+    const sig = themeVars.map(variable => color(variable)).join('|');
+    lastThemeSignature = sig;
+    return sig;
+  };
   function renderNow(next: OverviewResponse, initial = false) {
     if(!matchesSelection(next))return;
-    colors.clear();
     // Resolve the theme once before chart/table writes, avoiding repeated
     // synchronous layout reads during first paint and snapshot updates.
-    for (const variable of ['--stats-cyan', '--stats-axis-background', '--text-data', '--bright']) color(variable);
+    resolveTheme();
     response = next;
-    root.dataset.initial = JSON.stringify(next);
+    root.dataset.statsStatus = next.status;
+    if (next !== lastSerializedResponse) {
+      lastSerializedResponse = next;
+      const script = root.querySelector<HTMLScriptElement>('#stats-initial-data');
+      if (script) script.textContent = JSON.stringify(next).replaceAll('<', '\\u003c');
+    }
     node('.overview-error').hidden = true;
     const ready = next.status === 'ready' && next.overview !== null;
     const wasPending = node('.overview-results').hidden;
@@ -291,6 +304,9 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
         node('.overview-results').hidden = true;
         node('.overview-pending').hidden = true;
         root.removeAttribute('data-initial');
+        root.dataset.statsStatus = 'error';
+        const script = root.querySelector<HTMLScriptElement>('#stats-initial-data');
+        if (script) script.textContent = '{}';
         root.querySelectorAll('[data-chart-table],[data-distribution-rows]').forEach(element => element.replaceChildren());
         root.querySelectorAll('[data-headline-value]').forEach(element => element.textContent = '—');
         charts.forEach(chart => chart.destroy()); charts.clear(); tooltips.clear(); pies.forEach(chart => chart.destroy()); pies.clear();
@@ -481,7 +497,11 @@ export function initializeStatistics(root:HTMLElement,lifetime:AbortSignal) {
   root.addEventListener('pointerout', clearHighlight, { signal: events.signal });
   window.addEventListener('popstate',()=>{if(panelActive(root))openUrl(new URL(location.href));},{signal:events.signal});
   reducedMotion.addEventListener('change', () => { cancelUiMotion(root); cancelPanelReveal(); if (response.overview) render(response, true); }, { signal: events.signal });
-  const observer = new MutationObserver(() => { if (panelActive(root)&&response.overview) render(response, true); });
+  const observer = new MutationObserver(() => {
+    if (!panelActive(root) || !response.overview) return;
+    const previousTheme = lastThemeSignature;
+    if (resolveTheme() !== previousTheme) render(response, true);
+  });
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
   // The profile runtime applies the owner/viewer accent on body, including
   // saved choices restored during client-side navigation. Repaint canvases too.

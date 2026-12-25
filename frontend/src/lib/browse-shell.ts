@@ -87,16 +87,19 @@ async function setup(){
   }
   function warmImages(root:HTMLElement,panelSignal:AbortSignal){
     const warmed=new Set<HTMLImageElement>();
+    let observer:MutationObserver|undefined;
     const warm=()=>{
+      if(warmed.size>=6){observer?.disconnect();return;}
       if(!predictionAllowed())return;
       for(const image of root.querySelectorAll<HTMLImageElement>('[data-poster]')){
         if(warmed.size>=6)break;
         if(warmed.has(image)||!image.getAttribute('src'))continue;
         warmed.add(image);image.loading='eager';void image.decode().catch(()=>{});
       }
+      if(warmed.size>=6)observer?.disconnect();
     };
-    const observer=new MutationObserver(warm);observer.observe(root,{childList:true,subtree:true});warm();
-    panelSignal.addEventListener('abort',()=>observer.disconnect(),{once:true});
+    observer=new MutationObserver(warm);observer.observe(root,{childList:true,subtree:true});warm();
+    panelSignal.addEventListener('abort',()=>observer?.disconnect(),{once:true});
   }
   const tabs=createBrowseTabs<HTMLElement>(async(tab,requestSignal)=>{
     const url=target(tab);

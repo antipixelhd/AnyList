@@ -123,16 +123,26 @@ interface Props {
   rotate?: number;
 }
 
+const iconHtmlCache = new Map<string, string>();
+function renderIconHtml(name: string, label: string | undefined, className: string, fixedWidth: boolean, rotate: number | undefined): string {
+  const key = `${name}|${label ?? ''}|${className}|${fixedWidth ? 1 : 0}|${rotate ?? ''}`;
+  const cached = iconHtmlCache.get(key);
+  if (cached !== undefined) return cached;
+  const definition = icons[name];
+  if (!definition) throw new Error(`Unknown Font Awesome icon: ${name}`);
+  const attributes: Record<string, string> = label
+    ? { role: 'img', 'aria-label': label }
+    : { 'aria-hidden': 'true', focusable: 'false' };
+  const html = icon(definition, {
+    attributes,
+    classes: ['ui-icon-svg', ...(fixedWidth ? ['ui-icon-fixed'] : []), ...className.split(' ').filter(Boolean)],
+    transform: rotate ? { rotate } : undefined,
+  }).html.join('');
+  if (iconHtmlCache.size < 2048) iconHtmlCache.set(key, html);
+  return html;
+}
+
 const { name, label, class: className = '', fixedWidth = false, rotate } = Astro.props;
-const definition = icons[name];
-if (!definition) throw new Error(`Unknown Font Awesome icon: ${name}`);
-const attributes: Record<string, string> = label
-  ? { role: 'img', 'aria-label': label }
-  : { 'aria-hidden': 'true', focusable: 'false' };
-const rendered = icon(definition, {
-  attributes,
-  classes: ['ui-icon-svg', ...(fixedWidth ? ['ui-icon-fixed'] : []), ...className.split(' ').filter(Boolean)],
-  transform: rotate ? { rotate } : undefined,
-});
+const renderedHtml = renderIconHtml(name, label, className, fixedWidth, rotate);
 ---
-<span class="ui-icon" set:html={rendered.html.join('')} />
+<span class="ui-icon" set:html={renderedHtml} />

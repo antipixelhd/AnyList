@@ -44,9 +44,11 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
   const ct = request.headers.get("Content-Type");
   if (ct) forwardHeaders.set("Content-Type", ct);
 
-  // Forward Range for video seeking
-  const range = request.headers.get("Range");
-  if (range) forwardHeaders.set("Range", range);
+  // Forward Range for video seeking and conditional/negotiation headers
+  for (const h of ["Range", "If-None-Match", "If-Modified-Since", "Accept"]) {
+    const v = request.headers.get(h);
+    if (v) forwardHeaders.set(h, v);
+  }
 
   // Forward API key for Radarr/Sonarr import list compat endpoints
   const apiKey = request.headers.get("X-Api-Key");
@@ -93,6 +95,7 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
   }
 
   if (res.status >= 300 && res.status < 400) {
+    void res.body?.cancel().catch(() => {});
     const location = res.headers.get("Location");
     if (location) {
       let allowed = false;
@@ -122,7 +125,7 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
   }
 
   // Forward streaming, download and caching headers
-  for (const h of ["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "X-Accel-Buffering"]) {
+  for (const h of ["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "Retry-After", "Vary", "X-Accel-Buffering"]) {
     const v = res.headers.get(h);
     if (v) responseHeaders.set(h, v);
   }
@@ -136,7 +139,11 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
     responseHeaders.set('Cloudflare-CDN-Cache-Control', 'public, s-maxage=86400');
   }
 
-  return new Response(request.method === 'HEAD' ? null : res.body, { status: res.status, headers: responseHeaders });
+  if (request.method === 'HEAD') {
+    void res.body?.cancel().catch(() => {});
+    return new Response(null, { status: res.status, headers: responseHeaders });
+  }
+  return new Response(res.body, { status: res.status, headers: responseHeaders });
 }
 
 export const GET: APIRoute = (ctx) => handle(ctx);

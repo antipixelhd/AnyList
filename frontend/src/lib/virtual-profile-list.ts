@@ -214,9 +214,15 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       }
     }finally{if(version===epoch){flights.delete(offset);schedule();}}
   }
+  let cachedRowHeight = 0;
+  const readRowHeight = () => {
+    if (!cachedRowHeight) cachedRowHeight = parseFloat(getComputedStyle(root!).getPropertyValue('--list-row-height')) || 56;
+    return cachedRowHeight;
+  };
+  window.addEventListener('resize', () => { cachedRowHeight = 0; }, { passive: true, signal });
   function render(){
     frame=0;if(signal.aborted||!panelActive(panel)||refreshing||root.dataset.compareActive==='true')return;
-    const rowHeight=parseFloat(getComputedStyle(root!).getPropertyValue('--list-row-height'))||56;
+    const rowHeight=readRowHeight();
     // SSR rows start in flow. Carry their measured positions into virtualization
     // in the same frame, including rows that are taller than the default slot.
     if(root.hasAttribute('data-list-seeded')){
@@ -235,16 +241,18 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       }
       root.removeAttribute('data-list-seeded');
     }
-    // Direct visits and programmatic alignment can scroll the profile header
-    // without entering the list. Only look ahead once the first rows move offscreen.
-    const firstGroup=groups.find(group=>counts[group.dataset.listWindow!]>0);
-    const lead=firstGroup&&firstGroup.getBoundingClientRect().top<0?Math.min(ahead,innerHeight):0;
+    // Batch all layout reads before mutating group heights or child rows
+    // so every scroll frame triggers at most one layout pass instead of N.
+    const groupTops=groups.map(group=>group.getBoundingClientRect().top);
+    const firstGroupIndex=groups.findIndex(group=>counts[group.dataset.listWindow!]>0);
+    const lead=firstGroupIndex>=0&&groupTops[firstGroupIndex]<0?Math.min(ahead,innerHeight):0;
     const visiblePages=new Set<number>();
+    const mounted=new Set<number>();
     wanted.clear();let base=0;
     const active=document.activeElement?.closest<HTMLElement>('[data-list-entry]');
     const activeId=Number(active?.dataset.listEntry);
-    for(const group of groups){
-      const key=group.dataset.listWindow!,count=counts[key]||0,top=group.getBoundingClientRect().top;
+    for(let groupIndex=0;groupIndex<groups.length;groupIndex++){
+      const group=groups[groupIndex],key=group.dataset.listWindow!,count=counts[key]||0,top=groupTops[groupIndex];
       let layout=layouts.get(key);
       if(!layout||layout.estimate!==rowHeight){layout=new ProfileListGeometry(rowHeight);layouts.set(key,layout);}
       group.style.height=`${layout.offset(count)}px`;
@@ -279,6 +287,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
         if(row!==cursor)group.insertBefore(row,cursor);
         cursor=row.nextSibling;
         rowLifecycle?.observe?.(row);
+        mounted.add(Number(row.dataset.listEntry));
       });
       base+=count;
     }
@@ -293,7 +302,6 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       ids?.forEach(id=>nearbyIds.add(id));
       if(!previewingYear&&flights.size<2&&!ids?.every(id=>states.has(id)&&!staleRows.has(id))&&!flights.has(offset)&&!blocked.has(offset)&&retryTimer===undefined)void acquire(offset);
     }
-    const mounted=new Set([...root!.querySelectorAll<HTMLElement>('[data-list-entry]')].map(row=>Number(row.dataset.listEntry)));
     for(const id of rowCache.keys()){
       if(rowCache.size<=rowNodeLimit)break;
       if(!mounted.has(id))rowCache.delete(id);

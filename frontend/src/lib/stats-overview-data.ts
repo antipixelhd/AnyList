@@ -120,3 +120,21 @@ export function barChartRows(rows: MetricGroup[]): MetricGroup[] {
 export function watchYearRows(rows: MetricGroup[]): MetricGroup[] {
   return knownRows(rows).filter(row => row.titles > 0);
 }
+/** Compact deterministic signature for statistics cards without embedding full JSON in DOM attributes. */
+export function statsCardSignature(row: MediaGroup | ActorGroup | StaffGroup): string {
+  const image = 'image' in row ? row.image || '' : '';
+  const href = 'href' in row ? row.href || '' : '';
+  const titles = row.top_titles.map(t => {
+    const extra = 'roles' in t ? t.roles.join(',') : 'character' in t ? `${t.character || ''}:${t.character_image || ''}` : '';
+    return `${t.key}|${t.title}|${t.href}|${t.poster || ''}|${extra}`;
+  }).join('\x1e');
+  const raw = `${row.key}\x1f${row.label}\x1f${row.titles}\x1f${row.minutes}\x1f${row.mean_score ?? ''}\x1f${row.runtime_missing_plays}\x1f${image}\x1f${href}\x1f${titles}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}-${raw.length}`;
+}

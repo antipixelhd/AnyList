@@ -190,7 +190,7 @@
     if(!reusableGamesPage(url)&&(doc.body.hasAttribute('data-games-access')||doc.querySelector('[data-contributor-page][data-media-type="game"]')))return;
     const html = sanitizedHtml(doc, url);
     if (!html) return;
-    const bytes = new Blob([html]).size;
+    const bytes = html.length * 2;
     if (bytes > 2_000_000) return;
     const key = keyFor(url);
     const previous = state.pages.get(key);
@@ -240,7 +240,7 @@
       const refresh = new URL(url);
       if (contributor) refresh.searchParams.set('complete_contributor','1');
       const response = await (state.originalFetch || window.fetch)(refresh.href, {
-        credentials: 'same-origin', headers: { Accept: 'text/html' },
+        credentials: 'same-origin', priority: 'low', headers: { Accept: 'text/html' },
       });
       if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) return;
       const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
@@ -563,6 +563,28 @@
       pageEntrance=undefined;
       profileTabPosition=undefined;
     });
+    let rememberHandle: number | undefined;
+    const cancelScheduledRemember = () => {
+      if (rememberHandle === undefined) return;
+      if ('cancelIdleCallback' in window) window.cancelIdleCallback(rememberHandle);
+      else clearTimeout(rememberHandle);
+      rememberHandle = undefined;
+    };
+    const scheduleRemember = (url: URL, key: string) => {
+      cancelScheduledRemember();
+      const generation = state.generation;
+      const run = () => {
+        rememberHandle = undefined;
+        if (generation !== state.generation || location.href !== url.href) return;
+        if (!state.pages.has(key) || !document.querySelector('[data-contributor-page]')) remember(url, document);
+      };
+      if ('requestIdleCallback' in window) {
+        rememberHandle = window.requestIdleCallback(run, { timeout: 1500 });
+      } else {
+        rememberHandle = window.setTimeout(run, 150);
+      }
+    };
+    document.addEventListener('astro:before-preparation', cancelScheduledRemember);
     document.addEventListener('astro:page-load', () => {
       finishProgress();
       state.predictionBudget=0;state.predictionNavigation=undefined;
@@ -572,7 +594,7 @@
       const url = new URL(location.href);
       const key = keyFor(url);
       if (state.usedCached.has(key)) void validate(url, key);
-      else if(!state.pages.has(key)||!document.querySelector('[data-contributor-page]'))remember(url, document);
+      else scheduleRemember(url, key);
     });
     window.addEventListener('pagehide', closeNavigationDialogs);
     window.addEventListener('pageshow', event => {
@@ -589,6 +611,4 @@
   function closeNavigationDialogs() {
     document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach(dialog => dialog.close());
   }
-
-  remember(new URL(location.href), document);
 </script>

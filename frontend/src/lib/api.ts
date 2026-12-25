@@ -817,8 +817,26 @@ export const api = {
       get<PublicProfile>(`/profile/${userId}`, undefined, token),
     getRedirectTarget: (userId: number, token?: string) =>
       get<Pick<PublicProfile, 'username'>>(`/profile/${userId}/redirect-target`, undefined, token),
-    publicAccessStatus: () =>
-      get<{ enable_logged_out_navigation: boolean; disable_comments: boolean; image_cache_enabled: boolean }>("/profile/public-access-status"),
+    publicAccessStatus: (() => {
+      type PublicAccess = { enable_logged_out_navigation: boolean; disable_comments: boolean; image_cache_enabled: boolean };
+      const ttlMs = process.env.NODE_ENV === "production" ? 15_000 : 0;
+      let cached: Promise<PublicAccess> | undefined;
+      let expires = 0;
+      return (): Promise<PublicAccess> => {
+        if (ttlMs > 0 && cached && Date.now() < expires) return cached;
+        const pending = get<PublicAccess>("/profile/public-access-status");
+        if (ttlMs <= 0) return pending;
+        cached = pending;
+        expires = Date.now() + ttlMs;
+        pending.catch(() => {
+          if (cached === pending) {
+            cached = undefined;
+            expires = 0;
+          }
+        });
+        return pending;
+      };
+    })(),
   },
 
   admin: {

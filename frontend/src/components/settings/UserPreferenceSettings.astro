@@ -26,7 +26,7 @@ const GAME_AI_FILTERS = [
 const { token } = Astro.locals;
 const [profileData, me, trackingPrefs, notificationPrefs] = await Promise.all([
   viewerProfilePreferences(Astro.locals),
-  api.auth.me(token!),
+  Astro.locals.user ? Promise.resolve(Astro.locals.user) : api.auth.me(token!),
   viewerMediaPreferences(Astro.locals),
   category === 'notifications' ? tracker('preferences', token) : null,
 ]);

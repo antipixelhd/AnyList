@@ -1,6 +1,5 @@
 import { formatDateTime } from './date-time';
-import Chart from 'chart.js/auto';
-import type { ChartOptions } from 'chart.js';
+import { Chart, type ChartOptions } from './stats-chart';
 import type { ProfileStats } from './profile-stats-data';
 import { createProfileStatsLoader } from './profile-stats-request';
 import { activityTimeline, scoreBuckets, statsHighlights, statsStatuses, watchTime } from './profile-stats-presentation';
