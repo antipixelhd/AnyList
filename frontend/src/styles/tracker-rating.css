@@ -13,49 +13,66 @@
   box-shadow:0 30px 90px #000b;
   overflow:auto
 }
+.quick-rating-dialog:modal {
+  overscroll-behavior:contain
+}
 .quick-rating-dialog::backdrop {
   background:#07111dcc;
-  backdrop-filter:blur(5px)
+  backdrop-filter:blur(5px);
+  overflow:hidden;
+  overscroll-behavior:contain
 }
 .quick-rating-head {
+  position:relative;
   display:flex;
   align-items:center;
-  justify-content:space-between;
-  gap:18px;
-  padding:18px 20px;
+  padding:16px 46px 16px 20px;
   border-bottom:1px solid var(--border)
 }
 .quick-rating-close {
+  position:absolute;
+  top:10px;
+  right:10px;
   display:grid;
   place-items:center;
-  width:38px;
-  height:38px;
-  flex:none;
+  width:32px;
+  height:32px;
   padding:0;
-  border:1px solid transparent;
+  border:0;
   border-radius:50%;
   background:transparent;
   color:var(--muted);
-  font-size:var(--type-panel-size);
-  transition:background-color .15s ease,border-color .15s ease,color .15s ease,transform .15s ease
+  font-size:1.4rem;
+  cursor:pointer;
+  transition:color .15s ease,transform .15s ease
+}
+.quick-rating-close::before {
+  content:'';
+  position:absolute;
+  inset:-6px
 }
 .quick-rating-close:hover,.quick-rating-close:focus-visible {
-  border-color:var(--border);
-  background:var(--field);
+  outline:none;
   color:var(--bright)
 }
 .quick-rating-close:active {
-  transform:scale(.94)
+  transform:scale(.92)
 }
 .quick-rating-media {
   display:flex;
   align-items:center;
   gap:14px;
+  flex:1 1 auto;
+  min-width:0
+}
+.quick-rating-media>div {
+  flex:1 1 auto;
   min-width:0
 }
 .quick-rating-media img {
   width:42px;
   height:60px;
+  flex:none;
   border-radius:6px;
   object-fit:cover;
   background:var(--field)
@@ -63,9 +80,11 @@
 .quick-rating-media h2 {
   margin:2px 0 0;
   font-size:var(--type-panel-size);
-  white-space:nowrap;
-  overflow:hidden;
-  text-overflow:ellipsis
+  line-height:1.25;
+  display:-webkit-box;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:2;
+  overflow:hidden
 }
 #quick-rating-metadata:not([hidden]),.rating-notification-metadata {display:block;color:var(--muted);font-size:var(--type-meta-size);line-height:1.45;margin-top:4px}
 .quick-rating-body {
@@ -74,14 +93,11 @@
 }
 .quick-rating-top {
   display:flex;
-  align-items:flex-end;
+  flex-direction:column;
+  align-items:center;
   justify-content:center;
-  gap:16px;
+  gap:12px;
   margin-bottom:16px
-}
-.quick-rating-top[data-has-completion="true"] {
-  justify-content:space-between;
-  text-align:left
 }
 #quick-rating-value {
   display:block;
@@ -90,6 +106,7 @@
   font-weight:var(--type-stat-weight);
   line-height:1.1;
   margin:0;
+  white-space:nowrap;
   font-variant-numeric:tabular-nums
 }
 .quick-rating-stars {
@@ -106,21 +123,12 @@
   pointer-events:none
 }
 .quick-rating-completion {
-  display:grid;
-  justify-items:end;
-  gap:5px;
+  display:flex;
+  align-items:center;
   flex:none
 }
 .quick-rating-completion[hidden] {
   display:none
-}
-.quick-rating-date-heading {
-  color:var(--muted);
-  font-size:11px;
-  font-weight:600;
-  letter-spacing:.03em;
-  line-height:1;
-  padding-right:2px
 }
 .quick-rating-date-switch {
   position:relative;
@@ -517,22 +525,28 @@
   grid-template-columns:minmax(0,420px)
 }
 @media(max-width:650px) {
+  .quick-rating-head {
+    padding:14px 36px 14px 16px
+  }
+  .quick-rating-media {
+    gap:12px
+  }
   .quick-rating-close {
-    width:44px;
-    height:44px
+    top:8px;
+    right:8px;
+    width:28px;
+    height:28px;
+    font-size:1.3rem
   }
-  .quick-rating-top[data-has-completion="true"] {
-    align-items:center;
-    flex-wrap:wrap;
-    gap:10px 12px
-  }
-  .quick-rating-completion {
-    justify-items:end;
-    margin-left:auto
+  .quick-rating-top {
+    gap:10px
   }
   .quick-rating-date-option {
     min-height:36px;
-    padding:6px 10px
+    padding:6px 11px
+  }
+  .quick-rating-date-custom {
+    padding-inline:9px
   }
   .quick-rating-stars {
     gap:1px

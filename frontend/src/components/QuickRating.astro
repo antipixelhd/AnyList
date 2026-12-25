@@ -12,9 +12,8 @@ import Icon from './Icon.astro';
   <div class="quick-rating-body">
     <div class="quick-rating-top" id="quick-rating-top">
       <output id="quick-rating-value" aria-live="polite">Unrated</output>
-      <div id="quick-rating-completion" class="quick-rating-completion" hidden aria-label="Completion date">
-        <span class="quick-rating-date-heading" id="quick-rating-date-heading">Completed</span>
-        <div class="quick-rating-date-switch" role="radiogroup" aria-labelledby="quick-rating-date-heading" data-active-mode="today">
+      <div id="quick-rating-completion" class="quick-rating-completion" hidden>
+        <div class="quick-rating-date-switch" role="radiogroup" aria-label="Completion date" data-active-mode="today">
           <span class="quick-rating-date-thumb" id="quick-rating-date-thumb" aria-hidden="true"></span>
           <button type="button" class="quick-rating-date-option" id="quick-rating-release-tab" role="radio" aria-checked="false" data-date-mode="release">Release</button>
           <button type="button" class="quick-rating-date-option" id="quick-rating-today-tab" role="radio" aria-checked="true" data-date-mode="today">Today</button>

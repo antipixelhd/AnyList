@@ -354,8 +354,10 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       }else if(delay&&!cachedSearch)await waitForBrowseRequest(delay,currentRequest.signal);
       if(signal.aborted||currentRequest.signal.aborted||epoch!==generation)return;
       if(config.category){
+        const reenter=!presentedCategories;
         presentedCategories=true;activeValues=current.toString();notice.textContent='';
         loading=false;region.setAttribute('aria-busy','false');footer();
+        if(reenter)root.dispatchEvent(new Event('anylist:browse-replay'));
         await loadShelves(epoch,currentRequest.signal);return;
       }
       let painted=false;

@@ -44,6 +44,7 @@ async function setup(){
   async function prepare(root:HTMLElement,tab:BrowseTab,url:string,panelSignal=signal){
     root.dataset.browseTab=tab;root.dataset.browseUrl=url;
     root.addEventListener('anylist:browse-url',()=>{if(root===shown)capture();updateNav(wanted);},{signal:panelSignal});
+    root.addEventListener('anylist:browse-replay',()=>{if(root===shown)posterMotion.get(root)?.replayVisible();},{signal:panelSignal});
     scopeBrowseIds(root,tab);
     const oldNav=root.querySelector('.browse-types')!;
     const slot=document.createElement('span');slot.dataset.browseTabSlot='';oldNav.replaceWith(slot);
