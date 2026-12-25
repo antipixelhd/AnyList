@@ -30,7 +30,7 @@ function renderInlineIconHtml(name: string, label: string | undefined, className
 }
 
 const { name, label, class: className = '', fixedWidth = false, rotate } = Astro.props;
-const useSprite = Boolean((Astro.locals as Record<string, unknown>).__hasIconSprite || Astro.locals.profilePanel);
+const useSprite = Boolean(Astro.locals.hasIconSprite || Astro.locals.profilePanel);
 const renderedHtml = useSprite
   ? renderSpriteIconHtml(String(name), label, className, fixedWidth, rotate)
   : renderInlineIconHtml(String(name), label, className, fixedWidth, rotate);

@@ -34,7 +34,7 @@ import {viewerProfilePreferences} from '../lib/viewer-profile-preferences';
 
 const { title = 'Settings' } = Astro.props;
 const { user } = Astro.locals;
-(Astro.locals as Record<string, unknown>).__hasIconSprite = true;
+Astro.locals.hasIconSprite = true;
 const viewerTheme = await viewerProfileTheme(Astro.locals.token,viewerProfilePreferences(Astro.locals));
 const activeColor = viewerTheme.applySiteWide ? viewerTheme.profileColor : undefined;
 const pathname = Astro.url.pathname;

@@ -1,6 +1,6 @@
 ---
 import { buildIconSpriteDefs } from '../lib/icon-sprite';
-(Astro.locals as Record<string, unknown>).__hasIconSprite = true;
+Astro.locals.hasIconSprite = true;
 const defs = buildIconSpriteDefs();
 ---
 <svg id="anylist-icon-sprite" transition:persist="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none"><defs set:html={defs} /></svg>

@@ -46,32 +46,33 @@ const MIME_TYPES = new Map([
 ]);
 
 function cacheHeadersFor(pathname) {
+  const scope = allowEdgeCdn ? 'public' : 'private';
   if (pathname.startsWith('/_astro/')) {
     return {
-      cacheControl: 'public, max-age=31536000, immutable',
+      cacheControl: `${scope}, max-age=31536000, immutable`,
       cdnCacheControl: allowEdgeCdn ? 'public, max-age=31536000, immutable' : '',
     };
   }
   if (/^\/(fonts|font)\//.test(pathname) || /\/(favicon|apple-touch-icon|icon-)/.test(pathname)) {
     return {
-      cacheControl: 'public, max-age=604800, s-maxage=2592000',
+      cacheControl: allowEdgeCdn ? 'public, max-age=604800, s-maxage=2592000' : 'private, max-age=604800',
       cdnCacheControl: allowEdgeCdn ? 'public, max-age=2592000' : '',
     };
   }
   if (pathname.endsWith('.webmanifest')) {
     return {
-      cacheControl: 'public, max-age=3600, s-maxage=86400',
+      cacheControl: allowEdgeCdn ? 'public, max-age=3600, s-maxage=86400' : 'private, max-age=3600',
       cdnCacheControl: allowEdgeCdn ? 'public, max-age=86400' : '',
     };
   }
   if (pathname === '/sw.js') {
     return {
-      cacheControl: 'public, max-age=0, must-revalidate',
+      cacheControl: `${scope}, max-age=0, must-revalidate`,
       cdnCacheControl: allowEdgeCdn ? 'no-store' : '',
     };
   }
   return {
-    cacheControl: 'public, max-age=3600',
+    cacheControl: `${scope}, max-age=3600`,
     cdnCacheControl: '',
   };
 }
