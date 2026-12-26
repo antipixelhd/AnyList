@@ -79,6 +79,16 @@ async def require_idle_account(db, user_id: int) -> None:
 async def queue_account_pull(db, user_id: int, *, scheduled: bool = False,
                              automatic: bool = False, commit: bool = True) -> SyncJob | None:
     await require_idle_account(db, user_id)
+    # Steam's post-import details pass owns the same checkpoints and game
+    # entries as a regular pull.  Scheduled/automatic admission should wait
+    # for it instead of creating a second worker that immediately contends on
+    # the owner lock and repeats the same Steam reads.
+    if scheduled or automatic:
+        details_active = (await db.execute(select(SyncJob.id).where(
+            SyncJob.user_id == user_id, SyncJob.job_type == 'steam_details',
+            SyncJob.status.in_(ACTIVE)).limit(1))).scalar_one_or_none()
+        if details_active is not None:
+            return None
     settings = (await db.execute(select(UserSettings).where(UserSettings.user_id == user_id))).scalar_one_or_none()
     if scheduled:
         interval = settings.pull_sync_interval if settings else None
@@ -344,6 +354,9 @@ async def retry_automatic_pulls(factory=None) -> None:
                     await db.rollback()
                     continue
                 job = await queue_account_pull(db, user_id, automatic=True, commit=False)
+                if job is None:
+                    await db.rollback()
+                    continue
                 for request in requests:
                     request.stats = {**request.stats, "followup_requested": False, "recovery_job_id": job.id}
                 await db.commit()  # Request consumption and the new job survive together.

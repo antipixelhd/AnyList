@@ -94,25 +94,48 @@ async def read_progress(db, user_id, steam_id, games):
     return result
 
 
-async def load_progress(factory, user_id, steam_id, games, source, *, read_back=True):
+async def load_progress(factory, user_id, steam_id, games, source, *, read_back=True,
+                        include_change_markers=False):
     """Claim bounded missing reads; provider failures never invalidate the library."""
     if not games:
         return [], 0
     stamp, token = now(), uuid.uuid4().hex
     by_app = {game['app_id']: game for game in games}
     async with factory() as db:
-        await db.execute(insert(SteamPlayerGame).values([
-            {'user_id': user_id, 'steam_id': steam_id, 'app_id': app} for app in by_app]).on_conflict_do_nothing())
+        # Inserts are only needed for new games.  The old bulk INSERT ... ON
+        # CONFLICT path still made PostgreSQL inspect every imported app on
+        # every passive poll.  Existing rows are read without locks first and
+        # only candidates that may need a provider refresh are locked below.
+        existing = set(await db.scalars(select(SteamPlayerGame.app_id).where(
+            SteamPlayerGame.user_id == user_id, SteamPlayerGame.steam_id == steam_id,
+            SteamPlayerGame.app_id.in_(by_app))))
+        missing = [app for app in by_app if app not in existing]
+        if missing:
+            await db.execute(insert(SteamPlayerGame).values([
+                {'user_id': user_id, 'steam_id': steam_id, 'app_id': app} for app in missing]).on_conflict_do_nothing())
         rows = list(await db.scalars(select(SteamPlayerGame).where(SteamPlayerGame.user_id == user_id,
-            SteamPlayerGame.steam_id == steam_id, SteamPlayerGame.app_id.in_(by_app)).with_for_update(skip_locked=True)))
+            SteamPlayerGame.steam_id == steam_id, SteamPlayerGame.app_id.in_(by_app))))
         totals = dict((await db.execute(select(MetadataSnapshot.external_id, MetadataSnapshot.payload['achievement_total'].as_integer()).where(
             MetadataSnapshot.provider == 'steam', MetadataSnapshot.kind == PUBLIC_KIND, MetadataSnapshot.external_id.in_(by_app)))).all())
+        candidates = [row.app_id for row in rows if progress_due(row, by_app[row.app_id], stamp, totals.get(row.app_id))]
+        if not candidates:
+            await db.commit()
+            if read_back:
+                return await read_progress(db, user_id, steam_id, games), 0
+            return [], 0
+        # A concurrent poll can have claimed a candidate after the first read.
+        # SKIP LOCKED keeps the passive scheduler from queueing behind it.
+        rows = list(await db.scalars(select(SteamPlayerGame).where(
+            SteamPlayerGame.user_id == user_id, SteamPlayerGame.steam_id == steam_id,
+            SteamPlayerGame.app_id.in_(candidates)).with_for_update(skip_locked=True)))
         due = [row.app_id for row in rows if progress_due(row, by_app[row.app_id], stamp, totals.get(row.app_id))]
         for row in rows:
             if row.app_id in due:
                 row.lease_token, row.lease_until = token, stamp + timedelta(minutes=2)
         await db.commit()
     results = {}
+    flags_changed = {}
+    refreshed = set()
     async def one(app):
         try:
             return app, await source.achievements(steam_id, app)
@@ -125,11 +148,13 @@ async def load_progress(factory, user_id, steam_id, games, source, *, read_back=
         async with factory() as db:
             rows = await db.scalars(select(SteamPlayerGame).where(SteamPlayerGame.user_id == user_id,
                 SteamPlayerGame.steam_id == steam_id, SteamPlayerGame.app_id.in_(results),
-                SteamPlayerGame.lease_token == token).with_for_update())
+                SteamPlayerGame.lease_token == token).options(undefer(SteamPlayerGame.achievement_flags)).with_for_update())
             for row in rows:
                 value = results[row.app_id]
+                refreshed.add(row.app_id)
                 row.lease_token = row.lease_until = None
                 if value is not None and value.get('achievement_count') is not None:
+                    flags_changed[row.app_id] = row.achievement_flags != value.get('achievement_flags')
                     row.achievement_count, row.achievement_total = value['achievement_count'], value.get('achievement_total')
                     row.achievement_flags = value.get('achievement_flags')
                     row.fetched_at, row.observed_playtime, row.retry_at = now(), by_app[row.app_id]['playtime_minutes'], None
@@ -142,7 +167,12 @@ async def load_progress(factory, user_id, steam_id, games, source, *, read_back=
             if value is not None and value.get('achievement_total') is not None})
     if read_back:
         async with factory() as db:
-            return await read_progress(db, user_id, steam_id, games), len(due)
+            values = await read_progress(db, user_id, steam_id, games)
+            if include_change_markers:
+                for value in values:
+                    value['_achievement_flags_changed'] = flags_changed.get(value['app_id'], False)
+                    value['_progress_refreshed'] = value['app_id'] in refreshed
+            return values, len(due)
     return [], len(due)
 
 
@@ -151,18 +181,37 @@ async def save_public(factory, games, *, release_checked=False):
     stamp = now()
     for offset in range(0, len(games), 200):
         values = []
-        for game in games[offset:offset+200]:
-            payload = {key: game[key] for key in ('name', 'poster', 'release_date', 'artwork_checked_at', 'poster_verified',
-                'game_class', 'igdb_id', 'classification_checked_at', 'igdb_classification', 'steam_app_type') if game.get(key) is not None}
-            if release_checked:
-                payload.update(release_date=game.get('release_date'), release_checked_at=stamp.isoformat())
-            values.append({'provider': 'steam', 'kind': PUBLIC_KIND, 'external_id': game['app_id'],
-                           'payload': payload, 'fetched_at': stamp})
+        batch_games = games[offset:offset+200]
         async with factory() as db:
+            existing = {row.external_id: row for row in await db.scalars(select(MetadataSnapshot).where(
+                MetadataSnapshot.provider == 'steam', MetadataSnapshot.kind == PUBLIC_KIND,
+                MetadataSnapshot.external_id.in_([game['app_id'] for game in batch_games])))}
+            for game in batch_games:
+                app = game['app_id']
+                payload = {key: game[key] for key in ('name', 'poster', 'release_date', 'artwork_checked_at', 'poster_verified',
+                    'game_class', 'igdb_id', 'classification_checked_at', 'igdb_classification', 'steam_app_type') if game.get(key) is not None}
+                if release_checked:
+                    payload.update(release_date=game.get('release_date'), release_checked_at=stamp.isoformat())
+                previous = existing.get(app)
+                prior = dict(previous.payload or {}) if previous else {}
+                candidate = {**prior, **payload}
+                # OwnedGames supplies a guessed Steam URL on every refresh.
+                # Keep the same protection used by the SQL merge below when
+                # deciding whether this poll actually needs a write.
+                old_poster = prior.get('poster')
+                if (old_poster and (prior.get('poster_verified') or str(old_poster).startswith('https://images.igdb.com/'))
+                        and not payload.get('poster_verified')
+                        and not str(payload.get('poster') or '').startswith('https://images.igdb.com/')):
+                    candidate['poster'] = old_poster
+                # A normal Steam poll that observes identical public evidence
+                # must not rewrite 150 rows and advance their timestamps.
+                if previous is None or release_checked or candidate != prior:
+                    values.append({'provider': 'steam', 'kind': PUBLIC_KIND, 'external_id': app,
+                                   'payload': payload, 'fetched_at': stamp})
             if release_checked:
                 from core import catalogue
                 await catalogue.write_lock(db)
-                dates = {game['app_id']: game.get('release_date') for game in games[offset:offset+200]}
+                dates = {game['app_id']: game.get('release_date') for game in batch_games}
                 rows = await db.execute(select(CatalogueIdentity.external_id, CatalogueEntity).join(
                     CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id).where(
                     CatalogueIdentity.namespace == 'steam.app', CatalogueIdentity.external_id.in_(dates))
@@ -172,18 +221,19 @@ async def save_public(factory, games, *, release_checked=False):
                     if release and not (work.attributes or {}).get('release_date'):
                         catalogue.merge_fields(work, {'attributes': {'release_date': release,
                             'release_date_precision': 'day' if len(release) == 10 else 'month' if len(release) == 7 else 'year'}}, 'steam')
-            statement = insert(MetadataSnapshot).values(values)
-            merged = func.coalesce(MetadataSnapshot.payload, cast('{}', JSONB)).op('||')(statement.excluded.payload)
-            # OwnedGames supplies a guessed Steam URL on every refresh. Never
-            # replace a verified cross-reference cover with that guess.
-            merged = case(((func.coalesce(MetadataSnapshot.payload['poster_verified'].as_boolean(), False)
-                | MetadataSnapshot.payload['poster'].astext.startswith('https://images.igdb.com/'))
-                & ~func.coalesce(statement.excluded.payload['poster_verified'].as_boolean(), False)
-                & ~func.coalesce(statement.excluded.payload['poster'].astext, '').startswith('https://images.igdb.com/'),
-                merged.op('||')(func.jsonb_build_object('poster', MetadataSnapshot.payload['poster']))), else_=merged)
-            await db.execute(statement.on_conflict_do_update(constraint='uq_catalogue_snapshot', set_={
-                'payload': merged,
-                'fetched_at': stamp}))
+            if values:
+                statement = insert(MetadataSnapshot).values(values)
+                merged = func.coalesce(MetadataSnapshot.payload, cast('{}', JSONB)).op('||')(statement.excluded.payload)
+                # OwnedGames supplies a guessed Steam URL on every refresh. Never
+                # replace a verified cross-reference cover with that guess.
+                merged = case(((func.coalesce(MetadataSnapshot.payload['poster_verified'].as_boolean(), False)
+                    | MetadataSnapshot.payload['poster'].astext.startswith('https://images.igdb.com/'))
+                    & ~func.coalesce(statement.excluded.payload['poster_verified'].as_boolean(), False)
+                    & ~func.coalesce(statement.excluded.payload['poster'].astext, '').startswith('https://images.igdb.com/'),
+                    merged.op('||')(func.jsonb_build_object('poster', MetadataSnapshot.payload['poster']))), else_=merged)
+                await db.execute(statement.on_conflict_do_update(constraint='uq_catalogue_snapshot', set_={
+                    'payload': merged,
+                    'fetched_at': stamp}))
             await db.commit()
 
 

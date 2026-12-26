@@ -12,7 +12,7 @@ from core.game_types import capabilities
 from core.steam import SteamError, SteamSource
 from core.sync_jobs import SyncCancelled, mark_job_running_unless_cancelled, raise_if_cancelled
 from models import SteamConnection, SyncJob, SyncStatus, User
-from models.catalogue import CatalogueEntity
+from models.catalogue import CatalogueEntity, MetadataSnapshot
 from models.games import GameEntry
 
 
@@ -165,14 +165,15 @@ async def preparation(factory, user_id, connection_id, job_id):
     await steam_cache.save_public(factory, library)
 
 
-async def attach_dates(db, library):
-    public = await steam_cache.public_metadata(db, [game['app_id'] for game in library])
+async def attach_dates(db, library, *, public=None):
+    public = public if public is not None else await steam_cache.public_metadata(db, [game['app_id'] for game in library])
     return [{**game, **{key:value for key,value in public.get(game['app_id'], {}).items()
         if key in ('poster','release_date','game_class','steam_app_type') and value is not None}} for game in library]
 
 
 async def apply_games(db, state, library, selected, *, initial=False, add_apps=None, initial_status='completed', statuses=None,
-                      ratings=None, completion_dates=None, start_dates=None, progress_only=(), created_works=None):
+                      ratings=None, completion_dates=None, start_dates=None, progress_only=(), created_works=None,
+                      unlock_apps=None):
     """One list write per canonical game; source app counters remain independent."""
     from core import steam_targets
     from core.game_metadata import native_id
@@ -376,8 +377,9 @@ async def apply_games(db, state, library, selected, *, initial=False, add_apps=N
                 **({'playtime_minutes': max(priors[app].get('playtime_minutes', 0), game['playtime_minutes'])} if state.sync_playtime else {}),
                 **({'achievement_count': game['achievement_count']} if state.sync_achievements and game.get('achievement_count') is not None else {}),
                 **({'achievement_checked_at': game['achievement_checked_at']} if game.get('achievement_checked_at') else {})}
-        if state.sync_achievements:
-            for game in games:
+        if state.sync_achievements and (unlock_apps is None or any(game['app_id'] in unlock_apps for game in games)):
+            unlock_games = games if unlock_apps is None else [game for game in games if game['app_id'] in unlock_apps]
+            for game in unlock_games:
                 await steam_cache.sync_cached_unlocks(db, state.user_id, state.steam_id, work.id, game['app_id'])
     state.checkpoints = checkpoints
     from core.list_categories import restore_populated
@@ -390,6 +392,26 @@ def achievement_due(row, prior, stamp):
     return (row['playtime_minutes'] != prior.get('observed_playtime_minutes')
             or row.get('last_played') is not None and row['last_played'] != prior.get('last_played')
             or not checked or datetime.fromisoformat(checked) <= stamp - timedelta(days=1))
+
+
+def changed_progress_apps(library, target_ids, checkpoints):
+    """Return imported apps whose Steam counters changed since the last pull.
+
+    Steam still requires a full OwnedGames read to discover additions and
+    removals.  The expensive local reconciliation only needs these exact
+    counter changes, plus apps deliberately refreshed for achievements.
+    """
+    changed = set()
+    for row in library:
+        app = row['app_id']
+        if app not in target_ids:
+            continue
+        prior = checkpoints.get(app, {})
+        observed = prior.get('observed_playtime_minutes', prior.get('playtime_minutes'))
+        if row['playtime_minutes'] != observed or (
+                row.get('last_played') is not None and row.get('last_played') != prior.get('last_played')):
+            changed.add(app)
+    return changed
 
 async def run_steam_sync(user_id, job_id, _a=0, _b=0, connection_id=None):
     from db import AsyncSessionLocal
@@ -434,24 +456,62 @@ async def _sync(factory, user_id, job_id, connection_id):
                 wishlist = await source.wishlist(native)
             except SteamError as error:
                 wishlist_error = str(error)
-        from core.steam_targets import classify
-        await classify(factory, [*library, *(wishlist or [])])
         additions = {row['app_id'] for row in library} - known if auto_add else set()
         target_ids = set(selected) | additions
         async with factory() as db:
-            library = await attach_dates(db, library)
+            all_games = [*library, *(wishlist or [])]
+            public = await steam_cache.public_metadata(db, [game['app_id'] for game in all_games])
+        # A recurring import still sees the complete Steam library, but exact
+        # classification is only useful for new apps or evidence that has
+        # expired.  Reclassifying every imported app every 15 minutes added a
+        # large amount of database work without changing the result.
+        from core.steam_targets import classify
+        from core.steam_software import KIND as SOFTWARE_KIND
+        classification_cutoff = now() - timedelta(days=30)
+        async with factory() as db:
+            software_snapshot = await db.scalar(select(MetadataSnapshot).where(
+                MetadataSnapshot.provider == 'steam', MetadataSnapshot.kind == SOFTWARE_KIND,
+                MetadataSnapshot.external_id == 'all'))
+        software_refresh_due = not software_snapshot or (
+            software_snapshot.expires_at is not None and software_snapshot.expires_at <= now())
+        classification_games = []
+        for game in [*library, *(wishlist or [])]:
+            app = game['app_id']
+            evidence = public.get(app, {}).get('igdb_classification')
+            checked = evidence.get('checked_at') if isinstance(evidence, dict) else public.get(app, {}).get('classification_checked_at')
+            try:
+                stale = checked is None or datetime.fromisoformat(checked) <= classification_cutoff
+            except (TypeError, ValueError):
+                stale = True
+            if app not in known or stale or software_refresh_due:
+                classification_games.append(game)
+        if classification_games:
+            await classify(factory, classification_games)
+        async with factory() as db:
+            if classification_games:
+                # Classification can add software exclusions and exact IGDB
+                # evidence. Refresh the shared public view before progress
+                # filtering and reconciliation so this poll uses the result.
+                public = await steam_cache.public_metadata(db, [game['app_id'] for game in all_games])
+            library = await attach_dates(db, library, public=public)
             library = await steam_cache.read_progress(db, user_id, native, library)
         pending = [row for row in library if row['app_id'] in target_ids and row.get('steam_app_type') != 'software' and achievements_enabled and row['achievement_refresh_due']]
         pending.sort(key=lambda row: (not achievement_due(row, checkpoints.get(row['app_id'], {}), now()),
                                      checkpoints.get(row['app_id'], {}).get('achievement_checked_at', '')))
         requests, patches = 0, {}
         for offset in range(0, min(len(pending), 100), 4):
-            values, count = await steam_cache.load_progress(factory, user_id, native, pending[offset:min(offset+4, 100)], source)
+            values, count = await steam_cache.load_progress(
+                factory, user_id, native, pending[offset:min(offset+4, 100)], source,
+                include_change_markers=True)
             requests += count
             patches.update({row['app_id']: row for row in values})
             async with factory() as db:
                 await raise_if_cancelled(db, job_id)
         library = [patches.get(row['app_id'], row) for row in library]
+        refreshed_apps = {app for app, row in patches.items() if row.pop('_progress_refreshed', False)}
+        unlock_apps = {app for app, row in patches.items() if row.pop('_achievement_flags_changed', False)}
+        changed_playtime_apps = changed_progress_apps(library, target_ids, checkpoints)
+        changed_apps = refreshed_apps | changed_playtime_apps | additions
         async with factory() as db:
             await game_tracking.lock_owner(db, user_id)
             await raise_if_cancelled(db, job_id)
@@ -461,7 +521,19 @@ async def _sync(factory, user_id, job_id, connection_id):
             from core.steam_wishlist import handoff_purchases, apply as apply_wishlist
             handed_off = await handoff_purchases(db, state, library) if wishlist_enabled else []
             selected = list(dict.fromkeys([*selected, *handed_off]))
-            changed = await apply_games(db, state, library, [*selected, *sorted(additions)], add_apps=additions | set(handed_off))
+            changed_apps |= set(handed_off)
+            # A canonical game can have several Steam apps contributing
+            # progress. Include the other selected apps for an affected work
+            # so aggregation keeps every app's prior counters, while
+            # unaffected works stay out of reconciliation entirely.
+            affected_work_ids = {checkpoints[app].get('work_id') for app in changed_apps
+                                 if checkpoints.get(app, {}).get('work_id') is not None}
+            affected_work_apps = {app for app in selected
+                                  if checkpoints.get(app, {}).get('work_id') in affected_work_ids}
+            apply_ids = [app for app in dict.fromkeys([*selected, *sorted(additions)])
+                         if app in changed_apps | affected_work_apps]
+            changed = await apply_games(db, state, library, apply_ids, add_apps=additions | set(handed_off),
+                                       unlock_apps=unlock_apps) if apply_ids else 0
             wishlist_result = await apply_wishlist(db, state, wishlist, library) if wishlist is not None else {}
             # Failed admissions remain new on the next sync. Previously declined
             # or deleted apps stay in known and cannot be resurrected.
@@ -471,14 +543,15 @@ async def _sync(factory, user_id, job_id, connection_id):
             job = await running_job(db, job_id)
             job.status, job.current_step = SyncStatus.completed, 'Steam up to date'
             job.total_items = job.processed_items = len(target_ids)
-            job.stats = {'updated': changed, 'added': len(state.selection) - len(selected),
+            job.stats = {'updated': changed, 'reconciled': len(apply_ids), 'added': len(state.selection) - len(selected),
                          'achievement_requests': requests, 'library_requests': 1, **wishlist_result}
             unknown = sum(row.get('achievement_count') is None for row in patches.values())
             job.warnings = [f'Achievements unavailable for {unknown} games; existing progress was preserved.'] if unknown else []
             if wishlist_error:
                 job.warnings = [*(job.warnings or []), wishlist_error]
             await db.commit()
-        await steam_cache.save_public(factory, library)
+        public_updates = refreshed_apps | changed_playtime_apps | additions | set(handed_off)
+        await steam_cache.save_public(factory, [row for row in library if row['app_id'] in public_updates])
         from core.steam_artwork import refresh as refresh_artwork
         await refresh_artwork(factory, library)
     except SyncCancelled:

@@ -745,6 +745,34 @@ class SteamDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await db.scalar(select(GameEntry).where(GameEntry.user_id == self.user.id, GameEntry.work_id == self.base)))
             self.assertIsNone(await db.scalar(select(CatalogueIdentity).where(CatalogueIdentity.namespace == 'steam.app', CatalogueIdentity.external_id == '30')))
 
+    async def test_unchanged_poll_skips_entry_reconciliation_and_one_changed_app_isolated(self):
+        await self.imported()
+        self.source.achievements.reset_mock()
+        with patch('core.steam_sync.apply_games', wraps=steam_sync.apply_games) as apply:
+            stats = await self.sync()
+            self.assertEqual(stats['reconciled'], 0)
+            apply.assert_not_awaited()
+
+            self.source.library.return_value[1]['playtime_minutes'] = 1
+            stats = await self.sync()
+            self.assertEqual(stats['reconciled'], 1)
+            self.assertEqual(apply.await_args.args[3], ['20'])
+
+    async def test_playtime_only_sync_reconciles_changed_app_without_achievement_refresh(self):
+        await self.imported()
+        response = await self.client.patch(f'/connections/steam/{self.id}', json={
+            'sync_playtime': True, 'sync_achievements': False})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.source.library.return_value[1]['playtime_minutes'] = 1
+        stats = await self.sync()
+        self.assertEqual(stats['reconciled'], 1)
+        self.assertEqual(stats['achievement_requests'], 0)
+        async with self.Session() as db:
+            work = await db.scalar(select(CatalogueIdentity.entity_id).where(
+                CatalogueIdentity.namespace == 'steam.app', CatalogueIdentity.external_id == '20'))
+            entry = await db.scalar(select(GameEntry).where(GameEntry.user_id == self.user.id, GameEntry.work_id == work))
+            self.assertEqual(entry.total_seconds, 60)
+
     async def test_owner_access_unknown_preservation_and_forged_selection(self):
         await self.connect()
         path = f'/connections/steam/{self.id}'
