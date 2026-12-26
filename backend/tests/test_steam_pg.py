@@ -974,6 +974,34 @@ class SteamDatabaseTests(unittest.IsolatedAsyncioTestCase):
             state = (await game_tracking.states(db, self.user.id, [self.base]))[0]
             self.assertEqual((state.achievements.count, state.achievements.total, state.achievements.percentage), (1, 2, 50))
 
+    async def test_confirmed_total_change_invalidates_only_that_achievement_catalogue(self):
+        from core import steam_cache
+        await self.imported()
+        expiry = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=3)
+        async with self.Session() as db:
+            work = await db.get(CatalogueEntity, self.base)
+            work.attributes = {**(work.attributes or {}), 'achievement_catalogue': {
+                'steam_app_id': '1245620', 'total': 3, 'definitions_complete': True}}
+            db.add_all([
+                MetadataSnapshot(provider='steam', kind='game_achievement_job', external_id=str(self.base),
+                                 entity_id=self.base, coverage={'steam_app_id': '1245620'}, expires_at=expiry),
+                MetadataSnapshot(provider='steam', kind='game_achievement_globals', external_id=str(self.base),
+                                 entity_id=self.base, coverage={'steam_app_id': '1245620'}, expires_at=expiry),
+                MetadataSnapshot(provider='steam', kind='game_achievement_schema', external_id=str(self.base),
+                                 entity_id=self.base, coverage={'steam_app_id': '1245620'}, expires_at=expiry),
+                MetadataSnapshot(provider='steam', kind='game_achievement_groups', external_id=str(self.base),
+                                 entity_id=self.base, coverage={'steam_app_id': '1245620'}, expires_at=expiry),
+            ])
+            await db.commit()
+        await steam_cache.publish_totals(self.Session, {'1245620': 4})
+        async with self.Session() as db:
+            rows = list(await db.scalars(select(MetadataSnapshot).where(
+                MetadataSnapshot.entity_id == self.base,
+                MetadataSnapshot.kind.in_(('game_achievement_job', 'game_achievement_globals',
+                                           'game_achievement_schema', 'game_achievement_groups')))))
+            self.assertEqual(len(rows), 4)
+            self.assertTrue(all(row.expires_at is None for row in rows))
+
     async def test_played_import_restores_hidden_category_without_completion_date(self):
         from core import list_categories
         from schemas_list_categories import CategoryPatch

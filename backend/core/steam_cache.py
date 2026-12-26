@@ -3,7 +3,7 @@ import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import case, cast, delete, func, select
+from sqlalchemy import case, cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import undefer
 
@@ -13,6 +13,8 @@ from models.games import GameAchievement, GameAchievementUnlock
 from models.steam import SteamConnection, SteamPlayerGame
 
 PUBLIC_KIND = 'steam_import_app'
+ACHIEVEMENT_JOB_KINDS = ('game_achievement_job', 'game_achievement_globals',
+                         'game_achievement_schema', 'game_achievement_groups')
 
 
 def player_achievement_flags(user_id, app):
@@ -288,11 +290,21 @@ async def publish_totals(factory, totals):
     async with factory() as db:
         from core import catalogue
         await catalogue.write_lock(db)
+        changed_catalogues = set()
         rows = await db.execute(select(CatalogueIdentity.external_id, CatalogueEntity).join(
             CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id).where(
             CatalogueIdentity.namespace == 'steam.app', CatalogueIdentity.external_id.in_(totals))
             .order_by(CatalogueEntity.id).with_for_update(of=CatalogueEntity))
         for app, work in rows:
+            previous = (work.attributes or {}).get('achievement_catalogue') or {}
+            # A secondary Steam app contributes to a combined work's totals,
+            # but its schema is not the work's primary achievement catalogue.
+            # Only invalidate the catalogue when the tracked primary total is
+            # known to have changed.
+            progress_apps = (work.attributes or {}).get('steam_progress_apps') or []
+            if (type(previous.get('total')) is int and previous.get('total') != totals[app]
+                    and (not progress_apps or previous.get('steam_app_id') == app)):
+                changed_catalogues.add((work.id, app))
             merge_total(work, app, totals[app], stamp)
         from core.steam_targets import KIND
         mapped=await db.execute(select(MetadataSnapshot.external_id,CatalogueEntity).join(
@@ -301,6 +313,22 @@ async def publish_totals(factory, totals):
             .order_by(CatalogueEntity.id).with_for_update(of=CatalogueEntity))
         for app, work in mapped:
             merge_total(work,app,totals[app],stamp)
+        # A player response is the first reliable signal that a game's public
+        # achievement denominator changed. Keep the 7-day schema cache for
+        # ordinary games, but push-invalidate only the affected app here. The
+        # next catalogue request will enqueue the refresh without waking every
+        # game's worker or fanning out to every user immediately.
+        for work_id, app in changed_catalogues:
+            await db.execute(update(MetadataSnapshot).where(
+                MetadataSnapshot.provider == 'steam',
+                MetadataSnapshot.entity_id == work_id,
+                MetadataSnapshot.kind.in_(ACHIEVEMENT_JOB_KINDS),
+                MetadataSnapshot.lease_until.is_(None),
+                MetadataSnapshot.next_attempt_at.is_(None),
+                MetadataSnapshot.error_code.is_(None),
+                or_(MetadataSnapshot.kind == 'game_achievement_job',
+                    MetadataSnapshot.coverage['steam_app_id'].astext == app),
+            ).values(expires_at=None).execution_options(synchronize_session=False))
         statement = insert(MetadataSnapshot).values([{'provider': 'steam', 'kind': PUBLIC_KIND, 'external_id': app,
             'payload': {'achievement_total': total, 'achievement_total_checked_at': stamp.isoformat()}, 'fetched_at': stamp} for app, total in totals.items()])
         await db.execute(statement.on_conflict_do_update(constraint='uq_catalogue_snapshot', set_={
