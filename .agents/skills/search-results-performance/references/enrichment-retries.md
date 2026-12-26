@@ -45,8 +45,3 @@ metadata failures. A retry deadline alone does not establish a queued job.
 Counts represent request records, not titles. Component evidence is
 not double-counted alongside its job. Error details are allowlisted; payloads
 and credentials remain private.
-
-The operational migration repairs settled errors, retires verified IGDB alias
-jobs and releases already-demanded jobs affected by the corrected DLC, TVDB and
-critic validators. It preserves active leases, provider restrictions, published
-credits, private tracking and selected/protected artwork.
