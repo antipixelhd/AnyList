@@ -75,6 +75,7 @@ export const ICONS: Record<string, IconDefinition> = {
   'chevron-right': faChevronRight,
   'zoom-in': faMagnifyingGlassPlus,
   error: faCircleExclamation,
+  'circle-exclamation': faCircleExclamation,
   info: faCircleInfo,
   clock: faClock,
   comment: faComment,
