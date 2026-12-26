@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from core.admin_health import _disk_check, _safe_revision, overall_status
+from core.data_health import CHECKS
 
 
 class AdminHealthTests(unittest.TestCase):
@@ -32,3 +33,11 @@ class AdminHealthTests(unittest.TestCase):
             result = _safe_revision()
         self.assertEqual(result["source"], "app_version")
         self.assertEqual(len(result["value"]), 128)
+
+    def test_non_actionable_provider_and_legacy_gaps_are_informational(self):
+        severities = {row[0]: row[3] for row in CHECKS}
+        for code in (
+            "orphaned_games", "unmatched_titles", "country", "posters", "staff",
+            "studios", "history_runtime", "provider_failures", "provider_deferred",
+        ):
+            self.assertEqual(severities[code], "info")
