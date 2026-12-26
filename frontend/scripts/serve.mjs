@@ -4,6 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import { createApiProxyFastPath } from './api-proxy-fastpath.mjs';
 import { createSsrMicroCache } from './ssr-microcache.mjs';
 
 process.env.ASTRO_NODE_AUTOSTART = 'disabled';
@@ -14,6 +15,12 @@ const allowEdgeCdn = !process.env.PREVIEW_SLOT;
 const slotHeader = process.env.ANYLIST_SLOT || '';
 const versionHeader = process.env.APP_VERSION || '';
 const ssrCacheEnabled = !/^(?:0|false|off|no)$/i.test(process.env.ANYLIST_SSR_CACHE_ENABLED ?? '1');
+const apiProxyFastPathEnabled = !/^(?:0|false|off|no)$/i.test(process.env.ANYLIST_API_PROXY_FASTPATH ?? '1');
+const apiProxyFastPath = createApiProxyFastPath({
+  enabled: apiProxyFastPathEnabled,
+  backendPort: Number(process.env.BACKEND_PORT || 7331),
+});
+const requestHandler = (req, res) => apiProxyFastPath.handle(req, res, handler);
 const ssrMicroCache = createSsrMicroCache({
   enabled: ssrCacheEnabled,
   ttlMs: Number(process.env.ANYLIST_SSR_CACHE_TTL_MS || 30_000),
@@ -187,7 +194,7 @@ const server = http.createServer((request, response) => {
     }
   }
 
-  void ssrMicroCache.handle(request, response, handler, rawPath, rawUrl);
+  void ssrMicroCache.handle(request, response, requestHandler, rawPath, rawUrl);
 });
 server.keepAliveTimeout = 65_000;
 server.headersTimeout = 66_000;
@@ -197,10 +204,11 @@ const shutdown = (signal) => {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`AnyList frontend received ${signal}, shutting down`);
+  apiProxyFastPath.close();
   server.close(() => process.exit(0));
   server.closeIdleConnections?.();
   setTimeout(() => process.exit(0), 2000).unref();
 };
 process.once('SIGTERM', () => shutdown('SIGTERM'));
 process.once('SIGINT', () => shutdown('SIGINT'));
-server.listen(port, host, () => console.log(`AnyList frontend listening on ${host}:${port} (${staticAssets.size} static assets indexed in RAM, ssr_microcache=${ssrCacheEnabled ? 'on' : 'off'})`));
+server.listen(port, host, () => console.log(`AnyList frontend listening on ${host}:${port} (${staticAssets.size} static assets indexed in RAM, ssr_microcache=${ssrCacheEnabled ? 'on' : 'off'}, api_proxy_fastpath=${apiProxyFastPathEnabled ? 'on' : 'off'})`));

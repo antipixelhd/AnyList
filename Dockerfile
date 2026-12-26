@@ -36,6 +36,7 @@ COPY --from=frontend-builder /app/frontend/node_modules ./node_modules
 COPY --from=frontend-builder /app/frontend/package.json ./
 COPY --from=frontend-builder /app/frontend/scripts/serve.mjs ./scripts/serve.mjs
 COPY --from=frontend-builder /app/frontend/scripts/ssr-microcache.mjs ./scripts/ssr-microcache.mjs
+COPY --from=frontend-builder /app/frontend/scripts/api-proxy-fastpath.mjs ./scripts/api-proxy-fastpath.mjs
 
 COPY entrypoint.sh /entrypoint.sh
 COPY supervisord.conf /etc/supervisor/conf.d/scrob.conf
