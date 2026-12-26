@@ -1,0 +1,111 @@
+---
+import TrackerSettings from "../../layouts/TrackerSettings.astro";
+import Icon from "../../components/Icon.astro";
+import { api, type AdminHealthCheck } from "../../lib/api";
+
+const { token, user } = Astro.locals;
+if (!user?.is_admin) return Astro.redirect("/", 302);
+Astro.response.headers.set("Cache-Control", "no-store");
+const health = await api.admin.getHealth(token!);
+
+const statusLabel = (status: string) => status === "healthy" ? "Healthy" : status === "critical" ? "Critical" : "Degraded";
+const statusIcon = (status: string) => status === "healthy" ? "circle-check" : status === "critical" ? "warning" : "circle-exclamation";
+const detailValue = (check: AdminHealthCheck, key: string) => check.details?.[key];
+const sync = health.checks.find(item => item.name === "sync_jobs");
+const disk = health.checks.find(item => item.name === "disk");
+const runtime = health.checks.find(item => item.name === "runtime");
+const dataHealth = health.checks.find(item => item.name === "data_health");
+const migration = health.checks.find(item => item.name === "migrations");
+const database = health.checks.find(item => item.name === "database");
+const formatBytes = (value: unknown) => typeof value === "number" ? `${(value / 1024 / 1024 / 1024).toFixed(1)} GB` : "—";
+const formatPercent = (value: unknown) => typeof value === "number" ? `${Math.round(value * 100)}%` : "—";
+---
+
+<TrackerSettings title="System health">
+  <div class="health-dashboard" data-health-endpoint="/api/proxy/admin/health">
+    <header class="health-header">
+      <div><p class="health-kicker">Operator view</p><h3>System health</h3><p class="health-intro">A read-only view of the services and state that keep AnyList running.</p></div>
+      <div class="health-header-actions"><span id="health-last-checked">Checked {new Date(health.checked_at).toLocaleTimeString()}</span><button id="health-refresh" type="button"><Icon name="arrows-rotate" /> Refresh</button></div>
+    </header>
+
+    <section class:list={["health-state", `is-${health.status}`]} aria-live="polite">
+      <div class="health-state-icon"><Icon name={statusIcon(health.status)} /></div>
+      <div><strong id="health-status-label">{statusLabel(health.status)}</strong><span id="health-status-summary">{health.status === "healthy" ? "All monitored checks are within their operating thresholds." : "One or more checks need operator attention."}</span></div>
+      <a href="/api/proxy/admin/health" target="_blank" rel="noopener" class="health-json">Open JSON <Icon name="external" /></a>
+    </section>
+
+    <section class="health-checks" aria-labelledby="health-checks-title">
+      <div class="health-section-heading"><h4 id="health-checks-title">Monitored checks</h4><span>{health.checks.length} checks</span></div>
+      <div id="health-check-list">
+        {health.checks.map((check: AdminHealthCheck) => <article class:list={["health-check", `is-${check.status}`]} data-check-name={check.name}>
+          <div class="health-check-title"><Icon name={statusIcon(check.status)} /><div><strong>{check.name.replaceAll("_", " ")}</strong><span>{check.summary}</span></div></div>
+          <span class="health-check-status">{statusLabel(check.status)}</span>
+        </article>)}
+      </div>
+    </section>
+
+    <section class="health-details" aria-label="Key measurements">
+      <div class="health-detail"><span>Database latency</span><strong id="detail-database">{detailValue(database!, "latency_ms") ?? "—"}{detailValue(database!, "latency_ms") !== undefined ? " ms" : ""}</strong></div>
+      <div class="health-detail"><span>Disk used</span><strong id="detail-disk">{formatPercent(detailValue(disk!, "used_ratio"))}</strong><small>{formatBytes(detailValue(disk!, "used_bytes"))} of {formatBytes(detailValue(disk!, "total_bytes"))}</small></div>
+      <div class="health-detail"><span>Sync jobs</span><strong id="detail-sync">{detailValue(sync!, "active") ?? 0} active</strong><small>{detailValue(sync!, "failed_last_24h") ?? 0} failed in 24h</small></div>
+      <div class="health-detail"><span>Data findings</span><strong id="detail-data">{detailValue(dataHealth!, "warning_findings") ?? 0} warnings</strong><small>{detailValue(dataHealth!, "tracked_titles") ?? 0} tracked titles</small></div>
+      <div class="health-detail"><span>Migrations</span><strong id="detail-migrations">{migration?.status === "healthy" ? "Current" : statusLabel(migration?.status || "unknown")}</strong><small>{migration?.details?.current ? (migration.details.current as string[]).join(", ") : "Application heads"}</small></div>
+      <div class="health-detail"><span>Runtime</span><strong id="detail-runtime">{runtime?.status === "healthy" ? "Operating" : statusLabel(runtime?.status || "unknown")}</strong><small>RAM budget and listeners</small></div>
+    </section>
+    <p id="health-feedback" class="health-feedback" role="status" aria-live="polite"></p>
+  </div>
+</TrackerSettings>
+
+<script>
+  type HealthSnapshot = { status: string; checked_at: string; checks: Array<{ name: string; status: string; summary: string; details?: Record<string, unknown> }> };
+  const mountHealth = () => {
+    const root = document.querySelector<HTMLElement>('.health-dashboard');
+    if (!root || root.dataset.mounted === 'true') return;
+    root.dataset.mounted = 'true';
+    const refresh = root.querySelector<HTMLButtonElement>('#health-refresh');
+    const feedback = root.querySelector<HTMLElement>('#health-feedback');
+    const label = root.querySelector<HTMLElement>('#health-status-label');
+    const summary = root.querySelector<HTMLElement>('#health-status-summary');
+    const lastChecked = root.querySelector<HTMLElement>('#health-last-checked');
+    const statusLabel = (status: string) => status === 'healthy' ? 'Healthy' : status === 'critical' ? 'Critical' : 'Degraded';
+    const apply = (payload: HealthSnapshot) => {
+      root.querySelector('.health-state')?.setAttribute('class', `health-state is-${payload.status}`);
+      if (label) label.textContent = statusLabel(payload.status);
+      if (summary) summary.textContent = payload.status === 'healthy' ? 'All monitored checks are within their operating thresholds.' : 'One or more checks need operator attention.';
+      if (lastChecked) lastChecked.textContent = `Checked ${new Date(payload.checked_at).toLocaleTimeString()}`;
+      payload.checks.forEach(check => {
+        const row = root.querySelector<HTMLElement>(`[data-check-name="${check.name}"]`);
+        if (!row) return;
+        row.className = `health-check is-${check.status}`;
+        const status = row.querySelector('.health-check-status'); if (status) status.textContent = statusLabel(check.status);
+        const text = row.querySelector('.health-check-title span'); if (text) text.textContent = check.summary;
+      });
+      const byName = (name: string) => payload.checks.find(item => item.name === name)?.details || {};
+      const db = byName('database'); const disk = byName('disk'); const sync = byName('sync_jobs'); const data = byName('data_health');
+      const set = (id: string, value: string) => { const node = root.querySelector<HTMLElement>(id); if (node) node.textContent = value; };
+      set('#detail-database', typeof db.latency_ms === 'number' ? `${db.latency_ms} ms` : '—');
+      set('#detail-disk', typeof disk.used_ratio === 'number' ? `${Math.round(disk.used_ratio * 100)}%` : '—');
+      set('#detail-sync', `${sync.active ?? 0} active`); set('#detail-data', `${data.warning_findings ?? 0} warnings`);
+    };
+    refresh?.addEventListener('click', async () => { refresh.disabled = true; feedback!.textContent = 'Refreshing…'; try { const response = await fetch(root.dataset.healthEndpoint || '/api/proxy/admin/health', { headers: { Accept: 'application/json' } }); if (!response.ok) throw new Error('Health report could not be refreshed'); apply(await response.json()); feedback!.textContent = 'Health report updated.'; } catch (error) { feedback!.textContent = (error as Error).message; } finally { refresh.disabled = false; } });
+  };
+  mountHealth(); document.addEventListener('astro:page-load', mountHealth);
+</script>
+
+<style>
+  .health-dashboard { max-width: 1080px; margin: 0 auto; color: #f4f4f5; }
+  .health-header { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; margin-bottom: 28px; }
+  .health-kicker { color: #60a5fa; font-size: .72rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; margin: 0 0 8px; }
+  .health-header h3 { font-size: clamp(1.45rem, 3vw, 2rem); letter-spacing: -.03em; margin: 0; }
+  .health-intro { color: #a1a1aa; margin: 8px 0 0; max-width: 55ch; }
+  .health-header-actions { display: flex; align-items: center; gap: 12px; color: #71717a; font-size: .78rem; white-space: nowrap; }
+  .health-header-actions button { display: inline-flex; align-items: center; gap: 7px; color: #bfdbfe; background: #1e3a8a66; border: 0; border-radius: 8px; padding: 9px 11px; cursor: pointer; font: inherit; } .health-header-actions button:hover { background: #1e40af88; } .health-header-actions svg { width: 14px; height: 14px; }
+  .health-state { display: flex; align-items: center; gap: 14px; padding: 18px 20px; border-radius: 14px; margin-bottom: 20px; background: #27272a; } .health-state.is-healthy { background: #14532d33; } .health-state.is-degraded { background: #713f1233; } .health-state.is-critical { background: #7f1d1d44; }
+  .health-state-icon { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: #3f3f46; } .is-healthy .health-state-icon { color: #86efac; background: #14532d66; } .is-degraded .health-state-icon { color: #fcd34d; background: #713f1266; } .is-critical .health-state-icon { color: #fca5a5; background: #7f1d1d66; } .health-state-icon svg { width: 18px; height: 18px; }
+  .health-state strong, .health-state span { display: block; } .health-state strong { font-size: 1rem; } .health-state span { color: #a1a1aa; font-size: .8rem; margin-top: 3px; } .health-json { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: #93c5fd; font-size: .78rem; } .health-json svg { width: 13px; height: 13px; }
+  .health-checks { background: #18181b; border: 1px solid #27272a; border-radius: 14px; overflow: hidden; } .health-section-heading { display: flex; justify-content: space-between; align-items: baseline; padding: 20px 22px 14px; } .health-section-heading h4 { margin: 0; font-size: 1.05rem; } .health-section-heading span { color: #71717a; font-size: .75rem; }
+  .health-check { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 22px; border-top: 1px solid #27272a; } .health-check-title { display: flex; gap: 11px; align-items: flex-start; } .health-check-title > svg { width: 17px; height: 17px; margin-top: 2px; color: #86efac; } .health-check.is-degraded .health-check-title > svg { color: #fcd34d; } .health-check.is-critical .health-check-title > svg { color: #fca5a5; } .health-check.is-unknown .health-check-title > svg { color: #a1a1aa; } .health-check-title strong, .health-check-title span { display: block; } .health-check-title strong { text-transform: capitalize; font-size: .9rem; } .health-check-title span { color: #a1a1aa; font-size: .78rem; margin-top: 3px; } .health-check-status { color: #86efac; font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; } .health-check.is-degraded .health-check-status { color: #fcd34d; } .health-check.is-critical .health-check-status { color: #fca5a5; }
+  .health-details { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: #27272a; border: 1px solid #27272a; border-radius: 14px; overflow: hidden; margin-top: 20px; } .health-detail { background: #18181b; padding: 17px 18px; } .health-detail span, .health-detail small { display: block; color: #a1a1aa; font-size: .75rem; } .health-detail strong { display: block; font-size: 1.15rem; margin: 7px 0 3px; font-variant-numeric: tabular-nums; } .health-detail small { color: #71717a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .health-feedback { min-height: 20px; color: #86efac; font-size: .8rem; margin: 12px 4px; }
+  @media (max-width: 700px) { .health-header { flex-direction: column; } .health-header-actions { width: 100%; justify-content: space-between; } .health-state { align-items: flex-start; flex-wrap: wrap; } .health-json { margin-left: 48px; } .health-details { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>

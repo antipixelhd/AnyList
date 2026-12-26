@@ -102,6 +102,11 @@ async def list_users(
             api_key=u.api_key,
             created_at=u.created_at,
             avatar_url=f"/profile/avatar/{u.id}" if (p and p.avatar_path) else None,
+            role=u.role.value if hasattr(u.role, "value") else str(u.role),
+            email_confirmed=u.email_confirmed,
+            totp_enabled=u.totp_enabled,
+            has_password=u.has_password,
+            updated_at=u.updated_at,
         )
         for u, p in result.all()
     ]
@@ -179,6 +184,11 @@ async def create_user(
         api_key=user.api_key,
         created_at=user.created_at,
         avatar_url=None,
+        role=user.role.value if hasattr(user.role, "value") else str(user.role),
+        email_confirmed=user.email_confirmed,
+        totp_enabled=user.totp_enabled,
+        has_password=user.has_password,
+        updated_at=user.updated_at,
     )
 
 

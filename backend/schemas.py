@@ -587,6 +587,11 @@ class AdminUser(BaseModel):
     api_key    : str
     created_at : datetime
     avatar_url : Optional[str] = None
+    role       : str = "user"
+    email_confirmed: bool = True
+    totp_enabled: bool = False
+    has_password: bool = False
+    updated_at : Optional[datetime] = None
 
     class Config:
         from_attributes = True

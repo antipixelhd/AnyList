@@ -71,6 +71,19 @@ Optional references:
 - docs/agents/BACKEND.md: backend structure and important behavior.
 - docs/agents/FRONTEND-STYLES.md: shared styles and layout conventions.
 
+## Frontend verification
+
+For frontend behavior, layout, navigation, loading, accessibility, or performance-sensitive changes, use the repeatable real-route runner described in `.agents/skills/frontend-verification/SKILL.md`.
+Run `node scripts/verify_frontend.mjs --dry-run --family <family>` while planning. For an authenticated route, use an isolated signed-in `agent-browser` session and pass its CDP file to the runner. Do not create a one-off browser harness or commit the generated `.venv` reports and screenshots.
+
+## Operator health
+
+The admin-only `GET /admin/health` endpoint is the canonical machine-readable
+operator snapshot. It returns a versioned report with an overall `healthy`,
+`degraded`, or `critical` state plus bounded database, migration, data-health,
+runtime, sync-job, disk, and deployment checks. Use it when diagnosing a
+change or verifying a deployment. The human view is `/admin/health`.
+
 ## VPS access
 - Can be found in the local .env variable if needed
 

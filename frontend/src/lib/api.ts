@@ -179,6 +179,26 @@ export interface AdminUser {
   api_key: string;
   created_at: string;
   avatar_url: string | null;
+  role?: string;
+  email_confirmed?: boolean;
+  totp_enabled?: boolean;
+  has_password?: boolean;
+  updated_at?: string | null;
+}
+
+export interface AdminHealthCheck {
+  name: string;
+  status: 'healthy' | 'degraded' | 'critical' | 'unknown' | string;
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface AdminHealthSnapshot {
+  schema_version: number;
+  status: 'healthy' | 'degraded' | 'critical' | string;
+  checked_at: string;
+  checks: AdminHealthCheck[];
+  runtime?: Record<string, unknown>;
 }
 
 export interface GlobalSettings {
@@ -846,6 +866,8 @@ export const api = {
       get<GlobalSettings>("/admin/settings", undefined, token),
     listUsers: (token: string) =>
       get<AdminUser[]>("/admin/users", undefined, token),
+    getHealth: (token: string) =>
+      get<AdminHealthSnapshot>("/admin/health", undefined, token),
     getPendingCount: (token: string) =>
       get<{ pending: number }>("/admin/requests/pending-count", undefined, token),
     getRequests: (token: string) =>
