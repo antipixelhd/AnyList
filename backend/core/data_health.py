@@ -31,6 +31,17 @@ FAILURE_ROWS = f"""SELECT s.id,coalesce(e.name,s.provider || ' ' || replace(s.ki
  AND s.kind NOT IN ('game_rating_all_time','game_rating_recent','game_rating_critic',
                     'game_achievement_globals','game_achievement_schema','game_store_info')"""
 
+# These outcomes are deliberately retained as on-demand evidence. They mean
+# the provider has no usable record for this request, not that a background
+# worker is stuck. Unexpected background failures remain visible below.
+EXPECTED_PROVIDER_LIMITS = "('forbidden','content_unavailable','not_found','identity_conflict','local_authority_only')"
+ACTIONABLE_DEFERRED = f"""{WORKER_REQUEST}
+ AND coalesce(s.coverage->>'retry_mode','')='background'
+ AND coalesce(s.coverage->>'state','')<>'unavailable'
+ AND s.error_code NOT IN {EXPECTED_PROVIDER_LIMITS}
+ AND s.next_attempt_at IS NULL
+ AND (s.lease_until IS NULL OR s.lease_until<=timezone('UTC',now()))"""
+
 # One cohort shared by all title checks. Prefer an explicit, kind-checked bridge;
 # also inspect verified identities so disagreements cannot look like completeness.
 COHORT = """
@@ -63,14 +74,14 @@ CHECKS = [
   f"SELECT id,name,CASE WHEN cardinality(apps)>0 THEN 'Steam app ' || array_to_string(apps,', ') ELSE 'No verified provider identity' END AS detail FROM ({ORPHANS}) g"),
  ('identity_conflicts', 'Conflicting title identities', 'Provider identities point to different catalogue titles. Review before changing mappings.', 'warning', 'titles', None,
   "SELECT id,name,'Review identity mappings' AS detail FROM titles WHERE root_count>1"),
- ('unmatched_titles', 'Titles without a catalogue match', 'Tracked movies and series without a verified catalogue identity.', 'info', 'titles', 'metadata',
-  "SELECT id,name,CASE WHEN tmdb_id IS NULL AND tvdb_id IS NULL THEN 'No verified TMDB or TVDB ID' ELSE 'Verified ID available' END AS detail FROM titles WHERE entity_id IS NULL AND coalesce(root_count,0)=0"),
- ('genres', 'Missing genres', 'Tracked titles with no genre metadata in either local source.', 'warning', 'titles', 'metadata',
-  f"SELECT id,name,'' AS detail FROM titles WHERE NOT {HAS_GENRES}"),
- ('country', 'Missing country', 'Tracked titles without origin or production country metadata.', 'info', 'titles', 'metadata',
-  "SELECT id,name,'' AS detail FROM titles WHERE NOT EXISTS (SELECT 1 FROM (SELECT * FROM jsonb_each(legacy) UNION ALL SELECT * FROM jsonb_each(attrs)) v WHERE v.key IN ('countries','origin_countries','origin_country','production_countries') AND v.value NOT IN ('[]'::jsonb,'null'::jsonb,'\"\"'::jsonb,'{}'::jsonb))"),
- ('posters', 'Missing posters', 'Tracked titles with no catalogue image or legacy poster.', 'info', 'titles', 'metadata',
-  "SELECT id,name,'' AS detail FROM titles WHERE nullif(image_url,'') IS NULL AND nullif(poster_path,'') IS NULL"),
+ ('unmatched_titles', 'Titles without a catalogue match', 'Tracked titles with a supported TMDB or TVDB identity but no verified catalogue root.', 'warning', 'titles', 'metadata',
+  "SELECT id,name,'Verified ID available' AS detail FROM titles WHERE entity_id IS NULL AND coalesce(root_count,0)=0 AND (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL)"),
+ ('genres', 'Missing genres', 'Matched tracked titles with no genre metadata in either local source.', 'warning', 'titles', 'metadata',
+  f"SELECT id,name,'' AS detail FROM titles WHERE entity_id IS NOT NULL AND NOT {HAS_GENRES}"),
+ ('country', 'Missing country', 'Matched tracked titles without origin or production country metadata.', 'warning', 'titles', 'metadata',
+  "SELECT id,name,'' AS detail FROM titles WHERE entity_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM jsonb_each(legacy) UNION ALL SELECT * FROM jsonb_each(attrs)) v WHERE v.key IN ('countries','origin_countries','origin_country','production_countries') AND v.value NOT IN ('[]'::jsonb,'null'::jsonb,'\"\"'::jsonb,'{}'::jsonb))"),
+ ('posters', 'Missing posters', 'Matched tracked titles with no catalogue image or legacy poster.', 'warning', 'titles', 'metadata',
+  "SELECT id,name,'' AS detail FROM titles WHERE entity_id IS NOT NULL AND nullif(image_url,'') IS NULL AND nullif(poster_path,'') IS NULL"),
  ('cast', 'Missing cast', 'Matched titles with no actor credits. Some providers do not publish cast.', 'warning', 'titles', 'metadata',
   "SELECT id,name,'' AS detail FROM titles t WHERE entity_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tracked_credits c WHERE c.work_id=t.entity_id AND c.role='actor')"),
  ('staff', 'Missing staff', 'Matched titles with no non-acting person credits.', 'info', 'titles', 'metadata',
@@ -99,8 +110,8 @@ CHECKS = [
   "SELECT min(id)::int AS id,min(name) AS name,'Catalogue IDs ' || string_agg(id::text,', ' ORDER BY id) AS detail FROM catalogue_entities WHERE kind='person' AND nullif(trim(name),'') IS NOT NULL GROUP BY lower(trim(name)) HAVING count(*)>1"),
  ('provider_failures', 'Scheduled enrichment retries', 'Failed enrichment jobs with a retry deadline. Provider backoff is respected and usable data is retained.', 'info', 'requests', None,
   FAILURE_ROWS + f" AND {WORKER_REQUEST} AND (s.next_attempt_at IS NOT NULL OR s.lease_until>timezone('UTC',now()))"),
- ('provider_deferred', 'Deferred enrichment gaps', 'Unverified content waiting for an on-demand recheck. These records are not recurring retry jobs.', 'info', 'requests', None,
-  FAILURE_ROWS + f" AND {WORKER_REQUEST} AND s.next_attempt_at IS NULL AND (s.lease_until IS NULL OR s.lease_until<=timezone('UTC',now()))"),
+ ('provider_deferred', 'Deferred enrichment gaps', 'Unexpected background enrichment failures with no scheduled retry. Provider-limited and on-demand records remain retained for later rechecks.', 'warning', 'requests', None,
+  FAILURE_ROWS + f" AND {ACTIONABLE_DEFERRED}"),
  ('provider_cache_failures', 'On-demand provider failures', 'Lookup caches and metadata refreshes retry when needed again, after their cooldown. These are not background retry jobs or title counts.', 'info', 'requests', None,
   FAILURE_ROWS + f" AND NOT {WORKER_REQUEST}"),
  ('statistics_errors', 'Statistics calculation failures', 'Accounts with a failed calculation. The last successful snapshot is retained.', 'warning', 'accounts', 'statistics',

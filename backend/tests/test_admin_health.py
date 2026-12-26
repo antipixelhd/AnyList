@@ -34,10 +34,11 @@ class AdminHealthTests(unittest.TestCase):
         self.assertEqual(result["source"], "app_version")
         self.assertEqual(len(result["value"]), 128)
 
-    def test_non_actionable_provider_and_legacy_gaps_are_informational(self):
+    def test_expected_enrichment_gaps_are_not_health_warnings(self):
         severities = {row[0]: row[3] for row in CHECKS}
         for code in (
-            "orphaned_games", "unmatched_titles", "country", "posters", "staff",
-            "studios", "history_runtime", "provider_failures", "provider_deferred",
+            "orphaned_games", "staff", "studios", "history_runtime", "provider_failures",
         ):
             self.assertEqual(severities[code], "info")
+        for code in ("unmatched_titles", "genres", "country", "posters", "provider_deferred"):
+            self.assertEqual(severities[code], "warning")
