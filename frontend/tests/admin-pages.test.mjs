@@ -11,6 +11,8 @@ test('user management page exposes searchable permission controls without render
   assert.match(source, /id="user-search"/);
   assert.match(source, /data-permission="admin"/);
   assert.match(source, /data-permission="games"/);
+  assert.match(source, /data-permission-add-trigger/);
+  assert.match(source, /permission-empty/);
   assert.match(source, /\/admin\/users\/\$\{id\}\/games-access/);
   assert.doesNotMatch(source, /item\.api_key/);
 });

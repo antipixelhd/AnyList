@@ -14,6 +14,7 @@ IOSchedulingPriority=@IO_PRIORITY@
 Environment=DATABASE_POOL_SIZE=@DB_POOL_SIZE@
 Environment=DATABASE_POOL_OVERFLOW=@DB_POOL_OVERFLOW@
 Environment=API_READ_WORKERS=@API_READ_WORKERS@
+Environment=APP_VERSION=@APP_VERSION@
 EnvironmentFile=-/etc/anylist-preview/providers.env
 EnvironmentFile=/etc/anylist-preview/@BRANCH@.env
 ExecStart=/srv/anylist-preview/@BRANCH@/.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port @BACKEND_PORT@ --loop auto --http auto

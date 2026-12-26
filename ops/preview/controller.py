@@ -189,6 +189,12 @@ class Preview:
 
     def configure_services(self):
         is_beta = self.branch == "beta"
+        # Keep the runtime's identity tied to the exact checkout that was
+        # deployed.  The health dashboard reads this bounded value instead of
+        # shelling out to git from the application process.
+        app_version = self.git("rev-parse", "HEAD").strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", app_version):
+            raise Refused("Could not identify deployed application revision")
         for part in ("frontend", "backend"):
             template = (INSTALL / (part + ".service.in")).read_text()
             substitutions = {
@@ -204,6 +210,7 @@ class Preview:
                 "@DB_POOL_SIZE@": "16" if is_beta else "4",
                 "@DB_POOL_OVERFLOW@": "8" if is_beta else "2",
                 "@API_READ_WORKERS@": "2" if is_beta else "0",
+                "@APP_VERSION@": app_version,
                 "@FRONTEND_COMMAND@": (
                     "/usr/bin/node scripts/serve.mjs" if is_beta else
                     "/usr/bin/node node_modules/astro/bin/astro.mjs dev --host 127.0.0.1 --port "

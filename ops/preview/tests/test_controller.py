@@ -30,6 +30,8 @@ class FakePreview(c.Preview):
 
     def git(self, *args, **kwargs):
         self.events.append(args[0])
+        if args[0] == "rev-parse":
+            return SHA
         if args[0] == "merge-base":
             return int(self.non_ff)
         if args[0] == "cat-file":
