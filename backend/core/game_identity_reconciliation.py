@@ -6,13 +6,14 @@ store, like reviewed credit aliases; they are never provider-cache entries.
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, or_, select, tuple_, update
+from sqlalchemy import delete, func, or_, select, tuple_, update
 
 from models import Base, UserProfileData
 from models.catalogue import (
     CatalogueEntity, CatalogueIdentity, CatalogueCredit, CharacterAppearance,
     CharacterPerformance, CatalogueRelationship, MetadataSnapshot,
 )
+from models.games import GameActivity, GameEntry, GameFavorite
 
 ALIAS = 'game_root_alias'
 
@@ -139,9 +140,48 @@ async def merge_legacy_root(db, root_id, duplicate_id, proof, incoming):
     for field in set(root.protected_fields or []) & set(duplicate.protected_fields or []):
         if _value(root, field) != _value(duplicate, field):
             raise catalogue.IdentityConflict('Game bridge has conflicting protected fields')
+
+    # A legacy catalogue root can already have been used by a viewer before
+    # the verified IGDB bridge is discovered. Move those private rows onto the
+    # retained root before deleting the duplicate. A viewer who has entries on
+    # both roots is an explicit conflict and still requires review, since there
+    # is no safe way to infer which independent edit should win.
+    duplicate_entries = list(await db.scalars(select(GameEntry).where(
+        GameEntry.work_id == duplicate_id).with_for_update()))
+    if duplicate_entries:
+        duplicate_users = {row.user_id for row in duplicate_entries}
+        root_users = set(await db.scalars(select(GameEntry.user_id).where(
+            GameEntry.work_id == root_id,
+            GameEntry.user_id.in_(duplicate_users)).with_for_update()))
+        if root_users:
+            raise catalogue.IdentityConflict('Duplicate game has private tracking; review is required')
+        await db.execute(update(GameEntry).where(GameEntry.work_id == duplicate_id).values(work_id=root_id))
+
+    duplicate_favorites = list(await db.scalars(select(GameFavorite).where(
+        GameFavorite.work_id == duplicate_id).with_for_update()))
+    if duplicate_favorites:
+        favorite_users = {row.user_id for row in duplicate_favorites}
+        existing_favorite_users = set(await db.scalars(select(GameFavorite.user_id).where(
+            GameFavorite.work_id == root_id,
+            GameFavorite.user_id.in_(favorite_users)).with_for_update()))
+        if existing_favorite_users:
+            await db.execute(delete(GameFavorite).where(
+                GameFavorite.work_id == duplicate_id,
+                GameFavorite.user_id.in_(existing_favorite_users)))
+        for favorite in duplicate_favorites:
+            if favorite.user_id in existing_favorite_users:
+                continue
+            if favorite.position is not None and await db.scalar(select(GameFavorite.work_id).where(
+                    GameFavorite.user_id == favorite.user_id,
+                    GameFavorite.position == favorite.position,
+                    GameFavorite.work_id != duplicate_id).with_for_update()):
+                favorite.position = (await db.scalar(select(func.max(GameFavorite.position)).where(
+                    GameFavorite.user_id == favorite.user_id))) + 1
+            favorite.work_id = root_id
+    await db.execute(update(GameActivity).where(GameActivity.work_id == duplicate_id).values(work_id=root_id))
+
     for name, columns in (
-        ('game_entries', ('work_id',)), ('game_child_states', ('work_id', 'base_work_id')),
-        ('game_favorites', ('work_id',)), ('game_activity', ('work_id',)),
+        ('game_child_states', ('work_id', 'base_work_id')),
         ('game_achievements', ('work_id',)), ('game_achievement_unlocks', ('work_id',)),
     ):
         table = Base.metadata.tables[name]
