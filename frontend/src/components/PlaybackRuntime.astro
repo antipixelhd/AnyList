@@ -31,7 +31,7 @@ const { token = '', isAdmin, radarrCustomizeOnAdd, sonarrCustomizeOnAdd } = Astr
         if (m) return `https://image.tmdb.org/t/p/${m[1]}${m[2]}`;
         const t = /artworks\.thetvdb\.com(\/.+)$/.exec(path);
         if (t) return `https://artworks.thetvdb.com${t[1]}`;
-        return path;
+        return null;
       }
       return `https://image.tmdb.org/t/p/${size}${path.startsWith('/') ? path : '/' + path}`;
     }

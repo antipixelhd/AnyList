@@ -24,7 +24,7 @@ jobs:
           printf '::add-mask::%s\n' "$HOST"
           printf '::add-mask::%s\n' "${HOST%%.*}"
           printf '::add-mask::%s\n' "${HOST#*.}"
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: beta
           persist-credentials: false
@@ -58,12 +58,12 @@ jobs:
               if not os.environ[name]: raise SystemExit('Missing preview configuration: ' + name)
           PY
       - name: Join temporary CI tailnet node with workload identity
-        uses: tailscale/github-action@v4
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:ci
-          version: latest
+          version: 1.106.7
           log-mode: quiet
       - name: Verify private connectivity
         timeout-minutes: 2

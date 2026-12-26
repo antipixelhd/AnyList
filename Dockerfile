@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1.7
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY frontend/ ./
 RUN npm run build && npm prune --omit=dev
 
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 ARG APP_VERSION=dev
 ARG ALEMBIC_HEADS=
 ENV APP_VERSION=${APP_VERSION} TZ=UTC
@@ -16,9 +16,9 @@ LABEL org.anylist.alembic_heads="${ALEMBIC_HEADS}"
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl gosu libatomic1 libstdc++6 supervisor tzdata \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e /usr/local/bin/node /usr/local/bin/node
 RUN node --version
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /usr/local/bin/uv
 
 WORKDIR /app/backend
 COPY backend/pyproject.toml backend/uv.lock ./

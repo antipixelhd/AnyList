@@ -446,9 +446,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         print('ANYLIST_DEPLOYMENT_CONTROLLER_STARTED', flush=True)
         if not (ROOT / 'compose.override.yaml').exists():
-            if active_slot():
-                raise DeploymentError('Missing production slot image pins')
-            select(IMAGE + ':latest')
+            raise DeploymentError('Missing immutable production image pins')
         if sys.argv[1:] == ['--recover']:
             pending = STATE / 'transaction.json'
             if pending.exists():

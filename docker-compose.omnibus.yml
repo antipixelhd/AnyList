@@ -4,11 +4,12 @@ services:
     image: bellamy/scrob:latest-omnibus
     restart: unless-stopped
     ports:
-      - "7330:7330"
+      - "127.0.0.1:7330:7330"
     environment:
       # ── Security ────────────────────────────────────────────────────────────
       # Generate with: openssl rand -hex 32
-      SECRET_KEY: changeme
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      BOOTSTRAP_RESTORE_TOKEN: ${BOOTSTRAP_RESTORE_TOKEN:-}
 
       # Public legal notices; personal values remain in the private .env file.
       LEGAL_PAGES_ENABLED: ${LEGAL_PAGES_ENABLED:-false}

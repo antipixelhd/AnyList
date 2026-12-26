@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator
 
 import httpx
+from core.url_validator import service_async_client
 
 from core.config import settings
 from core.nuvio_settings import SETTINGS_ADAPTERS, TVSettings, content_key, next_up_seeds
@@ -334,7 +335,7 @@ def _parse_session(payload: dict[str, Any]) -> NuvioSession:
 
 
 async def sign_in(url: str, email: str, password: str) -> NuvioSession:
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
+    async with service_async_client(timeout=20.0, follow_redirects=False) as client:
         response = await client.post(
             f"{_base_url(url)}/auth/v1/token",
             params={"grant_type": "password"},
@@ -379,7 +380,7 @@ async def refresh_session(
 async def _refresh_session(url, refresh_token, client=None):
     owns_client = client is None
     if client is None:
-        client = httpx.AsyncClient(timeout=20.0, follow_redirects=False)
+        client = service_async_client(timeout=20.0, follow_redirects=False)
     try:
         response = await client.post(
             f"{_base_url(url)}/auth/v1/token",
@@ -447,7 +448,7 @@ async def get_profiles(
 ) -> list[dict[str, Any]]:
     owns_client = client is None
     if client is None:
-        client = httpx.AsyncClient(timeout=20.0, follow_redirects=False)
+        client = service_async_client(timeout=20.0, follow_redirects=False)
     try:
         profiles = await _rpc(client, url, access_token, "sync_pull_profiles")
         return profiles if isinstance(profiles, list) else []
@@ -469,7 +470,7 @@ async def validate_connection(
     *,
     on_refresh: OnRefresh = None,
 ) -> tuple[NuvioSession, list[dict[str, Any]]]:
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
+    async with service_async_client(timeout=20.0, follow_redirects=False) as client:
         session = await refresh_session(url, refresh_token, client=client)
         if on_refresh:
             await on_refresh(session)
@@ -635,7 +636,7 @@ class PullProbe:
 async def prepare_pull(url, refresh_token, profile_id, *, on_refresh=None, categories=_PULL_CATEGORIES):
     """Read change markers and retain the authenticated context for a follow-up pull."""
     started_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
+    async with service_async_client(timeout=30, follow_redirects=False) as client:
         session = await refresh_session(url, refresh_token, client=client)
         expires_at = monotonic() + session.expires_in - 5
         if on_refresh:
@@ -671,7 +672,7 @@ async def pull_sync_data(
     categories=_PULL_CATEGORIES,
     probe: PullProbe | None = None,
 ) -> tuple[NuvioSession, dict[str, Any]]:
-    async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+    async with service_async_client(timeout=30.0, follow_redirects=False) as client:
         if probe and probe.usable(refresh_token):
             session = probe.session
         else:
@@ -740,7 +741,7 @@ async def push_library(
     on_refresh: OnRefresh = None,
 ) -> NuvioSession:
     """Replace a Nuvio library while preserving remote playback metadata."""
-    async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+    async with service_async_client(timeout=30.0, follow_redirects=False) as client:
         session = await refresh_session(url, refresh_token, client=client)
         if on_refresh:
             await on_refresh(session)
@@ -784,7 +785,7 @@ async def merge_library(
     on_refresh: OnRefresh = None,
 ) -> tuple[NuvioSession, int]:
     """Read, merge, and safely replace a Nuvio library snapshot."""
-    async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+    async with service_async_client(timeout=30.0, follow_redirects=False) as client:
         session = await refresh_session(url, refresh_token, client=client)
         if on_refresh:
             await on_refresh(session)
@@ -837,7 +838,7 @@ async def _push_sync_items(
 ) -> NuvioSession:
     if verify_watched_items and any(not _has_numeric_watched_at(item) for item in watched_items or []):
         raise NuvioAPIError("Nuvio watched item requires a numeric watched_at value")
-    async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+    async with service_async_client(timeout=30.0, follow_redirects=False) as client:
         session = await refresh_session(url, refresh_token, client=client)
         if on_refresh:
             await on_refresh(session)
@@ -909,7 +910,7 @@ async def delete_watched_items(
     on_refresh: OnRefresh = None,
     verify: bool = False,
 ) -> NuvioSession:
-    async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+    async with service_async_client(timeout=30.0, follow_redirects=False) as client:
         session = await refresh_session(url, refresh_token, client=client)
         if on_refresh:
             await on_refresh(session)
@@ -934,7 +935,7 @@ async def delete_watched_items(
 
 async def sync_watched_delta(url, refresh_token, profile_id, additions, removals, *, on_refresh=None, on_snapshot=None):
     """Write only missing watch states and share the verified snapshot with Next Up."""
-    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
+    async with service_async_client(timeout=30, follow_redirects=False) as client:
         session = await refresh_session(url, refresh_token, client=client)
         if on_refresh:
             await on_refresh(session)
@@ -976,7 +977,7 @@ async def clear_sync_data(
     if not (collection or watched or playback):
         raise NuvioAPIError("Select at least one Nuvio data category to clear")
 
-    async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+    async with service_async_client(timeout=30.0, follow_redirects=False) as client:
         session = await refresh_session(url, refresh_token, client=client)
         if on_refresh:
             await on_refresh(session)

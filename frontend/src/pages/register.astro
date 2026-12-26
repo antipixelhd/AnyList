@@ -198,6 +198,8 @@ if (Astro.request.method === "POST") {
               <h2 class="font-semibold text-zinc-100 mb-1">Restore Database</h2>
               <p class="text-sm text-zinc-400 mb-4">Upload a <code class="text-zinc-300">.bak</code> file to restore a previous installation.</p>
               <div class="flex flex-col gap-3">
+                <input id="bootstrap-restore-token" type="password" autocomplete="off" placeholder="Bootstrap restore token"
+                  class="block w-full text-sm text-zinc-300 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2" />
                 <input id="bootstrap-restore-file" type="file" accept=".bak"
                   class="block w-full text-sm text-zinc-400 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-zinc-800 file:text-zinc-300 hover:file:bg-zinc-700 file:cursor-pointer cursor-pointer" />
                 <button id="bootstrap-restore-btn" disabled
@@ -240,6 +242,7 @@ if (Astro.request.method === "POST") {
 
   // ── Bootstrap restore ──
   const bootstrapFile = document.getElementById('bootstrap-restore-file') as HTMLInputElement | null;
+  const bootstrapToken = document.getElementById('bootstrap-restore-token') as HTMLInputElement | null;
   const bootstrapBtn = document.getElementById('bootstrap-restore-btn') as HTMLButtonElement | null;
   const bootstrapModal = document.getElementById('bootstrap-restore-modal');
 
@@ -271,7 +274,8 @@ if (Astro.request.method === "POST") {
       try {
         const fd = new FormData();
         fd.append('file', file);
-        const res = await fetch('/api/proxy/auth/bootstrap-restore', { method: 'POST', body: fd });
+        const headers = bootstrapToken?.value ? { 'X-AnyList-Bootstrap-Token': bootstrapToken.value } : undefined;
+        const res = await fetch('/api/proxy/auth/bootstrap-restore', { method: 'POST', body: fd, headers });
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
           throw new Error(data.detail || 'Restore failed');

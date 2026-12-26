@@ -105,7 +105,13 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const target = new URL(event.notification.data?.url || '/recent-events', self.location.origin).href;
+  let target = `${self.location.origin}/recent-events`;
+  try {
+    const candidate = new URL(event.notification.data?.url || '/recent-events', self.location.origin);
+    if (candidate.origin === self.location.origin) target = candidate.href;
+  } catch {
+    // Keep the safe same-origin fallback for malformed notification data.
+  }
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of windows) {

@@ -35,6 +35,9 @@ class Settings(BaseSettings):
         return self.database_pool_size, self.database_pool_overflow
 
     secret_key: str
+    # Required only for the unauthenticated first-run backup restore flow.
+    # Keep unset to disable bootstrap restore entirely.
+    bootstrap_restore_token: Optional[str] = Field(default=None, repr=False)
 
     server_url: str = "http://localhost:7330"
 

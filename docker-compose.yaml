@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: scrob
-      POSTGRES_PASSWORD: changeme
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: scrob
     volumes:
       - db_data:/var/lib/postgresql/data
@@ -23,14 +23,15 @@ services:
       scrob-db:
         condition: service_healthy
     ports:
-      - "7330:7330"
+      - "127.0.0.1:7330:7330"
     environment:
       # ── Database ────────────────────────────────────────────────────────────
-      DATABASE_URL: postgresql+asyncpg://scrob:changeme@scrob-db:5432/scrob
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
 
       # ── Security ────────────────────────────────────────────────────────────
       # Generate with: openssl rand -hex 32
-      SECRET_KEY: changeme
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      BOOTSTRAP_RESTORE_TOKEN: ${BOOTSTRAP_RESTORE_TOKEN:-}
 
       # Public legal notices; personal values remain in the private .env file.
       LEGAL_PAGES_ENABLED: ${LEGAL_PAGES_ENABLED:-false}

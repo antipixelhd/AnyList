@@ -4,11 +4,12 @@ from core.account_defaults import initialize_account_defaults
 from core.api_roles import reader
 from core import trakt_auth
 import secrets
+import hmac
 import pyotp
 import logging
 from pydantic import BaseModel
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Path, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -387,8 +388,19 @@ async def has_users(db: AsyncSession = Depends(get_db, scope="function")):
 @router.post("/bootstrap-restore")
 async def bootstrap_restore(
     file: UploadFile = File(...),
+    bootstrap_token: str | None = Header(default=None, alias="X-AnyList-Bootstrap-Token"),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
+    configured_token = app_settings.bootstrap_restore_token
+    if not configured_token:
+        raise HTTPException(status_code=503, detail="Bootstrap restore is not enabled on this server.")
+    if not bootstrap_token or not hmac.compare_digest(bootstrap_token, configured_token):
+        raise HTTPException(status_code=403, detail="A valid bootstrap restore token is required.")
+
+    # Serialize this check with first-account registration and OIDC bootstrap.
+    # The lock is held by this session until the request exits, including while
+    # the backup is restored through its dedicated connection.
+    await lock_account_bootstrap(db)
     count_result = await db.execute(select(func.count()).select_from(User))
     if count_result.scalar_one() > 0:
         raise HTTPException(status_code=403, detail="Bootstrap restore is only available when no users exist.")
