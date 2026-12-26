@@ -164,6 +164,31 @@ class GameBridgeTests(unittest.IsolatedAsyncioTestCase):
                 BANNER_ARTWORK_IDS: {str(self.root): {'url': banner, 'id': artwork_id}}})
             await self.assert_private_preserved(db)
 
+    async def test_existing_duplicate_membership_moves_to_retained_root(self):
+        async with self.Session() as db:
+            duplicate = await self.duplicate(db)
+            other = User(email='duplicate-owner@test.local', username='duplicate-owner', api_key='duplicate-owner')
+            db.add(other); await db.flush()
+            db.add_all([
+                GameEntry(user_id=other.id, work_id=duplicate.id, status='completed', score=9,
+                          notes='Keep this decision', revision=4),
+                GameFavorite(user_id=other.id, work_id=duplicate.id, position=0),
+                GameActivity(user_id=other.id, work_id=duplicate.id, status='completed',
+                             score=9, payload={'preserve': True}),
+            ])
+            await db.commit()
+            duplicate_id = duplicate.id
+
+        async with self.Session() as db:
+            await self.manual_reconcile(db)
+            await db.commit()
+            entry = await db.scalar(select(GameEntry).where(GameEntry.user_id == other.id))
+            self.assertEqual((entry.work_id, entry.status, entry.score, entry.notes, entry.revision),
+                             (self.root, 'completed', 9, 'Keep this decision', 4))
+            self.assertEqual(await db.scalar(select(GameFavorite.work_id).where(GameFavorite.user_id == other.id)), self.root)
+            self.assertEqual(await db.scalar(select(GameActivity.work_id).where(GameActivity.user_id == other.id)), self.root)
+            self.assertIsNone(await db.get(CatalogueEntity, duplicate_id))
+
     async def test_private_duplicate_conflict_rolls_back_everything(self):
         async with self.Session() as db:
             duplicate = await self.duplicate(db); old_id = duplicate.id
