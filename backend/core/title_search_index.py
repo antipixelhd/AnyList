@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from sqlalchemy import text
 
 from core.game_search import normalized
-from core.quick_search_intent import acronym_query_key
+from core.quick_search_intent import acronym_index_query_key
 
 # Cache availability per (bind_id, search_path) so we check pg_trigger/columns once.
 _CTS_AVAILABLE: dict[tuple[int, str], bool] = {}
@@ -261,9 +261,9 @@ async def fetch_screen_candidates_fast(
             f"(SELECT 6 AS _b, {cols} FROM catalogue_title_search WHERE kind = {k_lit} AND {pair_cond_alias} AND {broad_where} ORDER BY rank_weight DESC, entity_id ASC LIMIT :alias_limit)"
         )
 
-    acr_key = acronym_query_key(q_clean)
+    acr_key = acronym_index_query_key(q_clean)
     if acr_key and await cts_extended_available(db):
-        params["acr_key"] = [acr_key]
+        params["acr_key"] = "{" + acr_key + "}"
         for k in kinds:
             k_lit = "'movie'" if k == "movie" else "'series'"
             branches.append(
@@ -352,9 +352,9 @@ async def fetch_game_text_fast(
         f"ORDER BY rank_weight DESC, entity_id ASC LIMIT 200)"
     )
 
-    acr_key = acronym_query_key(q_clean)
+    acr_key = acronym_index_query_key(q_clean)
     if acr_key and not is_broader and await cts_extended_available(db):
-        params["acr_key"] = [acr_key]
+        params["acr_key"] = "{" + acr_key + "}"
         branches.append(
             f"(SELECT 10 AS _b, {cols} FROM catalogue_title_search "
             f"WHERE kind = 'game' AND igdb_id IS NOT NULL AND acronyms @> CAST(:acr_key AS text[]) "
@@ -416,9 +416,9 @@ async def fetch_quick_titles_cts(
         norm_upper = prefix_bounds(norm_val)[1] if norm_val else upper
         params["norm_term"] = norm_val
         params["norm_upper"] = norm_upper
-        acr_key = acronym_query_key(term) if extended else None
+        acr_key = acronym_index_query_key(term) if extended else None
         if acr_key:
-            params["acr_key"] = [acr_key]
+            params["acr_key"] = "{" + acr_key + "}"
 
         for kind in kinds:
             k_lit = "'game'" if kind == "game" else ("'movie'" if kind == "movie" else "'series'")

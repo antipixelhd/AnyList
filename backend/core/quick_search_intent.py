@@ -176,6 +176,19 @@ def acronym_query_key(term: str) -> str | None:
     return f"{letters}{norm_suffix}"
 
 
+def acronym_index_query_key(term: str) -> str | None:
+    """Return only compact keys worth sending to the acronym SQL index.
+
+    Intent scoring still recognizes longer initialisms such as HIMYM. The
+    indexed SQL branch is reserved for short forms and numeric sequel forms so
+    ordinary words such as Tenet do not pay for or enter that branch.
+    """
+    key = acronym_query_key(term)
+    if key is None or (not any(ch.isdigit() for ch in key) and len(key) > 4):
+        return None
+    return key
+
+
 def _clamp(value: float, lo: float = 0.0, hi: float = 1.0) -> float:
     return lo if value < lo else hi if value > hi else value
 

@@ -10,6 +10,7 @@ os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost:
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.quick_search_intent import (
+    acronym_index_query_key,
     acronym_query_key,
     score_contributor_item,
     score_game_item,
@@ -62,6 +63,9 @@ class TestAcronymGeneration(unittest.TestCase):
         self.assertIsNone(acronym_query_key("dc"))
         self.assertIsNone(acronym_query_key("re"))
         self.assertIsNone(acronym_query_key("elden ring"))
+        self.assertIsNone(acronym_index_query_key("tenet"))
+        self.assertEqual(acronym_query_key("himym"), "himym")
+        self.assertIsNone(acronym_index_query_key("himym"))
 
     def test_query_normalization_maps_roman_and_spaced_numerals(self):
         self.assertEqual(acronym_query_key("gta 6"), "gta6")
