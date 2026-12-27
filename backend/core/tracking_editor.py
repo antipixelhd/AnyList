@@ -93,7 +93,11 @@ async def attach_editor_context(db, viewer, results, *, media_rows=None, tracked
     # Browse may commit before attaching the private overlay. The request user
     # can therefore be expired, so use its identity tuple instead of triggering
     # an implicit async refresh while building a read-only response.
-    viewer_id = inspect(viewer).identity[0]
+    inspected_viewer = inspect(viewer, raiseerr=False)
+    viewer_id = (inspected_viewer.identity[0] if inspected_viewer and inspected_viewer.identity
+                 else getattr(viewer, "id", None))
+    if viewer_id is None:
+        return
     ids = {row["id"] for row in results if row.get("id")}
     external = {(row["type"], row["tmdb_id"]) for row in results if row.get("tmdb_id")}
     media = media_rows if media_rows is not None else (await db.execute(select(Media).where(or_(
