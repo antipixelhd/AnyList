@@ -149,11 +149,11 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
     screen_kinds = tuple(kind for kind in kinds if kind in ('movie', 'series'))
 
     async def entity_lookup(value):
+        rows = []
         if screen_kinds:
             compact_rows, _ = await fetch_screen_candidates_fast(
                 db, value, list(screen_kinds), branch_limit=12, sql_filters={}
             )
-            rows = []
             for entity, ids in compact_rows:
                 native = ids.get(f'tmdb.{entity.kind}', '')
                 rows.append(SimpleNamespace(
@@ -161,10 +161,12 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
                     image_url=entity.image_url, attributes=entity.attributes,
                     native=native,
                 ))
-            return rows
-        value, upper = prefix_bounds(value)
-        return (await db.execute(title_query(kinds, min(5, len(value))),
-                                 {'term': value, 'upper': upper})).all()
+        game_kinds = tuple(kind for kind in kinds if kind == 'game')
+        if game_kinds:
+            game_value, game_upper = prefix_bounds(value)
+            rows.extend((await db.execute(title_query(game_kinds, min(5, len(game_value))),
+                                          {'term': game_value, 'upper': game_upper})).all())
+        return rows
 
     async def lookup(value):
         global _cts_fallback_until

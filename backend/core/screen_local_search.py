@@ -10,7 +10,7 @@ enforcement across both CatalogueEntity and legacy Media, and zero sequential sc
 from datetime import datetime
 import logging
 import time
-from sqlalchemy import Boolean, Float, Integer, func, or_, select, text
+from sqlalchemy import Boolean, Float, Integer, case, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import load_only
 
@@ -23,6 +23,7 @@ from core.catalog_search import (
     title_substring,
 )
 from core.game_search import normalized
+from core.discovery_policy import numeric
 from core.result_categories import default_excluded_categories
 from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
 
@@ -32,6 +33,16 @@ FIXED_CANDIDATE_WINDOW = 500
 logger = logging.getLogger(__name__)
 _CTS_FALLBACK_COOLDOWN_SECONDS = 60.0
 _cts_fallback_until: dict[int, float] = {}
+_NUMERIC_TEXT = r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$"
+
+
+def _json_number(field, cast_type):
+    """Cast numeric JSON attributes without letting one bad catalogue row abort search."""
+    raw = CatalogueEntity.attributes[field].astext
+    return case(
+        (raw.op('~')(_NUMERIC_TEXT), raw.cast(cast_type)),
+        else_=None,
+    )
 
 
 def screen_searchable_names(entity) -> list[str]:
@@ -344,11 +355,11 @@ def _sql_viewer_filter_clauses(
         ~CatalogueEntity.name.op('~*')(r'\yworld\s+premiere[^[:alnum:]_]*$'),
     ]
     if 'movie' in kinds and min_runtime:
-        rt_expr = CatalogueEntity.attributes['runtime'].astext.cast(Float)
+        rt_expr = _json_number('runtime', Float)
         clauses.append(or_(CatalogueEntity.kind != 'movie', rt_expr.is_(None), rt_expr == 0, rt_expr >= float(min_runtime)))
     if apply_popularity_floor and (min_popularity > 0 or min_votes > 0):
-        pop_expr = func.coalesce(CatalogueEntity.attributes['popularity'].astext.cast(Float), 0.0)
-        votes_expr = func.coalesce(CatalogueEntity.attributes['vote_count'].astext.cast(Integer), 0)
+        pop_expr = func.coalesce(_json_number('popularity', Float), 0.0)
+        votes_expr = func.coalesce(_json_number('vote_count', Integer), 0)
         eng = []
         if min_popularity > 0:
             eng.append(pop_expr >= float(min_popularity))
@@ -356,7 +367,7 @@ def _sql_viewer_filter_clauses(
             eng.append(votes_expr >= int(min_votes))
         clauses.append(or_(*eng))
     if min_score > 0:
-        score_expr = func.coalesce(CatalogueEntity.attributes['vote_average'].astext.cast(Float), 0.0)
+        score_expr = func.coalesce(_json_number('vote_average', Float), 0.0)
         clauses.append(score_expr >= float(min_score))
     if start or end:
         rel_expr = func.coalesce(
@@ -412,7 +423,7 @@ async def _fetch_screen_candidates_indexed(
         CatalogueEntity.attributes['original_title'].astext,
         CatalogueEntity.attributes['original_name'].astext,
     )
-    pop_expr = func.coalesce(CatalogueEntity.attributes['popularity'].astext.cast(Float), 0.0)
+    pop_expr = func.coalesce(_json_number('popularity', Float), 0.0)
     entities_by_id = {}
     candidates = select(CatalogueEntity).options(load_only(
         CatalogueEntity.id, CatalogueEntity.name, CatalogueEntity.kind,
@@ -661,8 +672,8 @@ async def _ranked_screen_catalogue(
             continue
         names = screen_searchable_names(entity)
         exact = any(normalized(n) == q_norm for n in names)
-        pop = float(attrs.get('popularity') or 0.0)
-        votes = int(attrs.get('vote_count') or 0)
+        pop = numeric(attrs.get('popularity')) or 0.0
+        votes = int(numeric(attrs.get('vote_count')) or 0)
         if tier1_only and not exact and pop < TIER1_MIN_POPULARITY and votes < TIER1_MIN_VOTES:
             continue
         item_meta = {
@@ -905,8 +916,8 @@ async def local_screen_browse_candidates(
             item = {
                 'id': tid,
                 'poster_path': entity.image_url,
-                'popularity': float(attrs.get('popularity') or 0.0),
-                'vote_count': int(attrs.get('vote_count') or 0),
+                'popularity': numeric(attrs.get('popularity')) or 0.0,
+                'vote_count': int(numeric(attrs.get('vote_count')) or 0),
                 'vote_average': attrs.get('vote_average'),
                 'genres': attrs.get('genres') or [],
                 'genre_ids': genre_ids,

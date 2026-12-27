@@ -207,6 +207,25 @@ class CandidateBudgetTests(unittest.IsolatedAsyncioTestCase):
 
 
 class QuickLocalFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_malformed_catalogue_numbers_are_ignored_by_screen_ranking(self):
+        from core import local_search_ram, screen_local_search
+
+        entity = SimpleNamespace(
+            id=42, kind='series', name='Tenet', image_url=None,
+            attributes={'popularity': 'unknown', 'vote_count': 'unknown'},
+        )
+        with patch.object(local_search_ram, 'make_key', return_value=None), \
+             patch('core.screen_local_search._fetch_screen_candidates_indexed',
+                   AsyncMock(return_value=([(entity, {'tmdb.series': '4242'})], False))):
+            rows, partial = await screen_local_search._ranked_screen_catalogue(
+                SimpleNamespace(), 'Tenet', media_type='series', tier1_only=True,
+            )
+
+        self.assertFalse(partial)
+        self.assertEqual(rows[0]['tmdb_id'], 4242)
+        self.assertEqual(rows[0]['popularity'], 0.0)
+        self.assertEqual(rows[0]['vote_count'], 0)
+
     async def test_compact_projection_failure_uses_entity_query(self):
         from core import quick_local
 
