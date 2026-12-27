@@ -16,6 +16,7 @@ on:
       - '.dockerignore'
       - '.github/workflows/preview-deploy.yml'
       - '.github/workflows/preview-remote.yml'
+      - 'tailscale-version.txt'
 permissions:
   contents: read
   id-token: write
