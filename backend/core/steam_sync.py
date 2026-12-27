@@ -449,7 +449,7 @@ async def _sync(factory, user_id, job_id, connection_id):
                 await db.commit()
             return
         source = SteamSource(factory)
-        library = await source.library(native)
+        library = await source.library(native, include_appinfo=bool(auto_add or not known))
         wishlist, wishlist_error = None, None
         if wishlist_enabled:
             try:

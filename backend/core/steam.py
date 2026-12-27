@@ -92,9 +92,9 @@ class SteamSource:
             raise SteamError('Your Steam profile is private. Set Profile and Game details to Public, then try again.')
         return {'steam_id': native, 'name': str(player.get('personaname') or 'Steam')[:255]}
 
-    async def library(self, native):
+    async def library(self, native, *, include_appinfo=True):
         raw = await self.request('IPlayerService/GetOwnedGames/v1/', steamid=native,
-                                 include_appinfo=1, include_played_free_games=1, skip_unvetted_apps=0)
+                                 include_appinfo=1 if include_appinfo else 0, include_played_free_games=1, skip_unvetted_apps=0)
         data = raw.get('response', {})
         if type(data.get('game_count')) is not int:
             raise SteamError('Steam Game details are private or unavailable. Set Game details to Public and allow playtime to be visible, then try again.')

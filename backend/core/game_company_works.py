@@ -245,15 +245,24 @@ class GameCompanyWorks:
         topic = snapshot_topic('igdb', JOB)
         waiter = TopicWaiter(topic)
         idle_timeout = 30 if index == 0 else 300
+        drained = 0
         while True:
             waiter.clear()
             try:
                 if await self.tick():
+                    drained += 1
                     if index == 0 and WORKERS > 1:
                         wake(topic)
-                    await asyncio.sleep(0);continue
+                    if drained >= 8:
+                        drained = 0
+                        await asyncio.sleep(0.5)
+                    else:
+                        await asyncio.sleep(0.05)
+                    continue
+                drained = 0
             except asyncio.CancelledError:raise
             except Exception:
+                drained = 0
                 await asyncio.sleep(30)
                 continue
             await waiter.wait(idle_timeout)
