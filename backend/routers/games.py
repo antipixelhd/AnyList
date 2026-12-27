@@ -903,7 +903,7 @@ async def user_list(username: str, db: DB, viewer: Viewer, response: Response, b
 
 @approved_router.get('/users/{username}/compare')
 @reader
-async def compare_games(username: str, db: DB, viewer: Viewer, response: Response,
+async def compare_games(username: str, db: DB, viewer: Annotated[User, Depends(approved_games_viewer)], response: Response,
                         background_tasks: BackgroundTasks, show_all: bool = False,
                         sort: Literal['target', 'viewer'] = 'target', status: str | None = None,
                         q: str = '', genre: str = '', year: str | None = None,
