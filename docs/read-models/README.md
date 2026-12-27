@@ -52,3 +52,4 @@ Apply the [shared delivery rules](1.1-routes.md#delivery-for-page-milestones) ac
 
 5.1.4 Compare caching only image references with caching the bytes for a bounded set of primary assets. Start from direct CDN delivery and the browser cache, including compact editor artwork. Measure time to usable artwork on cold and repeat visits, provider and VPS transfer, disk usage and eviction, CPU, SQL, write volume, queue delay and recovery under foreground traffic. Include unavailable images, upstream outages and mobile/desktop renditions. Give the owner the comparison and get approval for the chosen scope before introducing scheduled acquisition or changing image-byte delivery. Record the decision even if direct delivery wins.
 
+5.1.5 See the [Phase 5.1 local image storage study](../audits/image-local-storage-study-2026-12-27.md) for measured beta inventory counts, WebP/AVIF benchmark results, and VPS tier budgets.
