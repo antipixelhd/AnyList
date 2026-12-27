@@ -3,8 +3,8 @@
 from alembic import op
 
 
-revision = "mt166_catalogue_search_attribute_repair"
-down_revision = "mt165_search_ram_completion"
+revision = "mt166_attr_repair"
+down_revision = "mt166_quick_norm_prefix_4"
 branch_labels = None
 depends_on = None
 
