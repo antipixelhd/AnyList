@@ -102,7 +102,7 @@ class ProfileCompareTests(unittest.IsolatedAsyncioTestCase):
             """), {'g1': g1.id, 'g2': g2.id, 'g3': g3.id})
             g1_id, g2_id = g1.id, g2.id
 
-        shared = (await self.client.get('/games/users/alice/compare', params={'status': 'completed'})).json()
+        shared = (await self.client.get('/tracking/games/users/alice/compare', params={'status': 'completed'})).json()
         self.assertEqual([row['id'] for row in shared['results']], [g1_id])
         self.assertEqual(shared['results'][0]['status'], 'completed')
         self.assertEqual(shared['results'][0]['score'], 10.0)
@@ -110,7 +110,7 @@ class ProfileCompareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shared['status_counts'], {'completed': 1})
         self.assertEqual(shared['group_counts'], {'completed': 1})
 
-        full = (await self.client.get('/games/users/alice/compare', params={'show_all': 'true'})).json()
+        full = (await self.client.get('/tracking/games/users/alice/compare', params={'show_all': 'true'})).json()
         self.assertEqual({row['id'] for row in full['results']}, {g1_id, g2_id})
         self.assertEqual(full['status_counts'], {'completed': 1, 'playing': 1})
 
