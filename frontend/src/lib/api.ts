@@ -72,6 +72,25 @@ export interface CastMember {
   profile_path: string | null;
 }
 
+export interface AdminPipelineJob {
+  id: string;
+  name: string;
+  description: string;
+  schedule: string;
+  last_run_at: string | null;
+  status: string;
+  last_duration_ms: number | null;
+  category: string;
+  details?: Record<string, unknown>;
+}
+
+export interface AdminPipelineSnapshot {
+  schema_version: number;
+  checked_at: string;
+  jobs: AdminPipelineJob[];
+  summary: { total: number; failed: number; degraded: number; database_maintenance?: Record<string, unknown> };
+}
+
 export interface ProductionCompany {
   id: number;
   name: string;
@@ -868,6 +887,8 @@ export const api = {
       get<AdminUser[]>("/admin/users", undefined, token),
     getHealth: (token: string) =>
       get<AdminHealthSnapshot>("/admin/health", undefined, token),
+    getPipelines: (token: string) =>
+      get<AdminPipelineSnapshot>("/admin/pipelines", undefined, token),
     getPendingCount: (token: string) =>
       get<{ pending: number }>("/admin/requests/pending-count", undefined, token),
     getRequests: (token: string) =>

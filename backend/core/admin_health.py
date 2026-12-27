@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from check_migrations import migration_heads
 from core import data_health
+from core.pipelines import build_pipeline_snapshot
 from core.config import settings
 from models.sync import SyncJob, SyncStatus
 
@@ -160,6 +161,25 @@ async def build_health_snapshot(db: AsyncSession, request: Any | None = None) ->
         checks.append(_check("runtime", "unknown", summary="Runtime diagnostics could not be read", details={"error": type(error).__name__}))
 
     checks.append(await _sync_jobs_check(db))
+    try:
+        pipelines = await build_pipeline_snapshot(db)
+        summary = pipelines["summary"]
+        pipeline_status = "critical" if summary["failed"] else "degraded" if summary["degraded"] else "healthy"
+        checks.append(_check(
+            "pipelines",
+            pipeline_status,
+            summary="Automatic jobs are operating" if pipeline_status == "healthy" else "Automatic jobs need operator attention",
+            details={"total": summary["total"], "failed": summary["failed"], "degraded": summary["degraded"]},
+        ))
+        maintenance = summary["database_maintenance"]
+        checks.append(_check(
+            "database_maintenance",
+            maintenance.get("status", "unknown"),
+            summary="Autovacuum and autoanalyze are within the bloat threshold" if maintenance.get("status") == "healthy" else "Database maintenance needs review",
+            details={"worst_dead_ratio": maintenance.get("worst_dead_ratio", 0), "tables": maintenance.get("tables", [])[:5]},
+        ))
+    except Exception as error:
+        checks.append(_check("pipelines", "unknown", summary="Automatic job diagnostics could not be generated", details={"error": type(error).__name__}))
     checks.append(_disk_check())
     revision = _safe_revision()
     checks.append(_check("deployment", "healthy" if revision["source"] != "unknown" else "unknown", summary="Application revision is identified" if revision["source"] != "unknown" else "Application revision is not identified", details={"revision": revision["value"], "source": revision["source"]}))

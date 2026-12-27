@@ -35,6 +35,7 @@ from models.users import User
 from routers import (
     admin,
     admin_health,
+    admin_pipelines,
     admin_data_health,
     auth,
     bingebase,
@@ -307,6 +308,7 @@ def create_app(*, role: ApiRole | str = ApiRole.PRIMARY) -> FastAPI:
     app.include_router(comments.router, prefix="/comments", tags=["comments"])
     app.include_router(admin.router, prefix="/admin", tags=["admin"])
     app.include_router(admin_health.router)
+    app.include_router(admin_pipelines.router)
     app.include_router(admin_data_health.router)
     app.include_router(export.router, prefix="/export", tags=["export"])
     app.include_router(yamtrack.router, prefix="/yamtrack", tags=["yamtrack"])
