@@ -222,6 +222,7 @@ class Preview:
                 "@DB_POOL_SIZE@": "16" if is_beta else "4",
                 "@DB_POOL_OVERFLOW@": "8" if is_beta else "2",
                 "@API_READ_WORKERS@": "2" if is_beta else "0",
+                "@RAM_BUDGET_MB@": "512" if is_beta else "0",
                 "@APP_VERSION@": app_version,
                 "@FRONTEND_COMMAND@": (
                     "/usr/bin/node scripts/serve.mjs" if is_beta else
