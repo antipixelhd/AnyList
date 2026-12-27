@@ -1,0 +1,45 @@
+---
+import TrackerSettings from '../../layouts/TrackerSettings.astro';
+import LocalDateTime from '../../components/LocalDateTime.astro';
+import { api, type AdminPipelineJob } from '../../lib/api';
+
+const { token, user } = Astro.locals;
+if (!user?.is_admin) return Astro.redirect('/', 302);
+Astro.response.headers.set('Cache-Control', 'no-store');
+const snapshot = await api.admin.getPipelines(token!);
+const statusLabel = (status: string) => status === 'healthy' ? 'Healthy' : status === 'failed' ? 'Failed' : status === 'degraded' ? 'Degraded' : status === 'deferred' ? 'Deferred' : status === 'idle' ? 'Idle' : 'Unavailable';
+const statusClass = (status: string) => `pipeline-status is-${status}`;
+const formatDuration = (value: number | null) => value === null ? '—' : `${value.toLocaleString()} ms`;
+---
+
+<TrackerSettings title="Automatic jobs">
+  <div class="pipelines-page">
+    <header class="pipelines-header">
+      <div><p class="pipelines-kicker">Operator view</p><h3>Automatic jobs</h3><p class="pipelines-intro">A read-only view of scheduled work, external mirror timers, and PostgreSQL maintenance.</p></div>
+      <a href="/api/proxy/admin/pipelines" target="_blank" rel="noopener" class="pipelines-json">Open JSON ↗</a>
+    </header>
+    <div class="pipelines-summary"><strong>{snapshot.summary.total}</strong><span>Jobs tracked</span><strong class:list={{ attention: snapshot.summary.failed > 0 }}>{snapshot.summary.failed}</strong><span>Failed</span><strong class:list={{ attention: snapshot.summary.degraded > 0 }}>{snapshot.summary.degraded}</strong><span>Needs review</span></div>
+    <section class="pipeline-list" aria-labelledby="pipeline-list-title">
+      <div class="pipeline-list-heading"><h4 id="pipeline-list-title">Schedules and recent runs</h4><span>Checked <LocalDateTime value={snapshot.checked_at} style="time" /></span></div>
+      {snapshot.jobs.map((job: AdminPipelineJob) => <article class="pipeline-row">
+        <div class="pipeline-main"><div class={statusClass(job.status)}><span aria-hidden="true"></span>{statusLabel(job.status)}</div><div><h5>{job.name}</h5><p>{job.description}</p></div></div>
+        <dl class="pipeline-meta"><div><dt>Schedule</dt><dd>{job.schedule}</dd></div><div><dt>Last run</dt><dd>{job.last_run_at ? <LocalDateTime value={job.last_run_at} /> : 'No recorded run'}</dd></div><div><dt>Duration</dt><dd>{formatDuration(job.last_duration_ms)}</dd></div></dl>
+      </article>)}
+    </section>
+  </div>
+</TrackerSettings>
+
+<style>
+  .pipelines-page { max-width:1080px; color:var(--text-primary,#edf5ff); }
+  .pipelines-header { display:flex; justify-content:space-between; gap:24px; align-items:flex-start; margin-bottom:28px; }
+  .pipelines-kicker { color:var(--blue,#5bb8ff); font-size:.72rem; font-weight:700; letter-spacing:.12em; text-transform:uppercase; margin:0 0 8px; }
+  .pipelines-header h3 { font-size:clamp(1.45rem,3vw,2rem); letter-spacing:-.03em; margin:0; }
+  .pipelines-intro { color:var(--text-muted,#9aadc0); margin:8px 0 0; max-width:60ch; }
+  .pipelines-json { color:var(--blue,#5bb8ff); font-size:.82rem; white-space:nowrap; }
+  .pipelines-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1px; background:var(--border,#334557); border-radius:12px; overflow:hidden; margin-bottom:20px; }
+  .pipelines-summary strong,.pipelines-summary span { background:var(--bg-secondary,#192b3e); padding:15px 18px; }.pipelines-summary strong { font-size:1.4rem; color:#86efac; grid-row:1; }.pipelines-summary strong.attention { color:#fcd34d; }.pipelines-summary span { color:var(--text-muted,#9aadc0); font-size:.75rem; grid-row:2; padding-top:0; }
+  .pipeline-list { background:var(--bg-secondary,#192b3e); border:1px solid var(--border,#334557); border-radius:12px; overflow:hidden; }.pipeline-list-heading { display:flex; justify-content:space-between; gap:12px; align-items:baseline; padding:19px 20px 14px; }.pipeline-list-heading h4 { margin:0; font-size:1.05rem; }.pipeline-list-heading span { color:var(--text-muted,#9aadc0); font-size:.75rem; }
+  .pipeline-row { padding:17px 20px; border-top:1px solid var(--border,#334557); }.pipeline-main { display:flex; gap:12px; align-items:flex-start; }.pipeline-main h5 { margin:0; font-size:.92rem; }.pipeline-main p { color:var(--text-muted,#9aadc0); margin:4px 0 0; font-size:.78rem; }.pipeline-status { min-width:78px; display:inline-flex; align-items:center; gap:6px; color:#86efac; font-size:.68rem; font-weight:700; letter-spacing:.05em; text-transform:uppercase; }.pipeline-status span { width:7px; height:7px; border-radius:50%; background:currentColor; }.pipeline-status.is-failed { color:#fca5a5; }.pipeline-status.is-degraded,.pipeline-status.is-deferred { color:#fcd34d; }.pipeline-status.is-idle,.pipeline-status.is-unknown { color:#a1a1aa; }
+  .pipeline-meta { display:grid; grid-template-columns:1.2fr 1fr .6fr; gap:14px; margin:14px 0 0 90px; }.pipeline-meta div { min-width:0; }.pipeline-meta dt { color:var(--text-muted,#9aadc0); font-size:.68rem; text-transform:uppercase; letter-spacing:.05em; }.pipeline-meta dd { margin:4px 0 0; font-size:.78rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  @media (max-width:700px) { .pipelines-header { flex-direction:column; }.pipelines-summary { grid-template-columns:repeat(3,1fr); }.pipeline-main { flex-direction:column; gap:6px; }.pipeline-meta { margin-left:0; grid-template-columns:1fr 1fr; }.pipeline-meta div:last-child { grid-column:1/-1; } }
+</style>
