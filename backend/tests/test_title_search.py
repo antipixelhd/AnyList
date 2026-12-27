@@ -222,15 +222,20 @@ class QuickLocalFallbackTests(unittest.IsolatedAsyncioTestCase):
             rollback=AsyncMock(),
         )
         from core import local_search_ram
+        entity = SimpleNamespace(
+            id=42, kind='series', name='Tenet Stories', image_url=None,
+            attributes={'popularity': 40, 'vote_count': 500},
+        )
         with patch.object(local_search_ram, 'make_key', return_value=None), \
              patch('core.title_search_index.cts_available', AsyncMock(return_value=True)), \
              patch('core.title_search_index.fetch_quick_titles_cts',
-                   AsyncMock(side_effect=SQLAlchemyError('stale projection'))):
+                   AsyncMock(side_effect=SQLAlchemyError('stale projection'))), \
+             patch('core.title_search_index.fetch_screen_candidates_fast',
+                   AsyncMock(return_value=([(entity, {'tmdb.series': '4242'})], False))):
             rows = await quick_local.title_candidates(db, 'Tenet', ('series',))
 
         self.assertEqual([item.name for item in rows], ['Tenet Stories'])
         db.rollback.assert_awaited_once()
-        db.execute.assert_awaited_once()
 
 
 if __name__ == '__main__':

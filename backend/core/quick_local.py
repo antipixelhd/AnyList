@@ -132,7 +132,7 @@ async def game_cards(db, term, rows, hide):
 async def title_candidates(db, term, kinds, *, typo_only=False):
     """Share prefix, exact, acronym and token-checked typo retrieval across both search surfaces."""
     from core import local_search_ram, ram_warmer
-    from core.title_search_index import cts_available, fetch_quick_titles_cts
+    from core.title_search_index import cts_available, fetch_quick_titles_cts, fetch_screen_candidates_fast
 
     cache_key = local_search_ram.make_key(
         db, 'quick_titles', (term or '').strip().casefold(), tuple(kinds), bool(typo_only),
@@ -146,6 +146,25 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
 
     global _cts_fallback_until
     use_cts = await cts_available(db) and time.monotonic() >= _cts_fallback_until
+    screen_kinds = tuple(kind for kind in kinds if kind in ('movie', 'series'))
+
+    async def entity_lookup(value):
+        if screen_kinds:
+            compact_rows, _ = await fetch_screen_candidates_fast(
+                db, value, list(screen_kinds), branch_limit=12, sql_filters={}
+            )
+            rows = []
+            for entity, ids in compact_rows:
+                native = ids.get(f'tmdb.{entity.kind}', '')
+                rows.append(SimpleNamespace(
+                    id=entity.id, kind=entity.kind, name=entity.name,
+                    image_url=entity.image_url, attributes=entity.attributes,
+                    native=native,
+                ))
+            return rows
+        value, upper = prefix_bounds(value)
+        return (await db.execute(title_query(kinds, min(5, len(value))),
+                                 {'term': value, 'upper': upper})).all()
 
     async def lookup(value):
         global _cts_fallback_until
@@ -162,9 +181,7 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
                 await db.rollback()
                 use_cts = False
                 _cts_fallback_until = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
-        value, upper = prefix_bounds(value)
-        return (await db.execute(title_query(kinds, min(5, len(value))),
-                                 {'term': value, 'upper': upper})).all()
+        return await entity_lookup(value)
 
     rows = [] if typo_only else await lookup(term)
     # Prefix indexes cannot reach a leading article or another numeral spelling.
@@ -182,9 +199,7 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
                 await db.rollback()
                 use_cts = False
                 _cts_fallback_until = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
-                value, upper = prefix_bounds(term)
-                rows = (await db.execute(title_query(kinds, min(5, len(value))),
-                                         {'term': value, 'upper': upper})).all()
+                rows = await entity_lookup(term)
         else:
             rows = (await db.execute(title_query(kinds, 5, equivalents=True),
                                      {'names': sorted(names)})).all()
