@@ -93,6 +93,7 @@ test.py
 
 # --- Planning files ---
 docs/*
+!docs/FUTURE-ROADMAP.md
 !docs/media-provider-testing.md
 !docs/games-implementation-checklists/
 docs/tvdb-first-class-plan.md
