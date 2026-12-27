@@ -1,0 +1,37 @@
+﻿# /etc/systemd/system/anylist-mirror-imdb-generation.service
+[Unit]
+Description=Compare completed beta game references and reconcile changed IMDb titles
+After=postgresql.service
+[Service]
+Type=oneshot
+User=anylist-beta
+Group=anylist-beta
+EnvironmentFile=/etc/anylist-preview/beta.env
+Environment=PYTHONPATH=/opt/anylist-local-igdb-v1:/srv/anylist-preview/beta/checkout/backend DATABASE_POOL_SIZE=2 DATABASE_POOL_OVERFLOW=0
+WorkingDirectory=/srv/anylist-preview/beta/checkout/backend
+ExecStart=/srv/anylist-preview/beta/.venv/bin/python -B -u /opt/anylist-imdb-generation-v2/generation.py --direction imdb --reserved --apply
+Nice=15
+UMask=0077
+MemoryMax=5G
+CPUQuota=75%
+TimeoutStartSec=1100
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+IPAddressDeny=any
+IPAddressAllow=localhost
+ReadWritePaths=/var/lib/anylist-imdb-generation
+ReadWritePaths=-/var/lib/anylist-igdb-inbox/receipts.db-shm
+
+# /etc/systemd/system/anylist-mirror-imdb-generation.service.d/inbox.conf
+[Unit]
+Requires=anylist-igdb-inbox.service
+After=anylist-igdb-inbox.service
+
+[Service]
+# The receiver owns the WAL sidecars. Do not bind a rotating -shm inode.
+ReadWritePaths=
+ReadWritePaths=/var/lib/anylist-imdb-generation
+InaccessiblePaths=/var/lib/anylist-igdb-inbox/secret
+

@@ -1,0 +1,7 @@
+﻿# No credentials, data dumps, databases, logs, or generated state belong here.
+*.sqlite3
+*.db
+*.json
+*.log
+.env*
+__pycache__/

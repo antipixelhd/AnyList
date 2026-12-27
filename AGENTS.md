@@ -1,4 +1,4 @@
-# Working rules
+﻿# Working rules
 
 Commit changes for completed features, tests, verifications etc, leave specific smaller edits requested by the user open until the user confirms them. Always commit bug fixes.
 Push any commits
@@ -8,7 +8,10 @@ Push any commits
 - `main` deploys the public production site at anylist.win using the production build.
 - `beta` is the persistent staging site. It builds the frontend for production and serves compressed responses so interaction and loading tests resemble main. Do work on beta and push to beta unless the user directs otherwise.
 - `development-1` and `development-2` are optional isolated development slots. They use Astro development mode for automatic reloads and source debugging, with disposable databases copied from beta.
-- Local `npm run dev` supports active editing. Use `npm run build` followed by `node scripts/serve.mjs` for production-like frontend verification.
+- Local 
+pm run dev` supports active editing. Use 
+pm run build` followed by 
+ode scripts/serve.mjs` for production-like frontend verification.
 
 Pushing to `beta` automatically deploys and runs Alembic migrations (`alembic upgrade heads` via `.github/workflows/preview-deploy.yml` and `ops/preview/controller.py`, with an automatic pre-migration `pg_dump` snapshot). Only standalone data backfill scripts outside Alembic need to be run manually on `beta` after deploy (unless dry-run/read-only or an unmerged feature-branch-only task was requested). Leave `main` (production) untouched unless explicitly requested.
 
@@ -30,7 +33,7 @@ Dont use outlines/borders for a selection/focus state
 For mobile/touch do not use a square/rectangular click feedback for buttons
 
 - Audit all stylesheets and CSS cascade order when mounting a component on a different route. Route-scoped CSS (such as `game-list.css` or `app-bar.css`) may be absent or load after `tracker-settings.css` in `tracker.css`, causing missing rules (e.g., mobile-only labels leaking on desktop) or specificity overrides.
-- Visually verify UI changes on the real route with the real layout and full stylesheet bundle—never on a stripped-down `/dev` stub that omits `TrackerSettings`, `BaseLayout`, `AppBar`, or body classes. For authenticated routes where local login is unavailable, use signed-in beta browser checks instead of a synthetic standalone page.
+- Visually verify UI changes on the real route with the real layout and full stylesheet bundleâ€”never on a stripped-down `/dev` stub that omits `TrackerSettings`, `BaseLayout`, `AppBar`, or body classes. For authenticated routes where local login is unavailable, use signed-in beta browser checks instead of a synthetic standalone page.
 - Inspect rendered screenshots critically at desktop and mobile widths for text overflow, zero-gap nav items, overlapping cells, unintended indents, or broken placeholders before declaring done.
 
 ## Architecture direction
@@ -74,7 +77,8 @@ Optional references:
 ## Frontend verification
 
 For frontend behavior, layout, navigation, loading, accessibility, or performance-sensitive changes, use the repeatable real-route runner described in `.agents/skills/frontend-verification/SKILL.md`.
-Run `node scripts/verify_frontend.mjs --dry-run --family <family>` while planning. For an authenticated route, use an isolated signed-in `agent-browser` session and pass its CDP file to the runner. Do not create a one-off browser harness or commit the generated `.venv` reports and screenshots.
+Run 
+ode scripts/verify_frontend.mjs --dry-run --family <family>` while planning. For an authenticated route, use an isolated signed-in `agent-browser` session and pass its CDP file to the runner. Do not create a one-off browser harness or commit the generated `.venv` reports and screenshots.
 
 ## Operator health
 
@@ -83,6 +87,9 @@ operator snapshot. It returns a versioned report with an overall `healthy`,
 `degraded`, or `critical` state plus bounded database, migration, data-health,
 runtime, sync-job, disk, and deployment checks. Use it when diagnosing a
 change or verifying a deployment. The human view is `/admin/health`.
+
+## VPS mirror code
+- Tracked VPS mirror implementations, systemd templates, tests, and deployment notes live in [ops/vps-mirrors/](ops/vps-mirrors/). Keep secrets, provider data, databases, and runtime artifacts on the VPS only.
 
 ## VPS access
 - Can be found in the local .env variable if needed
@@ -100,7 +107,8 @@ Keep `.env.providers` and `.cloud-runtime` out of Git and logs;
 server metadata keys are private environment defaults, not database seed data.
 
 Use existing neighbouring tests as the primary guide: backend tests use Python
-`unittest`, including `IsolatedAsyncioTestCase`; frontend tests use `node:test`.
+`unittest`, including `IsolatedAsyncioTestCase`; frontend tests use 
+ode:test`.
 
 ## Images
 
@@ -111,3 +119,4 @@ Use existing neighbouring tests as the primary guide: backend tests use Python
 - Show one small artwork preview quickly. Load extra gallery images only when needed.
 - Reveal the right image when it is ready. Never flash the previous entry's background.
 - Check real requests and repeat entry switches before calling image work done.
+
