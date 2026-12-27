@@ -8,7 +8,7 @@ os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost/
 
 import httpx
 from fastapi import FastAPI
-from jose import jwt
+import jwt
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import MetaData
 from sqlalchemy import select

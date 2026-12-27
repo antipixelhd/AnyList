@@ -1,7 +1,7 @@
 from typing import Optional
 from fastapi import Depends, Header, HTTPException, Query, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import jwt, JWTError
+import jwt
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
@@ -98,7 +98,7 @@ def strict_session_claims(token: str) -> tuple[int, int]:
         if type(version) is not int or not -(2**31) <= version < 2**31:
             raise credentials_exception
         return user_id, version
-    except (JWTError, TypeError, ValueError):
+    except (jwt.InvalidTokenError, TypeError, ValueError):
         raise credentials_exception
 
 
@@ -142,7 +142,7 @@ async def get_optional_user(
         if user_id_val is None:
             return None
         user_id = int(user_id_val)
-    except (JWTError, ValueError, TypeError):
+    except (jwt.InvalidTokenError, ValueError, TypeError):
         return None
 
     query = select(User).where(User.id == user_id).options(joinedload(User.profile))
@@ -182,7 +182,7 @@ async def get_tracking_write_user(
         user_id = int(payload.get("sub"))
     except HTTPException:
         raise
-    except (JWTError, TypeError, ValueError):
+    except (jwt.InvalidTokenError, TypeError, ValueError):
         raise credentials_exception
 
     result = await db.execute(select(User).where(User.id == user_id).options(joinedload(User.profile)))

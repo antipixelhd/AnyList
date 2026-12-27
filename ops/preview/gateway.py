@@ -4,13 +4,22 @@ import subprocess
 import sys
 import uuid
 import re
+import json
 
 sys.path.insert(0, "/opt/anylist-preview")
 from controller import load_slots, validate
 
 
 def main():
-    args = sys.argv[1:]
+    if sys.argv[1:]:
+        raise ValueError("Gateway arguments must be provided through stdin")
+    try:
+        args = json.loads(sys.stdin.read(8192))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ValueError("Invalid gateway request")
+    if (not isinstance(args, list) or not args or
+            not all(isinstance(arg, str) and len(arg) <= 4096 for arg in args)):
+        raise ValueError("Invalid gateway request")
     production = len(args) == 2 and args[0] == "production-deploy" and re.fullmatch(r"[0-9a-f]{40}", args[1])
     if len(args) not in (2, 4):
         raise ValueError("Invalid argument count")

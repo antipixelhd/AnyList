@@ -129,8 +129,15 @@ jobs:
       - name: Notify ntfy
         env:
           SHA: ${{ github.sha }}
+          NTFY_URL: ${{ secrets.ANYLIST_NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.ANYLIST_NTFY_TOKEN }}
         run: |
+          [ -n "$NTFY_URL" ] || exit 0
+          case "$NTFY_URL" in https://*) ;; *) exit 0 ;; esac
+          auth=()
+          [ -n "$NTFY_TOKEN" ] && auth=(-H "Authorization: Bearer $NTFY_TOKEN")
           curl --fail --silent --show-error --max-time 10 --retry 2 \
+            "${auth[@]}" \
             -H 'Title: AnyList deployment failed' -H 'Tags: warning' -H 'Priority: high' \
             --data-binary "Production AnyList image build ${SHA:0:12} failed. The VPS deployment was not started." \
-            https://ntfy.sh/anylist-deployment-1111 >/dev/null
+            "$NTFY_URL" >/dev/null
