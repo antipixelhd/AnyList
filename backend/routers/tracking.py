@@ -1876,7 +1876,8 @@ async def catalog(q: str = "", media_type: Literal["movie", "series"] = "movie",
     try:
         result = await browse_page(db, viewer, page=1, source='' if term else 'local', **filters)
     except Exception as error:
-        raise HTTPException(500, f"search diagnostic: {type(error).__name__}: {error}") from error
+        import traceback
+        raise HTTPException(500, traceback.format_exc()) from error
     if scan_empty and term:
         from core.browse_cursor import decode_search_cursor
         # Empty early provider pages are not proof of an empty curated search.
