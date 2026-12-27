@@ -40,7 +40,7 @@ Apply the [shared delivery rules](1.1-routes.md#delivery-for-page-milestones) ac
 
 ## 3.5 Post-cutover provider budgets
 
-3.5.1 After main and beta are fully local and offline reads, parity, freshness and recovery have been proven, measure the remaining TMDB and TheTVDB traffic from the updater, repair jobs, development slots and any authorized fallbacks. Compare peak starts, throttling and queue age with the operational cost of linking deployments. Decide then whether a shared limiter is warranted. Keep [independent TMDB and TheTVDB pacing](3.1-ingestion.md#provider-request-budgets) during the migration.
+> **Deferred:** Moved to [docs/FUTURE-ROADMAP.md](../FUTURE-ROADMAP.md#1-beta--main-environment-bridge-planning-only--deferred-from-read-model-35) as a separate planning-only initiative for a `beta` ↔ `main` environment bridge covering cross-environment provider rate limits and shared diagnostic telemetry. Keep [independent TMDB and TheTVDB pacing](3.1-ingestion.md#provider-request-budgets) until that bridge is designed and approved.
 
 ## 5.1 Background artwork acquisition and caching
 
