@@ -1873,10 +1873,7 @@ async def catalog(q: str = "", media_type: Literal["movie", "series"] = "movie",
         sort='popular' if term else 'title', audience_curation=not unfiltered,
         **({'min_runtime': 0, 'excluded_genres': []} if unfiltered else await result_filters(db, viewer)),
         **screen_thresholds('search', unfiltered=unfiltered or broaden))
-    try:
-        result = await browse_page(db, viewer, page=1, source='' if term else 'local', **filters)
-    except Exception as error:
-        raise HTTPException(500, f"search diagnostic: {type(error).__name__}: {error}") from error
+    result = await browse_page(db, viewer, page=1, source='' if term else 'local', **filters)
     if scan_empty and term:
         from core.browse_cursor import decode_search_cursor
         # Empty early provider pages are not proof of an empty curated search.

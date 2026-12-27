@@ -263,7 +263,7 @@ async def fetch_screen_candidates_fast(
 
     acr_key = acronym_index_query_key(q_clean)
     if acr_key and await cts_extended_available(db):
-        params["acr_key"] = "{" + acr_key + "}"
+        params["acr_key"] = [acr_key]
         for k in kinds:
             k_lit = "'movie'" if k == "movie" else "'series'"
             branches.append(
@@ -354,7 +354,7 @@ async def fetch_game_text_fast(
 
     acr_key = acronym_index_query_key(q_clean)
     if acr_key and not is_broader and await cts_extended_available(db):
-        params["acr_key"] = "{" + acr_key + "}"
+        params["acr_key"] = [acr_key]
         branches.append(
             f"(SELECT 10 AS _b, {cols} FROM catalogue_title_search "
             f"WHERE kind = 'game' AND igdb_id IS NOT NULL AND acronyms @> CAST(:acr_key AS text[]) "
