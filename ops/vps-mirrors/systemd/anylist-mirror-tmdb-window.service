@@ -9,6 +9,10 @@ WorkingDirectory=/home/ubuntu/.local/share/anylist-mirror/3.2.1-tmdb-refresh-v3
 ExecStart=/usr/bin/python3 -B -u update.py
 UMask=0077
 Nice=15
+IOSchedulingClass=idle
+Slice=anylist-mirrors.slice
+MemoryMax=768M
+CPUQuota=50%
 TimeoutStartSec=490
 PrivateTmp=true
 
