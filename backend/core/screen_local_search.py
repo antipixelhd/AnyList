@@ -635,7 +635,10 @@ async def _ranked_screen_catalogue(
                 saturated = saturated or fallback_saturated
 
     results = []
+    from core.quick_search_intent import acronym_query_key, title_acronyms
+
     q_norm = search_normalize(q)
+    q_acr = acronym_query_key(q)
     for entity, ids in candidates:
         attrs = entity.attributes or {}
         if attrs.get('adult') is True or attrs.get('source_active') is False:
@@ -656,6 +659,8 @@ async def _ranked_screen_catalogue(
         if not matches_result_filters(item_meta, entity.kind, min_runtime=min_runtime, excluded_genres=excluded):
             continue
         best_rank = max((search_rank(q_norm, {'name': normalized(n)}) for n in names), default=0)
+        if q_acr and q_acr in title_acronyms(entity.name, tuple(names[1:])):
+            best_rank = max(best_rank, 76.0)
         tmdb_ns = f'tmdb.{entity.kind}'
         tvdb_ns = f'tvdb.{entity.kind}'
         results.append({

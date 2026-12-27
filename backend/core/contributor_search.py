@@ -195,6 +195,8 @@ def merge_game_matches(groups, games):
                 item = known[row['key']]
                 item['name'] = row['name']
                 item['roles'] = sorted(set(item.get('roles', ())) | set(row['roles']), key=lambda label:(role_order(label),label))[:2]
+                item['_screen_works'] = item.get('_screen_works', item.get('_works', 0))
+                item['_game_works'] = item.get('_game_works', 0) + row.get('_game_works', row['_works'])
                 item['_works'] = item.get('_works', 0) + row['_works']
                 item['image'] = (row.get('image') or item.get('image')) if provider_candidate else row.get('image')
                 if '_role_works' in item or '_role_works' in row:
@@ -262,11 +264,24 @@ def ranked_results(groups, term, *, people=False, people_pending=False):
                 label = 'Actor' if role == 'actor' else next(
                     (row['roles'][0] for section, row in matches if section == role and row['roles']), None)
             game_only = all(row['url'].endswith('?media_type=game') for _, row in matches)
+            from core.quick_search_intent import score_contributor_item
+            merged_person = {
+                'name': best['name'],
+                '_screen_works': max((row.get('_screen_works', 0 if row['url'].endswith('?media_type=game') else row.get('_works', 0)) for _, row in matches), default=0),
+                '_game_works': max((row.get('_game_works', row.get('_works', 0) if row['url'].endswith('?media_type=game') else 0) for _, row in matches), default=0),
+                '_reach': max((row.get('_reach', 0) for _, row in matches), default=0),
+                '_votes': max((row.get('_votes', 0) for _, row in matches), default=0),
+                '_popularity': max((row['_popularity'] for _, row in matches if row.get('_popularity') is not None), default=None),
+                '_recognition': max((row['_recognition'] for _, row in matches if row.get('_recognition') is not None), default=None),
+            }
             cards.append({'key': key, 'name': best['name'],
                 'image': next((row['image'] for _, row in matches if row.get('image')), None),
-                'roles': [label] if label else [], 'url': f'/person/{key}' + ('?media_type=game' if game_only else '')})
+                'roles': [label] if label else [], 'url': f'/person/{key}' + ('?media_type=game' if game_only else ''),
+                'intent_score': score_contributor_item(term, merged_person, kind='people')})
         return {'people': cards}
-    return {section: [{key: value for key, value in item.items() if not key.startswith('_')}
+    from core.quick_search_intent import score_contributor_item
+    return {section: [{**{key: value for key, value in item.items() if not key.startswith('_')},
+                       'intent_score': score_contributor_item(term, item, kind='studio' if section == 'studio' else 'people')}
                      for item in sorted(rows, key=lambda item: rank(item, section))[:LIMIT]]
             for section, rows in groups.items()}
 

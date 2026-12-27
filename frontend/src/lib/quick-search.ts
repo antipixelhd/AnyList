@@ -21,7 +21,7 @@ export function mountQuickSearch() {
   if(nextDialog===mountedDialog&&pageListeners&&!pageListeners.signal.aborted)return;
   pageListeners?.abort();
   pageListeners = new AbortController();
-  type MediaSearchResult = { id: number | null; tmdb_id?: number; type: 'movie' | 'series'; title: string; poster?: string | null; year?: string | null; search_rank?:number };
+  type MediaSearchResult = { id: number | null; tmdb_id?: number; type: 'movie' | 'series'; title: string; poster?: string | null; year?: string | null; search_rank?:number; intent_score?:number };
   type SearchResult = MediaSearchResult | GameSearchResult;
   const openButton = document.querySelector<HTMLButtonElement>('[data-quick-search-open]');
   if (!nextDialog || !openButton) return;
@@ -45,7 +45,7 @@ export function mountQuickSearch() {
   const tabButtons=[...dialog.querySelectorAll<HTMLButtonElement>('[data-search-tab-step]')];
   const tabMarkers=[...dialog.querySelectorAll<HTMLElement>('[data-search-tab-marker]')];
   let tabAnimations:Array<ReturnType<typeof animate>>=[];
-  type ContributorResult={key:string;name:string;image?:string|null;roles:string[];url:string};
+  type ContributorResult={key:string;name:string;image?:string|null;roles:string[];url:string;intent_score?:number};
   const closeButton = dialog?.querySelector<HTMLButtonElement>('[data-quick-search-close]');
   const input = dialog?.querySelector<HTMLInputElement>('#quick-search-input');
   if (input) wireSearchWordCapitalization(input, pageListeners.signal);
@@ -257,8 +257,17 @@ export function mountQuickSearch() {
     const animateChange = !wasStale && !reducedMotion.matches;
     const previousTab = activeTab;
     if (mobile.matches) {
-      activeTab = mobileTabs.best(available, kind => kind === 'people' || kind === 'studio'
-        ? contributors[kind][0]?.name : latest[kind][0]?.title) ?? activeTab;
+      activeTab = mobileTabs.best(available, kind => {
+        if (kind === 'people' || kind === 'studio') {
+          const top = contributors[kind][0];
+          return {label: top?.name, intentScore: top?.intent_score, hasResults: !!top, pending: pending.has(kind)};
+        }
+        const top = latest[kind][0];
+        const intentScore = kind === 'all'
+          ? Math.max(top?.intent_score ?? 0, latest.movie[0]?.intent_score ?? 0, latest.series[0]?.intent_score ?? 0) || undefined
+          : top?.intent_score;
+        return {label: top?.title, intentScore, hasResults: !!top, pending: pending.has(kind)};
+      }, pending.size === 0) ?? activeTab;
     }
     updateTabs(available);
     const visible = mobile.matches
@@ -517,22 +526,20 @@ export function mountQuickSearch() {
     timer = window.setTimeout(search, SEARCH_DEBOUNCE_MS);
     previewTimer = window.setTimeout(() => {
       const current = preview = new AbortController();
-      for (const area of ['titles','contributors'] as const) {
-        void searchReader.preview(query, showMoviesSeries(), showGames(), current.signal, area).then(data => {
-          if (!data || current !== preview || current.signal.aborted) return;
-          if (area === 'titles') {
-            latest.movie = unique<MediaSearchResult>(data.movie || []);
-            latest.series = unique<MediaSearchResult>(data.series || []);
-            latest.all = rankCombinedMedia(latest.movie, latest.series);
-            latest.game = unique<GameSearchResult>(data.game || []);
-          } else {
-            contributors = mergeContributorResults(contributors, data);
-          }
-          panelOrder().forEach(kind => pending.add(kind));
-          revealed = true;
-          render();
-        }).catch(() => { /* The complete search handles errors and retries. */ });
-      }
+      // Fetch titles and contributors in one combined local preview round-trip
+      // so all categories arrive together (halving preview traffic and avoiding
+      // mid-flight mobile tab flicker).
+      void searchReader.preview(query, showMoviesSeries(), showGames(), current.signal, 'all').then(data => {
+        if (!data || current !== preview || current.signal.aborted) return;
+        latest.movie = unique<MediaSearchResult>(data.movie || []);
+        latest.series = unique<MediaSearchResult>(data.series || []);
+        latest.all = rankCombinedMedia(latest.movie, latest.series);
+        latest.game = unique<GameSearchResult>(data.game || []);
+        contributors = mergeContributorResults(contributors, data);
+        panelOrder().forEach(kind => pending.add(kind));
+        revealed = true;
+        render();
+      }).catch(() => { /* The complete search handles errors and retries. */ });
     }, PREVIEW_DEBOUNCE_MS);
   },{signal:pageListeners.signal});
   function refreshPolicy() {

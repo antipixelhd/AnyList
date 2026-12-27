@@ -1,4 +1,4 @@
-export type GameSearchResult={id:number|null;igdb_id:number;type:'game';title:string;poster?:string|null;year?:string|null;game_class:string};
+export type GameSearchResult={id:number|null;igdb_id:number;type:'game';title:string;poster?:string|null;year?:string|null;game_class:string;intent_score?:number};
 
 export function gameResultHref(result:GameSearchResult){
   return result.id?`/games/${result.id}`:`/discover-game?id=${result.igdb_id}`;

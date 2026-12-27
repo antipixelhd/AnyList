@@ -273,17 +273,30 @@ def _searchable_names(entity):
 
 
 def _matches_query(q, entity):
+    from core.quick_search_intent import acronym_query_key, title_acronyms
+
     q_norm = normalized(q)
     if not q_norm:
         return True
-    for name in _searchable_names(entity):
+    names = _searchable_names(entity)
+    for name in names:
         if q_norm in normalized(name) or matches_partial(q, name):
             return True
+    acr = acronym_query_key(q)
+    if acr and acr in title_acronyms(entity.name, tuple(names[1:])):
+        return True
     return False
 
 
 def _best_rank(q, entity):
-    return max((rank(q, name) for name in _searchable_names(entity)), default=0)
+    from core.quick_search_intent import acronym_query_key, title_acronyms
+
+    names = _searchable_names(entity)
+    score = max((rank(q, name) for name in names), default=0)
+    acr = acronym_query_key(q)
+    if acr and acr in title_acronyms(entity.name, tuple(names[1:])):
+        score = max(score, 76.0)
+    return score
 
 
 def _is_exact_match(q, entity):
@@ -1132,5 +1145,8 @@ async def local_search(sessions, query, *, page=1, limit=20):
             'release_quarter': card['release_quarter'],
             'game_class': card['game_class'],
             'is_erotic': card['is_erotic'],
+            'rating_count': card.get('rating_count'),
+            'hypes': card.get('hypes'),
+            'total_rating': card.get('total_rating'),
         })
     return results

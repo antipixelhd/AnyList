@@ -18,6 +18,7 @@ from core.game_discovery import mapped_results
 from core.game_local_browse import ranked_preview_cards
 from core.game_search import matches_partial, normalized
 from core.local_contributor_search import local_results, prefix_bounds
+from core.quick_search_intent import score_screen_item
 from core.screen_local_search import _normalize_origin_countries, _normalize_production_countries
 from models.base import MediaType
 
@@ -107,7 +108,8 @@ def screen_cards(term, kind, rows, policy, saved):
         released = item.get('release_date') or item.get('first_air_date') or ''
         visible.append(dict(id=media.id if media else None, tmdb_id=native, type=kind, title=r.name,
                             poster=r.image_url, year=released[:4], release_date=released or None,
-                            search_rank=media_search_rank(term, item, kind)))
+                            search_rank=media_search_rank(term, item, kind),
+                            intent_score=score_screen_item(term, item)))
     return sorted(visible, key=lambda row: (-row['search_rank'], row['tmdb_id']))[:4]
 
 
@@ -116,24 +118,33 @@ async def game_cards(db, term, rows, hide):
         return []
     cards = [dict(external_id=str(card['igdb_id']), name=card['title'], image_url=card['poster'],
                   release_date=card['release_date'], game_class=card['game_class'],
-                  is_erotic=card['is_erotic'])
+                  is_erotic=card['is_erotic'],
+                  rating_count=card.get('rating_count'), hypes=card.get('hypes'),
+                  total_rating=card.get('total_rating'))
              for card in await ranked_preview_cards(db, term, rows)]
-    return (await mapped_results(db, cards, 4, hide))['results']
+    return (await mapped_results(db, cards, 4, hide, query=term))['results']
 
 
 async def title_candidates(db, term, kinds, *, typo_only=False):
-    """Share prefix, exact and token-checked typo retrieval across both search surfaces."""
-    from core import local_search_ram
+    """Share prefix, exact, acronym and token-checked typo retrieval across both search surfaces."""
+    from core import local_search_ram, ram_warmer
+    from core.title_search_index import cts_available, fetch_quick_titles_cts
 
     cache_key = local_search_ram.make_key(
         db, 'quick_titles', (term or '').strip().casefold(), tuple(kinds), bool(typo_only),
     )
     if cache_key is not None:
+        if not typo_only:
+            ram_warmer.record_touch('search_quick', (term or '').strip().casefold())
         cached = local_search_ram.get(cache_key)
         if cached is not None:
             return [SimpleNamespace(**row) for row in cached]
 
+    use_cts = await cts_available(db)
+
     async def lookup(value):
+        if use_cts:
+            return await fetch_quick_titles_cts(db, value, kinds)
         value, upper = prefix_bounds(value)
         return (await db.execute(title_query(kinds, min(5, len(value))),
                                  {'term': value, 'upper': upper})).all()
@@ -144,8 +155,11 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
     if not rows and (alternate := alternate_numerals(term)):
         names = {alternate.lower(), term.lower()}
         names.update('the ' + name for name in tuple(names) if not name.startswith('the '))
-        rows = (await db.execute(title_query(kinds, 5, equivalents=True),
-                                 {'names': sorted(names)})).all()
+        if use_cts:
+            rows = await fetch_quick_titles_cts(db, term, kinds, equivalents=sorted(names))
+        else:
+            rows = (await db.execute(title_query(kinds, 5, equivalents=True),
+                                     {'names': sorted(names)})).all()
     if not rows and len(term) >= 5:
         rows = [r for r in await lookup(term[:3]) if matches_partial(term, r.name)]
     result = [r for r in rows if r.native and r.native.isdecimal() and 0 < int(r.native) <= 2147483647]
@@ -168,29 +182,30 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
 async def suggestions(db, viewer, term, screen, games, area):
     if len(term) < 2 or not (screen or games):
         return {}
-    if area == 'contributors':
-        credits = games and allowed(viewer)
-        if not settings.local_contributor_search_enabled or not (screen or credits):
-            return {}
-        domain = 'all' if screen and credits else 'movies_series' if screen else 'game'
-        names = await local_results(db, viewer, term, 'all', domain, True, preview=True)
-        return names['results'] if names else {}
 
-    kinds = ('movie', 'series') if screen and settings.local_screen_search_enabled else ()
-    if games and settings.local_igdb_available:
-        kinds += ('game',)
-    if not kinds:
-        return {}
-
-    rows = await title_candidates(db, term, kinds)
     results = {}
-    if not rows:
-        return {}
-    policy, saved, hide = await visibility(db, viewer, rows)
-    for kind in kinds:
-        candidates = [r for r in rows if r.kind == kind]
-        if kind == 'game':
-            results[kind] = await game_cards(db, term, candidates, hide)
-        else:
-            results[kind] = screen_cards(term, kind, candidates, policy, saved)
+
+    if area in ('titles', 'all'):
+        kinds = ('movie', 'series') if screen and settings.local_screen_search_enabled else ()
+        if games and settings.local_igdb_available:
+            kinds += ('game',)
+        if kinds:
+            rows = await title_candidates(db, term, kinds)
+            if rows:
+                policy, saved, hide = await visibility(db, viewer, rows)
+                for kind in kinds:
+                    candidates = [r for r in rows if r.kind == kind]
+                    if kind == 'game':
+                        results[kind] = await game_cards(db, term, candidates, hide)
+                    else:
+                        results[kind] = screen_cards(term, kind, candidates, policy, saved)
+
+    if area in ('contributors', 'all'):
+        credits = games and allowed(viewer)
+        if settings.local_contributor_search_enabled and (screen or credits):
+            domain = 'all' if screen and credits else 'movies_series' if screen else 'game'
+            names = await local_results(db, viewer, term, 'all', domain, True, preview=True)
+            if names and names.get('results'):
+                results.update(names['results'])
+
     return results

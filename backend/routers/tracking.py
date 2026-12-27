@@ -815,7 +815,7 @@ async def reorder_favorites(body: FavoriteOrderBody, db: AsyncSession = Depends(
 @reader
 async def quick_search_local(db: CategoryDB, viewer: CategoryViewer, response: Response,
                              q: Annotated[str, Query(max_length=100)], screen: bool = True,
-                             games: bool = True, area: Literal['titles','contributors'] = 'titles') -> dict:
+                             games: bool = True, area: Literal['titles', 'contributors', 'all'] = 'titles') -> dict:
     from core.quick_local import suggestions
     response.headers['Cache-Control'] = 'private, no-store'
     return await suggestions(db, viewer, q.strip(), screen, games, area)

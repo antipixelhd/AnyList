@@ -14,13 +14,16 @@ from types import SimpleNamespace
 from sqlalchemy import text
 
 from core.game_search import normalized
+from core.quick_search_intent import acronym_query_key
 
-# Cache availability per (bind_id, search_path) so we check pg_trigger once.
+# Cache availability per (bind_id, search_path) so we check pg_trigger/columns once.
 _CTS_AVAILABLE: dict[tuple[int, str], bool] = {}
+_CTS_EXTENDED: dict[tuple[int, str], bool] = {}
 
 
 def clear_cts_cache() -> None:
     _CTS_AVAILABLE.clear()
+    _CTS_EXTENDED.clear()
 
 
 def _escape_like(term: str) -> str:
@@ -55,6 +58,35 @@ async def cts_available(db) -> bool:
         )
     )
     _CTS_AVAILABLE[cache_key] = present
+    return present
+
+
+async def cts_extended_available(db) -> bool:
+    """True when mt165 columns (`name_norm`, `quick_weight`, `acronyms`) exist on `catalogue_title_search`."""
+    if not await cts_available(db):
+        return False
+    bind_id = id(getattr(db, "bind", None))
+    schema = await db.scalar(text("SELECT current_schema()")) or "public"
+    cache_key = (bind_id, schema)
+    cached = _CTS_EXTENDED.get(cache_key)
+    if cached is not None:
+        return cached
+    present = bool(
+        await db.scalar(
+            text(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = 'catalogue_title_search'
+                      AND column_name = 'acronyms'
+                )
+                """
+            )
+        )
+    )
+    _CTS_EXTENDED[cache_key] = present
     return present
 
 
@@ -229,6 +261,17 @@ async def fetch_screen_candidates_fast(
             f"(SELECT 6 AS _b, {cols} FROM catalogue_title_search WHERE kind = {k_lit} AND {pair_cond_alias} AND {broad_where} ORDER BY rank_weight DESC, entity_id ASC LIMIT :alias_limit)"
         )
 
+    acr_key = acronym_query_key(q_clean)
+    if acr_key and await cts_extended_available(db):
+        params["acr_key"] = [acr_key]
+        for k in kinds:
+            k_lit = "'movie'" if k == "movie" else "'series'"
+            branches.append(
+                f"(SELECT 7 AS _b, {cols} FROM catalogue_title_search "
+                f"WHERE kind = {k_lit} AND acronyms @> CAST(:acr_key AS text[]) AND {exact_where} "
+                f"ORDER BY quick_weight DESC, entity_id ASC LIMIT 30)"
+            )
+
     sql = " UNION ALL ".join(branches)
     rows = (await db.execute(text(sql), params)).all()
 
@@ -242,7 +285,7 @@ async def fetch_screen_candidates_fast(
 
     limits_by_branch = {
         1: exact_limit, 2: exact_limit, 3: exact_limit,
-        4: branch_limit, 5: orig_limit, 6: alias_limit,
+        4: branch_limit, 5: orig_limit, 6: alias_limit, 7: 30,
     }
     saturated = any(cnt >= limits_by_branch[b] for (b, _), cnt in branch_counts.items())
     return list(by_id.values()), saturated
@@ -309,15 +352,135 @@ async def fetch_game_text_fast(
         f"ORDER BY rank_weight DESC, entity_id ASC LIMIT 200)"
     )
 
+    acr_key = acronym_query_key(q_clean)
+    if acr_key and not is_broader and await cts_extended_available(db):
+        params["acr_key"] = [acr_key]
+        branches.append(
+            f"(SELECT 10 AS _b, {cols} FROM catalogue_title_search "
+            f"WHERE kind = 'game' AND igdb_id IS NOT NULL AND acronyms @> CAST(:acr_key AS text[]) "
+            f"ORDER BY quick_weight DESC, entity_id ASC LIMIT 30)"
+        )
+
     sql = " UNION ALL ".join(branches)
     rows = (await db.execute(text(sql), params)).all()
 
     seen: set[int] = set()
     results: list[tuple[SimpleNamespace, str]] = []
-    rows_sorted = sorted(rows, key=lambda r: (r._b, -(r.rank_weight or 0), r.entity_id))
+    rows_sorted = sorted(rows, key=lambda r: (r._b, -(r.rank_weight or 0), -(r.hypes or 0), r.entity_id))
     for row in rows_sorted:
         if row.entity_id in seen:
             continue
         seen.add(row.entity_id)
         results.append(_row_to_game_entity(row))
     return results
+
+
+async def fetch_quick_titles_cts(
+    db,
+    term: str,
+    kinds: tuple[str, ...],
+    *,
+    equivalents: list[str] | None = None,
+) -> list[SimpleNamespace]:
+    """Fast compact quick-search preview directly against `catalogue_title_search`."""
+    from core.local_contributor_search import prefix_bounds
+
+    extended = await cts_extended_available(db)
+    value, upper = prefix_bounds(term)
+    size = min(5, len(value))
+    weight_col = "quick_weight" if extended else "rank_weight"
+    cols = (
+        "entity_id, kind, name, image_url, tmdb_id, igdb_id, rank_weight, "
+        "hypes, vote_count, vote_average, release_date, runtime, game_class, "
+        "adult, source_active, igdb_deleted, mobile_only, card"
+    )
+    params: dict = {"term": value, "upper": upper}
+    branches: list[str] = []
+
+    if equivalents:
+        params["names"] = sorted(equivalents)
+        for kind in kinds:
+            k_lit = "'game'" if kind == "game" else ("'movie'" if kind == "movie" else "'series'")
+            id_cond = "igdb_id IS NOT NULL" if kind == "game" else "tmdb_id IS NOT NULL"
+            branches.append(
+                f"(SELECT {cols} FROM catalogue_title_search "
+                f"WHERE kind = {k_lit} AND {id_cond} AND name_lower = ANY(CAST(:names AS text[])) "
+                f"ORDER BY {weight_col} DESC, entity_id LIMIT 6)"
+            )
+    else:
+        norm_val = normalized(term)
+        for strip_prefix in ("the ", "a ", "an "):
+            if norm_val.startswith(strip_prefix):
+                norm_val = norm_val[len(strip_prefix):]
+                break
+        norm_upper = prefix_bounds(norm_val)[1] if norm_val else upper
+        params["norm_term"] = norm_val
+        params["norm_upper"] = norm_upper
+        acr_key = acronym_query_key(term) if extended else None
+        if acr_key:
+            params["acr_key"] = [acr_key]
+
+        for kind in kinds:
+            k_lit = "'game'" if kind == "game" else ("'movie'" if kind == "movie" else "'series'")
+            id_cond = "igdb_id IS NOT NULL" if kind == "game" else "tmdb_id IS NOT NULL"
+            # Exact lower match
+            branches.append(
+                f"(SELECT {cols} FROM catalogue_title_search "
+                f"WHERE kind = {k_lit} AND {id_cond} AND name_lower = :term "
+                f"ORDER BY {weight_col} DESC, entity_id LIMIT 2)"
+            )
+            # Prefix lower match (uses ix_cts_quick_2/3/4 or ix_cts_name_lower_pattern)
+            if extended and size <= 4:
+                pred = f"left(name_lower, {size}) = :term"
+            else:
+                pred = "name_lower ~>=~ :term AND name_lower ~<~ :upper"
+            branches.append(
+                f"(SELECT {cols} FROM catalogue_title_search "
+                f"WHERE kind = {k_lit} AND {id_cond} AND {pred} "
+                f"ORDER BY {weight_col} DESC, entity_id LIMIT 6)"
+            )
+            # Article-stripped normalized prefix match ("matrix" -> "The Matrix", "witcher" -> "The Witcher 3")
+            if extended and norm_val and len(norm_val) >= 3:
+                norm_pred = (
+                    "left(name_norm, 3) = :norm_term"
+                    if len(norm_val) == 3
+                    else "name_norm ~>=~ :norm_term AND name_norm ~<~ :norm_upper"
+                )
+                branches.append(
+                    f"(SELECT {cols} FROM catalogue_title_search "
+                    f"WHERE kind = {k_lit} AND {id_cond} AND {norm_pred} "
+                    f"ORDER BY {weight_col} DESC, entity_id LIMIT 6)"
+                )
+            # Safe acronym lookup ("gta 6", "rdr2", "bg3", "tlou", "lotr", "got", "ff7")
+            if acr_key:
+                branches.append(
+                    f"(SELECT {cols} FROM catalogue_title_search "
+                    f"WHERE kind = {k_lit} AND {id_cond} AND acronyms @> CAST(:acr_key AS text[]) "
+                    f"ORDER BY {weight_col} DESC, entity_id LIMIT 6)"
+                )
+
+    if not branches:
+        return []
+    rows = (await db.execute(text(" UNION ALL ".join(branches)), params)).all()
+    seen: set[int] = set()
+    out: list[SimpleNamespace] = []
+    for row in rows:
+        if row.entity_id in seen:
+            continue
+        seen.add(row.entity_id)
+        if row.kind == "game":
+            entity, native = _row_to_game_entity(row)
+        else:
+            entity, ids = _row_to_screen_entity(row)
+            native = ids.get(f"tmdb.{row.kind}", "")
+        out.append(
+            SimpleNamespace(
+                id=entity.id,
+                kind=entity.kind,
+                name=entity.name,
+                image_url=entity.image_url,
+                attributes=entity.attributes,
+                native=native,
+            )
+        )
+    return out

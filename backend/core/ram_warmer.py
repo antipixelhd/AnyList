@@ -38,16 +38,38 @@ _BATCH_YIELD_SECONDS = 0.05
 
 # Data-driven 3-tier priority order for PostgreSQL buffer prewarming (derived
 # from live pg_stat_user_indexes / pg_stat_user_tables scan frequency vs size):
-#   Tier 1 (~115 MB): Per-kind title search GINs, read-model metadata/triggers,
-#     legacy media table, contributor witness work table, user stats & tracking.
+#   Tier 1: Compact search projection (`catalogue_title_search` ~45 MB) + ALL of
+#     its active GIN/prefix/exact/acronym indexes, compact contributor search
+#     indexes, read-model metadata/triggers, legacy media table, contributor
+#     witness work table, user stats & tracking. Kept AHEAD of large Tier 2
+#     B-trees so modest `shared_buffers` configs always pin the full search index!
 #   Tier 2 (~535 MB): Highest-scan B-trees (catalogue_entities_pkey 14B+ scans,
-#     canonical person index 3.5B+ scans, identity lookup indexes, rank pkey).
-#   Tier 3 (filled as budget allows): Compact title & contributor search heaps.
+#     canonical person index 3.5B+ scans, identity lookup indexes).
+#   Tier 3 (filled as budget allows): Remaining large contributor heaps.
 _PG_PREWARM_PRIORITY: tuple[str, ...] = (
-    # Tier 1: ultra-high-leverage compact indexes & core tables
+    # Tier 1: compact title & contributor search projection + core indexes
     "ix_cts_movie_pairs",
     "ix_cts_series_pairs",
     "ix_cts_game_pairs",
+    "ix_cts_kind_lower",
+    "ix_cts_quick_2",
+    "ix_cts_quick_3",
+    "ix_cts_quick_4",
+    "ix_cts_quick_norm_3",
+    "ix_cts_name_lower_pattern",
+    "ix_cts_name_norm_pattern",
+    "ix_cts_acronyms",
+    "ix_cts_screen_orig_lower",
+    "ix_cts_screen_orig_pairs",
+    "ix_cts_screen_aliases_pairs",
+    "ix_cts_game_aliases_pairs",
+    "catalogue_title_search",
+    "catalogue_contributor_search_pkey",
+    "ix_name_4_work_count",
+    "ix_name_4_game_work_count",
+    "ix_name_last_work_count",
+    "ix_name_last_game_work_count",
+    "contributor_rank_pkey",
     "read_model_documents_pkey",
     "read_model_documents",
     "read_model_source_revisions_pkey",
@@ -63,14 +85,11 @@ _PG_PREWARM_PRIORITY: tuple[str, ...] = (
     # Tier 2: hottest B-tree indexes by live scan count
     "catalogue_entities_pkey",
     "ix_catalogue_entities_canonical_person_id",
-    "contributor_rank_pkey",
     "game_list_facts",
     "ix_catalogue_identity_entity",
     "ix_catalogue_contributor_root",
-    "catalogue_contributor_search_pkey",
     "uq_catalogue_identity_reference",
-    # Tier 3: large search heaps (prewarmed when shared_buffers has headroom)
-    "catalogue_title_search",
+    # Tier 3: large contributor heaps (prewarmed when shared_buffers has headroom)
     "catalogue_contributor_search",
     "contributor_rank",
 )
@@ -133,11 +152,14 @@ _last_run_status: dict[str, Any] = {
     "last_duration_ms": None,
     "pg_shared_buffers_mb": None,
     "pg_prewarm_budget_mb": None,
+    "pg_prewarm_extension_installed": None,
     "pg_prewarmed_relations": [],
+    "pg_prewarm_skipped_relations": [],
     "pg_prewarmed_mb": 0.0,
     "disk_snapshots_warmed": 0,
     "read_models_warmed": 0,
     "stats_overviews_warmed": 0,
+    "search_terms_warmed": 0,
     "stopped_early_for_budget": False,
 }
 
@@ -183,18 +205,18 @@ def parse_pg_size_mb(raw: str | None) -> int | None:
     return int(val)
 
 
-async def run_pg_prewarm(db) -> tuple[int | None, int, list[dict[str, Any]], float]:
+async def run_pg_prewarm(db) -> tuple[int | None, int, bool, list[dict[str, Any]], list[str], float]:
     """Adaptively prewarm high-value PostgreSQL indexes/tables into shared_buffers."""
     raw_sb = await db.scalar(text("SHOW shared_buffers"))
     shared_buffers_mb = parse_pg_size_mb(raw_sb)
     if not shared_buffers_mb:
-        return None, 0, [], 0.0
+        return None, 0, False, [], [], 0.0
 
     # Never prewarm more than 55% of PostgreSQL shared_buffers (capped at 3 GiB).
     prewarm_budget_mb = min(int(shared_buffers_mb * 0.55), 3072)
-    has_ext = await db.scalar(text("SELECT 1 FROM pg_extension WHERE extname = 'pg_prewarm'"))
+    has_ext = bool(await db.scalar(text("SELECT 1 FROM pg_extension WHERE extname = 'pg_prewarm'")))
     if not has_ext or prewarm_budget_mb < 16:
-        return shared_buffers_mb, prewarm_budget_mb, [], 0.0
+        return shared_buffers_mb, prewarm_budget_mb, has_ext, [], [], 0.0
 
     size_rows = (
         await db.execute(
@@ -213,11 +235,13 @@ async def run_pg_prewarm(db) -> tuple[int | None, int, list[dict[str, Any]], flo
     budget_bytes = prewarm_budget_mb * 1024 * 1024
     used_bytes = 0
     warmed: list[dict[str, Any]] = []
+    skipped: list[str] = []
     for relname in _PG_PREWARM_PRIORITY:
         rel_bytes = sizes.get(relname)
         if not rel_bytes:
             continue
         if used_bytes + rel_bytes > budget_bytes:
+            skipped.append(relname)
             continue
         blocks = await db.scalar(text("SELECT pg_prewarm(CAST(:rel AS regclass), 'buffer')"), {"rel": relname})
         used_bytes += rel_bytes
@@ -228,7 +252,7 @@ async def run_pg_prewarm(db) -> tuple[int | None, int, list[dict[str, Any]], flo
         })
         await asyncio.sleep(0.02)
 
-    return shared_buffers_mb, prewarm_budget_mb, warmed, round(used_bytes / (1024 * 1024), 2)
+    return shared_buffers_mb, prewarm_budget_mb, True, warmed, skipped, round(used_bytes / (1024 * 1024), 2)
 
 
 async def _collect_priority_read_model_keys(db, max_targets: int) -> list[tuple[str, str, str, int]]:
@@ -365,11 +389,14 @@ async def warm_once(factory=AsyncSessionLocal) -> dict[str, Any]:
     started = time.monotonic()
     pg_sb_mb = None
     pg_prewarm_budget = 0
+    pg_prewarm_ext: bool | None = None
     pg_warmed: list[dict[str, Any]] = []
+    pg_skipped: list[str] = []
     pg_warmed_mb = 0.0
     disk_warmed = 0
     docs_warmed = 0
     stats_warmed = 0
+    search_warmed = 0
     stopped_early = False
 
     # Pre-load fresh disk Browse & chronological snapshots into RAM immediately.
@@ -384,7 +411,14 @@ async def warm_once(factory=AsyncSessionLocal) -> dict[str, Any]:
     async with factory() as db:
         if cfg.pg_prewarm_enabled:
             try:
-                pg_sb_mb, pg_prewarm_budget, pg_warmed, pg_warmed_mb = await run_pg_prewarm(db)
+                (
+                    pg_sb_mb,
+                    pg_prewarm_budget,
+                    pg_prewarm_ext,
+                    pg_warmed,
+                    pg_skipped,
+                    pg_warmed_mb,
+                ) = await run_pg_prewarm(db)
             except Exception as err:
                 log.debug("PostgreSQL pg_prewarm skipped (%s)", type(err).__name__)
 
@@ -450,6 +484,33 @@ async def warm_once(factory=AsyncSessionLocal) -> dict[str, Any]:
             except Exception as err:
                 log.debug("Stats overview warm skipped (%s)", type(err).__name__)
 
+        # Keep top recently touched viewer-neutral quick-search terms warm in local_search_ram.
+        if cfg.max_search_warm_terms > 0 and not stopped_early:
+            try:
+                from core import local_search_ram
+                from core.config import settings as app_settings
+                from core.quick_local import title_candidates
+
+                if local_search_ram.enabled(db):
+                    kinds = ()
+                    if app_settings.local_screen_search_enabled:
+                        kinds += ("movie", "series")
+                    if app_settings.local_igdb_available:
+                        kinds += ("game",)
+                    if kinds:
+                        hot_terms = _touches.top("search_quick", cfg.max_search_warm_terms)
+                        for term in hot_terms:
+                            if budget_manager.total_ratio() >= cfg.stop_at_budget_ratio:
+                                stopped_early = True
+                                break
+                            if len(term) < 2:
+                                continue
+                            await title_candidates(db, term, kinds)
+                            search_warmed += 1
+                            await asyncio.sleep(0.01)
+            except Exception as err:
+                log.debug("Hot search term warm skipped (%s)", type(err).__name__)
+
     elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
     _last_run_status.update({
         "runs": int(_last_run_status["runs"]) + 1,
@@ -457,17 +518,21 @@ async def warm_once(factory=AsyncSessionLocal) -> dict[str, Any]:
         "last_duration_ms": elapsed_ms,
         "pg_shared_buffers_mb": pg_sb_mb,
         "pg_prewarm_budget_mb": pg_prewarm_budget,
+        "pg_prewarm_extension_installed": pg_prewarm_ext,
         "pg_prewarmed_relations": pg_warmed,
+        "pg_prewarm_skipped_relations": pg_skipped,
         "pg_prewarmed_mb": pg_warmed_mb,
         "disk_snapshots_warmed": disk_warmed,
         "read_models_warmed": docs_warmed,
         "stats_overviews_warmed": stats_warmed,
+        "search_terms_warmed": search_warmed,
         "stopped_early_for_budget": stopped_early,
     })
     msg = (
         f"ANYLIST_RAM_WARMER completed ms={elapsed_ms:.1f} "
         f"pg_prewarm_mb={pg_warmed_mb:.2f} disk_snapshots={disk_warmed} "
-        f"read_models={docs_warmed} stats={stats_warmed} stopped_early={stopped_early}"
+        f"read_models={docs_warmed} stats={stats_warmed} search_terms={search_warmed} "
+        f"stopped_early={stopped_early}"
     )
     print(msg, flush=True)
     log.info(msg)

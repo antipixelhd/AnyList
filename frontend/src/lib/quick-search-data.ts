@@ -57,7 +57,7 @@ export function createQuickSearchReader(lifetime: AbortSignal, fetcher: typeof f
   lifetime.addEventListener('abort', clear, {once:true});
   return {
     clear,
-    async preview(q:string, screen:boolean, games:boolean, signal:AbortSignal, area:'titles'|'contributors'='titles') {
+    async preview(q:string, screen:boolean, games:boolean, signal:AbortSignal, area:'titles'|'contributors'|'all'='titles') {
       if (signal.aborted || lifetime.aborted || (!screen && !games)) return;
       const epoch = generation;
       const url = '/api/proxy/tracking/quick-search/local?' + new URLSearchParams({

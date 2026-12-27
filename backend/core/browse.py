@@ -976,6 +976,7 @@ async def _unified_local_screen_search(
     from core import local_search_ram
     from core.browse_cursor import encode_keyset_cursor
     from core.catalog_search import known_result_visible, media_search_rank
+    from core.quick_search_intent import score_screen_item
     from core.screen_local_search import (
         FIXED_CANDIDATE_WINDOW,
         authoritative_catalogue_visibility,
@@ -1122,6 +1123,7 @@ async def _unified_local_screen_search(
         pop = float(metadata.get('popularity') or 0.0)
         votes = int(metadata.get('vote_count') or 0)
         row['search_rank'] = rank
+        row['intent_score'] = score_screen_item(term, metadata)
         row['_k'] = (int(round(rank * 1000)), int(round(pop * 1000)), votes, int(tid))
         unified[('tmdb', tid)] = (row, media, item)
 
@@ -1151,6 +1153,7 @@ async def _unified_local_screen_search(
         votes = int(metadata.get('vote_count') or 0)
         tie = int(tid) if tid else -int(media.id)
         row['search_rank'] = rank
+        row['intent_score'] = score_screen_item(term, metadata)
         row['_k'] = (int(round(rank * 1000)), int(round(pop * 1000)), votes, tie)
         unified[ident] = (row, media, None)
 
@@ -1561,6 +1564,7 @@ async def browse_page(
     remote_by_id = {item['id']: item for item in items} if remote is not None and (term or show_season) else {}
     if term:
         from core.catalog_search import media_search_rank
+        from core.quick_search_intent import score_screen_item
         for row in results:
             media = media_by_id.get(row.get('id'))
             metadata = {**(media.tmdb_data or {})} if media else {}
@@ -1568,6 +1572,7 @@ async def browse_page(
             metadata.update(title=row.get('title'), original_title=(media.original_title or metadata.get('original_title')) if media else metadata.get('original_title'),
                             poster_path=row.get('poster'))
             row['search_rank'] = media_search_rank(term, metadata, media_type)
+            row['intent_score'] = score_screen_item(term, metadata)
         results.sort(key=lambda row: row['search_rank'], reverse=True)
     if show_season:
         await attach_ranked_seasons(db, results[:season_context_size], media_by_id, remote_by_id,

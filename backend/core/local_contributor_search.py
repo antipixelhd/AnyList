@@ -235,6 +235,8 @@ def recognition(facts):
 
 
 def group_studios(rows):
+    from core.studio_groups import GROUPS
+
     groups = {}
     for row in rows:
         native = row.get('_native')
@@ -245,28 +247,61 @@ def group_studios(rows):
         key = f'tmdb:{root}'
         old = groups.get(key)
         if old is None or old['_recognition'] < row['_recognition']:
+            aliases = GROUPS.get(root, {}).get('search_names', ())
             groups[key] = {**row, 'key': key, 'name': studio_display_name(root, row['name']),
-                           'url': f'/studio/{key}', '_native': root}
+                           'url': f'/studio/{key}', '_native': root,
+                           **({'_search_aliases': aliases} if aliases else {})}
     return list(groups.values())
 
 
 async def local_results(db, viewer, term, kind, domain, group_people, *, preview=False):
+    from core import local_search_ram
     from core.contributor_search import KINDS, game_groups, screen_groups, merge_game_matches, ranked_results
+
+    policy = await verification_policy(db, viewer) if domain != 'game' else None
+    policy_key = (
+        (
+            bool(policy['show_anime']),
+            int(policy['filters']['min_runtime'] or 0),
+            tuple(sorted(policy['filters']['excluded_genres'])),
+            float(policy['studio_filters']['min_popularity']),
+        )
+        if policy is not None
+        else None
+    )
+    res_cache_key = local_search_ram.make_key(
+        db,
+        'contrib_local_results',
+        (term or '').strip().casefold(),
+        kind,
+        domain,
+        bool(group_people),
+        bool(preview),
+        policy_key,
+        date.today().isoformat(),
+    )
+    if res_cache_key is not None:
+        cached_res = local_search_ram.get(res_cache_key)
+        if cached_res is not None:
+            return cached_res or None
+
     candidates = await indexed_names(db, term, kind, domain, preview=preview)
     groups = {section: [] for section in KINDS}
     if domain != 'game':
         groups = screen_groups((row for row in candidates if row.work_count), kind)
         ids = {int(row['key'].split(':')[1]) for rows in groups.values() for row in rows}
         if ids:
-            facts = await witnesses(db, ids, await verification_policy(db, viewer))
+            facts = await witnesses(db, ids, policy)
             for section, rows in groups.items():
                 eligible = []
                 for row in rows:
                     evidence = facts.get((int(row['key'].split(':')[1]), section))
                     if evidence is None:
                         continue
-                    eligible.append({**row, '_works': evidence.works, '_role_works': evidence.works,
-                                     '_latest': evidence.latest, '_popularity': evidence.popularity,
+                    eligible.append({**row, '_works': evidence.works, '_screen_works': evidence.works,
+                                     '_role_works': evidence.works, '_latest': evidence.latest,
+                                     '_reach': evidence.reach, '_votes': evidence.votes,
+                                     '_popularity': evidence.popularity,
                                      '_recognition': recognition(evidence)})
                 groups[section] = eligible
             groups['studio'] = group_studios(groups['studio'])
@@ -274,15 +309,23 @@ async def local_results(db, viewer, term, kind, domain, group_people, *, preview
         games = game_groups((row for row in candidates if row.game_work_count), kind)
         for rows in games.values():
             for row in rows:
+                row['_game_works'] = row['_works']
                 row['_recognition'] = math.log1p(row['_works'])
         groups = merge_game_matches(groups, games)
     if not any(groups.values()):
+        if res_cache_key is not None:
+            local_search_ram.set_result(res_cache_key, {}, is_empty=True)
         return None
     results = ranked_results(groups, term, people=group_people)
     if group_people and kind == 'all':
         results['studio'] = ranked_results(groups, term)['studio']
     if not any(results.values()):
+        if res_cache_key is not None:
+            local_search_ram.set_result(res_cache_key, {}, is_empty=True)
         return None
-    return {'results': results, 'partial': False, 'unavailable': False,
-            'verification_pending': False, 'section_pending': {section: False for section in results},
-            **({'game_coverage': 'saved_credits'} if domain != 'movies_series' else {})}
+    payload = {'results': results, 'partial': False, 'unavailable': False,
+               'verification_pending': False, 'section_pending': {section: False for section in results},
+               **({'game_coverage': 'saved_credits'} if domain != 'movies_series' else {})}
+    if res_cache_key is not None:
+        local_search_ram.set_result(res_cache_key, payload, is_empty=False)
+    return payload
