@@ -678,63 +678,66 @@ async def _ranked_screen_catalogue(
     q_norm = search_normalize(q)
     q_acr = acronym_query_key(q)
     for entity, ids in candidates:
-        attrs = entity.attributes or {}
-        if attrs.get('adult') is True or attrs.get('source_active') is False:
-            continue
-        names = screen_searchable_names(entity)
-        exact = any(normalized(n) == q_norm for n in names)
-        pop = numeric(attrs.get('popularity')) or 0.0
-        votes = int(numeric(attrs.get('vote_count')) or 0)
-        if tier1_only and not exact and pop < TIER1_MIN_POPULARITY and votes < TIER1_MIN_VOTES:
-            continue
-        raw_genres = attrs.get('genres')
-        genres = raw_genres if isinstance(raw_genres, list) else []
-        raw_genre_ids = attrs.get('genre_ids')
-        genre_ids = [value for value in raw_genre_ids if isinstance(value, (int, str))] \
-            if isinstance(raw_genre_ids, list) else []
-        release_date = attrs.get('release_date') or attrs.get('first_air_date')
-        if not isinstance(release_date, str):
-            release_date = None
-        item_meta = {
-            'title': entity.name,
-            'original_title': attrs.get('original_title') or attrs.get('original_name'),
-            'genres': genres,
-            'genre_ids': genre_ids,
-            'runtime': numeric(attrs.get('runtime')),
-        }
-        if not matches_result_filters(item_meta, entity.kind, min_runtime=min_runtime, excluded_genres=excluded):
-            continue
-        best_rank = max((search_rank(q_norm, {'name': normalized(n)}) for n in names), default=0)
-        if q_acr and q_acr in title_acronyms(entity.name, tuple(names[1:])):
-            best_rank = max(best_rank, 76.0)
-        tmdb_ns = f'tmdb.{entity.kind}'
-        tvdb_ns = f'tvdb.{entity.kind}'
-        results.append({
-            'entity_id': entity.id,
-            'media_type': entity.kind,
-            'title': entity.name,
-            'original_title': attrs.get('original_title') or attrs.get('original_name'),
-            'aliases': [
-                a['name'] if isinstance(a, dict) else a
-                for a in (attrs.get('aliases') or ())
-                if (isinstance(a, str) and a) or (isinstance(a, dict) and isinstance(a.get('name'), str) and a['name'])
-            ],
-            'tmdb_id': int(ids[tmdb_ns]) if tmdb_ns in ids and ids[tmdb_ns].isdigit() else None,
-            'tvdb_id': int(ids[tvdb_ns]) if tvdb_ns in ids and ids[tvdb_ns].isdigit() else None,
-            'poster': entity.image_url,
-            'release_date': release_date,
-            'popularity': pop,
-            'vote_count': votes,
-            'genres': genres,
-            'genre_ids': genre_ids,
-            'runtime': numeric(attrs.get('runtime')),
-            'vote_average': numeric(attrs.get('vote_average')),
-            'original_language': attrs.get('original_language'),
-            'origin_country': _normalize_origin_countries(attrs),
-            'production_countries': _normalize_production_countries(attrs),
-            '_exact': exact,
-            '_rank': best_rank,
-        })
+        try:
+            attrs = entity.attributes or {}
+            if attrs.get('adult') is True or attrs.get('source_active') is False:
+                continue
+            names = screen_searchable_names(entity)
+            exact = any(normalized(n) == q_norm for n in names)
+            pop = numeric(attrs.get('popularity')) or 0.0
+            votes = int(numeric(attrs.get('vote_count')) or 0)
+            if tier1_only and not exact and pop < TIER1_MIN_POPULARITY and votes < TIER1_MIN_VOTES:
+                continue
+            raw_genres = attrs.get('genres')
+            genres = raw_genres if isinstance(raw_genres, list) else []
+            raw_genre_ids = attrs.get('genre_ids')
+            genre_ids = [value for value in raw_genre_ids if isinstance(value, (int, str))] \
+                if isinstance(raw_genre_ids, list) else []
+            release_date = attrs.get('release_date') or attrs.get('first_air_date')
+            if not isinstance(release_date, str):
+                release_date = None
+            item_meta = {
+                'title': entity.name,
+                'original_title': attrs.get('original_title') or attrs.get('original_name'),
+                'genres': genres,
+                'genre_ids': genre_ids,
+                'runtime': numeric(attrs.get('runtime')),
+            }
+            if not matches_result_filters(item_meta, entity.kind, min_runtime=min_runtime, excluded_genres=excluded):
+                continue
+            best_rank = max((search_rank(q_norm, {'name': normalized(n)}) for n in names), default=0)
+            if q_acr and q_acr in title_acronyms(entity.name, tuple(names[1:])):
+                best_rank = max(best_rank, 76.0)
+            tmdb_ns = f'tmdb.{entity.kind}'
+            tvdb_ns = f'tvdb.{entity.kind}'
+            results.append({
+                'entity_id': entity.id,
+                'media_type': entity.kind,
+                'title': entity.name,
+                'original_title': attrs.get('original_title') or attrs.get('original_name'),
+                'aliases': [
+                    a['name'] if isinstance(a, dict) else a
+                    for a in (attrs.get('aliases') or ())
+                    if (isinstance(a, str) and a) or (isinstance(a, dict) and isinstance(a.get('name'), str) and a['name'])
+                ],
+                'tmdb_id': int(ids[tmdb_ns]) if tmdb_ns in ids and ids[tmdb_ns].isdigit() else None,
+                'tvdb_id': int(ids[tvdb_ns]) if tvdb_ns in ids and ids[tvdb_ns].isdigit() else None,
+                'poster': entity.image_url,
+                'release_date': release_date,
+                'popularity': pop,
+                'vote_count': votes,
+                'genres': genres,
+                'genre_ids': genre_ids,
+                'runtime': numeric(attrs.get('runtime')),
+                'vote_average': numeric(attrs.get('vote_average')),
+                'original_language': attrs.get('original_language'),
+                'origin_country': _normalize_origin_countries(attrs),
+                'production_countries': _normalize_production_countries(attrs),
+                '_exact': exact,
+                '_rank': best_rank,
+            })
+        except (TypeError, ValueError, AttributeError):
+            logger.warning("Skipping malformed local screen candidate", exc_info=True)
 
     results.sort(key=lambda r: (0 if r['_exact'] else 1, -r['_rank'], -r['popularity'], -r['vote_count'], r['entity_id']))
     partial = saturated or len(results) > limit
