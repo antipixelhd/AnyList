@@ -13,7 +13,7 @@ from core.browse_programming import exclude_wrestling_programs, wrestling_progra
 from core.browse_series_seasons import attach_ranked_seasons, shows_seasons
 from core.catalog_search import matches_result_filters, apply_result_filters, exact_title_match, has_release, release_clause, enrich_release_evidence
 from core.cinema_releases import theatrical_dates, theatrical_country_dates, has_cinema_release
-from core.discovery_policy import DiscoveryPolicy, screen_thresholds
+from core.discovery_policy import DiscoveryPolicy, numeric, screen_thresholds
 from core.result_categories import AWARDS_SHOW, CATEGORY_ALIASES
 from models import Media
 from models.base import MediaType
@@ -624,7 +624,7 @@ def matches(item, *, media_type, genres, start, end, status, provider, region, m
         return False
     if cinema and media_type=='movie' and not (any(value > date.today().isoformat() for value in theatrical_dates(item, cinema_country)) if status == 'upcoming' else has_cinema_release(item,cinema_country)):
         return False
-    if float(item.get("vote_average") or 0) < min_score:
+    if (numeric(item.get("vote_average")) or 0) < min_score:
         return False
     if not matches_result_filters(item, media_type, min_runtime=min_runtime, excluded_genres=excluded_genres):
         return False
@@ -1120,8 +1120,8 @@ async def _unified_local_screen_search(
             poster_path=row.get('poster'),
         )
         rank = media_search_rank(term, metadata, media_type)
-        pop = float(metadata.get('popularity') or 0.0)
-        votes = int(metadata.get('vote_count') or 0)
+        pop = numeric(metadata.get('popularity')) or 0.0
+        votes = int(numeric(metadata.get('vote_count')) or 0)
         row['search_rank'] = rank
         row['intent_score'] = score_screen_item(term, metadata)
         row['_k'] = (int(round(rank * 1000)), int(round(pop * 1000)), votes, int(tid))
@@ -1149,8 +1149,8 @@ async def _unified_local_screen_search(
             poster_path=row.get('poster'),
         )
         rank = media_search_rank(term, metadata, media_type)
-        pop = float(metadata.get('popularity') or 0.0)
-        votes = int(metadata.get('vote_count') or 0)
+        pop = numeric(metadata.get('popularity')) or 0.0
+        votes = int(numeric(metadata.get('vote_count')) or 0)
         tie = int(tid) if tid else -int(media.id)
         row['search_rank'] = rank
         row['intent_score'] = score_screen_item(term, metadata)

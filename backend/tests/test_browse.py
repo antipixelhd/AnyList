@@ -107,6 +107,11 @@ class FilterTests(unittest.TestCase):
         self.assertTrue(matches({'vote_average': 7.5, 'imdb_score': 1}, media_type='movie', min_score=7.5, **predicate))
         self.assertEqual(remote_params('movie', page=1, **{**FILTERS, 'sort': 'newest', 'min_score': 7.5})['vote_average.gte'], 7.5)
 
+    def test_malformed_tmdb_score_does_not_abort_local_search(self):
+        predicate = {k: v for k, v in FILTERS.items() if k != 'sort'}
+        self.assertTrue(matches({'vote_average': 'unknown'}, media_type='series', **predicate))
+        self.assertFalse(matches({'vote_average': 'unknown'}, media_type='series', min_score=7.5, **predicate))
+
 
     def test_country_cinema_evidence_cannot_fall_back_to_other_countries(self):
         from core.cinema_releases import has_cinema_release
