@@ -14,6 +14,7 @@ from core.catalog_search import (alternate_numerals, known_result_visible, media
 from core.config import settings
 from core.contributor_evidence import verification_policy
 from core.discovery_policy import screen_thresholds
+from core.discovery_policy import numeric
 from core.game_access import allowed
 from core.game_discovery import mapped_results
 from core.game_local_browse import ranked_preview_cards
@@ -92,7 +93,16 @@ async def visibility(db, viewer, rows):
 def screen_cards(term, kind, rows, policy, saved):
     visible = []
     for r in rows:
-        attrs = r.attributes or {}
+        attrs = dict(r.attributes or {})
+        attrs['vote_average'] = numeric(attrs.get('vote_average'))
+        for field in ('release_date', 'first_air_date'):
+            if attrs.get(field) is not None and not isinstance(attrs[field], str):
+                attrs[field] = None
+        for field in ('genre_ids', 'genres'):
+            if not isinstance(attrs.get(field), list):
+                attrs[field] = []
+        attrs['genre_ids'] = [value for value in attrs['genre_ids']
+                              if isinstance(value, (int, str))]
         if (attrs.get('source_active') is False or attrs.get('adult')
                 or title_ends_with_world_premiere({**attrs, 'title': r.name, 'name': r.name})):
             continue

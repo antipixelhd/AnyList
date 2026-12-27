@@ -676,12 +676,20 @@ async def _ranked_screen_catalogue(
         votes = int(numeric(attrs.get('vote_count')) or 0)
         if tier1_only and not exact and pop < TIER1_MIN_POPULARITY and votes < TIER1_MIN_VOTES:
             continue
+        raw_genres = attrs.get('genres')
+        genres = raw_genres if isinstance(raw_genres, list) else []
+        raw_genre_ids = attrs.get('genre_ids')
+        genre_ids = [value for value in raw_genre_ids if isinstance(value, (int, str))] \
+            if isinstance(raw_genre_ids, list) else []
+        release_date = attrs.get('release_date') or attrs.get('first_air_date')
+        if not isinstance(release_date, str):
+            release_date = None
         item_meta = {
             'title': entity.name,
             'original_title': attrs.get('original_title') or attrs.get('original_name'),
-            'genres': attrs.get('genres') or [],
-            'genre_ids': attrs.get('genre_ids') or [],
-            'runtime': attrs.get('runtime'),
+            'genres': genres,
+            'genre_ids': genre_ids,
+            'runtime': numeric(attrs.get('runtime')),
         }
         if not matches_result_filters(item_meta, entity.kind, min_runtime=min_runtime, excluded_genres=excluded):
             continue
@@ -703,12 +711,12 @@ async def _ranked_screen_catalogue(
             'tmdb_id': int(ids[tmdb_ns]) if tmdb_ns in ids and ids[tmdb_ns].isdigit() else None,
             'tvdb_id': int(ids[tvdb_ns]) if tvdb_ns in ids and ids[tvdb_ns].isdigit() else None,
             'poster': entity.image_url,
-            'release_date': attrs.get('release_date') or attrs.get('first_air_date'),
+            'release_date': release_date,
             'popularity': pop,
             'vote_count': votes,
-            'genres': attrs.get('genres') or [],
-            'genre_ids': attrs.get('genre_ids') or [],
-            'runtime': attrs.get('runtime'),
+            'genres': genres,
+            'genre_ids': genre_ids,
+            'runtime': numeric(attrs.get('runtime')),
             'vote_average': numeric(attrs.get('vote_average')),
             'original_language': attrs.get('original_language'),
             'origin_country': _normalize_origin_countries(attrs),
