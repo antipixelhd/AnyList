@@ -637,9 +637,16 @@ async def _ranked_screen_catalogue(
         candidates = [(row, {f'tmdb.{row.kind}':row.native}) for row in rows]
         saturated = False
     else:
-        candidates, saturated = await _fetch_screen_candidates_indexed(
-            db, q, kinds, branch_limit=branch_limit, sql_filters=flt
-        )
+        try:
+            candidates, saturated = await _fetch_screen_candidates_indexed(
+                db, q, kinds, branch_limit=branch_limit, sql_filters=flt
+            )
+        except (SQLAlchemyError, TypeError, ValueError, AttributeError):
+            # A single malformed catalogue row or stale projection must not
+            # turn the entire search request into a server error. The caller
+            # can continue with provider discovery or a later retry.
+            logger.warning("Local screen candidate search failed; continuing without local candidates", exc_info=True)
+            candidates, saturated = [], False
         # A numeral/article variant may have no useful trigram overlap with
         # the stored spelling ("Witcher 4" versus "The Witcher IV"). Reuse
         # one indexed distinctive token only after the normal bounded query
@@ -652,9 +659,13 @@ async def _ranked_screen_catalogue(
             tokens = [token for token in search_normalize(q).split() if len(token) >= 3]
             if tokens:
                 original = {entity.id: (entity, ids) for entity, ids in candidates}
-                fallback, fallback_saturated = await _fetch_screen_candidates_indexed(
-                    db, max(tokens, key=len), kinds, branch_limit=branch_limit, sql_filters=flt
-                )
+                try:
+                    fallback, fallback_saturated = await _fetch_screen_candidates_indexed(
+                        db, max(tokens, key=len), kinds, branch_limit=branch_limit, sql_filters=flt
+                    )
+                except (SQLAlchemyError, TypeError, ValueError, AttributeError):
+                    logger.warning("Local screen token fallback failed; keeping initial candidates", exc_info=True)
+                    fallback, fallback_saturated = [], False
                 original.update({entity.id: (entity, ids) for entity, ids in fallback
                     if any(fuzzy_name_match(q, name, threshold=.72)
                            for name in screen_searchable_names(entity))})

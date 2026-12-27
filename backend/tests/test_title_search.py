@@ -207,6 +207,19 @@ class CandidateBudgetTests(unittest.IsolatedAsyncioTestCase):
 
 
 class QuickLocalFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_local_screen_failure_returns_empty_candidates(self):
+        from core import local_search_ram, screen_local_search
+
+        with patch.object(local_search_ram, 'make_key', return_value=None), \
+             patch('core.screen_local_search._fetch_screen_candidates_indexed',
+                   AsyncMock(side_effect=TypeError('bad catalogue value'))):
+            rows, partial = await screen_local_search._ranked_screen_catalogue(
+                SimpleNamespace(), 'Tenet', media_type='series', tier1_only=True,
+            )
+
+        self.assertEqual(rows, [])
+        self.assertFalse(partial)
+
     async def test_malformed_catalogue_numbers_are_ignored_by_screen_ranking(self):
         from core import local_search_ram, screen_local_search
 

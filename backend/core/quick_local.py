@@ -195,7 +195,17 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
                 _cts_fallback_until = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
         return await entity_lookup(value)
 
-    rows = [] if typo_only else await lookup(term)
+    if typo_only:
+        rows = []
+    else:
+        try:
+            rows = await lookup(term)
+        except (SQLAlchemyError, TypeError, ValueError, AttributeError):
+            logging.getLogger(__name__).warning(
+                "Local quick title search failed; returning an empty title preview", exc_info=True
+            )
+            _cts_fallback_until = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
+            rows = []
     # Prefix indexes cannot reach a leading article or another numeral spelling.
     # Try exact equivalent names together before falling back to a broad stem.
     if not rows and (alternate := alternate_numerals(term)):
