@@ -57,13 +57,25 @@ jobs:
           for name in ['CLIENT_ID', 'AUDIENCE']:
               if not os.environ[name]: raise SystemExit('Missing preview configuration: ' + name)
           PY
+      - name: Read pinned Tailscale client version
+        id: tailscale
+        env:
+          TAILSCALE_VERSION_FILE: tailscale-version.txt
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < "$TAILSCALE_VERSION_FILE")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo 'Invalid Tailscale version pin' >&2
+            exit 1
+          }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Join temporary CI tailnet node with workload identity
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:ci
-          version: 1.106.3
+          version: ${{ steps.tailscale.outputs.version }}
           log-mode: quiet
       - name: Verify private connectivity
         timeout-minutes: 2
