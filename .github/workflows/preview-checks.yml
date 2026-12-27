@@ -1,10 +1,10 @@
 name: Preview Infrastructure Checks
 on:
   pull_request:
-    paths: ['ops/preview/**', 'ops/cloud/**', '.github/workflows/preview-*.yml']
+    paths: ['ops/preview/**', 'ops/cloud/**', 'scripts/update_tailscale.py', '.github/workflows/preview-*.yml', '.github/workflows/tailscale-update.yml']
   push:
     branches: [codex/preview-control-plane, beta, development-1, development-2]
-    paths: ['ops/preview/**', 'ops/cloud/**', '.github/workflows/preview-*.yml']
+    paths: ['ops/preview/**', 'ops/cloud/**', 'scripts/update_tailscale.py', '.github/workflows/preview-*.yml', '.github/workflows/tailscale-update.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -39,3 +39,5 @@ jobs:
           curl -fsSLo actionlint.tar.gz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           tar xzf actionlint.tar.gz actionlint
           ./actionlint
+      - name: Check Tailscale updater
+        run: python scripts/update_tailscale.py --check
