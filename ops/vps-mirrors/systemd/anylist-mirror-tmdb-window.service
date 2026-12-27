@@ -1,0 +1,14 @@
+﻿# /etc/systemd/system/anylist-mirror-tmdb-window.service
+[Unit]
+Description=Bounded beta TMDB completed-day change journal
+After=network-online.target
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/.local/share/anylist-mirror/3.2.1-tmdb-refresh-v3
+ExecStart=/usr/bin/python3 -B -u update.py
+UMask=0077
+Nice=15
+TimeoutStartSec=490
+PrivateTmp=true
+

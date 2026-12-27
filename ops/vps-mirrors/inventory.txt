@@ -1,0 +1,71 @@
+﻿[opt-directories]
+aiometadata
+aiostreams
+aiostreams-family-manager
+aiostreams-health
+anylist
+anylist-beta-ranks
+anylist-igdb-fields-v1
+anylist-igdb-inbox
+anylist-igdb-inbox-v2
+anylist-igdb-local-323
+anylist-igdb-media
+anylist-imdb-generation-v1
+anylist-imdb-generation-v2
+anylist-local-igdb-v1
+anylist-logging
+anylist-mirror-common
+anylist-mirror-tvmaze-v1
+anylist-preview
+anylist-preview-bootstrap
+anylist-production-mirror
+benchmarks
+calino
+comet
+containerd
+docker-updater
+egress-monitor
+node-v22.23.3-linux-arm64
+openposterdb
+postersplus
+public-gateway
+scrob
+scrob-importer
+stremio-selfhost
+stremthru
+unified-monitoring-agent
+[mirror-services]
+anylist-mirror-imdb-generation.service	/etc/systemd/system/anylist-mirror-imdb-generation.service	/srv/anylist-preview/beta/checkout/backend 	{ path=/srv/anylist-preview/beta/.venv/bin/python ; argv[]=/srv/anylist-preview/beta/.venv/bin/python -B -u /opt/anylist-imdb-generation-v2/generation.py --direction imdb --reserved --apply ; ignore_errors=no ; start_time=[Sun 2026-12-27 18:12:01 CET] ; stop_time=[Sun 2026-12-27 18:12:04 CET] ; pid=3784406 ; code=exited ; status=0 }
+anylist-mirror-imdb-mapping-status.service	/etc/systemd/system/anylist-mirror-imdb-mapping-status.service	/srv/anylist-preview/beta/checkout/backend 	{ path=/srv/anylist-preview/beta/.venv/bin/python ; argv[]=/srv/anylist-preview/beta/.venv/bin/python /srv/anylist-preview/beta/checkout/scripts/report_game_imdb_mapping_status.py --once ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+anylist-mirror-imdb-principals.service	/etc/systemd/system/anylist-mirror-imdb-principals.service	/srv/anylist-preview/beta/checkout/backend 	{ path=/srv/anylist-preview/beta/.venv/bin/python ; argv[]=/srv/anylist-preview/beta/.venv/bin/python -u /srv/anylist-preview/beta/checkout/scripts/run_game_imdb_detail_worker.py --principals-only --once --batch-size 200 ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+anylist-mirror-progress.service	/etc/systemd/system/anylist-mirror-progress.service	/home/ubuntu/.local/share/anylist-mirror/progress-web-v1 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -B /home/ubuntu/.local/share/anylist-mirror/progress-web-v1/server.py ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+anylist-mirror-screen-changes.service	/etc/systemd/system/anylist-mirror-screen-changes.service	/home/ubuntu/.local/share/anylist-mirror/3.2.1-screen-v1 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -B screen.py ; ignore_errors=no ; start_time=[Sun 2026-12-27 18:18:05 CET] ; stop_time=[Sun 2026-12-27 18:18:43 CET] ; pid=3802360 ; code=exited ; status=0 }
+anylist-mirror-screen-credits.service	/etc/systemd/system/anylist-mirror-screen-credits.service	/home/ubuntu/.local/share/anylist-mirror/3.2.1-screen-credits-v1 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -B -u check.py timer ; ignore_errors=no ; start_time=[Sun 2026-12-27 18:15:46 CET] ; stop_time=[Sun 2026-12-27 18:15:51 CET] ; pid=3795602 ; code=exited ; status=0 }
+anylist-mirror-tmdb-detail-expiry.service	/etc/systemd/system/anylist-mirror-tmdb-detail-expiry.service	/home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1 	{ path=/usr/bin/flock ; argv[]=/usr/bin/flock -w 30 /home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1/details-stage.lock /usr/bin/python3 -B /home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1/stage_details.py --expire-only ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+anylist-mirror-tmdb-detail-follower.service	/etc/systemd/system/anylist-mirror-tmdb-detail-follower.service	/home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -B /home/ubuntu/.local/share/anylist-mirror/3.2.1-tmdb-follower-v1/follow.py ; ignore_errors=no ; start_time=[Sun 2026-12-27 18:19:05 CET] ; stop_time=[Sun 2026-12-27 18:19:19 CET] ; pid=3805395 ; code=exited ; status=0 }
+anylist-mirror-tmdb-inventory.service	/etc/systemd/system/anylist-mirror-tmdb-inventory.service	/home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -B /home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1/stage_exports.py --bounded-retention ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+anylist-mirror-tmdb-refresh.service	/etc/systemd/system/anylist-mirror-tmdb-refresh.service	/home/ubuntu/.local/share/anylist-mirror/3.2.1-tmdb-refresh-v6 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -B -u refresh.py 64 ; ignore_errors=no ; start_time=[Sun 2026-12-27 18:19:16 CET] ; stop_time=[n/a] ; pid=3806004 ; code=(null) ; status=0/0 }
+anylist-mirror-tmdb-votes.service	/etc/systemd/system/anylist-mirror-tmdb-votes.service	/home/ubuntu/.local/share/anylist-mirror/3.2.1-tmdb-votes-v1 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -B -u votes.py 240 ; ignore_errors=no ; start_time=[Sun 2026-12-27 18:16:03 CET] ; stop_time=[Sun 2026-12-27 18:16:04 CET] ; pid=3796412 ; code=exited ; status=0 }
+anylist-mirror-tmdb-window.service	/etc/systemd/system/anylist-mirror-tmdb-window.service	/home/ubuntu/.local/share/anylist-mirror/3.2.1-tmdb-refresh-v3 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -B -u update.py ; ignore_errors=no ; start_time=[Sun 2026-12-27 18:20:17 CET] ; stop_time=[n/a] ; pid=3809538 ; code=(null) ; status=0/0 }
+anylist-mirror-tvdb-capture.service	/etc/systemd/system/anylist-mirror-tvdb-capture.service	/home/ubuntu/.local/share/anylist-mirror/3.1.2-tvdb-capture-v1 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 /home/ubuntu/.local/share/anylist-mirror/3.1.2-tvdb-capture-v1/launch.py 240 ; ignore_errors=no ; start_time=[Sun 2026-12-27 18:15:17 CET] ; stop_time=[Sun 2026-12-27 18:15:19 CET] ; pid=3793852 ; code=exited ; status=0 }
+anylist-mirror-tvdb-local.service	/etc/systemd/system/anylist-mirror-tvdb-local.service	/home/ubuntu/.local/share/anylist-mirror/3.2.1-tvdb-local-v1 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -B local.py ; ignore_errors=no ; start_time=[Sun 2026-12-27 18:19:12 CET] ; stop_time=[Sun 2026-12-27 18:19:58 CET] ; pid=3805802 ; code=exited ; status=0 }
+anylist-mirror-tvdb-refresh.service	/etc/systemd/system/anylist-mirror-tvdb-refresh.service	/home/ubuntu/.local/share/anylist-mirror/3.2.1-tvdb-refresh-v3 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -B -u worker.py 96 ; ignore_errors=no ; start_time=[Sun 2026-12-27 18:19:58 CET] ; stop_time=[n/a] ; pid=3808507 ; code=(null) ; status=0/0 }
+anylist-mirror-tvmaze-pilot.service	/etc/systemd/system/anylist-mirror-tvmaze-pilot.service	/opt/anylist-mirror-tvmaze-v1 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -EsB /opt/anylist-mirror-tvmaze-v1/window.py --scheduled ; ignore_errors=no ; start_time=[Sun 2026-12-27 18:15:43 CET] ; stop_time=[Sun 2026-12-27 18:15:54 CET] ; pid=3795332 ; code=exited ; status=0 }
+anylist-mirror-wikidata-capture.service	/etc/systemd/system/anylist-mirror-wikidata-capture.service	/home/ubuntu/.local/share/anylist-mirror/3.1.2-wikidata-follower-v1 	{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -B /home/ubuntu/.local/share/anylist-mirror/3.1.2-wikidata-follower-v1/follow_cache.py ; ignore_errors=no ; start_time=[Sun 2026-12-27 18:15:00 CET] ; stop_time=[Sun 2026-12-27 18:15:01 CET] ; pid=3792980 ; code=exited ; status=0 }
+[mirror-timers]
+anylist-mirror-imdb-generation.timer	enabled	enabled
+anylist-mirror-imdb-mapping-status.timer	enabled	enabled
+anylist-mirror-imdb-principals.timer	enabled	enabled
+anylist-mirror-screen-changes.timer	enabled	enabled
+anylist-mirror-screen-credits.timer	enabled	enabled
+anylist-mirror-tmdb-detail-expiry.timer	enabled	enabled
+anylist-mirror-tmdb-detail-follower.timer	enabled	enabled
+anylist-mirror-tmdb-inventory.timer	enabled	enabled
+anylist-mirror-tmdb-refresh.timer	enabled	enabled
+anylist-mirror-tmdb-votes.timer	enabled	enabled
+anylist-mirror-tmdb-window.timer	enabled	enabled
+anylist-mirror-tvdb-capture.timer	enabled	enabled
+anylist-mirror-tvdb-local.timer	enabled	enabled
+anylist-mirror-tvdb-refresh.timer	enabled	enabled
+anylist-mirror-tvmaze-pilot.timer	enabled	enabled
+anylist-mirror-wikidata-capture.timer	enabled	enabled

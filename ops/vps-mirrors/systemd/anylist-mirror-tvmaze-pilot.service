@@ -1,0 +1,17 @@
+﻿# /etc/systemd/system/anylist-mirror-tvmaze-pilot.service
+[Unit]
+Description=Coordinated beta TVmaze six-show pilot
+After=network-online.target
+[Service]
+Environment=PYTHONPATH=/opt/anylist-mirror-common
+Type=oneshot
+WorkingDirectory=/opt/anylist-mirror-tvmaze-v1
+ExecStart=/usr/bin/python3 -EsB /opt/anylist-mirror-tvmaze-v1/window.py --scheduled
+UMask=0077
+TimeoutStartSec=90
+Nice=15
+ProtectHome=true
+PrivateTmp=true
+ProtectSystem=full
+
+
