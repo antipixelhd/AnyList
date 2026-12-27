@@ -718,22 +718,19 @@ async def ranked_preview_cards(db, term, rows, *, query=None):
             normalized(term),
             tuple(row.id for row in rows),
         )
-        cached = local_search_ram.get(cache_key)
-        if cached is not None:
-            return cached
 
-    expansions = [row for row in rows if (row.attributes or {}).get('game_class') == 'expansion']
-    verified = await _verified_expansion_entity_ids(db, expansions)
-    matched = []
-    for row in rows:
-        card = entity_to_card(row, row.native, expansions=True, verified_expansions=verified)
-        if card and (query is None or matches(card, query)):
-            matched.append((row, card))
-    await rank_text_matches(db, matched, term)
-    cards = [card for _, card in matched]
-    if cache_key is not None:
-        local_search_ram.set_result(cache_key, cards, is_empty=not cards)
-    return cards
+    async def _build_cards():
+        expansions = [row for row in rows if (row.attributes or {}).get('game_class') == 'expansion']
+        verified = await _verified_expansion_entity_ids(db, expansions)
+        matched = []
+        for row in rows:
+            card = entity_to_card(row, row.native, expansions=True, verified_expansions=verified)
+            if card and (query is None or matches(card, query)):
+                matched.append((row, card))
+        await rank_text_matches(db, matched, term)
+        return [card for _, card in matched]
+
+    return await local_search_ram.get_or_build(cache_key, _build_cards)
 
 
 async def browse_preview(db, query, limit):

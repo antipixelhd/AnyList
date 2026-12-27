@@ -101,66 +101,64 @@ async def indexed_names(db, term, kind, domain, *, preview=False):
     cache_key = local_search_ram.make_key(
         db, 'contrib_names', (term or '').strip().casefold(), kind, domain, bool(preview),
     )
-    if cache_key is not None:
-        cached = local_search_ram.get(cache_key)
-        if cached is not None:
-            return [SimpleNamespace(**row) for row in cached]
 
-    members = matching_studio_members(term) if kind in ('all','studio') and domain != 'game' else ()
-    async def lookup(value, mode):
-        branded = mode == 'literal' and bool(members)
-        value, upper = prefix_bounds(value)
-        pattern = value.replace('!', '!!').replace('%', '!%').replace('_', '!_')
-        sql = name_query(kind, domain, min(5, len(value)), mode, branded, preview, ' ' in value)
-        return (await db.execute(sql, dict(term=value, bucket=value[:4], upper=upper,
-            pattern='%'+pattern+'%', members=[str(i) for i in members]))).all()
+    def _serialize(result_rows):
+        serialized = []
+        for r in result_rows:
+            item = {}
+            for field in _INDEXED_NAME_FIELDS:
+                if hasattr(r, field):
+                    item[field] = getattr(r, field)
+            serialized.append(item)
+        return serialized
 
-    def retain(batch):
-        return [SimpleNamespace(**row._mapping,
-                    typo_similarity=SequenceMatcher(None, search_normalize(term), search_normalize(row.name)).ratio())
-                for row in batch if matches_partial(term,row.search_text)]
+    async def _build_serialized():
+        members = matching_studio_members(term) if kind in ('all','studio') and domain != 'game' else ()
+        async def lookup(value, mode):
+            branded = mode == 'literal' and bool(members)
+            value, upper = prefix_bounds(value)
+            pattern = value.replace('!', '!!').replace('%', '!%').replace('_', '!_')
+            sql = name_query(kind, domain, min(5, len(value)), mode, branded, preview, ' ' in value)
+            return (await db.execute(sql, dict(term=value, bucket=value[:4], upper=upper,
+                pattern='%'+pattern+'%', members=[str(i) for i in members]))).all()
 
-    def _finish(result_rows):
-        if cache_key is not None:
-            serialized = []
-            for r in result_rows:
-                item = {}
-                for field in _INDEXED_NAME_FIELDS:
-                    if hasattr(r, field):
-                        item[field] = getattr(r, field)
-                serialized.append(item)
-            local_search_ram.set_result(cache_key, serialized, is_empty=not serialized)
-        return result_rows
+        def retain(batch):
+            return [SimpleNamespace(**row._mapping,
+                        typo_similarity=SequenceMatcher(None, search_normalize(term), search_normalize(row.name)).ratio())
+                    for row in batch if matches_partial(term,row.search_text)]
 
-    async with _local_search_slots:
-        rows = await lookup(term, 'literal')
-        if not rows:
-            trimmed = term.rstrip('.')
-            if trimmed != term and len(trimmed) >= 2:
-                rows = await lookup(trimmed, 'literal')
-        # A common first name alone can fill the entire stem window.
-        # Include the surname prefix even when another person matches literally.
-        given, _, surname = term.rpartition(' ')
-        if (given and len(surname) >= 5 and kind != 'studio'
-                and (not rows or any(row.kind == 'person' for row in rows))):
-            seen = {row.entity_id for row in rows}
-            nearby = await lookup(given + ' ' + surname[:3], 'stem')
-            rows.extend(row for row in retain(nearby)
-                        if row.entity_id not in seen and row.kind == 'person'
-                        and matches_partial(term, row.name))
-        if rows or len(term) < 3:
-            return _finish(rows)
-        fuzzy = len(term) >= 5 and normalized(term)
-        if fuzzy:
-            rows = retain(await lookup(term[:max(3,min(len(term)//2,6))], 'stem'))
-            if rows:
-                return _finish(rows)
-        if preview:
-            return _finish([])
-        rows = await lookup(term, 'contains')
-        if rows or not fuzzy:
-            return _finish(rows)
-        return _finish(retain(await lookup(term, 'similar')))
+        async with _local_search_slots:
+            rows = await lookup(term, 'literal')
+            if not rows:
+                trimmed = term.rstrip('.')
+                if trimmed != term and len(trimmed) >= 2:
+                    rows = await lookup(trimmed, 'literal')
+            # A common first name alone can fill the entire stem window.
+            # Include the surname prefix even when another person matches literally.
+            given, _, surname = term.rpartition(' ')
+            if (given and len(surname) >= 5 and kind != 'studio'
+                    and (not rows or any(row.kind == 'person' for row in rows))):
+                seen = {row.entity_id for row in rows}
+                nearby = await lookup(given + ' ' + surname[:3], 'stem')
+                rows.extend(row for row in retain(nearby)
+                            if row.entity_id not in seen and row.kind == 'person'
+                            and matches_partial(term, row.name))
+            if rows or len(term) < 3:
+                return _serialize(rows)
+            fuzzy = len(term) >= 5 and normalized(term)
+            if fuzzy:
+                rows = retain(await lookup(term[:max(3,min(len(term)//2,6))], 'stem'))
+                if rows:
+                    return _serialize(rows)
+            if preview:
+                return []
+            rows = await lookup(term, 'contains')
+            if rows or not fuzzy:
+                return _serialize(rows)
+            return _serialize(retain(await lookup(term, 'similar')))
+
+    serialized = await local_search_ram.get_or_build(cache_key, _build_serialized)
+    return [SimpleNamespace(**row) for row in serialized]
 
 
 # The name index bounds the roots before any work reads. Resolve aliases at

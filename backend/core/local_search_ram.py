@@ -7,8 +7,10 @@ Disabled completely when ``ANYLIST_RAM_BUDGET_MB < 64``.
 """
 from __future__ import annotations
 
+import asyncio
 import json
-from typing import Any
+from typing import Any, Awaitable, Callable
+from weakref import WeakKeyDictionary
 
 from core.ram_budget import budget_manager
 from core.read_model_ram import db_scope
@@ -23,6 +25,8 @@ _search_cache = _TTLCache(
     max_bytes=0,
     budget_name="local_search",
 )
+
+_inflight_by_loop: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple, asyncio.Future]] = WeakKeyDictionary()
 
 
 def enabled(db: Any = None) -> bool:
@@ -68,6 +72,50 @@ def set_result(key: tuple | None, value: Any, *, is_empty: bool = False) -> None
         _search_cache.set(key, value, EMPTY_TTL_SECONDS if is_empty else HIT_TTL_SECONDS)
     except (TypeError, ValueError):
         return
+
+
+async def get_or_build(
+    key: tuple | None,
+    builder: Callable[[], Awaitable[Any]],
+    *,
+    is_empty_fn: Callable[[Any], bool] | None = None,
+) -> Any:
+    """Return cached value or coalesce concurrent misses on ``key`` into one build."""
+    if key is None or not _search_cache.enabled:
+        return await builder()
+    cached = _search_cache.get(key)
+    if cached is not None:
+        return cached
+
+    loop = asyncio.get_running_loop()
+    flights = _inflight_by_loop.setdefault(loop, {})
+    existing = flights.get(key)
+    if existing is not None:
+        return await asyncio.shield(existing)
+
+    future = loop.create_future()
+    flights[key] = future
+    try:
+        cached = _search_cache.get(key)
+        if cached is not None:
+            if not future.done():
+                future.set_result(cached)
+            return cached
+        value = await builder()
+        is_empty = is_empty_fn(value) if is_empty_fn is not None else not value
+        set_result(key, value, is_empty=is_empty)
+        if not future.done():
+            future.set_result(value)
+        return value
+    except BaseException as exc:
+        if not future.done():
+            future.set_exception(exc)
+            # Mark exception retrieved so unawaited futures do not emit warnings.
+            future.exception()
+        raise
+    finally:
+        if flights.get(key) is future:
+            flights.pop(key, None)
 
 
 def clear() -> None:

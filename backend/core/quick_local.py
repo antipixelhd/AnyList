@@ -137,79 +137,75 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
     cache_key = local_search_ram.make_key(
         db, 'quick_titles', (term or '').strip().casefold(), tuple(kinds), bool(typo_only),
     )
-    if cache_key is not None:
-        if not typo_only:
-            ram_warmer.record_touch('search_quick', (term or '').strip().casefold())
-        cached = local_search_ram.get(cache_key)
-        if cached is not None:
-            return [SimpleNamespace(**row) for row in cached]
+    if cache_key is not None and not typo_only:
+        ram_warmer.record_touch('search_quick', (term or '').strip().casefold())
 
-    global _cts_fallback_until
-    use_cts = await cts_available(db) and time.monotonic() >= _cts_fallback_until
-    screen_kinds = tuple(kind for kind in kinds if kind in ('movie', 'series'))
-
-    async def entity_lookup(value):
-        rows = []
-        if screen_kinds:
-            compact_rows, _ = await fetch_screen_candidates_fast(
-                db, value, list(screen_kinds), branch_limit=12, sql_filters={}
-            )
-            for entity, ids in compact_rows:
-                native = ids.get(f'tmdb.{entity.kind}', '')
-                rows.append(SimpleNamespace(
-                    id=entity.id, kind=entity.kind, name=entity.name,
-                    image_url=entity.image_url, attributes=entity.attributes,
-                    native=native,
-                ))
-        game_kinds = tuple(kind for kind in kinds if kind == 'game')
-        if game_kinds:
-            game_value, game_upper = prefix_bounds(value)
-            rows.extend((await db.execute(title_query(game_kinds, min(5, len(game_value))),
-                                          {'term': game_value, 'upper': game_upper})).all())
-        return rows
-
-    async def lookup(value):
+    async def _build_serialized():
         global _cts_fallback_until
-        nonlocal use_cts
-        if use_cts:
-            try:
-                return await fetch_quick_titles_cts(db, value, kinds)
-            except SQLAlchemyError:
-                # The compact projection is an optimization. Fall back to the
-                # existing entity query if its schema or indexes are stale.
-                logging.getLogger(__name__).warning(
-                    "Compact quick title search failed; using entity fallback", exc_info=True
-                )
-                await db.rollback()
-                use_cts = False
-                _cts_fallback_until = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
-        return await entity_lookup(value)
+        use_cts = await cts_available(db) and time.monotonic() >= _cts_fallback_until
+        screen_kinds = tuple(kind for kind in kinds if kind in ('movie', 'series'))
 
-    rows = [] if typo_only else await lookup(term)
-    # Prefix indexes cannot reach a leading article or another numeral spelling.
-    # Try exact equivalent names together before falling back to a broad stem.
-    if not rows and (alternate := alternate_numerals(term)):
-        names = {alternate.lower(), term.lower()}
-        names.update('the ' + name for name in tuple(names) if not name.startswith('the '))
-        if use_cts:
-            try:
-                rows = await fetch_quick_titles_cts(db, term, kinds, equivalents=sorted(names))
-            except SQLAlchemyError:
-                logging.getLogger(__name__).warning(
-                    "Compact quick title search failed; using entity fallback", exc_info=True
+        async def entity_lookup(value):
+            rows = []
+            if screen_kinds:
+                compact_rows, _ = await fetch_screen_candidates_fast(
+                    db, value, list(screen_kinds), branch_limit=12, sql_filters={}
                 )
-                await db.rollback()
-                use_cts = False
-                _cts_fallback_until = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
-                rows = await entity_lookup(term)
-        else:
-            rows = (await db.execute(title_query(kinds, 5, equivalents=True),
-                                     {'names': sorted(names)})).all()
-    if not rows and len(term) >= 5:
-        rows = [r for r in await lookup(term[:3]) if matches_partial(term, r.name)]
-    result = [r for r in rows if r.native and r.native.isdecimal() and 0 < int(r.native) <= 2147483647]
-    if cache_key is not None:
-        serialized = [
+                for entity, ids in compact_rows:
+                    native = ids.get(f'tmdb.{entity.kind}', '')
+                    rows.append(SimpleNamespace(
+                        id=entity.id, kind=entity.kind, name=entity.name,
+                        image_url=entity.image_url, attributes=entity.attributes,
+                        native=native,
+                    ))
+            game_kinds = tuple(kind for kind in kinds if kind == 'game')
+            if game_kinds:
+                game_value, game_upper = prefix_bounds(value)
+                rows.extend((await db.execute(title_query(game_kinds, min(5, len(game_value))),
+                                              {'term': game_value, 'upper': game_upper})).all())
+            return rows
+
+        async def lookup(value):
+            global _cts_fallback_until
+            nonlocal use_cts
+            if use_cts:
+                try:
+                    return await fetch_quick_titles_cts(db, value, kinds)
+                except SQLAlchemyError:
+                    # The compact projection is an optimization. Fall back to the
+                    # existing entity query if its schema or indexes are stale.
+                    logging.getLogger(__name__).warning(
+                        "Compact quick title search failed; using entity fallback", exc_info=True
+                    )
+                    await db.rollback()
+                    use_cts = False
+                    _cts_fallback_until = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
+            return await entity_lookup(value)
+
+        rows = [] if typo_only else await lookup(term)
+        # Prefix indexes cannot reach a leading article or another numeral spelling.
+        # Try exact equivalent names together before falling back to a broad stem.
+        if not rows and (alternate := alternate_numerals(term)):
+            names = {alternate.lower(), term.lower()}
+            names.update('the ' + name for name in tuple(names) if not name.startswith('the '))
+            if use_cts:
+                try:
+                    rows = await fetch_quick_titles_cts(db, term, kinds, equivalents=sorted(names))
+                except SQLAlchemyError:
+                    logging.getLogger(__name__).warning(
+                        "Compact quick title search failed; using entity fallback", exc_info=True
+                    )
+                    await db.rollback()
+                    use_cts = False
+                    _cts_fallback_until = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
+                    rows = await entity_lookup(term)
+            else:
+                rows = (await db.execute(title_query(kinds, 5, equivalents=True),
+                                         {'names': sorted(names)})).all()
+        if not rows and len(term) >= 5:
+            rows = [r for r in await lookup(term[:3]) if matches_partial(term, r.name)]
+        result = [r for r in rows if r.native and r.native.isdecimal() and 0 < int(r.native) <= 2147483647]
+        return [
             {
                 'id': r.id,
                 'kind': r.kind,
@@ -220,8 +216,9 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
             }
             for r in result
         ]
-        local_search_ram.set_result(cache_key, serialized, is_empty=not serialized)
-    return result
+
+    serialized = await local_search_ram.get_or_build(cache_key, _build_serialized)
+    return [SimpleNamespace(**row) for row in serialized]
 
 
 async def suggestions(db, viewer, term, screen, games, area):
