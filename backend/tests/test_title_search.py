@@ -212,7 +212,7 @@ class QuickLocalFallbackTests(unittest.IsolatedAsyncioTestCase):
 
         entity = SimpleNamespace(
             id=42, kind='series', name='Tenet', image_url=None,
-            attributes={'popularity': 'unknown', 'vote_count': 'unknown'},
+            attributes={'popularity': 'unknown', 'vote_count': 'unknown', 'vote_average': 'unknown'},
         )
         with patch.object(local_search_ram, 'make_key', return_value=None), \
              patch('core.screen_local_search._fetch_screen_candidates_indexed',
@@ -225,6 +225,7 @@ class QuickLocalFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[0]['tmdb_id'], 4242)
         self.assertEqual(rows[0]['popularity'], 0.0)
         self.assertEqual(rows[0]['vote_count'], 0)
+        self.assertIsNone(rows[0]['vote_average'])
 
     async def test_compact_projection_failure_uses_entity_query(self):
         from core import quick_local
