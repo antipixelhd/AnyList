@@ -299,17 +299,35 @@ class HealthTests(unittest.TestCase):
 class NotificationTests(unittest.TestCase):
     def test_success_and_failure_publish_to_requested_topic(self):
         for success in (True, False):
-            with self.subTest(success=success), patch.object(production.urllib.request, 'urlopen') as publish:
+            with self.subTest(success=success), \
+                 patch.dict(production.os.environ, {'ANYLIST_NTFY_URL': 'https://ntfy.example.test/private-topic'}, clear=False), \
+                 patch.object(production.urllib.request, 'urlopen') as publish:
                 production.notify(success, 'Deployment outcome')
                 request = publish.call_args.args[0]
-                self.assertEqual(request.full_url, 'https://ntfy.sh/anylist-deployment-1111')
+                self.assertEqual(request.full_url, 'https://ntfy.example.test/private-topic')
                 self.assertEqual(request.data, b'Deployment outcome')
                 self.assertEqual(request.get_header('Title'),
                                  'AnyList deployed' if success else 'AnyList deployment failed')
                 self.assertEqual(request.get_header('Priority'), 'default' if success else 'high')
 
+    def test_notification_is_a_noop_when_private_topic_is_unconfigured(self):
+        with patch.dict(production.os.environ, {}, clear=True), \
+             patch.object(production.urllib.request, 'urlopen') as publish:
+            production.notify(True, 'Healthy')
+            publish.assert_not_called()
+
+    def test_private_topic_token_is_sent_as_bearer_authentication(self):
+        with patch.dict(production.os.environ, {
+            'ANYLIST_NTFY_URL': 'https://ntfy.example.test/private-topic',
+            'ANYLIST_NTFY_TOKEN': 'secret-token',
+        }, clear=False), patch.object(production.urllib.request, 'urlopen') as publish:
+            production.notify(True, 'Healthy')
+            request = publish.call_args.args[0]
+            self.assertEqual(request.get_header('Authorization'), 'Bearer secret-token')
+
     def test_notification_outage_retries_without_failing_healthy_deployment(self):
-        with patch.object(production.urllib.request, 'urlopen', side_effect=OSError('offline')) as publish, \
+        with patch.dict(production.os.environ, {'ANYLIST_NTFY_URL': 'https://ntfy.example.test/private-topic'}, clear=False), \
+             patch.object(production.urllib.request, 'urlopen', side_effect=OSError('offline')) as publish, \
              patch.object(production.time, 'sleep'), patch.object(production.sys, 'stderr'):
             production.notify(True, 'Healthy')
             self.assertEqual(publish.call_count, 3)

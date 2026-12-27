@@ -21,7 +21,7 @@ from sqlalchemy.orm import contains_eager, load_only
 from sqlalchemy.orm.exc import StaleDataError
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Literal
-from jose import jwt, JWTError
+import jwt
 
 from db import get_db
 from models.base import UserRole
@@ -2421,7 +2421,7 @@ async def verify_2fa_login(
         if payload.get("type") != "2fa_pending":
             raise credentials_exception
         user_id = int(payload["sub"])
-    except (JWTError, ValueError, KeyError):
+    except (jwt.InvalidTokenError, ValueError, KeyError):
         raise credentials_exception
 
     result = await db.execute(select(User).where(User.id == user_id))

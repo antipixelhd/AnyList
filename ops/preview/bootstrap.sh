@@ -22,7 +22,7 @@ id anylist-preview-ci >/dev/null 2>&1 || useradd --system --no-create-home \
   --home-dir /var/empty/anylist-preview-ci --shell /usr/local/bin/anylist-preview-ci anylist-preview-ci
 usermod --home /var/empty/anylist-preview-ci --shell /usr/local/bin/anylist-preview-ci anylist-preview-ci
 cat > /etc/sudoers.d/anylist-preview-ci <<'EOF'
-anylist-preview-ci ALL=(root) NOPASSWD: /usr/bin/python3 -I /opt/anylist-preview/gateway.py *
+anylist-preview-ci ALL=(root) NOPASSWD: /usr/bin/python3 -I /opt/anylist-preview/gateway.py
 EOF
 chmod 440 /etc/sudoers.d/anylist-preview-ci
 visudo -cf /etc/sudoers.d/anylist-preview-ci

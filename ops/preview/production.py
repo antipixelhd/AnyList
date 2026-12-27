@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = Path('/opt/anylist')
@@ -67,12 +68,22 @@ class DeploymentError(RuntimeError):
 
 
 def notify(success, message):
-    request = urllib.request.Request('https://ntfy.sh/anylist-deployment-1111',
-                                     data=message.encode(), method='POST', headers={
-                                         'Title': 'AnyList deployed' if success else 'AnyList deployment failed',
-                                         'Tags': 'white_check_mark' if success else 'warning',
-                                         'Priority': 'default' if success else 'high',
-                                     })
+    topic_url = os.environ.get('ANYLIST_NTFY_URL', '').strip()
+    if not topic_url:
+        return
+    parsed = urllib.parse.urlsplit(topic_url)
+    if parsed.scheme != 'https' or not parsed.netloc:
+        print('WARNING: ANYLIST_NTFY_URL must be an HTTPS URL', file=sys.stderr, flush=True)
+        return
+    headers = {
+        'Title': 'AnyList deployed' if success else 'AnyList deployment failed',
+        'Tags': 'white_check_mark' if success else 'warning',
+        'Priority': 'default' if success else 'high',
+    }
+    token = os.environ.get('ANYLIST_NTFY_TOKEN', '').strip()
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    request = urllib.request.Request(topic_url, data=message.encode(), method='POST', headers=headers)
     for attempt in range(3):
         try:
             with urllib.request.urlopen(request, timeout=5) as response:

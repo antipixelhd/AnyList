@@ -5,8 +5,9 @@
 Only the current public main commit is accepted. Old queued runs skip deployment.
 The deploy job calls `preview-remote.yml`, preserving the reusable workflow identity
 allowed by the existing Tailscale federation policy.
-The VPS publishes success and failure notifications to
-`https://ntfy.sh/anylist-deployment-1111`; failures state whether automatic rollback
+The VPS publishes success and failure notifications to the private HTTPS URL in
+`ANYLIST_NTFY_URL`, with an optional `ANYLIST_NTFY_TOKEN` bearer token. Leave the
+URL unset to disable notifications. Failures state whether automatic rollback
 restored the previous image or needs operator action. No production secrets or
 private hostnames are included. Notification delivery retries three times; an ntfy
 outage is logged without turning a healthy deployment into a failed deployment.

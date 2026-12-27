@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
-from jose import jwt
+import jwt
 from sqlalchemy import select
 
 from account_security_helpers import AccountSecurityCase

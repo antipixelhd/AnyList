@@ -7,7 +7,7 @@ import hmac
 from urllib.parse import urlencode, urlsplit
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
-from jose import jwt, JWTError
+import jwt
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -35,6 +35,35 @@ router = APIRouter()
 class OidcExchangeRequest(BaseModel):
     code: str
     state: str
+
+
+def _oidc_signing_key(jwks: dict, token: str):
+    """Select the validated PyJWT key matching an ID token header."""
+    keys = jwks.get("keys") if isinstance(jwks, dict) else None
+    if not isinstance(keys, list) or not keys:
+        raise ValueError("Signing keys unavailable")
+    header = jwt.get_unverified_header(token)
+    algorithm = header.get("alg")
+    if algorithm not in {"RS256", "ES256"}:
+        raise ValueError("Unsupported signing algorithm")
+    kid = header.get("kid")
+    matches = [key for key in keys if isinstance(key, dict) and (not kid or key.get("kid") == kid)]
+    if len(matches) != 1:
+        raise ValueError("Signing key not found")
+    return jwt.PyJWK.from_dict(matches[0], algorithm=algorithm).key
+
+
+def _validate_at_hash(claims: dict, access_token: str | None) -> None:
+    """Retain the previous access-token hash check for OIDC ID tokens."""
+    claimed = claims.get("at_hash")
+    if claimed is None:
+        return
+    if not isinstance(claimed, str) or not access_token:
+        raise ValueError("Invalid access-token hash")
+    digest = hashlib.sha256(access_token.encode()).digest()[:16]
+    expected = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+    if not hmac.compare_digest(claimed, expected):
+        raise ValueError("Invalid access-token hash")
 
 
 def _require_oidc_configuration(*fields: str) -> None:
@@ -90,9 +119,9 @@ def _decode_state(state: str) -> dict:
             claims.get("type") != "oidc_state"
             or claims.get("provider") != _provider_key()
         ):
-            raise JWTError("Invalid authorization state")
+            raise jwt.InvalidTokenError("Invalid authorization state")
         return claims
-    except (JWTError, TypeError, ValueError):
+    except (jwt.InvalidTokenError, TypeError, ValueError):
         raise HTTPException(
             status_code=400,
             detail="Invalid or expired SSO authorization. Please try again",
@@ -125,13 +154,12 @@ async def _verify_id_token(
             raise ValueError("Signing keys unavailable")
         claims = jwt.decode(
             tokens["id_token"],
-            keys.json(),
+            _oidc_signing_key(keys.json(), tokens["id_token"]),
             algorithms=["RS256", "ES256"],
             audience=app_settings.oidc_client_id,
             issuer=[issuer, "accounts.google.com"]
             if issuer == "https://accounts.google.com"
             else issuer,
-            access_token=tokens.get("access_token"),
             options={
                 "require_exp": True,
                 "require_iss": True,
@@ -140,6 +168,7 @@ async def _verify_id_token(
                 "require_iat": True,
             },
         )
+        _validate_at_hash(claims, tokens.get("access_token"))
         if claims.get("nonce") != state["nonce"] or claims["sub"] != subject:
             raise ValueError("Identity token does not match this login")
         if (
@@ -165,7 +194,7 @@ async def _verify_id_token(
                 raise ValueError("Fresh provider authentication required")
             return auth_time
         return None
-    except (JWTError, KeyError, TypeError, ValueError):
+    except (jwt.InvalidTokenError, KeyError, TypeError, ValueError):
         raise HTTPException(
             status_code=403,
             detail="Could not verify the SSO identity. Please sign in again",

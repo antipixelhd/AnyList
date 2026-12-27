@@ -7,6 +7,8 @@ evaluate that string in a real shell, or trust SSH_ORIGINAL_COMMAND/environment.
 import os
 import re
 import shlex
+import json
+import subprocess
 import sys
 
 sys.path.insert(0, "/opt/anylist-preview")
@@ -38,13 +40,16 @@ def main(shell_args=None):
     if sys.stdin.isatty() or sys.stdout.isatty():
         raise ValueError("PTY sessions are disabled for preview CI")
     args = parse_command(sys.argv[1:] if shell_args is None else shell_args, load_slots())
-    os.execv("/usr/bin/sudo", ["sudo", "-n", "/usr/bin/python3",
-                             "-I", "/opt/anylist-preview/gateway.py", *args])
+    return subprocess.run(
+        ["/usr/bin/sudo", "-n", "/usr/bin/python3", "-I",
+         "/opt/anylist-preview/gateway.py"],
+        input=json.dumps(args), text=True, check=False,
+    ).returncode
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except Exception as error:
         print(f"Preview command refused: {error}", file=sys.stderr)
         sys.exit(1)
