@@ -10,7 +10,7 @@ enforcement across both CatalogueEntity and legacy Media, and zero sequential sc
 from datetime import datetime
 import logging
 import time
-from sqlalchemy import Boolean, Float, Integer, func, or_, select, text
+from sqlalchemy import Boolean, Float, Integer, case, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import load_only
 
@@ -23,6 +23,7 @@ from core.catalog_search import (
     title_substring,
 )
 from core.game_search import normalized
+from core.discovery_policy import numeric
 from core.result_categories import default_excluded_categories
 from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
 
@@ -32,6 +33,13 @@ FIXED_CANDIDATE_WINDOW = 500
 logger = logging.getLogger(__name__)
 _CTS_FALLBACK_COOLDOWN_SECONDS = 60.0
 _cts_fallback_until: dict[int, float] = {}
+_NUMERIC_TEXT = r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$"
+
+
+def _json_number(field, cast_type):
+    """Cast a JSON number only after validating its textual representation."""
+    raw = CatalogueEntity.attributes[field].astext
+    return case((raw.op('~')(_NUMERIC_TEXT), raw.cast(cast_type)), else_=None)
 
 
 def screen_searchable_names(entity) -> list[str]:
@@ -344,11 +352,11 @@ def _sql_viewer_filter_clauses(
         ~CatalogueEntity.name.op('~*')(r'\yworld\s+premiere[^[:alnum:]_]*$'),
     ]
     if 'movie' in kinds and min_runtime:
-        rt_expr = CatalogueEntity.attributes['runtime'].astext.cast(Float)
+        rt_expr = _json_number('runtime', Float)
         clauses.append(or_(CatalogueEntity.kind != 'movie', rt_expr.is_(None), rt_expr == 0, rt_expr >= float(min_runtime)))
     if apply_popularity_floor and (min_popularity > 0 or min_votes > 0):
-        pop_expr = func.coalesce(CatalogueEntity.attributes['popularity'].astext.cast(Float), 0.0)
-        votes_expr = func.coalesce(CatalogueEntity.attributes['vote_count'].astext.cast(Integer), 0)
+        pop_expr = func.coalesce(_json_number('popularity', Float), 0.0)
+        votes_expr = func.coalesce(_json_number('vote_count', Integer), 0)
         eng = []
         if min_popularity > 0:
             eng.append(pop_expr >= float(min_popularity))
@@ -356,7 +364,7 @@ def _sql_viewer_filter_clauses(
             eng.append(votes_expr >= int(min_votes))
         clauses.append(or_(*eng))
     if min_score > 0:
-        score_expr = func.coalesce(CatalogueEntity.attributes['vote_average'].astext.cast(Float), 0.0)
+        score_expr = func.coalesce(_json_number('vote_average', Float), 0.0)
         clauses.append(score_expr >= float(min_score))
     if start or end:
         rel_expr = func.coalesce(
@@ -412,7 +420,7 @@ async def _fetch_screen_candidates_indexed(
         CatalogueEntity.attributes['original_title'].astext,
         CatalogueEntity.attributes['original_name'].astext,
     )
-    pop_expr = func.coalesce(CatalogueEntity.attributes['popularity'].astext.cast(Float), 0.0)
+    pop_expr = func.coalesce(_json_number('popularity', Float), 0.0)
     entities_by_id = {}
     candidates = select(CatalogueEntity).options(load_only(
         CatalogueEntity.id, CatalogueEntity.name, CatalogueEntity.kind,
@@ -626,9 +634,13 @@ async def _ranked_screen_catalogue(
         candidates = [(row, {f'tmdb.{row.kind}':row.native}) for row in rows]
         saturated = False
     else:
-        candidates, saturated = await _fetch_screen_candidates_indexed(
-            db, q, kinds, branch_limit=branch_limit, sql_filters=flt
-        )
+        try:
+            candidates, saturated = await _fetch_screen_candidates_indexed(
+                db, q, kinds, branch_limit=branch_limit, sql_filters=flt
+            )
+        except (SQLAlchemyError, TypeError, ValueError, AttributeError):
+            logger.warning("Local screen candidate search failed; continuing without local candidates", exc_info=True)
+            candidates, saturated = [], False
         # A numeral/article variant may have no useful trigram overlap with
         # the stored spelling ("Witcher 4" versus "The Witcher IV"). Reuse
         # one indexed distinctive token only after the normal bounded query
@@ -641,9 +653,13 @@ async def _ranked_screen_catalogue(
             tokens = [token for token in search_normalize(q).split() if len(token) >= 3]
             if tokens:
                 original = {entity.id: (entity, ids) for entity, ids in candidates}
-                fallback, fallback_saturated = await _fetch_screen_candidates_indexed(
-                    db, max(tokens, key=len), kinds, branch_limit=branch_limit, sql_filters=flt
-                )
+                try:
+                    fallback, fallback_saturated = await _fetch_screen_candidates_indexed(
+                        db, max(tokens, key=len), kinds, branch_limit=branch_limit, sql_filters=flt
+                    )
+                except (SQLAlchemyError, TypeError, ValueError, AttributeError):
+                    logger.warning("Local screen token fallback failed; keeping initial candidates", exc_info=True)
+                    fallback, fallback_saturated = [], False
                 original.update({entity.id: (entity, ids) for entity, ids in fallback
                     if any(fuzzy_name_match(q, name, threshold=.72)
                            for name in screen_searchable_names(entity))})
@@ -656,30 +672,39 @@ async def _ranked_screen_catalogue(
     q_norm = search_normalize(q)
     q_acr = acronym_query_key(q)
     for entity, ids in candidates:
-        attrs = entity.attributes or {}
-        if attrs.get('adult') is True or attrs.get('source_active') is False:
-            continue
-        names = screen_searchable_names(entity)
-        exact = any(normalized(n) == q_norm for n in names)
-        pop = float(attrs.get('popularity') or 0.0)
-        votes = int(attrs.get('vote_count') or 0)
-        if tier1_only and not exact and pop < TIER1_MIN_POPULARITY and votes < TIER1_MIN_VOTES:
-            continue
-        item_meta = {
-            'title': entity.name,
-            'original_title': attrs.get('original_title') or attrs.get('original_name'),
-            'genres': attrs.get('genres') or [],
-            'genre_ids': attrs.get('genre_ids') or [],
-            'runtime': attrs.get('runtime'),
-        }
-        if not matches_result_filters(item_meta, entity.kind, min_runtime=min_runtime, excluded_genres=excluded):
-            continue
-        best_rank = max((search_rank(q_norm, {'name': normalized(n)}) for n in names), default=0)
-        if q_acr and q_acr in title_acronyms(entity.name, tuple(names[1:])):
-            best_rank = max(best_rank, 76.0)
-        tmdb_ns = f'tmdb.{entity.kind}'
-        tvdb_ns = f'tvdb.{entity.kind}'
-        results.append({
+        try:
+            attrs = entity.attributes or {}
+            if attrs.get('adult') is True or attrs.get('source_active') is False:
+                continue
+            names = screen_searchable_names(entity)
+            exact = any(normalized(n) == q_norm for n in names)
+            pop = numeric(attrs.get('popularity')) or 0.0
+            votes = int(numeric(attrs.get('vote_count')) or 0)
+            if tier1_only and not exact and pop < TIER1_MIN_POPULARITY and votes < TIER1_MIN_VOTES:
+                continue
+            raw_genres = attrs.get('genres')
+            genres = raw_genres if isinstance(raw_genres, list) else []
+            raw_genre_ids = attrs.get('genre_ids')
+            genre_ids = [value for value in raw_genre_ids if isinstance(value, (int, str))] \
+                if isinstance(raw_genre_ids, list) else []
+            release_date = attrs.get('release_date') or attrs.get('first_air_date')
+            if not isinstance(release_date, str):
+                release_date = None
+            item_meta = {
+                'title': entity.name,
+                'original_title': attrs.get('original_title') or attrs.get('original_name'),
+                'genres': genres,
+                'genre_ids': genre_ids,
+                'runtime': numeric(attrs.get('runtime')),
+            }
+            if not matches_result_filters(item_meta, entity.kind, min_runtime=min_runtime, excluded_genres=excluded):
+                continue
+            best_rank = max((search_rank(q_norm, {'name': normalized(n)}) for n in names), default=0)
+            if q_acr and q_acr in title_acronyms(entity.name, tuple(names[1:])):
+                best_rank = max(best_rank, 76.0)
+            tmdb_ns = f'tmdb.{entity.kind}'
+            tvdb_ns = f'tvdb.{entity.kind}'
+            results.append({
             'entity_id': entity.id,
             'media_type': entity.kind,
             'title': entity.name,
@@ -692,19 +717,21 @@ async def _ranked_screen_catalogue(
             'tmdb_id': int(ids[tmdb_ns]) if tmdb_ns in ids and ids[tmdb_ns].isdigit() else None,
             'tvdb_id': int(ids[tvdb_ns]) if tvdb_ns in ids and ids[tvdb_ns].isdigit() else None,
             'poster': entity.image_url,
-            'release_date': attrs.get('release_date') or attrs.get('first_air_date'),
+            'release_date': release_date,
             'popularity': pop,
             'vote_count': votes,
-            'genres': attrs.get('genres') or [],
-            'genre_ids': attrs.get('genre_ids') or [],
-            'runtime': attrs.get('runtime'),
-            'vote_average': attrs.get('vote_average'),
+            'genres': genres,
+            'genre_ids': genre_ids,
+            'runtime': numeric(attrs.get('runtime')),
+            'vote_average': numeric(attrs.get('vote_average')),
             'original_language': attrs.get('original_language'),
             'origin_country': _normalize_origin_countries(attrs),
             'production_countries': _normalize_production_countries(attrs),
             '_exact': exact,
             '_rank': best_rank,
-        })
+            })
+        except (TypeError, ValueError, AttributeError):
+            logger.warning("Skipping malformed local screen candidate", exc_info=True)
 
     results.sort(key=lambda r: (0 if r['_exact'] else 1, -r['_rank'], -r['popularity'], -r['vote_count'], r['entity_id']))
     partial = saturated or len(results) > limit
@@ -905,9 +932,9 @@ async def local_screen_browse_candidates(
             item = {
                 'id': tid,
                 'poster_path': entity.image_url,
-                'popularity': float(attrs.get('popularity') or 0.0),
-                'vote_count': int(attrs.get('vote_count') or 0),
-                'vote_average': attrs.get('vote_average'),
+                'popularity': numeric(attrs.get('popularity')) or 0.0,
+                'vote_count': int(numeric(attrs.get('vote_count')) or 0),
+                'vote_average': numeric(attrs.get('vote_average')),
                 'genres': attrs.get('genres') or [],
                 'genre_ids': genre_ids,
                 'runtime': attrs.get('runtime'),

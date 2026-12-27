@@ -33,6 +33,32 @@ def _string_list(value):
     return [item for item in value if isinstance(item, str) and item.strip()] if isinstance(value, list) else []
 
 
+_SCREEN_NUMBER_FIELDS = {'popularity', 'vote_count', 'vote_average', 'runtime', 'episode_count', 'regular_episode_count'}
+_SCREEN_ARRAY_FIELDS = {'genres', 'genre_ids', 'aliases', 'origin_country', 'origin_countries', 'production_countries'}
+_SCREEN_DATE_FIELDS = {'release_date', 'first_air_date'}
+
+
+def normalize_screen_attributes(attributes):
+    """Keep the search-facing screen fields in the shapes used by SQL and ranking."""
+    if not isinstance(attributes, dict):
+        return {}
+    result = dict(attributes)
+    for field in _SCREEN_NUMBER_FIELDS:
+        if field in result:
+            value = _finite_number(result[field], integer=field in {'vote_count', 'runtime', 'episode_count', 'regular_episode_count'})
+            if value is None:
+                result.pop(field, None)
+            else:
+                result[field] = value
+    for field in _SCREEN_ARRAY_FIELDS:
+        if field in result and not isinstance(result[field], list):
+            result.pop(field, None)
+    for field in _SCREEN_DATE_FIELDS:
+        if field in result and not isinstance(result[field], str):
+            result.pop(field, None)
+    return result
+
+
 PRIMARY = {"movie": "tmdb", "series": "tmdb", "game": "igdb", "book": "hardcover"}
 
 

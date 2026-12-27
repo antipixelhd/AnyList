@@ -38,6 +38,26 @@ class TitleRankingTests(unittest.TestCase):
         self.assertEqual(attrs['origin_countries'], [])
         self.assertEqual(attrs['production_countries'], [])
 
+    def test_catalogue_merge_normalizes_search_attributes_at_write_boundary(self):
+        from core.catalogue import merge_fields
+        from models.catalogue import CatalogueEntity
+
+        row = CatalogueEntity(kind='series', name='Tenet', attributes={})
+        merge_fields(row, {
+            'kind': 'series', 'name': 'Tenet',
+            'attributes': {
+                'popularity': 'unknown', 'vote_count': '250', 'runtime': 52.0,
+                'genres': 'bad', 'genre_ids': [18, '10765'],
+                'first_air_date': 2020, 'aliases': [{'name': 'Tenet'}],
+            },
+        }, 'tmdb')
+        self.assertNotIn('popularity', row.attributes)
+        self.assertEqual(row.attributes['vote_count'], 250)
+        self.assertEqual(row.attributes['runtime'], 52)
+        self.assertNotIn('genres', row.attributes)
+        self.assertEqual(row.attributes['genre_ids'], [18, '10765'])
+        self.assertNotIn('first_air_date', row.attributes)
+
     def test_title_normalization_matches_articles_and_numerals(self):
         self.assertEqual(search_normalize('Witcher 4'), search_normalize('The Witcher IV'))
         self.assertGreater(search_rank('Witcher 4', {'title': 'The Witcher IV', 'popularity': 1}), 70)
