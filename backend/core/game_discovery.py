@@ -56,7 +56,15 @@ async def candidates(query):
 
 
 async def search(db, query, limit=8,*,hide_erotic_games=True):
-    source_rows = await candidates(query)
+    from core.local_authority import is_local
+
+    if is_local('igdb'):
+        # Local IGDB authority is already a bounded, RAM-backed catalogue feed.
+        # Avoid creating ProviderHTTP or queueing behind the remote semaphore.
+        from core.game_local_browse import local_search
+        source_rows = await local_search(AsyncSessionLocal, query, page=1, limit=50)
+    else:
+        source_rows = await candidates(query)
     return await mapped_results(db, source_rows, limit, hide_erotic_games, query=query)
 
 

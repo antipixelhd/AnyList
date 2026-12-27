@@ -249,6 +249,7 @@ async def suggestions(db, viewer, term, screen, games, area):
         return {}
 
     results = {}
+    title_policy = None
 
     if area in ('titles', 'all'):
         kinds = ('movie', 'series') if screen and settings.local_screen_search_enabled else ()
@@ -257,19 +258,22 @@ async def suggestions(db, viewer, term, screen, games, area):
         if kinds:
             rows = await title_candidates(db, term, kinds)
             if rows:
-                policy, saved, hide = await visibility(db, viewer, rows)
+                title_policy, saved, hide = await visibility(db, viewer, rows)
                 for kind in kinds:
                     candidates = [r for r in rows if r.kind == kind]
                     if kind == 'game':
                         results[kind] = await game_cards(db, term, candidates, hide)
                     else:
-                        results[kind] = screen_cards(term, kind, candidates, policy, saved)
+                        results[kind] = screen_cards(term, kind, candidates, title_policy, saved)
 
     if area in ('contributors', 'all'):
         credits = games and allowed(viewer)
         if settings.local_contributor_search_enabled and (screen or credits):
             domain = 'all' if screen and credits else 'movies_series' if screen else 'game'
-            names = await local_results(db, viewer, term, 'all', domain, True, preview=True)
+            names = await local_results(
+                db, viewer, term, 'all', domain, True, preview=True,
+                policy=title_policy if area == 'all' else None,
+            )
             if names and names.get('results'):
                 results.update(names['results'])
 

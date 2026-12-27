@@ -984,10 +984,7 @@ async def _unified_local_screen_search(
     )
 
     public_page_key = None
-    if (
-        viewer is None and not preview
-        and context_media is None and local_search_ram.enabled(db)
-    ):
+    if not preview and context_media is None and local_search_ram.enabled(db):
         public_page_key = local_search_ram.make_key(
             db, 'browse_local_page', media_type, (term or '').strip().casefold(),
             int(page), keyset_bound, bool(show_anime), bool(show_season),
@@ -995,7 +992,34 @@ async def _unified_local_screen_search(
         )
         cached_page = local_search_ram.get(public_page_key)
         if cached_page is not None:
-            return cached_page
+            # The cache contains only the viewer-neutral candidate projection.
+            # Re-sign the cursor for this viewer and apply the small editor
+            # overlay from the current request without repeating catalogue joins.
+            cached_results = [dict(row) for row in cached_page.get('results', ())]
+            cursor_key = cached_page.get('_cursor_key')
+            cursor = (
+                encode_keyset_cursor(scope_digest or '', tuple(cursor_key))
+                if cursor_key and cached_page.get('has_more') else None
+            )
+            response_page = {
+                key: value for key, value in cached_page.items()
+                if not key.startswith('_')
+            }
+            response_page['cursor'] = cursor
+            for row in cached_results:
+                row.update(list_status=None, score=None, rating_mode='manual')
+            membership_reused = False
+            if viewer is not None and attach_context and cached_results:
+                media_ids = {row['id'] for row in cached_results if row.get('id')}
+                media_rows = list(await db.scalars(select(Media).where(Media.id.in_(media_ids)))) if media_ids else []
+                membership_reused = await attach_browse_editor(
+                    db, viewer, cached_results, media_rows,
+                    membership_current=membership_current,
+                )
+            response_page['results'] = cached_results
+            if membership_reused:
+                response_page['membership_reused'] = True
+            return response_page
 
     predicate = {k: v for k, v in filters.items() if k != 'sort'}
     exact_filters = {**predicate, 'min_votes': 0, 'min_popularity': 0}
@@ -1187,8 +1211,9 @@ async def _unified_local_screen_search(
 
     has_more = len(entries) > PAGE_SIZE
     page_entries = entries[:PAGE_SIZE]
+    next_key = page_entries[-1][0]['_k'] if has_more and page_entries else None
     next_cursor = (
-        encode_keyset_cursor(scope_digest, page_entries[-1][0]['_k'])
+        encode_keyset_cursor(scope_digest or '', next_key)
         if has_more and page_entries
         else None
     )
@@ -1199,7 +1224,6 @@ async def _unified_local_screen_search(
     remote_by_id = {}
     for row, media, item in page_entries:
         row.pop('_k', None)
-        row.update(list_status=None, score=None, rating_mode="manual")
         results.append(row)
         if media is not None and media.id not in media_by_id:
             media_by_id[media.id] = media
@@ -1209,10 +1233,19 @@ async def _unified_local_screen_search(
 
     if context_media is not None:
         context_media.update((media.id, media) for media in context_rows)
+    if show_season:
+        # Season context is public metadata, so include it in the shared page
+        # before any viewer-specific editor state is attached.
+        await attach_ranked_seasons(db, results[:season_context_size], media_by_id, remote_by_id, None)
+
+    public_results = [dict(row) for row in results]
+    response_results = [dict(row) for row in public_results]
+    for row in response_results:
+        row.update(list_status=None, score=None, rating_mode="manual")
     if preview:
         from core.tracking_rules import effective_score
         membership_reused = bool(viewer and membership_current)
-        for row in results:
+        for row in response_results:
             saved = media_by_id.get(row['id'])
             if saved is not None:
                 row['poster'] = row['poster'] or saved.poster_path
@@ -1223,13 +1256,11 @@ async def _unified_local_screen_search(
                     score=effective_score(entry.rating_mode, entry.manual_score, entry.season_scores))
     else:
         membership_reused = attach_context and await attach_browse_editor(
-            db, viewer, results, context_rows, membership_current=membership_current
+            db, viewer, response_results, context_rows, membership_current=membership_current
         )
-    if show_season:
-        await attach_ranked_seasons(db, results[:season_context_size], media_by_id, remote_by_id, None)
 
     response_page = {
-        "results": results,
+        "results": response_results,
         "page": page,
         "cursor": next_cursor,
         "has_more": has_more,
@@ -1239,7 +1270,16 @@ async def _unified_local_screen_search(
         **({'membership_reused': True} if membership_reused else {}),
     }
     if public_page_key is not None:
-        local_search_ram.set_result(public_page_key, response_page, is_empty=not results)
+        local_search_ram.set_result(
+            public_page_key,
+            {
+                **{key: value for key, value in response_page.items()
+                   if key not in {'results', 'membership_reused'}},
+                'results': public_results,
+                '_cursor_key': next_key,
+            },
+            is_empty=not public_results,
+        )
     return response_page
 
 

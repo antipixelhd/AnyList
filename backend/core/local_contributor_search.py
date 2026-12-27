@@ -254,11 +254,25 @@ def group_studios(rows):
     return list(groups.values())
 
 
-async def local_results(db, viewer, term, kind, domain, group_people, *, preview=False):
+async def local_results(db, viewer, term, kind, domain, group_people, *, preview=False, policy=None):
     from core import local_search_ram
     from core.contributor_search import KINDS, game_groups, screen_groups, merge_game_matches, ranked_results
 
-    policy = await verification_policy(db, viewer) if domain != 'game' else None
+    if domain != 'game':
+        if policy is None:
+            policy = await verification_policy(db, viewer)
+        elif 'studio_filters' not in policy:
+            # ``quick_local.visibility`` already loaded the viewer policy. Add
+            # the fixed studio floor without repeating that request-owned read.
+            policy = {
+                **policy,
+                'studio_filters': {
+                    **policy['filters'],
+                    'min_popularity': DEFAULT_MIN_POPULARITY,
+                },
+            }
+    else:
+        policy = None
     policy_key = (
         (
             bool(policy['show_anime']),

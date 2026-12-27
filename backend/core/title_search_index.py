@@ -441,11 +441,12 @@ async def fetch_quick_titles_cts(
             )
             # Article-stripped normalized prefix match ("matrix" -> "The Matrix", "witcher" -> "The Witcher 3")
             if extended and norm_val and len(norm_val) >= 3:
-                norm_pred = (
-                    "left(name_norm, 3) = :norm_term"
-                    if len(norm_val) == 3
-                    else "name_norm ~>=~ :norm_term AND name_norm ~<~ :norm_upper"
-                )
+                if len(norm_val) == 3:
+                    norm_pred = "left(name_norm, 3) = :norm_term"
+                elif len(norm_val) == 4:
+                    norm_pred = "left(name_norm, 4) = :norm_term"
+                else:
+                    norm_pred = "name_norm ~>=~ :norm_term AND name_norm ~<~ :norm_upper"
                 branches.append(
                     f"(SELECT {cols} FROM catalogue_title_search "
                     f"WHERE kind = {k_lit} AND {id_cond} AND {norm_pred} "

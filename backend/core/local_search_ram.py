@@ -14,7 +14,7 @@ from core.ram_budget import budget_manager
 from core.read_model_ram import db_scope
 from core.tmdb import _TTLCache
 
-HIT_TTL_SECONDS = 180.0
+HIT_TTL_SECONDS = 600.0
 EMPTY_TTL_SECONDS = 30.0
 
 _search_cache = _TTLCache(
