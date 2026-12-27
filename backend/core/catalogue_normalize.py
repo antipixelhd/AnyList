@@ -1,12 +1,36 @@
 """Pure provider projections. Names never establish cross-provider identity."""
 
 import re
+import math
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 from core.countries import country_codes, game_countries, numeric_country, screen_countries
 from core.studio_names import studio_name, studio_attributes
 from core.movie_financials import movie_financials
 GAME_ARTWORK_VERSION = 7
+
+
+def _finite_number(value, *, integer=False):
+    """Keep search-facing provider numbers typed and finite at ingestion."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    if integer:
+        return int(number) if number.is_integer() else None
+    return number
+
+
+def _list_of_dicts(value):
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _string_list(value):
+    return [item for item in value if isinstance(item, str) and item.strip()] if isinstance(value, list) else []
 
 
 PRIMARY = {"movie": "tmdb", "series": "tmdb", "game": "igdb", "book": "hardcover"}
@@ -154,18 +178,22 @@ def normalize_tmdb(raw, kind):
             else None,
             attributes={
                 "release_date": raw.get("release_date") or raw.get("first_air_date"),
-                "runtime": raw.get("runtime"),
+                "runtime": _finite_number(raw.get("runtime"), integer=True),
                 **({'adult': raw['adult']} if isinstance(raw.get('adult'), bool) else {}),
                 **(movie_financials(raw) if kind == 'movie' else {}),
-                **{k: raw[k] for k in ('vote_count', 'vote_average', 'popularity') if raw.get(k) is not None},
+                **({"vote_count": _finite_number(raw.get("vote_count"), integer=True)} if _finite_number(raw.get("vote_count"), integer=True) is not None else {}),
+                **({"vote_average": _finite_number(raw.get("vote_average"))} if _finite_number(raw.get("vote_average")) is not None else {}),
+                **({"popularity": _finite_number(raw.get("popularity"))} if _finite_number(raw.get("popularity")) is not None else {}),
                 "original_title": raw.get("original_title") or raw.get("original_name"),
-                "origin_countries": raw.get("origin_country"),
+                "origin_countries": _string_list(raw.get("origin_country")),
                 "production_countries": [
                     c.get("iso_3166_1") for c in raw.get("production_countries", [])
+                    if isinstance(c, dict) and isinstance(c.get("iso_3166_1"), str)
                 ],
-                "genres": raw.get("genres"),
-                "episode_count": raw.get("number_of_episodes"),
-                "episode_run_time": raw.get("episode_run_time"),
+                "genres": _list_of_dicts(raw.get("genres")),
+                "episode_count": _finite_number(raw.get("number_of_episodes"), integer=True),
+                "episode_run_time": [_finite_number(v, integer=True) for v in raw.get("episode_run_time", [])
+                                     if _finite_number(v, integer=True) is not None] if isinstance(raw.get("episode_run_time"), list) else [],
                 "original_language": raw.get("original_language"),
                 "regular_episode_count": regular_episode_count(raw.get("seasons")),
                 **screen_countries(raw),

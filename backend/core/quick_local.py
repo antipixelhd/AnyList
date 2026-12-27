@@ -14,7 +14,6 @@ from core.catalog_search import (alternate_numerals, known_result_visible, media
 from core.config import settings
 from core.contributor_evidence import verification_policy
 from core.discovery_policy import screen_thresholds
-from core.discovery_policy import numeric
 from core.game_access import allowed
 from core.game_discovery import mapped_results
 from core.game_local_browse import ranked_preview_cards
@@ -93,16 +92,7 @@ async def visibility(db, viewer, rows):
 def screen_cards(term, kind, rows, policy, saved):
     visible = []
     for r in rows:
-        attrs = dict(r.attributes or {})
-        attrs['vote_average'] = numeric(attrs.get('vote_average'))
-        for field in ('release_date', 'first_air_date'):
-            if attrs.get(field) is not None and not isinstance(attrs[field], str):
-                attrs[field] = None
-        for field in ('genre_ids', 'genres'):
-            if not isinstance(attrs.get(field), list):
-                attrs[field] = []
-        attrs['genre_ids'] = [value for value in attrs['genre_ids']
-                              if isinstance(value, (int, str))]
+        attrs = r.attributes or {}
         if (attrs.get('source_active') is False or attrs.get('adult')
                 or title_ends_with_world_premiere({**attrs, 'title': r.name, 'name': r.name})):
             continue
@@ -195,17 +185,7 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
                 _cts_fallback_until = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
         return await entity_lookup(value)
 
-    if typo_only:
-        rows = []
-    else:
-        try:
-            rows = await lookup(term)
-        except (SQLAlchemyError, TypeError, ValueError, AttributeError):
-            logging.getLogger(__name__).warning(
-                "Local quick title search failed; returning an empty title preview", exc_info=True
-            )
-            _cts_fallback_until = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
-            rows = []
+    rows = [] if typo_only else await lookup(term)
     # Prefix indexes cannot reach a leading article or another numeral spelling.
     # Try exact equivalent names together before falling back to a broad stem.
     if not rows and (alternate := alternate_numerals(term)):
@@ -249,7 +229,6 @@ async def suggestions(db, viewer, term, screen, games, area):
         return {}
 
     results = {}
-    title_policy = None
 
     if area in ('titles', 'all'):
         kinds = ('movie', 'series') if screen and settings.local_screen_search_enabled else ()
@@ -258,22 +237,19 @@ async def suggestions(db, viewer, term, screen, games, area):
         if kinds:
             rows = await title_candidates(db, term, kinds)
             if rows:
-                title_policy, saved, hide = await visibility(db, viewer, rows)
+                policy, saved, hide = await visibility(db, viewer, rows)
                 for kind in kinds:
                     candidates = [r for r in rows if r.kind == kind]
                     if kind == 'game':
                         results[kind] = await game_cards(db, term, candidates, hide)
                     else:
-                        results[kind] = screen_cards(term, kind, candidates, title_policy, saved)
+                        results[kind] = screen_cards(term, kind, candidates, policy, saved)
 
     if area in ('contributors', 'all'):
         credits = games and allowed(viewer)
         if settings.local_contributor_search_enabled and (screen or credits):
             domain = 'all' if screen and credits else 'movies_series' if screen else 'game'
-            names = await local_results(
-                db, viewer, term, 'all', domain, True, preview=True,
-                policy=title_policy if area == 'all' else None,
-            )
+            names = await local_results(db, viewer, term, 'all', domain, True, preview=True)
             if names and names.get('results'):
                 results.update(names['results'])
 

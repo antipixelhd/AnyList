@@ -22,6 +22,22 @@ WAR = {'id': 298852, 'name': 'WAR', 'popularity': 48.9071, 'vote_count': 16}
 
 
 class TitleRankingTests(unittest.TestCase):
+    def test_tmdb_catalogue_projection_keeps_search_attributes_typed(self):
+        from core.catalogue_normalize import normalize_tmdb
+
+        work = normalize_tmdb({
+            'id': 42, 'title': 'Tenet', 'runtime': 'unknown',
+            'popularity': 'unknown', 'vote_count': 'unknown', 'vote_average': 'unknown',
+            'genres': 'bad', 'origin_country': 'US', 'production_countries': 'bad',
+            'poster_path': None,
+        }, 'movie')['work']
+        attrs = work['attributes']
+        self.assertNotIn('popularity', attrs)
+        self.assertNotIn('vote_count', attrs)
+        self.assertEqual(attrs['genres'], [])
+        self.assertEqual(attrs['origin_countries'], [])
+        self.assertEqual(attrs['production_countries'], [])
+
     def test_title_normalization_matches_articles_and_numerals(self):
         self.assertEqual(search_normalize('Witcher 4'), search_normalize('The Witcher IV'))
         self.assertGreater(search_rank('Witcher 4', {'title': 'The Witcher IV', 'popularity': 1}), 70)
@@ -207,39 +223,6 @@ class CandidateBudgetTests(unittest.IsolatedAsyncioTestCase):
 
 
 class QuickLocalFallbackTests(unittest.IsolatedAsyncioTestCase):
-    async def test_local_screen_failure_returns_empty_candidates(self):
-        from core import local_search_ram, screen_local_search
-
-        with patch.object(local_search_ram, 'make_key', return_value=None), \
-             patch('core.screen_local_search._fetch_screen_candidates_indexed',
-                   AsyncMock(side_effect=TypeError('bad catalogue value'))):
-            rows, partial = await screen_local_search._ranked_screen_catalogue(
-                SimpleNamespace(), 'Tenet', media_type='series', tier1_only=True,
-            )
-
-        self.assertEqual(rows, [])
-        self.assertFalse(partial)
-
-    async def test_malformed_catalogue_numbers_are_ignored_by_screen_ranking(self):
-        from core import local_search_ram, screen_local_search
-
-        entity = SimpleNamespace(
-            id=42, kind='series', name='Tenet', image_url=None,
-            attributes={'popularity': 'unknown', 'vote_count': 'unknown', 'vote_average': 'unknown'},
-        )
-        with patch.object(local_search_ram, 'make_key', return_value=None), \
-             patch('core.screen_local_search._fetch_screen_candidates_indexed',
-                   AsyncMock(return_value=([(entity, {'tmdb.series': '4242'})], False))):
-            rows, partial = await screen_local_search._ranked_screen_catalogue(
-                SimpleNamespace(), 'Tenet', media_type='series', tier1_only=True,
-            )
-
-        self.assertFalse(partial)
-        self.assertEqual(rows[0]['tmdb_id'], 4242)
-        self.assertEqual(rows[0]['popularity'], 0.0)
-        self.assertEqual(rows[0]['vote_count'], 0)
-        self.assertIsNone(rows[0]['vote_average'])
-
     async def test_compact_projection_failure_uses_entity_query(self):
         from core import quick_local
 

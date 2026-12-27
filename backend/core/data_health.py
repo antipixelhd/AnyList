@@ -70,6 +70,22 @@ WITH tracked AS (
 
 # Counts use records/roles/groups as indicated, not repeated user memberships.
 CHECKS = [
+ ('catalogue_search_attributes', 'Malformed search attributes', 'Catalogue title attributes must keep typed numeric, array, and date values so indexed search can remain a single bounded read.', 'warning', 'titles', None,
+  """SELECT id,name,'Search attribute shape requires repair' AS detail
+      FROM catalogue_entities
+      WHERE kind IN ('movie','series') AND (
+        jsonb_typeof(attributes->'popularity') NOT IN ('null','number') OR
+        jsonb_typeof(attributes->'vote_count') NOT IN ('null','number') OR
+        jsonb_typeof(attributes->'vote_average') NOT IN ('null','number') OR
+        jsonb_typeof(attributes->'runtime') NOT IN ('null','number') OR
+        jsonb_typeof(attributes->'genres') NOT IN ('null','array') OR
+        jsonb_typeof(attributes->'genre_ids') NOT IN ('null','array') OR
+        jsonb_typeof(attributes->'aliases') NOT IN ('null','array') OR
+        jsonb_typeof(attributes->'origin_country') NOT IN ('null','array') OR
+        jsonb_typeof(attributes->'origin_countries') NOT IN ('null','array') OR
+        jsonb_typeof(attributes->'production_countries') NOT IN ('null','array') OR
+        jsonb_typeof(attributes->'release_date') NOT IN ('null','string') OR
+        jsonb_typeof(attributes->'first_air_date') NOT IN ('null','string'))"""),
  ('orphaned_games', 'Games without an IGDB identity', 'Legacy Steam or tracked game records without a canonical IGDB identity. Run a game scan to verify possible matches.', 'info', 'games', 'game_scan',
   f"SELECT id,name,CASE WHEN cardinality(apps)>0 THEN 'Steam app ' || array_to_string(apps,', ') ELSE 'No verified provider identity' END AS detail FROM ({ORPHANS}) g"),
  ('identity_conflicts', 'Conflicting title identities', 'Provider identities point to different catalogue titles. Review before changing mappings.', 'warning', 'titles', None,
