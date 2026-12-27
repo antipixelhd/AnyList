@@ -41,3 +41,18 @@ export function gameStatisticsView(game:GameStatsResponse,selectionSort='count')
   }
   return {...response,selectionSort,status:game.status,overview:game.status==='ready'?view:null,game,next_update_at:new Date(Date.now()+(game.retry_after||3)*1000).toISOString()};
 }
+
+const SECTION_LIST_KEYS = ['genres', 'actors', 'studios', 'developers', 'publishers', 'staff'] as const;
+
+/** Trim inactive section payloads from initial SSR JSON; inactive tabs load on demand via createStatisticsReader. */
+export function projectInitialStatistics(data: UnifiedStatistics, activeSection: string): UnifiedStatistics {
+  if (!data.overview) return data;
+  const activePanel = statisticsPanel(activeSection);
+  const overview: Overview = { ...data.overview };
+  for (const key of SECTION_LIST_KEYS) {
+    if (key !== activeSection && key !== activePanel && key in overview) {
+      delete (overview as Record<string, unknown>)[key];
+    }
+  }
+  return { ...data, overview };
+}

@@ -48,14 +48,14 @@ const minScore=Number(values.get('min_metacritic')||0);
 const minIgdbScore=Number(values.get('min_igdb_score')||0);
 const firstYear=1900,lastYear=Math.max(new Date().getFullYear()+3,Number(values.get('end')?.slice(0,4))||0,Number(values.get('start')?.slice(0,4))||0);
 const staticValues=new URLSearchParams(values);staticValues.set('static','1');
-const preloadFetches:string[]=[];
+const preloadFetches: Array<string | { url: string; priority?: 'high' | 'low' | 'auto' }> = [];
 if(pending && !values.get('q')?.trim()){
   if(categories){
     preloadFetches.push('/api/proxy/tracking/games/browse/sections');
   }else{
     preloadFetches.push(`/api/proxy/tracking/${gameBrowseRequest(values,24)}`);
   }
-  preloadFetches.push('/api/proxy/tracking/games/browse/facets');
+  preloadFetches.push({ url: '/api/proxy/tracking/games/browse/facets', priority: 'low' });
 }
 ---
 <Tracker title="Browse Games" preloadFetches={preloadFetches}>

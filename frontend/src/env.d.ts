@@ -14,6 +14,7 @@ declare namespace App {
     mediaPreferences?: Promise<import('./lib/media-domains').MediaDomains>;
     profilePreferences?: Promise<import('./lib/api').UserPreferences|null>;
     streamingLibraryAvailability?: Promise<boolean>;
+    publicAccessStatus?: Promise<{ enable_logged_out_navigation: boolean }>;
   }
 }
 
