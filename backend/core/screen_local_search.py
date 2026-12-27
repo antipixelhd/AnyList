@@ -8,7 +8,10 @@ zero DB writes on read, zero extra DB connections, full anime & adult visibility
 enforcement across both CatalogueEntity and legacy Media, and zero sequential scans.
 """
 from datetime import datetime
+import logging
+import time
 from sqlalchemy import Boolean, Float, Integer, func, or_, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import load_only
 
 from core.catalog_search import (
@@ -26,6 +29,9 @@ from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapsho
 TIER1_MIN_POPULARITY = 1.0
 TIER1_MIN_VOTES = 250
 FIXED_CANDIDATE_WINDOW = 500
+logger = logging.getLogger(__name__)
+_CTS_FALLBACK_COOLDOWN_SECONDS = 60.0
+_cts_fallback_until: dict[int, float] = {}
 
 
 def screen_searchable_names(entity) -> list[str]:
@@ -387,10 +393,20 @@ async def _fetch_screen_candidates_indexed(
     exact alias, pg_trgm name, pg_trgm original_title, partial pg_trgm aliases) with
     SQL viewer filters pushed down BEFORE branch limits."""
     from core.title_search_index import cts_available, fetch_screen_candidates_fast
-    if await cts_available(db):
-        return await fetch_screen_candidates_fast(
-            db, q, kinds, branch_limit=branch_limit, sql_filters=sql_filters
-        )
+    bind_key = id(getattr(db, 'bind', None))
+    if await cts_available(db) and time.monotonic() >= _cts_fallback_until.get(bind_key, 0.0):
+        try:
+            return await fetch_screen_candidates_fast(
+                db, q, kinds, branch_limit=branch_limit, sql_filters=sql_filters
+            )
+        except SQLAlchemyError:
+            # The compact projection is an optimization. A stale or partially
+            # migrated projection must not turn title search into a 500. The
+            # entity query below has the same bounded candidate contract and
+            # remains the recovery path until the projection is healthy again.
+            logger.warning("Compact screen search failed; using entity fallback", exc_info=True)
+            await db.rollback()
+            _cts_fallback_until[bind_key] = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
     q_lower = q.lower()
     orig_expr = func.coalesce(
         CatalogueEntity.attributes['original_title'].astext,

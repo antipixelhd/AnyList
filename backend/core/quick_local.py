@@ -1,6 +1,7 @@
 """Bounded first paint. Complete search handles aliases, broader matches and providers."""
 import asyncio
 import logging
+import time
 from functools import lru_cache
 from types import SimpleNamespace
 
@@ -21,6 +22,9 @@ from core.local_contributor_search import local_results, prefix_bounds
 from core.quick_search_intent import score_screen_item
 from core.screen_local_search import _normalize_origin_countries, _normalize_production_countries
 from models.base import MediaType
+
+_CTS_FALLBACK_COOLDOWN_SECONDS = 60.0
+_cts_fallback_until = 0.0
 
 
 @lru_cache(maxsize=24)
@@ -140,11 +144,24 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
         if cached is not None:
             return [SimpleNamespace(**row) for row in cached]
 
-    use_cts = await cts_available(db)
+    global _cts_fallback_until
+    use_cts = await cts_available(db) and time.monotonic() >= _cts_fallback_until
 
     async def lookup(value):
+        global _cts_fallback_until
+        nonlocal use_cts
         if use_cts:
-            return await fetch_quick_titles_cts(db, value, kinds)
+            try:
+                return await fetch_quick_titles_cts(db, value, kinds)
+            except SQLAlchemyError:
+                # The compact projection is an optimization. Fall back to the
+                # existing entity query if its schema or indexes are stale.
+                logging.getLogger(__name__).warning(
+                    "Compact quick title search failed; using entity fallback", exc_info=True
+                )
+                await db.rollback()
+                use_cts = False
+                _cts_fallback_until = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
         value, upper = prefix_bounds(value)
         return (await db.execute(title_query(kinds, min(5, len(value))),
                                  {'term': value, 'upper': upper})).all()
@@ -156,7 +173,18 @@ async def title_candidates(db, term, kinds, *, typo_only=False):
         names = {alternate.lower(), term.lower()}
         names.update('the ' + name for name in tuple(names) if not name.startswith('the '))
         if use_cts:
-            rows = await fetch_quick_titles_cts(db, term, kinds, equivalents=sorted(names))
+            try:
+                rows = await fetch_quick_titles_cts(db, term, kinds, equivalents=sorted(names))
+            except SQLAlchemyError:
+                logging.getLogger(__name__).warning(
+                    "Compact quick title search failed; using entity fallback", exc_info=True
+                )
+                await db.rollback()
+                use_cts = False
+                _cts_fallback_until = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
+                value, upper = prefix_bounds(term)
+                rows = (await db.execute(title_query(kinds, min(5, len(value))),
+                                         {'term': value, 'upper': upper})).all()
         else:
             rows = (await db.execute(title_query(kinds, 5, equivalents=True),
                                      {'names': sorted(names)})).all()

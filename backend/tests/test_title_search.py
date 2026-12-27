@@ -3,6 +3,9 @@ import asyncio
 import os
 import unittest
 from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+
+from sqlalchemy.exc import SQLAlchemyError
 
 os.environ.setdefault('SECRET_KEY', 'title-search-tests')
 os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://test:test@localhost/test')
@@ -201,6 +204,33 @@ class CandidateBudgetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(search.await_count, 1)
         self.assertEqual(rows, [])
         self.assertEqual(data['total_pages'], 500)
+
+
+class QuickLocalFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_compact_projection_failure_uses_entity_query(self):
+        from core import quick_local
+
+        row = SimpleNamespace(
+            id=42, kind='series', name='Tenet Stories', image_url=None,
+            attributes={'popularity': 40, 'vote_count': 500}, native='4242',
+        )
+        execute_result = SimpleNamespace(all=lambda: [row])
+        db = SimpleNamespace(
+            bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+            scalar=AsyncMock(return_value='public'),
+            execute=AsyncMock(return_value=execute_result),
+            rollback=AsyncMock(),
+        )
+        from core import local_search_ram
+        with patch.object(local_search_ram, 'make_key', return_value=None), \
+             patch('core.title_search_index.cts_available', AsyncMock(return_value=True)), \
+             patch('core.title_search_index.fetch_quick_titles_cts',
+                   AsyncMock(side_effect=SQLAlchemyError('stale projection'))):
+            rows = await quick_local.title_candidates(db, 'Tenet', ('series',))
+
+        self.assertEqual([item.name for item in rows], ['Tenet Stories'])
+        db.rollback.assert_awaited_once()
+        db.execute.assert_awaited_once()
 
 
 if __name__ == '__main__':
