@@ -60,8 +60,7 @@ jobs:
           BRANCH: automation/tailscale-update
         run: |
           set -euo pipefail
-          head="${GITHUB_REPOSITORY_OWNER}:$BRANCH"
-          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --base beta --head "$head" --state open --json number --jq '.[0].number // empty')
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --base beta --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
           if [[ -n "$pr" ]]; then
             gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" \
               --title 'Update Tailscale client version' \
