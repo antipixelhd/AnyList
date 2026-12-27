@@ -91,6 +91,22 @@ export interface AdminPipelineSnapshot {
   summary: { total: number; failed: number; degraded: number; database_maintenance?: Record<string, unknown> };
 }
 
+export interface IdentityConflict {
+  id: number;
+  external_id: string;
+  status: string;
+  created_at: string | null;
+  duplicate: { id: number; title: string | null };
+  canonical: { id: number; title: string | null };
+  reasons: string[];
+  summary: Record<string, unknown>;
+  evidence: Record<string, unknown>;
+}
+
+export interface IdentityConflictsResponse {
+  conflicts: IdentityConflict[];
+}
+
 export interface ProductionCompany {
   id: number;
   name: string;
@@ -893,6 +909,8 @@ export const api = {
       get<{ pending: number }>("/admin/requests/pending-count", undefined, token),
     getRequests: (token: string) =>
       get<MediaRequestItem[]>("/admin/requests", undefined, token),
+    getIdentityConflicts: (token: string) =>
+      get<IdentityConflictsResponse>("/admin/identity-conflicts", undefined, token),
   },
 };
 

@@ -13,6 +13,10 @@ This folder is the tracked source for the recurring mirror jobs installed on the
 
 Additional enabled mirror services and their exact `ExecStart`, working directories, and timers are recorded in [`inventory.txt`](inventory.txt). The `systemd/` directory contains the four repaired unit and timer templates.
 
+`common/catalogue_identity_preflight.py` is the secret-free namespace/kind
+guard shared by catalogue mirror maintenance. It fails closed for unknown
+namespaces and is covered by `test_catalogue_identity_preflight.py`.
+
 ## Deployment
 
 Deploy from the repository root on the VPS after reviewing the diff. Copy the relevant Python files and `common/production_container.py` into their installed paths, install the matching unit files under `/etc/systemd/system`, then run `systemctl daemon-reload`. Start one service manually and verify `Result=success` and `ExecMainStatus=0` before enabling or restarting its timer. The TVDB and TVmaze wrappers resolve the active production container from `/opt/anylist/slots/active`, and fail closed when the slot or health state is unavailable.

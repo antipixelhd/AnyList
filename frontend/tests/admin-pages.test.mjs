@@ -23,3 +23,17 @@ test('health dashboard points at the canonical machine-readable admin report', a
   assert.match(source, /id="health-status-label"/);
   assert.match(source, /id="health-check-list"/);
 });
+
+test('identity conflict review page exposes evaluate, apply, and dismiss actions', async () => {
+  const source = await readFile(path.join(root, 'src/pages/admin/identity-conflicts.astro'), 'utf8');
+  assert.match(source, /\/api\/proxy\/admin\/identity-conflicts/);
+  assert.match(source, /data-action="evaluate"/);
+  assert.match(source, /data-action="apply"/);
+  assert.match(source, /data-action="dismiss"/);
+  assert.match(source, /Held relinks stay unchanged/);
+});
+
+test('administration landing page links identity review tooling', async () => {
+  const source = await readFile(path.join(root, 'src/pages/admin.astro'), 'utf8');
+  assert.match(source, /href="\/admin\/identity-conflicts"/);
+});

@@ -37,6 +37,7 @@ from routers import (
     admin_health,
     admin_pipelines,
     admin_data_health,
+    admin_identity_conflicts,
     auth,
     bingebase,
     calendar,
@@ -310,6 +311,7 @@ def create_app(*, role: ApiRole | str = ApiRole.PRIMARY) -> FastAPI:
     app.include_router(admin_health.router)
     app.include_router(admin_pipelines.router)
     app.include_router(admin_data_health.router)
+    app.include_router(admin_identity_conflicts.router)
     app.include_router(export.router, prefix="/export", tags=["export"])
     app.include_router(yamtrack.router, prefix="/yamtrack", tags=["yamtrack"])
     app.include_router(netflix_import.router, prefix="/imports", tags=["imports"])

@@ -185,3 +185,9 @@ Verify the next scheduled run with
 Expect `Result=success` and `ExecMainStatus=0`. The patch preserves the existing
 shared-ID mapping policy. It does not resolve conflicting assignments of the
 same ID in the two databases.
+
+If the identity stream reports `Identity namespace/kind mismatch`, apply
+`catalogue-sync-identity-preflight.patch` after the main sync patch. It keeps
+production's immutable entity kind, logs the staged identity count, and
+advances the cursor so an ID collision cannot block unrelated
+catalogue rows. The skipped rows remain in beta for operator review.

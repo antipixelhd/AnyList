@@ -1,0 +1,20 @@
+--- a/sync.py
++++ b/sync.py
+@@ -88,6 +88,9 @@ def stream_stage(table: str, select_sql: str, merge_sql: str, cols: list[str] |
+                 explicit = "id" in cols and table != "catalogue_metadata_snapshots"
+                 if entities:
+                     pipe.write(b"ALTER TABLE _stage ADD COLUMN _ordinal bigserial PRIMARY KEY; COMMIT; BEGIN;\n")
++                if table == "catalogue_identities":
++                    # Report staged rows before the kind-safe merge.
++                    pipe.write(b"SELECT format('Identity preflight examined %s staged rows', count(*)) FROM _stage;\n")
+                 size = 128 if entities else row_count
+                 for start in range(0, row_count, size):
+                     statement = merge_sql
+@@ -186,6 +189,7 @@ def sync_once() -> None:
+         f"INSERT INTO catalogue_identities ({', '.join(cols)}) "
+         f"SELECT {', '.join(f's.{c}' for c in cols)} FROM _stage s "
+         f"JOIN catalogue_entities e ON e.id = s.entity_id "
++        f"WHERE e.kind = ANY(CASE s.namespace WHEN 'tmdb.movie' THEN ARRAY['movie']::text[] WHEN 'tmdb.series' THEN ARRAY['series']::text[] WHEN 'tvdb.movie' THEN ARRAY['movie']::text[] WHEN 'tvdb.series' THEN ARRAY['series']::text[] WHEN 'imdb.title' THEN ARRAY['movie','series','game']::text[] WHEN 'imdb.person' THEN ARRAY['person']::text[] WHEN 'tmdb.person' THEN ARRAY['person']::text[] WHEN 'tvdb.person' THEN ARRAY['person']::text[] WHEN 'tmdb.company' THEN ARRAY['organization']::text[] WHEN 'tmdb.network' THEN ARRAY['organization']::text[] WHEN 'tvdb.company' THEN ARRAY['organization']::text[] WHEN 'igdb.game' THEN ARRAY['game']::text[] WHEN 'igdb.character' THEN ARRAY['character']::text[] WHEN 'igdb.company' THEN ARRAY['organization']::text[] WHEN 'igdb.collection' THEN ARRAY['game_collection']::text[] WHEN 'igdb.release' THEN ARRAY['release']::text[] WHEN 'igdb.game_version' THEN ARRAY['release']::text[] WHEN 'rawg.game' THEN ARRAY['game']::text[] WHEN 'rawg.developer' THEN ARRAY['organization']::text[] WHEN 'rawg.publisher' THEN ARRAY['organization']::text[] WHEN 'rawg.release' THEN ARRAY['release']::text[] WHEN 'openlibrary.book' THEN ARRAY['book']::text[] WHEN 'openlibrary.edition' THEN ARRAY['edition']::text[] WHEN 'openlibrary.author' THEN ARRAY['person']::text[] WHEN 'hardcover.book' THEN ARRAY['book']::text[] WHEN 'hardcover.author' THEN ARRAY['person']::text[] WHEN 'hardcover.publisher' THEN ARRAY['organization']::text[] WHEN 'hardcover.character' THEN ARRAY['character']::text[] WHEN 'hardcover.edition' THEN ARRAY['edition']::text[] WHEN 'hardcover.series' THEN ARRAY['book_series']::text[] WHEN 'isbn.10' THEN ARRAY['edition']::text[] WHEN 'isbn.13' THEN ARRAY['edition']::text[] WHEN 'steam.app' THEN ARRAY['game']::text[] WHEN 'itad.game' THEN ARRAY['game']::text[] ELSE ARRAY[]::text[] END) "
+         f"ON CONFLICT DO NOTHING;",
+         cols,
+     )
