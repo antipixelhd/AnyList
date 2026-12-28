@@ -80,10 +80,13 @@ async def get_playback_sources(
     from core import jellyfin as jellyfin_core
     from core import plex as plex_core
 
-    sources = []
-    for cf, conn in files_q.all():
+    async def resolve_source(cf, conn, semaphore):
         if not conn:
-            continue
+            return None
+        async with semaphore:
+            return await _resolve_source(cf, conn)
+
+    async def _resolve_source(cf, conn):
         resolution = cf.resolution
         subtitles: list[dict] = []
         audio_tracks: list[dict] = []
@@ -118,6 +121,8 @@ async def get_playback_sources(
                                 "label": label,
                                 "codec": stream.get("Codec"),
                             })
+            except asyncio.CancelledError:
+                raise
             except Exception:
                 pass
 
@@ -157,12 +162,14 @@ async def get_playback_sources(
                                     "label": label,
                                     "codec": stream.get("codec"),
                                 })
+            except asyncio.CancelledError:
+                raise
             except Exception:
                 pass
             if not plex_item_valid:
-                continue
+                return None
 
-        sources.append({
+        return {
             "file_id": cf.id,
             "connection_id": cf.connection_id,
             "source": cf.source.value,
@@ -172,7 +179,13 @@ async def get_playback_sources(
             "audio_codec": cf.audio_codec,
             "subtitles": subtitles,
             "audio_tracks": audio_tracks,
-        })
+        }
+
+    semaphore = asyncio.Semaphore(8)
+    results = await asyncio.gather(
+        *(resolve_source(cf, conn, semaphore) for cf, conn in files_q.all()),
+    )
+    sources = [source for source in results if source is not None]
 
     return sources
 
