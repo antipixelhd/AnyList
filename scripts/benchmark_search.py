@@ -35,6 +35,84 @@ sys.path[:0] = [str(ROOT / 'backend'), str(ROOT / 'backend/tests')]
 os.environ.setdefault('SECRET_KEY', 'benchmark-only')
 os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://test:test@localhost/test')
 
+# Keep the on-disk fixture identity independent from the benchmark output.  A
+# fixture is safe to reuse only when both the migration groups and the seed
+# contract are unchanged.  The key deliberately includes the repository HEAD
+# so a checkout with changed migration files cannot accidentally consume an
+# older fixture.
+FIXTURE_VERSION = 3
+FIXTURE_CACHE_DIR = ROOT / '.local-design' / 'benchmark-fixtures'
+
+_CASE_COMPONENTS = {
+    'search': {'quick_local_titles', 'quick_local_names', 'quick_local_studio',
+               'browse_local_movie', 'browse_local_series', 'game_browse_local',
+               'movie_exact', 'combined_titles', 'default_sections', 'date_genre_score',
+               'series_airing', 'series_returning', 'movie_upcoming', 'page_two'},
+    'contributors': {'actor', 'crew', 'studio', 'negative_studio', 'people_combined',
+                     'all_contributors', 'screen_actor_works', 'screen_crew_works',
+                     'screen_studio_works', 'sparse_viewport'},
+    'games': {'game_search', 'game_browse_pages', 'game_browse_newest', 'game_browse_genre_platform',
+              'game_browse_timeline', 'game_browse_critic', 'game_details_cold', 'game_credits'},
+    'lists': {'screen_list_movie', 'screen_list_series', 'screen_list_all',
+              'screen_activity_profile'},
+}
+
+
+def select_setup_components(cases):
+    """Return the migration/seed groups needed by the selected benchmark cases.
+
+    An empty selection means the complete benchmark matrix, preserving the
+    historical default.  The result is a stable tuple so callers and tests can
+    compare setup plans without depending on set ordering.
+    """
+    selected = set(cases or ())
+    if not selected:
+        return ('search', 'contributors', 'games', 'lists', 'activity')
+    components = [name for name, members in _CASE_COMPONENTS.items()
+                  if selected.intersection(members)]
+    if any(name.endswith('_activity_profile') for name in selected):
+        components.append('activity')
+    return tuple(dict.fromkeys(components))
+
+
+def fixture_version_key(*, cases=None, local_titles=400, credit_works=80,
+                        pipeline_people=2, seed_version=FIXTURE_VERSION,
+                        repository_revision=None):
+    """Build the content-addressed key for a reusable benchmark fixture."""
+    if repository_revision is None:
+        try:
+            repository_revision = subprocess.check_output(
+                ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True,
+                stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.CalledProcessError):
+            repository_revision = 'working-tree'
+    migration_files = sorted((ROOT / 'backend' / 'migrations' / 'versions').glob('*.py'))
+    migration_digest = hashlib.sha256(b''.join(
+        path.name.encode() + b'\0' + path.read_bytes() for path in migration_files
+    )).hexdigest()
+    payload = {
+        'version': seed_version,
+        'revision': repository_revision,
+        'alembic_migrations': migration_digest,
+        'components': select_setup_components(cases),
+        'cases': sorted(set(cases or ())),
+        'local_titles': local_titles,
+        'credit_works': credit_works,
+        'pipeline_people': pipeline_people,
+        # Include the seed implementation itself.  This catches edits made
+        # before a commit, which are common while iterating on benchmarks.
+        'seed_source': inspect.getsource(title) if 'title' in globals() else '',
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:20]
+
+
+# Short alias used by scripts and unit tests that treat this as a cache key.
+fixture_key = fixture_version_key
+
+
+def fixture_manifest_path(key):
+    return FIXTURE_CACHE_DIR / f'{key}.json'
+
 from core import (
     chronological_discovery,
     contributor_evidence,
@@ -93,6 +171,14 @@ async def main(args):
         raise SystemExit('--critic-blocking-reference requires --case game_browse_critic')
     if args.primary_blocking_reference and (not args.case or 'game_details_cold' not in args.case):
         raise SystemExit('--primary-blocking-reference requires --case game_details_cold')
+    setup_components = select_setup_components(args.case)
+    fixture_key_value = fixture_version_key(
+        cases=args.case, local_titles=args.local_titles,
+        credit_works=args.credit_works, pipeline_people=args.pipeline_people)
+    manifest = fixture_manifest_path(fixture_key_value)
+    if args.rebuild_fixture and manifest.exists():
+        manifest.unlink()
+    fixture_reused = bool(args.reuse_fixture and manifest.exists())
     if args.pipeline_people!=2 and args.case not in (['game_people_pipeline'],['game_people_pipeline_shared']):
         raise SystemExit('--pipeline-people requires one game_people_pipeline case')
     if args.concurrent_readers > 1 and (not args.case or
@@ -136,18 +222,29 @@ async def main(args):
     fixture = StatisticsDatabaseTests()
     await fixture.asyncSetUp()
     # Local title queries read compact facts maintained by migration triggers.
-    async with fixture.engine.begin() as conn:
-        def search_setup(sync):
-            with Operations.context(MigrationContext.configure(sync)):
-                importlib.import_module('migrations.versions.mt156_screen_search_fast').upgrade()
-        await conn.run_sync(search_setup)
+    if 'search' in setup_components:
+        async with fixture.engine.begin() as conn:
+            def search_setup(sync):
+                with Operations.context(MigrationContext.configure(sync)):
+                    importlib.import_module('migrations.versions.mt156_screen_search_fast').upgrade()
+            await conn.run_sync(search_setup)
     from core.config import settings as search_settings
     preview_cases = {'quick_local_titles', 'quick_local_names', 'quick_local_studio'}
     browse_previews = {'browse_local_movie', 'browse_local_series', 'game_browse_local'}
     preview = bool((preview_cases | browse_previews).intersection(args.case or ()))
+    # Focused contributor-only runs do not need the 400-title media/game seed.
+    # Keep game-person/company cases covered because they use those titles as
+    # their work corpus.
+    local_seed_cases = {'game_search', 'game_credits', 'game_details_cold',
+                        'game_people_search', 'game_person_cached', 'game_person_status',
+                        'game_person_roles', 'game_person_name_search', 'game_company_cached',
+                        'game_company_availability', 'game_company_search',
+                        'game_person_availability', 'person_tab_availability'}
+    seed_local_titles = not args.case or bool(set(args.case).intersection(local_seed_cases)) \
+        or bool({'search', 'games', 'lists'}.intersection(set(setup_components)))
     if preview and not (search_settings.local_contributor_search_enabled and search_settings.local_screen_search_enabled):
         raise ValueError('Quick local benchmarks require local screen and contributor search enabled')
-    if search_settings.local_contributor_search_enabled:
+    if search_settings.local_contributor_search_enabled and ('contributors' in setup_components or not args.case):
         from core.contributor_search_backfill import backfill
         from core.contributor_ranks import drain
         async with fixture.engine.begin() as conn:
@@ -236,7 +333,7 @@ async def main(args):
             global_settings = await db.get(GlobalSettings, 1)
             global_settings.mdblist_api_key = 'fixture-mdb-key'
             if args.case and 'game_portraits' in args.case:global_settings.tmdb_api_key='fixture-provider-key'
-            for index in range(args.local_titles):
+            for index in range(args.local_titles if seed_local_titles else 0):
                 db.add(Media(title=f'Benchmark title {900000 + index}', media_type=MediaType.movie,
                     tmdb_id=900000 + index, runtime=100, release_date='2026-10-01',
                     tmdb_data=title(900000 + index)))
@@ -351,7 +448,7 @@ async def main(args):
                             entity_id=performer.id,coverage={'page':page},payload={'rows':[{'title':{'id':f'tt{page*50+i}',
                                 'titleType':{'id':'videoGame'},'titleText':{'text':'SOURCE_EVIDENCE_SENTINEL '*30}},
                                 'category':{'id':'actor'}} for i in range(50)]}))
-            for index in range(args.local_titles):
+            for index in range(args.local_titles if seed_local_titles else 0):
                 game = CatalogueEntity(kind='game', name=f'Benchmark game {index:05}', attributes={
                     'game_class': 'game', 'release_date': f'{2000 + index % 26}-01-01',
                     'genres': ['Adventure' if index % 2 else 'Role-playing (RPG)']})
@@ -1708,6 +1805,8 @@ async def main(args):
                             await db.commit()
                         await measure(label, mode, 'expired', operation)
         output = {'environment': 'controlled ASGI routes + disposable PostgreSQL; auth dependency stub',
+                  'fixture_key': fixture_key_value, 'fixture_reused': fixture_reused,
+                  'fixture_setup_components': setup_components,
                   'local_titles': args.local_titles, 'credit_works_per_section': args.credit_works,
                   'contributor_relevance': not args.skip_contributor_relevance,
                   'provider_delay_ms': args.provider_delay_ms, 'rounds': args.rounds,
@@ -1720,6 +1819,16 @@ async def main(args):
         target = ROOT / args.output
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(output, indent=2), encoding='utf-8')
+        if args.reuse_fixture:
+            FIXTURE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            manifest.write_text(json.dumps({
+                'fixture_key': fixture_key_value,
+                'version': FIXTURE_VERSION,
+                'setup_components': setup_components,
+                'cases': sorted(set(args.case or ())),
+                'local_titles': args.local_titles,
+                'credit_works': args.credit_works,
+            }, indent=2), encoding='utf-8')
         print(f'Recorded {len(samples)} samples in {target}')
         for mode in ('curated', 'floor_disabled', 'show_all'):
             for label, _, _ in cases:
@@ -1736,6 +1845,10 @@ async def main(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True)
+    parser.add_argument('--reuse-fixture', action='store_true',
+        help='Reuse a fixture manifest when its migration and seed version key is fresh.')
+    parser.add_argument('--rebuild-fixture', action='store_true',
+        help='Invalidate the cached fixture key before setup.')
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--browse-window', action='store_true',
         help='Use the single-request API for the sparse viewport case.')
