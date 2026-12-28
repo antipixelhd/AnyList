@@ -12,6 +12,7 @@ import MediaRequestRuntime from "../components/MediaRequestRuntime.astro";
 import InstallPromptRuntime from "../components/InstallPromptRuntime.astro";
 import InstallPrompt from "../components/InstallPrompt.astro";
 import InteractionRuntime from "../components/InteractionRuntime.astro";
+import PasswordToggleRuntime from "../components/PasswordToggleRuntime.astro";
 import "../styles/typography.css";
 import "../styles/global.css";
 import "../styles/checkbox.css";
@@ -26,8 +27,8 @@ import { themeVariables, viewerProfileTheme } from "../lib/profile-theme";
 import {viewerProfilePreferences} from '../lib/viewer-profile-preferences';
 import {legalConfig, legalHref} from '../lib/legal';
 
-interface Props { title: string; hideNav?: boolean; fullBleed?: boolean; inlineInstallPrompt?: boolean }
-const { title, hideNav, fullBleed = false, inlineInstallPrompt = false } = Astro.props;
+interface Props { title: string; hideNav?: boolean; fullBleed?: boolean; inlineInstallPrompt?: boolean; minimalRuntime?: boolean }
+const { title, hideNav, fullBleed = false, inlineInstallPrompt = false, minimalRuntime = false } = Astro.props;
 const { user, token } = Astro.locals;
 const viewerTheme = await viewerProfileTheme(token,viewerProfilePreferences(Astro.locals));
 const siteColor = viewerTheme.applySiteWide ? viewerTheme.profileColor : undefined;
@@ -564,16 +565,20 @@ const mobileGroups: MobileNavigationGroup[] = [
     </div>
   </dialog>
 
-  <ShellControlsRuntime />
-
-  <ResponsiveArtworkRuntime />
-  <DateTimeRuntime />
-
-  <PlaybackRuntime token={token} isAdmin={user?.is_admin === true} radarrCustomizeOnAdd={radarrCustomizeOnAdd} sonarrCustomizeOnAdd={sonarrCustomizeOnAdd} />
-
-  {pathname !== "/login" && <MediaActionsRuntime />}
-  <MediaRequestRuntime />
-  <InstallPromptRuntime />
+  {minimalRuntime ? (
+    <PasswordToggleRuntime />
+  ) : (
+    <>
+      <ShellControlsRuntime />
+      <ResponsiveArtworkRuntime />
+      <DateTimeRuntime />
+      <PlaybackRuntime token={token} isAdmin={user?.is_admin === true} radarrCustomizeOnAdd={radarrCustomizeOnAdd} sonarrCustomizeOnAdd={sonarrCustomizeOnAdd} />
+      <MediaActionsRuntime />
+      <MediaRequestRuntime />
+      <InstallPromptRuntime />
+      <InteractionRuntime />
+    </>
+  )}
 
 
   <script>
@@ -585,8 +590,6 @@ const mobileGroups: MobileNavigationGroup[] = [
       });
     }
   </script>
-
-  <InteractionRuntime />
 
   <style>
     @media(max-width:1040px) { .legacy-navigation { display:none; } }
@@ -605,6 +608,6 @@ const mobileGroups: MobileNavigationGroup[] = [
       display: none;
     }
   </style>
-<ToastRuntime />
+{!minimalRuntime && <ToastRuntime />}
 </body>
 </html>
