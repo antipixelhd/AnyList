@@ -1594,26 +1594,47 @@ async def profile_stats(username: str, media_type: Literal["movie", "series", "a
         if score: scores.append(float(score))
         for genre in tracking_projection.media_data(media)["genres"]: genres[genre] = genres.get(genre, 0) + 1
 
-    events = (await db.execute(select(WatchEvent, Media).join(Media, Media.id == WatchEvent.media_id).where(
-        WatchEvent.user_id == user.id, WatchEvent.completed.is_(True),
-        Media.media_type.in_([MediaType.movie, MediaType.episode])))).all()
-    events = [(event, media) for event, media in events
-              if not (media.media_type == MediaType.movie and media.id in excluded_movies)
-              and not (media.media_type == MediaType.episode and media.show_id in excluded_shows)]
-    if media_type == "movie": events = [row for row in events if row[1].media_type == MediaType.movie]
-    elif media_type == "series": events = [row for row in events if row[1].media_type == MediaType.episode]
-    if year is not None: events = [row for row in events if row[0].watched_at and row[0].watched_at.year == year]
-    movies = {media.id for _, media in events if media.media_type == MediaType.movie}
-    episodes = {media.id for _, media in events if media.media_type == MediaType.episode}
-    shows = {media.show_id for _, media in events if media.media_type == MediaType.episode and media.show_id}
-    seasons = {(media.show_id, media.season_number) for _, media in events if media.media_type == MediaType.episode and media.show_id and (media.season_number or 0) > 0}
-    documented_plays = sum(max(event.play_count or 1, 1) for event, _ in events)
-    dated = [(event, media) for event, media in events if event.watched_at]
-    estimated_minutes = sum((media.runtime or 0) * max(event.play_count or 1, 1) for event, media in dated)
-    activity = {}
-    for event, media in dated:
-        bucket = activity.setdefault(event.watched_at.strftime("%Y-%m"), {"movies": 0, "episodes": 0})
-        bucket["movies" if media.media_type == MediaType.movie else "episodes"] += max(event.play_count or 1, 1)
+    # Keep the large event table in PostgreSQL. The previous implementation
+    # materialized every completed event and joined Media objects into Python,
+    # which made profile stats grow linearly in both heap and response time.
+    event_filters = [
+        WatchEvent.user_id == user.id,
+        WatchEvent.completed.is_(True),
+        Media.media_type.in_([MediaType.movie, MediaType.episode]),
+    ]
+    if excluded_movies:
+        event_filters.append(~((Media.media_type == MediaType.movie) & Media.id.in_(excluded_movies)))
+    if excluded_shows:
+        event_filters.append(~((Media.media_type == MediaType.episode) & Media.show_id.in_(excluded_shows)))
+    if media_type == "movie": event_filters.append(Media.media_type == MediaType.movie)
+    elif media_type == "series": event_filters.append(Media.media_type == MediaType.episode)
+    if year is not None:
+        event_filters.extend((WatchEvent.watched_at.is_not(None), func.extract('year', WatchEvent.watched_at) == year))
+    play_count = func.greatest(func.coalesce(WatchEvent.play_count, 1), 1)
+    aggregate = (await db.execute(select(
+        func.count(func.distinct(case((Media.media_type == MediaType.movie, Media.id)))).label('movies'),
+        func.count(func.distinct(case((Media.media_type == MediaType.episode, Media.id)))).label('episodes'),
+        func.count(func.distinct(case((Media.media_type == MediaType.episode, Media.show_id)))).label('shows'),
+        func.count(func.distinct(case(((Media.media_type == MediaType.episode) & Media.show_id.is_not(None) & (Media.season_number > 0),
+            func.concat(Media.show_id, ':', func.coalesce(Media.season_number, 0)))))).label('seasons'),
+        func.coalesce(func.sum(play_count), 0).label('plays'),
+        func.coalesce(func.sum(case((WatchEvent.watched_at.is_not(None),
+            func.coalesce(Media.runtime, 0) * play_count), else_=0)), 0).label('minutes'),
+    ).select_from(WatchEvent).join(Media, Media.id == WatchEvent.media_id).where(*event_filters))).one()
+    activity_rows = (await db.execute(select(
+        func.to_char(WatchEvent.watched_at, 'YYYY-MM').label('month'),
+        func.coalesce(func.sum(case((Media.media_type == MediaType.movie, play_count), else_=0)), 0).label('movies'),
+        func.coalesce(func.sum(case((Media.media_type == MediaType.episode, play_count), else_=0)), 0).label('episodes'),
+    ).select_from(WatchEvent).join(Media, Media.id == WatchEvent.media_id).where(
+        *event_filters, WatchEvent.watched_at.is_not(None)
+    ).group_by(func.to_char(WatchEvent.watched_at, 'YYYY-MM')).order_by(func.to_char(WatchEvent.watched_at, 'YYYY-MM')))).all()
+    movies = int(aggregate.movies or 0)
+    episodes = int(aggregate.episodes or 0)
+    shows = int(aggregate.shows or 0)
+    seasons = int(aggregate.seasons or 0)
+    documented_plays = int(aggregate.plays or 0)
+    estimated_minutes = int(aggregate.minutes or 0)
+    activity = {row.month: {'movies': int(row.movies or 0), 'episodes': int(row.episodes or 0)} for row in activity_rows}
     distribution = {step / 2: 0 for step in range(1, 21)}
     for score in scores: distribution[score] = distribution.get(score, 0) + 1
     prefs = await db.get(TrackingPreferences, user.id)
