@@ -1621,13 +1621,15 @@ async def profile_stats(username: str, media_type: Literal["movie", "series", "a
         func.coalesce(func.sum(case((WatchEvent.watched_at.is_not(None),
             func.coalesce(Media.runtime, 0) * play_count), else_=0)), 0).label('minutes'),
     ).select_from(WatchEvent).join(Media, Media.id == WatchEvent.media_id).where(*event_filters))).one()
-    activity_rows = (await db.execute(select(
-        func.to_char(WatchEvent.watched_at, 'YYYY-MM').label('month'),
+    month_expression = func.to_char(WatchEvent.watched_at, 'YYYY-MM')
+    activity_query = select(
+        month_expression.label('month'),
         func.coalesce(func.sum(case((Media.media_type == MediaType.movie, play_count), else_=0)), 0).label('movies'),
         func.coalesce(func.sum(case((Media.media_type == MediaType.episode, play_count), else_=0)), 0).label('episodes'),
     ).select_from(WatchEvent).join(Media, Media.id == WatchEvent.media_id).where(
         *event_filters, WatchEvent.watched_at.is_not(None)
-    ).group_by(func.to_char(WatchEvent.watched_at, 'YYYY-MM')).order_by(func.to_char(WatchEvent.watched_at, 'YYYY-MM')))).all()
+    ).group_by(month_expression).order_by(month_expression)
+    activity_rows = (await db.execute(activity_query)).all()
     movies = int(aggregate.movies or 0)
     episodes = int(aggregate.episodes or 0)
     shows = int(aggregate.shows or 0)
@@ -1645,8 +1647,8 @@ async def profile_stats(username: str, media_type: Literal["movie", "series", "a
             "owner":owner,"following":following,"follows_you":follows_you,
             "combine_lists":True if prefs is None else prefs.combine_lists,"media_type":media_type,"year":year,
             "current":{"total":len(entries),"statuses":statuses},
-            "viewing":{"unique_titles":len(movies)+len(shows),"unique_movies":len(movies),"unique_episodes":len(episodes),
-                       "unique_seasons":len(seasons),"repeat_views":max(0,documented_plays-len(movies)-len(episodes)),
+            "viewing":{"unique_titles":movies+shows,"unique_movies":movies,"unique_episodes":episodes,
+                       "unique_seasons":seasons,"repeat_views":max(0,documented_plays-movies-episodes),
                        "estimated_watch_minutes":estimated_minutes},
             "scores":{"average":round(sum(scores)/len(scores),1) if scores else None,"rated":len(scores),
                       "distribution":[{"score":score,"count":count} for score,count in distribution.items()]},

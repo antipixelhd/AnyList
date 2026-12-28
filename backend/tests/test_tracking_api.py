@@ -1238,6 +1238,8 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['scores']['average'], 7.8)
         self.assertEqual([item['genre'] for item in result['genres']], ['Drama', 'Mystery'])
         self.assertEqual([item['month'] for item in result['activity']], ['2025-05', '2026-01', datetime.now().strftime('%Y-%m')])
+        self.assertEqual(result['activity'][0]['movies'], 2)
+        self.assertEqual(result['activity'][1]['episodes'], 1)
 
         year = (await self.client.get(f'/tracking/profile/{self.owner.username}/stats/summary', params={'year': 2026})).json()
         self.assertEqual(year['current']['total'], 2)
