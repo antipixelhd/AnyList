@@ -9,7 +9,7 @@ interface Props { title: string; showNav?: boolean }
 const { title, showNav = false } = Astro.props;
 ---
 
-<Base title={title} hideNav={true} fullBleed={true} inlineInstallPrompt={true}>
+<Base title={title} hideNav={true} fullBleed={true} inlineInstallPrompt={true} minimalRuntime={true}>
   <div class="anylist-auth">
     <header class="auth-topbar">
       <a href="/login" class="auth-brand" aria-label="AnyList sign in"><BrandMark size={32}/><span>AnyList</span></a>
