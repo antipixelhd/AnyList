@@ -5,6 +5,8 @@ Provider-specific handlers live in :mod:`core.webhook_handlers`; route functions
 remain here to preserve the public router and existing monkeypatch targets.
 """
 
+from __future__ import annotations
+
 import inspect
 
 from core import db_queries
