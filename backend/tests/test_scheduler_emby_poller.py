@@ -82,3 +82,12 @@ class EmbyProgressPollerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertLess(elapsed, 0.1)
 
+    async def test_fetch_cancellation_is_not_converted_to_server_failure(self):
+        class CancelledClient:
+            async def get(self, url, headers):
+                raise asyncio.CancelledError()
+
+        conn = SimpleNamespace(url="https://emby.example", token="secret")
+        with self.assertRaises(asyncio.CancelledError):
+            await _fetch_emby_sessions(CancelledClient(), conn, asyncio.Semaphore(1))
+

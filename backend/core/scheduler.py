@@ -465,7 +465,9 @@ async def _emby_progress_poller():
                         return_exceptions=True,
                     )
                     for conn, result in zip(conns, fetched):
-                        if isinstance(result, BaseException):
+                        if isinstance(result, asyncio.CancelledError):
+                            raise result
+                        if isinstance(result, Exception):
                             continue
                         sessions = result
                         for s in sessions:
