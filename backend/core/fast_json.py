@@ -72,7 +72,11 @@ def json_serializer(content: Any) -> str:
 
 
 def json_deserializer(data: bytes | bytearray | memoryview | str) -> Any:
-    """Deserialize SQLAlchemy JSON and JSONB text with the Rust JSON parser."""
+    """Deserialize SQLAlchemy JSON and JSONB text with the Rust JSON parser.
+
+    SQLAlchemy's asyncpg dialect passes decoded JSON and JSONB text here after
+    its native connection codec strips the JSONB binary prefix.
+    """
     return loads(data)
 
 
