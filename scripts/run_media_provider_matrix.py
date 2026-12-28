@@ -1,6 +1,7 @@
 """Run AnyList sync checks with fixture accounts and a private, ephemeral database."""
 
 import argparse
+import concurrent.futures
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 import unittest
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -36,8 +38,37 @@ scrobble_delivery tracking_delivery sync connection_imports webhook_payloads web
 outbound_projection watch_state_policy rating_projection import_ratings sync_job_reliability"""
 
 
+def validate_disposable_database_url(url: str) -> str:
+    """Accept only an explicitly local, test-named PostgreSQL database."""
+    if not url or not isinstance(url, str):
+        raise ValueError("a disposable PostgreSQL URL is required")
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"postgresql", "postgresql+asyncpg", "postgres"}:
+        raise ValueError("reuse database URL must use PostgreSQL")
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        raise ValueError("reuse database must be on loopback")
+    database = (parsed.path or "").strip("/").lower()
+    if not database or "test" not in database or database in {"postgres", "template0", "template1"}:
+        raise ValueError("reuse database must have a test database name")
+    return url
+
+
+def partition_provider_groups(providers, workers: int):
+    """Split provider suites into at most ``workers`` balanced groups."""
+    names = list(dict.fromkeys(providers))
+    workers = max(1, min(int(workers), len(names) or 1))
+    groups = [[] for _ in range(workers)]
+    for index, provider in enumerate(names):
+        groups[index % workers].append(provider)
+    return [group for group in groups if group]
+
+
 @contextmanager
-def disposable_database():
+def disposable_database(reuse_url=None):
+    if reuse_url:
+        yield validate_disposable_database_url(reuse_url)
+        return
     # Always allocate our own container. Never migrate a caller-supplied database.
     password = secrets.token_hex(24)
     container = subprocess.check_output(
@@ -100,7 +131,7 @@ def disposable_database():
         )
 
 
-def run(providers, directory, url, args, report):
+def run(providers, directory, url, args, report, include_shared=True):
     import httpx
     from alembic import command
     from alembic.config import Config
@@ -164,7 +195,7 @@ def run(providers, directory, url, args, report):
             import live_media_providers
 
             return live_media_providers.run_live_checks(report, bool(url))
-        modules = {"media_provider_matrix"} if args.readbacks_only else set(SHARED.split())
+        modules = {"media_provider_matrix"} if args.readbacks_only else (set(SHARED.split()) if include_shared else set())
         if args.extended:
             modules.update(("tracking_api", "steam_pg"))
         for provider in providers:
@@ -230,6 +261,20 @@ def parse_live_env(path: Path) -> dict[str, str]:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--reuse-db",
+        nargs="?",
+        const=os.environ.get("ANYLIST_DISPOSABLE_DATABASE_URL"),
+        default=None,
+        metavar="URL",
+        help="reuse an already-running loopback test database (or ANYLIST_DISPOSABLE_DATABASE_URL)",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="run independent provider groups concurrently, bounded to this worker count",
+    )
+    parser.add_argument(
         "--provider",
         action="append",
         choices=sorted(PROVIDERS),
@@ -268,6 +313,17 @@ def main():
         help="include full tracking API and Steam database suites",
     )
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
+    if args.reuse_db:
+        try:
+            args.reuse_db = validate_disposable_database_url(args.reuse_db)
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif "--reuse-db" in sys.argv and not os.environ.get("ANYLIST_DISPOSABLE_DATABASE_URL"):
+        parser.error("--reuse-db requires URL or ANYLIST_DISPOSABLE_DATABASE_URL")
+    if args.live and args.reuse_db:
+        parser.error("--reuse-db cannot be combined with --live")
     output = args.json.resolve() if args.json else None
     if args.live:
         args.env_file = args.env_file.resolve()
@@ -304,13 +360,31 @@ def main():
                 stack.callback(logging.disable, logging.root.manager.disable)
                 logging.disable(logging.CRITICAL)
                 try:
-                    url = stack.enter_context(disposable_database())
+                    url = stack.enter_context(disposable_database(args.reuse_db))
                 except (OSError, subprocess.CalledProcessError, RuntimeError):
                     report["unverified"].append("docker: unavailable, skipping AnyList database overlap")
                     url = None
             else:
-                url = stack.enter_context(disposable_database())
-            result = run(providers, directory, url, args, report)
+                url = stack.enter_context(disposable_database(args.reuse_db))
+            if args.workers > 1 and len(providers) > 1 and not args.live and not args.readbacks_only:
+                # Shared integration state stays serial. Only provider-specific suites
+                # are dispatched, and each worker receives a bounded provider group.
+                shared_result = run([], directory, url, args, report, True)
+                groups = partition_provider_groups(providers, args.workers)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=len(groups)) as executor:
+                    futures = [executor.submit(run, group, directory, url, args, report, False) for group in groups]
+                    results = [future.result() for future in futures]
+                all_results = [shared_result, *results]
+                class CombinedResult:
+                    testsRun = sum(item.testsRun for item in all_results)
+                    failures = [failure for item in all_results for failure in item.failures]
+                    errors = [error for item in all_results for error in item.errors]
+                    skipped = [skip for item in all_results for skip in item.skipped]
+                    def wasSuccessful(self):
+                        return all(item.wasSuccessful() for item in all_results)
+                result = CombinedResult()
+            else:
+                result = run(providers, directory, url, args, report)
         report.update(
             tests_run=result.testsRun,
             failures=[str(test) for test, _ in result.failures],
