@@ -105,10 +105,72 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  backend-tests:
-    name: backend tests (${{ matrix.shard }})
+  backend-schema-template:
+    name: backend schema template
     needs: changes
     if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+        env:
+          POSTGRES_USER: anylist
+          POSTGRES_PASSWORD: test-only-password
+          POSTGRES_DB: anylist_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U anylist -d anylist_test"
+          --health-interval 1s
+          --health-timeout 2s
+          --health-retries 20
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=512m
+    env:
+      SECRET_KEY: test-only-secret
+      DATABASE_URL: postgresql+asyncpg://anylist:test-only-password@127.0.0.1:5432/anylist_test
+      PGOPTIONS: "-c synchronous_commit=off"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
+      - name: Restore backend virtualenv cache
+        uses: actions/cache@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
+        with:
+          path: backend/.venv
+          key: backend-venv-${{ runner.os }}-py3.13-${{ hashFiles('backend/pyproject.toml', 'backend/uv.lock') }}
+          restore-keys: |
+            backend-venv-${{ runner.os }}-py3.13-
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install backend dependencies
+        working-directory: backend
+        run: uv sync --frozen --group dev
+      - name: Migrate template database
+        working-directory: backend
+        run: uv run --no-sync alembic upgrade head
+      - name: Export migrated schema template
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-results/backend-schema
+          pg_dump --schema-only --format=custom --no-owner --no-privileges \
+            --dbname "postgresql://anylist:test-only-password@127.0.0.1:5432/anylist_test" \
+            --file ci-results/backend-schema/schema.dump
+      - name: Upload migrated schema template
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: backend-schema-template
+          path: ci-results/backend-schema/schema.dump
+          if-no-files-found: error
+          retention-days: 1
+
+  backend-tests:
+    name: backend tests (${{ matrix.shard }})
+    needs: [changes, backend-schema-template]
+    if: ${{ always() && needs.changes.outputs.backend == 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -139,6 +201,13 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.13"
+      - name: Restore backend virtualenv cache
+        uses: actions/cache@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
+        with:
+          path: backend/.venv
+          key: backend-venv-${{ runner.os }}-py3.13-${{ hashFiles('backend/pyproject.toml', 'backend/uv.lock') }}
+          restore-keys: |
+            backend-venv-${{ runner.os }}-py3.13-
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           enable-cache: true
@@ -146,9 +215,27 @@ jobs:
       - name: Install backend dependencies
         working-directory: backend
         run: uv sync --frozen --group dev
+      - name: Download migrated schema template
+        id: schema-template
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: backend-schema-template
+          path: ci-results/backend-schema
+        continue-on-error: true
       - name: Initialize disposable test database
         working-directory: backend
-        run: uv run --no-sync alembic upgrade head
+        shell: bash
+        run: |
+          set -euo pipefail
+          template="../ci-results/backend-schema/schema.dump"
+          if [[ -f "$template" ]]; then
+            pg_restore --exit-on-error --clean --if-exists --no-owner --no-privileges \
+              --dbname "postgresql://anylist:test-only-password@127.0.0.1:5432/anylist_test" \
+              "$template"
+          else
+            echo "Schema template unavailable, running Alembic fallback"
+            uv run --no-sync alembic upgrade head
+          fi
       - name: Run backend tests
         working-directory: backend
         run: >-
