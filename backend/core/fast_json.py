@@ -67,7 +67,12 @@ def json_serializer(content: Any) -> str:
         # orjson emits non-finite floats as JSON ``null`` and handles the common
         # datetime/UUID types natively.  The fallback keeps the same project
         # defaults for Decimal, sets, bytes, and Pydantic models.
-        return _orjson.dumps(content, default=_json_default).decode("utf-8")
+        try:
+            return _orjson.dumps(content, default=_json_default).decode("utf-8")
+        except TypeError:
+            # Keep the existing pydantic_core fallback for values whose custom
+            # encoder result is not accepted by orjson.
+            pass
     return pydantic_core.to_json(content, fallback=_json_default).decode("utf-8")
 
 
