@@ -408,6 +408,17 @@ async def _rating_push_scheduler():
             print(f"Rating push scheduler error: {type(error).__name__}")
 
 
+async def _fetch_emby_sessions(client, conn, semaphore):
+    """Fetch one Emby connection's sessions under the poll concurrency cap."""
+    async with semaphore:
+        response = await client.get(
+            f"{conn.url.rstrip('/')}/Sessions",
+            headers={"X-Emby-Token": conn.token},
+        )
+        response.raise_for_status()
+        return response.json()
+
+
 async def _emby_progress_poller():
     """Emby's webhook system has no progress event (only start/pause/unpause/
     stop), so a PlaybackSession opened by an Emby webhook freezes at the last
@@ -434,56 +445,56 @@ async def _emby_progress_poller():
         return
 
     POLL_INTERVAL = 60
+    FETCH_CONCURRENCY = 20
     log.info("Emby progress poller: started")
 
-    while True:
-        await asyncio.sleep(POLL_INTERVAL)
-        try:
-            async with AsyncSessionLocal() as db:
-                conns = (await db.execute(
-                    select(MediaServerConnection).where(
-                        MediaServerConnection.type == "emby",
-                        MediaServerConnection.sync_playback.is_(True),
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        while True:
+            await asyncio.sleep(POLL_INTERVAL)
+            try:
+                async with AsyncSessionLocal() as db:
+                    conns = (await db.execute(
+                        select(MediaServerConnection).where(
+                            MediaServerConnection.type == "emby",
+                            MediaServerConnection.sync_playback.is_(True),
+                        )
+                    )).scalars().all()
+                    semaphore = asyncio.Semaphore(FETCH_CONCURRENCY)
+                    fetched = await asyncio.gather(
+                        *(_fetch_emby_sessions(client, conn, semaphore) for conn in conns),
+                        return_exceptions=True,
                     )
-                )).scalars().all()
-                for conn in conns:
-                    try:
-                        async with httpx.AsyncClient(timeout=10.0) as client:
-                            resp = await client.get(
-                                f"{conn.url.rstrip('/')}/Sessions",
-                                headers={"X-Emby-Token": conn.token},
-                            )
-                            resp.raise_for_status()
-                            sessions = resp.json()
-                    except Exception:
-                        continue
-                    for s in sessions:
-                        item = s.get("NowPlayingItem") or {}
-                        play_state = s.get("PlayState") or {}
-                        runtime = item.get("RunTimeTicks") or 0
-                        position = play_state.get("PositionTicks") or 0
-                        if not runtime or not position:
+                    for conn, result in zip(conns, fetched):
+                        if isinstance(result, BaseException):
                             continue
-                        key = f"emby:{conn.user_id}:{s.get('Id')}"
-                        row = (await db.execute(
-                            select(PlaybackSession).where(PlaybackSession.session_key == key)
-                        )).scalar_one_or_none()
-                        if not row:
-                            continue
-                        row.progress_percent = round(position / runtime, 4)
-                        row.progress_seconds = int(position / 10_000_000)
-                        row.state = "paused" if play_state.get("IsPaused") else "playing"
-                        row.updated_at = datetime.utcnow()
-                        # Commit per-row via the shared helper (routers/webhooks.py):
-                        # a PlaybackStop webhook can delete this same session between
-                        # the select above and this write, which SQLAlchemy surfaces
-                        # as a StaleDataError. Batching every session into one final
-                        # commit would let that one race discard every other Emby
-                        # session's progress for this whole poll cycle - tolerating
-                        # it per-row keeps the blast radius to just that session.
-                        await playback_sessions._commit_playback_session_update(db)
-        except Exception as e:
-            log.error(f"Emby progress poller: {e}")
+                        sessions = result
+                        for s in sessions:
+                            item = s.get("NowPlayingItem") or {}
+                            play_state = s.get("PlayState") or {}
+                            runtime = item.get("RunTimeTicks") or 0
+                            position = play_state.get("PositionTicks") or 0
+                            if not runtime or not position:
+                                continue
+                            key = f"emby:{conn.user_id}:{s.get('Id')}"
+                            row = (await db.execute(
+                                select(PlaybackSession).where(PlaybackSession.session_key == key)
+                            )).scalar_one_or_none()
+                            if not row:
+                                continue
+                            row.progress_percent = round(position / runtime, 4)
+                            row.progress_seconds = int(position / 10_000_000)
+                            row.state = "paused" if play_state.get("IsPaused") else "playing"
+                            row.updated_at = datetime.utcnow()
+                            # Commit per-row via the shared helper (routers/webhooks.py):
+                            # a PlaybackStop webhook can delete this same session between
+                            # the select above and this write, which SQLAlchemy surfaces
+                            # as a StaleDataError. Batching every session into one final
+                            # commit would let that one race discard every other Emby
+                            # session's progress for this whole poll cycle - tolerating
+                            # it per-row keeps the blast radius to just that session.
+                            await playback_sessions._commit_playback_session_update(db)
+            except Exception as e:
+                log.error(f"Emby progress poller: {e}")
 
 
 async def _tvdb_key(db, gs):
