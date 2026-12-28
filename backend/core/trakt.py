@@ -117,9 +117,22 @@ async def poll_device_token(client_id: str, client_secret: str, device_code: str
         )
         if resp.status_code == 200:
             return resp.json()
-        if resp.status_code in (400, 429):
-            # 400 = authorization_pending / slow_down — keep polling
+        if resp.status_code == 429:
             return None
+        if resp.status_code == 400:
+            # Trakt returns HTTP 400 with an empty body (or authorization_pending /
+            # slow_down) while the user has not finished authorizing. Permanent
+            # OAuth errors (e.g. invalid_client, expired_token, access_denied) must raise.
+            error_code = ""
+            if resp.content:
+                try:
+                    payload = resp.json()
+                    if isinstance(payload, dict):
+                        error_code = str(payload.get("error") or "").strip().lower()
+                except ValueError:
+                    error_code = ""
+            if error_code in ("", "authorization_pending", "slow_down"):
+                return None
         resp.raise_for_status()
         return None
 

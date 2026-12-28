@@ -15,9 +15,11 @@ def verify_preview(username: str, email: str, password: str) -> None:
         response = client.post("/login", headers={"Origin": str(client.base_url).rstrip("/")}, data={
             "username": email, "password": password, "action": "login", "next": "/home",
         })
-        assert response.status_code in (302, 303), f"Login failed: {response.status_code}"
+        if response.status_code not in (302, 303):
+            raise RuntimeError(f"Login failed: {response.status_code}")
         token = client.cookies.get("token")
-        assert token, "Login did not set session cookie"
+        if not token:
+            raise RuntimeError("Login did not set session cookie")
         state = {
             "cookies": [{
                 "name": "token", "value": token, "domain": "127.0.0.1", "path": "/",
@@ -31,20 +33,23 @@ def verify_preview(username: str, email: str, password: str) -> None:
             "/recent-events", f"/user/{username}/library", "/browse",
         ):
             page = client.get(path, follow_redirects=True)
-            assert page.status_code == 200, f"{path}: {page.status_code}"
+            if page.status_code != 200:
+                raise RuntimeError(f"{path}: {page.status_code}")
         for kind in ("movie", "series"):
             response = client.get(f"/api/proxy/tracking/profile/{username}/{kind}")
             response.raise_for_status()
             result = response.json()
-            assert result["owner"]
+            if not result.get("owner"):
+                raise RuntimeError(f"{username} {kind} profile response missing owner=True")
             print(username, kind, "entries:", len(result["entries"]))
         connections = client.get("/api/proxy/auth/connections", headers={"Authorization": f"Bearer {token}"})
         connections.raise_for_status()
-        assert all(
+        if not all(
             not connection.get("token")
             for connection in connections.json()
             if connection.get("type") in ("stremio", "nuvio", "arvio")
-        ), "Cloud connection secret leaked through the response model"
+        ):
+            raise RuntimeError("Cloud connection secret leaked through the response model")
         print(username, "login and local page checks passed")
 
 

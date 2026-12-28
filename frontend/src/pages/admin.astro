@@ -879,6 +879,7 @@ const adminCount = users.filter((u: AdminUser) => u.is_admin).length;
       if (!testRes.ok) { setConnStatus('radarr-conn-status', 'disconnected'); throw new Error((await testRes.json()).detail || 'Failed to connect'); }
 
       const profRes = await postIntegrationCredentials('/api/proxy/auth/radarr/profiles', { url: u, token: t });
+      if (!profRes.ok) { throw new Error((await profRes.json().catch(() => ({}))).detail || 'Failed to fetch Radarr profiles'); }
       const profData = await profRes.json();
 
       const rootSelect = document.getElementById('radarr_root_folder') as HTMLSelectElement;
@@ -901,6 +902,7 @@ const adminCount = users.filter((u: AdminUser) => u.is_admin).length;
       setConnStatus('radarr-conn-status', 'connected');
       showMessage('Radarr connected and profiles fetched.');
     } catch (err: unknown) {
+      setConnStatus('radarr-conn-status', 'disconnected');
       showMessage(err instanceof Error ? err.message : 'Radarr error', 'error');
     }
   });
@@ -915,6 +917,7 @@ const adminCount = users.filter((u: AdminUser) => u.is_admin).length;
       if (!testRes.ok) { setConnStatus('sonarr-conn-status', 'disconnected'); throw new Error((await testRes.json()).detail || 'Failed to connect'); }
 
       const profRes = await postIntegrationCredentials('/api/proxy/auth/sonarr/profiles', { url: u, token: t });
+      if (!profRes.ok) { throw new Error((await profRes.json().catch(() => ({}))).detail || 'Failed to fetch Sonarr profiles'); }
       const profData = await profRes.json();
 
       const rootSelect = document.getElementById('sonarr_root_folder') as HTMLSelectElement;
@@ -937,6 +940,7 @@ const adminCount = users.filter((u: AdminUser) => u.is_admin).length;
       setConnStatus('sonarr-conn-status', 'connected');
       showMessage('Sonarr connected and profiles fetched.');
     } catch (err: unknown) {
+      setConnStatus('sonarr-conn-status', 'disconnected');
       showMessage(err instanceof Error ? err.message : 'Sonarr error', 'error');
     }
   });

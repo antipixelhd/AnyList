@@ -1793,23 +1793,20 @@ async def _run_arvio_sync(
 
             profile_id = str(conn.server_user_id) if conn.server_user_id is not None else ""
             if not profile_id:
-                try:
-                    # validate_connection redeems (rotates) conn.token, so the
-                    # resulting session must be persisted here - discarding it
-                    # would leave conn.token pointing at an already-used
-                    # token, breaking the pull_sync_data call below.
-                    async with arvio.connection_lock(conn.id):
-                        await db.refresh(conn)
-                        session, profiles = await arvio.validate_connection(conn.url, conn.token)
-                        conn.token = session.refresh_token
-                        if profiles:
-                            profile_id = profiles[0]["id"]
-                            conn.server_user_id = profile_id
-                        else:
-                            profile_id = "0"
+                # validate_connection redeems (rotates) conn.token, so the
+                # resulting session must be persisted here - discarding it
+                # would leave conn.token pointing at an already-used
+                # token, breaking the pull_sync_data call below.
+                async with arvio.connection_lock(conn.id):
+                    await db.refresh(conn)
+                    session, profiles = await arvio.validate_connection(conn.url, conn.token)
+                    conn.token = session.refresh_token
+                    if not profiles:
                         await db.commit()
-                except Exception:
-                    profile_id = "0"
+                        raise RuntimeError("ARVIO connection returned no profiles")
+                    profile_id = str(profiles[0]["id"])
+                    conn.server_user_id = profile_id
+                    await db.commit()
 
             async def _persist_refresh(refreshed: arvio.ArvioSession) -> None:
                 conn.token = refreshed.refresh_token
@@ -1900,6 +1897,12 @@ async def _run_arvio_sync(
             logger.info("ARVIO sync completed for user %s, job %s: movies=%s episodes=%s cw=%s", user_id, job_id, len(watched_movies), len(watched_episodes), len(progress_items))
 
         except SyncCancelled:
+            await db.execute(
+                update(SyncJob)
+                .where(SyncJob.id == job_id)
+                .values(status=SyncStatus.cancelled, updated_at=func.now())
+            )
+            await db.commit()
             logger.info("ARVIO sync job %s cancelled", job_id)
         except Exception as exc:
             logger.error("ARVIO sync job %s failed: %s", job_id, exc, exc_info=True)

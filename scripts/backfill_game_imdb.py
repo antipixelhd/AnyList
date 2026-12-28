@@ -120,7 +120,7 @@ async def enqueue(limit: int | None, after: int, status_path: str | None, *, bat
                     ),
                 )
             )
-            total_queued += res.rowcount or len(ids)
+            total_queued += res.rowcount if res.rowcount is not None else len(ids)
             await db.commit()
 
     result = {

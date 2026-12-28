@@ -297,29 +297,39 @@ class Preview:
         changed_migrations = not old_exists or bool(self.git("diff", "--name-only", old, sha,
                                                          "--", "backend/migrations", "backend/alembic.ini"))
         self.services("stop")
-        self.git("checkout", "-B", self.branch, sha)
-        self.git("reset", "--hard", sha)
-        # Remove deleted source left untracked without touching venv/node_modules/data.
-        self.git("clean", "-fd")
-        self.dependencies(force=recreate)
-        self.build_frontend()
-        if self.slot["persistent"]:
-            with lock("beta-database"):
-                state = self.migration_state()
-                if not state["compatible"]:
-                    raise Refused("Beta migration state incompatible; database preserved, no recovery attempted")
-                if changed_migrations or state["pending"]:
-                    self.snapshot(permanent=True)
-                self.migrate()
-        else:
-            state = self.migration_state()
-            if reset_required(False, forced, non_ff, state["compatible"], recreate or old is None):
-                print("Rebuilding disposable development DB from beta", flush=True)
-                self.reset_database()
+        restarted = False
+        try:
+            self.git("checkout", "-B", self.branch, sha)
+            self.git("reset", "--hard", sha)
+            # Remove deleted source left untracked without touching venv/node_modules/data.
+            self.git("clean", "-fd")
+            self.dependencies(force=recreate)
+            self.build_frontend()
+            if self.slot["persistent"]:
+                with lock("beta-database"):
+                    state = self.migration_state()
+                    if not state["compatible"]:
+                        raise Refused("Beta migration state incompatible; database preserved, no recovery attempted")
+                    if changed_migrations or state["pending"]:
+                        self.snapshot(permanent=True)
+                    self.migrate()
             else:
-                self.migrate()
-        self.configure_services()
-        self.restart()
+                state = self.migration_state()
+                if reset_required(False, forced, non_ff, state["compatible"], recreate or old is None):
+                    print("Rebuilding disposable development DB from beta", flush=True)
+                    self.reset_database()
+                else:
+                    self.migrate()
+            self.configure_services()
+            self.restart()
+            restarted = True
+        except Exception:
+            if not restarted:
+                try:
+                    self.services("start")
+                except Exception as restart_err:
+                    print(f"WARNING: failed to restart services after deploy error: {restart_err}", flush=True)
+            raise
         marker.write_text(sha + "\n")
         print(f"DEPLOYED {self.branch} {sha}; forced={forced}; non-fast-forward={non_ff}", flush=True)
         return "deployed"

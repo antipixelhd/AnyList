@@ -20,18 +20,21 @@ from fastapi import HTTPException
 
 # Link-local range — used by AWS IMDSv1, Azure IMDS, GCP metadata, etc.
 _BLOCKED_IPV4_NETWORKS = [
-    ipaddress.IPv4Network("169.254.0.0/16"),
+    ipaddress.IPv4Network("0.0.0.0/8"),         # "This network" / unspecified
+    ipaddress.IPv4Network("169.254.0.0/16"),    # Link-local / cloud IMDS
+    ipaddress.IPv4Network("224.0.0.0/4"),       # Multicast
 ]
 
 # Specific IPs not covered by the network blocks above
 _BLOCKED_IPV4_ADDRS = {
     ipaddress.IPv4Address("100.100.100.200"),  # Alibaba Cloud metadata
-    ipaddress.IPv4Address("0.0.0.0"),
 }
 
 _BLOCKED_IPV6_NETWORKS = [
+    ipaddress.IPv6Network("::/128"),            # Unspecified
     ipaddress.IPv6Network("fe80::/10"),         # IPv6 link-local
-    ipaddress.IPv6Network("fd00:ec2::/32"),      # AWS EC2 IPv6 metadata
+    ipaddress.IPv6Network("fd00:ec2::/32"),     # AWS EC2 IPv6 metadata
+    ipaddress.IPv6Network("ff00::/8"),          # Multicast
 ]
 
 # Hostnames that always resolve to blocked targets

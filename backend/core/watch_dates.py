@@ -40,7 +40,13 @@ def normalize_watch_datetime(value: date | datetime | int | float | str | None) 
 
 def inferred_watch_datetime(fallback: date | datetime | int | float | str | None = None) -> datetime:
     """Return an inferred timestamp from evidence, or the current UTC time."""
-    return normalize_watch_datetime(fallback or datetime.now(timezone.utc))
+    if fallback is not None:
+        normalized = normalize_watch_datetime(fallback)
+        if normalized is not None:
+            return normalized
+    now = normalize_watch_datetime(datetime.now(timezone.utc))
+    assert now is not None
+    return now
 
 
 def replace_inferred_watch_date(event: WatchEvent, watched_at: datetime | None, *, inferred: bool = False) -> bool:

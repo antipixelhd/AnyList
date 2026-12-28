@@ -19,6 +19,7 @@ async def main():
             raise RuntimeError('A server TVDB key is required for the image backfill')
         cursor = 0
         version = Media.tmdb_data['_anylist_images']['version'].as_integer()
+        retry_ids: list[int] = []
         while True:
             rows = list(await db.scalars(select(Media).where(
                 Media.id > cursor, Media.tmdb_id.is_not(None),
@@ -30,14 +31,36 @@ async def main():
                 break
             refreshed, failed = 0, []
             for media in rows:
-                await fill_screen_images(db, media, key, tvdb_key)
+                try:
+                    await fill_screen_images(db, media, key, tvdb_key)
+                except Exception:
+                    failed.append(media.id)
+                    cursor = media.id
+                    continue
                 cache = (media.tmdb_data or {}).get('_anylist_images') or {}
                 if cache.get('version') == IMAGE_POLICY_VERSION:
                     refreshed += 1
                 else:
                     failed.append(media.id)
                 cursor = media.id
+            retry_ids.extend(failed)
             print(json.dumps({'cursor': cursor, 'refreshed': refreshed, 'failed': failed}), flush=True)
+
+        if retry_ids:
+            retried_refreshed, still_failed = 0, []
+            retry_rows = list(await db.scalars(select(Media).where(Media.id.in_(retry_ids)).order_by(Media.id)))
+            for media in retry_rows:
+                try:
+                    await fill_screen_images(db, media, key, tvdb_key)
+                except Exception:
+                    still_failed.append(media.id)
+                    continue
+                cache = (media.tmdb_data or {}).get('_anylist_images') or {}
+                if cache.get('version') == IMAGE_POLICY_VERSION:
+                    retried_refreshed += 1
+                else:
+                    still_failed.append(media.id)
+            print(json.dumps({'retry_pass': True, 'refreshed': retried_refreshed, 'failed': still_failed}), flush=True)
 
 
 if __name__ == '__main__':

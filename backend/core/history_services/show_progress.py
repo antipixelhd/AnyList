@@ -77,7 +77,12 @@ async def mark_show_watched(
     for sn in seasons:
         try:
             season_data = await tmdb.get_season(body.series_tmdb_id, sn, api_key=api_key)
-        except Exception: continue # Skip failed seasons
+        except Exception as exc:
+            await db.rollback()
+            raise HTTPException(
+                status_code=502,
+                detail=f"Failed to fetch season {sn} from TMDB",
+            ) from exc
 
         existing_q = await db.execute(
             select(Media).where(

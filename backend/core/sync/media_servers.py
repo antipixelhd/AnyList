@@ -269,6 +269,7 @@ async def _backfill_plex_languages(user_id: int, connection_id: int, p_url: str,
                 return cf.id, plex.extract_quality(item.get("Media", []))
 
         done = 0
+        failed = 0
         for chunk_start in range(0, total, _BACKFILL_CHUNK):
             chunk = files[chunk_start:chunk_start + _BACKFILL_CHUNK]
             cf_map = {cf.id: cf for cf in chunk}
@@ -277,7 +278,10 @@ async def _backfill_plex_languages(user_id: int, connection_id: int, p_url: str,
 
             for res in results:
                 if isinstance(res, Exception):
+                    failed += 1
+                    logger.warning("Plex language backfill item failed: %s", res)
                     continue
+                done += 1
                 cf_id, quality = res
                 cf = cf_map.get(cf_id)
                 if cf and quality:
@@ -286,14 +290,15 @@ async def _backfill_plex_languages(user_id: int, connection_id: int, p_url: str,
                     if quality.get("subtitle_languages"):
                         cf.subtitle_languages = quality["subtitle_languages"]
 
-            done += len(chunk)
             await db.commit()
 
             if job_id is not None:
                 await db.execute(update(SyncJob).where(SyncJob.id == job_id).values(processed_items=done))
                 await db.commit()
 
-        return total
+        if failed:
+            logger.warning("Plex language backfill finished with %s/%s failed item(s)", failed, total)
+        return done
 
 
 PLEX_PENDING_PUSH_MAX_AGE = timedelta(hours=1)

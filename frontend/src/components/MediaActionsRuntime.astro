@@ -1193,7 +1193,9 @@
           if (mediaType === 'series' && season) {
             syncShowWatchPctFromDOM(seriesId);
           }
-        } catch { /* ignore */ }
+        } catch (err: unknown) {
+          showToast(err instanceof Error ? err.message : 'Failed to remove watch history', 'error');
+        }
 
       } else if (action === 'list') {
         if (!tmdbId && !mediaId) { showToast('Cannot add unmatched item to lists','error'); return; }

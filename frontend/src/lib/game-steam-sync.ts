@@ -6,23 +6,31 @@ export function gameSteamSync(dialog:HTMLDialogElement,form:HTMLFormElement,sign
   const achievements=dialog.querySelector<HTMLButtonElement>('[data-game-steam-achievements]')!;
   const total=form.elements.namedItem('game_total_hours') as HTMLInputElement;
   let context:Context|undefined,epoch=0,ready:Promise<void>=Promise.resolve(),active=false;
-  const delta=()=>{try{return context?.playtime_seconds==null?0:(actualSeconds(total.value)??0)-(actualSeconds(hoursInput(context.playtime_seconds))??0);}catch{return 0;}};
+  const delta=():number|null=>{
+    if(context?.playtime_seconds==null)return 0;
+    try{return (actualSeconds(total.value)??0)-(actualSeconds(hoursInput(context.playtime_seconds))??0);}
+    catch{return null;}
+  };
   const hourFormat=new Intl.NumberFormat(undefined,{maximumFractionDigits:1});
   const signedHours=(seconds:number)=>`${seconds>=0?'+':'−'}${hourFormat.format(Math.abs(seconds)/3600)} Hours`;
   const achievementMismatch=()=>{const state=achievementState();return context?.achievement_count!=null&&(state.mode!=='count'||state.count!==context.achievement_count);};
   function paint(){
     time.hidden=!active||!context?.playtime_enabled;achievements.hidden=!active||!context?.achievements_enabled;
     const difference=delta();
-    time.classList.toggle('is-out-of-sync',difference!==0);
-    time.title=difference?`Out of sync, ${signedHours(difference)}`:'Steam Playtime sync enabled';time.setAttribute('aria-label',time.title);
+    const outOfSync=difference===null||difference!==0;
+    time.classList.toggle('is-out-of-sync',outOfSync);
+    time.title=difference===null?'Invalid playtime value':difference?`Out of sync, ${signedHours(difference)}`:'Steam Playtime sync enabled';time.setAttribute('aria-label',time.title);
     achievements.classList.toggle('is-out-of-sync',achievementMismatch());
     achievements.title='Steam Achievements sync enabled';achievements.setAttribute('aria-label',achievementMismatch()?'Steam Achievements sync enabled. Restore synced progress':achievements.title);
   }
   for(const event of ['input','change','click'])form.addEventListener(event,()=>queueMicrotask(paint),{signal});
   time.addEventListener('click',async()=>{
     const version=epoch,difference=delta();
-    if(!difference){await confirm('Playtime is in sync with Steam. You can add or reduce playtime manually; your adjustment is preserved and new Steam playtime is added to it.');return;}
-    if(await confirm(`Reset playtime to Steam? This will ${difference>0?'remove':'restore'} ${signedHours(Math.abs(difference)).slice(1)} of manual adjustment.`)){
+    if(difference===0){await confirm('Playtime is in sync with Steam. You can add or reduce playtime manually; your adjustment is preserved and new Steam playtime is added to it.');return;}
+    const prompt=difference===null
+      ?'Reset invalid playtime to Steam?'
+      :`Reset playtime to Steam? This will ${difference>0?'remove':'restore'} ${signedHours(Math.abs(difference)).slice(1)} of manual adjustment.`;
+    if(await confirm(prompt)){
       if(version!==epoch||context?.playtime_seconds==null)return;
       total.value=hoursInput(context.playtime_seconds);total.dispatchEvent(new Event('input',{bubbles:true}));paint();
     }

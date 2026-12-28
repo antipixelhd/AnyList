@@ -137,10 +137,19 @@ const mobileGroups: MobileNavigationGroup[] = [
     html.light #moon-icon { display: none; }
   </style>
   <script is:inline>
-    // Theme initialization to avoid FOUC
+    // Theme & accent initialization to avoid FOUC (safe when storage is blocked)
+    const readStorage = (key) => {
+      try {
+        return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+      } catch {
+        return null;
+      }
+    };
+
     const theme = (() => {
-      if (typeof localStorage !== 'undefined' && localStorage.getItem('theme')) {
-        return localStorage.getItem('theme');
+      const storedTheme = readStorage('theme');
+      if (storedTheme) {
+        return storedTheme;
       }
       if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
         return 'dark';
@@ -154,8 +163,7 @@ const mobileGroups: MobileNavigationGroup[] = [
       document.documentElement.classList.remove('light');
     }
 
-    // Accent color initialization to avoid FOUC
-    const accent = localStorage.getItem('accentTheme');
+    const accent = readStorage('accentTheme');
     if (accent && accent !== 'blue') {
       document.documentElement.setAttribute('data-accent', accent);
     } else {

@@ -196,13 +196,15 @@ async def request_media(
         uses_global = gs and radarr_cfg is gs and not current_user.is_admin
         if uses_global and gs.radarr_require_approval:
             tmdb_key = await settings_store.get_user_tmdb_key(db, current_user.id)
-            title, poster = "", None
             try:
                 from core import tmdb as tmdb_core
                 movie_data = await tmdb_core.get_movie(tmdb_id, api_key=tmdb_key)
-                title = movie_data.get("title") or ""
+                title = (movie_data.get("title") or "").strip()
                 poster = tmdb_core.poster_url(movie_data.get("poster_path")) if movie_data.get("poster_path") else None
-            except Exception: pass
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail="Failed to fetch movie metadata from TMDB") from exc
+            if not title:
+                raise HTTPException(status_code=502, detail="TMDB returned no title for requested movie")
             return await _upsert_request("movie", title, poster)
 
         ov = _resolve_add_overrides(overrides, current_user.is_admin)
@@ -230,13 +232,15 @@ async def request_media(
         uses_global = gs and sonarr_cfg is gs and not current_user.is_admin
         if uses_global and gs.sonarr_require_approval:
             tmdb_key = await settings_store.get_user_tmdb_key(db, current_user.id)
-            title, poster = "", None
             try:
                 from core import tmdb as tmdb_core
                 show_data = await tmdb_core.get_show(tmdb_id, api_key=tmdb_key)
-                title = show_data.get("name") or ""
+                title = (show_data.get("name") or "").strip()
                 poster = tmdb_core.poster_url(show_data.get("poster_path")) if show_data.get("poster_path") else None
-            except Exception: pass
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail="Failed to fetch series metadata from TMDB") from exc
+            if not title:
+                raise HTTPException(status_code=502, detail="TMDB returned no title for requested series")
             return await _upsert_request("series", title, poster)
 
         ov = _resolve_add_overrides(overrides, current_user.is_admin)

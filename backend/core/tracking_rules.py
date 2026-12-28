@@ -17,6 +17,8 @@ def normalize_score(value: float | None, increment: float = 0.5) -> float | None
         return None
     score = Decimal(str(value))
     step = Decimal(str(increment))
+    if not step.is_finite() or step <= 0:
+        raise ValueError("Increment must be positive")
     if not score.is_finite() or not step <= score <= 10 or score % step:
         raise ValueError(f"Choose a score in {step}-point increments from {step} to 10, or 0 for unrated")
     return float(score)

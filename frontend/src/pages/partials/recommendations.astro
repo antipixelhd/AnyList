@@ -24,6 +24,7 @@ try {
   }
 } catch (e) {
   console.error("Failed to fetch recommendations partial", e);
+  return new Response(null, { status: 502 });
 }
 
 if (recommendations.length === 0) {

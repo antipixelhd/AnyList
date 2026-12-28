@@ -10,7 +10,7 @@ const health = await api.admin.getHealth(token!);
 
 const statusLabel = (status: string) => status === "healthy" ? "Healthy" : status === "critical" ? "Critical" : "Degraded";
 const statusIcon = (status: string) => status === "healthy" ? "circle-check" : status === "critical" ? "warning" : "circle-exclamation";
-const detailValue = (check: AdminHealthCheck, key: string) => check.details?.[key];
+const detailValue = (check: AdminHealthCheck | undefined, key: string) => check?.details?.[key];
 const sync = health.checks.find(item => item.name === "sync_jobs");
 const disk = health.checks.find(item => item.name === "disk");
 const runtime = health.checks.find(item => item.name === "runtime");
@@ -45,10 +45,10 @@ const formatPercent = (value: unknown) => typeof value === "number" ? `${Math.ro
     </section>
 
     <section class="health-details" aria-label="Key measurements">
-      <div class="health-detail"><span>Database latency</span><strong id="detail-database">{detailValue(database!, "latency_ms") ?? "—"}{detailValue(database!, "latency_ms") !== undefined ? " ms" : ""}</strong></div>
-      <div class="health-detail"><span>Disk used</span><strong id="detail-disk">{formatPercent(detailValue(disk!, "used_ratio"))}</strong><small>{formatBytes(detailValue(disk!, "used_bytes"))} of {formatBytes(detailValue(disk!, "total_bytes"))}</small></div>
-      <div class="health-detail"><span>Sync jobs</span><strong id="detail-sync">{detailValue(sync!, "active") ?? 0} active</strong><small>{detailValue(sync!, "failed_last_24h") ?? 0} failed in 24h</small></div>
-      <div class="health-detail"><span>Data findings</span><strong id="detail-data">{detailValue(dataHealth!, "warning_findings") ?? 0} warnings</strong><small>{detailValue(dataHealth!, "tracked_titles") ?? 0} tracked titles</small></div>
+      <div class="health-detail"><span>Database latency</span><strong id="detail-database">{detailValue(database, "latency_ms") ?? "—"}{detailValue(database, "latency_ms") !== undefined ? " ms" : ""}</strong></div>
+      <div class="health-detail"><span>Disk used</span><strong id="detail-disk">{formatPercent(detailValue(disk, "used_ratio"))}</strong><small>{formatBytes(detailValue(disk, "used_bytes"))} of {formatBytes(detailValue(disk, "total_bytes"))}</small></div>
+      <div class="health-detail"><span>Sync jobs</span><strong id="detail-sync">{detailValue(sync, "active") ?? 0} active</strong><small>{detailValue(sync, "failed_last_24h") ?? 0} failed in 24h</small></div>
+      <div class="health-detail"><span>Data findings</span><strong id="detail-data">{detailValue(dataHealth, "warning_findings") ?? 0} warnings</strong><small>{detailValue(dataHealth, "tracked_titles") ?? 0} tracked titles</small></div>
       <div class="health-detail"><span>Migrations</span><strong id="detail-migrations">{migration?.status === "healthy" ? "Current" : statusLabel(migration?.status || "unknown")}</strong><small>{migration?.details?.current ? (migration.details.current as string[]).join(", ") : "Application heads"}</small></div>
       <div class="health-detail"><span>Runtime</span><strong id="detail-runtime">{runtime?.status === "healthy" ? "Operating" : statusLabel(runtime?.status || "unknown")}</strong><small>RAM budget and listeners</small></div>
     </section>

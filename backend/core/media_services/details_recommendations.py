@@ -361,6 +361,9 @@ async def get_media_recommendations(
         ]
         await media_presentation.enrich_with_state(db, effective_user_id, recommendations)
         return {"results": recommendations}
-    except Exception:
-        return {"results": []}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Failed to load recommendations for %s %s: %s", type.value, tmdb_id, exc)
+        raise HTTPException(status_code=502, detail="Failed to load recommendations") from exc
 

@@ -30,8 +30,13 @@ async def measure(engine, operation, rounds):
             samples.append((time.perf_counter()-start)*1000)
     finally:
         event.remove(engine.sync_engine, 'before_cursor_execute', executed)
+    p95_ms = (
+        statistics.quantiles(samples, n=100, method='inclusive')[94]
+        if len(samples) >= 2
+        else samples[0]
+    )
     return {'rounds': rounds, 'sql': dict(statements), 'cpu_seconds': time.process_time()-cpu,
-            'median_ms': statistics.median(samples), 'p95_ms': sorted(samples)[min(len(samples)-1, int(len(samples)*.95))]}
+            'median_ms': statistics.median(samples), 'p95_ms': p95_ms}
 
 
 async def identities(rounds):

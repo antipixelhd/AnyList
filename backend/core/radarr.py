@@ -151,4 +151,4 @@ async def add_movie(
             
     except Exception as e:
         logger.error(f"Failed to add movie to Radarr: {e}")
-        raise Exception(str(e))
+        raise

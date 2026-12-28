@@ -120,15 +120,16 @@ async def run_stress(
 
     summary_routes = {}
     all_latencies: list[float] = []
-    for label, vals in sorted(latencies_by_route.items()):
+    for label in sorted(set(latencies_by_route) | set(errors_by_route)):
+        vals = latencies_by_route.get(label, [])
         all_latencies.extend(vals)
         summary_routes[label] = {
             "count": len(vals),
             "errors": errors_by_route.get(label, 0),
-            "p50_ms": round(statistics.median(vals), 2),
-            "p95_ms": round(_percentile(vals, 95), 2),
-            "p99_ms": round(_percentile(vals, 99), 2),
-            "max_ms": round(max(vals), 2),
+            "p50_ms": round(statistics.median(vals), 2) if vals else 0.0,
+            "p95_ms": round(_percentile(vals, 95), 2) if vals else 0.0,
+            "p99_ms": round(_percentile(vals, 99), 2) if vals else 0.0,
+            "max_ms": round(max(vals), 2) if vals else 0.0,
         }
 
     return {

@@ -195,13 +195,13 @@ def _write_or_check(inventory: dict, output: Path | None, check: Path | None) ->
 
 def _sample_command(root: Path, target: str) -> tuple[list[str], Path]:
     path = Path(target)
-    if path.exists() and path.suffix == ".py":
-        if path.is_absolute():
-            path = path.relative_to(root)
-        if path.parts[:2] == ("backend", "tests"):
-            return [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", path.name], root / "backend"
-    if path.exists() and path.suffix == ".mjs":
-        return ["node", "--experimental-strip-types", "--test", str(path.resolve())], root / "frontend"
+    resolved = path if path.is_absolute() else root / path
+    if resolved.exists() and resolved.suffix == ".py":
+        rel = resolved.relative_to(root)
+        if rel.parts[:2] == ("backend", "tests"):
+            return [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", rel.name], root / "backend"
+    if resolved.exists() and resolved.suffix == ".mjs":
+        return ["node", "--experimental-strip-types", "--test", str(resolved.resolve())], root / "frontend"
     if target.startswith("frontend/") and target.endswith(".test.mjs"):
         return ["node", "--experimental-strip-types", "--test", str((root / target).resolve())], root / "frontend"
     # Dotted backend unittest IDs are accepted for a focused class or method.

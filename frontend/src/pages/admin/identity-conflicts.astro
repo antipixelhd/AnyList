@@ -7,7 +7,12 @@ const { token, user } = Astro.locals;
 if (!user?.is_admin) return Astro.redirect('/');
 Astro.response.headers.set('Cache-Control', 'no-store');
 let conflicts: IdentityConflict[] = [];
-try { conflicts = (await api.admin.getIdentityConflicts(token!)).conflicts; } catch { /* Recheck remains available. */ }
+let loadError: string | null = null;
+try {
+  conflicts = (await api.admin.getIdentityConflicts(token!)).conflicts;
+} catch {
+  loadError = 'Identity conflicts could not be loaded. Use Refresh to retry.';
+}
 ---
 <TrackerSettings title="Identity conflicts">
   <div id="identity-conflicts" data-initial={JSON.stringify({ conflicts })}>
@@ -15,9 +20,9 @@ try { conflicts = (await api.admin.getIdentityConflicts(token!)).conflicts; } ca
       <p>Held relinks stay unchanged until their identities and histories are reviewed.</p>
       <button type="button" class="conflict-button" data-refresh>Refresh</button>
     </div>
-    <p class="conflict-feedback" data-feedback role="status" aria-live="polite"></p>
+    <p class="conflict-feedback" data-feedback role="status" aria-live="polite">{loadError || ''}</p>
     <div class="conflict-list" data-list>
-      {conflicts.length === 0 && <p class="conflict-empty">No held identity conflicts.</p>}
+      {!loadError && conflicts.length === 0 && <p class="conflict-empty">No held identity conflicts.</p>}
       {conflicts.map(conflict => <article class="conflict-card" data-conflict={conflict.id}>
         <header><div><h3>{conflict.duplicate.title || `Media ${conflict.duplicate.id}`} <span aria-hidden="true">→</span> {conflict.canonical.title || `Media ${conflict.canonical.id}`}</h3><p>Review {conflict.id} · {conflict.status}</p></div><span class="conflict-state">{conflict.status}</span></header>
         <ul class="conflict-reasons">{conflict.reasons.map(reason => <li>{reason}</li>)}</ul>
