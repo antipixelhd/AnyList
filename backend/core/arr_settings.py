@@ -4,17 +4,21 @@ from models.global_settings import GlobalSettings
 from models.users import UserSettings
 
 
-def _effective_radarr(user_settings: UserSettings | None, global_settings: GlobalSettings | None):
-    """Return the settings object whose Radarr config is fully configured, user first."""
+def _effective_arr(
+    prefix: str, user_settings: UserSettings | None, global_settings: GlobalSettings | None
+):
+    fields = (f"{prefix}_url", f"{prefix}_token", f"{prefix}_root_folder", f"{prefix}_quality_profile")
     for s in (user_settings, global_settings):
-        if s and all([s.radarr_url, s.radarr_token, s.radarr_root_folder, s.radarr_quality_profile]):
+        if s and all(getattr(s, f, None) for f in fields):
             return s
     return None
+
+
+def _effective_radarr(user_settings: UserSettings | None, global_settings: GlobalSettings | None):
+    """Return the settings object whose Radarr config is fully configured, user first."""
+    return _effective_arr("radarr", user_settings, global_settings)
 
 
 def _effective_sonarr(user_settings: UserSettings | None, global_settings: GlobalSettings | None):
     """Return the settings object whose Sonarr config is fully configured, user first."""
-    for s in (user_settings, global_settings):
-        if s and all([s.sonarr_url, s.sonarr_token, s.sonarr_root_folder, s.sonarr_quality_profile]):
-            return s
-    return None
+    return _effective_arr("sonarr", user_settings, global_settings)

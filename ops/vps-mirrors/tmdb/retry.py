@@ -1,4 +1,3 @@
-from datetime import datetime,timezone
 def reopen(db,today,now):
     db.execute('''CREATE TABLE IF NOT EXISTS retries(day TEXT,kind TEXT,round TEXT,
               attempts INTEGER,last INTEGER,PRIMARY KEY(day,kind,round))''')

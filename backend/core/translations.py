@@ -20,20 +20,15 @@ async def get_user_metadata_language(db: AsyncSession, user_id: int) -> str | No
     return db.info[cache_key]
 
 
-async def get_media_translations(
-    db: AsyncSession, media_ids: list[int], language: str
+async def _get_translations(
+    db: AsyncSession, model, key_attr: str, ids: list[int], language: str
 ) -> dict[int, dict]:
-    """Batch lookup — returns {media_id: {title, overview, tagline, poster_path}}."""
-    if not media_ids or not language:
+    if not ids or not language:
         return {}
-    q = await db.execute(
-        select(MediaTranslation).where(
-            MediaTranslation.media_id.in_(media_ids),
-            MediaTranslation.language == language,
-        )
-    )
+    col = getattr(model, key_attr)
+    q = await db.execute(select(model).where(col.in_(ids), model.language == language))
     return {
-        t.media_id: {
+        getattr(t, key_attr): {
             "title": t.title,
             "overview": t.overview,
             "tagline": t.tagline,
@@ -41,29 +36,20 @@ async def get_media_translations(
         }
         for t in q.scalars().all()
     }
+
+
+async def get_media_translations(
+    db: AsyncSession, media_ids: list[int], language: str
+) -> dict[int, dict]:
+    """Batch lookup — returns {media_id: {title, overview, tagline, poster_path}}."""
+    return await _get_translations(db, MediaTranslation, "media_id", media_ids, language)
 
 
 async def get_show_translations(
     db: AsyncSession, show_ids: list[int], language: str
 ) -> dict[int, dict]:
     """Batch lookup — returns {show_id: {title, overview, tagline, poster_path}}."""
-    if not show_ids or not language:
-        return {}
-    q = await db.execute(
-        select(ShowTranslation).where(
-            ShowTranslation.show_id.in_(show_ids),
-            ShowTranslation.language == language,
-        )
-    )
-    return {
-        t.show_id: {
-            "title": t.title,
-            "overview": t.overview,
-            "tagline": t.tagline,
-            "poster_path": t.poster_path,
-        }
-        for t in q.scalars().all()
-    }
+    return await _get_translations(db, ShowTranslation, "show_id", show_ids, language)
 
 
 async def upsert_media_translation(

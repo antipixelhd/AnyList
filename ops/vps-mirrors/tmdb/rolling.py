@@ -1,5 +1,5 @@
 """Bounded completed-day TMDB poller. Inject a shared-admission transport."""
-import sys,sqlite3,fcntl
+import sys,fcntl
 from pathlib import Path
 from contextlib import closing
 from datetime import date,timedelta

@@ -5,7 +5,7 @@ import Icon from '../components/Icon.astro';
 import NotificationRatingActions from '../components/NotificationRatingActions.astro';
 import {tracker,statuses} from '../lib/tracker';
 import {formatDateTime} from '../lib/date-time';
-import {groupRatingNotifications,eventBadge,eventCanChooseStatus,eventCanKeepPrevious,eventConfirmLabel,eventHref,eventIcon,eventImage,eventKey,eventKeepLabel,eventMessage,eventSource,eventTitle,eventVariant,isSeasonRating,ratingMetadata,historyChanges,historyLabel,historyValue,canUseSeasonAction,notificationVersion,outboundKey,resumeChoices,seasonArtworkFallback,seasonArtworkRetry,shouldAutoSee,statusLabel} from '../lib/notification-presentation';
+import {groupRatingNotifications,eventBadge,eventCanChooseStatus,eventCanKeepPrevious,eventConfirmLabel,eventHref,eventIcon,eventImage,eventKey,eventKeepLabel,eventMessage,eventSource,eventTitle,eventVariant,ratingMetadata,historyChanges,historyLabel,historyValue,canUseSeasonAction,notificationVersion,outboundKey,resumeChoices,seasonArtworkFallback,seasonArtworkRetry,shouldAutoSee,statusLabel} from '../lib/notification-presentation';
 let events:any={results:[],pending:0,outbound:[]},prefs:any={},ignores:any[]=[],error='';
 try{const values=await Promise.all([tracker('recent-events',Astro.locals.token),tracker('preferences',Astro.locals.token),tracker('provider-ignores',Astro.locals.token)]);[events,prefs]=values;ignores=values[2].results;}catch(e){error=(e as Error).message;}
 events={...events,results:groupRatingNotifications(events.results)};

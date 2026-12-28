@@ -1,6 +1,5 @@
 """One coordinated beta pilot run. No recurring privilege or credentials."""
 import contextlib,subprocess,hashlib,time,sys,select,json
-from pathlib import Path
 APP='/srv/anylist-preview/beta'
 INSTALL='/opt/anylist-mirror-tvmaze-v1'
 DATA='/var/lib/anylist-mirror-tvmaze-v1'

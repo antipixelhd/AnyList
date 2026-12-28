@@ -1,4 +1,4 @@
-import os,subprocess,sys,unittest
+import subprocess,sys,unittest
 from unittest.mock import patch
 from window import reserve,run
 class Window(unittest.TestCase):

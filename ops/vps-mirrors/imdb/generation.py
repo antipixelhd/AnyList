@@ -13,8 +13,7 @@ ROOT=Path('/var/lib/anylist-imdb-generation')
 MIRROR=Path('/var/lib/anylist-mirror/shared/igdb-capture.sqlite3')
 OVERLAY=Path('/var/lib/anylist-igdb-inbox/receipts.db')
 # Last published full IMDb-first run and its complete Wikidata generation, checked at deployment.
-BASE={'imdb':'9e792a07f86b46a0a67a1299650cf7b2','wikidata':'57d7879e062b46a0a67a1299650cf7b2'}
-BASE['wikidata']='57d7879e062b4124a0d0b195331f2cb9'
+BASE={'imdb':'9e792a07f86b46a0a67a1299650cf7b2','wikidata':'57d7879e062b4124a0d0b195331f2cb9'}
 OVERLAY_NON_BLOCKING=('verify_membership','verify_cover','omitted_fields','unknown_eligibility')
 
 class IncompleteWikidataScope(RuntimeError):

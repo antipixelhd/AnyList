@@ -4,7 +4,6 @@
 Tailscale invokes the user's shell with -c and the raw remote command. Never
 evaluate that string in a real shell, or trust SSH_ORIGINAL_COMMAND/environment.
 """
-import os
 import re
 import shlex
 import json

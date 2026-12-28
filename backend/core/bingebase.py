@@ -2,7 +2,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.base import MediaType
-from models.media import Media
 from models.show import Show
 from models.users import UserSettings
 

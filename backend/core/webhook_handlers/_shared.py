@@ -1,10 +1,6 @@
 ﻿# ruff: noqa: F401,F821
 """Shared webhook dependencies and state."""
 
-from . import _shared
-
-globals().update({k: v for k, v in vars(_shared).items() if not k.startswith("__")})
-
 from core import db_queries
 from core import enrichment
 from core import show_metadata

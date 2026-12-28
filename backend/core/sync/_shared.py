@@ -5,8 +5,6 @@ This module is an implementation home. Public imports remain available from the
 legacy facade for compatibility with routers, jobs, and test patch targets.
 """
 
-"""Media server synchronization, collection delivery, and repair jobs."""
-
 import asyncio
 import json
 import logging
@@ -94,12 +92,6 @@ from models.users import UserSettings
 
 logger = logging.getLogger("uvicorn.error")
 
-
-
-from . import _shared
-
-# Make the shared dependency namespace available while definitions load.
-globals().update({k: v for k, v in vars(_shared).items() if not k.startswith("__")})
 
 async def _record_full_push_visibility_echo(db, conn, written) -> None:
     """Persist a confirmed settings echo before later full-push writes run."""

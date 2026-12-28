@@ -228,62 +228,6 @@ async def _handle_jellyfin_webhook(request: Request, db: AsyncSession, api_key: 
     if notification_type in _RUNTIME_BACKFILL_EVENTS:
         await _backfill_jellyfin_runtimes(db, media_list, data, tmdb_key)
 
-    # ItemAdded fires once, right when a title lands in the library Ã¢â‚¬â€ often
-    # long before anyone plays it, so "add to collection" can't wait on a
-    # playback event to piggy-back on (see #129: an added-but-unwatched item
-    # never showed up in Scrob until it was played or a full sync ran).
-    if False and notification_type in ("PlaybackStart", "PlaybackProgress", "PlaybackStop", "MarkPlayed", "ItemAdded", "playback.start", "playback.progress", "playback.stop", "item.markplayed"):
-        if not conn or conn.sync_collection:
-            allow_collection = True
-            jellyfin_id = data.get("jellyfin_id")
-            if jellyfin_id and conn:
-                sel_result = await db.execute(
-                    select(JellyfinLibrarySelection).where(JellyfinLibrarySelection.connection_id == conn.id)
-                )
-                selected_ids = {row.library_id for row in sel_result.scalars().all()}
-                if selected_ids:
-                    import core.jellyfin as jellyfin_client
-                    # user_id is required here - Jellyfin's admin-only Items/{id}
-                    # endpoint (no Users/ prefix) throws server-side for a
-                    # non-admin token (see #179).
-                    item_data = await jellyfin_client.get_item(conn.url, conn.token, jellyfin_id, user_id=conn.server_user_id)
-                    library_id: str | None = None
-                    if item_data:
-                        if item_data.get("Type") == "Episode":
-                            series_id = item_data.get("SeriesId")
-                            if series_id:
-                                series_data = await jellyfin_client.get_item(conn.url, conn.token, series_id, user_id=conn.server_user_id)
-                                library_id = (series_data or {}).get("ParentId")
-                        else:
-                            library_id = item_data.get("ParentId")
-                    allow_collection = library_id in selected_ids if library_id else True
-
-            if allow_collection:
-                created_file = False
-                for m in media_list:
-                    created_file |= await _ensure_collection_entry(
-                        db, user.id, m.id, CollectionSource.jellyfin, data["jellyfin_id"], data.get("quality"),
-                        connection_id=conn.id if conn else None,
-                    )
-                # Needed here specifically for ItemAdded: unlike the playback
-                # notification types, nothing later in this request commits Ã¢â‚¬â€
-                # without this, the insert is silently rolled back when the
-                # request's session closes (see #129 followup).
-                await db.commit()
-                if created_file and notification_type == "ItemAdded":
-                    await _push_watched_for_new_item(db, user.id, conn, data["jellyfin_id"], media_list)
-
-    # See #129 Ã¢â‚¬â€ the counterpart to ItemAdded above: a title removed from the
-    # Jellyfin library should leave the user's collection too, rather than
-    # only being cleaned up on the next full sync.
-    elif False and notification_type == "ItemDeleted":
-        if (not conn or conn.sync_collection) and data.get("jellyfin_id"):
-            for m in media_list:
-                await _remove_collection_entry(
-                    db, user.id, m.id, CollectionSource.jellyfin, data["jellyfin_id"],
-                )
-            await db.commit()
-
     if notification_type in ("PlaybackStart", "playback.start", "PlaybackProgress", "playback.progress"):
         if not conn or conn.sync_playback:
             await _persist_provider_progress(db, user.id, media_list, data["progress_percent"], data["progress_seconds"], window_minutes)
@@ -424,58 +368,6 @@ async def _handle_emby_webhook(request: Request, db: AsyncSession, api_key: str,
     if notification_type in _RUNTIME_BACKFILL_EVENTS:
         await _backfill_jellyfin_runtimes(db, media_list, data, tmdb_key)
 
-    # See the matching comment in _handle_jellyfin_webhook (#129). Emby's own
-    # plugin reports these as dotted-lowercase names (confirmed live, #295) -
-    # "library.new" here is its equivalent of Jellyfin's "ItemAdded", kept
-    # alongside the Jellyfin-style names since Emby's Webhooks plugin has used
-    # both conventions across versions.
-    if False and notification_type in ("PlaybackStart", "PlaybackProgress", "PlaybackStop", "MarkPlayed", "ItemAdded", "playback.start", "playback.progress", "playback.stop", "item.markplayed", "library.new"):
-        if not conn or conn.sync_collection:
-            allow_collection = True
-            emby_item_id = data.get("jellyfin_id")
-            if emby_item_id and conn:
-                sel_result = await db.execute(
-                    select(EmbyLibrarySelection).where(EmbyLibrarySelection.connection_id == conn.id)
-                )
-                selected_ids = {row.library_id for row in sel_result.scalars().all()}
-                if selected_ids:
-                    import core.emby as emby_client
-                    # user_id is required here - same reasoning as the Jellyfin
-                    # branch above (see #179).
-                    item_data = await emby_client.get_item(conn.url, conn.token, emby_item_id, user_id=conn.server_user_id)
-                    library_id: str | None = None
-                    if item_data:
-                        if item_data.get("Type") == "Episode":
-                            series_id = item_data.get("SeriesId")
-                            if series_id:
-                                series_data = await emby_client.get_item(conn.url, conn.token, series_id, user_id=conn.server_user_id)
-                                library_id = (series_data or {}).get("ParentId")
-                        else:
-                            library_id = item_data.get("ParentId")
-                    allow_collection = library_id in selected_ids if library_id else True
-
-            if allow_collection:
-                created_file = False
-                for m in media_list:
-                    created_file |= await _ensure_collection_entry(
-                        db, user.id, m.id, CollectionSource.emby, data["jellyfin_id"], data.get("quality"),
-                        connection_id=conn.id if conn else None,
-                    )
-                # See the matching comment in _handle_jellyfin_webhook (#129).
-                await db.commit()
-                if created_file and notification_type in ("ItemAdded", "library.new"):
-                    await _push_watched_for_new_item(db, user.id, conn, data["jellyfin_id"], media_list)
-
-    # See the matching comment in _handle_jellyfin_webhook (#129). "library.deleted"
-    # is Emby's dotted-lowercase equivalent of "ItemDeleted" (confirmed live, #295).
-    elif False and notification_type in ("ItemDeleted", "library.deleted"):
-        if (not conn or conn.sync_collection) and data.get("jellyfin_id"):
-            for m in media_list:
-                await _remove_collection_entry(
-                    db, user.id, m.id, CollectionSource.emby, data["jellyfin_id"],
-                )
-            await db.commit()
-
     if notification_type in ("PlaybackStart", "playback.start", "PlaybackProgress", "playback.progress"):
         if not conn or conn.sync_playback:
             await _persist_provider_progress(db, user.id, media_list, data["progress_percent"], data["progress_seconds"], window_minutes)
@@ -589,33 +481,6 @@ async def _handle_jellyfin_scrobble_webhook(
         await _backfill_jellyfin_runtimes(db, media_list, data, tmdb_key)
 
     coll_source = CollectionSource.jellyfin if source == "jellyfin" else CollectionSource.emby
-
-    # See the matching comment in _handle_jellyfin_webhook (#129). "library.new"/
-    # "library.deleted" are Emby's dotted-lowercase equivalents of Jellyfin's
-    # "ItemAdded"/"ItemDeleted" (confirmed live, #295) - this handler is shared
-    # by both providers, so both naming conventions need to be matched here.
-    if False and notification_type in ("PlaybackStart", "PlaybackProgress", "PlaybackStop", "MarkPlayed", "ItemAdded", "playback.start", "playback.progress", "playback.stop", "item.markplayed", "library.new"):
-        if conn.sync_collection:
-            for m in media_list:
-                await _ensure_collection_entry(
-                    db, user.id, m.id, coll_source, data["jellyfin_id"], data.get("quality"),
-                    # `conn` here is a ScrobbleConnection - a different table
-                    # and id sequence from media_server_connections, which is
-                    # what collection_files.connection_id is FK'd to. A
-                    # scrobble-only connection has no media-server row to link,
-                    # so leave it NULL (#339).
-                    connection_id=None,
-                )
-            # See the matching comment in _handle_jellyfin_webhook (#129).
-            await db.commit()
-
-    elif False and notification_type in ("ItemDeleted", "library.deleted"):
-        if conn.sync_collection and data.get("jellyfin_id"):
-            for m in media_list:
-                await _remove_collection_entry(
-                    db, user.id, m.id, coll_source, data["jellyfin_id"],
-                )
-            await db.commit()
 
     if notification_type in ("PlaybackStart", "playback.start", "PlaybackProgress", "playback.progress"):
         if conn.sync_playback:

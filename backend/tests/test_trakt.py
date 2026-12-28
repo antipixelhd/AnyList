@@ -558,10 +558,7 @@ class _FakeSession:
     async def execute(self, statement):
         sql = str(statement)
         if "sync_jobs" in sql and hasattr(statement, "compile"):
-            try:
-                self.job_updates.append(dict(statement.compile().params))
-            except Exception:
-                pass
+            self.job_updates.append(dict(statement.compile().params))
         if "FROM user_settings" in sql:
             return _Result(scalar=self.settings)
         if "FROM watch_events" in sql:

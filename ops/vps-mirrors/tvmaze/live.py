@@ -1,7 +1,7 @@
 import os,sys,asyncio
 from pathlib import Path
 sys.path.append(os.getcwd())
-from poll import poll,json,time,FEED,write_json
+from poll import poll,json,time,write_json
 from acquire import beta_only,HOST,SEP
 ROOT=Path('/var/lib/anylist-mirror-tvmaze-v1')
 async def run():

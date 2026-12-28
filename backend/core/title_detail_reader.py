@@ -33,36 +33,7 @@ async def detail_seasons(
             background_tasks=background_tasks, season_inputs=season_inputs, release=release,
         )
     seasons = [dict(s) for s in (media.tmdb_data or {}).get('seasons', [])]
-    if not include_episodes:
-        return [{**season, 'episodes': [], 'released_count': None, 'watched_count': 0} for season in seasons]
-    from core.tracking_metadata import released_episodes as catalogue_episodes
-
-    all_episodes = await catalogue_episodes(db, media, include_unreleased=True) if media.media_type == MediaType.series else []
-    release = EpisodeRelease(media.tvdb_air_schedule)
-    released_ids = {
-        episode.id for episode in all_episodes
-        if release.is_released(episode.release_date, (episode.tmdb_data or {}).get('tracking_import_released'))
-    }
-    watched = set()
-    if viewer and all_episodes:
-        watched = set((await db.execute(select(WatchEvent.media_id).where(
-            WatchEvent.user_id == viewer.id,
-            WatchEvent.media_id.in_([e.id for e in all_episodes]),
-            WatchEvent.completed.is_(True),
-        ))).scalars())
-    for season in seasons:
-        season_episodes = [e for e in all_episodes if e.season_number == season.get('season_number')]
-        released = [e for e in season_episodes if e.id in released_ids]
-        season['released_count'] = len(released) if (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at') else None
-        season['watched_count'] = sum(e.id in watched for e in released)
-        season['episodes'] = [{
-            'id': episode.id, 'episode_number': episode.episode_number,
-            'title': episode.title, 'air_date': episode.release_date, 'runtime': episode.runtime,
-            'air_at': air_at.isoformat() if (air_at := release.air_at(episode.release_date)) else None,
-            'image': episode.poster_path or (episode.tmdb_data or {}).get('still_path'),
-            'watched': episode.id in watched, 'released': episode.id in released_ids,
-        } for episode in season_episodes]
-    return seasons
+    return [{**season, 'episodes': [], 'released_count': None, 'watched_count': 0} for season in seasons]
 
 
 def ram_cached_title_docs(db, media_id: int, *, episodes: bool = False) -> dict | None:

@@ -73,7 +73,7 @@ function mount() {
         disconnect.textContent = "Disconnecting…";
         try {
           const response = await fetch(`/api/proxy/${provider.id}/auth/disconnect`, {
-            method: "DELETE", headers: { }, signal: lifetime.signal,
+            method: "DELETE", signal: lifetime.signal,
           });
           if (lifetime.signal.aborted) return;
           if (!response.ok) {
