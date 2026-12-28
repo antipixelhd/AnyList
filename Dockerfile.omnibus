@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+# syntax=docker/dockerfile:1
 # ── Stage 1: Build frontend ───────────────────────────────────────────────────
 FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS frontend-builder
 WORKDIR /app/frontend
@@ -7,7 +7,7 @@ COPY frontend/package*.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 
 COPY frontend/ .
-RUN npm run build && npm prune --omit=dev
+RUN npm run build
 
 # ── Stage 2: Runtime (Python + Node + supervisord + embedded PostgreSQL) ──────
 FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
