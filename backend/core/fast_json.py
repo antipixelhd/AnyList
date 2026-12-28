@@ -61,6 +61,21 @@ def loads(data: bytes | bytearray | memoryview | str) -> Any:
     return pydantic_core.from_json(data)
 
 
+def json_serializer(content: Any) -> str:
+    """Serialize a SQLAlchemy JSON value to UTF-8 text with the fastest codec."""
+    if _orjson is not None:
+        # orjson emits non-finite floats as JSON ``null`` and handles the common
+        # datetime/UUID types natively.  The fallback keeps the same project
+        # defaults for Decimal, sets, bytes, and Pydantic models.
+        return _orjson.dumps(content, default=_json_default).decode("utf-8")
+    return pydantic_core.to_json(content, fallback=_json_default).decode("utf-8")
+
+
+def json_deserializer(data: bytes | bytearray | memoryview | str) -> Any:
+    """Deserialize SQLAlchemy JSON and JSONB text with the Rust JSON parser."""
+    return loads(data)
+
+
 def compress_bytes(raw: bytes, *, level: int = 1) -> bytes:
     """Compress ephemeral in-memory bytes using fast ``zstd`` (with ``zlib`` fallback)."""
     if _zstandard is not None:
