@@ -419,7 +419,7 @@ async def my_statistics_refresh_status(response: Response, viewer: Annotated[Use
 
 @router.get('/profile/{username}/stats/overview')
 @reader
-async def profile_stats_overview(username: str, response: Response, db: Annotated[AsyncSession, Depends(get_db, scope='function')], viewer: Annotated[User | None, Depends(get_optional_user_or_api_key)], media_type: Annotated[MediaScope, Query()]='all', section: Annotated[ScreenStatsSection | None, Query()]=None) -> OverviewResponse:
+async def profile_stats_overview(username: str, response: Response, db: Annotated[AsyncSession, Depends(get_db, scope='function')], viewer: Annotated[User | None, Depends(get_optional_user_or_api_key)], media_type: Annotated[MediaScope, Query()]='all', section: Annotated[ScreenStatsSection | None, Query()]=None) -> dict:
     return await _invoke_async('profile_stats_overview', username, response, db, viewer, media_type, section)
 
 @router.get('/people/{username}/overview')

@@ -156,9 +156,9 @@ async fn fetch_screen_overlays(
     }
     let rows = sqlx::query(
         r#"
-        SELECT m.id AS media_id,
+        SELECT m.id::bigint AS media_id,
                m.media_type::text AS media_type,
-               m.tmdb_id AS tmdb_id,
+               m.tmdb_id::bigint AS tmdb_id,
                te.status AS te_status,
                te.progress AS te_progress,
                te.manual_score::double precision AS te_manual_score,
@@ -319,6 +319,41 @@ async fn overlay_contributor(
     serde_json::to_vec(&doc).ok()
 }
 
+const TITLE_ENTRY_MEDIA_KEYS: [&str; 32] = [
+    "adult",
+    "backdrop",
+    "budget",
+    "creators",
+    "episode_count",
+    "episode_runtime",
+    "external_scores_updated_at",
+    "genres",
+    "id",
+    "imdb_id",
+    "imdb_score",
+    "is_anime",
+    "last_air_date",
+    "networks",
+    "original_language",
+    "original_title",
+    "overview",
+    "poster",
+    "release_date",
+    "release_status",
+    "rt_audience_score",
+    "rt_critic_score",
+    "runtime",
+    "season_count",
+    "studios",
+    "tagline",
+    "title",
+    "tmdb_id",
+    "tmdb_score",
+    "tvdb_id",
+    "type",
+    "year",
+];
+
 async fn overlay_title_detail(
     pool: &PgPool,
     user_id: i64,
@@ -328,16 +363,28 @@ async fn overlay_title_detail(
     let row = sqlx::query(
         r#"
         SELECT (
-            EXISTS(SELECT 1 FROM tracked_entries WHERE user_id = $1 AND media_id = $2)
-            OR EXISTS(SELECT 1 FROM media_favorites WHERE user_id = $1 AND media_id = $2)
-            OR EXISTS(SELECT 1 FROM collections WHERE user_id = $1 AND media_id = $2)
+            EXISTS(SELECT 1 FROM collections WHERE user_id = $1 AND media_id = $2)
             OR EXISTS(SELECT 1 FROM streaming_library_intents WHERE user_id = $1 AND media_id = $2)
             OR EXISTS(
                 SELECT 1 FROM tracked_entries te
                 JOIN follows f ON f.following_id = te.user_id
                 WHERE f.follower_id = $1 AND te.media_id = $2
             )
-        ) AS has_viewer_state
+        ) AS has_complex_state,
+        EXISTS(SELECT 1 FROM media_favorites WHERE user_id = $1 AND media_id = $2) AS is_fav,
+        te.status AS te_status,
+        te.progress AS te_progress,
+        te.manual_score::double precision AS te_manual_score,
+        te.rating_mode AS te_rating_mode,
+        te.season_scores AS te_season_scores,
+        te.favorite AS te_favorite,
+        te.start_date::text AS te_start_date,
+        te.finish_date::text AS te_finish_date,
+        te.rewatch_count AS te_rewatch_count,
+        te.notes AS te_notes,
+        to_char(te.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') AS te_updated_at
+        FROM (SELECT 1) AS _one
+        LEFT JOIN tracked_entries te ON te.user_id = $1 AND te.media_id = $2
         "#,
     )
     .bind(user_id)
@@ -345,13 +392,88 @@ async fn overlay_title_detail(
     .fetch_one(pool)
     .await
     .ok()?;
-    let has_viewer_state: bool = row.try_get("has_viewer_state").ok()?;
-    if has_viewer_state {
-        // Viewer tracks, favorites, collects, or has friend entries for this title:
-        // fall back cleanly to Python once so the full viewer detail is cached.
+    let has_complex_state: bool = row.try_get("has_complex_state").ok()?;
+    if has_complex_state {
         return None;
     }
+    let is_fav_table: bool = row.try_get("is_fav").unwrap_or(false);
+    let te_status: Option<String> = row.try_get("te_status").ok().flatten();
     if let Some(obj) = doc.as_object_mut() {
+        if let Some(status) = te_status {
+            let rating_mode = row
+                .try_get::<Option<String>, _>("te_rating_mode")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "manual".into());
+            let manual_score: Option<f64> = row.try_get("te_manual_score").ok().flatten();
+            let season_scores: Value = row
+                .try_get::<Option<Value>, _>("te_season_scores")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| json!({}));
+            let te_fav: bool = row.try_get("te_favorite").unwrap_or(false);
+            let is_fav = is_fav_table || te_fav;
+            let eff = effective_score(&rating_mode, manual_score, &season_scores);
+            let mut entry_map = Map::new();
+            for key in TITLE_ENTRY_MEDIA_KEYS {
+                if let Some(val) = obj.get(key) {
+                    entry_map.insert(key.into(), val.clone());
+                }
+            }
+            entry_map.insert("status".into(), Value::String(status));
+            entry_map.insert(
+                "progress".into(),
+                Value::from(row.try_get::<i32, _>("te_progress").unwrap_or(0)),
+            );
+            entry_map.insert(
+                "manual_score".into(),
+                manual_score.map(Value::from).unwrap_or(Value::Null),
+            );
+            entry_map.insert("rating_mode".into(), Value::String(rating_mode));
+            entry_map.insert("score".into(), eff.map(Value::from).unwrap_or(Value::Null));
+            entry_map.insert("season_scores".into(), season_scores);
+            entry_map.insert("favorite".into(), Value::Bool(is_fav));
+            entry_map.insert(
+                "start_date".into(),
+                row.try_get::<Option<String>, _>("te_start_date")
+                    .ok()
+                    .flatten()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            );
+            entry_map.insert(
+                "finish_date".into(),
+                row.try_get::<Option<String>, _>("te_finish_date")
+                    .ok()
+                    .flatten()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            );
+            entry_map.insert(
+                "rewatch_count".into(),
+                Value::from(row.try_get::<i32, _>("te_rewatch_count").unwrap_or(0)),
+            );
+            entry_map.insert(
+                "notes".into(),
+                row.try_get::<Option<String>, _>("te_notes")
+                    .ok()
+                    .flatten()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            );
+            entry_map.insert(
+                "updated_at".into(),
+                row.try_get::<Option<String>, _>("te_updated_at")
+                    .ok()
+                    .flatten()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            );
+            obj.insert("entry".into(), Value::Object(entry_map));
+            obj.insert("favorite".into(), Value::Bool(is_fav));
+        } else if is_fav_table {
+            obj.insert("favorite".into(), Value::Bool(true));
+        }
         if obj.get("scores_pending").and_then(|v| v.as_bool()) == Some(false) {
             obj.insert("scores_pending".into(), Value::Bool(true));
         }

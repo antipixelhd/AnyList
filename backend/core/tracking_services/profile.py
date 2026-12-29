@@ -298,13 +298,11 @@ async def profile_stats_overview(
     viewer: Annotated[User | None, Depends(get_optional_user_or_api_key)],
     media_type: Annotated[MediaScope, Query()] = "all",
     section: Annotated[ScreenStatsSection | None, Query()] = None,
-) -> OverviewResponse:
+) -> dict:
     from core.statistics_snapshots import read_overview
 
     response.headers["Cache-Control"] = "private, no-store"
-    return OverviewResponse.model_validate(
-        await read_overview(db, username, viewer, media_type, section=section)
-    )
+    return await read_overview(db, username, viewer, media_type, section=section)
 
 async def people_overview(
     username: str,

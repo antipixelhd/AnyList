@@ -52,6 +52,13 @@ const MAX_CACHEABLE_BODY_BYTES: usize = 2 * 1024 * 1024;
 pub fn jittered_ttl(key: &str) -> std::time::Duration {
     let mut hasher = DefaultHasher::new();
     key.hash(&mut hasher);
+    if key.contains("/api/proxy/tracking/profile/")
+        || key.contains("/api/proxy/tracking/games/users/")
+        || key.contains("/api/proxy/tracking/people/")
+    {
+        let jitter_secs = hasher.finish() % 30;
+        return std::time::Duration::from_secs(60 + jitter_secs);
+    }
     let jitter_secs = hasher.finish() % 300;
     std::time::Duration::from_secs(900 + jitter_secs)
 }
@@ -88,19 +95,39 @@ pub fn supported_cache_key(request: &Request<Body>) -> Option<String> {
                 && !key.contains('/')
         })
         .unwrap_or(false);
-    let is_profile_list = path
+    let is_profile_route = path
         .strip_prefix("/api/proxy/tracking/profile/")
         .map(|rest| {
             let parts: Vec<&str> = rest.split('/').collect();
-            parts.len() == 3
+            (parts.len() == 3
                 && !parts[0].is_empty()
                 && matches!(parts[1], "movie" | "series" | "all")
-                && parts[2] == "list"
+                && parts[2] == "list")
+                || (parts.len() == 3
+                    && !parts[0].is_empty()
+                    && parts[1] == "stats"
+                    && matches!(parts[2], "overview" | "summary"))
+        })
+        .unwrap_or(false);
+    let is_games_user_list = path
+        .strip_prefix("/api/proxy/tracking/games/users/")
+        .map(|rest| {
+            let parts: Vec<&str> = rest.split('/').collect();
+            parts.len() == 2 && !parts[0].is_empty() && parts[1] == "list"
+        })
+        .unwrap_or(false);
+    let is_people_overview = path
+        .strip_prefix("/api/proxy/tracking/people/")
+        .map(|rest| {
+            let parts: Vec<&str> = rest.split('/').collect();
+            parts.len() == 2 && !parts[0].is_empty() && parts[1] == "overview"
         })
         .unwrap_or(false);
     let supported = is_title
         || is_contrib
-        || is_profile_list
+        || is_profile_route
+        || is_games_user_list
+        || is_people_overview
         || path == "/api/proxy/tracking/games/browse"
         || path == "/api/proxy/tracking/browse"
         || path == "/api/proxy/tracking/browse/sections";
