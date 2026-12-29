@@ -196,11 +196,19 @@ def run_suite(tests, index, count, manifest, runner=None, workers=1):
 
 
 def run_worker(ids_path, manifest):
-    tests = _discover()
-    wanted = set(json.loads(ids_path.read_text(encoding='utf-8')))
-    selected = [test for test in tests if test.id() in wanted]
-    if len(selected) != len(wanted):
-        raise ValueError('Worker test inventory mismatch')
+    _discover()
+    wanted = json.loads(ids_path.read_text(encoding='utf-8'))
+    selected = []
+    missing = []
+    loader = unittest.defaultTestLoader
+    for test_id in wanted:
+        loaded = list(flatten(loader.loadTestsFromName(test_id)))
+        if len(loaded) != 1 or loaded[0].id() != test_id:
+            missing.append(test_id)
+        else:
+            selected.append(loaded[0])
+    if missing:
+        raise ValueError(f'Worker test inventory mismatch: {missing[:5]}')
     result, seconds = _run_selected(selected)
     _write_record({'selected': [test.id() for test in selected], 'tests_run': result.testsRun, 'skipped': len(result.skipped), 'successful': result.wasSuccessful(), 'seconds': seconds}, manifest)
     return result.wasSuccessful()
