@@ -150,6 +150,7 @@ jobs:
         with:
           sparse-checkout: |
             backend
+            ops
             scripts
             .github/workflows/ci.yml
           sparse-checkout-cone-mode: false
