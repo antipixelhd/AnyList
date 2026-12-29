@@ -193,9 +193,48 @@ def compute_postgres_ram_plan(
     )
 
 
+def plan_from_env(
+    env: dict[str, str] | None = None,
+    *,
+    max_connections: int = 100,
+    ssd: bool = True,
+) -> PostgresRamPlan:
+    """Build a PostgresRamPlan from POSTGRES_RAM_BUDGET_MB; refuse if unset or non-positive."""
+    import os
+
+    source = os.environ if env is None else env
+    raw = (source.get("POSTGRES_RAM_BUDGET_MB") or "").strip()
+    if not raw:
+        raise ValueError("POSTGRES_RAM_BUDGET_MB is unset; refusing automatic PostgreSQL tuning.")
+    try:
+        budget_mb = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"POSTGRES_RAM_BUDGET_MB must be an integer MiB value, got {raw!r}.") from exc
+    if budget_mb < 256:
+        raise ValueError(f"POSTGRES_RAM_BUDGET_MB must be >= 256 MiB, got {budget_mb}.")
+    return compute_postgres_ram_plan(budget_mb, max_connections=max_connections, ssd=ssd)
+
+
+def verification_queries() -> tuple[str, ...]:
+    """Read-only SQL checks to run after a controlled PostgreSQL restart."""
+    return (
+        "SHOW shared_buffers;",
+        "SHOW effective_cache_size;",
+        "SHOW work_mem;",
+        "SHOW maintenance_work_mem;",
+        "SELECT extname, extversion FROM pg_extension WHERE extname = 'pg_prewarm';",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compute variable PostgreSQL RAM tuning parameters.")
-    parser.add_argument("--budget-mb", type=int, required=True, help="Total PostgreSQL RAM budget in MiB (e.g. 10240 for 10 GiB).")
+    budget_group = parser.add_mutually_exclusive_group(required=True)
+    budget_group.add_argument("--budget-mb", type=int, help="Total PostgreSQL RAM budget in MiB (e.g. 6144 for 6 GiB).")
+    budget_group.add_argument(
+        "--from-env",
+        action="store_true",
+        help="Read budget from POSTGRES_RAM_BUDGET_MB (refuses if unset or < 256).",
+    )
     parser.add_argument("--max-connections", type=int, default=100, help="PostgreSQL max_connections (default: 100).")
     parser.add_argument("--hdd", action="store_true", help="Use spinning-disk planner settings instead of SSD/NVMe.")
     parser.add_argument(
@@ -205,19 +244,24 @@ def main(argv: list[str] | None = None) -> int:
         help="Output format (default: conf).",
     )
     args = parser.parse_args(argv)
-    plan = compute_postgres_ram_plan(
-        args.budget_mb,
-        max_connections=args.max_connections,
-        ssd=not args.hdd,
-    )
-    if args.format == "conf":
-        sys.stdout.write(plan.render_conf())
-    elif args.format == "docker-args":
-        sys.stdout.write(" ".join(plan.render_docker_args()) + "\n")
-    elif args.format == "sql":
-        sys.stdout.write(plan.render_alter_system_sql())
+    if args.from_env:
+        plan = plan_from_env(max_connections=args.max_connections, ssd=not args.hdd)
     else:
-        sys.stdout.write(json.dumps(asdict(plan), indent=2) + "\n")
+        plan = compute_postgres_ram_plan(
+            args.budget_mb,
+            max_connections=args.max_connections,
+            ssd=not args.hdd,
+        )
+    if args.format == "conf":
+        rendered = plan.render_conf()
+    elif args.format == "docker-args":
+        rendered = " ".join(plan.render_docker_args()) + "\n"
+    elif args.format == "sql":
+        rendered = plan.render_alter_system_sql()
+    else:
+        rendered = json.dumps({**asdict(plan), "verification_queries": list(verification_queries())}, indent=2) + "\n"
+
+    sys.stdout.write(rendered)
     return 0
 
 

@@ -9,3 +9,9 @@ NEW_ACCOUNTS_GAMES_ACCESS=true
 BACKEND_PORT=8101
 OIDC_REDIRECT_URL=https://<machine>.<tailnet>.ts.net:8001/oidc-callback
 DATA_DIR=/srv/anylist-preview/beta/data
+# Optional application RAM cache budget (MiB, divided across primary + read workers).
+# Preview controller defaults beta to 512 and disposable dev slots to 0.
+ANYLIST_RAM_BUDGET_MB=512
+# Optional operator-controlled PostgreSQL RAM budget (MiB) for ops/postgres_ram_tuning.py --from-env.
+# Leave unset to refuse automatic PostgreSQL config mutation.
+# POSTGRES_RAM_BUDGET_MB=6144
