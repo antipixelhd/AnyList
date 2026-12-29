@@ -5,6 +5,11 @@ description: Monitor a pull request through review and CI. Use when the user ask
 
 # Babysit PR
 
+Keep a verification receipt for each wake. Record the head SHA, exact check
+counts, failed check names, whether each failure is repository or infrastructure
+related, and the action taken. A passing focused check does not make the PR
+green while another required check is failing or pending.
+
 Many repos have AI review bots. They're helpful, even if they are not always
 right.
 

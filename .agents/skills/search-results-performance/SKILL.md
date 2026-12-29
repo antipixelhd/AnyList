@@ -7,6 +7,12 @@ description: Improve AnyList search, results, read-model, and multi-user perform
 
 Keep result correctness, privacy isolation, and responsiveness together. Read only the affected source paths and, for measurements, [references/benchmarks.md](references/benchmarks.md) or [references/enrichment-retries.md](references/enrichment-retries.md).
 
+Use the same fixture, profile, database mode, warmup, sample count, and failure
+policy for baseline and candidate runs. Save both receipts before making a
+performance claim. Report correctness, latency, SQL/provider calls, payload,
+CPU/RAM, and cleanup status. A changed workload, candidate-only run, or a
+benchmark that skipped its setup failure is not a comparison.
+
 ## Optimize outcomes, not the current implementation
 
 Better performance is always allowed. Current mechanisms, budgets, TTLs, and topologies are starting points, not permanent ceilings. Replace or simplify them when a better approach meets the intended behavior.
