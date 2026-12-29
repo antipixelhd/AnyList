@@ -166,6 +166,8 @@ def _run_parallel(tests, selected, workers, manifest, index, count):
                 out_path = Path(tmp) / f'result-{i}.json'
                 ids_path.write_text(json.dumps([test.id() for test in chunk]), encoding='utf-8')
                 env = os.environ.copy()
+                backend_path = str(Path(__file__).resolve().parents[1] / 'backend')
+                env['PYTHONPATH'] = backend_path + os.pathsep + env.get('PYTHONPATH', '')
                 if db_names:
                     for variable in ('DATABASE_URL', 'TRACKING_TEST_DATABASE_URL', 'STATISTICS_TEST_DATABASE_URL'):
                         if env.get(variable):
@@ -211,7 +213,10 @@ def run_worker(ids_path, manifest):
         else:
             selected.append(test)
     if missing:
-        raise ValueError(f'Worker test inventory mismatch: {missing[:5]}')
+        failed = [test for test in discovered if isinstance(test, unittest.loader._FailedTest)]
+        details = [repr(getattr(test, '_exception', None)) for test in failed[:3]]
+        sample = [test.id() for test in discovered[:5]]
+        raise ValueError(f'Worker test inventory mismatch: {missing[:5]} failed_imports={details} discovered_sample={sample}')
     result, seconds = _run_selected(selected)
     _write_record({'selected': [test.id() for test in selected], 'tests_run': result.testsRun, 'skipped': len(result.skipped), 'successful': result.wasSuccessful(), 'seconds': seconds}, manifest)
     return result.wasSuccessful()
