@@ -17,7 +17,7 @@ permissions:
   id-token: write
 jobs:
   remote:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Mask private preview hostname
         env:
@@ -73,7 +73,7 @@ jobs:
             exit 0
           fi
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           rustup target add aarch64-unknown-linux-gnu
           mkdir -p "$RUNNER_TEMP/read-sidecar"
           CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
