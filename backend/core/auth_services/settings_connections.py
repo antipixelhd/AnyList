@@ -1,3 +1,4 @@
+from .account_lifecycle import JellyfinQuickConnectPoll, JellyfinQuickConnectStart
 # ruff: noqa: F401,F403,F405,F722,F811
 from ._shared import *
 

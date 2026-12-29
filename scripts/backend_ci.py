@@ -6,7 +6,9 @@ CI uses Python 3.13 and the same discovery, fixtures, migrations and skip rules.
 import argparse
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -72,24 +74,136 @@ def partition(tests, index, count):
     return [test for _, test in bins[index]]
 
 
-def run_suite(tests, index, count, manifest, runner=None):
+def _discover():
+    backend = Path(__file__).resolve().parents[1] / 'backend'
+    os.chdir(backend)
+    sys.path.insert(0, str(backend))
+    discovered = unittest.defaultTestLoader.discover('tests')
+    tests = list(flatten(discovered))
+    if len(tests) != discovered.countTestCases():
+        raise ValueError('Backend discovery lost nested tests')
+    return tests
+
+
+def _run_selected(selected, *, runner=None):
+    start = time.perf_counter()
+    result = (runner or unittest.TextTestRunner(verbosity=1, durations=30)).run(
+        unittest.TestSuite(selected)
+    )
+    return result, round(time.perf_counter() - start, 3)
+
+
+def _write_record(record, manifest):
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps(record), encoding='utf-8')
+
+
+def _database_url_for_worker(url, name):
+    if not url:
+        return url
+    from urllib.parse import urlsplit, urlunsplit
+    parts = urlsplit(url.replace('+asyncpg', ''))
+    return urlunsplit((parts.scheme, parts.netloc, '/' + name, parts.query, parts.fragment))
+
+
+def _clone_databases(workers):
+    urls = [os.environ.get(name) for name in ('DATABASE_URL', 'TRACKING_TEST_DATABASE_URL')]
+    source = next((url for url in urls if url and 'postgres' in url), None)
+    if not source:
+        return []
+    import asyncio
+    import asyncpg
+    from urllib.parse import urlsplit, urlunsplit
+    parts = urlsplit(source.replace('+asyncpg', ''))
+    maintenance = urlunsplit((parts.scheme, parts.netloc, '/postgres', parts.query, parts.fragment))
+    source_name = parts.path.rsplit('/', 1)[-1]
+    names = [f'{source_name}_w{i}' for i in range(workers)]
+
+    async def clone():
+        conn = await asyncpg.connect(maintenance)
+        try:
+            await conn.execute('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()', source_name)
+            for name in names:
+                await conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+                await conn.execute(f'CREATE DATABASE "{name}" TEMPLATE "{source_name}"')
+        finally:
+            await conn.close()
+    asyncio.run(clone())
+    return names
+
+
+def _drop_databases(db_names):
+    if not db_names:
+        return
+    try:
+        import asyncio
+        import asyncpg
+        from urllib.parse import urlsplit, urlunsplit
+        source = next(url for url in (os.environ.get('DATABASE_URL'), os.environ.get('TRACKING_TEST_DATABASE_URL')) if url and 'postgres' in url)
+        parts = urlsplit(source.replace('+asyncpg', ''))
+        maintenance = urlunsplit((parts.scheme, parts.netloc, '/postgres', parts.query, parts.fragment))
+        async def drop():
+            conn = await asyncpg.connect(maintenance)
+            try:
+                for name in db_names:
+                    await conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            finally:
+                await conn.close()
+        asyncio.run(drop())
+    except Exception as exc:
+        print(f'Warning: could not drop worker databases: {exc}', file=sys.stderr)
+
+
+def _run_parallel(tests, selected, workers, manifest, index, count):
+    chunks = [partition(selected, i, workers) for i in range(workers)]
+    db_names = _clone_databases(workers)
+    records = []
+    try:
+        with tempfile.TemporaryDirectory(prefix='backend-ci-') as tmp:
+            processes = []
+            for i, chunk in enumerate(chunks):
+                ids_path = Path(tmp) / f'ids-{i}.json'
+                out_path = Path(tmp) / f'result-{i}.json'
+                ids_path.write_text(json.dumps([test.id() for test in chunk]), encoding='utf-8')
+                env = os.environ.copy()
+                if db_names:
+                    for variable in ('DATABASE_URL', 'TRACKING_TEST_DATABASE_URL', 'STATISTICS_TEST_DATABASE_URL'):
+                        if env.get(variable):
+                            env[variable] = _database_url_for_worker(env[variable], db_names[i])
+                processes.append((subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'worker', '--ids', str(ids_path), '--manifest', str(out_path)], env=env), out_path))
+            for process, out_path in processes:
+                if process.wait() != 0:
+                    raise RuntimeError(f'backend worker failed with exit code {process.returncode}')
+                records.append(json.loads(out_path.read_text(encoding='utf-8')))
+    finally:
+        _drop_databases(db_names)
+    record = {'index': index, 'count': count, 'inventory': [test.id() for test in tests], 'selected': [test.id() for test in selected], 'tests_run': sum(item['tests_run'] for item in records), 'skipped': sum(item['skipped'] for item in records), 'successful': all(item['successful'] for item in records), 'seconds': round(max(item['seconds'] for item in records), 3)}
+    _write_record(record, manifest)
+    return record['successful']
+
+
+def run_suite(tests, index, count, manifest, runner=None, workers=1):
     if not tests:
         raise ValueError('No backend tests discovered')
     selected = partition(tests, index, count)
     print(f'Backend shard {index+1}/{count}: {len(selected)} of {len(tests)} tests', flush=True)
-    start = time.perf_counter()
-    result = (runner or unittest.TextTestRunner(verbosity=1, durations=30)).run(unittest.TestSuite(selected))
-    record = {
-        'index': index, 'count': count,
-        'inventory': [test.id() for test in tests],
-        'selected': [test.id() for test in selected],
-        'tests_run': result.testsRun, 'skipped': len(result.skipped),
-        'successful': result.wasSuccessful(),
-        'seconds': round(time.perf_counter()-start, 3),
-    }
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(json.dumps(record), encoding='utf-8')
+    if workers > 1 and runner is None:
+        return _run_parallel(tests, selected, workers, manifest, index, count)
+    result, seconds = _run_selected(selected, runner=runner)
+    record = {'index': index, 'count': count, 'inventory': [test.id() for test in tests], 'selected': [test.id() for test in selected], 'tests_run': result.testsRun, 'skipped': len(result.skipped), 'successful': result.wasSuccessful(), 'seconds': seconds}
+    _write_record(record, manifest)
     return record['successful']
+
+
+def run_worker(ids_path, manifest):
+    tests = _discover()
+    wanted = set(json.loads(ids_path.read_text(encoding='utf-8')))
+    selected = [test for test in tests if test.id() in wanted]
+    if len(selected) != len(wanted):
+        raise ValueError('Worker test inventory mismatch')
+    result, seconds = _run_selected(selected)
+    _write_record({'selected': [test.id() for test in selected], 'tests_run': result.testsRun, 'skipped': len(result.skipped), 'successful': result.wasSuccessful(), 'seconds': seconds}, manifest)
+    return result.wasSuccessful()
 
 
 def verify(records):
@@ -120,22 +234,20 @@ def main(argv=None):
     run.add_argument('--index', type=int, required=True)
     run.add_argument('--count', type=int, required=True)
     run.add_argument('--manifest', type=Path, required=True)
+    run.add_argument('--workers', type=int, default=1)
+    worker = commands.add_parser('worker')
+    worker.add_argument('--ids', type=Path, required=True)
+    worker.add_argument('--manifest', type=Path, required=True)
     check = commands.add_parser('verify')
     check.add_argument('directory', type=Path)
     args = parser.parse_args(argv)
     if args.command == 'verify':
         verify([json.loads(path.read_text(encoding='utf-8')) for path in sorted(args.directory.glob('*.json'))])
         return 0
-    backend = Path(__file__).resolve().parents[1] / 'backend'
-    os.chdir(backend)
-    sys.path.insert(0, str(backend))
-    # Discover/import every module before selecting a shard, preserving the
-    # suite's shared fixture configuration and normal import failures.
-    discovered = unittest.defaultTestLoader.discover('tests')
-    tests = list(flatten(discovered))
-    if len(tests) != discovered.countTestCases():
-        raise ValueError('Backend discovery lost nested tests')
-    return 0 if run_suite(tests, args.index, args.count, args.manifest) else 1
+    if args.command == 'worker':
+        return 0 if run_worker(args.ids, args.manifest) else 1
+    tests = _discover()
+    return 0 if run_suite(tests, args.index, args.count, args.manifest, workers=max(1, args.workers)) else 1
 
 
 if __name__ == '__main__':
