@@ -869,6 +869,7 @@ class CatalogueProviders:
                             if c['contributor']['kind'] == 'person' and c['attributes']['principal']
                             and (credit_groups is None or credit_group(c) in credit_groups)}
         counts = {True: 0, False: 0}
+        person_ids = []
         for member in sorted(raw.get("characters") or [], key=lambda p: p.get("sort") or 0):
             pid = member.get("peopleId") or member.get("personId")
             if not pid or str(pid) in people or str(pid) not in principal_people:
@@ -877,25 +878,42 @@ class CatalogueProviders:
             if counts[acting] >= 12:
                 continue
             counts[acting] += 1
+            person_ids.append(str(pid))
+
+        enrichment_sem = asyncio.Semaphore(8)
+
+        async def fetch_person(pid):
             try:
-                async with self.http.lane("tvdb"):
-                    people[str(pid)] = await tvdb.get_person(int(pid), self.tvdb_key)
-                    if str(people[str(pid)].get('id')) != str(pid):
-                        people[str(pid)] = {}
+                async with enrichment_sem:
+                    async with self.http.lane("tvdb"):
+                        value = await tvdb.get_person(int(pid), self.tvdb_key)
+                if str(value.get('id')) != pid:
+                    return pid, {}
+                return pid, value
             except Exception:
-                people[str(pid)] = {}  # Retain title credits when optional people enrichment fails.
+                # Retain title credits when optional people enrichment fails.
+                return pid, {}
+
+        if person_ids:
+            people.update(dict(await asyncio.gather(*(fetch_person(pid) for pid in person_ids))))
         companies = {}
-        for c in [c for c in provisional['credits']
-                  if c['contributor']['kind'] == 'organization' and c['role'] == 'producer'
-                  and (credit_groups is None or 'organizations' in credit_groups)][:4]:
-            native = c['contributor']['identities'][0]['external_id']
+        company_ids = [c['contributor']['identities'][0]['external_id'] for c in provisional['credits']
+                       if c['contributor']['kind'] == 'organization' and c['role'] == 'producer'
+                       and (credit_groups is None or 'organizations' in credit_groups)][:4]
+
+        async def fetch_company(native):
             try:
-                async with self.http.lane('tvdb'):
-                    company = await tvdb.get_company(int(native), self.tvdb_key)
-                if str(company.get('id')) == str(native):
-                    companies[str(native)] = company
+                async with enrichment_sem:
+                    async with self.http.lane('tvdb'):
+                        company = await tvdb.get_company(int(native), self.tvdb_key)
+                return native, company if str(company.get('id')) == str(native) else None
             except Exception:
-                pass  # Optional identity evidence must not fail title credits.
+                return native, None  # Optional identity evidence must not fail title credits.
+
+        if company_ids:
+            companies.update({native: company for native, company in await asyncio.gather(
+                *(fetch_company(native) for native in company_ids)
+            ) if company is not None})
         raw = {**raw, "_people": people, '_companies': companies}
         return normalize_tvdb(raw, kind), raw
 
