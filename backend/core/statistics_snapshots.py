@@ -153,11 +153,11 @@ async def scheduler():
             if not prepared:
                 await prepare_startup()
                 prepared = True
-            completed = await run_due(limit=2)
-            if completed == 2:
-                # Drain deployment backlogs in bounded batches while yielding
-                # cleanly between batches so foreground API requests stay fast.
-                await asyncio.sleep(1.5)
+            completed = await run_due(limit=1)
+            if completed == 1:
+                # Drain deployment backlogs gently while yielding between accounts
+                # so CPU-bound stats work does not contend on the GIL with foreground traffic.
+                await asyncio.sleep(3.0)
                 continue
         except asyncio.CancelledError:
             raise

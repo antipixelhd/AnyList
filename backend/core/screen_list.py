@@ -37,6 +37,17 @@ def membership(user_id, scope: ScreenScope, columns):
     ))
 
 
+class EpisodeHistoryRow(NamedTuple):
+    id: int
+    tmdb_id: int | None
+    tvdb_id: int | None
+    season_number: int | None
+    episode_number: int | None
+    release_date: str | None
+    imported: bool | None
+    watched: bool
+
+
 async def episode_history(db, user_id, metadata):
     """Read just episode identity, position, release and watch evidence once per batch."""
     tmdb_ids, tvdb_ids, imported_ids = set(), set(), set()
@@ -46,7 +57,29 @@ async def episode_history(db, user_id, metadata):
         imported_ids.update(data.get('tracking_import_episode_media_ids') or [])
     filters = [column == any_(literal(list(ids), type_=ARRAY(Integer))) for column, ids in (
         (Media.tmdb_id, tmdb_ids), (Media.tvdb_id, tvdb_ids), (Media.id, imported_ids)) if ids]
-    rows = (await db.execute(episode_history_query(user_id).where(or_(*filters)))).all() if filters else []
+    if not filters:
+        return episode_history_index(())
+    imported = Media.tmdb_data['tracking_import_released'].as_boolean()
+    raw_rows = (await db.execute(
+        select(Media.id, Media.tmdb_id, Media.tvdb_id, Media.season_number,
+               Media.episode_number, Media.release_date, imported.label('imported'))
+        .where(Media.media_type == MediaType.episode, Media.season_number > 0,
+               or_(Media.release_date.is_not(None), imported.is_(True)),
+               or_(*filters))
+    )).all()
+    if not raw_rows:
+        return episode_history_index(())
+    watched_ids = set(await db.scalars(
+        select(WatchEvent.media_id)
+        .where(WatchEvent.user_id == user_id, WatchEvent.completed.is_(True))
+        .distinct()
+    ))
+    rows = [
+        EpisodeHistoryRow(row.id, row.tmdb_id, row.tvdb_id, row.season_number,
+                          row.episode_number, row.release_date, row.imported,
+                          row.id in watched_ids)
+        for row in raw_rows
+    ]
     return episode_history_index(rows)
 
 

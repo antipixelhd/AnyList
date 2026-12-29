@@ -6,6 +6,7 @@ the graph recursively. All evidence, bindings and cursors remain canonical.
 import asyncio
 import json
 import logging
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -669,6 +670,12 @@ class GameBackground:
                         stored.next_at=retry
                     await db.commit()
                 self._consecutive_provider_errors = getattr(self, '_consecutive_provider_errors', 0) + 1
+                if code in ('forbidden', 'not_entitled', 'missing_credentials', 'local_authority_only'):
+                    cooldown = min(3600, 300 * (2 ** min(4, self._consecutive_provider_errors - 1)))
+                    self._provider_cooldown_until = time.monotonic() + cooldown
+                elif code == 'rate_limited':
+                    cooldown = max(60, getattr(error, 'retry_after', 0) or 60)
+                    self._provider_cooldown_until = time.monotonic() + cooldown
                 log.warning('Automatic game mapping will retry (%s: %s)', type(error).__name__, code)
                 return False
             finally:
@@ -732,6 +739,10 @@ async def scheduler():
             if not settings.game_background_mapper_enabled:
                 await waiter.wait(300)
                 continue
+            cooldown_remaining = getattr(service, '_provider_cooldown_until', 0.0) - time.monotonic()
+            if cooldown_remaining > 0:
+                await asyncio.sleep(cooldown_remaining)
+                continue
             try:
                 async with AsyncSessionLocal() as db:
                     runner=await state(db)
@@ -749,6 +760,7 @@ async def scheduler():
                 worked=False
             if worked:
                 service._consecutive_provider_errors = 0
+                service._provider_cooldown_until = 0.0
                 await asyncio.sleep(0.5)
             else:
                 failures = getattr(service, '_consecutive_provider_errors', 0)
