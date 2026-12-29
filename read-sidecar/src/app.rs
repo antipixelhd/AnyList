@@ -1,0 +1,179 @@
+use axum::{
+    body::Body,
+    extract::State,
+    http::{Request, StatusCode},
+    response::{IntoResponse, Json, Response},
+};
+use serde_json::json;
+use sqlx::postgres::PgListener;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc,
+};
+use tokio::sync::Mutex;
+use tracing::{info, warn};
+
+use crate::proxy;
+use crate::{
+    auth::{self, AuthCache, AuthKind},
+    cache::{CacheKey, RamCache},
+    config::Config,
+    invalidation,
+};
+
+pub struct AppState {
+    pub config: Config,
+    pub cache: Arc<Mutex<RamCache>>,
+    pub auth_cache: AuthCache,
+    pub listener_connected: Arc<AtomicBool>,
+    pub fallbacks: AtomicU64,
+    pub auth_cache_hits: AtomicU64,
+    pub auth_cache_misses: AtomicU64,
+    pub client: reqwest::Client,
+}
+impl AppState {
+    pub async fn new(config: Config) -> anyhow::Result<Self> {
+        Ok(Self {
+            config: config.clone(),
+            cache: Arc::new(Mutex::new(RamCache::new(config.ram_budget_mb))),
+            auth_cache: AuthCache::default(),
+            listener_connected: Arc::new(AtomicBool::new(false)),
+            fallbacks: AtomicU64::new(0),
+            auth_cache_hits: AtomicU64::new(0),
+            auth_cache_misses: AtomicU64::new(0),
+            client: reqwest::Client::builder()
+                .pool_max_idle_per_host(64)
+                .build()?,
+        })
+    }
+    pub fn start_listener(self: &Arc<Self>) {
+        let Some(url) = self.config.database_url.clone() else {
+            return;
+        };
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut backoff = Duration::from_secs(1);
+            loop {
+                match PgListener::connect(&url).await {
+                    Ok(mut listener) => {
+                        if let Err(e) = listener.listen("anylist_rm_inval").await {
+                            warn!(%e,"read sidecar LISTEN failed");
+                            this.listener_connected.store(false, Ordering::Relaxed);
+                            this.auth_cache.disconnect().await;
+                        } else {
+                            info!("read sidecar invalidation listener connected");
+                            this.listener_connected.store(true, Ordering::Relaxed);
+                            this.auth_cache.connect().await;
+                            backoff = Duration::from_secs(1);
+                            loop {
+                                match listener.recv().await {
+                                    Ok(notification) => {
+                                        invalidation::apply(&this.cache, notification.payload())
+                                            .await;
+                                    }
+                                    Err(e) => {
+                                        warn!(%e,"read sidecar invalidation listener disconnected");
+                                        break;
+                                    }
+                                }
+                            }
+                            this.listener_connected.store(false, Ordering::Relaxed);
+                            this.auth_cache.disconnect().await;
+                        }
+                    }
+                    Err(e) => {
+                        warn!(%e,"read sidecar could not connect invalidation listener");
+                        this.listener_connected.store(false, Ordering::Relaxed);
+                        this.auth_cache.disconnect().await;
+                    }
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        });
+    }
+}
+use std::time::Duration;
+
+pub async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let c = state.cache.lock().await;
+    Json(
+        json!({"status": if state.listener_connected.load(Ordering::Relaxed) {"healthy"} else {"degraded"}, "listener_connected": state.listener_connected.load(Ordering::Relaxed), "cache_entries": c.entries(), "cache_bytes": c.bytes(), "ram_budget_mb": state.config.ram_budget_mb, "hits": c.hits(), "misses": c.misses(), "fallbacks": state.fallbacks.load(Ordering::Relaxed), "auth_cache_hits": state.auth_cache_hits.load(Ordering::Relaxed), "auth_cache_misses": state.auth_cache_misses.load(Ordering::Relaxed)}),
+    )
+}
+
+pub async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
+    let path = request.uri().path().to_string();
+    if path.starts_with("/api/proxy/") && request.method() == axum::http::Method::GET {
+        let cookie_name = auth::session_cookie_name(state.config.preview_slot.as_deref())
+            .unwrap_or_else(|_| "token".into());
+        let auth = auth::classify(
+            request.headers(),
+            request.uri().query().unwrap_or(""),
+            &cookie_name,
+            state.config.secret_key.as_deref(),
+        );
+        if let AuthKind::Session {
+            user_id,
+            session_version,
+        } = &auth.kind
+        {
+            if state.auth_cache.get(*user_id).await == Some(*session_version) {
+                state.auth_cache_hits.fetch_add(1, Ordering::Relaxed);
+            } else {
+                state.auth_cache_misses.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if matches!(auth.kind, AuthKind::Anonymous) {
+            if let Some(key) = proxy::supported_cache_key(&request) {
+                if let Some(payload) = state.cache.lock().await.get_json(&CacheKey(key)) {
+                    let mut response = (StatusCode::OK, Json(payload)).into_response();
+                    response
+                        .headers_mut()
+                        .insert("x-anylist-sidecar", "hit".parse().unwrap());
+                    response
+                        .headers_mut()
+                        .insert("cache-control", "no-cache".parse().unwrap());
+                    proxy::apply_security_headers(&mut response);
+                    return response;
+                }
+            }
+        }
+        if !proxy::allowed_write_or_same_origin(&request, &auth, &state.config) {
+            return (
+                StatusCode::FORBIDDEN,
+                [("x-anylist-sidecar", "fallback")],
+                Json(json!({"detail":"Origin does not match server"})),
+            )
+                .into_response();
+        }
+    }
+    state.fallbacks.fetch_add(1, Ordering::Relaxed);
+    proxy::forward(state, request).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn disconnected_listener_is_fail_closed() {
+        let s = AppState::new(Config {
+            host: "127.0.0.1".into(),
+            port: 1,
+            ram_budget_mb: 1,
+            database_url: None,
+            secret_key: None,
+            preview_slot: None,
+            server_url: None,
+            additional_public_origins: vec![],
+            upstream_frontend_url: "http://127.0.0.1".into(),
+            upstream_backend_url: "http://127.0.0.1".into(),
+        })
+        .await
+        .unwrap();
+        s.auth_cache.connect().await;
+        s.auth_cache.put(1, 2).await;
+        s.auth_cache.disconnect().await;
+        assert!(s.auth_cache.get(1).await.is_none());
+    }
+}

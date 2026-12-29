@@ -1,0 +1,90 @@
+use crate::cache::{CacheKey, RamCache};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Invalidation {
+    All,
+    Document {
+        namespace: String,
+        identity: String,
+        variant: String,
+        schema_version: i32,
+    },
+    Auth(i64),
+    Grant(i64),
+}
+
+pub fn parse_payload(payload: &str) -> Vec<Invalidation> {
+    payload
+        .lines()
+        .filter_map(|line| {
+            if line == "*" {
+                return Some(Invalidation::All);
+            }
+            let p: Vec<_> = line.split('|').collect();
+            match p.as_slice() {
+                ["auth", id] => id.parse().ok().map(Invalidation::Auth),
+                ["grant", id] => id.parse().ok().map(Invalidation::Grant),
+                [namespace, identity, variant, version] => {
+                    version
+                        .parse()
+                        .ok()
+                        .map(|schema_version| Invalidation::Document {
+                            namespace: (*namespace).into(),
+                            identity: (*identity).into(),
+                            variant: (*variant).into(),
+                            schema_version,
+                        })
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+pub async fn apply(cache: &Arc<Mutex<RamCache>>, payload: &str) -> usize {
+    let mut c = cache.lock().await;
+    let mut removed = 0;
+    for item in parse_payload(payload) {
+        match item {
+            Invalidation::All => {
+                removed += c.entries();
+                c.clear();
+            }
+            Invalidation::Auth(id) => removed += c.remove(&CacheKey::auth(id)) as usize,
+            Invalidation::Grant(id) => removed += c.remove(&CacheKey::grant(id)) as usize,
+            Invalidation::Document {
+                namespace,
+                identity,
+                variant,
+                schema_version,
+            } => {
+                removed += c.remove(&CacheKey::document(
+                    &namespace,
+                    &identity,
+                    &variant,
+                    schema_version,
+                )) as usize
+            }
+        }
+    }
+    removed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_exact_payloads() {
+        let p = parse_payload("auth|42\ngrant|9\nmovie_detail|3|original|3\n*");
+        assert_eq!(p.len(), 4);
+        assert!(matches!(p[0], Invalidation::Auth(42)));
+        assert!(matches!(
+            p[2],
+            Invalidation::Document {
+                schema_version: 3,
+                ..
+            }
+        ));
+    }
+}
