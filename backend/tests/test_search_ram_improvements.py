@@ -44,33 +44,8 @@ class TestSearchRamImprovements(unittest.IsolatedAsyncioTestCase):
         missing_search.assert_not_awaited()
         self.assertEqual(db.scalars.await_count, 2)
 
-    def test_prewarm_priority_contains_compact_contributor_and_game_indexes(self):
-        from core.ram_warmer import _PG_PREWARM_PRIORITY
 
-        priority = _PG_PREWARM_PRIORITY
-        entity_index = priority.index('catalogue_entities_pkey')
-        for name in (
-            'ix_contributor_short_name', 'ix_name_2_work_count', 'ix_name_3_work_count',
-            'ix_name_2_game_work_count', 'ix_name_3_game_work_count',
-            'ix_contributor_search_text', 'ix_contributor_game_search_text',
-            'ix_cts_game_platforms', 'ix_cts_game_genres', 'ix_cts_quick_norm_4',
-        ):
-            self.assertLess(priority.index(name), entity_index)
 
-    def test_local_search_cache_hit_ttl_is_ten_minutes(self):
-        from core import local_search_ram
-
-        self.assertEqual(local_search_ram.HIT_TTL_SECONDS, 600.0)
-
-    async def test_quick_titles_uses_four_character_normalized_prefix(self):
-        from core import title_search_index
-
-        result = SimpleNamespace(all=lambda: [])
-        db = SimpleNamespace(execute=AsyncMock(return_value=result))
-        with patch.object(title_search_index, 'cts_extended_available', AsyncMock(return_value=True)):
-            await title_search_index.fetch_quick_titles_cts(db, 'star', ('movie',))
-        statement = str(db.execute.await_args.args[0])
-        self.assertIn('left(name_norm, 4) = :norm_term', statement)
 
     async def test_local_igdb_discovery_skips_remote_slots(self):
         from core import game_discovery

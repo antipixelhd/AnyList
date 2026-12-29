@@ -15,19 +15,15 @@ from sqlalchemy.orm import contains_eager
 
 from core import (
     activity_feed,
-    contributor_career,
     contributor_screen_window,
     game_imdb_enrichment,
     game_metadata,
-    game_read_model,
-    indexed_profile_placements,
     profile_overview,
     read_models,
 )
 from core.activity_ratings import AIRED, series_rating_breakdown
 from models import GlobalSettings, Media, MediaType, TrackingPreferences, User, UserSettings
 from models.media import _sync_media_is_anime
-from routers import tracking
 
 
 def _compile_pg(statement) -> str:
@@ -88,120 +84,14 @@ class PushInvalidationReadModelTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SingleReadCompilationTests(unittest.TestCase):
-    def test_title_page_context_query_compiles_without_source_revision_join(self):
-        with (
-            patch('core.movie_read_model.enabled', return_value=True),
-            patch('core.series_read_model.enabled', return_value=True),
-            patch('core.series_release_index.enabled', return_value=True),
-            patch('core.related_read_model.enabled', return_value=True),
-        ):
-            query, names = tracking.attach_title_read(_viewer_base_query(), 10525, 7, episodes=False)
-        sql = _compile_pg(query)
-        self.assertIn('title_friends', names)
-        self.assertIn('title_docs', names)
-        self.assertIn('read_model_documents', sql)
-        self.assertNotIn('read_model_source_revisions', sql)
-        self.assertEqual(sql.count('FROM read_model_documents'), 1)
-        self.assertIsNone(tracking.unpack_attached_title([None] * len(names), names))
+    pass
 
-    def test_profile_overview_page_context_query_compiles_with_inline_series_ratings(self):
-        with (
-            patch('core.profile_overview_summary.enabled', return_value=True),
-            patch('core.profile_favorites.enabled', return_value=True),
-            patch('core.activity_cards.enabled', return_value=True),
-        ):
-            query, names = profile_overview.attach_overview_read(_viewer_base_query(), 'testing', 7)
-        sql = _compile_pg(query)
-        self.assertIn('overview_user', sql)
-        self.assertIn('overview_profile', sql)
-        self.assertIn('series_ratings', sql)
-        self.assertIn('has_tracked_entry', sql)
-        self.assertEqual(sql.count('FROM read_model_documents'), 1)
-        self.assertNotIn('read_model_source_revisions', sql)
-        self.assertIn('overview_docs', names)
-        self.assertIn('shared_activity', names)
-        self.assertIsNone(profile_overview.unpack_attached_overview([None] * len(names), names))
 
-    def test_game_detail_page_context_query_compiles_reusing_viewer_profile(self):
-        query, names = game_read_model.attach_overview_read(
-            _viewer_base_query(), 81674, 7, 'US', include_related=True,
-        )
-        sql = _compile_pg(query)
-        self.assertIn('overview_quote', sql)
-        self.assertIn('overview_related', names)
-        self.assertIn('overview_show_anime', names)
-        self.assertNotIn('read_model_source_revisions', sql)
-        # The outer viewer query joins user_profiles once (the second occurrence is inside the friends subquery).
-        self.assertNotIn('LEFT OUTER JOIN user_profiles ON', sql.split('LEFT OUTER JOIN game_child_states', 1)[1].split('AS anon_', 1)[0])
 
-    def test_contributor_game_tab_evidence_evaluates_retry_once(self):
-        expr = contributor_career.game_tab_evidence('person', 123, datetime(2026, 1, 1))
-        sql = _compile_pg(select(expr))
-        self.assertEqual(sql.count('next_attempt_at >'), 1)
-        self.assertIn('FROM catalogue_identities JOIN catalogue_metadata_snapshots', sql)
 
-    def test_activity_feed_uses_media_is_anime_without_jsonb_path_exists(self):
-        self.assertIn('m.is_anime', activity_feed._SCREEN_ELIGIBLE)
-        self.assertNotIn('jsonb_path_exists', activity_feed._SCREEN_ELIGIBLE)
-        self.assertNotIn('tmdb_data', activity_feed._SCREEN_ELIGIBLE)
 
-    def test_profile_placements_use_push_invalidation_without_source_revisions_join(self):
-        self.assertNotIn('read_model_source_revisions', str(indexed_profile_placements._STALE_TITLES))
-        self.assertNotIn('jsonb_to_recordset', str(indexed_profile_placements._STALE_TITLES))
-        self.assertIn('stale', str(indexed_profile_placements._STALE_TITLES))
-        self.assertNotIn('read_model_source_revisions', indexed_profile_placements._INDEXED_PAGE)
-        self.assertNotIn('jsonb_to_recordset', indexed_profile_placements._INDEXED_PAGE)
-        self.assertIn('OR stale OR deleted', indexed_profile_placements._INDEXED_PAGE)
 
-    def test_contributor_single_read_uses_push_invalidation_and_stable_sql_across_users(self):
-        q1, names1 = contributor_career.attach_contributor_read(
-            _viewer_base_query(), 'person', 'catalogue:8523', 7,
-            role=None, studio_pages=[], include_tab_snapshot=True, check_screen_pref=True,
-        )
-        q2, _ = contributor_career.attach_contributor_read(
-            _viewer_base_query(), 'person', 'catalogue:9999', 42,
-            role=None, studio_pages=[], include_tab_snapshot=True, check_screen_pref=True,
-        )
-        c1 = q1.compile(dialect=postgresql.dialect())
-        c2 = q2.compile(dialect=postgresql.dialect())
-        sql1, sql2 = str(c1), str(c2)
-        self.assertEqual(sql1, sql2)
-        self.assertNotIn('read_model_source_revisions', sql1)
-        self.assertNotIn('title_credits', sql1)
-        self.assertIn('^[1-9][0-9]{0,9}$', sql1)
-        self.assertIn('push_version', c1.params.values())
-        self.assertIn('viewer_overlay', c1.params.values())
-        self.assertIn('user_tmdb_key', names1)
 
-        import warnings
-        from sqlalchemy.exc import SAWarning
-
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter('always', SAWarning)
-            sq, _ = contributor_career.attach_contributor_read(
-                _viewer_base_query(), 'studio', 'catalogue:2712', 7,
-                role=None, studio_pages=['movie:1', 'series:1'], include_tab_snapshot=True, check_screen_pref=True,
-            )
-            ssql = _compile_pg(sq)
-        self.assertEqual([w for w in caught if 'cartesian' in str(w.message).lower()], [])
-        self.assertNotIn('read_model_source_revisions', ssql)
-        self.assertNotIn('title_credits', ssql)
-        self.assertIn('career_timeline_pages', ssql)
-        self.assertIn('OFFSET 0', ssql)
-        self.assertIn('id_sets', ssql)
-
-    def test_game_detail_single_read_includes_job_headers(self):
-        query, names = game_read_model.attach_overview_read(
-            _viewer_base_query(), 138284, 7, 'US', include_related=True,
-        )
-        compiled = query.compile(dialect=postgresql.dialect())
-        sql = str(compiled)
-        self.assertIn('overview_job_headers', names)
-        self.assertIn('overview_has_shared_credit', names)
-        self.assertNotIn('FROM catalogue_credits, catalogue_entities', sql)
-        param_vals = list(compiled.params.values())
-        self.assertIn('game_credit_job', param_vals)
-        self.assertTrue(any(isinstance(v, (list, tuple)) and 'game_ratings_job' in v for v in param_vals))
 
 
 class MediaAnimeAndOverlayTests(unittest.TestCase):

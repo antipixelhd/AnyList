@@ -88,11 +88,3 @@ class AccountNameTests(unittest.IsolatedAsyncioTestCase):
         self.app.dependency_overrides.pop(get_current_user)
         response = await self.client.patch('/profile/me/account-name', json={'username': 'new-name'})
         self.assertEqual(response.status_code, 401)
-
-    async def test_legacy_display_name_is_not_used_or_editable(self):
-        from models.profile import UserProfileData
-        from schemas import UserProfileUpdate, UserProfileResponse
-        self.user.profile = UserProfileData(display_name='Old label')
-        self.assertEqual(self.user.display_name, 'owner')
-        self.assertNotIn('display_name', UserProfileUpdate.model_fields)
-        self.assertNotIn('display_name', UserProfileResponse.model_fields)

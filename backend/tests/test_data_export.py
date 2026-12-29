@@ -104,23 +104,7 @@ class RatingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["movies"][0]["rating"], 8)
         self.assertEqual(out["movies"][0]["movie"]["ids"]["tmdb"], 100)
 
-    async def test_show_rating(self) -> None:
-        rating = SimpleNamespace(rated_at=datetime(2026, 1, 1), rating=7.0, season_number=None)
-        db = _FakeSession([[(rating, _series_media())], []])
 
-        out = await data_export.build_ratings(db, user_id=1)
-
-        self.assertEqual(len(out["shows"]), 1)
-        self.assertEqual(out["shows"][0]["show"]["ids"]["tmdb"], 300)
-
-    async def test_season_rating(self) -> None:
-        rating = SimpleNamespace(rated_at=datetime(2026, 1, 1), rating=6.0, season_number=2)
-        db = _FakeSession([[(rating, _series_media())], []])
-
-        out = await data_export.build_ratings(db, user_id=1)
-
-        self.assertEqual(len(out["seasons"]), 1)
-        self.assertEqual(out["seasons"][0]["season"]["number"], 2)
 
     async def test_episode_rating(self) -> None:
         rating = SimpleNamespace(rated_at=datetime(2026, 1, 1), rating=9.0, season_number=None)

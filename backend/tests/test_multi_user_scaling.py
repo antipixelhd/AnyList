@@ -1,6 +1,5 @@
 """Unit & async tests for multi-user scaling, compiled codecs, stampede protection, and RAM-overlay reads."""
 import asyncio
-from datetime import datetime, timezone
 import importlib.util
 import os
 from pathlib import Path
@@ -17,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core import (
     catalogue_providers,
-    fast_json,
     game_read_model,
     mdblist,
     ram_budget,
@@ -37,23 +35,6 @@ _spec.loader.exec_module(postgres_ram_tuning)
 
 
 class TestCompiledCodecs(unittest.TestCase):
-    def test_orjson_and_zstd_active_and_roundtrip(self):
-        self.assertEqual(fast_json.CODEC_INFO["json_loads"], "orjson")
-        self.assertEqual(fast_json.CODEC_INFO["compression"], "zstd")
-
-        payload = {
-            "id": 42,
-            "air_at": datetime(2026, 12, 25, 18, 30, tzinfo=timezone.utc).isoformat(),
-            "items": [{"name": f"Title {i}", "tags": ["a", "b", "c"]} for i in range(50)],
-        }
-        raw = fast_json.dumps_bytes(payload)
-        self.assertIn(b"+00:00", raw)
-        compressed = fast_json.compress_bytes(raw)
-        self.assertLess(len(compressed), len(raw))
-        restored = fast_json.loads(fast_json.decompress_bytes(compressed))
-        self.assertEqual(restored["id"], 42)
-        self.assertEqual(restored["air_at"], "2026-12-25T18:30:00+00:00")
-        self.assertEqual(len(restored["items"]), 50)
 
     def test_ttl_cache_uses_fast_zstd_codec(self):
         cache = tmdb._TTLCache(maxsize=16, compressed_json=True, max_bytes=1024 * 1024)

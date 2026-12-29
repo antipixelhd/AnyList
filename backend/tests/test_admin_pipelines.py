@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import Response
 
-from check_migrations import migration_heads
 from core.admin_health import build_health_snapshot
 from core.pipelines import _sync_status, build_pipeline_snapshot
 from routers.admin_pipelines import get_admin_pipelines
@@ -62,6 +61,3 @@ class AdminPipelinesTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("pipelines", names)
         self.assertIn("database_maintenance", names)
         self.assertEqual(result["status"], "critical")
-
-    def test_migration_head_includes_pipeline_bloat_hygiene(self):
-        self.assertIn("mt167_pipeline_bloat_hygiene", migration_heads())

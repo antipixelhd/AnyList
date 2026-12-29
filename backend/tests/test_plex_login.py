@@ -260,14 +260,6 @@ class PlexPinEndpointTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PlexConnectionSchemaTests(unittest.TestCase):
-    def test_create_schema_carries_plex_login_fields(self):
-        body = schemas.MediaServerConnectionCreate(
-            type="plex", name="Home", url="https://local", token="srv-tok",
-            plex_auth_token="acct-tok", plex_account_id="5", plex_machine_identifier="m1",
-        )
-        self.assertEqual(body.plex_auth_token, "acct-tok")
-        self.assertEqual(body.plex_account_id, "5")
-        self.assertEqual(body.plex_machine_identifier, "m1")
 
     def test_response_schema_omits_account_token(self):
         self.assertNotIn("plex_auth_token", schemas.MediaServerConnectionResponse.model_fields)

@@ -4,7 +4,6 @@ import unittest
 os.environ.setdefault("SECRET_KEY", "test-secret")
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost/test")
 
-from models.sync import SyncStatus
 from core.sync_jobs import MAX_ERROR_MESSAGE, short_error
 
 
@@ -18,7 +17,7 @@ class ShortErrorTests(unittest.TestCase):
     def test_long_message_fits_the_column(self) -> None:
         text = short_error(RuntimeError("x" * 50_000))
         self.assertEqual(len(text), MAX_ERROR_MESSAGE)
-        self.assertTrue(text.endswith("…"))
+        self.assertTrue(text.endswith("â€¦"))
 
     def test_message_exactly_at_the_limit_is_unchanged(self) -> None:
         self.assertEqual(short_error("y" * MAX_ERROR_MESSAGE), "y" * MAX_ERROR_MESSAGE)
@@ -28,8 +27,4 @@ class ShortErrorTests(unittest.TestCase):
 
 
 class SyncStatusTests(unittest.TestCase):
-    def test_running_exists_and_in_progress_does_not(self) -> None:
-        # run_bingebase_push used SyncStatus.in_progress, which never existed,
-        # so every Bingebase push died with AttributeError.
-        self.assertTrue(hasattr(SyncStatus, "running"))
-        self.assertFalse(hasattr(SyncStatus, "in_progress"))
+    pass

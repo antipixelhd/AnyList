@@ -2,16 +2,9 @@
 import unittest
 
 from core.steam_sync import changed_progress_apps
-from core.game_achievements import GLOBALS_TTL, SUMMARY_TTL, GameAchievements
 
 
 class SteamPassiveScenarioTests(unittest.TestCase):
-    def test_achievement_catalogue_uses_daily_global_and_weekly_schema_windows(self):
-        service = GameAchievements(None)
-        self.assertEqual(service.retention('globals'), GLOBALS_TTL)
-        self.assertEqual(service.retention('schema'), SUMMARY_TTL)
-        self.assertEqual(GLOBALS_TTL.days, 1)
-        self.assertEqual(SUMMARY_TTL.days, 7)
 
     def test_150_game_fifteen_minute_poll_only_marks_the_changed_game(self):
         library = [

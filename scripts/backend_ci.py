@@ -45,14 +45,28 @@ def partition(tests, index, count):
     timings = _timing_data()
     bins = [[] for _ in range(count)]
     loads = [0.0] * count
-    weighted = sorted(
-        enumerate(tests),
-        key=lambda item: (-_test_weight(item[1], timings), item[0]),
+    # Keep every TestCase class together.  unittest runs class fixtures when the
+    # class boundary changes, so scattering methods across shards repeats
+    # setUpClass/tearDownClass and can make database-backed shards much slower.
+    # Grouping retains the measured-cost bin packing while preserving fixture
+    # lifetime semantics.  The original position keeps discovery order stable.
+    groups = {}
+    for position, test in enumerate(tests):
+        test_id = test if isinstance(test, str) else test.id()
+        parts = test_id.rsplit('.', 1)
+        group_key = parts[0] if len(parts) == 2 else test_id
+        groups.setdefault(group_key, []).append((position, test))
+    weighted_groups = sorted(
+        groups.values(),
+        key=lambda group: (
+            -sum(_test_weight(test, timings) for _, test in group),
+            group[0][0],
+        ),
     )
-    for position, test in weighted:
+    for group in weighted_groups:
         target = min(range(count), key=lambda shard: (loads[shard], shard))
-        bins[target].append((position, test))
-        loads[target] += _test_weight(test, timings)
+        bins[target].extend(group)
+        loads[target] += sum(_test_weight(test, timings) for _, test in group)
     for bucket in bins:
         bucket.sort(key=lambda item: item[0])
     return [test for _, test in bins[index]]

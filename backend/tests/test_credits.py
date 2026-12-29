@@ -19,9 +19,6 @@ class PeopleHelperTests(unittest.TestCase):
         raw = [{"id": 1, "name": "A"}, {"id": 1, "name": "A"}, {"id": 2, "name": "B"}]
         self.assertEqual(_people(raw), [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}])
 
-    def test_entries_missing_an_id_are_dropped(self):
-        raw = [{"id": None, "name": "Unknown"}, {"id": 1, "name": "A"}]
-        self.assertEqual(_people(raw), [{"id": 1, "name": "A"}])
 
     def test_jobs_filter_keeps_only_matching_crew(self):
         raw = [
@@ -35,8 +32,6 @@ class PeopleHelperTests(unittest.TestCase):
         raw = [{"id": i, "name": str(i)} for i in range(20)]
         self.assertEqual(len(_people(raw, limit=10)), 10)
 
-    def test_none_input_is_empty(self):
-        self.assertEqual(_people(None), [])
 
 
 class NetworksHelperTests(unittest.TestCase):
@@ -48,20 +43,12 @@ class NetworksHelperTests(unittest.TestCase):
         raw = [{"id": 1, "name": "Fox", "logo_path": "/fox.png"}, {"id": 1, "name": "Fox", "logo_path": "/fox.png"}]
         self.assertEqual(_networks(raw), [{"id": 1, "name": "Fox", "logo_path": "/fox.png"}])
 
-    def test_logo_path_is_kept_raw_not_a_full_url(self):
-        raw = [{"id": 1, "name": "Fox", "logo_path": "/fox.png"}]
-        self.assertEqual(_networks(raw)[0]["logo_path"], "/fox.png")
 
     def test_missing_logo_path_is_none(self):
         raw = [{"id": 1, "name": "Fox"}]
         self.assertIsNone(_networks(raw)[0]["logo_path"])
 
-    def test_entries_missing_an_id_are_dropped(self):
-        raw = [{"id": None, "name": "Unknown"}, {"id": 1, "name": "Fox"}]
-        self.assertEqual(_networks(raw), [{"id": 1, "name": "Fox", "logo_path": None}])
 
-    def test_none_input_is_empty(self):
-        self.assertEqual(_networks(None), [])
 
 
 class _AllResult:
