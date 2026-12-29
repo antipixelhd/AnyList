@@ -199,4 +199,78 @@ mod tests {
         s.auth_cache.disconnect().await;
         assert!(s.auth_cache.get(1).await.is_none());
     }
+
+    #[tokio::test]
+    async fn cache_fill_hit_and_invalidation_lifecycle() {
+        use axum::{routing::any, Router};
+        use tokio::net::TcpListener;
+
+        let upstream = Router::new().fallback(any(|| async {
+            (
+                StatusCode::OK,
+                [("content-type", "application/json")],
+                r#"{"id":47426,"ok":true}"#,
+            )
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, upstream).await.unwrap();
+        });
+        let s = Arc::new(
+            AppState::new(Config {
+                host: "127.0.0.1".into(),
+                port: 1,
+                ram_budget_mb: 1,
+                database_url: None,
+                secret_key: None,
+                preview_slot: None,
+                server_url: Some("https://beta.anylist.win".into()),
+                additional_public_origins: vec![],
+                upstream_frontend_url: format!("http://{addr}"),
+                upstream_backend_url: format!("http://{addr}"),
+            })
+            .await
+            .unwrap(),
+        );
+        s.listener_connected.store(true, Ordering::Relaxed);
+
+        let req1 = Request::builder()
+            .uri("/api/proxy/tracking/title/47426")
+            .body(Body::empty())
+            .unwrap();
+        let res1 = handle(State(Arc::clone(&s)), req1).await;
+        assert_eq!(res1.status(), StatusCode::OK);
+        assert_eq!(res1.headers()["x-anylist-sidecar"], "miss");
+
+        let req2 = Request::builder()
+            .uri("/api/proxy/tracking/title/47426")
+            .body(Body::empty())
+            .unwrap();
+        let res2 = handle(State(Arc::clone(&s)), req2).await;
+        assert_eq!(res2.status(), StatusCode::OK);
+        assert_eq!(res2.headers()["x-anylist-sidecar"], "hit");
+
+        let removed =
+            invalidation::apply(&s.cache, &s.auth_cache, "title_detail|47426|default|1").await;
+        assert_eq!(removed, 1);
+
+        let req3 = Request::builder()
+            .uri("/api/proxy/tracking/title/47426")
+            .body(Body::empty())
+            .unwrap();
+        let res3 = handle(State(Arc::clone(&s)), req3).await;
+        assert_eq!(res3.headers()["x-anylist-sidecar"], "miss");
+
+        let bad_post = Request::builder()
+            .method(axum::http::Method::POST)
+            .uri("/api/proxy/tracking/catalog/movie/123")
+            .header("host", "beta.anylist.win")
+            .header("x-forwarded-proto", "https")
+            .header("origin", "https://evil.example")
+            .body(Body::empty())
+            .unwrap();
+        let res_post = handle(State(Arc::clone(&s)), bad_post).await;
+        assert_eq!(res_post.status(), StatusCode::FORBIDDEN);
+    }
 }
