@@ -213,7 +213,7 @@ def apply_invalidation_payload(scope: str, payload: str | None) -> int:
         if len(parts) != 4 or not parts[3].isdigit():
             continue
         ns, ident, variant, ver = parts[0], parts[1], parts[2], int(parts[3])
-        if ns in ("movie_detail", "series_detail", "screen_related", "series_release") and ident.isdigit():
+        if ns in ("movie_detail", "series_detail", "screen_related", "series_release", "series_season") and ident.isdigit():
             title_ids.add(int(ident))
         elif ns in ("game_browse_feed", "game_detail"):
             clear_games = True

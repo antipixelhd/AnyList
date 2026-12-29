@@ -256,10 +256,10 @@ async def read_title(
     global_settings = await settings_store.get_global_settings(db)
     global_show_anime = bool(global_settings and global_settings.show_anime)
     global_tvdb_configured = bool(global_settings and global_settings.tvdb_api_key)
-    if viewer is None and not episodes and prefetched is None:
+    if viewer is None and prefetched is None:
         from core import local_search_ram
         title_cache_key = local_search_ram.make_key(
-            db, 'public_title_detail', int(media_id), global_show_anime, global_tvdb_configured,
+            db, 'public_title_detail', int(media_id), bool(episodes), global_show_anime, global_tvdb_configured,
         )
         if title_cache_key is not None:
             cached_title = local_search_ram.get(title_cache_key)
@@ -269,7 +269,7 @@ async def read_title(
 
             async def _build_public_title():
                 payload, is_warm = await _read_title_uncached(
-                    db, media_id, None, background_tasks, False,
+                    db, media_id, None, background_tasks, episodes,
                     profile_loaded=profile_loaded, scores_configured=scores_configured,
                     prefetched=None, tvdb_configured=tvdb_configured,
                     has_streaming_library=has_streaming_library, ram_docs=ram_docs,

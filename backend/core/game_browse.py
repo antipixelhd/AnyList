@@ -588,12 +588,13 @@ class GameBrowse:
 async def project(db, viewer_id, page, *, check_local_visibility=False, hide_erotic_games=True):
     rows = page['rows']
     identifiers = list(dict.fromkeys(str(row['igdb_id']) for row in rows if row.get('igdb_id') is not None))
-    if viewer_id is None and check_local_visibility and identifiers:
+    if viewer_id is None and identifiers:
         from core import local_search_ram
         proj_key = local_search_ram.make_key(
             db,
             'game_browse_projected',
             tuple(identifiers),
+            bool(check_local_visibility),
             bool(hide_erotic_games),
             page.get('source'),
             page.get('has_more'),
@@ -605,7 +606,7 @@ async def project(db, viewer_id, page, *, check_local_visibility=False, hide_ero
                 proj_key,
                 lambda: _project_uncached(
                     db, None, page, identifiers=identifiers,
-                    check_local_visibility=True, hide_erotic_games=hide_erotic_games,
+                    check_local_visibility=check_local_visibility, hide_erotic_games=hide_erotic_games,
                 ),
                 is_empty_fn=lambda value: not value.get('results'),
             )
