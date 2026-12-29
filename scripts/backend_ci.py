@@ -60,10 +60,12 @@ def partition(tests, index, count):
         class_members.setdefault(class_key, []).append((position, test))
     groups = {}
     for class_key, members in class_members.items():
-        # Large classes commonly use per-test async fixtures and otherwise
-        # strand an entire shard worker. Keep small fixture classes intact, but
-        # fan out classes with enough methods to dominate a shard.
-        if len(members) > 8:
+        # Large or DB-heavy classes commonly use per-test async fixtures and
+        # otherwise strand an entire shard worker. Keep small cheap fixture
+        # classes intact, but fan out classes with enough tests or measured
+        # weight to skew a shard or worker.
+        group_weight = sum(_test_weight(test, timings) for _, test in members)
+        if len(members) > 8 or group_weight > 10.0:
             for position, test in members:
                 groups[f'{class_key}.{position}'] = [(position, test)]
         else:
@@ -132,6 +134,25 @@ def _clone_databases(workers):
     async def clone():
         conn = await asyncpg.connect(maintenance)
         try:
+            # Tune the disposable test PostgreSQL container for throughput
+            # (eliminating WAL fsync, checkpoint storms, and autovacuum overhead).
+            for setting in (
+                "ALTER SYSTEM SET fsync = off",
+                "ALTER SYSTEM SET full_page_writes = off",
+                "ALTER SYSTEM SET synchronous_commit = off",
+                "ALTER SYSTEM SET autovacuum = off",
+                "ALTER SYSTEM SET checkpoint_timeout = '1h'",
+                "ALTER SYSTEM SET max_wal_size = '2GB'",
+            ):
+                try:
+                    await conn.execute(setting)
+                except Exception:
+                    break
+            else:
+                try:
+                    await conn.execute('SELECT pg_reload_conf()')
+                except Exception:
+                    pass
             await conn.execute('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()', source_name)
             for name in names:
                 await conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
