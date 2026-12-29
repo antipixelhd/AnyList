@@ -1,6 +1,7 @@
 """Run AnyList sync checks with fixture accounts and a private, ephemeral database."""
 
 import argparse
+import asyncio
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ import unittest
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlsplit, urlunsplit
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend"
 REPO_ROOT = BACKEND.parent
@@ -36,8 +38,155 @@ scrobble_delivery tracking_delivery sync connection_imports webhook_payloads web
 outbound_projection watch_state_policy rating_projection import_ratings sync_job_reliability"""
 
 
+TEST_MODULE_WEIGHTS = {
+    "test_steam_wishlist_pg": 2.0,
+    "test_game_steam_progress_pg": 2.0,
+    "test_media_provider_matrix": 1.6,
+    "test_account_sync": 0.6,
+    "test_sync_reconciliation": 0.6,
+    "test_connection_imports": 0.5,
+    "test_multiple_stream_connections": 0.4,
+    "test_watch_delivery": 0.4,
+    "test_streaming_duplicates": 0.4,
+}
+
+
+def validate_disposable_database_url(url: str) -> str:
+    parsed = urlsplit(url.strip())
+    if parsed.scheme not in {"postgresql", "postgresql+asyncpg"}:
+        raise ValueError("Disposable database URL must use postgresql or postgresql+asyncpg")
+    if parsed.hostname not in {"127.0.0.1", "localhost"}:
+        raise ValueError("Disposable database URL must target loopback (127.0.0.1 or localhost)")
+    db_name = parsed.path.lstrip("/")
+    if not db_name.startswith("anylist_test"):
+        raise ValueError("Disposable database name must start with anylist_test")
+    return url.strip()
+
+
+def _swap_database(url: str, name: str) -> str:
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, "/" + name, parts.query, parts.fragment))
+
+
+def _flatten_suite(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from _flatten_suite(item)
+        else:
+            yield item
+
+
+def partition_test_ids(test_ids: list[str], workers: int) -> list[list[str]]:
+    if workers < 1:
+        raise ValueError("workers must be at least 1")
+    bucket_count = min(workers, len(test_ids))
+    if bucket_count == 0:
+        return []
+    bins: list[list[tuple[int, str]]] = [[] for _ in range(bucket_count)]
+    loads = [0.0] * bucket_count
+    weighted = sorted(
+        enumerate(test_ids),
+        key=lambda item: (-TEST_MODULE_WEIGHTS.get(item[1].split(".", 1)[0], 0.15), item[0]),
+    )
+    for pos, test_id in weighted:
+        target = min(range(bucket_count), key=lambda idx: (loads[idx], idx))
+        bins[target].append((pos, test_id))
+        loads[target] += TEST_MODULE_WEIGHTS.get(test_id.split(".", 1)[0], 0.15)
+    for bucket in bins:
+        bucket.sort(key=lambda item: item[0])
+    return [[test_id for _, test_id in bucket] for bucket in bins]
+
+
+def _clone_worker_databases(url: str, count: int) -> list[str]:
+    import asyncpg
+
+    parts = urlsplit(url.replace("+asyncpg", ""))
+    maintenance = urlunsplit((parts.scheme, parts.netloc, "/postgres", parts.query, parts.fragment))
+    source_name = parts.path.rsplit("/", 1)[-1]
+    suffix = secrets.token_hex(4)
+    names = [f"{source_name}_m{suffix}_{i}" for i in range(count)]
+
+    async def clone():
+        conn = await asyncpg.connect(maintenance)
+        try:
+            for setting in (
+                "ALTER SYSTEM SET fsync = off",
+                "ALTER SYSTEM SET full_page_writes = off",
+                "ALTER SYSTEM SET synchronous_commit = off",
+                "ALTER SYSTEM SET autovacuum = off",
+            ):
+                try:
+                    await conn.execute(setting)
+                except Exception:
+                    break
+            else:
+                try:
+                    await conn.execute("SELECT pg_reload_conf()")
+                except Exception:
+                    pass
+            await conn.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = $1 AND pid <> pg_backend_pid()",
+                source_name,
+            )
+            for name in names:
+                await conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+                await conn.execute(f'CREATE DATABASE "{name}" TEMPLATE "{source_name}"')
+        finally:
+            await conn.close()
+
+    asyncio.run(clone())
+    return names
+
+
+def _drop_worker_databases(url: str, names: list[str]) -> None:
+    if not names:
+        return
+    try:
+        import asyncpg
+
+        parts = urlsplit(url.replace("+asyncpg", ""))
+        maintenance = urlunsplit((parts.scheme, parts.netloc, "/postgres", parts.query, parts.fragment))
+
+        async def drop():
+            conn = await asyncpg.connect(maintenance)
+            try:
+                for name in names:
+                    await conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            finally:
+                await conn.close()
+
+        asyncio.run(drop())
+    except Exception as exc:
+        print(f"Warning: could not drop provider matrix worker databases: {exc}", file=sys.stderr)
+
+
+def merge_worker_reports(reports: list[dict]) -> dict:
+    merged = {
+        "tests_run": sum(item.get("tests_run", 0) for item in reports),
+        "failures": [f for item in reports for f in item.get("failures", [])],
+        "errors": [e for item in reports for e in item.get("errors", [])],
+        "skipped": [s for item in reports for s in item.get("skipped", [])],
+        "completed_scenarios": sorted(
+            s for item in reports for s in item.get("completed_scenarios", [])
+        ),
+        "unverified": [u for item in reports for u in item.get("unverified", [])],
+        "capabilities": [c for item in reports for c in item.get("capabilities", [])],
+    }
+    merged["successful"] = (
+        all(item.get("successful", False) for item in reports)
+        and not merged["failures"]
+        and not merged["errors"]
+        and not merged["skipped"]
+    )
+    return merged
+
+
 @contextmanager
-def disposable_database():
+def disposable_database(existing_url: str | None = None):
+    if existing_url:
+        yield validate_disposable_database_url(existing_url)
+        return
     # Always allocate our own container. Never migrate a caller-supplied database.
     password = secrets.token_hex(24)
     container = subprocess.check_output(
@@ -100,7 +249,7 @@ def disposable_database():
         )
 
 
-def run(providers, directory, url, args, report):
+def run(providers, directory, url, args, report, *, test_ids=None, skip_migrate=False):
     import httpx
     from alembic import command
     from alembic.config import Config
@@ -158,18 +307,21 @@ def run(providers, directory, url, args, report):
         patch("urllib.request.OpenerDirector.open", reject),
         patch("http.client.HTTPSConnection.connect", reject),
     ):
-        if url:
+        if url and not skip_migrate:
             command.upgrade(Config("alembic.ini"), "head")
         if args.live:
             import live_media_providers
 
             return live_media_providers.run_live_checks(report, bool(url))
-        modules = {"media_provider_matrix"} if args.readbacks_only else set(SHARED.split())
-        if args.extended:
-            modules.update(("tracking_api", "steam_pg"))
-        for provider in providers:
-            modules.update(PROVIDERS[provider].split())
-        suite = unittest.defaultTestLoader.loadTestsFromNames(["test_" + name for name in sorted(modules)])
+        if test_ids is not None:
+            suite = unittest.defaultTestLoader.loadTestsFromNames(test_ids)
+        else:
+            modules = {"media_provider_matrix"} if args.readbacks_only else set(SHARED.split())
+            if args.extended:
+                modules.update(("tracking_api", "steam_pg"))
+            for provider in providers:
+                modules.update(PROVIDERS[provider].split())
+            suite = unittest.defaultTestLoader.loadTestsFromNames(["test_" + name for name in sorted(modules)])
         if args.local:
             import disposable_media_servers
 
@@ -267,7 +419,31 @@ def main():
         action="store_true",
         help="include full tracking API and Steam database suites",
     )
+    parser.add_argument(
+        "--database-url",
+        help="reuse an already running loopback disposable PostgreSQL database (anylist_test*)",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="number of isolated worker processes with cloned databases (default: 1)",
+    )
+    parser.add_argument(
+        "--worker-ids",
+        type=Path,
+        help=argparse.SUPPRESS,
+    )
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
+    if args.database_url:
+        try:
+            args.database_url = validate_disposable_database_url(args.database_url)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.live and args.database_url:
+        parser.error("--database-url cannot be combined with --live")
     output = args.json.resolve() if args.json else None
     if args.live:
         args.env_file = args.env_file.resolve()
@@ -309,17 +485,100 @@ def main():
                     report["unverified"].append("docker: unavailable, skipping AnyList database overlap")
                     url = None
             else:
-                url = stack.enter_context(disposable_database())
-            result = run(providers, directory, url, args, report)
-        report.update(
-            tests_run=result.testsRun,
-            failures=[str(test) for test, _ in result.failures],
-            errors=[str(test) for test, _ in result.errors],
-            skipped=[str(test) for test, _ in result.skipped],
-            successful=result.wasSuccessful()
-            and not result.skipped
-            and not (args.strict and report["unverified"]),
-        )
+                url = stack.enter_context(disposable_database(args.database_url))
+            if args.worker_ids is not None:
+                worker_test_ids = json.loads(args.worker_ids.read_text(encoding="utf-8"))
+                result = run(
+                    providers,
+                    directory,
+                    url,
+                    args,
+                    report,
+                    test_ids=worker_test_ids,
+                    skip_migrate=True,
+                )
+            elif args.workers > 1 and not args.live and not args.local and url:
+                from alembic import command
+                from alembic.config import Config
+                from pydantic_settings import DotEnvSettingsSource
+
+                with (
+                    patch.dict(
+                        os.environ,
+                        {
+                            **os.environ,
+                            "DATABASE_URL": url,
+                            "TRACKING_TEST_DATABASE_URL": url,
+                            "GAMES_TEST_DATABASE_URL": url,
+                            "SECRET_KEY": secrets.token_hex(32),
+                            "DATA_DIR": directory,
+                            "PYTHON_DOTENV_DISABLED": "1",
+                        },
+                        clear=True,
+                    ),
+                    patch("dotenv.load_dotenv", return_value=False),
+                    patch.object(DotEnvSettingsSource, "_read_env_files", return_value={}),
+                ):
+                    command.upgrade(Config("alembic.ini"), "head")
+                    modules = {"media_provider_matrix"} if args.readbacks_only else set(SHARED.split())
+                    if args.extended:
+                        modules.update(("tracking_api", "steam_pg"))
+                    for provider in providers:
+                        modules.update(PROVIDERS[provider].split())
+                    discovered = unittest.defaultTestLoader.loadTestsFromNames(
+                        ["test_" + name for name in sorted(modules)]
+                    )
+                    all_ids = [test.id() for test in _flatten_suite(discovered)]
+                buckets = partition_test_ids(all_ids, args.workers)
+                db_names = _clone_worker_databases(url, len(buckets))
+                worker_reports = []
+                try:
+                    processes = []
+                    for i, bucket in enumerate(buckets):
+                        ids_path = Path(directory) / f"worker-ids-{i}.json"
+                        out_path = Path(directory) / f"worker-report-{i}.json"
+                        ids_path.write_text(json.dumps(bucket), encoding="utf-8")
+                        worker_url = _swap_database(url, db_names[i])
+                        cmd = [
+                            sys.executable,
+                            str(Path(__file__).resolve()),
+                            "--worker-ids",
+                            str(ids_path),
+                            "--database-url",
+                            worker_url,
+                            "--json",
+                            str(out_path),
+                        ]
+                        if args.strict:
+                            cmd.append("--strict")
+                        processes.append((subprocess.Popen(cmd, cwd=str(BACKEND)), out_path))
+                    for proc, out_path in processes:
+                        proc.wait()
+                        if not out_path.is_file():
+                            raise RuntimeError(
+                                f"Provider matrix worker exited with code {proc.returncode} without writing report"
+                            )
+                        worker_reports.append(json.loads(out_path.read_text(encoding="utf-8")))
+                finally:
+                    _drop_worker_databases(url, db_names)
+                merged = merge_worker_reports(worker_reports)
+                report.update(merged)
+                report["successful"] = merged["successful"] and not (
+                    args.strict and report["unverified"]
+                )
+                result = None
+            else:
+                result = run(providers, directory, url, args, report)
+        if result is not None:
+            report.update(
+                tests_run=result.testsRun,
+                failures=[str(test) for test, _ in result.failures],
+                errors=[str(test) for test, _ in result.errors],
+                skipped=[str(test) for test, _ in result.skipped],
+                successful=result.wasSuccessful()
+                and not result.skipped
+                and not (args.strict and report["unverified"]),
+            )
     except Exception as exc:
         if not args.live:
             raise
