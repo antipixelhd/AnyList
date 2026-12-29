@@ -1,7 +1,6 @@
-import importlib.util
+﻿import importlib.util
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
