@@ -52,7 +52,8 @@ if (user?.is_admin && token) {
 // otherwise - see middleware.ts).
 let showAnonNavLinks = false;
 if (!user) {
-  const status = await api.profile.publicAccessStatus().catch(() => ({ enable_logged_out_navigation: false }));
+  Astro.locals.publicAccessStatus ??= api.profile.publicAccessStatus().catch(() => ({ enable_logged_out_navigation: false }));
+  const status = await Astro.locals.publicAccessStatus;
   showAnonNavLinks = status.enable_logged_out_navigation;
 }
 const blurExplicit = Astro.cookies.get("blur_explicit")?.value !== "false";

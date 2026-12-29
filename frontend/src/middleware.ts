@@ -180,7 +180,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
       PUBLIC_MEDIA_ROWS_PROXY_RE.test(pathname);
     if (!isGatedPage) return false;
     try {
-      const status = await api.profile.publicAccessStatus();
+      context.locals.publicAccessStatus ??= api.profile.publicAccessStatus().catch(() => ({ enable_logged_out_navigation: false }));
+      const status = await context.locals.publicAccessStatus;
       return status.enable_logged_out_navigation;
     } catch {
       return false;
