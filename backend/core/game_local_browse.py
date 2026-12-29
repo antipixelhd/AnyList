@@ -755,6 +755,7 @@ async def local_catalogue_feed(
     ascending=False,
     released_before=None,
     policy=None,
+    _skip_cache=False,
 ):
     """Serve game browse and search feeds directly from local PostgreSQL."""
     if sort not in {'newest', 'popular'} or isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 10000:
@@ -778,6 +779,43 @@ async def local_catalogue_feed(
     platform_set = {f'igdb.platform:{p}' for p in platforms}
     rule = policy or {}
 
+    if not q and not _skip_cache:
+        from core import local_search_ram
+        browse_cache_key = local_search_ram.make_key(
+            sessions,
+            'game_browse',
+            sort,
+            int(offset),
+            tuple(sorted(genres)),
+            tuple(sorted(platforms)),
+            start,
+            end,
+            cutoff,
+            bool(ascending),
+            rule,
+        )
+        if browse_cache_key is not None:
+            async def _build_browse_payload():
+                result = await local_catalogue_feed(
+                    sessions, sort, offset=offset, genres=genres, platforms=platforms,
+                    start=start, end=end, q=q, search_mode=search_mode,
+                    ascending=ascending, released_before=released_before, policy=policy,
+                    _skip_cache=True,
+                )
+                return result['data']
+
+            payload_data = await local_search_ram.get_or_build(
+                browse_cache_key,
+                _build_browse_payload,
+                is_empty_fn=lambda value: not value.get('rows'),
+            )
+            return {
+                'data': payload_data,
+                'stale': False,
+                'error': None,
+                'fetched_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+            }
+
     mode = search_mode
     if q:
         from core import local_search_ram, ram_warmer
@@ -799,67 +837,65 @@ async def local_catalogue_feed(
         )
         if cache_key is not None:
             ram_warmer.record_touch('search_game', q_clean.casefold())
-            cached = local_search_ram.get(cache_key)
-            if cached is not None:
-                return {
-                    'data': cached,
-                    'stale': False,
-                    'error': None,
-                    'fetched_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
-                }
-        effective_q = broader_query(q_clean) if mode else q_clean
-        candidates, verified_expansions = await _query_local_text_indexed(
-            sessions, effective_q or q_clean, is_broader=bool(mode)
-        )
 
-        def _collect_text(raw_candidates, ver_exp, *, require_partial=False):
-            out = []
-            seen_ids = set()
-            for entity, ext_id in raw_candidates:
-                if not ext_id.isdigit():
-                    continue
-                igdb_id = int(ext_id)
-                if igdb_id in seen_ids:
-                    continue
-                value = entity_to_card(entity, igdb_id, expansions=True, verified_expansions=ver_exp)
-                if not value:
-                    continue
-                if require_partial:
-                    if not any(matches_partial(q_clean, name) for name in _searchable_names(entity)):
+        async def _build_search_payload():
+            search_mode_value = mode
+            effective_q = broader_query(q_clean) if search_mode_value else q_clean
+            candidates, verified_expansions = await _query_local_text_indexed(
+                sessions, effective_q or q_clean, is_broader=bool(search_mode_value)
+            )
+
+            def _collect_text(raw_candidates, ver_exp, *, require_partial=False):
+                out = []
+                seen_ids = set()
+                for entity, ext_id in raw_candidates:
+                    if not ext_id.isdigit():
                         continue
-                elif not _matches_query(q_clean, entity):
-                    continue
-                if genre_set and not genre_set.intersection(g['id'] for g in value['genres']):
-                    continue
-                if platform_set and not platform_set.intersection(value['platform_ids']):
-                    continue
-                if not in_range(value, start, end, released_before=cutoff):
-                    continue
-                seen_ids.add(igdb_id)
-                out.append((entity, value))
-            return out
+                    igdb_id = int(ext_id)
+                    if igdb_id in seen_ids:
+                        continue
+                    value = entity_to_card(entity, igdb_id, expansions=True, verified_expansions=ver_exp)
+                    if not value:
+                        continue
+                    if require_partial:
+                        if not any(matches_partial(q_clean, name) for name in _searchable_names(entity)):
+                            continue
+                    elif not _matches_query(q_clean, entity):
+                        continue
+                    if genre_set and not genre_set.intersection(g['id'] for g in value['genres']):
+                        continue
+                    if platform_set and not platform_set.intersection(value['platform_ids']):
+                        continue
+                    if not in_range(value, start, end, released_before=cutoff):
+                        continue
+                    seen_ids.add(igdb_id)
+                    out.append((entity, value))
+                return out
 
-        matched = _collect_text(candidates, verified_expansions, require_partial=bool(mode))
-        if offset == 0 and not mode and not matched and (broader := broader_query(q_clean)):
-            mode = 1
-            b_candidates, b_ver_exp = await _query_local_text_indexed(sessions, broader, is_broader=True)
-            matched = _collect_text(b_candidates, b_ver_exp, require_partial=True)
+            matched = _collect_text(candidates, verified_expansions, require_partial=bool(search_mode_value))
+            if offset == 0 and not search_mode_value and not matched and (broader := broader_query(q_clean)):
+                search_mode_value = 1
+                b_candidates, b_ver_exp = await _query_local_text_indexed(sessions, broader, is_broader=True)
+                matched = _collect_text(b_candidates, b_ver_exp, require_partial=True)
 
-        if matched:
-            async with sessions() as db:
-                await rank_text_matches(db, matched, q_clean)
-        page_slice = matched[offset:offset + 100]
-        rows = [{**value, 'source_rank': offset + idx + 1} for idx, (_, value) in enumerate(page_slice)]
-        has_more = len(matched) > offset + len(page_slice)
-        payload_data = {
-            'rows': rows,
-            'has_more': has_more,
-            'next_offset': offset + len(page_slice),
-            'search_mode': mode,
-            'source': 'Local IGDB search',
-        }
-        if cache_key is not None:
-            local_search_ram.set_result(cache_key, payload_data, is_empty=not rows)
+            if matched:
+                async with sessions() as db:
+                    await rank_text_matches(db, matched, q_clean)
+            page_slice = matched[offset:offset + 100]
+            rows = [{**value, 'source_rank': offset + idx + 1} for idx, (_, value) in enumerate(page_slice)]
+            has_more = len(matched) > offset + len(page_slice)
+            return {
+                'rows': rows,
+                'has_more': has_more,
+                'next_offset': offset + len(page_slice),
+                'search_mode': search_mode_value,
+                'source': 'Local IGDB search',
+            }
+
+        payload_data = await local_search_ram.get_or_build(
+            cache_key, _build_search_payload,
+            is_empty_fn=lambda value: not value.get('rows'),
+        )
         return {
             'data': payload_data,
             'stale': False,
@@ -869,31 +905,6 @@ async def local_catalogue_feed(
 
     # Non-search Browse: push ALL filters into SQL BEFORE ordering & pagination so
     # future/other-genre/other-platform rows never crowd out eligible results.
-    from core import local_search_ram
-
-    browse_cache_key = local_search_ram.make_key(
-        sessions,
-        'game_browse',
-        sort,
-        int(offset),
-        tuple(sorted(genres)),
-        tuple(sorted(platforms)),
-        start,
-        end,
-        cutoff,
-        bool(ascending),
-        rule,
-    )
-    if browse_cache_key is not None:
-        cached = local_search_ram.get(browse_cache_key)
-        if cached is not None:
-            return {
-                'data': cached,
-                'stale': False,
-                'error': None,
-                'fetched_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
-            }
-
     rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
     hypes_expr = func.coalesce(cast(CatalogueEntity.attributes['hypes'].astext, Integer), 0)
     score_expr = func.coalesce(cast(CatalogueEntity.attributes['total_rating'].astext, Float), 0.0)
@@ -998,8 +1009,6 @@ async def local_catalogue_feed(
         'search_mode': 0,
         'source': 'Local IGDB catalogue',
     }
-    if browse_cache_key is not None:
-        local_search_ram.set_result(browse_cache_key, browse_data, is_empty=not rows)
     return {
         'data': browse_data,
         'stale': False,

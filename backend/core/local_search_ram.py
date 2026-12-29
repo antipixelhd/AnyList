@@ -79,6 +79,7 @@ async def get_or_build(
     builder: Callable[[], Awaitable[Any]],
     *,
     is_empty_fn: Callable[[Any], bool] | None = None,
+    should_cache_fn: Callable[[Any], bool] | None = None,
 ) -> Any:
     """Return cached value or coalesce concurrent misses on ``key`` into one build."""
     if key is None:
@@ -104,8 +105,9 @@ async def get_or_build(
                 future.set_result(cached)
             return cached
         value = await builder()
-        is_empty = is_empty_fn(value) if is_empty_fn is not None else not value
-        set_result(key, value, is_empty=is_empty)
+        if should_cache_fn is None or should_cache_fn(value):
+            is_empty = is_empty_fn(value) if is_empty_fn is not None else not value
+            set_result(key, value, is_empty=is_empty)
         if not future.done():
             future.set_result(value)
         return value
@@ -118,6 +120,18 @@ async def get_or_build(
     finally:
         if flights.get(key) is future:
             flights.pop(key, None)
+
+
+def invalidate_matching(predicate: Callable[[tuple], bool]) -> int:
+    """Evict all cached entries whose key satisfies ``predicate``."""
+    if not _search_cache._store:
+        return 0
+    removed = 0
+    for key in list(_search_cache._store.keys()):
+        if predicate(key):
+            if _search_cache.delete(key):
+                removed += 1
+    return removed
 
 
 def clear() -> None:

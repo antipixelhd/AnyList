@@ -128,6 +128,8 @@ async def approve_games(user_id: int, body: GamesAccessPatch,
     target.games_approved_by = current_user.id if body.approved else None
     target.games_approved_at = datetime.now(timezone.utc).replace(tzinfo=None) if body.approved else None
     await db.commit()
+    from core import read_model_ram
+    read_model_ram.invalidate_auth_user(None, user_id)
     return {'id': target.id, 'games_access': target.games_access}
 
 
@@ -237,6 +239,8 @@ async def toggle_admin(
     target.is_admin = not target.is_admin
     await db.commit()
     await db.refresh(target)
+    from core import read_model_ram
+    read_model_ram.invalidate_auth_user(None, user_id)
     return target
 
 
@@ -261,6 +265,8 @@ async def delete_user(
 
     await db.execute(delete(User).where(User.id == user_id))
     await db.commit()
+    from core import read_model_ram
+    read_model_ram.invalidate_auth_user(None, user_id)
     return {"status": "deleted"}
 
 

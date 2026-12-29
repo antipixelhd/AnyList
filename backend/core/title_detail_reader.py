@@ -4,13 +4,14 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from fastapi import HTTPException
-from sqlalchemy import String, bindparam, case, column, func, or_, select, text as sql_text
+from sqlalchemy import String, bindparam, case, column, func, literal, or_, select, text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased, undefer
 
 from core import tracking_projection
 from core.catalog_search import media_is_world_premiere, result_filter_values
 from core.episode_release import EpisodeRelease
+from core import settings_store
 from core.tracking_access import catalog_access
 from core.tracking_rules import effective_score
 from models import (
@@ -212,20 +213,24 @@ def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool, in
     return query, names
 
 
-def attach_title_read(query, media_id, viewer_id, *, episodes: bool = False, include_docs: bool = True):
+def attach_title_read(query, media_id, viewer_id, *, episodes: bool = False, include_docs: bool = True,
+                      global_show_anime=None, global_tvdb_configured=None):
     """Attach a warm movie/series detail read onto an outer viewer-context query."""
+    global_tvdb = (func.nullif(GlobalSettings.tvdb_api_key, '').is_not(None)
+                   if global_tvdb_configured is None else literal(bool(global_tvdb_configured)))
     tvdb_configured = func.coalesce(
-        or_(func.nullif(UserSettings.tvdb_api_key, '').is_not(None),
-            func.nullif(GlobalSettings.tvdb_api_key, '').is_not(None)),
+        or_(func.nullif(UserSettings.tvdb_api_key, '').is_not(None), global_tvdb),
         False,
     ).label('tvdb_configured')
+    show_anime = (GlobalSettings.show_anime if global_show_anime is None
+                  else literal(bool(global_show_anime))).label('show_anime')
     query = (
         query.outerjoin(Media, (Media.id == media_id) & Media.media_type.in_((MediaType.movie, MediaType.series)))
         .options(undefer(Media.screen_character_observation))
         .outerjoin(TrackedEntry, (TrackedEntry.media_id == Media.id) & (TrackedEntry.user_id == viewer_id))
         .outerjoin(MediaFavorite, (MediaFavorite.media_id == Media.id) & (MediaFavorite.user_id == viewer_id))
         .add_columns(Media, TrackedEntry, MediaFavorite.media_id.label('favorite_media_id'),
-                     GlobalSettings.show_anime.label('show_anime'), tvdb_configured)
+                     show_anime, tvdb_configured)
     )
     names = ['Media', 'TrackedEntry', 'favorite_media_id', 'show_anime', 'tvdb_configured']
     query, detail_names = _attach_title_detail_joins(
@@ -248,6 +253,56 @@ async def read_title(
     ram_docs: dict | None = None,
 ):
     await catalog_access(db, viewer)
+    global_settings = await settings_store.get_global_settings(db)
+    global_show_anime = bool(global_settings and global_settings.show_anime)
+    global_tvdb_configured = bool(global_settings and global_settings.tvdb_api_key)
+    if viewer is None and not episodes and prefetched is None:
+        from core import local_search_ram
+        title_cache_key = local_search_ram.make_key(
+            db, 'public_title_detail', int(media_id), global_show_anime, global_tvdb_configured,
+        )
+        if title_cache_key is not None:
+            cached_title = local_search_ram.get(title_cache_key)
+            if cached_title is not None:
+                return cached_title
+            warm_flag = [False]
+
+            async def _build_public_title():
+                payload, is_warm = await _read_title_uncached(
+                    db, media_id, None, background_tasks, False,
+                    profile_loaded=profile_loaded, scores_configured=scores_configured,
+                    prefetched=None, tvdb_configured=tvdb_configured,
+                    has_streaming_library=has_streaming_library, ram_docs=ram_docs,
+                    global_show_anime=global_show_anime,
+                    global_tvdb_configured=global_tvdb_configured,
+                )
+                warm_flag[0] = is_warm
+                return payload
+
+            return await local_search_ram.get_or_build(
+                title_cache_key,
+                _build_public_title,
+                is_empty_fn=lambda _: False,
+                should_cache_fn=lambda _: warm_flag[0],
+            )
+    result, _ = await _read_title_uncached(
+        db, media_id, viewer, background_tasks, episodes,
+        profile_loaded=profile_loaded, scores_configured=scores_configured,
+        prefetched=prefetched, tvdb_configured=tvdb_configured,
+        has_streaming_library=has_streaming_library, ram_docs=ram_docs,
+        global_show_anime=global_show_anime,
+        global_tvdb_configured=global_tvdb_configured,
+    )
+    return result
+
+
+async def _read_title_uncached(
+    db, media_id, viewer, background_tasks, episodes, *, profile_loaded=False,
+    scores_configured: bool | None = None, prefetched=None,
+    tvdb_configured: bool | None = None, has_streaming_library: bool | None = None,
+    ram_docs: dict | None = None, global_show_anime: bool = False,
+    global_tvdb_configured: bool = False,
+):
     from core import movie_read_model, related_read_model, series_read_model, series_release_index
     from core.read_models import Document
     from core.screen_character_art import character_readiness
@@ -265,16 +320,18 @@ async def read_title(
             .where(Media.id == media_id, Media.media_type.in_((MediaType.movie, MediaType.series)))
             .options(undefer(Media.screen_character_observation))
             .add_columns(
-                select(GlobalSettings.show_anime).where(GlobalSettings.id == 1).scalar_subquery().label('show_anime'),
+                (literal(global_show_anime) if global_show_anime is not None else
+                 select(GlobalSettings.show_anime).where(GlobalSettings.id == 1).scalar_subquery()).label('show_anime'),
                 or_(
                     select(UserSettings.id).where(
                         UserSettings.user_id == (viewer.id if viewer else -1),
                         func.nullif(UserSettings.tvdb_api_key, '').is_not(None),
                     ).exists(),
-                    select(GlobalSettings.id).where(
-                        GlobalSettings.id == 1,
-                        func.nullif(GlobalSettings.tvdb_api_key, '').is_not(None),
-                    ).exists(),
+                    (literal(global_tvdb_configured) if global_tvdb_configured is not None else
+                     select(GlobalSettings.id).where(
+                         GlobalSettings.id == 1,
+                         func.nullif(GlobalSettings.tvdb_api_key, '').is_not(None),
+                     ).exists()),
                 ).label('tvdb_configured'),
             )
         )
@@ -412,4 +469,4 @@ async def read_title(
     }
     if has_streaming_library is not None and viewer is not None:
         result['editor_library'] = {'available': bool(has_streaming_library), 'desired': bool(library_desired)}
-    return result
+    return result, bool(document is not None and related_entry is not None)

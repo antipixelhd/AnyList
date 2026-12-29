@@ -8,7 +8,7 @@ import re
 import time
 from datetime import date, timedelta
 
-from sqlalchemy import and_, literal, select
+from sqlalchemy import and_, bindparam, literal, select, text
 
 from core.config import settings
 from core.catalogue_providers import ProviderError
@@ -588,6 +588,35 @@ class GameBrowse:
 async def project(db, viewer_id, page, *, check_local_visibility=False, hide_erotic_games=True):
     rows = page['rows']
     identifiers = list(dict.fromkeys(str(row['igdb_id']) for row in rows if row.get('igdb_id') is not None))
+    if viewer_id is None and check_local_visibility and identifiers:
+        from core import local_search_ram
+        proj_key = local_search_ram.make_key(
+            db,
+            'game_browse_projected',
+            tuple(identifiers),
+            bool(hide_erotic_games),
+            page.get('source'),
+            page.get('has_more'),
+            page.get('next_offset'),
+            page.get('search_mode'),
+        )
+        if proj_key is not None:
+            return await local_search_ram.get_or_build(
+                proj_key,
+                lambda: _project_uncached(
+                    db, None, page, identifiers=identifiers,
+                    check_local_visibility=True, hide_erotic_games=hide_erotic_games,
+                ),
+                is_empty_fn=lambda value: not value.get('results'),
+            )
+    return await _project_uncached(
+        db, viewer_id, page, identifiers=identifiers,
+        check_local_visibility=check_local_visibility, hide_erotic_games=hide_erotic_games,
+    )
+
+
+async def _project_uncached(db, viewer_id, page, *, identifiers, check_local_visibility=False, hide_erotic_games=True):
+    rows = page['rows']
     columns = [CatalogueIdentity.external_id, CatalogueIdentity.entity_id]
     if viewer_id is not None:
         columns.extend((GameEntry.status, GameEntry.score, GameChildState.status, GameChildState.score))
@@ -595,17 +624,79 @@ async def project(db, viewer_id, page, *, check_local_visibility=False, hide_ero
         columns.extend((literal(None), literal(None), literal(None), literal(None)))
     if check_local_visibility:
         columns.append(CatalogueEntity.attributes)
-    query = select(*columns).join(
-        CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id).where(
-        CatalogueIdentity.namespace == 'igdb.game',
-        CatalogueIdentity.external_id.in_(identifiers),
-        CatalogueEntity.kind == 'game',
-    )
-    if viewer_id is not None:
-        query = query.outerjoin(
-            GameEntry, and_(GameEntry.work_id == CatalogueEntity.id, GameEntry.user_id == viewer_id)).outerjoin(
-            GameChildState, and_(GameChildState.work_id == CatalogueEntity.id, GameChildState.user_id == viewer_id, GameChildState.base_entry_id.is_not(None)))
-    known = {str(row[0]): row for row in (await db.execute(query)).all()} if identifiers else {}
+    known = {}
+    if identifiers:
+        missing_identifiers = identifiers
+        if check_local_visibility:
+            # The local game feed already comes from the compact title-search
+            # projection. Reuse its narrow flags for delivery visibility so a
+            # warm page does not fetch the multi-KB CatalogueEntity JSONB blob.
+            from core.title_search_index import cts_available
+
+            if await cts_available(db):
+                if viewer_id is not None:
+                    compact_query = text("""
+                        SELECT i.external_id, i.entity_id,
+                               ge.status AS entry_status, ge.score AS entry_score,
+                               cs.status AS child_status, cs.score AS child_score,
+                               s.adult, s.source_active, s.igdb_deleted,
+                               s.mobile_only, s.has_version_parent,
+                               (s.card->'themes' @> '[42]'::jsonb) AS is_erotic
+                        FROM catalogue_identities i
+                        JOIN catalogue_title_search s ON s.entity_id = i.entity_id
+                        LEFT JOIN game_entries ge
+                          ON ge.work_id = s.entity_id AND ge.user_id = :viewer_id
+                        LEFT JOIN game_child_states cs
+                          ON cs.work_id = s.entity_id AND cs.user_id = :viewer_id
+                         AND cs.base_entry_id IS NOT NULL
+                        WHERE i.namespace = 'igdb.game'
+                          AND i.external_id IN :identifiers
+                    """).bindparams(bindparam('identifiers', expanding=True))
+                    compact_params = {'identifiers': identifiers, 'viewer_id': viewer_id}
+                else:
+                    compact_query = text("""
+                        SELECT i.external_id, i.entity_id,
+                               NULL::text AS entry_status, NULL::double precision AS entry_score,
+                               NULL::text AS child_status, NULL::double precision AS child_score,
+                               s.adult, s.source_active, s.igdb_deleted,
+                               s.mobile_only, s.has_version_parent,
+                               (s.card->'themes' @> '[42]'::jsonb) AS is_erotic
+                        FROM catalogue_identities i
+                        JOIN catalogue_title_search s ON s.entity_id = i.entity_id
+                        WHERE i.namespace = 'igdb.game'
+                          AND i.external_id IN :identifiers
+                    """).bindparams(bindparam('identifiers', expanding=True))
+                    compact_params = {'identifiers': identifiers}
+                compact = (await db.execute(compact_query, compact_params)).all()
+                known = {
+                    str(row.external_id): (
+                        row.external_id, row.entity_id, row.entry_status, row.entry_score,
+                        row.child_status, row.child_score,
+                        {
+                            'adult': bool(row.adult),
+                            'source_active': bool(row.source_active),
+                            'igdb_deleted': bool(row.igdb_deleted),
+                            'mobile_only': bool(row.mobile_only),
+                            'version_parent': True if row.has_version_parent else None,
+                            'is_erotic': bool(row.is_erotic),
+                        },
+                    )
+                    for row in compact
+                }
+                missing_identifiers = [ext for ext in identifiers if ext not in known]
+        if missing_identifiers:
+            query = select(*columns).join(
+                CatalogueEntity, CatalogueEntity.id == CatalogueIdentity.entity_id).where(
+                CatalogueIdentity.namespace == 'igdb.game',
+                CatalogueIdentity.external_id.in_(missing_identifiers),
+                CatalogueEntity.kind == 'game',
+            )
+            if viewer_id is not None:
+                query = query.outerjoin(
+                    GameEntry, and_(GameEntry.work_id == CatalogueEntity.id, GameEntry.user_id == viewer_id)).outerjoin(
+                    GameChildState, and_(GameChildState.work_id == CatalogueEntity.id, GameChildState.user_id == viewer_id, GameChildState.base_entry_id.is_not(None)))
+            for row in (await db.execute(query)).all():
+                known[str(row[0])] = row
     bundle_originals = {}
     if known:
         bundle_entity_ids = {

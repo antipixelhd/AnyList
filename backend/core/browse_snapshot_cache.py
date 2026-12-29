@@ -251,8 +251,13 @@ async def load_or_build_sections(db, viewer, options, builder):
         public = await asyncio.shield(task)
 
     if viewer is None:
-        return copy.deepcopy(public) if task is not None else public
-    result = copy.deepcopy(public)
+        # ``public`` was built with a viewer-free request and is never retained
+        # as a live object by the compressed RAM cache. Avoid a full deepcopy on
+        # the anonymous hot path.
+        return public
+    # Keep viewer state detached from the shared public snapshot. The fast JSON
+    # codec is materially cheaper than recursively copying large shelf payloads.
+    result = json_loads(dumps_bytes(public))
     rows = [row for shelf in result.get('sections', []) for row in shelf.get('results', [])]
     await attach_contributor_editor_context(db, viewer, rows, include_background=True)
     return result

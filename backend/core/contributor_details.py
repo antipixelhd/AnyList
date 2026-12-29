@@ -52,6 +52,7 @@ _UNSET = object()
 log = logging.getLogger(__name__)
 WORK_MEDIA = (Media.id, Media.title, Media.media_type, Media.tmdb_id, Media.tvdb_id, Media.imdb_id, Media.adult,
               Media.release_date, Media.poster_path, Media.backdrop_path, Media.runtime, Media.tmdb_data)
+_public_page_flights = {}
 
 
 def positive_id(value):
@@ -656,29 +657,15 @@ async def resolve_contributor(db, kind, key, *, include_identities=False):
     return (entity, native, [SimpleNamespace(**identity) for identity in identities or ()]) if include_identities else (entity, native)
 
 
-async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scope="all", status="", page=1, cursor=None,
+async def _contributor_page_uncached(db, viewer, *, kind, key, media_type="all", list_scope="all", status="", page=1, cursor=None,
                            source="", sharing=False, role=None, include_tab_snapshot=False, category_candidates=False,
                            membership_revision=None, prefetched_career=None, prefetched_tmdb_key=_UNSET,
                            defer_cold=False):
-    from core import local_search_ram
     from core.game_access import allowed, require
     from core.screen_membership import bounded_work_ids
     if media_type == 'game':
         require(viewer)
     games = media_type == "game"
-    public_cache_key = None
-    if (
-        viewer is None and not games and not sharing and not defer_cold
-        and list_scope == "all" and not status
-    ):
-        public_cache_key = local_search_ram.make_key(
-            db, 'public_contributor_page', kind, key, media_type, int(page),
-            cursor, source, role, bool(include_tab_snapshot), bool(category_candidates),
-        )
-        if public_cache_key is not None:
-            cached_page = local_search_ram.get(public_cache_key)
-            if cached_page is not None:
-                return cached_page
     if not viewer or games or list_scope != 'all' or status:
         membership_revision = None
     unified = kind == "person"
@@ -1233,15 +1220,70 @@ async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scop
         **({'game_person_status':{key:value for key,value in imdb_state.items() if key!='profile'}} if imdb_state else {}),
         **({'game_company_status':company_state} if company_state else {}),
         **({'share_summary':share_summary} if sharing else {})}
-    if (
-        public_cache_key is not None
-        and not notice
-        and not profile_pending
-        and not imdb_state
-        and not company_state
-    ):
-        local_search_ram.set_result(public_cache_key, response_payload, is_empty=not works)
     return response_payload
+
+
+async def contributor_page(db, viewer, *, kind, key, media_type="all", list_scope="all", status="", page=1, cursor=None,
+                           source="", sharing=False, role=None, include_tab_snapshot=False, category_candidates=False,
+                           membership_revision=None, prefetched_career=None, prefetched_tmdb_key=_UNSET,
+                           defer_cold=False):
+    """Read a contributor page, coalescing anonymous public cache misses."""
+    from core import local_search_ram
+
+    cacheable = (
+        viewer is None and media_type != 'game' and not sharing and not defer_cold
+        and list_scope == 'all' and not status
+    )
+    cache_key = local_search_ram.make_key(
+        db, 'public_contributor_page', kind, key, media_type, int(page),
+        cursor, source, role, bool(include_tab_snapshot), bool(category_candidates),
+    ) if cacheable else None
+
+    async def build():
+        return await _contributor_page_uncached(
+            db, viewer, kind=kind, key=key, media_type=media_type, list_scope=list_scope,
+            status=status, page=page, cursor=cursor, source=source, sharing=sharing,
+            role=role, include_tab_snapshot=include_tab_snapshot,
+            category_candidates=category_candidates, membership_revision=membership_revision,
+            prefetched_career=prefetched_career, prefetched_tmdb_key=prefetched_tmdb_key,
+            defer_cold=defer_cold,
+        )
+
+    def safe_to_cache(value):
+        return bool(value and not value.get('notice') and not value.get('game_person_status')
+                    and not value.get('game_company_status'))
+
+    if cache_key is None:
+        return await build()
+    cached = local_search_ram.get(cache_key)
+    if cached is not None:
+        return cached
+    loop = asyncio.get_running_loop()
+    flight_key = (loop, cache_key)
+    existing = _public_page_flights.get(flight_key)
+    if existing is not None:
+        return await asyncio.shield(existing)
+    future = loop.create_future()
+    _public_page_flights[flight_key] = future
+    async def run_flight():
+        try:
+            # Recheck after admission so a request that raced a completed
+            # builder does not repeat the database work.
+            cached = local_search_ram.get(cache_key)
+            value = cached if cached is not None else await build()
+            if cached is None and safe_to_cache(value):
+                local_search_ram.set_result(cache_key, value, is_empty=not value.get('works'))
+            future.set_result(value)
+        except BaseException as error:
+            future.set_exception(error)
+            future.exception()  # mark it retrieved for cancelled followers
+        finally:
+            _public_page_flights.pop(flight_key, None)
+
+    # Keep the builder independent of the first subscriber. A disconnecting
+    # caller must not cancel work needed by other concurrent readers.
+    asyncio.create_task(run_flight())
+    return await asyncio.shield(future)
 
 
 async def read_contributor_details(db, viewer, kind, contributor_key, **options):

@@ -17,6 +17,8 @@ async def invalidate_account_links(db, user_id: int) -> None:
 
 
 def revoke_sessions(user) -> None:
+    from core import read_model_ram
+    read_model_ram.invalidate_auth_user(None, user.id)
     user.session_version = (user.session_version or 0) + 1
 
 

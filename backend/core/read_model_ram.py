@@ -58,6 +58,14 @@ _stats_cache = _TTLCache(
     budget_name="stats_overviews",
 )
 
+# Authenticated request cache.  This cache is deliberately separate from the
+# public read-model documents and is usable with any positive RAM budget.  A
+# hit is permitted only while the PostgreSQL invalidation listener is healthy
+# and only for entries written after that listener became ready.  A listener
+# failure therefore has the same fail-safe semantics as the read-model cache.
+_AUTH_USER_CACHE_MAX = 2048
+_auth_user_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
+
 # Per-db_scope monotonic timestamp when LISTEN anylist_rm_inval became active.
 _listener_connected_at: dict[str, float] = {}
 _listener_stats: dict[str, Any] = {
@@ -96,6 +104,11 @@ def stats_enabled() -> bool:
     return _stats_cache.enabled and budget_manager.is_enabled("stats_overviews")
 
 
+def auth_cache_enabled() -> bool:
+    """Enable auth snapshots only when the operator allocated RAM explicitly."""
+    return budget_manager.budget_mb > 0
+
+
 def _in_nested_tx(db: Any) -> bool:
     fn = getattr(db, "in_nested_transaction", None)
     try:
@@ -119,15 +132,51 @@ def is_short_ttl_public_document(namespace: str, variant: str) -> bool:
 def mark_listener_connected(scope: str, *, connected_at: float | None = None) -> None:
     """Activate zero-SQL push mode for ``scope`` after flushing any pre-listen entries."""
     _doc_cache.clear()
+    _auth_user_cache.clear()
     _listener_connected_at[scope] = time.monotonic() if connected_at is None else connected_at
     _listener_stats["connected"] = True
     _listener_stats["connect_count"] += 1
+
+
+def _evict_derived_search_caches(
+    scope: str | None = None,
+    *,
+    title_ids: set[int] | None = None,
+    clear_games: bool = False,
+    clear_all_derived: bool = False,
+) -> None:
+    try:
+        from core import local_search_ram
+    except Exception:
+        return
+    if clear_all_derived:
+        local_search_ram.invalidate_matching(
+            lambda key: len(key) >= 2
+            and (scope is None or key[0] == scope)
+            and key[1] in ("public_title_detail", "game_browse_projected")
+        )
+        return
+    if title_ids:
+        local_search_ram.invalidate_matching(
+            lambda key: len(key) >= 3
+            and (scope is None or key[0] == scope)
+            and key[1] == "public_title_detail"
+            and key[2] in title_ids
+        )
+    if clear_games:
+        local_search_ram.invalidate_matching(
+            lambda key: len(key) >= 2
+            and (scope is None or key[0] == scope)
+            and key[1] == "game_browse_projected"
+        )
 
 
 def mark_listener_disconnected(scope: str) -> None:
     """Disable zero-SQL push mode and clear cached docs so readers fall back safely."""
     _listener_connected_at.pop(scope, None)
     _doc_cache.clear()
+    _auth_user_cache.clear()
+    _evict_derived_search_caches(scope, clear_all_derived=True)
     _listener_stats["connected"] = bool(_listener_connected_at)
     _listener_stats["disconnect_count"] += 1
 
@@ -136,20 +185,118 @@ def apply_invalidation_payload(scope: str, payload: str | None) -> int:
     """Process a PostgreSQL NOTIFY payload from ``anylist_rm_inval``."""
     if not payload:
         return 0
+    auth_removed = 0
+    auth_lines = []
+    for line in payload.splitlines():
+        if line.startswith("auth|"):
+            auth_lines.append(line)
+    for line in auth_lines:
+        parts = line.split("|", 1)
+        if len(parts) == 2 and parts[1].isdigit():
+            auth_removed += invalidate_auth_user(scope, int(parts[1]))
+    if auth_lines:
+        payload = "\n".join(line for line in payload.splitlines() if not line.startswith("auth|"))
+        if not payload:
+            return auth_removed
     if payload == "*":
         count = len(_doc_cache)
         _doc_cache.clear()
+        _auth_user_cache.clear()
+        _evict_derived_search_caches(scope, clear_all_derived=True)
         _listener_stats["wildcard_invalidations"] += 1
         return count
     removed = 0
+    title_ids: set[int] = set()
+    clear_games = False
     for line in payload.splitlines():
         parts = line.split("|")
         if len(parts) != 4 or not parts[3].isdigit():
             continue
         ns, ident, variant, ver = parts[0], parts[1], parts[2], int(parts[3])
+        if ns in ("movie_detail", "series_detail", "screen_related", "series_release") and ident.isdigit():
+            title_ids.add(int(ident))
+        elif ns in ("game_browse_feed", "game_detail"):
+            clear_games = True
         if _doc_cache.delete(_doc_key(scope, ns, ident, variant, ver)):
             removed += 1
         _listener_stats["push_invalidations"] += 1
+    if title_ids or clear_games:
+        _evict_derived_search_caches(scope, title_ids=title_ids or None, clear_games=clear_games)
+    return removed
+
+
+def _auth_key(scope: str, user_id: int) -> tuple[str, int]:
+    return scope, int(user_id)
+
+
+def _snapshot_auth_user(user: Any) -> dict[str, Any]:
+    """Copy only scalar ORM state so cached objects never retain a Session."""
+    from sqlalchemy import inspect
+
+    user_values = {
+        attr.key: getattr(user, attr.key)
+        for attr in inspect(user).mapper.column_attrs
+    }
+    profile = getattr(user, "profile", None)
+    profile_values = None
+    if profile is not None:
+        profile_values = {
+            attr.key: getattr(profile, attr.key)
+            for attr in inspect(profile).mapper.column_attrs
+        }
+    return {"user": user_values, "profile": profile_values, "cached_at": time.monotonic()}
+
+
+def _auth_user_from_snapshot(snapshot: dict[str, Any]) -> Any:
+    from models.profile import UserProfileData
+    from models.users import User
+
+    user = User(**snapshot["user"])
+    if snapshot.get("profile") is not None:
+        user.profile = UserProfileData(**snapshot["profile"])
+    return user
+
+
+def get_auth_user(db: Any, user_id: int, session_version: int | None = None) -> Any | None:
+    """Return a listener-validated detached user snapshot, if one is warm."""
+    if not auth_cache_enabled() or _in_nested_tx(db):
+        return None
+    scope = db_scope(db)
+    connected_at = _listener_connected_at.get(scope) if scope else None
+    if connected_at is None:
+        return None
+    entry = _auth_user_cache.get(_auth_key(scope, user_id))
+    if entry is None or entry[0] <= connected_at:
+        return None
+    values = entry[1]
+    if session_version is not None and values["user"].get("session_version", 0) != session_version:
+        return None
+    return _auth_user_from_snapshot(values)
+
+
+def put_auth_user(db: Any, user: Any) -> None:
+    if not auth_cache_enabled() or _in_nested_tx(db):
+        return
+    scope = db_scope(db)
+    if scope is None or scope not in _listener_connected_at:
+        return
+    if len(_auth_user_cache) >= _AUTH_USER_CACHE_MAX:
+        oldest = min(_auth_user_cache, key=lambda key: _auth_user_cache[key][0])
+        _auth_user_cache.pop(oldest, None)
+    snapshot = _snapshot_auth_user(user)
+    _auth_user_cache[_auth_key(scope, user.id)] = (snapshot["cached_at"], snapshot)
+
+
+def invalidate_auth_user(scope: str | None, user_id: int) -> int:
+    """Evict one account locally. ``scope=None`` evicts it in every DB scope."""
+    if scope is None:
+        keys = [key for key in _auth_user_cache if key[1] == int(user_id)]
+    else:
+        keys = [_auth_key(scope, user_id)]
+    removed = 0
+    for key in keys:
+        if _auth_user_cache.pop(key, None) is not None:
+            removed += 1
     return removed
 
 
@@ -298,13 +445,15 @@ def put_stats_overview(db: Any, user_id: int, generation: int, media_type: str, 
 def clear() -> None:
     _doc_cache.clear()
     _stats_cache.clear()
+    _auth_user_cache.clear()
+    _evict_derived_search_caches(clear_all_derived=True)
 
 
 async def listen_loop() -> None:
     """Maintain one lightweight AUTOCOMMIT LISTEN connection for instant RAM invalidation."""
     from core.config import settings
 
-    if not enabled():
+    if not enabled() and not auth_cache_enabled():
         while True:
             await asyncio.sleep(3600)
 

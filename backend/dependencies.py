@@ -12,6 +12,23 @@ from models.oauth_device import OAuthDeviceGrant
 from core.config import settings
 from core.security import ALGORITHM, session_is_current
 
+
+async def _session_user(db: AsyncSession, user_id: int, *, session_version: int | None = None) -> User | None:
+    """Resolve a JWT user through the push-invalidated detached auth snapshot."""
+    from core import read_model_ram
+
+    cached = read_model_ram.get_auth_user(db, user_id, session_version)
+    if cached is not None:
+        return cached
+    query = select(User).where(User.id == user_id).options(joinedload(User.profile))
+    if session_version is not None:
+        query = query.where(User.session_version == session_version)
+    result = await db.execute(query)
+    user = result.scalar_one_or_none()
+    if user is not None:
+        read_model_ram.put_auth_user(db, user)
+    return user
+
 # Scopes carried by device-authorization-grant access tokens (#331). These
 # tokens are deliberately weaker than a full session: they authorize data
 # operations (history, lists, ratings) but are rejected outright by
@@ -145,9 +162,7 @@ async def get_optional_user(
     except (jwt.InvalidTokenError, ValueError, TypeError):
         return None
 
-    query = select(User).where(User.id == user_id).options(joinedload(User.profile))
-    result = await db.execute(query)
-    user = result.scalar_one_or_none()
+    user = await _session_user(db, user_id)
     return _work_user(user) if user is not None and session_is_current(user, payload) else None
 
 

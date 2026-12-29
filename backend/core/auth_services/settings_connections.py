@@ -20,6 +20,8 @@ async def delete_user_me(
                 )
     await db.execute(delete(User).where(User.id == current_user.id))
     await db.commit()
+    from core import read_model_ram
+    read_model_ram.invalidate_auth_user(None, current_user.id)
     return {"status": "account deleted"}
 
 @router.delete("/me/lists/{category}")
