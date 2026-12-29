@@ -22,6 +22,7 @@ class FakePreview(c.Preview):
         self.events = []
         self.remote, self.compatible, self.non_ff = SHA, True, False
         self.changed = False
+        self.changed_frontend = False
         self.fail_migration = False
 
     def fetch(self):
@@ -37,6 +38,8 @@ class FakePreview(c.Preview):
         if args[0] == "cat-file":
             return 0
         if args[0] == "diff":
+            if "frontend" in args:
+                return "frontend/src/pages/index.astro" if self.changed_frontend else ""
             return "backend/migrations/versions/new.py" if self.changed else ""
         return ""
 
@@ -146,6 +149,27 @@ class ControllerTests(unittest.TestCase):
                 self.assertEqual(commands[0][1]["env"]["NODE_ENV"], "production")
             else:
                 self.assertEqual(commands, [])
+
+    def test_beta_skips_frontend_build_only_when_frontend_is_unchanged_and_dist_exists(self):
+        p = self.preview("beta")
+        entry = p.checkout / "frontend/dist/server/entry.mjs"
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text("export default {};")
+        p.deploy(SHA)
+        self.assertNotIn("build-production", p.events)
+
+        p2 = self.preview("beta")
+        entry2 = p2.checkout / "frontend/dist/server/entry.mjs"
+        entry2.parent.mkdir(parents=True, exist_ok=True)
+        entry2.write_text("export default {};")
+        p2.changed_frontend = True
+        p2.deploy(SHA)
+        self.assertIn("build-production", p2.events)
+
+        entry.unlink()
+        p3 = self.preview("beta")
+        p3.deploy(SHA)
+        self.assertIn("build-production", p3.events)
 
     def test_beta_incompatibility_and_migration_failure_fail_safely(self):
         for compatible in [False, True]:

@@ -30,6 +30,12 @@ jobs:
         with:
           ref: beta
           persist-credentials: false
+          sparse-checkout: |
+            ops/preview/controller.py
+            ops/preview/slots.json
+            ops/production/availability.py
+            tailscale-version.txt
+          sparse-checkout-cone-mode: false
       - name: Validate request and required configuration
         env:
           SLOT: ${{ inputs.preview }}
@@ -59,8 +65,30 @@ jobs:
           for name in ['CLIENT_ID', 'AUDIENCE']:
               if not os.environ[name]: raise SystemExit('Missing preview configuration: ' + name)
           PY
+      - name: Skip superseded preview deploy before connecting to Tailscale
+        id: freshness
+        if: inputs.operation == 'deploy' && inputs.sha != ''
+        env:
+          SLOT: ${{ inputs.preview }}
+          SHA: ${{ inputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          remote_sha=$(gh api "repos/${REPO}/git/ref/heads/${SLOT}" --jq '.object.sha' 2>/dev/null || true)
+          if [[ "$remote_sha" =~ ^[0-9a-f]{40}$ && "$remote_sha" != "$SHA" ]]; then
+            echo "SUPERSEDED: requested ${SHA:0:12}; remote ${SLOT} is ${remote_sha:0:12}."
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            {
+              printf '### Deployment %s — skipped (superseded)\n\n' "$SLOT"
+              printf 'Requested %s, but %s is already at %s.\n' "${SHA:0:12}" "$SLOT" "${remote_sha:0:12}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "superseded=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Read pinned Tailscale client version
         id: tailscale
+        if: steps.freshness.outputs.superseded != 'true'
         env:
           TAILSCALE_VERSION_FILE: tailscale-version.txt
         run: |
@@ -72,6 +100,7 @@ jobs:
           }
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Join temporary CI tailnet node with workload identity
+        if: steps.freshness.outputs.superseded != 'true'
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
@@ -80,6 +109,7 @@ jobs:
           version: ${{ steps.tailscale.outputs.version }}
           log-mode: quiet
       - name: Verify private connectivity
+        if: steps.freshness.outputs.superseded != 'true'
         timeout-minutes: 2
         env:
           HOST: ${{ secrets.PREVIEW_VPS_HOST }}
@@ -122,7 +152,7 @@ jobs:
               time.sleep(2)
           PY
       - name: Verify restricted CI commands
-        if: inputs.operation == 'status'
+        if: inputs.operation == 'status' && steps.freshness.outputs.superseded != 'true'
         env:
           HOST: ${{ secrets.PREVIEW_VPS_HOST }}
         run: |
@@ -181,6 +211,7 @@ jobs:
           PY
           echo 'Restricted commands, accounts, interactive login, protected SFTP reads and forwarding verified.'
       - name: Run installed deployment entrypoint
+        if: steps.freshness.outputs.superseded != 'true'
         env:
           HOST: ${{ secrets.PREVIEW_VPS_HOST }}
           SLOT: ${{ inputs.preview }}
