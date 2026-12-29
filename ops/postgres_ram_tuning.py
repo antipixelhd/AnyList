@@ -243,17 +243,6 @@ def main(argv: list[str] | None = None) -> int:
         default="conf",
         help="Output format (default: conf).",
     )
-    parser.add_argument(
-        "--write-conf",
-        type=str,
-        default="",
-        help="Optional destination path to write rendered conf (requires --apply; otherwise dry-run only).",
-    )
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="Actually write --write-conf to disk. Without --apply, prints dry-run output only.",
-    )
     args = parser.parse_args(argv)
     if args.from_env:
         plan = plan_from_env(max_connections=args.max_connections, ssd=not args.hdd)
@@ -271,20 +260,6 @@ def main(argv: list[str] | None = None) -> int:
         rendered = plan.render_alter_system_sql()
     else:
         rendered = json.dumps({**asdict(plan), "verification_queries": list(verification_queries())}, indent=2) + "\n"
-
-    if args.write_conf:
-        from pathlib import Path
-
-        target = Path(args.write_conf)
-        if not args.apply:
-            sys.stdout.write(f"# DRY RUN: would write {target}\n{rendered}")
-            return 0
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(rendered, encoding="utf-8")
-        sys.stdout.write(f"Wrote PostgreSQL RAM tuning config to {target}. Restart PostgreSQL and verify:\n")
-        for query in verification_queries():
-            sys.stdout.write(f"  {query}\n")
-        return 0
 
     sys.stdout.write(rendered)
     return 0

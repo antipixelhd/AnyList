@@ -31,24 +31,16 @@ class PostgresRamTuningDeployTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tuning.plan_from_env({"POSTGRES_RAM_BUDGET_MB": "not-a-number"})
 
-    def test_plan_from_env_computes_6gb_plan_and_dry_run_does_not_write(self):
+    def test_plan_from_env_computes_6gb_plan_and_cli_is_read_only(self):
         tuning = _load_tuning()
         plan = tuning.plan_from_env({"POSTGRES_RAM_BUDGET_MB": "6144"})
         self.assertEqual(plan.shared_buffers_mb, 1536)
         self.assertEqual(plan.effective_cache_size_mb, 4608)
         self.assertEqual(plan.prewarm_budget_mb, 844)
+        self.assertGreaterEqual(len(tuning.verification_queries()), 4)
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            target = Path(tmpdir) / "99-anylist-ram.conf"
-            rc = tuning.main(["--budget-mb", "6144", "--write-conf", str(target)])
-            self.assertEqual(rc, 0)
-            self.assertFalse(target.exists())
-
-            rc = tuning.main(["--budget-mb", "6144", "--write-conf", str(target), "--apply"])
-            self.assertEqual(rc, 0)
-            self.assertTrue(target.exists())
-            content = target.read_text(encoding="utf-8")
-            self.assertIn("shared_buffers = 1536MB", content)
+        rc = tuning.main(["--budget-mb", "6144", "--format", "json"])
+        self.assertEqual(rc, 0)
 
     def test_preview_backend_template_wires_explicit_ram_budget(self):
         template = SERVICE_TEMPLATE.read_text(encoding="utf-8")
