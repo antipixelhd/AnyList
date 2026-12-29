@@ -40,8 +40,11 @@ jobs:
             echo "should_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          latest_sha=$(gh api "repos/${REPO}/commits/main" --jq '.sha')
-          if [[ "$latest_sha" == "$TARGET_SHA" ]]; then
+          latest_sha=$(gh api "repos/${REPO}/commits/main" --jq '.sha' 2>/dev/null || true)
+          if [[ ! "$latest_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Could not resolve latest main SHA; failing open and continuing build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$latest_sha" == "$TARGET_SHA" ]]; then
             echo "Commit ${TARGET_SHA:0:12} is latest on main."
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           else
