@@ -178,8 +178,17 @@ class Preview:
         binary = self.home / "bin/anylist-read-sidecar"
         stamp = self.state / "read-sidecar.sha"
         source_revision = self.git("rev-parse", "HEAD")
-        if not force and binary.is_file() and stamp.exists() and stamp.read_text().strip() == source_revision:
-            return False
+        if not force and binary.is_file() and stamp.exists():
+            built_sha = stamp.read_text().strip()
+            if built_sha == source_revision:
+                return False
+            if re.fullmatch(r"[0-9a-f]{40}", built_sha):
+                try:
+                    if not self.git("diff", "--name-only", built_sha, source_revision, "--", "read-sidecar"):
+                        stamp.write_text(source_revision + "\n")
+                        return False
+                except Exception:
+                    pass
         if not self.sidecar_enabled():
             return False
         self.app(["cargo", "build", "--release", "--manifest-path", str(manifest)], directory=".")
