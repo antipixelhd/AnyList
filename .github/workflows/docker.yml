@@ -16,14 +16,49 @@ on:
       - '.github/workflows/docker.yml'
   workflow_dispatch:
 
-concurrency:
-  group: anylist-production
-  cancel-in-progress: false
-
 jobs:
+  check-latest:
+    name: Check latest main commit
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.latest.outputs.should_build }}
+    steps:
+      - name: Verify commit is still HEAD of main
+        id: latest
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          latest_sha=$(gh api "repos/${REPO}/commits/main" --jq '.sha' 2>/dev/null || true)
+          if [[ ! "$latest_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Could not resolve latest main SHA; failing open and continuing build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$latest_sha" == "$TARGET_SHA" ]]; then
+            echo "Commit ${TARGET_SHA:0:12} is latest on main."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping superseded commit ${TARGET_SHA:0:12} (main is now at ${latest_sha:0:12})."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build ${{ matrix.arch }} image
-    if: github.ref == 'refs/heads/main'
+    needs: check-latest
+    if: github.ref == 'refs/heads/main' && needs.check-latest.outputs.should_build == 'true'
+    concurrency:
+      group: anylist-production-build-${{ matrix.arch }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -78,6 +113,9 @@ jobs:
   merge:
     name: Merge multi-arch manifest
     needs: build
+    concurrency:
+      group: anylist-production-merge
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -107,6 +145,9 @@ jobs:
   deploy:
     name: Update VPS with automatic rollback
     needs: merge
+    concurrency:
+      group: anylist-production-deploy
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
