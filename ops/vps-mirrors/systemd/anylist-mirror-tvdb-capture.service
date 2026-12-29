@@ -14,7 +14,8 @@ UMask=0077
 Nice=15
 IOSchedulingClass=idle
 Slice=anylist-mirrors.slice
-MemoryMax=768M
+MemoryHigh=512M
+MemoryMax=1G
 CPUQuota=50%
 TimeoutStartSec=350s
 

@@ -22,6 +22,7 @@ class VpsMirrorSystemdBudgetTests(unittest.TestCase):
                 self.assertIn("Nice=15", content)
                 self.assertIn("IOSchedulingClass=idle", content)
                 self.assertIn("CPUQuota=", content)
+                self.assertIn("MemoryHigh=", content)
                 self.assertIn("MemoryMax=", content)
 
     def test_all_persistent_mirror_timers_have_randomized_delay(self):
