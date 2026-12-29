@@ -477,6 +477,7 @@ async def scheduler():
     service=GameIMDbPersonEnrichment(AsyncSessionLocal,page_budget=1)
     waiter=TopicWaiter(snapshot_topic('imdb', JOB), snapshot_topic('imdb', IDENTITY_JOB))
     next_backfill=0
+    drained=0
     try:
         while True:
             waiter.clear()
@@ -485,9 +486,19 @@ async def scheduler():
                 if monotonic()>=next_backfill:
                     async with AsyncSessionLocal() as db:found=await backfill(db)
                     next_backfill=monotonic()+(60 if found else 3600)
-                if await service.tick():delay=0
+                if await service.tick():
+                    drained+=1
+                    if drained>=8:
+                        drained=0
+                        await asyncio.sleep(0.5)
+                    else:
+                        await asyncio.sleep(0.05)
+                    continue
+                drained=0
             except asyncio.CancelledError:raise
-            except Exception:delay=30
+            except Exception:
+                drained=0
+                delay=30
             if delay:
                 await waiter.wait(delay)
     finally:

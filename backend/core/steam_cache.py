@@ -1,5 +1,6 @@
 """Public app evidence and viewer-scoped progress have separate durable stores."""
 import asyncio
+import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -68,9 +69,22 @@ def progress_view(row, minutes, stamp):
         **({'achievement_checked_at': row.fetched_at.isoformat()} if row.fetched_at else {})}
 
 
+STAGGER_WINDOW_SECONDS = 6 * 3600
+
+
+def refresh_interval_for(user_id, app_id):
+    """Spread passive 24h achievement sweeps deterministically across a 6h window."""
+    if user_id is None or app_id is None:
+        return timedelta(days=1)
+    digest = hashlib.sha256(f'{user_id}:{app_id}'.encode('utf-8')).digest()
+    offset_seconds = int.from_bytes(digest[:4], 'big') % STAGGER_WINDOW_SECONDS
+    return timedelta(days=1, seconds=offset_seconds)
+
+
 def progress_due(row, game, stamp, total=None):
+    interval = refresh_interval_for(getattr(row, 'user_id', None), getattr(row, 'app_id', None))
     return not (row.retry_at and row.retry_at > stamp or row.lease_until and row.lease_until > stamp) and (
-        not row.fetched_at or row.fetched_at <= stamp - timedelta(days=1) or row.observed_playtime != game['playtime_minutes']
+        not row.fetched_at or row.fetched_at <= stamp - interval or row.observed_playtime != game['playtime_minutes']
         or game.get('last_played') is not None and game['last_played'] != row.observed_last_played
         or total is not None and row.achievement_total != total)
 
