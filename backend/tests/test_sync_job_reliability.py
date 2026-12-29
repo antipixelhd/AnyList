@@ -17,7 +17,7 @@ class ShortErrorTests(unittest.TestCase):
     def test_long_message_fits_the_column(self) -> None:
         text = short_error(RuntimeError("x" * 50_000))
         self.assertEqual(len(text), MAX_ERROR_MESSAGE)
-        self.assertTrue(text.endswith("â€¦"))
+        self.assertTrue(text.endswith("\u2026"))
 
     def test_message_exactly_at_the_limit_is_unchanged(self) -> None:
         self.assertEqual(short_error("y" * MAX_ERROR_MESSAGE), "y" * MAX_ERROR_MESSAGE)
