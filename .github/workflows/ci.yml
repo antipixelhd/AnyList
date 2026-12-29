@@ -38,6 +38,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/workflows/ci.yml
+            scripts/ci_path_filter.py
           sparse-checkout-cone-mode: false
       - name: Classify changed files
         id: filter
@@ -65,22 +66,12 @@ jobs:
             fi
           fi
           printf '%s\n' "$changed"
-          has_path() {
-            local path
-            while IFS= read -r path; do
-              [[ "$path" == '*' || "$path" == "$1" || "$path" == "$1"/* ]] && return 0
-            done <<< "$changed"
-            return 1
-          }
-          if has_path backend || has_path scripts/backend_ci.py || has_path scripts/backend_ci_timings.json || has_path .github/workflows/ci.yml; then backend=true; else backend=false; fi
-          if has_path frontend || has_path .github/workflows/ci.yml; then frontend=true; else frontend=false; fi
-          if has_path backend || has_path scripts/run_media_provider_matrix.py || has_path .github/workflows/ci.yml; then media=true; else media=false; fi
-          if [[ "$changed" == '*' ]]; then backend=true; media=true; frontend=true; fi
-          {
-            echo "backend=$backend"
-            echo "media=$media"
-            echo "frontend=$frontend"
-          } >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT_NAME" == "push" && ( "${GITHUB_REF:-}" == "refs/heads/main" || "${GITHUB_REF:-}" == "refs/heads/beta" ) ]]; then
+            # Always keep full media-provider matrix coverage on direct main/beta pushes.
+            printf '%s\n' "$changed" | python3 scripts/ci_path_filter.py --force-media | tee -a "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "$changed" | python3 scripts/ci_path_filter.py | tee -a "$GITHUB_OUTPUT"
+          fi
 
   media-provider-matrix:
     name: media provider matrix (${{ matrix.shard }})
