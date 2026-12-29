@@ -25,8 +25,6 @@ class SimklRatingValueTests(unittest.TestCase):
         item = {"user_rating": 8, "status": "completed", "movie": {"title": "Fight Club"}}
         self.assertEqual(simkl_sync._simkl_rating_value(item), 8.0)
 
-
-
     def test_generic_rating_key_is_ignored(self):
         """The bug itself: a stray "rating" key (used by Simkl's other,
         single-item rate endpoints) must not be mistaken for user_rating."""

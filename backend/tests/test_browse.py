@@ -163,7 +163,6 @@ class FilterTests(unittest.TestCase):
         self.assertEqual(result['theatrical_release_dates'],['2020-01-01','2099-01-01'])
 
 
-
     def test_newest_sorts_released_titles_without_a_season_boundary(self):
         for today in [date(2024, 2, 29), date(2026, 12, 31)]:
             values = section_specs(today)[1][1]
@@ -1445,7 +1444,6 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                 broad=await self.client.get('/tracking/browse',params={'q':'Public search match','unfiltered':'true'})
                 self.assertEqual([row['id'] for row in broad.json()['results']],[self.movies[2].id])
 
-
     async def test_search_runtime_and_categories_are_bypassed_only_by_show_all(self):
         from routers.profile import update_profile
         from schemas import UserProfileUpdate
@@ -1494,7 +1492,6 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.json()['results'],[])
         self.assertEqual(search.await_count, 1)  # One raw search feeds both return policies.
         self.assertEqual(metadata.await_count,2)
-
 
     async def test_upcoming_requires_local_release_evidence_instead_of_attention(self):
         from core.show_metadata import apply_show_metadata

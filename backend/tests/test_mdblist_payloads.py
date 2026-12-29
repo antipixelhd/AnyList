@@ -191,7 +191,6 @@ class MDBListPayloadTests(unittest.TestCase):
 
 
 
-
     def test_merge_show_entries_combines_show_rating_with_season_removal(self) -> None:
         """A show-level rating and a season removal for the same show must
         merge into one object rather than clobbering each other."""

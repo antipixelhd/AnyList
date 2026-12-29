@@ -104,8 +104,6 @@ class RatingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["movies"][0]["rating"], 8)
         self.assertEqual(out["movies"][0]["movie"]["ids"]["tmdb"], 100)
 
-
-
     async def test_episode_rating(self) -> None:
         rating = SimpleNamespace(rated_at=datetime(2026, 1, 1), rating=9.0, season_number=None)
         db = _FakeSession([[(rating, _episode_media())], [_show()]])

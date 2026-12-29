@@ -19,7 +19,6 @@ class PeopleHelperTests(unittest.TestCase):
         raw = [{"id": 1, "name": "A"}, {"id": 1, "name": "A"}, {"id": 2, "name": "B"}]
         self.assertEqual(_people(raw), [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}])
 
-
     def test_jobs_filter_keeps_only_matching_crew(self):
         raw = [
             {"id": 1, "name": "Director", "job": "Director"},
@@ -33,7 +32,6 @@ class PeopleHelperTests(unittest.TestCase):
         self.assertEqual(len(_people(raw, limit=10)), 10)
 
 
-
 class NetworksHelperTests(unittest.TestCase):
     """_networks() reduces a TMDB show's networks list to unique {id, name,
     logo_path} entries, keeping logo_path as a raw TMDB path fragment (the
@@ -43,12 +41,9 @@ class NetworksHelperTests(unittest.TestCase):
         raw = [{"id": 1, "name": "Fox", "logo_path": "/fox.png"}, {"id": 1, "name": "Fox", "logo_path": "/fox.png"}]
         self.assertEqual(_networks(raw), [{"id": 1, "name": "Fox", "logo_path": "/fox.png"}])
 
-
     def test_missing_logo_path_is_none(self):
         raw = [{"id": 1, "name": "Fox"}]
         self.assertIsNone(_networks(raw)[0]["logo_path"])
-
-
 
 
 class _AllResult:

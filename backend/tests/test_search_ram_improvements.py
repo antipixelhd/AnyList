@@ -44,9 +44,6 @@ class TestSearchRamImprovements(unittest.IsolatedAsyncioTestCase):
         missing_search.assert_not_awaited()
         self.assertEqual(db.scalars.await_count, 2)
 
-
-
-
     async def test_local_igdb_discovery_skips_remote_slots(self):
         from core import game_discovery
 

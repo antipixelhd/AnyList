@@ -172,7 +172,6 @@ class TestWarmerHelpers(unittest.TestCase):
         self.assertGreater(tracker.size(), 0)
 
 
-
 class TestPushInvalidationAndCoalescer(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self._orig_budget = ram_budget.budget_manager.budget_mb

@@ -64,7 +64,6 @@ class AttachEpisodeOrderFieldsTests(unittest.TestCase):
         self.assertNotIn("show_episode_order", item)
         self.assertNotIn("display_season_number", item)
 
-
     def test_season_list_item_picks_lowest_episode_numbers_display_season(self) -> None:
         item = {"type": "series", "tmdb_id": 100, "season_number": 4}
         media_presentation._attach_episode_order_fields(item, {100: "tvdb:dvd"}, {
@@ -96,8 +95,6 @@ class ResolveAddOverridesTests(unittest.TestCase):
     def test_non_admin_overrides_are_ignored(self) -> None:
         overrides = RequestOverrides(root_folder="/movies-4k")
         self.assertIsNone(_resolve_add_overrides(overrides, False))
-
-
 
 
 class _FakeExecResult:

@@ -66,7 +66,6 @@ class HttpCacheMiddlewareTests(unittest.IsolatedAsyncioTestCase):
             r_stream = await client.get("/tracking/stream-test?stream=true")
             self.assertIsNone(r_stream.headers.get("etag"))
 
-
     def test_etag_matching_rfc9110_weak_comparison(self):
         tag = weak_etag_for_bytes(b'{"hello":"world"}')
         self.assertTrue(etag_matches(tag, tag))

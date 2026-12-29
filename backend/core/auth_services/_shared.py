@@ -65,7 +65,7 @@ from schemas_statistics import MediaScope, OverviewResponse, ScreenStatsSection
 from dependencies import get_current_user, invalid_session, strict_session_claims, _work_user, DEVICE_TOKEN_TYPE, oauth2_scheme
 from fastapi import File, UploadFile
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger('routers.auth')
 
 
 

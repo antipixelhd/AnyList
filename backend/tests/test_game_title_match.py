@@ -89,7 +89,6 @@ class TitleDecisionTests(unittest.TestCase):
         self.assertNotEqual(spelling('Example: Remastered'), spelling('Example'))
         self.assertNotEqual(spelling('Example+'),spelling('Example'))
 
-
     def test_title_format_rules_generalize_and_preserve_semantic_differences(self):
         for one,two in [('ClueFinders & Friends','Clue Finders and Friends'),('The Outpost: The Return','Outpost: Return'),
                         ('Star-Fall: Episode IV','Starfall: Episode 4'),('Stories: Part Two','Stories: Part 2'),

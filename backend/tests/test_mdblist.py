@@ -200,7 +200,6 @@ class MDBListClientTests(unittest.IsolatedAsyncioTestCase):
             result["not_found_items"],
         )
 
-
     async def test_push_watched_chunks_large_show_list_within_mdblist_limit(self) -> None:
         # End-to-end with the real (unpatched) PUSH_BATCH_SIZE: a watched-list
         # of 450 shows must be split into batches MDBList would actually accept.
@@ -386,7 +385,6 @@ class MDBListListFanoutTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MDBListNormalizationTests(unittest.IsolatedAsyncioTestCase):
-
     async def test_show_imdb_id_resolves_to_tmdb_once(self) -> None:
         find = AsyncMock(return_value={"tv_results": [{"id": 1396}]})
         cache: dict[tuple[str, str], int | None] = {}
@@ -406,7 +404,6 @@ class MDBListNormalizationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual((first, second), (1396, 1396))
         find.assert_awaited_once_with("tt0903747", "imdb_id", api_key="tmdb-token")
-
 
 
 
@@ -597,18 +594,6 @@ class ImportWatchedSkipsShowRollupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["watched"], 2)
         self.assertEqual(stats["skipped"], 1)
         self.assertEqual(changed, {1, 2})
-
-
-class DescribeNotFoundTests(unittest.TestCase):
-    """#340: the push job logs which items MDBList rejected, defensively
-    against MDBList's echo shape."""
-
-
-
-
-
-
-
 
 
 

@@ -38,7 +38,6 @@ class RedactQuerySecretsFilterTests(unittest.TestCase):
             "/history?API_KEY=REDACTED&Token=REDACTED",
         )
 
-
     def test_redacts_secret_alongside_non_secret_params(self) -> None:
         self.assertEqual(
             _filtered_path("/history?type=movie&api_key=SECRET123&page=2"),

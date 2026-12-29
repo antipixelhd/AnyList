@@ -78,7 +78,6 @@ class PublicBetaTests(unittest.TestCase):
         self.assertEqual(gate.configured_mode(), 'ON')
         self.assertEqual(self.config.stat().st_ino, inode)
 
-
     @unittest.skipUnless(sys.platform == 'linux', 'Installed controller uses Linux file locks')
     def test_isolated_controller_loads_only_the_installed_public_gate(self):
         trusted = Path(self.folder.name) / 'installed'

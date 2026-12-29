@@ -260,7 +260,6 @@ class PlexPinEndpointTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PlexConnectionSchemaTests(unittest.TestCase):
-
     def test_response_schema_omits_account_token(self):
         self.assertNotIn("plex_auth_token", schemas.MediaServerConnectionResponse.model_fields)
 

@@ -90,7 +90,7 @@ class EpisodeOrderMappingTests(unittest.IsolatedAsyncioTestCase):
                     "id": 5876035,
                     "season_number": 1,
                     "episode_number": 14,
-                    "name": "Ã‰veil",
+                    "name": "Éveil",
                     "air_date": "2025-01-11",
                 },
             ]
@@ -319,7 +319,7 @@ class EpisodeOrderMappingTests(unittest.IsolatedAsyncioTestCase):
                 ],
                 "overviewTranslations": [
                     {"language": "eng", "overview": "English overview"},
-                    {"language": "fra", "overview": "RÃ©sumÃ© franÃ§ais"},
+                    {"language": "fra", "overview": "Résumé français"},
                 ],
             },
         }
@@ -362,7 +362,7 @@ class EpisodeOrderMappingTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(seasons[0]["name"], "Arise from the Shadow")
-        self.assertEqual(seasons[0]["overview"], "RÃ©sumÃ© franÃ§ais")
+        self.assertEqual(seasons[0]["overview"], "Résumé français")
         self.assertEqual(seasons[0]["tmdb_rating"], 8.7)
         self.assertEqual(seasons[0]["episode_count"], 13)
 
@@ -416,12 +416,12 @@ class EpisodeOrderMappingTests(unittest.IsolatedAsyncioTestCase):
                     _ScalarOneResult(show),                             # show_result
                     _ExistingResult([mapping]),                         # mapping_result
                     _ExistingResult([mapped_episode, unmapped_episode]),  # ep_result
-                    _ScalarOneResult(None),                             # get_active_rewatch â€” none active
-                    _ExistingResult([(201,), (202,)]),                  # watched_q â€” both watched
-                    _ExistingResult([(201,)]),                          # collected_q â€” only 201 collected
+                    _ScalarOneResult(None),                             # get_active_rewatch — none active
+                    _ExistingResult([(201,), (202,)]),                  # watched_q — both watched
+                    _ExistingResult([(201,)]),                          # collected_q — only 201 collected
                     _ExistingResult([]),                                # episode_ratings_q
                     _ScalarOneResult(None),                             # show_media_result
-                    _ExistingResult([]),                                # user_lists_q â€” no lists for this user
+                    _ExistingResult([]),                                # user_lists_q — no lists for this user
                 ]
             ),
         )
@@ -878,7 +878,6 @@ class BatchedLookupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result[100].episode_order, "tvdb")
         self.assertEqual(result[200].episode_order, "tmdb")
 
-
     async def test_get_tmdb_to_tvdb_positions_keys_by_series_season_episode(self) -> None:
         rows = [
             EpisodeOrderMapping(
@@ -902,7 +901,6 @@ class BatchedLookupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((mapping.tvdb_season_number, mapping.tvdb_episode_number), (3, 8))
 
 
-
 import os
 
 os.environ.setdefault("SECRET_KEY", "test-secret")
@@ -920,11 +918,6 @@ from core import tmdb as _tmdb, tvdb as _tvdb
 @_compiles(_JSONB, "sqlite")
 def _jsonb_as_json_on_sqlite(type_, compiler, **kw):  # pragma: no cover - dialect shim
     return "JSON"
-
-
-class OrderKeyHelpersTests(unittest.TestCase):
-    pass
-
 
 
 
@@ -1026,7 +1019,6 @@ class BuildOrderPositionsTests(_PositionsDB):
                 out = await _eo.build_order_positions(db, 7, "tmdb:group:a", tmdb_api_key="k")
         self.assertTrue(out.get("cached"))
         self.assertEqual(mock.await_count, 1)
-
 
     async def test_tvdb_order_does_not_claim_a_tvdb_id_another_show_holds(self) -> None:
         # Regression: "Locked Up: The Oasis" (TMDB) and its TVDB-only twin

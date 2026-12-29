@@ -197,6 +197,5 @@ class AdminCreateUserTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(same_name.status_code, 400)
 
 
-
 if __name__ == "__main__":
     unittest.main()

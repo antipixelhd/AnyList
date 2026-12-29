@@ -38,12 +38,6 @@ from routers.profile import router as profile_router
 from routers.ratings import router as ratings_router
 
 
-class ProfileBioSchemaTests(unittest.TestCase):
-    pass
-
-
-
-
 
 class InitialImportRatingGraceTests(unittest.TestCase):
     def test_only_completed_initial_imports_within_seven_days_are_quiet(self):
@@ -413,7 +407,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats['sent'],1)
         deliver.assert_awaited_once()
         payload=deliver.await_args.args[2]
-        self.assertEqual(payload['url'],f'/title/{self.movie.id}\u00b7rate=1')
+        self.assertEqual(payload['url'],f'/title/{self.movie.id}?rate=1')
         self.assertEqual(payload['icon'],'https://image.tmdb.org/t/p/w500/fixture-poster.jpg')
 
     async def test_zero_clears_score_and_activity_groups(self):
@@ -1750,7 +1744,6 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry.finish_date, date(2026, 9, 18))
         self.assertEqual(entry.progress, 1)
 
-
     async def test_release_preferences_default_and_patch(self):
         initial=await self.client.get('/tracking/preferences')
         self.assertEqual(initial.status_code,200,initial.text)
@@ -2310,7 +2303,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         duplicate_call.assert_not_awaited()
         grouped=(await self.client.get('/tracking/recent-events')).json()['outbound']
         self.assertEqual(len(grouped),1)
-        self.assertEqual([row['connection'] for row in grouped[0]['deliveries']],['Nuvio Â· Library'])
+        self.assertEqual([row['connection'] for row in grouped[0]['deliveries']],['Nuvio · Library'])
 
         with patch.object(nuvio,'merge_library',AsyncMock()) as nuvio_merge:
             retried=await self.client.post(f'/tracking/library/{self.movie.id}/retry')
@@ -2437,7 +2430,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_public_people_search_and_one_way_follow(self):
         profile=(await self.db.execute(select(UserProfileData).where(UserProfileData.user_id==self.friend.id))).scalar_one()
         profile.privacy_level=PrivacyLevel.public;profile.display_name='Public Friend';profile.avatar_path='friend.png';await self.db.commit()
-        legacy_search=await self.client.get('/tracking/people-search\u00b7q=Public')
+        legacy_search=await self.client.get('/tracking/people-search?q=Public')
         self.assertEqual(legacy_search.json()['results'],[])
         search=await self.client.get('/tracking/people-search',params={'q':self.friend.username})
         self.assertEqual(search.status_code,200,search.text)
@@ -2797,7 +2790,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
                           season_number=3, episode_number=4, release_date=next_day.isoformat()))
         await self.db.commit()
 
-        response = await self.client.get(f'/tracking/title/{self.show.id}\u00b7episodes=false')
+        response = await self.client.get(f'/tracking/title/{self.show.id}?episodes=false')
         self.assertEqual(response.status_code, 200, response.text)
         result = response.json()
         self.assertFalse(result['episodes_loaded'])
@@ -2816,7 +2809,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         await self.db.commit()
         denied=await self.client.delete(f'/tracking/entry/{self.movie.id}')
         self.assertEqual(denied.status_code,409)
-        res=await self.client.delete(f'/tracking/entry/{self.movie.id}\u00b7confirmed=true')
+        res=await self.client.delete(f'/tracking/entry/{self.movie.id}?confirmed=true')
         self.assertEqual(res.status_code,200,res.text)
         self.assertTrue(res.json()['library_preserved'])
         for model in (TrackedEntry,Rating,WatchEvent,TrackingActivity):
@@ -2835,7 +2828,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         self.db.add_all([disabled,enabled]);await self.db.commit()
         await self.save(self.movie,status='completed')
 
-        result=await self.client.delete(f'/tracking/entry/{self.movie.id}\u00b7confirmed=true')
+        result=await self.client.delete(f'/tracking/entry/{self.movie.id}?confirmed=true')
         self.assertEqual(result.status_code,200,result.text)
         marker=(await self.db.execute(select(TrackingDeletion).where(
             TrackingDeletion.user_id==self.owner.id,TrackingDeletion.media_id==self.movie.id))).scalar_one()
@@ -2858,7 +2851,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         entry=(await self.db.execute(select(TrackedEntry).where(TrackedEntry.user_id==self.owner.id))).scalar_one()
         self.assertEqual(entry.status,'completed')
         self.assertIsNone(entry.start_date);self.assertEqual(entry.finish_date, datetime.now(timezone.utc).date())
-        await self.client.delete(f'/tracking/entry/{self.movie.id}\u00b7confirmed=true')
+        await self.client.delete(f'/tracking/entry/{self.movie.id}?confirmed=true')
         self.db.add(WatchEvent(user_id=self.owner.id,media_id=self.movie.id,completed=True))
         await self.db.commit()
         res=await self.client.post('/tracking/import-history')
@@ -4565,7 +4558,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         baseline=StreamBaseline(user_id=self.owner.id,connection_id=conn.id,approved=True,
             snapshot={'mappings':{'tt-delete':self.movie.tmdb_id},'library':['tt-delete']})
         self.db.add(baseline);await self.db.commit()
-        result=await self.client.delete(f'/tracking/entry/{self.movie.id}\u00b7confirmed=true')
+        result=await self.client.delete(f'/tracking/entry/{self.movie.id}?confirmed=true')
         self.assertEqual(result.status_code,200,result.text)
         marker=(await self.db.execute(select(TrackingDeletion).where(TrackingDeletion.user_id==self.owner.id))).scalar_one()
         action=(await self.db.execute(select(StreamAction).where(StreamAction.user_id==self.owner.id))).scalar_one()
@@ -4699,7 +4692,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         await self.db.commit()
         await self.save(self.movie,status='completed',manual_score=8)
 
-        result=await self.client.delete(f'/tracking/entry/{self.movie.id}\u00b7confirmed=true')
+        result=await self.client.delete(f'/tracking/entry/{self.movie.id}?confirmed=true')
         self.assertEqual(result.status_code,200,result.text)
         action=(await self.db.execute(select(CloudAction).where(
             CloudAction.user_id==self.owner.id))).scalar_one()
@@ -5525,7 +5518,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         review = response.json()['results'][0]
         context = review['payload']['episode_context']
         self.assertEqual(context['series_title'], show.title)
-        self.assertEqual(context['href'], f'/title/{self.show.id}\u00b7tab=seasons')
+        self.assertEqual(context['href'], f'/title/{self.show.id}?tab=seasons')
         removal = review['payload']['watch_removal']
         self.assertEqual(removal['providers'], ['nuvio'])
         self.assertEqual([item['number'] for item in removal['episodes']], [1, 2])

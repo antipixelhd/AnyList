@@ -44,7 +44,6 @@ class _Result:
 
 
 class ArvioClientTests(unittest.IsolatedAsyncioTestCase):
-
     async def test_sign_in_and_parse_session(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             self.assertTrue(request.url.path.endswith("/auth-login"))

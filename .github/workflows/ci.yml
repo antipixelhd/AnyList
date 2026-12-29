@@ -128,7 +128,7 @@ jobs:
           --health-interval 1s
           --health-timeout 2s
           --health-retries 20
-          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=512m
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=2g
     env:
       SECRET_KEY: test-only-secret
       DATABASE_URL: postgresql+asyncpg://anylist:test-only-password@127.0.0.1:5432/anylist_test

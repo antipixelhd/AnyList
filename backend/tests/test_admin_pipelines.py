@@ -61,3 +61,4 @@ class AdminPipelinesTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("pipelines", names)
         self.assertIn("database_maintenance", names)
         self.assertEqual(result["status"], "critical")
+

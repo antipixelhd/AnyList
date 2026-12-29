@@ -5,7 +5,6 @@ from core.steam_sync import changed_progress_apps
 
 
 class SteamPassiveScenarioTests(unittest.TestCase):
-
     def test_150_game_fifteen_minute_poll_only_marks_the_changed_game(self):
         library = [
             {'app_id': str(app), 'playtime_minutes': 100, 'last_played': 1}

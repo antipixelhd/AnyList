@@ -1218,7 +1218,6 @@ class TraktCollectionPushTests(_ApprovedCloudPushMixin, unittest.IsolatedAsyncio
 
 
 class TraktSourceAdapterTests(unittest.IsolatedAsyncioTestCase):
-
     async def test_export_source_serves_parsed_data_without_network(self) -> None:
         data = TraktExportData(
             history_movies=[{"movie": "a"}],

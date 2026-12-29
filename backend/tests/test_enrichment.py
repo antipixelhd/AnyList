@@ -365,7 +365,6 @@ class EnrichEpisodeFromTvdbTitleFallbackTests(unittest.IsolatedAsyncioTestCase):
         await enrich_episode_from_tvdb(media, tvdb_data)
         self.assertEqual(media.title, "Old Title")
 
-
     async def test_missing_name_and_episode_number_falls_back_to_generic_title(self) -> None:
         # Degenerate case: no name from TVDB, and no episode number anywhere
         # (neither the payload nor the media row) to build "Episode N" from.

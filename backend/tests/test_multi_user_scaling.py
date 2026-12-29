@@ -35,7 +35,6 @@ _spec.loader.exec_module(postgres_ram_tuning)
 
 
 class TestCompiledCodecs(unittest.TestCase):
-
     def test_ttl_cache_uses_fast_zstd_codec(self):
         cache = tmdb._TTLCache(maxsize=16, compressed_json=True, max_bytes=1024 * 1024)
         big = {"rows": [{"id": i, "title": f"Example Movie {i}"} for i in range(60)]}

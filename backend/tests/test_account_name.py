@@ -88,3 +88,4 @@ class AccountNameTests(unittest.IsolatedAsyncioTestCase):
         self.app.dependency_overrides.pop(get_current_user)
         response = await self.client.patch('/profile/me/account-name', json={'username': 'new-name'})
         self.assertEqual(response.status_code, 401)
+

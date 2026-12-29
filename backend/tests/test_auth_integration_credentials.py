@@ -83,7 +83,6 @@ class IntegrationCredentialRequestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["cache-control"], "no-store")
         validate_api_key.assert_awaited_once_with("tmdb-secret")
 
-
     async def test_tvdb_uses_json_body_and_disables_response_caching(self) -> None:
         app = _test_app()
         transport = httpx.ASGITransport(app=app)

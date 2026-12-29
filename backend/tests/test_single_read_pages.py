@@ -83,16 +83,6 @@ class PushInvalidationReadModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(unchanged_db.execute.await_args_list[0].args[0], read_models._PUBLISH)
 
 
-class SingleReadCompilationTests(unittest.TestCase):
-    pass
-
-
-
-
-
-
-
-
 
 class MediaAnimeAndOverlayTests(unittest.TestCase):
     def test_media_sync_is_anime_matches_projection_rules(self):

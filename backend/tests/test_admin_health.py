@@ -32,3 +32,4 @@ class AdminHealthTests(unittest.TestCase):
             result = _safe_revision()
         self.assertEqual(result["source"], "app_version")
         self.assertEqual(len(result["value"]), 128)
+

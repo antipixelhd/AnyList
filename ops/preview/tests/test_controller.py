@@ -147,7 +147,6 @@ class ControllerTests(unittest.TestCase):
             else:
                 self.assertEqual(commands, [])
 
-
     def test_beta_incompatibility_and_migration_failure_fail_safely(self):
         for compatible in [False, True]:
             p = self.preview("beta")
