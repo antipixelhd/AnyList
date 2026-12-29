@@ -287,6 +287,9 @@ class StatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         if not (":55449/catalogue_test" in URL or "/anylist_test" in URL):
             raise RuntimeError("Refusing non-disposable statistics DB")
+        from core import read_model_ram
+        read_model_ram._doc_cache.clear()
+        read_model_ram._stats_cache.clear()
         self.schema = "statistics_test_" + uuid.uuid4().hex
         self.admin = create_async_engine(URL)
         async with self.admin.begin() as conn:
