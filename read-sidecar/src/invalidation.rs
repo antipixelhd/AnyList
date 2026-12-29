@@ -14,6 +14,7 @@ pub enum Invalidation {
     },
     Auth(i64),
     Grant(i64),
+    User(i64),
 }
 
 pub fn parse_payload(payload: &str) -> Vec<Invalidation> {
@@ -27,6 +28,7 @@ pub fn parse_payload(payload: &str) -> Vec<Invalidation> {
             match p.as_slice() {
                 ["auth", id] => id.parse().ok().map(Invalidation::Auth),
                 ["grant", id] => id.parse().ok().map(Invalidation::Grant),
+                ["user", id] => id.parse().ok().map(Invalidation::User),
                 [namespace, identity, variant, version] => {
                     version
                         .parse()
@@ -60,8 +62,14 @@ pub async fn apply(cache: &Arc<Mutex<RamCache>>, auth_cache: &AuthCache, payload
                 removed += c.entries();
                 c.clear();
             }
-            Invalidation::Auth(id) => removed += c.remove(&CacheKey::auth(id)) as usize,
+            Invalidation::Auth(id) => {
+                removed += c.remove(&CacheKey::auth(id)) as usize;
+                removed += c.remove_prefix(&format!("user:{id}|"));
+            }
             Invalidation::Grant(id) => removed += c.remove(&CacheKey::grant(id)) as usize,
+            Invalidation::User(id) => {
+                removed += c.remove_prefix(&format!("user:{id}|"));
+            }
             Invalidation::Document {
                 namespace,
                 identity,
@@ -76,20 +84,22 @@ pub async fn apply(cache: &Arc<Mutex<RamCache>>, auth_cache: &AuthCache, payload
                 )) as usize;
                 match namespace.as_str() {
                     "title_detail" | "movie_detail" | "series_detail" | "series_season" => {
-                        removed +=
-                            c.remove_prefix(&format!("/api/proxy/tracking/title/{identity}?"));
+                        let needle = format!("/api/proxy/tracking/title/{identity}?");
+                        removed += c.remove_matching(|k| k.contains(&needle));
                     }
                     "game_browse" | "game_detail" => {
-                        removed += c.remove_prefix("/api/proxy/tracking/games/browse?");
+                        removed +=
+                            c.remove_matching(|k| k.contains("/api/proxy/tracking/games/browse?"));
                     }
                     "browse_sections" | "browse_snapshot" => {
-                        removed += c.remove_prefix("/api/proxy/tracking/browse");
+                        removed += c.remove_matching(|k| k.contains("/api/proxy/tracking/browse"));
                     }
                     "contributor_details" => {
-                        removed += c.remove_prefix("/api/proxy/tracking/contributors/");
+                        removed +=
+                            c.remove_matching(|k| k.contains("/api/proxy/tracking/contributors/"));
                     }
                     _ => {
-                        removed += c.remove_prefix("/api/proxy/tracking/browse");
+                        removed += c.remove_matching(|k| k.contains("/api/proxy/tracking/browse"));
                     }
                 }
             }

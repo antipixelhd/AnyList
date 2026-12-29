@@ -44,7 +44,17 @@ use crate::{
     config::Config,
 };
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 const MAX_CACHEABLE_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+fn jittered_ttl(key: &str) -> std::time::Duration {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    let jitter_secs = hasher.finish() % 300;
+    std::time::Duration::from_secs(900 + jitter_secs)
+}
 
 fn is_hop_by_hop(name: &str) -> bool {
     matches!(
@@ -78,8 +88,19 @@ pub fn supported_cache_key(request: &Request<Body>) -> Option<String> {
                 && !key.contains('/')
         })
         .unwrap_or(false);
+    let is_profile_list = path
+        .strip_prefix("/api/proxy/tracking/profile/")
+        .map(|rest| {
+            let parts: Vec<&str> = rest.split('/').collect();
+            parts.len() == 3
+                && !parts[0].is_empty()
+                && matches!(parts[1], "movie" | "series" | "all")
+                && parts[2] == "list"
+        })
+        .unwrap_or(false);
     let supported = is_title
         || is_contrib
+        || is_profile_list
         || path == "/api/proxy/tracking/games/browse"
         || path == "/api/proxy/tracking/browse"
         || path == "/api/proxy/tracking/browse/sections";
@@ -135,6 +156,7 @@ pub async fn forward(
     state: Arc<AppState>,
     request: Request<Body>,
     cache_fill_key: Option<String>,
+    miss_label: &'static str,
 ) -> Response {
     let (parts, body) = request.into_parts();
     let base = if parts.uri.path().starts_with("/api/proxy/") {
@@ -253,10 +275,11 @@ pub async fn forward(
         if status == StatusCode::OK && is_json && !is_encoded {
             if let Ok(bytes) = upstream.bytes().await {
                 if !bytes.is_empty() && bytes.len() <= MAX_CACHEABLE_BODY_BYTES {
+                    let ttl = jittered_ttl(&key);
                     let _ = state.cache.lock().await.put_raw_json(
                         crate::cache::CacheKey(key),
                         &bytes,
-                        std::time::Duration::from_secs(120),
+                        ttl,
                     );
                 }
                 let mut response = Response::new(Body::from(bytes));
@@ -268,7 +291,7 @@ pub async fn forward(
                 }
                 response
                     .headers_mut()
-                    .insert("x-anylist-sidecar", HeaderValue::from_static("miss"));
+                    .insert("x-anylist-sidecar", HeaderValue::from_static(miss_label));
                 apply_security_headers(&mut response);
                 return response;
             }
@@ -332,7 +355,7 @@ mod tests {
             .uri("/other")
             .body(Body::empty())
             .unwrap();
-        let res = forward(state, req, None).await;
+        let res = forward(state, req, None, "miss").await;
         assert_eq!(res.status(), StatusCode::CREATED);
         assert_eq!(res.headers()["x-anylist-sidecar"], "fallback");
     }

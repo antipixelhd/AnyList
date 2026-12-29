@@ -99,10 +99,13 @@ impl RamCache {
         Ok(())
     }
     pub fn remove_prefix(&mut self, prefix: &str) -> usize {
+        self.remove_matching(|k| k.starts_with(prefix))
+    }
+    pub fn remove_matching<F: Fn(&str) -> bool>(&mut self, pred: F) -> usize {
         let keys: Vec<CacheKey> = self
             .entries
             .keys()
-            .filter(|k| k.0.starts_with(prefix))
+            .filter(|k| pred(&k.0))
             .cloned()
             .collect();
         let mut removed = 0;
