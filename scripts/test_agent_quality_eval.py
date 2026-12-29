@@ -72,6 +72,24 @@ class AgentQualityEvalTests(unittest.TestCase):
         self.assertTrue(all(item["present"] for item in inventory["inputs"].values()))
         self.assertGreaterEqual(inventory["inputs"]["skills_root"]["file_count"], 20)
 
+    def test_quality_skill_defines_receipt_sections(self):
+        skill = (ROOT / ".agents" / "skills" / "agent-quality" / "SKILL.md").read_text(encoding="utf-8")
+        for section in ("scope:", "steps:", "failures:", "resources:", "verification:", "handoff:"):
+            self.assertIn(section, skill)
+
+    def test_browser_skills_require_same_route_retry(self):
+        for relative in (".agents/skills/agent-browser/SKILL.md", ".agents/skills/frontend-verification/SKILL.md"):
+            text = (ROOT / relative).read_text(encoding="utf-8")
+            self.assertIn("same route", text)
+            self.assertIn("original error", text)
+
+    def test_runner_rejects_duplicate_trace_cases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            trace_path = Path(directory) / "duplicate.json"
+            trace_path.write_text(json.dumps({"runs": [{"case_id": "scope_guard"}, {"case_id": "scope_guard"}]}), encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                run(CASES, trace_path, None)
+
 
 if __name__ == "__main__":
     unittest.main()

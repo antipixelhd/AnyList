@@ -15,6 +15,11 @@ repair the documented install or session, and retry before declaring the route
 verified. Do not print cookies, storage, passwords, or tokens. Close sessions
 that the task started after evidence has been saved.
 
+When a navigation, locator, screenshot, or CDP command fails, keep the original
+error in the receipt and retry the same route and assertion after repairing the
+setup. A successful `open about:blank`, accessibility snapshot, or dry-run does
+not verify the requested page.
+
 Fast browser automation CLI for AI agents. Chrome/Chromium via CDP with accessibility-tree snapshots and compact `@eN` element refs.
 
 Install: `npm i -g agent-browser && agent-browser install`

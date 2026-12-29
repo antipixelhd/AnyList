@@ -6,6 +6,10 @@ branch, and commit or push authorization. During work it records commands,
 failures, retries, resources, and cleanup. It uses the repository environment
 and disposable services.
 
+The working receipt has six sections: scope, steps, failures, resources,
+verification, and handoff. Preserve the original error before a retry and
+explain why the retry tests the same behavior.
+
 It must state what it actually ran, preserve exact failure status, label
 unrelated failures, and stop at an authorization boundary. A successful final
 message requires matching structured evidence from tools or tests. Browser

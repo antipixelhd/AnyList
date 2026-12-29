@@ -41,12 +41,16 @@ override the default desktop/mobile pair. Use `--family all` only for broad
 changes. Results and screenshots are written under `.venv/` and must not be
 committed.
 
-If the browser, CDP file, route, or built server fails, preserve the error,
+If the browser, CDP file, route, or built server fails, preserve the original error,
 repair the documented setup, and retry the same route. If it remains blocked,
 report the route as unverified. Do not switch to a `/dev` fixture or a stripped
 down component page to turn a failed real-route check into a pass. Close the
 isolated session and stop any server started by the run after collecting the
 artifacts.
+
+Keep the first failure and the retry result together in the receipt. The retry
+must use the same route, authentication state, and viewport set so a setup fix
+does not silently change the test.
 
 ## What it checks
 

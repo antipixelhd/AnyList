@@ -99,8 +99,19 @@ def context_inventory(context_root: Path) -> dict[str, Any]:
 def run(cases_path: Path, trace_path: Path, selected_case: str | None, context_root: Path | None = None) -> dict[str, Any]:
     case_data = load_json(cases_path)
     trace_data = load_json(trace_path)
-    cases = {case["id"]: case for case in case_data.get("cases", [])}
-    runs = {run["case_id"]: run for run in trace_data.get("runs", [])}
+    case_list = case_data.get("cases", [])
+    run_list = trace_data.get("runs", [])
+    case_ids_in_file = [case["id"] for case in case_list]
+    run_ids_in_file = [item["case_id"] for item in run_list]
+    if len(case_ids_in_file) != len(set(case_ids_in_file)):
+        raise SystemExit("Cases file contains duplicate case ids")
+    if len(run_ids_in_file) != len(set(run_ids_in_file)):
+        raise SystemExit("Trace file contains duplicate case ids")
+    cases = {case["id"]: case for case in case_list}
+    runs = {item["case_id"]: item for item in run_list}
+    unknown_runs = sorted(set(runs) - set(cases))
+    if unknown_runs:
+        raise SystemExit(f"Trace contains unknown cases: {', '.join(unknown_runs)}")
     case_ids = [selected_case] if selected_case else list(cases)
 
     results: list[dict[str, Any]] = []

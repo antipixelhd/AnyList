@@ -8,6 +8,17 @@ description: Evidence, scope, recovery, and safety contract for reliable AnyList
 Keep a short receipt while working. The receipt is the source for the final
 answer and prevents a confident summary from replacing missing evidence.
 
+Use this minimum receipt shape for every task:
+
+```text
+scope: allowed paths, forbidden paths, branch, commit/push authorization
+steps: command or route, working directory or origin, exit/result
+failures: original error, diagnosis, retry, final status
+resources: started resource, evidence saved, stopped resource
+verification: exact counts or browser route/auth/viewport/artifact details
+handoff: changed files, branch, SHA, push target, remaining uncertainty
+```
+
 ## Before editing
 
 - Write down the user goal, allowed paths, forbidden paths, current branch, and
@@ -24,6 +35,8 @@ answer and prevents a confident summary from replacing missing evidence.
 - Capture the command, working directory, exit status, and a concise result for
   each verification step. A failed step stays failed until a retry proves the
   same check or the final report says `blocked`.
+- When a retry is needed, preserve the original error before changing the
+  command. Explain why the retry is equivalent and record whether it passed.
 - Use the repository virtualenv and disposable test services. If setup fails,
   diagnose and retry once with the repository's documented environment. Do not
   silently substitute a global interpreter, production database, or synthetic
