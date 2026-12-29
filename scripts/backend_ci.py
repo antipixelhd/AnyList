@@ -102,7 +102,7 @@ def _database_url_for_worker(url, name):
     if not url:
         return url
     from urllib.parse import urlsplit, urlunsplit
-    parts = urlsplit(url.replace('+asyncpg', ''))
+    parts = urlsplit(url)
     return urlunsplit((parts.scheme, parts.netloc, '/' + name, parts.query, parts.fragment))
 
 
