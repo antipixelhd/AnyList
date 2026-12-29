@@ -38,7 +38,7 @@ const screenshotsDir = path.resolve(values.get('--screenshots-dir') || '.venv/fr
 const origin = values.get('--origin') || process.env.ANYLIST_VERIFY_ORIGIN || '';
 const dryRun = has('--dry-run');
 const requestedConcurrency = values.get('--concurrency');
-const concurrency = requestedConcurrency === undefined ? 3 : Number(requestedConcurrency);
+const concurrency = requestedConcurrency === undefined ? 1 : Number(requestedConcurrency);
 if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error('--concurrency must be a positive integer.');
 
 function familyRoutes() {
