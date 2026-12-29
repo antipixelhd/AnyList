@@ -33,7 +33,7 @@ def document(native=113112, app='1145360'):
 @unittest.skipUnless(URL, 'Requires explicitly disposable PostgreSQL')
 class GameBridgeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        if not URL.endswith('/anylist_test'):
+        if '/anylist_test' not in URL:
             raise RuntimeError('Refusing non-disposable database')
         self.schema = 'game_bridge_' + uuid.uuid4().hex
         self.admin = create_async_engine(URL)
