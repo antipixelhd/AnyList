@@ -53,10 +53,9 @@ def block(enabled):
                  '    handle @beta_read_api {\n'
                  '        reverse_proxy unix//config/anylist-beta-read.sock unix//config/anylist-beta.sock {\n'
                  '            lb_policy first\n'
-                 '            health_uri /health\n'
-                 '            health_interval 2s\n'
-                 '            health_timeout 1s\n'
+                 '            lb_retries 1\n'
                  '            fail_duration 10s\n'
+                 '            max_fails 1\n'
                  '        }\n'
                  '    }\n'
                  '    reverse_proxy unix//config/anylist-beta.sock')

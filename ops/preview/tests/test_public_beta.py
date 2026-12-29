@@ -47,7 +47,8 @@ class PublicBetaTests(unittest.TestCase):
         rendered = gate.block(True)
         self.assertIn('@beta_read_api path /api/proxy/*', rendered)
         self.assertIn('reverse_proxy unix//config/anylist-beta-read.sock unix//config/anylist-beta.sock', rendered)
-        self.assertIn('health_uri /health', rendered)
+        self.assertIn('lb_policy first', rendered)
+        self.assertIn('fail_duration 10s', rendered)
 
     def test_missing_or_duplicate_managed_block_is_refused(self):
         for config in (self.production, gate.block(False) * 2, gate.BEGIN):
