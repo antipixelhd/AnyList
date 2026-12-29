@@ -49,7 +49,7 @@ use std::hash::{Hash, Hasher};
 
 const MAX_CACHEABLE_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-fn jittered_ttl(key: &str) -> std::time::Duration {
+pub fn jittered_ttl(key: &str) -> std::time::Duration {
     let mut hasher = DefaultHasher::new();
     key.hash(&mut hasher);
     let jitter_secs = hasher.finish() % 300;

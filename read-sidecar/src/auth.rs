@@ -151,9 +151,17 @@ pub fn requires_same_origin(
     !path.starts_with("/api/proxy/") || (has_session && !has_bearer)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionMeta {
+    pub session_version: i32,
+    pub can_access_games: bool,
+    pub default_discovery_prefs: bool,
+    pub has_streaming_library: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct AuthCache {
-    entries: Arc<RwLock<HashMap<i64, (Instant, i32)>>>,
+    entries: Arc<RwLock<HashMap<i64, (Instant, SessionMeta)>>>,
     pub healthy: Arc<RwLock<bool>>,
 }
 #[allow(dead_code)]
@@ -172,7 +180,7 @@ impl AuthCache {
         *self.healthy.write().await = true;
         self.clear().await;
     }
-    pub async fn get(&self, user: i64) -> Option<i32> {
+    pub async fn get(&self, user: i64) -> Option<SessionMeta> {
         if !*self.healthy.read().await {
             return None;
         };
@@ -180,14 +188,14 @@ impl AuthCache {
             .read()
             .await
             .get(&user)
-            .and_then(|(at, v)| (at.elapsed() < Duration::from_secs(300)).then_some(*v))
+            .and_then(|(at, v)| (at.elapsed() < Duration::from_secs(300)).then(|| v.clone()))
     }
-    pub async fn put(&self, user: i64, version: i32) {
+    pub async fn put(&self, user: i64, meta: SessionMeta) {
         if *self.healthy.read().await {
             self.entries
                 .write()
                 .await
-                .insert(user, (Instant::now(), version));
+                .insert(user, (Instant::now(), meta));
         }
     }
 }

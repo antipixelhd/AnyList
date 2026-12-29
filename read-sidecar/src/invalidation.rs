@@ -49,10 +49,14 @@ pub async fn apply(cache: &Arc<Mutex<RamCache>>, auth_cache: &AuthCache, payload
     let items = parse_payload(payload);
     let mut removed = 0;
     for item in &items {
-        if let Invalidation::Auth(id) = item {
-            auth_cache.remove(*id).await;
-        } else if matches!(item, Invalidation::All) {
-            auth_cache.clear().await;
+        match item {
+            Invalidation::Auth(id) | Invalidation::User(id) => {
+                auth_cache.remove(*id).await;
+            }
+            Invalidation::All => {
+                auth_cache.clear().await;
+            }
+            _ => {}
         }
     }
     let mut c = cache.lock().await;
@@ -98,9 +102,7 @@ pub async fn apply(cache: &Arc<Mutex<RamCache>>, auth_cache: &AuthCache, payload
                         removed +=
                             c.remove_matching(|k| k.contains("/api/proxy/tracking/contributors/"));
                     }
-                    _ => {
-                        removed += c.remove_matching(|k| k.contains("/api/proxy/tracking/browse"));
-                    }
+                    _ => {}
                 }
             }
         }

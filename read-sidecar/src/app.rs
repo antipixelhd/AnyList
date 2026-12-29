@@ -16,12 +16,11 @@ use std::time::Duration;
 use tokio::sync::{Mutex, Notify};
 use tracing::{info, warn};
 
-use crate::proxy;
 use crate::{
-    auth::{self, AuthCache, AuthKind},
+    auth::{self, AuthCache, AuthKind, SessionMeta},
     cache::{CacheKey, RamCache},
     config::Config,
-    invalidation,
+    invalidation, overlay, proxy,
 };
 
 pub struct AppState {
@@ -32,6 +31,7 @@ pub struct AppState {
     pub inflight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     pub listener_connected: Arc<AtomicBool>,
     pub fallbacks: AtomicU64,
+    pub overlay_hits: AtomicU64,
     pub auth_cache_hits: AtomicU64,
     pub auth_cache_misses: AtomicU64,
     pub client: reqwest::Client,
@@ -40,7 +40,7 @@ impl AppState {
     pub async fn new(config: Config) -> anyhow::Result<Self> {
         let pool = match config.database_url.as_deref() {
             Some(url) => PgPoolOptions::new()
-                .max_connections(8)
+                .max_connections(16)
                 .acquire_timeout(Duration::from_secs(2))
                 .connect_lazy(url)
                 .ok(),
@@ -54,6 +54,7 @@ impl AppState {
             inflight: Arc::new(Mutex::new(HashMap::new())),
             listener_connected: Arc::new(AtomicBool::new(false)),
             fallbacks: AtomicU64::new(0),
+            overlay_hits: AtomicU64::new(0),
             auth_cache_hits: AtomicU64::new(0),
             auth_cache_misses: AtomicU64::new(0),
             client: reqwest::Client::builder()
@@ -63,28 +64,48 @@ impl AppState {
         })
     }
 
-    pub async fn verify_session(&self, user_id: i64, session_version: i32) -> bool {
-        if let Some(cached_ver) = self.auth_cache.get(user_id).await {
+    pub async fn verify_session(&self, user_id: i64, session_version: i32) -> Option<SessionMeta> {
+        if let Some(meta) = self.auth_cache.get(user_id).await {
             self.auth_cache_hits.fetch_add(1, Ordering::Relaxed);
-            return cached_ver == session_version;
+            return (meta.session_version == session_version).then_some(meta);
         }
         self.auth_cache_misses.fetch_add(1, Ordering::Relaxed);
-        let Some(pool) = self.pool.as_ref() else {
-            return false;
-        };
-        let row: Result<Option<(i32,)>, _> =
-            sqlx::query_as("SELECT session_version FROM users WHERE id = $1")
-                .bind(user_id)
-                .fetch_optional(pool)
-                .await;
+        let pool = self.pool.as_ref()?;
+        let row: Result<Option<(i32, bool, bool, bool)>, _> = sqlx::query_as(
+            r#"
+            SELECT u.session_version,
+                   (u.is_admin OR u.games_access) AS can_access_games,
+                   (us.user_id IS NULL OR NOT (
+                       COALESCE(us.preferences, '{}'::jsonb) ?| ARRAY['show_anime', 'excluded_genres', 'min_runtime', 'region', 'hide_erotic_games']
+                   )) AS default_discovery_prefs,
+                   EXISTS(SELECT 1 FROM media_server_connections msc WHERE msc.user_id = u.id) AS has_streaming_library
+            FROM users u
+            LEFT JOIN user_settings us ON us.user_id = u.id
+            WHERE u.id = $1
+            "#,
+        )
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await;
         match row {
-            Ok(Some((db_version,))) => {
+            Ok(Some((
+                db_version,
+                can_access_games,
+                default_discovery_prefs,
+                has_streaming_library,
+            ))) => {
+                let meta = SessionMeta {
+                    session_version: db_version,
+                    can_access_games,
+                    default_discovery_prefs,
+                    has_streaming_library,
+                };
                 if self.listener_connected.load(Ordering::Relaxed) {
-                    self.auth_cache.put(user_id, db_version).await;
+                    self.auth_cache.put(user_id, meta.clone()).await;
                 }
-                db_version == session_version
+                (db_version == session_version).then_some(meta)
             }
-            _ => false,
+            _ => None,
         }
     }
     pub fn start_listener(self: &Arc<Self>) {
@@ -144,7 +165,7 @@ impl AppState {
 pub async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let c = state.cache.lock().await;
     Json(
-        json!({"status": if state.listener_connected.load(Ordering::Relaxed) {"healthy"} else {"degraded"}, "listener_connected": state.listener_connected.load(Ordering::Relaxed), "cache_entries": c.entries(), "cache_bytes": c.bytes(), "ram_budget_mb": state.config.ram_budget_mb, "hits": c.hits(), "misses": c.misses(), "fallbacks": state.fallbacks.load(Ordering::Relaxed), "auth_cache_hits": state.auth_cache_hits.load(Ordering::Relaxed), "auth_cache_misses": state.auth_cache_misses.load(Ordering::Relaxed)}),
+        json!({"status": if state.listener_connected.load(Ordering::Relaxed) {"healthy"} else {"degraded"}, "listener_connected": state.listener_connected.load(Ordering::Relaxed), "cache_entries": c.entries(), "cache_bytes": c.bytes(), "ram_budget_mb": state.config.ram_budget_mb, "hits": c.hits(), "misses": c.misses(), "overlay_hits": state.overlay_hits.load(Ordering::Relaxed), "fallbacks": state.fallbacks.load(Ordering::Relaxed), "auth_cache_hits": state.auth_cache_hits.load(Ordering::Relaxed), "auth_cache_misses": state.auth_cache_misses.load(Ordering::Relaxed)}),
     )
 }
 
@@ -165,6 +186,13 @@ fn build_cached_response(raw_bytes: Vec<u8>, hit_label: &'static str) -> Respons
     );
     proxy::apply_security_headers(&mut response);
     response
+}
+
+struct ResolvedCache {
+    full_key: String,
+    hit_label: &'static str,
+    miss_label: &'static str,
+    session_ctx: Option<(i64, SessionMeta)>,
 }
 
 pub async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
@@ -205,25 +233,34 @@ pub async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) 
             && state.listener_connected.load(Ordering::Relaxed)
         {
             if let Some(route_key) = proxy::supported_cache_key(&request) {
-                let resolved_cache: Option<(String, &'static str, &'static str)> = match auth.kind {
-                    AuthKind::Anonymous => Some((route_key, "hit", "miss")),
+                let resolved_cache = match auth.kind {
+                    AuthKind::Anonymous => Some(ResolvedCache {
+                        full_key: route_key.clone(),
+                        hit_label: "hit",
+                        miss_label: "miss",
+                        session_ctx: None,
+                    }),
                     AuthKind::Session {
                         user_id,
                         session_version,
-                    } => {
-                        if state.verify_session(user_id, session_version).await {
-                            Some((
-                                format!("user:{user_id}|{route_key}"),
-                                "hit-auth",
-                                "miss-auth",
-                            ))
-                        } else {
-                            None
-                        }
-                    }
+                    } => state
+                        .verify_session(user_id, session_version)
+                        .await
+                        .map(|meta| ResolvedCache {
+                            full_key: format!("user:{user_id}|{route_key}"),
+                            hit_label: "hit-auth",
+                            miss_label: "miss-auth",
+                            session_ctx: Some((user_id, meta)),
+                        }),
                     _ => None,
                 };
-                if let Some((full_key, hit_lbl, miss_lbl)) = resolved_cache {
+                if let Some(ResolvedCache {
+                    full_key,
+                    hit_label: hit_lbl,
+                    miss_label: miss_lbl,
+                    session_ctx,
+                }) = resolved_cache
+                {
                     if let Some(raw_bytes) = state
                         .cache
                         .lock()
@@ -231,6 +268,30 @@ pub async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) 
                         .get_bytes(&CacheKey(full_key.clone()))
                     {
                         return build_cached_response(raw_bytes, hit_lbl);
+                    }
+                    if let (Some((user_id, meta)), Some(pool)) = (session_ctx, state.pool.as_ref())
+                    {
+                        let public_bytes = state
+                            .cache
+                            .lock()
+                            .await
+                            .get_bytes(&CacheKey(route_key.clone()));
+                        if let Some(pub_bytes) = public_bytes {
+                            if let Some(overlaid) = overlay::try_overlay_from_public(
+                                pool, &path, user_id, &meta, &pub_bytes,
+                            )
+                            .await
+                            {
+                                let ttl = proxy::jittered_ttl(&full_key);
+                                let _ = state.cache.lock().await.put_raw_json(
+                                    CacheKey(full_key),
+                                    &overlaid,
+                                    ttl,
+                                );
+                                state.overlay_hits.fetch_add(1, Ordering::Relaxed);
+                                return build_cached_response(overlaid, "hit-overlay");
+                            }
+                        }
                     }
                     let waiter = {
                         let mut inflight = state.inflight.lock().await;
@@ -299,7 +360,17 @@ mod tests {
         .await
         .unwrap();
         s.auth_cache.connect().await;
-        s.auth_cache.put(1, 2).await;
+        s.auth_cache
+            .put(
+                1,
+                SessionMeta {
+                    session_version: 2,
+                    can_access_games: true,
+                    default_discovery_prefs: true,
+                    has_streaming_library: false,
+                },
+            )
+            .await;
         s.auth_cache.disconnect().await;
         assert!(s.auth_cache.get(1).await.is_none());
     }
@@ -424,8 +495,28 @@ mod tests {
         );
         s.listener_connected.store(true, Ordering::Relaxed);
         s.auth_cache.connect().await;
-        s.auth_cache.put(10, 1).await;
-        s.auth_cache.put(20, 1).await;
+        s.auth_cache
+            .put(
+                10,
+                SessionMeta {
+                    session_version: 1,
+                    can_access_games: true,
+                    default_discovery_prefs: true,
+                    has_streaming_library: false,
+                },
+            )
+            .await;
+        s.auth_cache
+            .put(
+                20,
+                SessionMeta {
+                    session_version: 1,
+                    can_access_games: true,
+                    default_discovery_prefs: true,
+                    has_streaming_library: false,
+                },
+            )
+            .await;
 
         let exp = (Utc::now() + ChronoDuration::minutes(10)).timestamp() as usize;
         let tok1 = encode(

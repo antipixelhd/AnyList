@@ -8,6 +8,7 @@ mod auth;
 mod cache;
 mod config;
 mod invalidation;
+mod overlay;
 mod proxy;
 
 use app::AppState;
