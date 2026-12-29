@@ -516,3 +516,209 @@ pub async fn try_overlay_from_public(
     }
     None
 }
+
+const STATS_CONTRACT_VERSION: i32 = 14;
+const SCREEN_STATS_TABS: [&str; 4] = ["genres", "actors", "studios", "staff"];
+
+fn filter_overview_section(overview: Option<Value>, section: Option<&str>) -> Value {
+    let Some(mut obj_val) = overview else {
+        return Value::Null;
+    };
+    let Some(sec) = section else {
+        return obj_val;
+    };
+    if let Some(map) = obj_val.as_object_mut() {
+        if sec == "overview" {
+            for key in SCREEN_STATS_TABS {
+                map.insert(key.into(), Value::Array(Vec::new()));
+            }
+        } else if SCREEN_STATS_TABS.contains(&sec) {
+            for key in SCREEN_STATS_TABS {
+                if key != sec {
+                    map.insert(key.into(), Value::Array(Vec::new()));
+                }
+            }
+        }
+    }
+    obj_val
+}
+
+/// Serve `GET /api/proxy/tracking/profile/{username}/stats/overview` directly from PostgreSQL
+/// without touching Python when the profile is accessible and the snapshot contract is current.
+pub async fn try_direct_profile_stats_overview(
+    pool: &PgPool,
+    path: &str,
+    query: Option<&str>,
+    viewer_id: Option<i64>,
+) -> Option<Vec<u8>> {
+    let rest = path.strip_prefix("/api/proxy/tracking/profile/")?;
+    let raw_username = rest.strip_suffix("/stats/overview")?;
+    if raw_username.is_empty() || raw_username.contains('/') {
+        return None;
+    }
+    let username = percent_encoding::percent_decode_str(raw_username)
+        .decode_utf8()
+        .ok()?
+        .into_owned();
+
+    let mut media_type = "all".to_string();
+    let mut section: Option<String> = None;
+    if let Some(q) = query {
+        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+            match k.as_ref() {
+                "media_type" => {
+                    if !matches!(v.as_ref(), "all" | "movie" | "series") {
+                        return None;
+                    }
+                    media_type = v.into_owned();
+                }
+                "section" => {
+                    if !v.is_empty() {
+                        if !matches!(
+                            v.as_ref(),
+                            "overview" | "genres" | "actors" | "studios" | "staff"
+                        ) {
+                            return None;
+                        }
+                        section = Some(v.into_owned());
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    let vid = viewer_id.unwrap_or(-1);
+    let row = sqlx::query(
+        r#"
+        SELECT
+            u.id::bigint AS id,
+            u.username AS username,
+            (p.privacy_level = 'public') AS is_public,
+            p.bio AS bio,
+            p.profile_color AS profile_color,
+            (p.avatar_path IS NOT NULL) AS has_avatar,
+            p.background_url AS background_url,
+            p.background_crop AS background_crop,
+            COALESCE(g.enable_logged_out_navigation, false) AS guest_access,
+            EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = $2 AND f.following_id = u.id) AS following,
+            EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = u.id AND f.following_id = $2) AS follows_you,
+            (SELECT tp.combine_lists FROM tracking_preferences tp WHERE tp.user_id = u.id LIMIT 1) AS combine_lists,
+            s.user_id::bigint AS stats_owner,
+            to_char(s.next_due_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS next_due_iso,
+            s.error_code AS error_code,
+            (s.lease_token IS NOT NULL AND s.lease_until IS NOT NULL AND s.lease_until > (NOW() AT TIME ZONE 'UTC')) AS lease_active,
+            sn.id::bigint AS generation,
+            sn.contract_version AS contract_version,
+            to_char(sn.computed_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS computed_iso,
+            CASE WHEN sn.id IS NOT NULL THEN sn.payload -> $3 ELSE NULL END AS overview,
+            to_char((NOW() AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS now_iso
+        FROM users u
+        LEFT JOIN user_profiles p ON p.user_id = u.id
+        LEFT JOIN global_settings g ON g.id = 1
+        LEFT JOIN user_stats_state s ON s.user_id = u.id
+        LEFT JOIN user_stats_snapshots sn ON sn.id = s.active_snapshot_id AND sn.user_id = s.user_id
+        WHERE u.username = $1
+        "#,
+    )
+    .bind(&username)
+    .bind(vid)
+    .bind(&media_type)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+
+    let target_id: i64 = row.try_get("id").ok()?;
+    let owner = viewer_id == Some(target_id);
+    let is_public: bool = row
+        .try_get::<Option<bool>, _>("is_public")
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+    if !owner && !is_public {
+        return None;
+    }
+    let guest_access: bool = row.try_get("guest_access").unwrap_or(false);
+    if viewer_id.is_none() && !guest_access {
+        return None;
+    }
+    let background_url: Option<String> = row.try_get("background_url").ok().flatten();
+    if background_url.is_some() {
+        return None;
+    }
+    let generation: Option<i64> = row.try_get("generation").ok().flatten();
+    let contract_version: Option<i32> = row.try_get("contract_version").ok().flatten();
+    if generation.is_some() && contract_version != Some(STATS_CONTRACT_VERSION) {
+        return None;
+    }
+
+    let stats_owner: Option<i64> = row.try_get("stats_owner").ok().flatten();
+    let now_iso: String = row.try_get("now_iso").ok()?;
+    let next_update_at: String = if stats_owner.is_none() {
+        sqlx::query("INSERT INTO user_stats_state (user_id) VALUES ($1) ON CONFLICT DO NOTHING")
+            .bind(target_id)
+            .execute(pool)
+            .await
+            .ok()?;
+        now_iso
+    } else {
+        row.try_get::<Option<String>, _>("next_due_iso")
+            .ok()
+            .flatten()
+            .unwrap_or(now_iso)
+    };
+
+    let target_username: String = row.try_get("username").ok()?;
+    let bio: Option<String> = row.try_get("bio").ok().flatten();
+    let profile_color: String = row
+        .try_get::<Option<String>, _>("profile_color")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "#3db4f2".into());
+    let has_avatar: bool = row.try_get("has_avatar").unwrap_or(false);
+    let background_crop: Option<Value> = row.try_get("background_crop").ok().flatten();
+    let following: bool = row.try_get("following").unwrap_or(false);
+    let follows_you: bool = row.try_get("follows_you").unwrap_or(false);
+    let combine_lists: bool = row
+        .try_get::<Option<bool>, _>("combine_lists")
+        .ok()
+        .flatten()
+        .unwrap_or(true);
+    let error_code: Option<String> = row.try_get("error_code").ok().flatten();
+    let lease_active: bool = row.try_get("lease_active").unwrap_or(false);
+    let computed_iso: Option<String> = row.try_get("computed_iso").ok().flatten();
+    let raw_overview: Option<Value> = row.try_get("overview").ok().flatten();
+
+    let status = if raw_overview.is_some() {
+        "ready"
+    } else if error_code.is_some() {
+        "error"
+    } else {
+        "pending"
+    };
+    let overview_val = filter_overview_section(raw_overview, section.as_deref());
+
+    let payload = json!({
+        "owner": owner,
+        "following": following,
+        "follows_you": follows_you,
+        "combine_lists": combine_lists,
+        "profile": {
+            "id": target_id,
+            "username": target_username,
+            "display_name": target_username,
+            "bio": bio,
+            "profile_color": profile_color,
+            "background_crop": background_crop,
+            "background_url": Value::Null,
+            "has_avatar": has_avatar,
+        },
+        "status": status,
+        "generation": generation,
+        "computed_at": computed_iso,
+        "next_update_at": next_update_at,
+        "refreshing": lease_active,
+        "overview": overview_val,
+    });
+    serde_json::to_vec(&payload).ok()
+}

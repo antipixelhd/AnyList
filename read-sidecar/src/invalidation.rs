@@ -91,7 +91,7 @@ pub async fn apply(cache: &Arc<Mutex<RamCache>>, auth_cache: &AuthCache, payload
                         let needle = format!("/api/proxy/tracking/title/{identity}?");
                         removed += c.remove_matching(|k| k.contains(&needle));
                     }
-                    "game_browse" | "game_detail" => {
+                    "game_browse" | "game_browse_feed" => {
                         removed +=
                             c.remove_matching(|k| k.contains("/api/proxy/tracking/games/browse?"));
                     }

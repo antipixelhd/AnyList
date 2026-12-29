@@ -269,6 +269,30 @@ pub async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) 
                     {
                         return build_cached_response(raw_bytes, hit_lbl);
                     }
+                    if let Some(pool) = state.pool.as_ref() {
+                        if path.ends_with("/stats/overview")
+                            && path.starts_with("/api/proxy/tracking/profile/")
+                        {
+                            let viewer_id = session_ctx.as_ref().map(|(uid, _)| *uid);
+                            if let Some(direct_bytes) = overlay::try_direct_profile_stats_overview(
+                                pool,
+                                &path,
+                                request.uri().query(),
+                                viewer_id,
+                            )
+                            .await
+                            {
+                                let ttl = proxy::jittered_ttl(&full_key);
+                                let _ = state.cache.lock().await.put_raw_json(
+                                    CacheKey(full_key),
+                                    &direct_bytes,
+                                    ttl,
+                                );
+                                state.overlay_hits.fetch_add(1, Ordering::Relaxed);
+                                return build_cached_response(direct_bytes, "hit-overlay");
+                            }
+                        }
+                    }
                     if let (Some((user_id, meta)), Some(pool)) = (session_ctx, state.pool.as_ref())
                     {
                         let public_bytes = state
