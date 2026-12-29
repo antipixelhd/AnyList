@@ -81,7 +81,7 @@ jobs:
             echo "superseded=true" >> "$GITHUB_OUTPUT"
             {
               printf '### Deployment %s — skipped (superseded)\n\n' "$SLOT"
-              printf 'Requested `%s`, but `%s` is already at `%s`.\n' "${SHA:0:12}" "$SLOT" "${remote_sha:0:12}"
+              printf 'Requested %s, but %s is already at %s.\n' "${SHA:0:12}" "$SLOT" "${remote_sha:0:12}"
             } >> "$GITHUB_STEP_SUMMARY"
           else
             echo "superseded=false" >> "$GITHUB_OUTPUT"
