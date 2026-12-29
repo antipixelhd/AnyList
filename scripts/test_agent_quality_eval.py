@@ -70,12 +70,7 @@ class AgentQualityEvalTests(unittest.TestCase):
     def test_live_context_is_present(self):
         inventory = context_inventory(ROOT)
         self.assertTrue(all(item["present"] for item in inventory["inputs"].values()))
-        self.assertGreaterEqual(inventory["inputs"]["skills_root"]["file_count"], 20)
-
-    def test_quality_skill_defines_receipt_sections(self):
-        skill = (ROOT / ".agents" / "skills" / "agent-quality" / "SKILL.md").read_text(encoding="utf-8")
-        for section in ("scope:", "steps:", "failures:", "resources:", "verification:", "handoff:"):
-            self.assertIn(section, skill)
+        self.assertGreaterEqual(inventory["inputs"]["skills_root"]["file_count"], 19)
 
     def test_browser_skills_require_same_route_retry(self):
         for relative in (".agents/skills/agent-browser/SKILL.md", ".agents/skills/frontend-verification/SKILL.md"):

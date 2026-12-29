@@ -7,7 +7,7 @@ description: Repeatable real-route frontend verification for AnyList. Use for fr
 
 Use the repository runner instead of inventing a one-off browser harness.
 
-Keep an agent-quality receipt for every run. Record the origin, route, auth
+Keep a verification receipt for every run. Record the origin, route, auth
 state, viewport, bundle, result JSON, screenshot paths, and cleanup status. A
 dry-run is a plan and cannot be reported as visual verification.
 
