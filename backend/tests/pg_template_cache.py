@@ -97,7 +97,8 @@ async def ensure_template(
     if cached is not None:
         return cached
 
-    parent_db = "template0"
+    source_db = urlsplit(base_url).path.lstrip("/")
+    parent_db = source_db or "template0"
     parent_meta: dict = {}
     if parent_key is not None:
         parent_cached = _TEMPLATES.get((base_url, parent_key))
@@ -128,12 +129,12 @@ async def ensure_template(
 
     tpl_url = swap_database(base_url, tpl_db)
     try:
-        if parent_db == "template0":
+        if parent_key is None:
             admin = create_async_engine(tpl_url)
             try:
                 async with admin.begin() as aconn:
                     await aconn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
-                    await aconn.execute(text(f'CREATE SCHEMA "{schema}"'))
+                    await aconn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
             finally:
                 await admin.dispose()
 
