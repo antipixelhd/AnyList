@@ -63,7 +63,7 @@ jobs:
           }
           if has_path backend || has_path scripts/backend_ci.py || has_path scripts/backend_ci_timings.json || has_path .github/workflows/ci.yml; then backend=true; else backend=false; fi
           if has_path frontend; then frontend=true; else frontend=false; fi
-          if has_path backend || has_path scripts/run_media_provider_matrix.py; then media=true; else media=false; fi
+          if has_path backend || has_path scripts/run_media_provider_matrix.py || has_path .github/workflows/ci.yml; then media=true; else media=false; fi
           if [[ "$changed" == '*' ]]; then backend=true; media=true; frontend=true; fi
           {
             echo "backend=$backend"
@@ -72,14 +72,40 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   media-provider-matrix:
-    name: media provider matrix
+    name: media provider matrix (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.media == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+        env:
+          POSTGRES_USER: anylist
+          POSTGRES_PASSWORD: test-only-password
+          POSTGRES_DB: anylist_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U anylist -d anylist_test"
+          --health-interval 1s
+          --health-timeout 2s
+          --health-retries 20
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=1g
+    env:
+      DATABASE_URL: postgresql+asyncpg://anylist:test-only-password@127.0.0.1:5432/anylist_test
+      PGOPTIONS: "-c synchronous_commit=off"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: |
+            backend
+            scripts/run_media_provider_matrix.py
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.13"
@@ -93,9 +119,11 @@ jobs:
       - name: Run disposable media provider matrix
         run: >-
           uv run --directory backend --no-sync python ../scripts/run_media_provider_matrix.py
-          --json ../ci-results/media-provider-matrix.json
+          --database-url "$DATABASE_URL" --workers 2
+          --shard-index ${{ strategy.job-index }} --shard-count ${{ strategy.job-total }}
+          --json ../ci-results/media-provider-matrix-${{ strategy.job-index }}.json
       - name: Check real Jellyfin and Emby servers on manual runs
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && strategy.job-index == 0
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
@@ -105,7 +133,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: media-provider-matrix
+          name: media-provider-matrix-${{ strategy.job-index }}
           path: ci-results/media-provider-*.json
           if-no-files-found: error
           retention-days: 7
