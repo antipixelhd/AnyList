@@ -152,12 +152,12 @@ class Preview:
         except Exception:
             return False
 
-    def healthy(self, attempts=45):
+    def healthy(self, attempts=180, interval=0.5):
         for _ in range(attempts):
             if self.http_health("backend") and self.http_health("frontend"):
                 return True
             if attempts > 1:
-                time.sleep(2)
+                time.sleep(interval)
         return False
 
     def restart(self):
@@ -166,6 +166,7 @@ class Preview:
             raise Refused("Health check failed; inspect Preview Operations status / service logs")
 
     def dependencies(self, force=False):
+        updated = set()
         for component in DEPENDENCIES:
             stamp = self.state / (component + ".dependencies")
             digest = dependency_digest(self.checkout, component)
@@ -181,6 +182,17 @@ class Preview:
                            else ["npm", "ci"])
                 self.app(command, directory=component)
                 stamp.write_text(digest)
+                updated.add(component)
+        return updated
+
+    def frontend_build_required(self, old, sha, old_exists, recreate, updated_deps):
+        if self.branch != "beta":
+            return False
+        if recreate or not old_exists or "frontend" in (updated_deps or ()):
+            return True
+        if not (self.checkout / "frontend/dist/server/entry.mjs").is_file():
+            return True
+        return bool(self.git("diff", "--name-only", old, sha, "--", "frontend"))
 
     def build_frontend(self):
         if self.branch == "beta":
@@ -301,8 +313,11 @@ class Preview:
         self.git("reset", "--hard", sha)
         # Remove deleted source left untracked without touching venv/node_modules/data.
         self.git("clean", "-fd")
-        self.dependencies(force=recreate)
-        self.build_frontend()
+        updated_deps = self.dependencies(force=recreate) or set()
+        if self.branch != "beta" or self.frontend_build_required(old, sha, old_exists, recreate, updated_deps):
+            self.build_frontend()
+        else:
+            print("Skipping frontend build (frontend/ unchanged)", flush=True)
         if self.slot["persistent"]:
             with lock("beta-database"):
                 state = self.migration_state()
