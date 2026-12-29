@@ -13,6 +13,7 @@ export async function connectToCdp(cdpFile) {
   let nextId = 0;
   const pending = new Map();
   const events = [];
+  const pageEventsBySession = new Map();
   socket.addEventListener('message', event => {
     const message = JSON.parse(event.data);
     if (message.id) {
@@ -24,6 +25,7 @@ export async function connectToCdp(cdpFile) {
       return;
     }
     events.push(message);
+    if (message.sessionId) pageEventsBySession.get(message.sessionId)?.push(message);
   });
   const call = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
     const id = ++nextId;
@@ -31,31 +33,56 @@ export async function connectToCdp(cdpFile) {
     socket.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})}));
   });
   const {targetInfos = []} = await call('Target.getTargets');
-  const target = targetInfos.find(item => item.type === 'page');
-  if (!target) throw new Error('The isolated browser needs an open page tab.');
-  const {sessionId} = await call('Target.attachToTarget', {targetId: target.targetId, flatten: true});
-  const sessionCall = (method, params = {}) => call(method, params, sessionId);
+  const initialTarget = targetInfos.find(item => item.type === 'page');
+  if (!initialTarget) throw new Error('The isolated browser needs an open page tab.');
+  const sessions = new Set();
+  async function attach(targetId) {
+    const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true});
+    const pageEvents = [];
+    pageEventsBySession.set(sessionId, pageEvents);
+    sessions.add(sessionId);
+    const sessionCall = (method, params = {}) => call(method, params, sessionId);
+    return {
+      targetId,
+      events: pageEvents,
+      async call(method, params = {}) { return sessionCall(method, params); },
+      async evaluate(expression) {
+        const result = await sessionCall('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+        if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+        return result.result?.value;
+      },
+      async waitFor(expression, timeoutMs = 20_000) {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (await this.evaluate(expression)) return;
+          await sleep(50);
+        }
+        throw new Error(`Timed out waiting for ${expression}`);
+      },
+      async close() {
+        sessions.delete(sessionId);
+        pageEventsBySession.delete(sessionId);
+        await call('Target.closeTarget', {targetId}).catch(() => {});
+      },
+    };
+  }
+  const initialPage = await attach(initialTarget.targetId);
   return {
     socket,
-    target,
+    target: initialTarget,
     events,
-    call: sessionCall,
-    async evaluate(expression) {
-      const result = await sessionCall('Runtime.evaluate', {
-        expression, returnByValue: true, awaitPromise: true,
-      });
-      if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
-      return result.result?.value;
+    page: initialPage,
+    call: (method, params = {}) => initialPage.call(method, params),
+    evaluate: expression => initialPage.evaluate(expression),
+    waitFor: (expression, timeoutMs) => initialPage.waitFor(expression, timeoutMs),
+    createPage: async () => {
+      const {targetId} = await call('Target.createTarget', {url: 'about:blank'});
+      return attach(targetId);
     },
-    async waitFor(expression, timeoutMs = 20_000) {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        if (await this.evaluate(expression)) return;
-        await sleep(50);
-      }
-      throw new Error(`Timed out waiting for ${expression}`);
+    async close() {
+      await Promise.all([...sessions].map(sessionId => call('Target.detachFromTarget', {sessionId}).catch(() => {})));
+      socket.close();
     },
-    close() { socket.close(); },
   };
 }
 

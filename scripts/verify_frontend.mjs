@@ -16,6 +16,7 @@ import {fileURLToPath} from 'node:url';
 import {connectToCdp, sleep} from './frontend-verification/cdp.mjs';
 import {FRONTEND_VERIFICATION_FAMILIES, resolveFamilyRoutes} from './frontend-verification/manifest.mjs';
 import {parseWidths, summarize, writeJson} from './frontend-verification/report.mjs';
+import {runWithConcurrency} from './frontend-verification/concurrency.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -36,6 +37,9 @@ const output = path.resolve(values.get('--output') || '.venv/frontend-verificati
 const screenshotsDir = path.resolve(values.get('--screenshots-dir') || '.venv/frontend-verification-screenshots');
 const origin = values.get('--origin') || process.env.ANYLIST_VERIFY_ORIGIN || '';
 const dryRun = has('--dry-run');
+const requestedConcurrency = values.get('--concurrency');
+const concurrency = requestedConcurrency === undefined ? 1 : Number(requestedConcurrency);
+if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error('--concurrency must be a positive integer.');
 
 function familyRoutes() {
   if (urls.length) return urls;
@@ -79,7 +83,7 @@ async function main() {
     throw new Error(`No route configured for ${familyName}. Set the matching ANYLIST_VERIFY_*_PATH variable or use --url.`);
   }
   const plan = {tool: 'anylist-frontend-verification', mode: dryRun ? 'dry-run' : 'browser', family: familyName, origin: origin || null,
-    widths, routes, output, screenshotsDir, checks: ['document-ready', 'no-horizontal-overflow', 'no-broken-images', 'unique-element-ids', 'no-runtime-errors', 'no-network-failures', 'font-status']};
+    widths, routes, concurrency, output, screenshotsDir, checks: ['document-ready', 'no-horizontal-overflow', 'no-broken-images', 'unique-element-ids', 'no-runtime-errors', 'no-network-failures', 'font-status']};
   if (dryRun) {
     const report = {...plan, summary: {status: 'planned', cases: routes.length * widths.length}};
     await writeJson(output, report);
@@ -89,50 +93,57 @@ async function main() {
   if (!values.get('--cdp-file')) throw new Error('--cdp-file is required unless --dry-run is used.');
   await fs.mkdir(screenshotsDir, {recursive: true});
   const browser = await connectToCdp(values.get('--cdp-file'));
-  const results = [];
+  const cases = routes.flatMap(item => widths.map(viewport => ({item, viewport})));
   try {
-    await browser.call('Runtime.enable');
-    await browser.call('Page.enable');
-    await browser.call('Network.enable');
-    await browser.call('Log.enable');
-    await browser.call('Page.addScriptToEvaluateOnNewDocument', {source: `
-      window.__anylistVerify = {errors: [], networkFailures: []};
-      addEventListener('error', event => { if (event.message) __anylistVerify.errors.push(event.message); });
-      addEventListener('unhandledrejection', event => __anylistVerify.errors.push(String(event.reason)));
-    `});
-    for (const item of routes) for (const viewport of widths) {
-      const url = absoluteUrl(item.route || item);
-      const family = item.family || familyName;
-      const familyConfig = FRONTEND_VERIFICATION_FAMILIES[family] || {readySelectors: ['main']};
-      const id = `${family}-${viewport.width}x${viewport.height}-${results.length + 1}`;
-      browser.events.length = 0;
-      await browser.call('Emulation.setDeviceMetricsOverride', {...viewport, deviceScaleFactor: 1, mobile: viewport.width < 650});
-      await browser.call('Page.navigate', {url});
-      await browser.waitFor(readyExpression(familyConfig.readySelectors));
-      await sleep(100);
-      const state = await browser.evaluate(`({
-        readyState: document.readyState,
-        scrollWidth: document.documentElement.scrollWidth,
-        horizontalOverflow: document.documentElement.scrollWidth > innerWidth + 1,
-        brokenImages: [...document.images].filter(image => image.complete && image.naturalWidth === 0).length,
-        duplicateIds: [...document.querySelectorAll('[id]')].map(node => node.id).filter((id, index, ids) => ids.indexOf(id) !== index).length,
-        fontStatus: document.fonts?.status || 'unknown',
-        title: document.title,
-        path: location.pathname,
-      })`);
-      const screenshot = path.join(screenshotsDir, `${id}.png`);
-      const image = await browser.call('Page.captureScreenshot', {format: 'png', fromSurface: true});
-      await fs.writeFile(screenshot, Buffer.from(image.data, 'base64'));
-      const injected = await browser.evaluate('({errors: window.__anylistVerify?.errors || []})');
-      const networkFailures = browser.events.filter(event => event.method === 'Network.loadingFailed').map(event => ({url: event.params?.url, errorText: event.params?.errorText}));
-      const errors = [...(injected.errors || []), ...browser.events.filter(event => event.method === 'Runtime.exceptionThrown' || event.method === 'Log.entryAdded').map(event => event.params?.entry?.text || event.params?.exceptionDetails?.text).filter(Boolean)];
-      results.push(checksForCase({family, route: item.route || item, width: viewport.width, screenshot, state, errors, networkFailures}));
-    }
-  } finally { browser.close(); }
-  const report = {...plan, generatedAt: new Date().toISOString(), results, summary: summarize(results)};
-  await writeJson(output, report);
-  console.log(JSON.stringify(report.summary, null, 2));
-  if (report.summary.status === 'failed') process.exitCode = 1;
+    const results = await runWithConcurrency(cases, concurrency, async ({item, viewport}, index) => {
+      const page = index === 0 ? browser.page : await browser.createPage();
+      try {
+        await page.call('Runtime.enable');
+        await page.call('Page.enable');
+        await page.call('Network.enable');
+        await page.call('Log.enable');
+        await page.call('Page.addScriptToEvaluateOnNewDocument', {source: `
+          window.__anylistVerify = {errors: [], networkFailures: []};
+          addEventListener('error', event => { if (event.message) __anylistVerify.errors.push(event.message); });
+          addEventListener('unhandledrejection', event => __anylistVerify.errors.push(String(event.reason)));
+        `});
+        const url = absoluteUrl(item.route || item);
+        const family = item.family || familyName;
+        const familyConfig = FRONTEND_VERIFICATION_FAMILIES[family] || {readySelectors: ['main']};
+        const id = `${family}-${viewport.width}x${viewport.height}-${index + 1}`;
+        page.events.length = 0;
+        await page.call('Emulation.setDeviceMetricsOverride', {...viewport, deviceScaleFactor: 1, mobile: viewport.width < 650});
+        await page.call('Page.navigate', {url});
+        await page.waitFor(readyExpression(familyConfig.readySelectors));
+        await sleep(100);
+        const state = await page.evaluate(`({
+          readyState: document.readyState,
+          scrollWidth: document.documentElement.scrollWidth,
+          horizontalOverflow: document.documentElement.scrollWidth > innerWidth + 1,
+          brokenImages: [...document.images].filter(image => image.complete && image.naturalWidth === 0).length,
+          duplicateIds: [...document.querySelectorAll('[id]')].map(node => node.id).filter((id, index, ids) => ids.indexOf(id) !== index).length,
+          fontStatus: document.fonts?.status || 'unknown',
+          title: document.title,
+          path: location.pathname,
+        })`);
+        const screenshot = path.join(screenshotsDir, `${id}.png`);
+        const image = await page.call('Page.captureScreenshot', {format: 'png', fromSurface: true});
+        await fs.writeFile(screenshot, Buffer.from(image.data, 'base64'));
+        const injected = await page.evaluate('({errors: window.__anylistVerify?.errors || []})');
+        const networkFailures = page.events.filter(event => event.method === 'Network.loadingFailed').map(event => ({url: event.params?.url, errorText: event.params?.errorText}));
+        const errors = [...(injected.errors || []), ...page.events.filter(event => event.method === 'Runtime.exceptionThrown' || event.method === 'Log.entryAdded').map(event => event.params?.entry?.text || event.params?.exceptionDetails?.text).filter(Boolean)];
+        return checksForCase({family, route: item.route || item, width: viewport.width, screenshot, state, errors, networkFailures});
+      } finally {
+        if (index !== 0) await page.close();
+      }
+    });
+    const report = {...plan, generatedAt: new Date().toISOString(), results, summary: summarize(results)};
+    await writeJson(output, report);
+    console.log(JSON.stringify(report.summary, null, 2));
+    if (report.summary.status === 'failed') process.exitCode = 1;
+  } finally {
+    await browser.close();
+  }
 }
 
 main().catch(error => { console.error(`Frontend verification failed: ${error.message}`); process.exitCode = 1; });
