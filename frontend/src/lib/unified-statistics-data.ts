@@ -49,9 +49,10 @@ export function projectInitialStatistics(data: UnifiedStatistics, activeSection:
   if (!data.overview) return data;
   const activePanel = statisticsPanel(activeSection);
   const overview: Overview = { ...data.overview };
+  const mutable = overview as unknown as Record<string, unknown>;
   for (const key of SECTION_LIST_KEYS) {
-    if (key !== activeSection && key !== activePanel && key in overview) {
-      delete (overview as Record<string, unknown>)[key];
+    if (key !== activeSection && key !== activePanel && key in mutable) {
+      delete mutable[key];
     }
   }
   return { ...data, overview };
