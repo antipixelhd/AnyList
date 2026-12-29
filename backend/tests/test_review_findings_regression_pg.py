@@ -1377,7 +1377,7 @@ class ReviewFindingsRegressionTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
 
         single_engine = create_async_engine(
-            fixture.URL,
+            getattr(self, 'database_url', fixture.URL),
             pool_size=1,
             max_overflow=0,
             pool_timeout=2,

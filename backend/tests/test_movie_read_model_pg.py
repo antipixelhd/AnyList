@@ -22,16 +22,15 @@ import unittest
 @unittest.skipUnless(fixture.URL, 'Requires disposable PostgreSQL')
 class MovieReadModelTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        await fixture.StatisticsDatabaseTests.asyncSetUp(self)
-
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
                 for name in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation', 'mt109_movie_detail_sources',
                              'mt150_read_model_field_scopes'):
                     importlib.import_module('migrations.versions.' + name).upgrade()
 
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
+        await fixture.StatisticsDatabaseTests.asyncSetUp(
+            self, template_key='stats_movie_rm', post_migrate=migrate
+        )
         async with self.Session.begin() as db:
             media = await db.get(Media, self.media_id)
             media.overview = 'Local synopsis'

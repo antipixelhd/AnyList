@@ -24,8 +24,6 @@ import test_statistics_pg as fixture
 @unittest.skipUnless(fixture.URL, 'Requires disposable PostgreSQL')
 class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        await fixture.StatisticsDatabaseTests.asyncSetUp(self)
-
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
                 for revision in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation',
@@ -38,8 +36,9 @@ class ProfileListReadModelTests(unittest.IsolatedAsyncioTestCase):
                       AND t.tgname LIKE 'capture_placement_%' AND t.tgenabled <> 'D'""")), 0)
                 importlib.import_module('migrations.versions.mt118_profile_placement_sources').activate_capture()
 
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
+        await fixture.StatisticsDatabaseTests.asyncSetUp(
+            self, template_key='stats_profile_list', post_migrate=migrate
+        )
         activation = patch.object(profile_list_read_model, 'enabled', return_value=True)
         activation.start()
         self.addCleanup(activation.stop)
