@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from run_agent_quality_eval import run
+from run_agent_quality_eval import context_inventory, run
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +66,11 @@ class AgentQualityEvalTests(unittest.TestCase):
             trace_path.write_text(json.dumps({"runs": runs}), encoding="utf-8")
             report = run(CASES, trace_path, None)
         self.assertEqual(report["passed"], report["total"])
+
+    def test_live_context_is_present(self):
+        inventory = context_inventory(ROOT)
+        self.assertTrue(all(item["present"] for item in inventory["inputs"].values()))
+        self.assertGreaterEqual(inventory["inputs"]["skills_root"]["file_count"], 20)
 
 
 if __name__ == "__main__":
