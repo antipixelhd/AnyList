@@ -3,6 +3,7 @@
 Description=Resume daily generation work on beta and check for a new publication
 [Timer]
 OnCalendar=*-*-* *:14,44:43
+RandomizedDelaySec=120s
 Persistent=true
 AccuracySec=5
 [Install]

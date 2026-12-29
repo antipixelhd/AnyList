@@ -11,7 +11,10 @@ Environment=PYTHONPATH=/opt/anylist-local-igdb-v1:/srv/anylist-preview/beta/chec
 WorkingDirectory=/srv/anylist-preview/beta/checkout/backend
 ExecStart=/srv/anylist-preview/beta/.venv/bin/python -B -u /opt/anylist-imdb-generation-v2/generation.py --direction imdb --reserved --apply
 Nice=15
+IOSchedulingClass=idle
+Slice=anylist-mirrors.slice
 UMask=0077
+MemoryHigh=4G
 MemoryMax=5G
 CPUQuota=75%
 TimeoutStartSec=1100

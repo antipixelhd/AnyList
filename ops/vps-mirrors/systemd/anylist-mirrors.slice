@@ -1,0 +1,12 @@
+# /etc/systemd/system/anylist-mirrors.slice
+[Unit]
+Description=Aggregate CPU, RAM, and I/O budget for AnyList VPS mirror jobs
+Before=slices.target
+
+[Slice]
+# Cap combined concurrent mirror runs so live AnyList app workers and PostgreSQL
+# always retain headroom even during post-maintenance catch-up windows.
+CPUQuota=100%
+MemoryHigh=4G
+MemoryMax=6G
+IOWeight=20
