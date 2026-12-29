@@ -73,7 +73,7 @@ jobs:
             return 1
           }
           if has_path backend || has_path scripts/backend_ci.py || has_path scripts/backend_ci_timings.json || has_path .github/workflows/ci.yml; then backend=true; else backend=false; fi
-          if has_path frontend; then frontend=true; else frontend=false; fi
+          if has_path frontend || has_path .github/workflows/ci.yml; then frontend=true; else frontend=false; fi
           if has_path backend || has_path scripts/run_media_provider_matrix.py || has_path .github/workflows/ci.yml; then media=true; else media=false; fi
           if [[ "$changed" == '*' ]]; then backend=true; media=true; frontend=true; fi
           {
@@ -259,24 +259,52 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: |
+            frontend
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Restore frontend node_modules
+        id: frontend-deps-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: frontend/node_modules
+          key: frontend-node-modules-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('frontend/package-lock.json') }}
       - name: Install frontend dependencies
+        if: steps.frontend-deps-cache.outputs.cache-hit != 'true'
         working-directory: frontend
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
       - name: Check, build, and test frontend in parallel
         working-directory: frontend
         shell: bash
         run: |
           set -o errexit -o nounset -o pipefail
-          (npm run check && npm run build) &
-          pid_build=$!
-          npm test &
-          pid_test=$!
+          npx astro sync
+          log_dir=$(mktemp -d)
+          pids=()
+          titles=()
+          start() {
+            titles+=("$1")
+            shift
+            "$@" > "$log_dir/${#pids[@]}" 2>&1 &
+            pids+=($!)
+          }
+          start "astro check" npm run check
+          start "astro build" npm run build
+          start "frontend tests" npm test
           status=0
-          wait "$pid_build" || status=1
-          wait "$pid_test" || status=1
+          for i in "${!pids[@]}"; do
+            code=0
+            wait "${pids[$i]}" || code=$?
+            echo "::group::${titles[$i]} (exit $code, ${SECONDS}s)"
+            cat "$log_dir/$i"
+            echo "::endgroup::"
+            if [ "$code" -ne 0 ]; then
+              echo "::error::${titles[$i]} failed with exit code $code"
+              status=1
+            fi
+          done
           exit "$status"
