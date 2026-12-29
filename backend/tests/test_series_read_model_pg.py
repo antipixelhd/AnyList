@@ -25,8 +25,6 @@ import test_statistics_pg as fixture
 @unittest.skipUnless(fixture.URL, 'Requires disposable PostgreSQL')
 class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        await fixture.StatisticsDatabaseTests.asyncSetUp(self)
-
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
                 for name in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation',
@@ -35,8 +33,9 @@ class SeriesReadModelTests(unittest.IsolatedAsyncioTestCase):
                              'mt150_read_model_field_scopes'):
                     importlib.import_module('migrations.versions.' + name).upgrade()
 
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
+        await fixture.StatisticsDatabaseTests.asyncSetUp(
+            self, template_key='stats_series_rm', post_migrate=migrate
+        )
         async with self.Session.begin() as db:
             show = Show(tvdb_id=44321, title='Native series', canonical_source='tvdb')
             db.add(show)

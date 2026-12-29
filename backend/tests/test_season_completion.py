@@ -60,14 +60,6 @@ class EvidenceTests(unittest.TestCase):
 @unittest.skipUnless(fixture.URL, 'Requires explicit disposable PostgreSQL')
 class SeasonDatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        await fixture.StatisticsDatabaseTests.asyncSetUp(self)
-        # Post-response delivery owns independent sessions. Keep those real
-        # sessions in this disposable schema as well as the route dependency.
-        self.enterContext(patch('core.local_outbound.engine', self.engine))
-        self.enterContext(patch('db.engine', self.engine))
-        self.app.include_router(router)
-        self.app.dependency_overrides[get_tracking_write_user] = lambda: self.viewer
-        self.app.dependency_overrides[get_current_user] = lambda: self.viewer
         def migration(conn):
             # The fixture creates model tables; exercise the real upgrade too.
             for table in ('season_reconcile_jobs', 'season_tracking', 'series_seasons'):
@@ -88,8 +80,17 @@ class SeasonDatabaseTests(unittest.IsolatedAsyncioTestCase):
                              'mt134_movie_list_facts', 'mt150_read_model_field_scopes'):
                     importlib.import_module('migrations.versions.' + name).upgrade()
                 importlib.import_module('migrations.versions.mt118_profile_placement_sources').activate_capture()
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migration)
+
+        await fixture.StatisticsDatabaseTests.asyncSetUp(
+            self, template_key='stats_season_completion', post_migrate=migration
+        )
+        # Post-response delivery owns independent sessions. Keep those real
+        # sessions in this disposable schema as well as the route dependency.
+        self.enterContext(patch('core.local_outbound.engine', self.engine))
+        self.enterContext(patch('db.engine', self.engine))
+        self.app.include_router(router)
+        self.app.dependency_overrides[get_tracking_write_user] = lambda: self.viewer
+        self.app.dependency_overrides[get_current_user] = lambda: self.viewer
         async with self.Session() as db:
             show = Show(title='Two seasons', tmdb_id=923000)
             series = Media(title='Two seasons', tmdb_id=923000, media_type=MediaType.series,

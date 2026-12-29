@@ -20,8 +20,6 @@ import test_statistics_pg as fixture
 @unittest.skipUnless(fixture.URL, 'Requires disposable PostgreSQL')
 class ProfileCompareTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        await fixture.StatisticsDatabaseTests.asyncSetUp(self)
-
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
                 for revision in ('mt108_read_model_foundation', 'mt147_read_model_push_invalidation',
@@ -31,8 +29,9 @@ class ProfileCompareTests(unittest.IsolatedAsyncioTestCase):
                     importlib.import_module(f'migrations.versions.{revision}').upgrade()
                 importlib.import_module('migrations.versions.mt118_profile_placement_sources').activate_capture()
 
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
+        await fixture.StatisticsDatabaseTests.asyncSetUp(
+            self, template_key='stats_profile_compare', post_migrate=migrate
+        )
         self.app.include_router(games_router)
 
         async with self.Session.begin() as db:

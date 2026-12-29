@@ -17,6 +17,7 @@ from fastapi import FastAPI, HTTPException
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+import pg_template_cache
 
 from core import game_tracking
 from db import get_db
@@ -383,15 +384,10 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         if not (':55449/catalogue_test' in URL or '/anylist_test' in URL):
             raise RuntimeError('Refusing non-disposable games database')
-        self.schema = 'games_test_' + uuid.uuid4().hex
-        self.admin = create_async_engine(URL)
-        async with self.admin.begin() as conn:
-            await conn.execute(text(f'CREATE SCHEMA "{self.schema}"'))
-        self.engine = create_async_engine(URL, connect_args={'server_settings': {'search_path': f'{self.schema},public'}})
         self.addAsyncCleanup(self.cleanup)
 
-        def setup(conn):
-            conn.execute(text(f'SET LOCAL search_path TO "{self.schema}"'))
+        def _apply_games_schema(conn, schema_name):
+            conn.execute(text(f'SET LOCAL search_path TO "{schema_name}"'))
             Base.metadata.create_all(conn, tables=[t for t in Base.metadata.sorted_tables if not t.name.startswith('game_')])
             for name in ('show_games', 'show_movies_series', 'show_game_achievements',
                          'game_release_dates', 'game_releases', 'game_dlc_announcements'):
@@ -413,31 +409,82 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 importlib.import_module("migrations.versions.mt093_playable_bundles").upgrade()
                 importlib.import_module("migrations.versions.mt161_game_release_notifications").upgrade()
 
-        async with self.engine.begin() as conn:
-            await conn.run_sync(setup)
-        self.Session = async_sessionmaker(self.engine, expire_on_commit=False)
+        async def _seed_games_rows(session_factory):
+            async with session_factory() as db:
+                user = User(username='player', email='player@example.test', api_key='player-key', games_access=True)
+                other = User(username='other', email='other@example.test', api_key='other-key', games_access=True)
+                base = CatalogueEntity(kind='game', name='Elden fixture', attributes={'game_class': 'game',
+                    'achievement_catalogue': {'status': 'complete', 'total': 3, 'definitions_complete': True}})
+                child = CatalogueEntity(kind='game', name='Expansion fixture', attributes={'game_class': 'expansion'})
+                dlc = CatalogueEntity(kind='game', name='Playable DLC', attributes={'game_class': 'dlc'})
+                pack = CatalogueEntity(kind='game', name='Weapon pack', attributes={'game_class': 'pack'})
+                unknown = CatalogueEntity(kind='game', name='No Steam fixture', attributes={'game_class': 'game'})
+                db.add_all([user, other, base, child, dlc, pack, unknown,
+                            GlobalSettings(id=1, enable_logged_out_navigation=True)])
+                await db.flush()
+                db.add_all([UserProfileData(user_id=u.id, privacy_level=PrivacyLevel.public) for u in (user, other)])
+                db.add(CatalogueIdentity(entity_id=base.id, namespace='steam.app', external_id='1245620', source='igdb'))
+                db.add_all([CatalogueRelationship(source_id=c.id, target_id=base.id, relation=r, provider='igdb')
+                            for c, r in ((child, 'expansion'), (dlc, 'dlc'))])
+                await db.flush()
+                db.add_all([GameAchievement(work_id=base.id, app_id='1245620', api_name=f'A{i}', name=f'Achievement {i}') for i in range(3)])
+                await db.commit()
+                achievement_ids = list((await db.scalars(select(GameAchievement.id).order_by(GameAchievement.id))).all())
+                return {
+                    'user_id': user.id,
+                    'other_id': other.id,
+                    'base': base.id,
+                    'child': child.id,
+                    'dlc': dlc.id,
+                    'pack': pack.id,
+                    'unknown': unknown.id,
+                    'achievement_ids': achievement_ids,
+                }
+
+        async def _build_games_template(tpl_engine, _meta):
+            async with tpl_engine.begin() as conn:
+                await conn.run_sync(lambda sync_conn: _apply_games_schema(sync_conn, 'games_test'))
+            tpl_session = async_sessionmaker(tpl_engine, expire_on_commit=False)
+            return await _seed_games_rows(tpl_session)
+
+        tpl_db, tpl_meta = await pg_template_cache.ensure_template(
+            URL, 'games_base', 'games_test', _build_games_template
+        )
+        if tpl_db is not None:
+            self.schema = 'games_test'
+            self.admin = None
+            self._cloned_db, self.database_url = await pg_template_cache.clone_from_template(
+                URL, tpl_db, 'games'
+            )
+            self.engine = create_async_engine(
+                self.database_url,
+                connect_args={'server_settings': {'search_path': f'{self.schema},public'}},
+            )
+            self.Session = async_sessionmaker(self.engine, expire_on_commit=False)
+            meta = tpl_meta
+        else:
+            self._cloned_db = None
+            self.database_url = URL
+            self.schema = 'games_test_' + uuid.uuid4().hex
+            self.admin = create_async_engine(URL)
+            async with self.admin.begin() as conn:
+                await conn.execute(text(f'CREATE SCHEMA "{self.schema}"'))
+            self.engine = create_async_engine(URL, connect_args={'server_settings': {'search_path': f'{self.schema},public'}})
+            async with self.engine.begin() as conn:
+                await conn.run_sync(lambda sync_conn: _apply_games_schema(sync_conn, self.schema))
+            self.Session = async_sessionmaker(self.engine, expire_on_commit=False)
+            meta = await _seed_games_rows(self.Session)
+
         async with self.Session() as db:
-            user = User(username='player', email='player@example.test', api_key='player-key', games_access=True)
-            other = User(username='other', email='other@example.test', api_key='other-key', games_access=True)
-            base = CatalogueEntity(kind='game', name='Elden fixture', attributes={'game_class': 'game',
-                'achievement_catalogue': {'status': 'complete', 'total': 3, 'definitions_complete': True}})
-            child = CatalogueEntity(kind='game', name='Expansion fixture', attributes={'game_class': 'expansion'})
-            dlc = CatalogueEntity(kind='game', name='Playable DLC', attributes={'game_class': 'dlc'})
-            pack = CatalogueEntity(kind='game', name='Weapon pack', attributes={'game_class': 'pack'})
-            unknown = CatalogueEntity(kind='game', name='No Steam fixture', attributes={'game_class': 'game'})
-            db.add_all([user, other, base, child, dlc, pack, unknown,
-                        GlobalSettings(id=1, enable_logged_out_navigation=True)])
-            await db.flush()
-            db.add_all([UserProfileData(user_id=u.id, privacy_level=PrivacyLevel.public) for u in (user, other)])
-            db.add(CatalogueIdentity(entity_id=base.id, namespace='steam.app', external_id='1245620', source='igdb'))
-            db.add_all([CatalogueRelationship(source_id=c.id, target_id=base.id, relation=r, provider='igdb')
-                        for c, r in ((child, 'expansion'), (dlc, 'dlc'))])
-            await db.flush()
-            db.add_all([GameAchievement(work_id=base.id, app_id='1245620', api_name=f'A{i}', name=f'Achievement {i}') for i in range(3)])
-            await db.commit()
-            self.user, self.other = user, other
-            self.base, self.child, self.dlc, self.pack, self.unknown = [e.id for e in (base, child, dlc, pack, unknown)]
-            self.achievement_ids = list((await db.scalars(select(GameAchievement.id).order_by(GameAchievement.id))).all())
+            user = await db.get(User, meta['user_id'])
+            other = await db.get(User, meta['other_id'])
+        self.user, self.other = user, other
+        self.base = meta['base']
+        self.child = meta['child']
+        self.dlc = meta['dlc']
+        self.pack = meta['pack']
+        self.unknown = meta['unknown']
+        self.achievement_ids = list(meta['achievement_ids'])
         self.viewer = user
         app = FastAPI()
         app.include_router(router)
@@ -463,10 +510,15 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def cleanup(self):
         if hasattr(self, 'client'):
             await self.client.aclose()
-        await self.engine.dispose()
-        async with self.admin.begin() as conn:
-            await conn.execute(text(f'DROP SCHEMA "{self.schema}" CASCADE'))
-        await self.admin.dispose()
+        if hasattr(self, 'engine'):
+            await self.engine.dispose()
+        if getattr(self, '_cloned_db', None):
+            await pg_template_cache.drop_cloned_database(URL, self._cloned_db)
+            self._cloned_db = None
+        elif getattr(self, 'admin', None) is not None:
+            async with self.admin.begin() as conn:
+                await conn.execute(text(f'DROP SCHEMA "{self.schema}" CASCADE'))
+            await self.admin.dispose()
 
     async def save(self, work_id=None, **body):
         response = await self.client.patch(f'/tracking/games/entries/{work_id or self.base}', json=body)

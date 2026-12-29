@@ -90,10 +90,13 @@ class DataHealthTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         # Reuse the neighbouring migration-backed fixture, without inheriting tests.
-        await statistics_fixture.StatisticsDatabaseTests.asyncSetUp(self)
-        async with self.engine.begin() as conn:
-            await conn.run_sync(GameMappingGeneration.__table__.create)
-            await conn.run_sync(GameMappingReference.__table__.create)
+        def migrate(conn):
+            GameMappingGeneration.__table__.create(conn)
+            GameMappingReference.__table__.create(conn)
+
+        await statistics_fixture.StatisticsDatabaseTests.asyncSetUp(
+            self, template_key='stats_data_health', post_migrate=migrate
+        )
         await self.client.aclose()
         app = FastAPI()
         app.include_router(router)

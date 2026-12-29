@@ -586,7 +586,6 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([w['title'] for w in (await self.request('actor','tmdb:77')).json()['works']], ['Credited'])
 
     async def asyncSetUp(self):
-        await fixture.StatisticsDatabaseTests.asyncSetUp(self)
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
                 mt108_read_model_foundation.upgrade()
@@ -597,8 +596,10 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 mt148_read_model_push_all.upgrade()
                 from migrations.versions import mt159_person_tabs
                 mt159_person_tabs.upgrade()
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
+
+        await fixture.StatisticsDatabaseTests.asyncSetUp(
+            self, template_key='stats_contrib_details', post_migrate=migrate
+        )
         self.result_policy = patch('core.contributor_details.result_filters', AsyncMock(return_value={'min_runtime':0,'excluded_genres':[]}))
         self.result_policy.start()
         self.addCleanup(self.result_policy.stop)
