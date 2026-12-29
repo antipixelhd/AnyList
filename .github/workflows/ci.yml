@@ -11,6 +11,7 @@ on:
     paths:
       - 'backend/**'
       - 'frontend/**'
+      - 'read-sidecar/**'
       - 'scripts/**'
       - 'Dockerfile*'
       - '.github/workflows/ci.yml'
@@ -31,6 +32,7 @@ jobs:
       backend: ${{ steps.filter.outputs.backend }}
       media: ${{ steps.filter.outputs.media }}
       frontend: ${{ steps.filter.outputs.frontend }}
+      read_sidecar: ${{ steps.filter.outputs.read_sidecar }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -38,6 +40,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/workflows/ci.yml
+            read-sidecar
             scripts/ci_path_filter.py
           sparse-checkout-cone-mode: false
       - name: Classify changed files
@@ -72,6 +75,32 @@ jobs:
           else
             printf '%s\n' "$changed" | python3 scripts/ci_path_filter.py | tee -a "$GITHUB_OUTPUT"
           fi
+          if printf '%s\n' "$changed" | grep -Eq '(^|/)read-sidecar(/|$)|^\*$'; then
+            echo 'read_sidecar=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'read_sidecar=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  read-sidecar-tests:
+    name: read-sidecar tests
+    needs: changes
+    if: needs.changes.outputs.read_sidecar == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: read-sidecar
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            read-sidecar/target
+          key: read-sidecar-${{ runner.os }}-${{ hashFiles('read-sidecar/Cargo.lock', 'read-sidecar/Cargo.toml') }}
+          restore-keys: read-sidecar-${{ runner.os }}-
+      - name: Run Rust tests
+        run: cargo test --manifest-path read-sidecar/Cargo.toml --locked
 
   media-provider-matrix:
     name: media provider matrix (${{ matrix.shard }})

@@ -36,6 +36,53 @@ jobs:
             ops/production/availability.py
             tailscale-version.txt
           sparse-checkout-cone-mode: false
+      - name: Checkout requested read-sidecar source
+        if: inputs.operation == 'deploy' && inputs.sha != ''
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.sha }}
+          path: sidecar-source
+          sparse-checkout: read-sidecar
+          sparse-checkout-cone-mode: false
+      - name: Set up Rust for read-sidecar
+        if: inputs.operation == 'deploy' && inputs.sha != '' && hashFiles('sidecar-source/read-sidecar/Cargo.toml') != ''
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache read-sidecar Cargo dependencies
+        if: inputs.operation == 'deploy' && inputs.sha != '' && hashFiles('sidecar-source/read-sidecar/Cargo.toml') != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            sidecar-source/read-sidecar/target
+          key: preview-read-sidecar-${{ runner.os }}-${{ hashFiles('sidecar-source/read-sidecar/Cargo.lock', 'sidecar-source/read-sidecar/Cargo.toml') }}
+          restore-keys: preview-read-sidecar-${{ runner.os }}-
+      - name: Build Linux arm64 read-sidecar artifact when changed
+        id: read-sidecar
+        if: inputs.operation == 'deploy' && inputs.sha != '' && hashFiles('sidecar-source/read-sidecar/Cargo.toml') != ''
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == push && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && \
+             git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null && \
+             git cat-file -e "${{ inputs.sha }}^{commit}" 2>/dev/null && \
+             ! git diff --name-only "$BASE_SHA" "${{ inputs.sha }}" -- read-sidecar/ | grep -q .; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          rustup target add aarch64-unknown-linux-gnu
+          mkdir -p "$RUNNER_TEMP/read-sidecar"
+          CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+            cargo build --locked --release --target aarch64-unknown-linux-gnu \
+            --manifest-path sidecar-source/read-sidecar/Cargo.toml
+          install -m 0755 sidecar-source/read-sidecar/target/aarch64-unknown-linux-gnu/release/anylist-read-sidecar \
+            "$RUNNER_TEMP/read-sidecar/anylist-read-sidecar"
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
       - name: Validate request and required configuration
         env:
           SLOT: ${{ inputs.preview }}
@@ -210,6 +257,16 @@ jobs:
               raise SystemExit('Forwarding denial was not verified')
           PY
           echo 'Restricted commands, accounts, interactive login, protected SFTP reads and forwarding verified.'
+      - name: Install changed read-sidecar artifact in the preview slot
+        if: steps.read-sidecar.outputs.changed == 'true' && steps.freshness.outputs.superseded != 'true'
+        env:
+          HOST: ${{ secrets.PREVIEW_VPS_HOST }}
+          SLOT: ${{ inputs.preview }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          tailscale ssh "anylist-preview-ci@$HOST" "preview install-read-sidecar $SLOT $SHA" \
+            < "$RUNNER_TEMP/read-sidecar/anylist-read-sidecar"
       - name: Run installed deployment entrypoint
         if: steps.freshness.outputs.superseded != 'true'
         env:

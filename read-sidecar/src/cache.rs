@@ -70,7 +70,7 @@ impl RamCache {
         );
         self.evict();
     }
-    pub fn get_json(&mut self, key: &CacheKey) -> Option<Value> {
+    pub fn get_bytes(&mut self, key: &CacheKey) -> Option<Vec<u8>> {
         let now = Instant::now();
         let expired = self
             .entries
@@ -87,13 +87,35 @@ impl RamCache {
             self.clock += 1;
             e.touched = self.clock;
             self.hits += 1;
-            zstd::decode_all(e.bytes.as_slice())
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
+            zstd::decode_all(e.bytes.as_slice()).ok()
         } else {
             self.misses += 1;
             None
         }
+    }
+    pub fn put_raw_json(&mut self, key: CacheKey, raw: &[u8], ttl: Duration) -> Result<(), String> {
+        let compressed = zstd::encode_all(raw, 3).map_err(|e| e.to_string())?;
+        self.put_bytes(key, compressed, ttl);
+        Ok(())
+    }
+    pub fn remove_prefix(&mut self, prefix: &str) -> usize {
+        let keys: Vec<CacheKey> = self
+            .entries
+            .keys()
+            .filter(|k| k.0.starts_with(prefix))
+            .cloned()
+            .collect();
+        let mut removed = 0;
+        for k in keys {
+            if self.remove(&k) {
+                removed += 1;
+            }
+        }
+        removed
+    }
+    pub fn get_json(&mut self, key: &CacheKey) -> Option<Value> {
+        self.get_bytes(key)
+            .and_then(|b| serde_json::from_slice(&b).ok())
     }
     pub fn remove(&mut self, key: &CacheKey) -> bool {
         if let Some(e) = self.entries.remove(key) {

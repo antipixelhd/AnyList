@@ -1,3 +1,4 @@
+use crate::auth::AuthCache;
 use crate::cache::{CacheKey, RamCache};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -42,10 +43,18 @@ pub fn parse_payload(payload: &str) -> Vec<Invalidation> {
         })
         .collect()
 }
-pub async fn apply(cache: &Arc<Mutex<RamCache>>, payload: &str) -> usize {
-    let mut c = cache.lock().await;
+pub async fn apply(cache: &Arc<Mutex<RamCache>>, auth_cache: &AuthCache, payload: &str) -> usize {
+    let items = parse_payload(payload);
     let mut removed = 0;
-    for item in parse_payload(payload) {
+    for item in &items {
+        if let Invalidation::Auth(id) = item {
+            auth_cache.remove(*id).await;
+        } else if matches!(item, Invalidation::All) {
+            auth_cache.clear().await;
+        }
+    }
+    let mut c = cache.lock().await;
+    for item in items {
         match item {
             Invalidation::All => {
                 removed += c.entries();
@@ -64,7 +73,25 @@ pub async fn apply(cache: &Arc<Mutex<RamCache>>, payload: &str) -> usize {
                     &identity,
                     &variant,
                     schema_version,
-                )) as usize
+                )) as usize;
+                match namespace.as_str() {
+                    "title_detail" | "movie_detail" | "series_detail" | "series_season" => {
+                        removed +=
+                            c.remove_prefix(&format!("/api/proxy/tracking/title/{identity}?"));
+                    }
+                    "game_browse" | "game_detail" => {
+                        removed += c.remove_prefix("/api/proxy/tracking/games/browse?");
+                    }
+                    "browse_sections" | "browse_snapshot" => {
+                        removed += c.remove_prefix("/api/proxy/tracking/browse");
+                    }
+                    "contributor_details" => {
+                        removed += c.remove_prefix("/api/proxy/tracking/contributors/");
+                    }
+                    _ => {
+                        removed += c.remove_prefix("/api/proxy/tracking/browse");
+                    }
+                }
             }
         }
     }

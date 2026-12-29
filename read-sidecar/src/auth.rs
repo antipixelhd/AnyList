@@ -161,6 +161,9 @@ impl AuthCache {
     pub async fn clear(&self) {
         self.entries.write().await.clear();
     }
+    pub async fn remove(&self, user: i64) {
+        self.entries.write().await.remove(&user);
+    }
     pub async fn disconnect(&self) {
         *self.healthy.write().await = false;
         self.clear().await;

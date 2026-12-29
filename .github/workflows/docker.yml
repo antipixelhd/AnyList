@@ -6,6 +6,7 @@ on:
     paths:
       - 'backend/**'
       - 'frontend/**'
+      - 'read-sidecar/**'
       - 'ops/production/**'
       - 'scripts/**'
       - 'Dockerfile*'

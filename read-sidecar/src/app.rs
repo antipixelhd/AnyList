@@ -42,7 +42,8 @@ impl AppState {
             auth_cache_hits: AtomicU64::new(0),
             auth_cache_misses: AtomicU64::new(0),
             client: reqwest::Client::builder()
-                .pool_max_idle_per_host(64)
+                .redirect(reqwest::redirect::Policy::none())
+                .pool_max_idle_per_host(128)
                 .build()?,
         })
     }
@@ -59,6 +60,7 @@ impl AppState {
                         if let Err(e) = listener.listen("anylist_rm_inval").await {
                             warn!(%e,"read sidecar LISTEN failed");
                             this.listener_connected.store(false, Ordering::Relaxed);
+                            this.cache.lock().await.clear();
                             this.auth_cache.disconnect().await;
                         } else {
                             info!("read sidecar invalidation listener connected");
@@ -68,8 +70,12 @@ impl AppState {
                             loop {
                                 match listener.recv().await {
                                     Ok(notification) => {
-                                        invalidation::apply(&this.cache, notification.payload())
-                                            .await;
+                                        invalidation::apply(
+                                            &this.cache,
+                                            &this.auth_cache,
+                                            notification.payload(),
+                                        )
+                                        .await;
                                     }
                                     Err(e) => {
                                         warn!(%e,"read sidecar invalidation listener disconnected");
@@ -78,12 +84,14 @@ impl AppState {
                                 }
                             }
                             this.listener_connected.store(false, Ordering::Relaxed);
+                            this.cache.lock().await.clear();
                             this.auth_cache.disconnect().await;
                         }
                     }
                     Err(e) => {
                         warn!(%e,"read sidecar could not connect invalidation listener");
                         this.listener_connected.store(false, Ordering::Relaxed);
+                        this.cache.lock().await.clear();
                         this.auth_cache.disconnect().await;
                     }
                 }
@@ -104,7 +112,8 @@ pub async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 
 pub async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
     let path = request.uri().path().to_string();
-    if path.starts_with("/api/proxy/") && request.method() == axum::http::Method::GET {
+    let mut cache_fill_key: Option<String> = None;
+    if path.starts_with("/api/proxy/") {
         let cookie_name = auth::session_cookie_name(state.config.preview_slot.as_deref())
             .unwrap_or_else(|_| "token".into());
         let auth = auth::classify(
@@ -113,32 +122,6 @@ pub async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) 
             &cookie_name,
             state.config.secret_key.as_deref(),
         );
-        if let AuthKind::Session {
-            user_id,
-            session_version,
-        } = &auth.kind
-        {
-            if state.auth_cache.get(*user_id).await == Some(*session_version) {
-                state.auth_cache_hits.fetch_add(1, Ordering::Relaxed);
-            } else {
-                state.auth_cache_misses.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        if matches!(auth.kind, AuthKind::Anonymous) {
-            if let Some(key) = proxy::supported_cache_key(&request) {
-                if let Some(payload) = state.cache.lock().await.get_json(&CacheKey(key)) {
-                    let mut response = (StatusCode::OK, Json(payload)).into_response();
-                    response
-                        .headers_mut()
-                        .insert("x-anylist-sidecar", "hit".parse().unwrap());
-                    response
-                        .headers_mut()
-                        .insert("cache-control", "no-cache".parse().unwrap());
-                    proxy::apply_security_headers(&mut response);
-                    return response;
-                }
-            }
-        }
         if !proxy::allowed_write_or_same_origin(&request, &auth, &state.config) {
             return (
                 StatusCode::FORBIDDEN,
@@ -147,9 +130,49 @@ pub async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) 
             )
                 .into_response();
         }
+        if request.method() == axum::http::Method::GET {
+            if let AuthKind::Session {
+                user_id,
+                session_version,
+            } = &auth.kind
+            {
+                if state.auth_cache.get(*user_id).await == Some(*session_version) {
+                    state.auth_cache_hits.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    state.auth_cache_misses.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            if matches!(auth.kind, AuthKind::Anonymous)
+                && state.listener_connected.load(Ordering::Relaxed)
+            {
+                if let Some(key) = proxy::supported_cache_key(&request) {
+                    if let Some(raw_bytes) =
+                        state.cache.lock().await.get_bytes(&CacheKey(key.clone()))
+                    {
+                        let mut response = Response::new(Body::from(raw_bytes));
+                        *response.status_mut() = StatusCode::OK;
+                        response.headers_mut().insert(
+                            "content-type",
+                            axum::http::HeaderValue::from_static("application/json"),
+                        );
+                        response.headers_mut().insert(
+                            "x-anylist-sidecar",
+                            axum::http::HeaderValue::from_static("hit"),
+                        );
+                        response.headers_mut().insert(
+                            "cache-control",
+                            axum::http::HeaderValue::from_static("private, no-store"),
+                        );
+                        proxy::apply_security_headers(&mut response);
+                        return response;
+                    }
+                    cache_fill_key = Some(key);
+                }
+            }
+        }
     }
     state.fallbacks.fetch_add(1, Ordering::Relaxed);
-    proxy::forward(state, request).await
+    proxy::forward(state, request, cache_fill_key).await
 }
 
 #[cfg(test)]

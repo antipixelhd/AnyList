@@ -1,0 +1,14 @@
+[Unit]
+Description=Private socket from public gateway to AnyList beta Rust read sidecar
+Requires=docker.service
+After=docker.service
+
+[Socket]
+ListenStream=/var/lib/docker/volumes/public-gateway_caddy_config/_data/anylist-beta-read.sock
+SocketMode=0600
+RemoveOnStop=true
+Service=anylist-public-beta-read.service
+Backlog=4096
+MaxConnections=4096
+
+# Deliberately not enabled at boot. The gateway gate service restores its state.

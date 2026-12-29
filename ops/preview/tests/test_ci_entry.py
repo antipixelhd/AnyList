@@ -42,6 +42,8 @@ class LoginShellTests(unittest.TestCase):
                          ["restart", "beta"])
         self.assertEqual(entry.parse_command(["-l", "-c", f"preview deploy development-1 {SHA} true"], SLOTS),
                          ["deploy", "development-1", SHA, "true"])
+        self.assertEqual(entry.parse_command(["-c", f"preview install-read-sidecar beta {SHA}"], SLOTS),
+                         ["install-read-sidecar", "beta", SHA, "artifact"])
 
     def test_interactive_shell_sftp_and_arbitrary_execution_are_refused(self):
         for args in [[], ["-l"], ["-i"], ["-c", "bash"], ["-c", "id"],

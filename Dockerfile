@@ -6,8 +6,27 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 COPY frontend/ ./
 RUN npm run build && npm prune --omit=dev
 
+FROM rust:1-slim-bookworm AS read-sidecar-builder
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/read-sidecar/target \
+    set -eu; \
+    mkdir -p /out; \
+    if [ -f read-sidecar/Cargo.toml ]; then \
+      cargo build --release --manifest-path read-sidecar/Cargo.toml; \
+      install -m 0755 read-sidecar/target/release/anylist-read-sidecar /out/anylist-read-sidecar; \
+    else \
+      printf '%s\n' '#!/bin/sh' 'echo "read-sidecar was not included in this image" >&2' 'exit 127' > /out/anylist-read-sidecar; \
+      chmod 0755 /out/anylist-read-sidecar; \
+    fi
+
 FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
-ENV TZ=UTC
+ENV TZ=UTC \
+    RUST_READ_SIDECAR=0 \
+    RUST_READ_HOST=127.0.0.1 \
+    RUST_READ_PORT=8200 \
+    RUST_READ_RAM_BUDGET_MB=64
 LABEL org.anylist.slot_protocol="1"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -16,6 +35,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e /usr/local/bin/node /usr/local/bin/node
 RUN node --version
 COPY --from=ghcr.io/astral-sh/uv@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /usr/local/bin/uv
+COPY --from=read-sidecar-builder /out/anylist-read-sidecar /usr/local/bin/anylist-read-sidecar
 
 WORKDIR /app/backend
 COPY backend/pyproject.toml backend/uv.lock ./

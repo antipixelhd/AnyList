@@ -25,6 +25,7 @@ STATE = Path("/var/lib/anylist-preview")
 REPOSITORY = "https://github.com/antipixelhd/AnyList.git"
 OPERATIONS = {"status", "restart", "redeploy", "reset-db-from-beta", "recreate-preview", "provision", "sync-config",
               "public-beta-on", "public-beta-off", "public-beta-status"}
+READ_SIDECAR_OPERATIONS = {"install-read-sidecar"}
 DEPENDENCIES = {"backend": ["backend/pyproject.toml", "backend/uv.lock"],
                 "frontend": ["frontend/package.json", "frontend/package-lock.json"]}
 BACKUP_KEEP = 2
@@ -51,6 +52,10 @@ def load_slots(path=INSTALL / "slots.json"):
             if type(port) is not int or not 1024 <= port <= 65535 or port in ports:
                 raise Refused("Invalid or duplicate port")
             ports.add(port)
+        read_port = slot.get("read_port", 8200 + (slot["frontend_port"] - 8000))
+        if type(read_port) is not int or not 1024 <= read_port <= 65535 or read_port in ports:
+            raise Refused("Invalid or duplicate read-sidecar port")
+        ports.add(read_port)
     if "beta" not in slots:
         raise Refused("Missing beta")
     return slots
@@ -59,7 +64,7 @@ def load_slots(path=INSTALL / "slots.json"):
 def validate(slots, branch, operation, sha=None, forced="false"):
     if branch not in slots:
         raise Refused("Unknown preview branch")
-    if operation not in OPERATIONS | {"deploy"}:
+    if operation not in OPERATIONS | READ_SIDECAR_OPERATIONS | {"deploy"}:
         raise Refused("Unknown operation")
     if operation == "reset-db-from-beta" and slots[branch]["persistent"]:
         raise Refused("REFUSED: beta database reset is forbidden")
@@ -68,6 +73,8 @@ def validate(slots, branch, operation, sha=None, forced="false"):
     if operation.startswith("public-beta-") and branch != "beta":
         raise Refused("Public access controls are only available for beta")
     if operation == "deploy" and not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+        raise Refused("An exact 40-character commit SHA is required")
+    if operation == "install-read-sidecar" and not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
         raise Refused("An exact 40-character commit SHA is required")
     if forced not in {"true", "false"}:
         raise Refused("Invalid forced-push flag")
@@ -115,13 +122,24 @@ class Preview:
     def env(self):
         values = {}
         # Generated files use simple KEY=value, no shell evaluation/interpolation.
-        for line in (ETC / (self.branch + ".env")).read_text().splitlines():
-            if line and not line.startswith("#"):
-                key, value = line.split("=", 1)
-                values[key] = value
-        return {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home),
-                "UV_PROJECT_ENVIRONMENT": str(self.home / ".venv"),
-                "UV_PYTHON": "3.13", "GIT_TERMINAL_PROMPT": "0", **values}
+        environment = ETC / (self.branch + ".env")
+        if environment.exists():
+            for line in environment.read_text().splitlines():
+                if line and not line.startswith("#"):
+                    key, value = line.split("=", 1)
+                    values[key] = value
+        defaults = {
+            "RUST_READ_SIDECAR": "0",
+            "RUST_READ_HOST": "127.0.0.1",
+            "RUST_READ_PORT": str(self.slot.get("read_port", 8201)),
+            "RUST_READ_RAM_BUDGET_MB": "64",
+            "UPSTREAM_FRONTEND_URL": f"http://127.0.0.1:{self.slot['frontend_port']}",
+            "UPSTREAM_BACKEND_URL": f"http://127.0.0.1:{self.slot['backend_port']}",
+        }
+        home = getattr(self, "home", ROOT / self.branch)
+        return {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(home),
+                "UV_PROJECT_ENVIRONMENT": str(home / ".venv"),
+                "UV_PYTHON": "3.13", "GIT_TERMINAL_PROMPT": "0", **defaults, **values}
 
     def app(self, args, *, directory="backend", capture=False, check=True, env=None, **kwargs):
         # root never executes branch-controlled packages/scripts or sources .env.
@@ -141,8 +159,53 @@ class Preview:
         return self.git("rev-parse", f"refs/remotes/origin/{self.branch}")
 
     def services(self, action):
-        return run(["systemctl", action, *[f"anylist-preview-{self.branch}-{part}.service"
-                                          for part in ("backend", "frontend")]])
+        units = [f"anylist-preview-{self.branch}-{part}.service" for part in ("backend", "frontend")]
+        sidecar = Path("/etc/systemd/system") / f"anylist-preview-{self.branch}-read-sidecar.service"
+        if sidecar.exists():
+            units.append(sidecar.name)
+        return run(["systemctl", action, *units])
+
+    def sidecar_enabled(self):
+        return self.env().get("RUST_READ_SIDECAR", "0") == "1"
+
+    def build_read_sidecar(self, force=False):
+        source = self.checkout / "read-sidecar"
+        manifest = source / "Cargo.toml"
+        if not manifest.exists():
+            if self.sidecar_enabled():
+                raise Refused("RUST_READ_SIDECAR=1 but read-sidecar/Cargo.toml is absent")
+            return False
+        binary = self.home / "bin/anylist-read-sidecar"
+        stamp = self.state / "read-sidecar.sha"
+        source_revision = self.git("rev-parse", "HEAD")
+        if not force and binary.is_file() and stamp.exists() and stamp.read_text().strip() == source_revision:
+            return False
+        if not self.sidecar_enabled():
+            return False
+        self.app(["cargo", "build", "--release", "--manifest-path", str(manifest)], directory=".")
+        built = self.checkout / "read-sidecar/target/release/anylist-read-sidecar"
+        if not built.is_file():
+            raise Refused("Rust read-sidecar build did not produce anylist-read-sidecar")
+        self.app(["mkdir", "-p", str(binary.parent)], directory=".")
+        self.app(["install", "-m", "0755", str(built), str(binary)], directory=".")
+        stamp.write_text(source_revision + "\n")
+        return True
+
+    def install_read_sidecar(self, sha, artifact):
+        artifact = Path(artifact)
+        if not artifact.is_file() or artifact.stat().st_size < 64:
+            raise Refused("Invalid read-sidecar artifact")
+        with artifact.open("rb") as stream:
+            header = stream.read(20)
+        if (header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1 or
+                int.from_bytes(header[18:20], "little") != 183):
+            raise Refused("Read-sidecar artifact is not a Linux aarch64 ELF binary")
+        binary = self.home / "bin/anylist-read-sidecar"
+        run(["install", "-d", "-o", self.user, "-g", self.user, "-m", "0750", binary.parent])
+        run(["install", "-o", self.user, "-g", self.user, "-m", "0755", artifact, binary])
+        (self.state / "read-sidecar.sha").write_text(sha + "\n")
+        print(f"Installed read-sidecar artifact for {self.branch} {sha}", flush=True)
+        return True
 
     def http_health(self, part):
         port, path = (self.slot["backend_port"], "/health") if part == "backend" else (self.slot["frontend_port"], "/login")
@@ -233,7 +296,35 @@ class Preview:
             for key, value in substitutions.items():
                 template = template.replace(key, value)
             (Path("/etc/systemd/system") / f"anylist-preview-{self.branch}-{part}.service").write_text(template)
+        sidecar_template = (INSTALL / "read-sidecar.service.in").read_text()
+        sidecar_substitutions = {
+            "@BRANCH@": self.branch, "@USER@": self.user,
+            "@FRONTEND_PORT@": str(self.slot["frontend_port"]),
+            "@BACKEND_PORT@": str(self.slot["backend_port"]),
+            "@READ_PORT@": self.env().get("RUST_READ_PORT", str(self.slot.get("read_port", 8201))),
+            "@READ_RAM_BUDGET_MB@": self.env().get("RUST_READ_RAM_BUDGET_MB", "64"),
+            "@NICE@": "0" if is_beta else "10",
+            "@CPU_WEIGHT@": "100" if is_beta else "25",
+        }
+        for key, value in sidecar_substitutions.items():
+            sidecar_template = sidecar_template.replace(key, value)
+        sidecar_path = Path("/etc/systemd/system") / f"anylist-preview-{self.branch}-read-sidecar.service"
+        sidecar_path.write_text(sidecar_template)
         run(["systemctl", "daemon-reload"])
+        self.refresh_public_gateway()
+
+    def refresh_public_gateway(self):
+        caddyfile = Path("/opt/public-gateway/Caddyfile")
+        if not caddyfile.exists():
+            return
+        import sys
+        sys.path.insert(0, str(INSTALL))
+        try:
+            import public_beta
+            public_beta.refresh_sidecar_route()
+        finally:
+            with contextlib.suppress(ValueError):
+                sys.path.remove(str(INSTALL))
 
     def migration_state(self):
         # Root-owned helper, imported app modules run only with slot privileges.
@@ -315,6 +406,7 @@ class Preview:
         # Remove deleted source left untracked without touching venv/node_modules/data.
         self.git("clean", "-fd")
         updated_deps = self.dependencies(force=recreate) or set()
+        self.build_read_sidecar(force=recreate)
         if self.branch != "beta" or self.frontend_build_required(old, sha, old_exists, recreate, updated_deps):
             self.build_frontend()
         else:
@@ -420,6 +512,12 @@ class Preview:
                 "PREVIEW_HOSTNAME": host, "PREVIEW_SLOT": self.branch,
                 "NEW_ACCOUNTS_GAMES_ACCESS": "true" if self.branch == "beta" else "false",
                 "BACKEND_PORT": str(self.slot["backend_port"]),
+                "RUST_READ_SIDECAR": "0",
+                "RUST_READ_HOST": "127.0.0.1",
+                "RUST_READ_PORT": str(self.slot.get("read_port", 8201)),
+                "RUST_READ_RAM_BUDGET_MB": "64",
+                "UPSTREAM_FRONTEND_URL": f"http://127.0.0.1:{self.slot['frontend_port']}",
+                "UPSTREAM_BACKEND_URL": f"http://127.0.0.1:{self.slot['backend_port']}",
                 "OIDC_REDIRECT_URL": f"https://{host}:{self.slot['frontend_port']}/oidc-callback",
                 "DATA_DIR": str(self.home / "data"),
             }
@@ -450,20 +548,25 @@ class Preview:
 
 def main(args=None):
     args = sys.argv[1:] if args is None else args
-    if len(args) not in (2, 4):
-        raise Refused("Usage: controller operation branch [exact-sha forced]")
+    if len(args) not in (2, 3, 4):
+        raise Refused("Usage: controller operation branch [exact-sha [forced|artifact]]")
     operation, branch = args[:2]
-    sha, forced = args[2:] if len(args) == 4 else (None, "false")
+    sha = args[2] if len(args) >= 3 else None
+    forced = args[3] if len(args) == 4 else "false"
     slots = load_slots()
-    validate(slots, branch, operation, sha, forced)
-    if operation != "deploy" and len(args) != 2:
+    validate(slots, branch, operation, sha, "false" if operation == "install-read-sidecar" else forced)
+    if operation == "install-read-sidecar" and len(args) != 4:
+        raise Refused("Read-sidecar installation requires an artifact path")
+    if operation not in {"deploy", "install-read-sidecar"} and len(args) != 2:
         raise Refused("Unexpected arguments")
     if os.geteuid() != 0:
         raise Refused("Use installed restricted CI entrypoint")
     os.umask(0o077)
     with lock(branch):
         preview = Preview(branch, slots)
-        if operation.startswith("public-beta-"):
+        if operation == "install-read-sidecar":
+            preview.install_read_sidecar(sha, args[3])
+        elif operation.startswith("public-beta-"):
             sys.path.insert(0, str(INSTALL))
             import public_beta
             if operation == "public-beta-status":

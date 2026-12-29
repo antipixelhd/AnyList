@@ -18,9 +18,11 @@ class PublicBetaTests(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.config = Path(self.folder.name) / 'Caddyfile'
         patcher = patch.multiple(gate, INSTALL=DIRECTORY, CADDYFILE=self.config,
-                                 BACKUP=Path(self.folder.name) / 'backup')
+                                 BACKUP=Path(self.folder.name) / 'backup',
+                                 ENVIRONMENT=Path(self.folder.name) / 'etc')
         patcher.start()
         self.addCleanup(patcher.stop)
+        gate.ENVIRONMENT.mkdir()
         self.production = 'anylist.win {\n    reverse_proxy anylist-app:7330\n}\n\n'
         self.config.write_text(self.production + gate.block(False))
 
@@ -34,6 +36,18 @@ class PublicBetaTests(unittest.TestCase):
         self.assertEqual(gate.configured_mode(), 'OFF')
         self.config.write_text(enabled)
         self.assertEqual(gate.configured_mode(), 'ON')
+
+    def test_sidecar_disabled_keeps_original_beta_route(self):
+        self.assertIn('reverse_proxy unix//config/anylist-beta.sock', gate.block(True))
+        self.assertNotIn('api/proxy', gate.block(True))
+
+    def test_sidecar_enabled_routes_api_proxy_to_sidecar_with_fallback(self):
+        (gate.ENVIRONMENT / 'beta.env').write_text(
+            'RUST_READ_SIDECAR=1\nRUST_READ_PORT=8299\n')
+        rendered = gate.block(True)
+        self.assertIn('@beta_read_api path /api/proxy/*', rendered)
+        self.assertIn('reverse_proxy unix//config/anylist-beta-read.sock unix//config/anylist-beta.sock', rendered)
+        self.assertIn('health_uri /health', rendered)
 
     def test_missing_or_duplicate_managed_block_is_refused(self):
         for config in (self.production, gate.block(False) * 2, gate.BEGIN):

@@ -44,21 +44,62 @@ use crate::{
     config::Config,
 };
 
+const MAX_CACHEABLE_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+fn is_hop_by_hop(name: &str) -> bool {
+    matches!(
+        name,
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailers"
+            | "transfer-encoding"
+            | "upgrade"
+    )
+}
+
 pub fn supported_cache_key(request: &Request<Body>) -> Option<String> {
     if request.method() != Method::GET {
         return None;
     }
     let path = request.uri().path();
-    let supported = path
+    let is_title = path
         .strip_prefix("/api/proxy/tracking/title/")
-        .map(|id| id.parse::<u64>().is_ok() && !id.is_empty())
-        .unwrap_or(false)
+        .map(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or(false);
+    let is_contrib = path
+        .strip_prefix("/api/proxy/tracking/contributors/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(kind, key)| {
+            matches!(kind, "person" | "studio" | "actor" | "staff")
+                && !key.is_empty()
+                && !key.contains('/')
+        })
+        .unwrap_or(false);
+    let supported = is_title
+        || is_contrib
         || path == "/api/proxy/tracking/games/browse"
-        || path == "/api/proxy/tracking/browse";
-    if !supported || request.uri().query().is_some() {
+        || path == "/api/proxy/tracking/browse"
+        || path == "/api/proxy/tracking/browse/sections";
+    if !supported {
         return None;
     }
-    Some(format!("{}?", path))
+    let mut pairs: Vec<(String, String)> = match request.uri().query() {
+        Some(q) => url::form_urlencoded::parse(q.as_bytes())
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect(),
+        None => Vec::new(),
+    };
+    if pairs.iter().any(|(k, _)| k == "token" || k == "api_key") {
+        return None;
+    }
+    pairs.sort();
+    let canonical_query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs)
+        .finish();
+    Some(format!("{path}?{canonical_query}"))
 }
 
 pub fn allowed_write_or_same_origin(
@@ -90,7 +131,11 @@ pub fn allowed_write_or_same_origin(
     }
 }
 
-pub async fn forward(state: Arc<AppState>, request: Request<Body>) -> Response {
+pub async fn forward(
+    state: Arc<AppState>,
+    request: Request<Body>,
+    cache_fill_key: Option<String>,
+) -> Response {
     let (parts, body) = request.into_parts();
     let base = if parts.uri.path().starts_with("/api/proxy/") {
         &state.config.upstream_backend_url
@@ -114,9 +159,17 @@ pub async fn forward(state: Arc<AppState>, request: Request<Body>) -> Response {
     );
     let mut builder = state.client.request(parts.method.clone(), &target);
     for (name, value) in &parts.headers {
-        if name != "host" {
-            builder = builder.header(name, value);
+        let lower = name.as_str();
+        if lower == "host" || is_hop_by_hop(lower) {
+            continue;
         }
+        if cache_fill_key.is_some() && lower == "accept-encoding" {
+            continue;
+        }
+        builder = builder.header(name, value);
+    }
+    if cache_fill_key.is_some() {
+        builder = builder.header("accept-encoding", "identity");
     }
     let host = parts
         .headers
@@ -190,12 +243,51 @@ pub async fn forward(state: Arc<AppState>, request: Request<Body>) -> Response {
         }
     }
     let headers = upstream.headers().clone();
+    let is_json = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_ascii_lowercase().contains("application/json"))
+        .unwrap_or(false);
+    let is_encoded = headers.contains_key("content-encoding");
+    if let Some(key) = cache_fill_key {
+        if status == StatusCode::OK && is_json && !is_encoded {
+            if let Ok(bytes) = upstream.bytes().await {
+                if !bytes.is_empty() && bytes.len() <= MAX_CACHEABLE_BODY_BYTES {
+                    let _ = state.cache.lock().await.put_raw_json(
+                        crate::cache::CacheKey(key),
+                        &bytes,
+                        std::time::Duration::from_secs(120),
+                    );
+                }
+                let mut response = Response::new(Body::from(bytes));
+                *response.status_mut() = status;
+                for (name, value) in &headers {
+                    if !is_hop_by_hop(name.as_str()) {
+                        response.headers_mut().append(name, value.clone());
+                    }
+                }
+                response
+                    .headers_mut()
+                    .insert("x-anylist-sidecar", HeaderValue::from_static("miss"));
+                apply_security_headers(&mut response);
+                return response;
+            }
+            return (
+                StatusCode::BAD_GATEWAY,
+                [("x-anylist-sidecar", "fallback")],
+                "Upstream read error",
+            )
+                .into_response();
+        }
+    }
     let mut response = Response::new(Body::from_stream(
         upstream.bytes_stream().map_err(std::io::Error::other),
     ));
     *response.status_mut() = status;
     for (name, value) in &headers {
-        response.headers_mut().append(name, value.clone());
+        if !is_hop_by_hop(name.as_str()) {
+            response.headers_mut().append(name, value.clone());
+        }
     }
     response
         .headers_mut()
@@ -240,7 +332,7 @@ mod tests {
             .uri("/other")
             .body(Body::empty())
             .unwrap();
-        let res = forward(state, req).await;
+        let res = forward(state, req, None).await;
         assert_eq!(res.status(), StatusCode::CREATED);
         assert_eq!(res.headers()["x-anylist-sidecar"], "fallback");
     }

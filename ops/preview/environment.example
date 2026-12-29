@@ -12,6 +12,13 @@ DATA_DIR=/srv/anylist-preview/beta/data
 # Optional application RAM cache budget (MiB, divided across primary + read workers).
 # Preview controller defaults beta to 512 and disposable dev slots to 0.
 ANYLIST_RAM_BUDGET_MB=512
+# Optional Rust read-sidecar. Keep disabled until its binary has been installed.
+RUST_READ_SIDECAR=0
+RUST_READ_HOST=127.0.0.1
+RUST_READ_PORT=8201
+RUST_READ_RAM_BUDGET_MB=64
+UPSTREAM_FRONTEND_URL=http://127.0.0.1:8001
+UPSTREAM_BACKEND_URL=http://127.0.0.1:8101
 # Optional operator-controlled PostgreSQL RAM budget (MiB) for ops/postgres_ram_tuning.py --from-env.
 # Leave unset to refuse automatic PostgreSQL config mutation.
 # POSTGRES_RAM_BUDGET_MB=6144

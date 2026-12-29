@@ -8,12 +8,35 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 INSTALL = Path('/opt/anylist-preview')
+ENVIRONMENT = Path('/etc/anylist-preview')
 CADDYFILE = Path('/opt/public-gateway/Caddyfile')
 BACKUP = Path('/var/lib/anylist-preview/public-beta-before-install.caddy')
 BEGIN = '# BEGIN ANYLIST PUBLIC BETA\n'
 END = '# END ANYLIST PUBLIC BETA\n'
 SOCKET = 'anylist-public-beta.socket'
 SERVICE = 'anylist-public-beta.service'
+
+
+def _environment():
+    values = {}
+    path = ENVIRONMENT / 'beta.env'
+    if path.exists():
+        for line in path.read_text().splitlines():
+            if line and not line.startswith('#') and '=' in line:
+                key, value = line.split('=', 1)
+                values[key] = value
+    return values
+
+
+def sidecar_enabled():
+    return _environment().get('RUST_READ_SIDECAR', '0') == '1'
+
+
+def sidecar_port():
+    value = _environment().get('RUST_READ_PORT', '8201')
+    if not value.isdigit() or not 1024 <= int(value) <= 65535:
+        raise RuntimeError('Invalid RUST_READ_PORT')
+    return value
 
 
 def command(*args, **kwargs):
@@ -23,9 +46,37 @@ def command(*args, **kwargs):
 def block(enabled):
     template = (INSTALL / 'public-beta.caddy.in').read_text()
     mode = 'ON' if enabled else 'OFF'
-    route = ('reverse_proxy unix//config/anylist-beta.sock' if enabled else
-             'respond "Beta is currently unavailable." 503')
-    return BEGIN + template.replace('@MODE@', mode).replace('@ROUTE@', route).rstrip() + '\n' + END
+    if not enabled:
+        route = 'respond "Beta is currently unavailable." 503'
+    elif sidecar_enabled():
+        route = ('@beta_read_api path /api/proxy/*\n'
+                 '    handle @beta_read_api {\n'
+                 '        reverse_proxy unix//config/anylist-beta-read.sock unix//config/anylist-beta.sock {\n'
+                 '            lb_policy first\n'
+                 '            health_uri /health\n'
+                 '            health_interval 2s\n'
+                 '            health_timeout 1s\n'
+                 '            fail_duration 10s\n'
+                 '        }\n'
+                 '    }\n'
+                 '    reverse_proxy unix//config/anylist-beta.sock')
+    else:
+        route = 'reverse_proxy unix//config/anylist-beta.sock'
+    return (BEGIN + template.replace('@MODE@', mode).replace('@READ_SIDECAR_ROUTE@', '')
+            .replace('@ROUTE@', route).rstrip() + '\n' + END)
+
+
+def refresh_sidecar_route():
+    """Reload only the managed beta block while preserving its ON/OFF gate."""
+    config = CADDYFILE.read_text()
+    mode = configured_mode()
+    candidate = replace_block(config, mode == 'ON')
+    if candidate == config:
+        return False
+    validate(candidate)
+    write_config(candidate)
+    reload_gateway()
+    return True
 
 
 def replace_block(config, enabled):
@@ -40,9 +91,16 @@ def replace_block(config, enabled):
 
 def configured_mode():
     config = CADDYFILE.read_text()
-    for enabled in (False, True):
-        if replace_block(config, enabled) == config:
-            return 'ON' if enabled else 'OFF'
+    if config.count(BEGIN) != 1 or config.count(END) != 1:
+        raise RuntimeError('Public beta gateway is not installed or has duplicate markers')
+    before, rest = config.split(BEGIN)
+    managed, after = rest.split(END)
+    if BEGIN in managed or END in before:
+        raise RuntimeError('Invalid public beta gateway markers')
+    if 'respond "Beta is currently unavailable." 503' in managed:
+        return 'OFF'
+    if 'reverse_proxy unix//config/anylist-beta.sock' in managed:
+        return 'ON'
     raise RuntimeError('Public beta configuration differs from the installed template')
 
 
