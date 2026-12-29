@@ -52,12 +52,22 @@ def partition(tests, index, count):
     # setUpClass/tearDownClass and can make database-backed shards much slower.
     # Grouping retains the measured-cost bin packing while preserving fixture
     # lifetime semantics.  The original position keeps discovery order stable.
-    groups = {}
+    class_members = {}
     for position, test in enumerate(tests):
         test_id = test if isinstance(test, str) else test.id()
         parts = test_id.rsplit('.', 1)
-        group_key = parts[0] if len(parts) == 2 else test_id
-        groups.setdefault(group_key, []).append((position, test))
+        class_key = parts[0] if len(parts) == 2 else test_id
+        class_members.setdefault(class_key, []).append((position, test))
+    groups = {}
+    for class_key, members in class_members.items():
+        # Large classes commonly use per-test async fixtures and otherwise
+        # strand an entire shard worker. Keep small fixture classes intact, but
+        # fan out classes with enough methods to dominate a shard.
+        if len(members) > 8:
+            for position, test in members:
+                groups[f'{class_key}.{position}'] = [(position, test)]
+        else:
+            groups[class_key] = members
     weighted_groups = sorted(
         groups.values(),
         key=lambda group: (
