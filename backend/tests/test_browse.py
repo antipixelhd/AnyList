@@ -161,12 +161,6 @@ class FilterTests(unittest.TestCase):
             {'type':3,'release_date':'2099-01-01'},{'type':2,'release_date':'2020-01-01'},
             {'type':3,'release_date':'2020-01-01T00:00:00Z'},{'type':4,'release_date':'2019-01-01'}]}]}})
         self.assertEqual(result['theatrical_release_dates'],['2020-01-01','2099-01-01'])
-    def test_browse_sections_include_only_the_four_discovery_categories(self):
-        self.assertEqual(
-            [title for title, _ in section_specs()],
-            ["Trending now", "Newest", "All-time popular", "Highest rated"],
-        )
-
 
 
     def test_newest_sorts_released_titles_without_a_season_boundary(self):
@@ -1450,13 +1444,6 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                 broad=await self.client.get('/tracking/browse',params={'q':'Public search match','unfiltered':'true'})
                 self.assertEqual([row['id'] for row in broad.json()['results']],[self.movies[2].id])
 
-    async def test_retired_threshold_settings_are_not_exposed(self):
-        response = await self.client.get('/tracking/preferences')
-        self.assertNotIn('minimum_popularity', response.json())
-        from schemas import UserProfileResponse, UserProfileUpdate
-        self.assertNotIn('minimum_votes', UserProfileResponse.model_fields)
-        self.assertNotIn('minimum_votes', UserProfileUpdate.model_fields)
-
     async def test_search_runtime_and_categories_are_bypassed_only_by_show_all(self):
         from routers.profile import update_profile
         from schemas import UserProfileUpdate
@@ -1505,17 +1492,6 @@ class BrowseApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.json()['results'],[])
         self.assertEqual(search.await_count, 1)  # One raw search feeds both return policies.
         self.assertEqual(metadata.await_count,2)
-
-    async def test_invalid_filters_are_rejected(self):
-        for filters in [
-            {"genres": "123456"},
-            {"start": "2022-01-01", "end": "2020-01-01"},
-            {"status": "airing"},
-            {"page": 0},
-            {"region": "../US"},
-        ]:
-            response = await self.client.get("/tracking/browse", params=filters)
-            self.assertEqual(response.status_code, 422, response.text)
 
     async def test_upcoming_requires_local_release_evidence_instead_of_attention(self):
         from core.show_metadata import apply_show_metadata

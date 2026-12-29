@@ -282,6 +282,19 @@ async def kodi_library_ratings(
 
 
 
+class KodiRatingPayload(BaseModel):
+    tmdb_id: Optional[str] = None
+    tvdb_id: Optional[str] = None
+    imdb_id: Optional[str] = None
+    title: Optional[str] = None
+    year: Optional[int] = None
+    media_type: str
+    rating: float
+    series_name: Optional[str] = None
+    season_number: Optional[int] = None
+    episode_number: Optional[int] = None
+
+
 @router.post("/kodi/rating")
 async def kodi_rating(
     payload: KodiRatingPayload,
@@ -318,16 +331,3 @@ async def kodi_rating(
         db.add(Rating(media_id=media.id, user_id=user.id, rating=payload.rating))
     await db.commit()
     return {"status": "ok"}
-
-
-class KodiRatingPayload(BaseModel):
-    tmdb_id: Optional[str] = None
-    tvdb_id: Optional[str] = None
-    imdb_id: Optional[str] = None
-    title: Optional[str] = None
-    year: Optional[int] = None
-    media_type: str
-    rating: float
-    series_name: Optional[str] = None
-    season_number: Optional[int] = None
-    episode_number: Optional[int] = None

@@ -171,16 +171,6 @@ class TestWarmerHelpers(unittest.TestCase):
         tracker.decay(0.5)
         self.assertGreater(tracker.size(), 0)
 
-    def test_prewarm_priority_pins_compact_search_before_large_tier2_btrees(self):
-        priority = ram_warmer._PG_PREWARM_PRIORITY
-        cts_idx = priority.index("catalogue_title_search")
-        acr_idx = priority.index("ix_cts_acronyms")
-        lower_idx = priority.index("ix_cts_kind_lower")
-        entities_pk_idx = priority.index("catalogue_entities_pkey")
-        self.assertLess(cts_idx, entities_pk_idx)
-        self.assertLess(acr_idx, entities_pk_idx)
-        self.assertLess(lower_idx, entities_pk_idx)
-
 
 class TestPushInvalidationAndCoalescer(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

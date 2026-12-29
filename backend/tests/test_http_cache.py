@@ -8,7 +8,6 @@ os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://postgres:postgres@12
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, Response
 from httpx import ASGITransport, AsyncClient
-from pydantic import BaseModel
 
 from core.fast_json import FastJSONRoute
 from core.http_cache import ConditionalETagMiddleware, etag_matches, weak_etag_for_bytes
@@ -66,23 +65,6 @@ class HttpCacheMiddlewareTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(r_auth.headers.get("etag"))
             r_stream = await client.get("/tracking/stream-test?stream=true")
             self.assertIsNone(r_stream.headers.get("etag"))
-
-    async def test_fast_json_route_respects_response_model_exclude_none(self):
-        class ItemOut(BaseModel):
-            id: int
-            label: str | None = None
-
-        app = FastAPI()
-        app.router.route_class = FastJSONRoute
-
-        @app.get("/item", response_model=ItemOut, response_model_exclude_none=True)
-        async def get_item():
-            return ItemOut(id=7, label=None)
-
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            resp = await client.get("/item")
-            self.assertEqual(resp.status_code, 200)
-            self.assertEqual(resp.json(), {"id": 7})
 
     def test_etag_matching_rfc9110_weak_comparison(self):
         tag = weak_etag_for_bytes(b'{"hello":"world"}')

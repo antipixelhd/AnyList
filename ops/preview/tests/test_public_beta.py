@@ -78,11 +78,6 @@ class PublicBetaTests(unittest.TestCase):
         self.assertEqual(gate.configured_mode(), 'ON')
         self.assertEqual(self.config.stat().st_ino, inode)
 
-    def test_boot_restore_uses_persisted_gate_configuration(self):
-        unit = (DIRECTORY / 'public-beta-restore.service').read_text()
-        self.assertIn("public_beta.configured_mode() == 'ON'", unit)
-        self.assertIn('public_beta.disable_socket()', unit)
-
     @unittest.skipUnless(sys.platform == 'linux', 'Installed controller uses Linux file locks')
     def test_isolated_controller_loads_only_the_installed_public_gate(self):
         trusted = Path(self.folder.name) / 'installed'

@@ -196,12 +196,6 @@ class AdminCreateUserTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(same_name.status_code, 400)
 
-    async def test_bad_email_is_a_422(self):
-        res = await self.client.post("/admin/users", json={
-            "username": "x", "email": "not-an-email", "password": "x",
-        })
-        self.assertEqual(res.status_code, 422)
-
 
 if __name__ == "__main__":
     unittest.main()

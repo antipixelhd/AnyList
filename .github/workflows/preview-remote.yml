@@ -10,6 +10,8 @@ on:
       TS_OAUTH_CLIENT_ID: {required: true}
       TS_AUDIENCE: {required: true}
       PREVIEW_VPS_HOST: {required: true}
+      ANYLIST_NTFY_URL: {required: false}
+      ANYLIST_NTFY_TOKEN: {required: false}
 permissions:
   contents: read
   id-token: write

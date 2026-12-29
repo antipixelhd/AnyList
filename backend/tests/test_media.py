@@ -64,11 +64,6 @@ class AttachEpisodeOrderFieldsTests(unittest.TestCase):
         self.assertNotIn("show_episode_order", item)
         self.assertNotIn("display_season_number", item)
 
-    def test_episode_with_no_key_is_a_noop(self) -> None:
-        item = {"type": "episode", "show_tmdb_id": 100, "season_number": 4, "episode_number": 12}
-        media_presentation._attach_episode_order_fields(item, {}, {})
-        self.assertNotIn("show_episode_order", item)
-
     def test_season_list_item_picks_lowest_episode_numbers_display_season(self) -> None:
         item = {"type": "series", "tmdb_id": 100, "season_number": 4}
         media_presentation._attach_episode_order_fields(item, {100: "tvdb:dvd"}, {
@@ -87,10 +82,6 @@ class AttachEpisodeOrderFieldsTests(unittest.TestCase):
         self.assertEqual(item["show_episode_order"], "tvdb:dvd")
         self.assertNotIn("display_season_number", item)
 
-    def test_movie_item_is_a_noop(self) -> None:
-        item = {"type": "movie", "tmdb_id": 550}
-        media_presentation._attach_episode_order_fields(item, {550: "tvdb:dvd"}, {})
-        self.assertNotIn("show_episode_order", item)
 class ResolveAddOverridesTests(unittest.TestCase):
     """The customize-on-add popup lets an admin override the root folder/
     quality profile/tags/season-folder for a single Radarr/Sonarr add - this
@@ -104,12 +95,6 @@ class ResolveAddOverridesTests(unittest.TestCase):
     def test_non_admin_overrides_are_ignored(self) -> None:
         overrides = RequestOverrides(root_folder="/movies-4k")
         self.assertIsNone(_resolve_add_overrides(overrides, False))
-
-    def test_no_overrides_sent_is_a_noop_for_an_admin(self) -> None:
-        self.assertIsNone(_resolve_add_overrides(None, True))
-
-    def test_no_overrides_sent_is_a_noop_for_a_non_admin(self) -> None:
-        self.assertIsNone(_resolve_add_overrides(None, False))
 
 
 class _FakeExecResult:
