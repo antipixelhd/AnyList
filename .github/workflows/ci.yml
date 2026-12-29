@@ -3,6 +3,11 @@ name: CI
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
+      - beta
+      - development-1
+      - development-2
     paths:
       - 'backend/**'
       - 'frontend/**'
