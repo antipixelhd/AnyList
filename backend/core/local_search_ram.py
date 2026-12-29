@@ -81,11 +81,13 @@ async def get_or_build(
     is_empty_fn: Callable[[Any], bool] | None = None,
 ) -> Any:
     """Return cached value or coalesce concurrent misses on ``key`` into one build."""
-    if key is None or not _search_cache.enabled:
+    if key is None:
         return await builder()
-    cached = _search_cache.get(key)
+    cached = get(key)
     if cached is not None:
         return cached
+    if not _search_cache.enabled:
+        return await builder()
 
     loop = asyncio.get_running_loop()
     flights = _inflight_by_loop.setdefault(loop, {})
@@ -96,7 +98,7 @@ async def get_or_build(
     future = loop.create_future()
     flights[key] = future
     try:
-        cached = _search_cache.get(key)
+        cached = get(key)
         if cached is not None:
             if not future.done():
                 future.set_result(cached)
