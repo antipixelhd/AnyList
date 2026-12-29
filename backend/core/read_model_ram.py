@@ -210,6 +210,11 @@ def apply_invalidation_payload(scope: str, payload: str | None) -> int:
     clear_games = False
     for line in payload.splitlines():
         parts = line.split("|")
+        if line.startswith("grant|"):
+            # Device-grant changes do not identify a read-model document.  The
+            # paired auth notification evicts the account snapshot below, while
+            # this event must never be treated as a wildcard document clear.
+            continue
         if len(parts) != 4 or not parts[3].isdigit():
             continue
         ns, ident, variant, ver = parts[0], parts[1], parts[2], int(parts[3])

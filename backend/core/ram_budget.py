@@ -388,13 +388,34 @@ def per_process_budget_mb(total_budget_mb: int, api_read_workers: int = 0) -> in
     """Divide ``ANYLIST_RAM_BUDGET_MB`` across primary + N read workers so total RSS stays bounded."""
     budget = max(0, int(total_budget_mb))
     workers = max(0, int(api_read_workers))
-    if budget == 0 or workers == 0:
+    if budget == 0:
+        return budget
+    if _rust_read_sidecar_enabled():
+        # Keep the existing per-process minimum viable even when the sidecar
+        # request is larger than the configured aggregate budget.
+        minimum_total = 16 * (1 + workers)
+        sidecar_mb = min(_rust_read_sidecar_budget_mb(), max(0, budget - minimum_total))
+        budget -= sidecar_mb
+    if workers == 0:
         return budget
     share = budget // (1 + workers)
     # Keep optional RAM tiers active whenever the operator allocated enough aggregate headroom.
     if budget >= 64 * (1 + workers):
         return max(64, share)
     return max(16, share)
+
+
+def _rust_read_sidecar_enabled() -> bool:
+    return os.getenv("RUST_READ_SIDECAR", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _rust_read_sidecar_budget_mb() -> int:
+    raw = os.getenv("RUST_READ_RAM_BUDGET_MB", "64")
+    try:
+        requested = int(raw)
+    except (TypeError, ValueError):
+        requested = 64
+    return max(0, min(requested, 32768))
 
 
 class RamBudgetManager:
