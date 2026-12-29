@@ -39,6 +39,23 @@ def swap_database(url: str, db_name: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, "/" + db_name, parts.query, parts.fragment))
 
 
+def _validate_disposable_url(url: str) -> None:
+    parts = urlsplit(url)
+    db_name = parts.path.lstrip("/")
+    is_loopback = parts.hostname in {"127.0.0.1", "localhost"}
+    is_catalogue = parts.port == 55449 and db_name == "catalogue_test"
+    if not (is_loopback and (db_name.startswith("anylist_test") or is_catalogue)):
+        raise RuntimeError(f"Refusing to manage template databases on non-disposable DB: {db_name!r}")
+
+
+def _templates_disabled() -> bool:
+    return os.getenv("ANYLIST_TEST_DISABLE_PG_TEMPLATES", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
 def _safe_slug(name: str, max_len: int = 16) -> str:
     slug = re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_") or "tpl"
     return slug[:max_len]
@@ -90,8 +107,9 @@ async def ensure_template(
     parent_key: str | None = None,
 ) -> tuple[str | None, dict | None]:
     """Ensure a per-worker template DB exists and return (template_db_name, metadata)."""
-    if base_url in _TEMPLATE_DISABLED_URLS:
+    if _templates_disabled() or base_url in _TEMPLATE_DISABLED_URLS:
         return None, None
+    _validate_disposable_url(base_url)
     cache_key = (base_url, template_key)
     cached = _TEMPLATES.get(cache_key)
     if cached is not None:
@@ -183,6 +201,7 @@ async def clone_from_template(base_url: str, template_db: str, prefix: str) -> t
 
 async def drop_cloned_database(base_url: str, db_name: str) -> None:
     """Drop an ephemeral per-test cloned database."""
+    _validate_disposable_url(base_url)
     conn = await asyncpg.connect(_maintenance_url(base_url))
     try:
         await conn.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
