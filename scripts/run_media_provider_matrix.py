@@ -42,12 +42,16 @@ TEST_MODULE_WEIGHTS = {
     "test_steam_wishlist_pg": 2.0,
     "test_game_steam_progress_pg": 2.0,
     "test_media_provider_matrix": 1.6,
-    "test_account_sync": 0.6,
-    "test_sync_reconciliation": 0.6,
-    "test_connection_imports": 0.5,
-    "test_multiple_stream_connections": 0.4,
-    "test_watch_delivery": 0.4,
-    "test_streaming_duplicates": 0.4,
+    "test_nuvio_removals": 0.75,
+    "test_nuvio_watched_only": 0.75,
+    "test_stremio_removals": 0.70,
+    "test_account_sync": 0.45,
+    "test_sync_reconciliation": 0.45,
+    "test_connection_imports": 0.35,
+    "test_multiple_stream_connections": 0.25,
+    "test_sync": 0.20,
+    "test_watch_delivery": 0.25,
+    "test_streaming_duplicates": 0.25,
 }
 
 
@@ -290,6 +294,7 @@ def run(providers, directory, url, args, report, *, test_ids=None, skip_migrate=
         "PATHEXT",
         "DOCKER_CONFIG",
         "DOCKER_CONTEXT",
+        "PGOPTIONS",
     ):
         if key in os.environ:
             config[key] = os.environ[key]
@@ -430,6 +435,18 @@ def main():
         help="number of isolated worker processes with cloned databases (default: 1)",
     )
     parser.add_argument(
+        "--shard-index",
+        type=int,
+        default=0,
+        help="0-based shard index when splitting the matrix across CI runners",
+    )
+    parser.add_argument(
+        "--shard-count",
+        type=int,
+        default=1,
+        help="total shard count when splitting the matrix across CI runners",
+    )
+    parser.add_argument(
         "--worker-ids",
         type=Path,
         help=argparse.SUPPRESS,
@@ -437,6 +454,8 @@ def main():
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be at least 1")
+    if args.shard_count < 1 or not (0 <= args.shard_index < args.shard_count):
+        parser.error("--shard-index must be in 0..shard-count-1")
     if args.database_url:
         try:
             args.database_url = validate_disposable_database_url(args.database_url)
@@ -529,6 +548,9 @@ def main():
                         ["test_" + name for name in sorted(modules)]
                     )
                     all_ids = [test.id() for test in _flatten_suite(discovered)]
+                if args.shard_count > 1:
+                    shard_buckets = partition_test_ids(all_ids, args.shard_count)
+                    all_ids = shard_buckets[args.shard_index] if args.shard_index < len(shard_buckets) else []
                 buckets = partition_test_ids(all_ids, args.workers)
                 db_names = _clone_worker_databases(url, len(buckets))
                 worker_reports = []
