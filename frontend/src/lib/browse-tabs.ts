@@ -82,7 +82,7 @@ export function browseTabHref(tab: BrowseTab, values: URLSearchParams, current?:
   return `${tab==='game'?'/browse/games':'/browse'}${old.size?'?'+old:''}`;
 }
 
-export type ApplyBrowseTabContext = (values: URLSearchParams, moreOpen?: boolean) => void;
+export type ApplyBrowseTabContext = (values: URLSearchParams, moreOpen?: boolean, replaceAll?: boolean) => void;
 
 export function browseTab(url:URL):BrowseTab|undefined {
   const path=url.pathname.replace(/\/$/,'');
