@@ -324,6 +324,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   let recheckSentinel: (() => void) | undefined;
   let automaticPages = 0;
   async function load(append=false,delay=0,typing=false,historyMode:'replace'|'push'='replace'){
+    const outgoingPosition={x:scrollX,y:scrollY};
     if(signal.aborted||append&&(loading||presentedCategories||!payload.has_more))return;
     if(!append)automaticPages=0;
     const config=updateControls(),current=config.current,path=gameBrowseRequest(current,24,append?payload.cursor:null);
@@ -333,7 +334,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     request?.abort();request=new AbortController();const currentRequest=request,epoch=++generation;
     loading=true;retryAppend=append;error.hidden=true;empty.hidden=true;demand.reset(scrollY);
     if(!append){
-      setBrowsePanelUrl(root,gameBrowseHref(current),historyMode);
+      setBrowsePanelUrl(root,gameBrowseHref(current),historyMode,outgoingPosition);
       grid.hidden=!(payload.verification_pending&&activeValues===current.toString());sections.hidden=true;
       if(config.category){sections.hidden=false;loadingView.finish();}
       else if(cached) loadingView.finish();

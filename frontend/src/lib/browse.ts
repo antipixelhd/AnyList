@@ -174,7 +174,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   if (!restored && !initial.pending && error.hidden) responseCache.set(requestPath(initialValues), displayedCategories
     ? {sections: initial.sections, notice: payload.notice} : payload);
   if (!initial.pending) facetCache.set(`${field('type').value}:${field('region').value}:${field('genres').value}`, facets);
-  const updateUrl = (historyMode: 'replace'|'push' = 'replace') => {
+  const updateUrl = (historyMode: 'replace'|'push' = 'replace',position?:{x:number;y:number}) => {
     const values = params();
     values.delete('unfiltered');
     values.delete("media_type");
@@ -183,7 +183,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     if (values.get("sort") === "all") values.delete("sort");
     if (values.get("min_score") === "0") values.delete("min_score");
     const pathname=root.dataset.browseTab?'/browse':location.pathname;
-    setBrowsePanelUrl(root,`${pathname}${values.size?`?${values}`:''}`,historyMode);
+    setBrowsePanelUrl(root,`${pathname}${values.size?`?${values}`:''}`,historyMode,position);
     root.querySelectorAll<HTMLAnchorElement>('[data-browse-layout]').forEach(link=>{
       const target=new URLSearchParams(values);
       if(link.dataset.browseLayout==='timeline')target.set('view','timeline');else target.delete('view');
@@ -437,6 +437,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       !error.hidden;
   };
   async function load(append = false, debounce = 0, typing = false, historyMode: 'replace'|'push' = 'replace') {
+    const outgoingPosition={x:scrollX,y:scrollY};
     if (
       signal.aborted ||
       (append &&
@@ -481,7 +482,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     empty.hidden = true;
     region.setAttribute("aria-busy", "true");
     updateFooter();
-    updateUrl(historyMode);
+    updateUrl(historyMode,outgoingPosition);
     if (!append && !retryingWindow) {
       cancelUiMotion(region);
       grid.hidden = true;

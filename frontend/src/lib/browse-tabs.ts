@@ -122,11 +122,11 @@ export function pushBrowseUrl(url:string,position?:{x:number;y:number}){
   window.scrollTo({top:0,left:0,behavior:'instant'});
 }
 
-export function setBrowsePanelUrl(root:HTMLElement,url:string,mode:'replace'|'push'='replace'){
+export function setBrowsePanelUrl(root:HTMLElement,url:string,mode:'replace'|'push'='replace',position?:{x:number;y:number}){
   root.dataset.browseUrl=url;
   root.dispatchEvent(new Event('anylist:browse-url'));
   if(!browsePanelActive(root))return;
-  if(mode==='push')pushBrowseUrl(url);
+  if(mode==='push')pushBrowseUrl(url,position);
   else history.replaceState(history.state,'',url);
 }
 export function browseElement<T extends HTMLElement>(root:HTMLElement,selector:string){
