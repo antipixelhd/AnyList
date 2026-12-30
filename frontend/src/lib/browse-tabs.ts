@@ -112,11 +112,12 @@ export function createBrowseTabs<T>(load:(tab:BrowseTab,signal:AbortSignal)=>Pro
 }
 
 export const browsePanelActive=(root:HTMLElement)=>root.isConnected&&!root.hidden&&!root.inert&&!root.hasAttribute('data-browse-waiting');
-export function pushBrowseUrl(url:string){
+export function pushBrowseUrl(url:string,position?:{x:number;y:number}){
   if(new URL(url,location.href).href===location.href)return;
   const state=history.state;
   const index=typeof state?.index==='number'?state.index:0;
-  history.replaceState({...state,index,scrollX,scrollY,browseScrollX:scrollX,browseScrollY:scrollY},'');
+  const savedX=position?.x??scrollX,savedY=position?.y??scrollY;
+  history.replaceState({...state,index,scrollX:savedX,scrollY:savedY,browseScrollX:savedX,browseScrollY:savedY},'');
   history.pushState({...state,index:index+1,scrollX:0,scrollY:0,browseScrollX:0,browseScrollY:0},'',url);
   window.scrollTo({top:0,left:0,behavior:'instant'});
 }

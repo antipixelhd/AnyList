@@ -188,6 +188,7 @@ async function setup(){
 
   function select(tab:BrowseTab,pushHistory=true,historyUrl?:URL){
     if(tab===wanted)return;
+    const outgoingPosition={x:scrollX,y:scrollY};
     capture();
     wanted=tab;
     document.dispatchEvent(new Event('anylist:browse-tab-changed'));
@@ -196,7 +197,7 @@ async function setup(){
       shown.removeAttribute('data-browse-waiting');shown.removeAttribute('aria-busy');shown.querySelectorAll<HTMLElement>('[data-browse-form],[data-browse-region]').forEach(node=>node.inert=false);
       const shared=historyUrl ? {values:historyUrl.searchParams,moreOpen:undefined} : context.forTab(tab);
       applyContext.get(root)?.(shared.values,shared.moreOpen,!!historyUrl);
-      if(pushHistory)pushBrowseUrl(root.dataset.browseUrl||target(tab));
+      if(pushHistory)pushBrowseUrl(root.dataset.browseUrl||target(tab),outgoingPosition);
       active=tab;display(root,tab);
       document.dispatchEvent(new Event('anylist:browse-category-visited'));
       loading?.remove();loading=undefined;
