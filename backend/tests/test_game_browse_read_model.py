@@ -69,6 +69,11 @@ class GameBrowseReadModelTests(unittest.TestCase):
         self.assertEqual(query['genres'], [])
         self.assertEqual(query['platforms'], [])
 
+    def test_newest_default_applies_released_cutoff_for_prepared_pages(self):
+        query = asyncio.run(filters(type('Sources', (), {})(), category='newest', today='2026-12-30'))
+        self.assertEqual(query['end'], '2026-12-30')
+        self.assertEqual(query['released_before'], '2026-12-30')
+
     def test_prepared_cursor_round_trips_and_distinguishes_prefix(self):
         scope = 'a' * 64
         gen = '0123456789abcdef' * 2

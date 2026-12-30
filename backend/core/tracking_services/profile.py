@@ -407,8 +407,8 @@ async def profile_stats(username: str, media_type: Literal["movie", "series", "a
     documented_plays = int(aggregate.plays or 0)
     estimated_minutes = int(aggregate.minutes or 0)
     activity = {row.month: {'movies': int(row.movies or 0), 'episodes': int(row.episodes or 0)} for row in activity_rows}
-    distribution = {step / 2: 0 for step in range(1, 21)}
-    for score in scores: distribution[score] = distribution.get(score, 0) + 1
+    distribution = {step / 10: 0 for step in range(1, 101)}
+    for score in scores: distribution[round(score, 1)] = distribution.get(round(score, 1), 0) + 1
     prefs = await db.get(TrackingPreferences, user.id)
     return {"profile":{"id":user.id,"username":user.username,"display_name":user.display_name,
                        "bio":user.profile.bio if user.profile else None,"profile_color":user.profile.profile_color if user.profile else "#3db4f2",

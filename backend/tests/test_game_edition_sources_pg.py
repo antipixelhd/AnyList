@@ -12,7 +12,7 @@ from sqlalchemy import event, select
 import test_games_pg as fixture
 from core import catalogue
 from core.catalogue_providers import CatalogueProviders
-from core.game_edition_sources import WORKS_BUNDLE_ATTRIBUTE, edition_sources, steam_store
+from core.game_edition_sources import WORKS_BUNDLE_ATTRIBUTE, edition_sources, steam_bundle_sources, steam_store
 from core.game_metadata import request as request_metadata
 from core.game_imdb_enrichment import now
 from core.game_time_to_beat import GameTimeToBeat, JOB as ESTIMATE_JOB, snapshot
@@ -44,8 +44,64 @@ class EditionEvidenceTests(unittest.TestCase):
         raw['bundles'].append({**raw['bundles'][0], 'id': 334648})
         self.assertIsNone(edition_sources(raw)[1])
 
+    def test_bundle_member_inherits_one_unambiguous_steam_app(self):
+        raw = {
+            'id': 81348, 'name': 'LiEat: The Lie-Eating Dragon & the Azure Dreameater',
+            'game_type': {'id': 0},
+            'bundles': [{
+                'id': 35132, 'name': 'LiEat', 'game_type': {'id': 3},
+                'external_games': [{'uid': '373770', 'url': 'https://store.steampowered.com/app/373770',
+                    'external_game_source': {'name': 'Steam'}}],
+            }],
+        }
+        sources, target = steam_bundle_sources(raw)
+        self.assertEqual(sources['steam_bundle_id'], '35132')
+        self.assertEqual(sources['steam_app_id'], '373770')
+        self.assertEqual(target['identities'], [{'namespace': 'igdb.game', 'external_id': '35132'},
+                                                {'namespace': 'steam.app', 'external_id': '373770'}])
+
+    def test_ambiguous_bundle_apps_are_not_inherited(self):
+        raw = {
+            'id': 1, 'name': 'Ambiguous', 'game_type': {'id': 0},
+            'bundles': [
+                {'id': 2, 'name': 'One', 'game_type': {'id': 3},
+                 'external_games': [{'uid': '10', 'external_game_source': {'name': 'Steam'}}]},
+                {'id': 3, 'name': 'Two', 'game_type': {'id': 3},
+                 'external_games': [{'uid': '11', 'external_game_source': {'name': 'Steam'}}]},
+            ],
+        }
+        self.assertEqual(steam_bundle_sources(raw), (None, None))
+
+    def test_bundle_source_policy_refreshes_existing_regular_games_once(self):
+        from core.game_metadata import policy_refresh_needed
+        from core.catalogue_normalize import GAME_ARTWORK_VERSION
+        from core.game_release_dates import VERSION as RELEASE_VERSION
+        self.assertTrue(policy_refresh_needed(SimpleNamespace(attributes={'game_class': 'game'}), {}))
+        self.assertFalse(policy_refresh_needed(SimpleNamespace(attributes={'game_class': 'game'}),
+                                              {'bundle_source_version': 1, 'release_precision_version': RELEASE_VERSION,
+                                               'artwork_policy_version': GAME_ARTWORK_VERSION}))
+
 
 class WorksBundleEvidenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_primary_ingestion_projects_bundle_steam_evidence_for_regular_member(self):
+        raw = {
+            'id': 81348, 'name': 'LiEat: The Lie-Eating Dragon & the Azure Dreameater',
+            'game_type': {'type': 'Main Game'},
+            'bundles': [{
+                'id': 35132, 'name': 'LiEat', 'game_type': {'type': 'Bundle'},
+                'external_games': [{'uid': '373770',
+                    'url': 'https://store.steampowered.com/app/373770',
+                    'external_game_source': {'name': 'Steam'}}],
+            }],
+        }
+        providers = CatalogueProviders()
+        providers.igdb = AsyncMock(return_value=[raw])
+        doc, _ = await providers._detail('igdb', 'game', 81348, primary_only=True)
+        self.assertEqual(doc['work']['attributes']['igdb_edition_sources']['steam_app_id'], '373770')
+        self.assertEqual(doc['edition_steam_bundle']['identities'][-1],
+                         {'namespace': 'steam.app', 'external_id': '373770'})
+        self.assertEqual(doc['coverage']['bundle_source_version'], 1)
+
     async def test_full_detail_verifies_one_game_family_after_primary_is_ready(self):
         edition = enhanced()
         premium = {'id': 98077, 'name': 'Fixture Premium Edition', 'game_type': {'id': 3}, 'version_parent': 1020}
@@ -571,6 +627,28 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         result = await self.detail_read(work, 'time-to-beat')
         self.assertEqual((result['estimates']['source_game_id'], result['estimates']['main_story_seconds']), ('334254', 3600))
         self.assertIsNone(result['estimates']['main_sides_seconds'])
+
+    async def test_regular_bundle_member_resolves_steam_owner(self):
+        raw = {
+            'id': 81348, 'name': 'LiEat: The Lie-Eating Dragon & the Azure Dreameater',
+            'game_type': {'type': 'Main Game'},
+            'bundles': [{
+                'id': 35132, 'name': 'LiEat', 'game_type': {'type': 'Bundle'},
+                'external_games': [{'uid': '373770',
+                    'url': 'https://store.steampowered.com/app/373770',
+                    'external_game_source': {'name': 'Steam'}}],
+            }],
+        }
+        providers = CatalogueProviders()
+        providers.igdb = AsyncMock(return_value=[raw])
+        doc, _ = await providers._detail('igdb', 'game', 81348, primary_only=True)
+        async with self.Session() as db:
+            work = await catalogue.ingest_document(db, doc, 'igdb')
+            await db.commit()
+            owner, app = await steam_store(db, work)
+        self.assertEqual(app, '373770')
+        self.assertNotEqual(owner.id, work.id)
+        self.assertEqual(owner.attributes['game_class'], 'bundle')
 
     async def test_store_sections_share_the_bundle_app_and_preserve_import_routing(self):
         work_id = await self.publish_edition()

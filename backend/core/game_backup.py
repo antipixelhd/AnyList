@@ -58,7 +58,7 @@ class Unlock(Record):
 
 class Activity(Record):
     status: GameStatus
-    score: float | None = Field(None, ge=.5, le=10, allow_inf_nan=False)
+    score: float | None = Field(None, ge=.1, le=10, allow_inf_nan=False)
     payload: dict
     created_at: datetime
 

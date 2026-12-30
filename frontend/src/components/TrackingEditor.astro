@@ -27,7 +27,7 @@ import SeriesEditorPanel from './SeriesEditorPanel.astro';
   <form id="tracking-form">
     <div class="editor-fields">
       <div class="editor-status-field"><div class="editor-field-heading"><span class="editor-field-label" id="editor-status-label">Status</span><button type="button" class="editor-category-info" data-game-category-info data-game-only hidden aria-label="Game category meanings"><Icon name="info"/></button></div><EditorSelect id="editor-status" name="status" label="Status" labelledBy="editor-status-label" options={statuses} value="watching"/></div>
-      <div class="editor-score-field"><div class="editor-field-heading"><span class="editor-field-label" id="editor-score-label">Score</span></div><NumberStepper id="editor-manual-score" name="manual_score" label="Score" labelledBy="editor-score-label" min={0} max={10} step={0.1} value={0} score/></div>
+      <div class="editor-score-field"><div class="editor-field-heading"><span class="editor-field-label" id="editor-score-label">Score</span></div><NumberStepper id="editor-manual-score" name="manual_score" label="Score" labelledBy="editor-score-label" min={0} max={10} step={0.1} increment={0.5} value={0} score/></div>
       <SeriesEditorPanel/>
       <div class="editor-number-field game-playtime" data-game-only hidden>
         <div class="editor-field-heading"><label class="editor-field-label" id="game-total-hours-label" for="game-total-hours">Total playtime (h)</label><button type="button" class="game-steam-sync" data-game-steam-playtime hidden><Icon name="shuffle" /></button></div>

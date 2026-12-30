@@ -16,7 +16,7 @@ class GameEntry(Base):
         UniqueConstraint('user_id', 'work_id', name='uq_game_entry_owner_work'),
         UniqueConstraint('id', 'user_id', 'work_id', name='uq_game_entry_reference'),
         CheckConstraint("status IN ('planning','playing','played','paused','completed','dropped')", name='ck_game_entry_status'),
-        CheckConstraint('score IS NULL OR (score >= 0.5 AND score <= 10)', name='ck_game_entry_score'),
+        CheckConstraint('score IS NULL OR (score >= 0.1 AND score <= 10)', name='ck_game_entry_score'),
         CheckConstraint('total_seconds IS NULL OR total_seconds >= 0', name='ck_game_entry_total'),
         CheckConstraint('completion_seconds IS NULL OR completion_seconds >= 0', name='ck_game_entry_completion'),
         CheckConstraint('replay_count IS NULL OR replay_count >= 0', name='ck_game_entry_replay'),
@@ -90,7 +90,7 @@ class GameChildState(Base):
                              name='fk_game_child_owner_base', deferrable=True, initially='DEFERRED'),
         CheckConstraint('work_id <> base_work_id', name='ck_game_child_distinct'),
         CheckConstraint("status IN ('planning','playing','played','paused','completed','dropped')", name='ck_game_child_status'),
-        CheckConstraint('score IS NULL OR (score >= 0.5 AND score <= 10)', name='ck_game_child_score'),
+        CheckConstraint('score IS NULL OR (score >= 0.1 AND score <= 10)', name='ck_game_child_score'),
         CheckConstraint('revision >= 1', name='ck_game_child_revision'),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

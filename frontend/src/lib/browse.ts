@@ -27,6 +27,8 @@ import { cancelUiMotion } from "./ui-motion";
 import {readBrowseSections} from './browse-sections';
 import {initializeBrowseMenus} from "./browse-menus";
 import {writeReturnSeed} from './return-view-cache';
+
+const MAX_AUTOMATIC_PAGES = 8;
 import {applyScreenMembership,viewerMembership} from './viewer-membership';
 
 type Item = BrowseItem & {search_rank?: number};
@@ -123,6 +125,8 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     suspended = false;
   let generation = 0;
   const paginationDemand = createBrowsePaginationDemand(scrollY);
+  let recheckSentinel: (() => void) | undefined;
+  let automaticPages = 0;
   const titleKey = (item: Item) => `${item.type}:${item.tmdb_id || item.id}`;
   const key = (item: Item) => item.release_event || titleKey(item);
   const params = () => {
@@ -439,6 +443,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         (displayedCategories || loading || !payload.has_more || suspended))
     )
       return;
+    if (!append) automaticPages = 0;
     if (!form.reportValidity()) {
       loadingView.finish();
       region.setAttribute("aria-busy", "false");
@@ -681,6 +686,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         sections.hidden = !displayedCategories;
         region.setAttribute("aria-busy", "false");
         updateFooter();
+        queueMicrotask(() => recheckSentinel?.());
       }
     }
   }
@@ -839,6 +845,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     "click",
     () => {
       suspended = false;
+      automaticPages = 0;
       void load(true);
     },
     { signal },
@@ -857,21 +864,25 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   let predictionScrollY=scrollY;
   const canAutoLoad = () => browsePanelActive(root) && !signal.aborted && !displayedCategories &&
     !loading && !suspended && payload.has_more && !payload.window_incomplete;
-  const autoLoadMore = () => {
-    if (sentinelNearEnd && canAutoLoad() && paginationDemand.consume())
-      void load(true);
+  const autoLoadMore = (force = false) => {
+    if (!sentinelNearEnd || !canAutoLoad()) return;
+    if (force ? automaticPages >= MAX_AUTOMATIC_PAGES : !paginationDemand.consume()) return;
+    automaticPages += 1;
+    void load(true);
   };
   const observer = new IntersectionObserver(
     (entries) => {
       sentinelNearEnd = entries.some((e) => e.isIntersecting);
-      autoLoadMore();
+      autoLoadMore(true);
     },
     { rootMargin: "500px 0px" },
   );
   observer.observe(sentinel);
+  recheckSentinel = () => autoLoadMore(true);
   window.addEventListener("scroll", () => {
     if(!browsePanelActive(root))return;
     const down=scrollY>predictionScrollY;predictionScrollY=scrollY;
+    if (down) automaticPages = 0;
     paginationDemand.advance(scrollY, canAutoLoad());
     if (!paginationFrame) paginationFrame = requestAnimationFrame(() => {
       paginationFrame = 0;
