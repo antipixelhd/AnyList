@@ -24,7 +24,8 @@ import Icon from './Icon.astro';
         </div>
       </div>
     </div>
-    <div id="quick-rating-stars" class="quick-rating-stars" aria-label="Choose a score from 0.5 to 10"></div>
+    <div id="quick-rating-stars" class="quick-rating-stars" aria-label="Choose a score from 0.1 to 10"></div>
+    <label class="quick-rating-precise"><span>Precise score</span><input id="quick-rating-precise-input" type="number" min="0.1" max="10" step="0.1" inputmode="decimal" aria-label="Precise score"/></label>
     <div id="quick-rating-calendar-panel" class="quick-rating-calendar-shell" data-open="false" hidden>
       <div class="quick-rating-calendar-inner">
         <div class="quick-rating-calendar" role="region" aria-label="Choose completion date">
@@ -85,6 +86,7 @@ document.addEventListener('astro:page-load', () => {
   const confirmation = document.querySelector<HTMLElement>('#quick-rating-confirm')!;
   const override = document.querySelector<HTMLButtonElement>('#quick-rating-override')!;
   const error = document.querySelector<HTMLElement>('#quick-rating-error')!;
+  const preciseInput = document.querySelector<HTMLInputElement>('#quick-rating-precise-input')!;
   const topRow = document.querySelector<HTMLElement>('#quick-rating-top')!;
   const completion = document.querySelector<HTMLElement>('#quick-rating-completion')!;
   const dateSwitch = completion.querySelector<HTMLElement>('.quick-rating-date-switch')!;
@@ -309,6 +311,7 @@ document.addEventListener('astro:page-load', () => {
       const fill = Math.max(0, Math.min(1, ((score ?? 0) - index)));
       star.style.setProperty('--star-fill', `${fill * 100}%`);
     });
+    preciseInput.value = score == null || score === 0 ? '' : score.toFixed(1);
   }
   function buildStars() {
     stars.replaceChildren();
@@ -459,6 +462,10 @@ document.addEventListener('astro:page-load', () => {
     requestAnimationFrame(() => positionThumb(false));
   }
   buildStars();
+  preciseInput.addEventListener('change', () => {
+    const score = preciseInput.valueAsNumber;
+    if (Number.isFinite(score) && score >= 0.1 && score <= 10) choose(Number(score.toFixed(1)));
+  }, {signal});
   const scoreAt = (x: number) => {
     const shells = Array.from(stars.querySelectorAll<HTMLElement>('.quick-star'));
     const index = shells.findIndex(shell => x < shell.getBoundingClientRect().right);

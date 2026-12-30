@@ -8,10 +8,10 @@ class TrackingRulesTests(unittest.TestCase):
         self.assertIsNone(normalize_score(0))
         self.assertIsNone(normalize_score(None))
 
-    def test_half_point_boundaries_and_invalid_scores(self):
-        for score in (0.5, 7.5, 10):
+    def test_tenth_point_boundaries_and_invalid_scores(self):
+        for score in (0.1, 0.5, 7.5, 10):
             self.assertEqual(normalize_score(score), score)
-        for score in (-0.5, 0.25, 7.3, 10.5, float('inf'), float('nan')):
+        for score in (-0.5, 0.05, 7.35, 10.5, float('inf'), float('nan')):
             with self.subTest(score=score), self.assertRaises(ValueError):
                 normalize_score(score)
 

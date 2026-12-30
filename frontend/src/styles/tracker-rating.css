@@ -122,6 +122,20 @@
   opacity:.45;
   pointer-events:none
 }
+.quick-rating-precise {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  margin:10px auto 0;
+  color:var(--muted);
+  font-size:.82rem
+}
+.quick-rating-precise input {
+  width:5.5rem;
+  text-align:center;
+  font-variant-numeric:tabular-nums
+}
 .quick-rating-completion {
   display:flex;
   align-items:center;

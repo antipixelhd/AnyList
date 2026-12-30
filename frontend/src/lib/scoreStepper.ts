@@ -12,7 +12,7 @@ export function capNumberInput(input: HTMLInputElement): void {
   if (input.valueAsNumber > Number(input.max)) input.value = input.max;
 }
 
-/** Typed scores use tenths; their controls move by halves. Counts use their own step. */
+/** Score controls use the input's tenth-point step. Counts use their own step. */
 export function setupScoreSteppers(root: ParentNode, signal?: AbortSignal): void {
   root.querySelectorAll<HTMLElement>('[data-score-stepper], [data-number-stepper]').forEach(stepper => {
     const input = stepper.querySelector<HTMLInputElement>('input[type="number"]');
@@ -28,7 +28,7 @@ export function setupScoreSteppers(root: ParentNode, signal?: AbortSignal): void
 
     const step = (direction: 1 | -1) => {
       if (input.disabled || input.readOnly) return;
-      const increment = stepper.hasAttribute('data-score-stepper') ? .5 : Number(input.step) || 1;
+      const increment = stepper.hasAttribute('data-score-stepper') ? (Number(input.step) || .1) : Number(input.step) || 1;
       const min = input.min === '' ? 0 : Number(input.min);
       const max = input.max === '' ? Infinity : Number(input.max);
       const offset = Number(stepper.dataset.stepIncrement);
