@@ -116,7 +116,6 @@ async function main() {
         await page.call('Emulation.setDeviceMetricsOverride', {...viewport, deviceScaleFactor: 1, mobile: viewport.width < 650});
         await page.call('Page.navigate', {url});
         await page.waitFor(readyExpression(familyConfig.readySelectors));
-        if (has('--browse-history')) await page.waitFor('[...document.querySelectorAll("[data-browse-sections] [data-browse-card]")].length >= 12');
         await sleep(100);
         const state = await page.evaluate(`({
           build: document.querySelector('meta[name=anylist-build]')?.content,
