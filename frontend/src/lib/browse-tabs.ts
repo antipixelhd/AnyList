@@ -115,7 +115,7 @@ export const browsePanelActive=(root:HTMLElement)=>root.isConnected&&!root.hidde
 let browseInteractionPosition:{x:number;y:number}|undefined;
 if(typeof document!=='undefined')document.addEventListener('pointerdown',event=>{
   const target=event.target instanceof Element?event.target:null;
-  if(target?.closest('[data-browse-page] button,[data-browse-page] input,[data-browse-page] select,[data-browse-page] [role="option"]'))browseInteractionPosition={x:scrollX,y:scrollY};
+  if(!browseInteractionPosition&&target?.closest('[data-browse-page] button,[data-browse-page] input,[data-browse-page] select,[data-browse-page] [role="option"]'))browseInteractionPosition={x:scrollX,y:scrollY};
 },{capture:true,passive:true});
 export const consumeBrowseInteractionPosition=()=>{
   const position=browseInteractionPosition;
