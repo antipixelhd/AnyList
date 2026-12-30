@@ -798,12 +798,14 @@ export function mountProfileCompare(host: CompareHost) {
       }
 
       // Header column transitions: diff generically by column key so unchanged columns (e.g. "You" on Shared<->All) stay static.
+      const sectionColDx = new Map<string, number>();
       if (prevSection) {
         for (const [colKey, nextCol] of target.headCols) {
           const prevCol = prevSection.headCols.get(colKey);
           if (prevCol) {
             const dx = prevCol.rect.left - nextCol.rect.left;
             if (Math.abs(dx) > 1 && Math.abs(dx) < 420) {
+              sectionColDx.set(colKey, dx);
               activeMotionAnimations.push(nextCol.el.animate(
                 [{translate: `${dx}px 0px`}, {translate: '0px 0px'}],
                 {duration: COMPARE_DURATION, easing: EASE_OUT},
@@ -818,6 +820,21 @@ export function mountProfileCompare(host: CompareHost) {
               {duration: REVEAL_DURATION, easing: EASE_OUT, fill: 'backwards'},
             ));
           }
+        }
+      }
+
+      // Track vertical slots being vacated by moving surviving rows so newly entering rows
+      // in those slots wait briefly until the sliding row clears them instead of overlapping.
+      const vacatedSlots: {top: number; bottom: number}[] = [];
+      for (const row of target.rows) {
+        const prevRow = before.rows.get(row.key);
+        if (!prevRow) continue;
+        const rowDy = prevSection && prevRow.sectionKey === target.status
+          ? (prevRow.rect.top - prevSection.rect.top) - (row.rect.top - target.rect.top)
+          : (prevRow.rect.top - row.rect.top) - (shiftAboveThisSection + residualSectionDy);
+        if (Math.abs(rowDy) > 1 && Math.abs(rowDy) < innerHeight * 1.2) {
+          const startTop = row.rect.top + rowDy;
+          vacatedSlots.push({top: startTop, bottom: startTop + row.rect.height});
         }
       }
 
@@ -859,16 +876,31 @@ export function mountProfileCompare(host: CompareHost) {
             }
           }
         } else if (prevSection) {
-          // Newly entering row inside an existing section: clean subtle settle synced with table expansion.
-          const stagger = Math.min(newlyEntered * 8, 48);
+          // Newly entering row inside an existing section: if a sliding row is vacating this slot,
+          // wait briefly so the slot clears before fading in; otherwise settle with the table expansion.
+          const overlapsVacated = vacatedSlots.some(slot =>
+            row.rect.top < slot.bottom - 4 && row.rect.bottom > slot.top + 4,
+          );
+          const delay = overlapsVacated ? 90 : Math.min(newlyEntered * 8, 48);
+          const duration = overlapsVacated ? Math.max(140, COMPARE_DURATION - delay) : REVEAL_DURATION;
           newlyEntered++;
           activeMotionAnimations.push(row.node.animate(
             [
               {opacity: 0, filter: 'blur(1.5px)', translate: '0px -4px'},
               {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
             ],
-            {duration: REVEAL_DURATION, delay: stagger, easing: EASE_OUT, fill: 'backwards'},
+            {duration, delay, easing: EASE_OUT, fill: 'backwards'},
           ));
+          // Keep shared columns (e.g. Score) aligned in one straight vertical rail with surviving rows.
+          for (const [colKey, nextCol] of row.cols) {
+            const dx = sectionColDx.get(colKey);
+            if (dx !== undefined) {
+              activeMotionAnimations.push(nextCol.el.animate(
+                [{translate: `${dx}px 0px`}, {translate: '0px 0px'}],
+                {duration: COMPARE_DURATION, easing: EASE_OUT},
+              ));
+            }
+          }
         }
       }
     }
