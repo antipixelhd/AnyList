@@ -39,6 +39,8 @@ async function setup(){
     pending.signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
     requestAnimationFrame(restore);
     [120,350,700,1200,1800,3000,5000].forEach(delay=>setTimeout(restore,delay));
+    const settleTimer=setInterval(restore,50);
+    pending.signal.addEventListener('abort',()=>clearInterval(settleTimer),{once:true});
     setTimeout(cancel,6000);
   }
   const host=mounted=first.closest<HTMLElement>('[data-browse-shell]')!;
