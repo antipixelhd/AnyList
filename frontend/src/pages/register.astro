@@ -1,10 +1,11 @@
 ---
 import { sessionCookieName, secureSessionCookie } from "../lib/session-cookies";
 import Auth from "../layouts/Auth.astro";
-import { api } from "../lib/api";
+import { api, forwardedClientIp } from "../lib/api";
 
 let error = "";
 let pendingEmailConfirmation = false;
+const clientIp = forwardedClientIp(Astro.request.headers, Astro.clientAddress);
 
 const [
   { enabled: registrationEnabled },
@@ -36,7 +37,7 @@ if (Astro.request.method === "POST") {
       throw new Error("Passwords do not match");
     }
 
-    const newUser = await api.auth.register({ email, username, password });
+    const newUser = await api.auth.register({ email, username, password }, clientIp);
 
     if (!newUser.email_confirmed) {
       pendingEmailConfirmation = true;
@@ -45,7 +46,7 @@ if (Astro.request.method === "POST") {
       const loginData = new FormData();
       loginData.append("username", newUser.email);
       loginData.append("password", password);
-      const result = await api.auth.login(loginData);
+      const result = await api.auth.login(loginData, clientIp);
 
       if (!result.access_token) return Astro.redirect("/login");
 

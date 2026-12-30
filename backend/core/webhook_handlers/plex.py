@@ -20,6 +20,8 @@ async def find_or_create_media_plex(
             .where(
                 CollectionFile.source == CollectionSource.plex,
                 CollectionFile.source_id == data["plex_rating_key"],
+                *(([Collection.user_id == user_id] if user_id is not None else [])),
+                *(([CollectionFile.connection_id == conn.id] if conn is not None else [])),
             )
         )
         media = cf_result.scalars().first()
@@ -266,6 +268,10 @@ async def _handle_plex_webhook(request: Request, db: AsyncSession, api_key: str,
 
     if connection_id is not None:
         conn = await _get_connection_by_id(db, user.id, connection_id)
+        if conn is None:
+            raise HTTPException(status_code=404, detail="Connection not found")
+        if conn.type != "plex":
+            raise HTTPException(status_code=404, detail="Connection not found")
     else:
         conn = await _get_oldest_connection(db, user.id, "plex")
 

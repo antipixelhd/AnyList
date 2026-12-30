@@ -1,7 +1,7 @@
 ---
 import { sessionCookieName, secureSessionCookie } from "../lib/session-cookies";
 import Auth from "../layouts/Auth.astro";
-import { api } from "../lib/api";
+import { api, forwardedClientIp } from "../lib/api";
 import { safeReturnPath } from "../lib/request-security";
 import type { OidcConfig } from "../lib/api";
 
@@ -10,6 +10,7 @@ let success = "";
 if (Astro.url.searchParams.get("email_changed") === "true") success = "Email address changed. Sign in again.";
 let showTotpStep = false;
 let tempToken = "";
+const clientIp = forwardedClientIp(Astro.request.headers, Astro.clientAddress);
 
 const [
   oidcConfig,
@@ -71,7 +72,7 @@ if (Astro.request.method === "POST") {
         data.set("username", data.get("email")!.toString());
         data.delete("email");
       }
-      const result = await api.auth.login(data);
+      const result = await api.auth.login(data, clientIp);
       if (result.requires_2fa && result.temp_token) {
         showTotpStep = true;
         tempToken = result.temp_token;
@@ -92,7 +93,7 @@ if (Astro.request.method === "POST") {
     const submittedTempToken = (data.get("temp_token") as string) || "";
     const code = (data.get("totp_code") as string) || "";
     try {
-      const result = await api.auth.totp2faVerifyLogin({ temp_token: submittedTempToken, code });
+      const result = await api.auth.totp2faVerifyLogin({ temp_token: submittedTempToken, code }, clientIp);
       if (result.access_token) {
         Astro.cookies.set(sessionCookieName("token"), result.access_token, {
           path: "/",

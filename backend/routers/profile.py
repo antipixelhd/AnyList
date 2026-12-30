@@ -62,6 +62,10 @@ async def get_public_access_status(
 
 async def _check_profile_access(user_id: int, current_user, db: AsyncSession):
     """Returns (user, profile) or raises 404/403."""
+    if current_user is None:
+        enabled = await db.scalar(select(GlobalSettings.enable_logged_out_navigation).where(GlobalSettings.id == 1))
+        if not enabled:
+            raise HTTPException(status_code=404, detail="User not found")
     user = await db.scalar(select(User).where(User.id == user_id))
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
@@ -710,6 +714,10 @@ async def profile_redirect_target(
 ) -> dict[str, str]:
     row = (await db.execute(select(User.username, UserProfileData.privacy_level).outerjoin(
         UserProfileData, UserProfileData.user_id == User.id).where(User.id == user_id))).one_or_none()
+    if current_user is None:
+        enabled = await db.scalar(select(GlobalSettings.enable_logged_out_navigation).where(GlobalSettings.id == 1))
+        if not enabled:
+            raise HTTPException(404, 'User not found')
     if row is None:
         raise HTTPException(404, 'User not found')
     await _require_profile_access(user_id, current_user, db, row.privacy_level)
@@ -726,7 +734,7 @@ async def get_public_profile(
 ):
     user, profile = await _check_profile_access(user_id, current_user, db)
     is_owner = current_user and current_user.id == user_id
-    is_admin = current_user and current_user.role == "admin"
+    is_admin = current_user and current_user.is_admin
 
     # --- Stats ---
     watched_q = await db.execute(

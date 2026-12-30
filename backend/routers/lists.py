@@ -39,7 +39,7 @@ router = APIRouter(route_class=FastJSONRoute)
 async def _check_list_access(lst: ListModel, current_user: Optional[User], db: AsyncSession) -> None:
     """Raises 403 if current_user (None for an anonymous viewer) can't view this list."""
     is_owner = bool(current_user and current_user.id == lst.user_id)
-    is_admin = bool(current_user and current_user.role == "admin")
+    is_admin = bool(current_user and current_user.is_admin)
 
     is_mutual_follow = False
     if current_user and not is_owner and lst.privacy_level == PrivacyLevel.friends_only:

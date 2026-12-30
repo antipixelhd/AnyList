@@ -66,7 +66,7 @@ async def list_comments(
             or_(
                 UserProfileData.privacy_level == PrivacyLevel.public,
                 Comment.user_id == current_user.id,
-                current_user.role == "admin",
+                current_user.is_admin,
             )
         )
     else:
@@ -178,7 +178,7 @@ async def delete_comment(
     if not comment or comment.media_type not in get_args(CommentMediaType):
         raise HTTPException(status_code=404, detail="Comment not found")
         
-    if comment.user_id != current_user.id and current_user.role != "admin":
+    if comment.user_id != current_user.id and not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Not authorized to delete this comment")
         
     await db.execute(sa_delete(Comment).where(Comment.id == comment_id))

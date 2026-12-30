@@ -11,7 +11,7 @@ const BACKEND = `http://127.0.0.1:${BACKEND_PORT}`;
 // TheTVDB when the local image cache is disabled or misses.
 const ALLOWED_REDIRECT_HOSTS = new Set(["image.tmdb.org", "artworks.thetvdb.com", "images.igdb.com", "cdn2.steamgriddb.com", "images.metahub.space"]);
 
-async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Promise<Response> {
+async function handle({ params, request, locals, clientAddress }: Parameters<APIRoute>[0]): Promise<Response> {
   const path = params.path ?? "";
   const {search, searchParams} = new URL(request.url);
   const backendUrl = `${BACKEND}/${path}${search}`;
@@ -20,6 +20,16 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
   const browseWindow = request.method === 'GET' && path === 'tracking/browse' && searchParams.has('window_target');
 
   const forwardHeaders = new Headers();
+
+  // FastAPI only trusts forwarded client addresses from this loopback proxy.
+  // Preserve the edge-provided chain, falling back to Astro's socket address.
+  const clientIpHeader = request.headers.get("CF-Connecting-IP");
+  const forwardedFor = request.headers.get("X-Forwarded-For");
+  const realIp = request.headers.get("X-Real-IP");
+  if (clientIpHeader) forwardHeaders.set("CF-Connecting-IP", clientIpHeader);
+  else if (forwardedFor) forwardHeaders.set("X-Forwarded-For", forwardedFor);
+  else if (realIp) forwardHeaders.set("X-Real-IP", realIp);
+  else if (clientAddress) forwardHeaders.set("CF-Connecting-IP", clientAddress);
 
   try {
     const auth = request.headers.get("Authorization");

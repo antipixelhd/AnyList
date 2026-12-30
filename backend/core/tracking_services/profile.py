@@ -133,6 +133,8 @@ async def profile_list_compare(username: str, media_type: ScreenListScope, db: S
     from models.profile import UserProfileData
 
     response.headers['Cache-Control'] = 'private, no-store'
+    if viewer is None:
+        raise HTTPException(status_code=401, detail='Sign in to compare profiles')
     target, target_owner = await profile_access(db, username, viewer)
     if target_owner:
         raise HTTPException(400, 'A profile cannot be compared with itself')

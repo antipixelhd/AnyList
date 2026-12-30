@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import jwt
+import pyotp
 from sqlalchemy import select
 
 from account_security_helpers import AccountSecurityCase
@@ -19,6 +20,33 @@ from routers import auth
 
 
 class AccountSecurityTests(AccountSecurityCase):
+    async def test_enabling_two_factor_revokes_existing_sessions(self):
+        user = await self.user()
+        old_headers = self.headers(user)
+        secret = pyotp.random_base32()
+        response = await self.client.post(
+            "/auth/2fa/enable",
+            headers=old_headers,
+            json={"secret": secret, "code": pyotp.TOTP(secret).now()},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((await self.client.get("/auth/me", headers=old_headers)).status_code, 401)
+
+    async def test_disabling_two_factor_revokes_existing_sessions(self):
+        user = await self.user()
+        secret = pyotp.random_base32()
+        user.totp_enabled = True
+        user.totp_secret = secret
+        await self.db.commit()
+        old_headers = self.headers(user)
+        response = await self.client.post(
+            "/auth/2fa/disable",
+            headers=old_headers,
+            json={"code": pyotp.TOTP(secret).now()},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((await self.client.get("/auth/me", headers=old_headers)).status_code, 401)
+
     async def test_password_change_checks_old_password_and_revokes_all_browser_tokens(
         self,
     ):

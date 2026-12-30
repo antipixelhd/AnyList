@@ -93,7 +93,7 @@ async def start_manual_session(
 
     session_key = f"manual-{current_user.id}-{media.id}"
 
-    await db.execute(delete(PlaybackSession).where(PlaybackSession.session_key == session_key))
+    await db.execute(delete(PlaybackSession).where(PlaybackSession.session_key == session_key, PlaybackSession.user_id == current_user.id))
     session = PlaybackSession(
         user_id=current_user.id,
         media_id=media.id,
@@ -185,7 +185,7 @@ async def dismiss_session(
         raise HTTPException(status_code=404, detail="Session not found")
 
     media_id = session.media_id
-    await db.execute(delete(PlaybackSession).where(PlaybackSession.session_key == session_key))
+    await db.execute(delete(PlaybackSession).where(PlaybackSession.session_key == session_key, PlaybackSession.user_id == current_user.id))
     await db.execute(
         delete(PlaybackProgress).where(
             PlaybackProgress.user_id == current_user.id,
@@ -213,7 +213,7 @@ async def complete_manual_session(
         raise HTTPException(status_code=404, detail="Session not found")
 
     media_id = session.media_id
-    await db.execute(delete(PlaybackSession).where(PlaybackSession.session_key == session_key))
+    await db.execute(delete(PlaybackSession).where(PlaybackSession.session_key == session_key, PlaybackSession.user_id == current_user.id))
     await db.execute(
         delete(PlaybackProgress).where(
             PlaybackProgress.user_id == current_user.id,

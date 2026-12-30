@@ -152,6 +152,6 @@ async def serve_rating_poster(
     return Response(
         content=resp.content,
         media_type=content_type or "image/jpeg",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "private, max-age=86400"},
     )
 

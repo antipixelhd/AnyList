@@ -25,7 +25,7 @@ from models.global_settings import GlobalSettings
 from models.media import Media
 from models.collection import Collection
 from models.sync import SyncJob, SyncStatus
-from models.base import CollectionSource, MediaType
+from models.base import CollectionSource, MediaType, UserRole
 from models.media_request import MediaRequest, RequestStatus
 from models.users import UserSettings
 from dependencies import require_admin
@@ -237,6 +237,7 @@ async def toggle_admin(
             )
 
     target.is_admin = not target.is_admin
+    target.role = UserRole.admin if target.is_admin else UserRole.user
     await db.commit()
     await db.refresh(target)
     from core import read_model_ram

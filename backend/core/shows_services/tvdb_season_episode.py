@@ -346,7 +346,12 @@ async def get_tvdb_season(
         "season_collection_pct": season_collection_pct,
         "season_user_rating": season_user_rating,
         "season_in_lists": season_in_lists,
-        "show_in_library": show is not None,
+        "show_in_library": bool(show and await db.scalar(
+            select(Collection.id).where(
+                Collection.user_id == effective_user_id,
+                Collection.media_id.in_(select(Media.id).where(Media.show_id == show.id)),
+            ).limit(1)
+        )) ,
         "show": {
             "id": show.id if show else None,
             "tvdb_id": tvdb_id,

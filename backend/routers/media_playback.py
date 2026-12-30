@@ -10,7 +10,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
@@ -37,6 +37,17 @@ class SessionReportRequest(BaseModel):
 def _srt_to_vtt(srt: str) -> str:
     vtt = re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", srt)
     return "WEBVTT\n\n" + vtt.strip()
+
+
+def _validate_server_path(raw_path: str, base_url: str) -> str:
+    if not raw_path or not raw_path.startswith("/") or raw_path.startswith("//") or "\\" in raw_path or "@" in raw_path:
+        raise HTTPException(400, "Invalid upstream path")
+    candidate = urllib.parse.urlsplit(raw_path)
+    base = urllib.parse.urlsplit(base_url)
+    if candidate.scheme or candidate.netloc:
+        if candidate.scheme != base.scheme or candidate.netloc != base.netloc:
+            raise HTTPException(400, "Invalid upstream path")
+    return raw_path
 
 
 @router.get("/playback/{type}/{tmdb_id}")
@@ -67,7 +78,7 @@ async def get_playback_sources(
     files_q = await db.execute(
         select(CollectionFile, MediaServerConnection)
         .join(Collection, Collection.id == CollectionFile.collection_id)
-        .outerjoin(MediaServerConnection, MediaServerConnection.id == CollectionFile.connection_id)
+        .outerjoin(MediaServerConnection, and_(MediaServerConnection.id == CollectionFile.connection_id, MediaServerConnection.user_id == current_user.id))
         .where(
             Collection.media_id.in_(media_ids),
             Collection.user_id == current_user.id,
@@ -227,7 +238,7 @@ async def get_subtitle(
     cf_q = await db.execute(
         select(CollectionFile, MediaServerConnection)
         .join(Collection, Collection.id == CollectionFile.collection_id)
-        .outerjoin(MediaServerConnection, MediaServerConnection.id == CollectionFile.connection_id)
+        .outerjoin(MediaServerConnection, and_(MediaServerConnection.id == CollectionFile.connection_id, MediaServerConnection.user_id == current_user.id))
         .where(*sub_cf_filters)
     )
     row = cf_q.first()
@@ -237,6 +248,8 @@ async def get_subtitle(
     cf, conn = row
     if not conn or not cf.source_id:
         raise HTTPException(400, "No valid connection configured")
+    if key and key != "None":
+        key = _validate_server_path(key, conn.url)
 
     cache_headers = {"Cache-Control": "private, max-age=3600"}
 
@@ -332,7 +345,7 @@ async def stream_media(
     cf_q = await db.execute(
         select(CollectionFile, MediaServerConnection)
         .join(Collection, Collection.id == CollectionFile.collection_id)
-        .outerjoin(MediaServerConnection, MediaServerConnection.id == CollectionFile.connection_id)
+        .outerjoin(MediaServerConnection, and_(MediaServerConnection.id == CollectionFile.connection_id, MediaServerConnection.user_id == current_user.id))
         .where(*cf_filters)
     )
     row = cf_q.first()
@@ -481,7 +494,7 @@ async def hls_master_manifest(
     cf_q = await db.execute(
         select(CollectionFile, MediaServerConnection)
         .join(Collection, Collection.id == CollectionFile.collection_id)
-        .outerjoin(MediaServerConnection, MediaServerConnection.id == CollectionFile.connection_id)
+        .outerjoin(MediaServerConnection, and_(MediaServerConnection.id == CollectionFile.connection_id, MediaServerConnection.user_id == current_user.id))
         .where(*hls_cf_filters)
     )
     row = cf_q.first()
@@ -610,7 +623,7 @@ async def plex_hls_manifest(
     cf_q = await db.execute(
         select(CollectionFile, MediaServerConnection)
         .join(Collection, Collection.id == CollectionFile.collection_id)
-        .outerjoin(MediaServerConnection, MediaServerConnection.id == CollectionFile.connection_id)
+        .outerjoin(MediaServerConnection, and_(MediaServerConnection.id == CollectionFile.connection_id, MediaServerConnection.user_id == current_user.id))
         .where(*plex_hls_filters)
     )
     row = cf_q.first()
@@ -723,6 +736,7 @@ async def hls_segment_proxy(
         conn_token = conn.token
         conn_type = conn.type
 
+    path = _validate_server_path(path, conn_url)
     # path is the decoded absolute path (+ query string) on the media server.
     # Emby/Jellyfin HLS sub-playlists often use relative segment paths with no auth
     # query params. Always inject api_key so the session lookup on the server succeeds.
@@ -831,7 +845,7 @@ async def report_session(
     cf_q = await db.execute(
         select(CollectionFile, MediaServerConnection)
         .join(Collection, Collection.id == CollectionFile.collection_id)
-        .outerjoin(MediaServerConnection, MediaServerConnection.id == CollectionFile.connection_id)
+        .outerjoin(MediaServerConnection, and_(MediaServerConnection.id == CollectionFile.connection_id, MediaServerConnection.user_id == current_user.id))
         .where(*session_cf_filters)
     )
     row = cf_q.first()

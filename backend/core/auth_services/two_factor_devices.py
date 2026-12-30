@@ -37,6 +37,7 @@ async def totp_enable(
         db.add(bc)
         new_codes.append(bc)
 
+    revoke_sessions(current_user)
     await db.commit()
     for bc in new_codes:
         await db.refresh(bc)
@@ -71,6 +72,7 @@ async def totp_disable(
     current_user.totp_enabled = False
     current_user.totp_secret = None
     await db.execute(delete(TotpBackupCode).where(TotpBackupCode.user_id == current_user.id))
+    revoke_sessions(current_user)
     await db.commit()
     return {"status": "2FA disabled"}
 

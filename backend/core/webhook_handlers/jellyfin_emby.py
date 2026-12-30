@@ -26,6 +26,9 @@ async def find_or_create_media_jellyfin(
             .where(CollectionFile.source.in_((CollectionSource.jellyfin, CollectionSource.emby)))
             .where(CollectionFile.source_id == data["jellyfin_id"])
         )
+        if user_id is not None:
+            query = query.where(Collection.user_id == user_id)
+
         if data["media_type"] == "episode" and data.get("episode_number") is not None:
             query = query.where(Media.episode_number == data["episode_number"])
         result = await db.execute(query)
@@ -207,6 +210,8 @@ async def _handle_jellyfin_webhook(request: Request, db: AsyncSession, api_key: 
 
     if connection_id is not None:
         conn = await _get_connection_by_id(db, user.id, connection_id)
+        if conn is None or conn.type != "jellyfin":
+            raise HTTPException(status_code=404, detail="Connection not found")
     else:
         conn = await _get_oldest_connection(db, user.id, "jellyfin")
 
@@ -407,6 +412,8 @@ async def _handle_emby_webhook(request: Request, db: AsyncSession, api_key: str,
 
     if connection_id is not None:
         conn = await _get_connection_by_id(db, user.id, connection_id)
+        if conn is None or conn.type != "emby":
+            raise HTTPException(status_code=404, detail="Connection not found")
     else:
         conn = await _get_oldest_connection(db, user.id, "emby")
 

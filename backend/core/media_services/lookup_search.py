@@ -406,8 +406,11 @@ async def search_media(
         db_query = (
             select(Media)
             .options(joinedload(Media.show))
+            .join(Collection, Collection.media_id == Media.id)
+            .where(Collection.user_id == effective_user_id)
             .where(or_(Media.title.ilike(f"%{q}%"), Media.original_title.ilike(f"%{q}%")))
             .where(Media.media_type == MediaType.episode)
+            .distinct()
             .limit(50)
         )
         result = await db.execute(db_query)
@@ -457,7 +460,10 @@ async def search_media(
         db_query = (
             select(Media)
             .options(joinedload(Media.show))
+            .join(Collection, Collection.media_id == Media.id)
+            .where(Collection.user_id == effective_user_id)
             .where(or_(Media.title.ilike(f"%{q}%"), Media.original_title.ilike(f"%{q}%")))
+            .distinct()
             .limit(30)
         )
         if type:
