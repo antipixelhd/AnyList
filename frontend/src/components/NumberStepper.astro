@@ -15,6 +15,6 @@ interface Props {
 const {id,name,label,labelledBy,min=0,max,step=1,increment,score=false,value}=Astro.props;
 ---
 <span class="score-stepper" data-number-stepper={!score||undefined} data-score-stepper={score||undefined} data-step-increment={increment}>
-  <input {id} {name} type="number" {min} {max} {step} {value} inputmode={step===1?'numeric':'decimal'} aria-label={labelledBy ? undefined : label} aria-labelledby={labelledBy}/>
-  <span class="score-stepper-controls"><button type="button" data-score-step="up" aria-label={score?'Increase score to the next tenth point':`Increase ${label.toLowerCase()}`}><Icon name="chevron-down" rotate={180}/></button><button type="button" data-score-step="down" aria-label={score?'Decrease score to the previous tenth point':`Decrease ${label.toLowerCase()}`}><Icon name="chevron-down"/></button></span>
+  <input {id} {name} type={score ? 'text' : 'number'} {min} {max} {step} {value} inputmode={step===1?'numeric':'decimal'} aria-label={labelledBy ? undefined : label} aria-labelledby={labelledBy}/>
+  <span class="score-stepper-controls"><button type="button" data-score-step="up" aria-label={score?'Increase score by half a point':`Increase ${label.toLowerCase()}`}><Icon name="chevron-down" rotate={180}/></button><button type="button" data-score-step="down" aria-label={score?'Decrease score by half a point':`Decrease ${label.toLowerCase()}`}><Icon name="chevron-down"/></button></span>
 </span>

@@ -6,6 +6,17 @@ export function nextStepperValue(value: number, direction: 1 | -1, increment: nu
 
 const bindings = new WeakMap<HTMLInputElement, AbortController>();
 
+/** Normalize a manually entered score, accepting either decimal separator. */
+export function normalizeScoreInput(raw: string): string | null {
+  const value = raw.trim().replace(',', '.');
+  if (value === '') return '';
+  if (!/^\d{1,2}(?:\.\d?)?$/.test(value)) return null;
+  if (value.endsWith('.')) return value;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > 10) return null;
+  return value;
+}
+
 /** Apply the live field maximum before native validity checks or draft updates. */
 export function capNumberInput(input: HTMLInputElement): void {
   if (input.disabled || input.readOnly || input.max === '') return;
@@ -22,7 +33,14 @@ export function setupScoreSteppers(root: ParentNode, signal?: AbortSignal): void
     bindings.set(input, controller);
     signal?.addEventListener('abort', () => controller.abort(), {once:true, signal:controller.signal});
 
-    const capValue = () => capNumberInput(input);
+    let lastValidScore = input.value;
+    const capValue = () => {
+      if (stepper.hasAttribute('data-score-stepper')) {
+        const normalized = normalizeScoreInput(input.value);
+        if (normalized === null) input.value = lastValidScore;
+        else { input.value = normalized; lastValidScore = normalized; }
+      } else capNumberInput(input);
+    };
     input.addEventListener('input', capValue, {signal:controller.signal});
     input.addEventListener('change', capValue, {signal:controller.signal});
 
