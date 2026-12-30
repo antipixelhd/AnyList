@@ -21,9 +21,14 @@ CATEGORY_MAX_PAGES = {
     'sellers': 10,
     'newest': 20,
     'popular': 20,
-    'score': 5,
+    # RAWG exposes a continuation for its Metacritic ranking. Keep a useful
+    # warm window ready instead of stopping after the first 100 candidates.
+    'score': 20,
 }
 MAX_PAGES = 20
+EXTENSION_BLOCK_PAGES = 10
+_extension_targets: dict[str, int] = {}
+_extension_tasks: set[str] = set()
 
 
 def _query(category):
@@ -89,15 +94,15 @@ async def refresh_sections(db) -> bool:
     return await game_browse_read_model.publish_sections(db, sections)
 
 
-async def prepare(category: str):
+async def prepare(category: str, max_pages: int | None = None):
     service = game_browse.GameBrowse()
     query = _query(category)
     cursor = None
     rows = []
     source = source_at = None
     partial = False
-    max_pages = CATEGORY_MAX_PAGES.get(category, MAX_PAGES)
-    for _ in range(max_pages):
+    target_pages = max_pages or CATEGORY_MAX_PAGES.get(category, MAX_PAGES)
+    for _ in range(target_pages):
         page = await service.page(query, limit=48, cursor=cursor)
         rows.extend(page['rows'])
         source = source or page.get('source')
@@ -117,6 +122,36 @@ async def prepare(category: str):
         await refresh_sections(db)
         await db.commit()
     return len(rows)
+
+
+async def _run_extension(category: str, target_pages: int):
+    try:
+        await prepare(category, max_pages=target_pages)
+        log.info('Extended Games Browse %s to %d pages', category, target_pages)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception('Games Browse extension failed for %s', category)
+    finally:
+        _extension_tasks.discard(category)
+
+
+def schedule_extension(category: str, current_count: int, *, block_pages: int = EXTENSION_BLOCK_PAGES):
+    """Queue one shared read-model extension when a viewer nears its edge.
+
+    The process-local coalescer prevents a scroll burst from launching duplicate
+    rebuilds. The published generation remains shared, so the next viewer gets
+    the extended pages without repeating provider work.
+    """
+    if category not in game_browse_read_model.PREPARED_CATEGORIES or current_count < 1:
+        return
+    current_pages = (current_count + game_browse_read_model.PAGE_SIZE - 1) // game_browse_read_model.PAGE_SIZE
+    target_pages = min(current_pages + max(1, block_pages), 208)  # provider browse offsets stop at 10,000
+    if target_pages <= _extension_targets.get(category, 0) or category in _extension_tasks:
+        return
+    _extension_targets[category] = target_pages
+    _extension_tasks.add(category)
+    asyncio.create_task(_run_extension(category, target_pages))
 
 
 async def scheduler():

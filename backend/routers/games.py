@@ -630,6 +630,9 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
                 hide_erotic_games=hide_erotic,status=status,today=today,policy=policy,**options)
             prepared = await game_browse.prepared_page(db, query, limit=limit, cursor=cursor)
             if prepared is not None and (prepared['rows'] or cursor is not None):
+                if prepared.get('prepare_more'):
+                    from core.game_browse_preparer import schedule_extension
+                    schedule_extension(category, prepared.get('prepared_count', 0))
                 result = await game_browse.project(
                     db, viewer_id if approved else None, prepared,
                     check_local_visibility=is_local('igdb'), hide_erotic_games=hide_erotic,
@@ -650,6 +653,8 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
         page = await service.page(query,limit=limit,cursor=cursor,
             wait_seconds=.15 if min_metacritic else None)
         result=await game_browse.project(db,viewer_id if approved else None,page)
+        if page.get('cursor'):
+            background.add_task(game_browse.warm_continuation, query, page['cursor'])
         if approved and cursor is None and not q and not genres and not platforms and not start and not end and not timeline and not status:
             from core.game_background import observe_browse
             background.add_task(observe_browse,db.bind,viewer_id,category,result['results'])

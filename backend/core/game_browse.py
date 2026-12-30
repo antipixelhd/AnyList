@@ -169,7 +169,23 @@ async def prepared_page(db, query, *, limit=24, cursor=None):
         'source_at': meta.get('source_at'),
         'fetched_at': meta.get('published_at'),
         'prepared': True,
+        'prepared_count': total,
+        'prepared_position': pos,
+        # Start extending well before the last page. The preparer publishes a
+        # new generation while this request continues using the current one.
+        'prepare_more': has_more and pos + page_size * 15 >= total,
     }
+
+
+async def warm_continuation(query, cursor):
+    """Warm the shared browse-page cache for the next filtered/search page."""
+    if not cursor:
+        return
+    try:
+        await GameBrowse().page(query, limit=24, cursor=cursor)
+    except Exception:
+        # The foreground request owns error reporting. Warming is opportunistic.
+        return
 
 
 async def prepared_sections(db, viewer_id, *, approved: bool, saved: dict, unfiltered: bool = False):
