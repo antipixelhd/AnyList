@@ -127,8 +127,10 @@ export function pushBrowseUrl(url:string,position?:{x:number;y:number}){
   const state=history.state;
   const index=typeof state?.index==='number'?state.index:0;
   const savedX=position?.x??scrollX,savedY=position?.y??scrollY;
-  history.replaceState({...state,index,scrollX:savedX,scrollY:savedY,browseScrollX:savedX,browseScrollY:savedY},'');
-  history.pushState({...state,index:index+1,scrollX:0,scrollY:0,browseScrollX:0,browseScrollY:0},'',url);
+  const key=()=>typeof crypto!=='undefined'&&'randomUUID' in crypto?crypto.randomUUID():`${Date.now()}-${Math.random()}`;
+  history.replaceState({...state,index,scrollX:savedX,scrollY:savedY,browseScrollX:savedX,browseScrollY:savedY,__anyListScrollPoint:{x:savedX,y:savedY}},'');
+  history.pushState({...state,index:index+1,scrollX:0,scrollY:0,browseScrollX:0,browseScrollY:0,__anyListScrollKey:key(),__anyListScrollPoint:{x:0,y:0}},'',url);
+  window.dispatchEvent(new Event('anylist:history-entry'));
   window.scrollTo({top:0,left:0,behavior:'instant'});
 }
 

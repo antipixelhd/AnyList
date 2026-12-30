@@ -24,6 +24,7 @@ import {mountContributorBanner} from './contributor-banner';
 import {replaceContributorSelection} from './contributor-selection';
 import {mountContributorAppearances, paintWorkAppearance} from './contributor-appearances';
 import {mountContributorEpisodeCredits} from './contributor-episode-credits';
+import {copyReturnForm, type CaptureReturnView} from './return-view-cache';
 
 export function initializeContributorPage(root: HTMLElement, signal: AbortSignal) {
   if(root.dataset.mediaType==='game')mountGamePersonImages(root,signal);
@@ -618,5 +619,25 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
   bindContributorTabIntent(form,signal,warmSibling);
   bindPredictivePagination(region,signal,()=>!filterRequest&&!syncing&&data.has_more&&!more.disabled&&error.hidden,
     ()=>prediction.prefetch(nextPath()),()=>void loadMore());
+  // Keep the complete loaded work window in the return-view cache. A fresh SSR
+  // page only contains the first page, which makes a restored deep scroll land
+  // on a short document and then rerun the entrance animation.
+  document.addEventListener('anylist:capture-return-view', event => {
+    const {source, save} = (event as CustomEvent<CaptureReturnView>).detail;
+    if (!root.isConnected || source.pathname !== location.pathname || source.search !== location.search) return;
+    save(source, (content, body, title) => {
+      const copy = content.ownerDocument.importNode(root, true) as HTMLElement;
+      const script = copy.querySelector('[data-contributor-data]');
+      if (script) script.textContent = JSON.stringify(data).replaceAll('<', '\\u003c');
+      copyReturnForm(root, copy);
+      copy.querySelectorAll('.browse-scroll-reveal,[data-contributor-pointer-hover]').forEach(node => {
+        node.classList.remove('browse-scroll-reveal'); node.removeAttribute('data-contributor-pointer-hover');
+      });
+      content.append(copy);
+      if (title) title.textContent = document.title;
+      body.removeAttribute('data-list-landing');
+      return true;
+    });
+  }, {signal});
 
 }

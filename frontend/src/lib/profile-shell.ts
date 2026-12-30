@@ -128,7 +128,7 @@ function setup(){
     const revision=generation;
     const dataRevision=summaryRevision;
     const pending:Promise<Panel>=(async()=>{
-      const saved=owner?returnViews.get(returnViewKey(new URL(url))):undefined;
+      const saved=returnViews.get(returnViewKey(new URL(url)));
       const savedDoc=saved?new DOMParser().parseFromString(saved.html,'text/html'):undefined;
       const savedContent=savedDoc?.querySelector('#content');
       const savedTabs=savedContent?.querySelector<HTMLElement>('.profile-tabs');
@@ -511,7 +511,7 @@ function setup(){
   },{signal,capture:true});
   bindPredictionIntent(host,signal,link=>{const next=target(link);if(next&&next.key!==wanted)void read(next.key,next.url).catch(()=>{});});
   document.addEventListener('anylist:capture-return-view',event=>{
-    if(!owner||viewer==='anonymous'||editorStore.hasPendingWrites()||shown!==panels.get(active)?.root)return;
+    if(viewer==='anonymous'||editorStore.hasPendingWrites()||shown!==panels.get(active)?.root)return;
     const {source,save}=(event as CustomEvent<CaptureReturnView>).detail;
     const match=profilePanelKey(source);
     if(match?.username!==route.username)return;

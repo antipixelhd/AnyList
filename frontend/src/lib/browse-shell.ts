@@ -11,6 +11,7 @@ let mounted:HTMLElement|undefined;
 const documentNavigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
 let restoring = documentNavigation?.name === location.href &&
   (documentNavigation.type === 'reload' || documentNavigation.type === 'back_forward');
+let astroTraversal = false;
 
 async function setup(){
   if(mounted?.isConnected)return;
@@ -19,30 +20,6 @@ async function setup(){
   const first:HTMLElement=initialRoot;
   const initial=browseTab(new URL(location.href));if(!initial)return;
   const controller=session=new AbortController(),{signal}=controller,viewer=document.body.dataset.cacheUser;
-  // Astro owns traversal. Leave the outgoing panel intact for return-view
-  // capture, then reconcile cold destinations once their real rows exist.
-  const position=restoring ? {...history.state,scrollX:history.state?.browseScrollX??history.state?.scrollX,scrollY:history.state?.browseScrollY??history.state?.scrollY} : null;
-  if(position?.scrollY>0){
-    const pending=new AbortController();
-    const cancel=()=>pending.abort();
-    signal.addEventListener('abort',cancel,{once:true});
-    for(const event of ['wheel','touchstart','pointerdown','keydown','popstate']){
-      window.addEventListener(event,cancel,{signal:pending.signal,passive:true});
-    }
-    const restore=()=>{
-      if(pending.signal.aborted)return;
-      if(first.querySelector('[data-browse-region][aria-busy=true], [data-browse-sections]:not([hidden]) [data-game-shelf][aria-busy=true]'))return;
-      window.scrollTo({left:position.scrollX,top:position.scrollY,behavior:'instant'});
-    };
-    const observer=new MutationObserver(restore);
-    observer.observe(first,{subtree:true,attributes:true,attributeFilter:['aria-busy','hidden']});
-    pending.signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
-    requestAnimationFrame(restore);
-    [120,350,700,1200,1800,3000,5000].forEach(delay=>setTimeout(restore,delay));
-    const settleTimer=setInterval(restore,50);
-    pending.signal.addEventListener('abort',()=>clearInterval(settleTimer),{once:true});
-    setTimeout(cancel,6000);
-  }
   const host=mounted=first.closest<HTMLElement>('[data-browse-shell]')!;
   const nav=first.querySelector<HTMLElement>('.browse-types')!;
   const region=(first.querySelector('[name=region]') as HTMLInputElement)?.value||new URL(location.href).searchParams.get('region');
@@ -52,15 +29,6 @@ async function setup(){
   const posterMotion = new WeakMap<HTMLElement, NonNullable<ReturnType<typeof initializeScrollMotion>>>();
   const requestedUrls=new Map<BrowseTab,string>();
   let active=initial,wanted=initial,shown=first,loading:HTMLElement|undefined;
-  const restoreBrowseEntry=()=>{
-    const state=history.state;
-    const y=Number(state?.browseScrollY ?? state?.scrollY), x=Number(state?.browseScrollX ?? state?.scrollX);
-    if(!Number.isFinite(y))return;
-    const restore=()=>window.scrollTo({left:x||0,top:y,behavior:'instant'});
-    restore();
-    const timer=setInterval(restore,50);
-    setTimeout(()=>clearInterval(timer),1200);
-  };
 
   function capture(){
     const form=shown.querySelector<HTMLFormElement>('[data-browse-form]')!;
@@ -82,9 +50,11 @@ async function setup(){
     const oldNav=root.querySelector('.browse-types')!;
     const slot=document.createElement('span');slot.dataset.browseTabSlot='';oldNav.replaceWith(slot);
     if (root===first) slot.append(nav);
-    const view=tab==='game'
-      ? (await import('./game-browse')).initializeGameBrowse(root,panelSignal)
-      : initializeBrowse(root,panelSignal);
+    const gameModule = tab === 'game' ? await import('./game-browse') : undefined;
+    if (panelSignal.aborted || !root.isConnected) return root;
+    const view = gameModule
+      ? gameModule.initializeGameBrowse(root, panelSignal)
+      : initializeBrowse(root, panelSignal);
     applyContext.set(root,view.applyContext);
     captures.set(root,view.capture);
     for (const slot of root.querySelectorAll<HTMLElement>('[data-browse-initial-entrance]')) {
@@ -163,6 +133,9 @@ async function setup(){
   if(returnedAt&&(document.body.dataset.returnView==='dirty'||Date.now()-returnedAt>=returnViewFreshness)){
     first.dispatchEvent(new CustomEvent('anylist:browse-active',{detail:{restored:true}}));
   }
+  // Traversal/reload styling only applies while this document is being
+  // hydrated. A later fresh navigation must be allowed to use its entrance.
+  restoring=false;
   document.addEventListener('anylist:capture-return-view',event=>{
     const {source,save}=(event as CustomEvent<CaptureReturnView>).detail;
     if(!browseTab(source)||shown!==tabs.peek(active)||wanted!==active)return;
@@ -202,7 +175,6 @@ async function setup(){
       document.dispatchEvent(new Event('anylist:browse-category-visited'));
       loading?.remove();loading=undefined;
       posterMotion.get(root)?.replayVisible();
-      if(!pushHistory)restoreBrowseEntry();
       root.dispatchEvent(new Event('anylist:browse-active'));
     };
     const ready=tabs.peek(tab);if(ready){activate(ready);return;}
@@ -227,13 +199,15 @@ async function setup(){
   window.addEventListener('popstate',()=>{
     const url=new URL(location.href),tab=browseTab(url);
     if(!tab)return;
-    if(tab!==wanted){select(tab,false,url);return;}
-    const root=tabs.peek(tab);if(!root)return;
-    applyContext.get(root)?.(url.searchParams,undefined,true);
-    restoreBrowseEntry();
-  },{signal});
-  document.addEventListener('astro:after-swap',()=>{
-    if(browseTab(new URL(location.href)))restoreBrowseEntry();
+    // Astro ClientRouter owns document traversals. Defer the local panel
+    // update until the current popstate dispatch has given it a chance to
+    // announce a traverse swap, avoiding an abort/snapshot race.
+    queueMicrotask(()=>{
+      if(astroTraversal||signal.aborted)return;
+      if(tab!==wanted){select(tab,false,url);return;}
+      const root=tabs.peek(tab);if(!root)return;
+      applyContext.get(root)?.(url.searchParams,undefined,true);
+    });
   },{signal});
   bindPredictionIntent(nav,signal,link=>{
     const tab=link.dataset.browseType as BrowseTab;
@@ -242,29 +216,14 @@ async function setup(){
   });
 }
 
-document.addEventListener('astro:page-load',()=>{void setup();});
-const restoreBrowseAfterNavigation=()=>{
-  if(!browseTab(new URL(location.href)))return;
-  const state=history.state;
-  const y=Number(state?.browseScrollY ?? state?.scrollY),x=Number(state?.browseScrollX ?? state?.scrollX);
-  if(!Number.isFinite(y))return;
-  const restore=()=>window.scrollTo({left:x||0,top:y,behavior:'instant'});
-  restore();
-  const timer=setInterval(restore,50);
-  setTimeout(()=>clearInterval(timer),1500);
-};
-let browseTraversal=false;
-document.addEventListener('astro:after-swap',restoreBrowseAfterNavigation);
-document.addEventListener('astro:page-load',restoreBrowseAfterNavigation);
-window.addEventListener('popstate',()=>{
-  browseTraversal=true;
-  setTimeout(()=>{browseTraversal=false;},1600);
-  setTimeout(restoreBrowseAfterNavigation,0);
+document.addEventListener('astro:page-load',()=>{astroTraversal=false;void setup();});
+document.addEventListener('astro:before-preparation',event=>{
+  if(event.navigationType==='traverse'){
+    astroTraversal=true;
+    event.signal.addEventListener('abort',()=>{astroTraversal=false;},{once:true});
+  }
 });
-window.addEventListener('scrollend',()=>{
-  if(browseTraversal||!browseTab(new URL(location.href))||!history.state)return;
-  history.replaceState({...history.state,browseScrollX:scrollX,browseScrollY:scrollY},'');
-},{passive:true});
+document.addEventListener('astro:after-swap',()=>{astroTraversal=false;});
 document.addEventListener('astro:before-swap',event=>{
   restoring=event.navigationType==='traverse';session?.abort();mounted=undefined;
 });

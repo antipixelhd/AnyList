@@ -26,7 +26,9 @@
   import {clearProfileSessionCache} from '../lib/profile-session-cache';
   import {shouldAlignListLanding} from '../lib/navigation-scroll';
   import {createEtagFetch, type EtagFetchController} from '../lib/etag-fetch';
+  import {installScrollRetention} from '../lib/scroll-retention';
   wirePasswordToggles();
+  installScrollRetention();
 
   type CachedPage = { html: string; bytes: number; storedAt: number; predicted?:boolean; requiresGamesAccess?:boolean };
   type NavigationState = {

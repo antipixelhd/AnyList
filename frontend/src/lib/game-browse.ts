@@ -315,7 +315,11 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
         }
       }
     }catch{/* Fall back to per-shelf reads below if the combined sections read is unavailable. */}
-    finally{for(const timing of timings.values())timing.stop();}
+    finally{
+      for(const [key,timing] of timings){timing.stop();if(signal.aborted||requestSignal.aborted||epoch!==generation){
+        const host=find(`[data-game-shelf="${key}"]`);host.setAttribute('aria-busy','false');
+      }}
+    }
     const queue=[...shelves.keys()].filter(key=>!shelves.get(key)!.payload);
     if(!queue.length)return;
     await Promise.all([0,1].map(async()=>{while(queue.length&&!requestSignal.aborted&&!signal.aborted&&epoch===generation)await shelfLoad(queue.shift()!,epoch,requestSignal);}));
@@ -476,17 +480,34 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   signal.addEventListener('abort',()=>{request?.abort();observer.disconnect();cancelAnimationFrame(frame);},{once:true});
   if(facetsReady)syncGenres();syncPlatforms();updateControls();footer();
   if(!facetsReady)void facetLoader.load();
-  if(initial.categories&&!initial.restored){request=new AbortController();void loadShelves(generation,request.signal);}
+  if(initial.categories&&[...shelves.values()].some(shelf=>!shelf.payload)){request=new AbortController();void loadShelves(generation,request.signal);}
   else if(initial.pending||payload.verification_pending)void load(false);
-  const applyContext = (values: URLSearchParams) => {
-    const q = values.get('q') || '', view = values.get('view')==='timeline' ? 'timeline' : 'grid';
-    const nextStatus = gameBrowseStatus(values.get('status'), view === 'timeline');
-    if (field('q').value===q && field('view').value===view && status.value===nextStatus) return;
-    field('q').value=q;
-    field('view').value=view;
-    status.value=nextStatus;
-    if (q) field('unfiltered').value='';
-    changed(0,'replace');
+  const applyContext = (incoming: URLSearchParams, _moreOpen?: boolean, replaceAll = true) => {
+    const before = values().toString();
+    const view = incoming.get('view') === 'timeline' ? 'timeline' : 'grid';
+    const shared = ['q', 'view', 'status'];
+    const all = ['q', 'sort', 'genres', 'platforms', 'start', 'end', 'min_metacritic', 'min_igdb_score', 'unfiltered'];
+    for (const name of (replaceAll ? all : shared)) {
+      const control = field(name); if (!control) continue;
+      const fallback = name === 'sort' ? 'all' : (name === 'min_metacritic' || name === 'min_igdb_score') ? '0' : '';
+      control.value = incoming.get(name) || fallback;
+    }
+    field('view').value = view;
+    status.value = gameBrowseStatus(incoming.get('status'), view === 'timeline');
+    if (replaceAll) {
+      const genres = new Set((field('genres').value || '').split(',').filter(Boolean));
+      form.querySelectorAll<HTMLInputElement>('[name=genre]').forEach(input => { input.checked = genres.has(input.value); });
+      selectedPlatforms.clear();
+      for (const id of (field('platforms').value || '').split(',').filter(Boolean)) selectedPlatforms.add(id);
+      form.querySelectorAll<HTMLInputElement>('[name=platform]').forEach(input => { input.checked = selectedPlatforms.has(input.value); });
+      syncGenres(); syncPlatforms();
+      paintRanges(); refreshSelect(field('sort'));
+    }
+    updateControls();
+    if (replaceAll && gameBrowseIsCategories(values()) && [...shelves.values()].some(shelf=>!shelf.payload) && !loading) {
+      request?.abort(); request = new AbortController(); void loadShelves(generation, request.signal);
+    }
+    if (before !== values().toString()) changed(0, 'replace');
   };
   return {applyContext,capture(target:HTMLElement){
     const loadedShelves=[...shelves.values()];
