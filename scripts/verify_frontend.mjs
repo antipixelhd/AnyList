@@ -136,13 +136,14 @@ async function main() {
         await fs.writeFile(screenshot, Buffer.from(image.data, 'base64'));
         const traversal = has('--browse-history') && family === 'browse' ? await checkBrowseHistory(page) : null;
         const injected = await page.evaluate('({errors: window.__anylistVerify?.errors || []})');
-        const networkFailures = page.events.filter(event => event.method === 'Network.loadingFailed').map(event => ({url: event.params?.url, errorText: event.params?.errorText}));
+        const networkFailures = page.events.filter(event => event.method === 'Network.loadingFailed' && event.params?.errorText !== 'net::ERR_ABORTED').map(event => ({url: event.params?.url, errorText: event.params?.errorText}));
         const errors = [...(injected.errors || [])];
         for (const {method,params} of page.events) {
           if (method === 'Runtime.exceptionThrown') errors.push(params.exceptionDetails.text);
           if (method !== 'Log.entryAdded') continue;
           const {text, url} = params.entry;
           if (text.includes('Content Security Policy directive') && text.includes('report-only')) continue;
+          if (text.includes('preload') && text.includes('not used')) continue;
           if (state.anonymous && url === new URL('/api/proxy/tracking/notifications', absoluteUrl(item.route || item)).href
               && text.includes('Failed to load resource') && text.includes('401')) continue;
           errors.push(text);

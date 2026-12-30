@@ -32,13 +32,14 @@ async function setup(){
     const restore=()=>{
       if(pending.signal.aborted)return;
       if(first.querySelector('[data-browse-region][aria-busy=true], [data-browse-sections]:not([hidden]) [data-game-shelf][aria-busy=true]'))return;
-      cancel();
       window.scrollTo({left:position.scrollX,top:position.scrollY,behavior:'instant'});
     };
     const observer=new MutationObserver(restore);
     observer.observe(first,{subtree:true,attributes:true,attributeFilter:['aria-busy','hidden']});
     pending.signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
     requestAnimationFrame(restore);
+    [120,350,700,1200,1800].forEach(delay=>setTimeout(restore,delay));
+    setTimeout(cancel,2000);
   }
   const host=mounted=first.closest<HTMLElement>('[data-browse-shell]')!;
   const nav=first.querySelector<HTMLElement>('.browse-types')!;
