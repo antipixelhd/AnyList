@@ -823,21 +823,6 @@ export function mountProfileCompare(host: CompareHost) {
         }
       }
 
-      // Track vertical slots being vacated by moving surviving rows so newly entering rows
-      // in those slots wait briefly until the sliding row clears them instead of overlapping.
-      const vacatedSlots: {top: number; bottom: number}[] = [];
-      for (const row of target.rows) {
-        const prevRow = before.rows.get(row.key);
-        if (!prevRow) continue;
-        const rowDy = prevSection && prevRow.sectionKey === target.status
-          ? (prevRow.rect.top - prevSection.rect.top) - (row.rect.top - target.rect.top)
-          : (prevRow.rect.top - row.rect.top) - (shiftAboveThisSection + residualSectionDy);
-        if (Math.abs(rowDy) > 1 && Math.abs(rowDy) < innerHeight * 1.2) {
-          const startTop = row.rect.top + rowDy;
-          vacatedSlots.push({top: startTop, bottom: startTop + row.rect.height});
-        }
-      }
-
       // Surviving and newly entering rows inside this section.
       // Always animate `translate` (never `transform`) so virtualized `transform: translateY(var(--list-offset))` stays intact.
       let newlyEntered = 0;
@@ -876,20 +861,15 @@ export function mountProfileCompare(host: CompareHost) {
             }
           }
         } else if (prevSection) {
-          // Newly entering row inside an existing section: if a sliding row is vacating this slot,
-          // wait briefly so the slot clears before fading in; otherwise settle with the table expansion.
-          const overlapsVacated = vacatedSlots.some(slot =>
-            row.rect.top < slot.bottom - 4 && row.rect.bottom > slot.top + 4,
-          );
-          const delay = overlapsVacated ? 90 : Math.min(newlyEntered * 8, 48);
-          const duration = overlapsVacated ? Math.max(140, COMPARE_DURATION - delay) : REVEAL_DURATION;
+          // Newly entering row inside an existing section: clean subtle settle synced with table expansion.
+          const stagger = Math.min(newlyEntered * 8, 48);
           newlyEntered++;
           activeMotionAnimations.push(row.node.animate(
             [
               {opacity: 0, filter: 'blur(1.5px)', translate: '0px -4px'},
               {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
             ],
-            {duration, delay, easing: EASE_OUT, fill: 'backwards'},
+            {duration: REVEAL_DURATION, delay: stagger, easing: EASE_OUT, fill: 'backwards'},
           ));
           // Keep shared columns (e.g. Score) aligned in one straight vertical rail with surviving rows.
           for (const [colKey, nextCol] of row.cols) {
