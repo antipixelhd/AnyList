@@ -283,115 +283,8 @@
   margin-top:6px
 }
 
-#entry-groups[data-compare-motion] {
-  position:relative
-}
 #entry-groups[data-compare-motion] > .status-section {
-  position:relative;
-  z-index:1
-}
-#entry-groups[data-compare-motion] .entry-table {
   position:relative
-}
-#entry-groups[data-compare-motion] .entry-table > :not(.compare-table-motion-layer) {
-  position:relative;
-  z-index:1
-}
-.compare-motion-layer {
-  position:absolute;
-  inset:0;
-  z-index:0;
-  pointer-events:none;
-  overflow:visible
-}
-.compare-table-motion-layer {
-  position:absolute;
-  inset:0;
-  z-index:0;
-  pointer-events:none;
-  overflow:hidden
-}
-.compare-motion-row-ghost {
-  position:absolute;
-  align-items:center;
-  margin:0;
-  min-height:var(--list-row-height,56px);
-  background:var(--panel);
-  color:var(--text-data);
-  font-weight:var(--type-row-weight);
-  will-change:translate,opacity,filter
-}
-.compare-motion-row-ghost.in-table {
-  background:transparent
-}
-.compare-motion-row-ghost.is-compare {
-  display:grid;
-  grid-template-columns:var(--list-cover-column-width) minmax(0,5fr) minmax(108px,1.25fr) minmax(88px,1fr);
-  gap:0;
-  padding:0
-}
-.compare-motion-row-ghost.is-compare .entry-thumbnail {
-  position:relative;
-  min-width:var(--list-cover-column-width);
-  max-width:var(--list-cover-column-width);
-  height:var(--list-cover-width)
-}
-.compare-motion-row-ghost.is-compare .entry-cover {
-  display:block;
-  width:var(--list-cover-width);
-  height:var(--list-cover-width);
-  margin-left:auto;
-  border-radius:3px;
-  object-fit:cover
-}
-.compare-motion-row-ghost.is-compare .compare-title {
-  display:flex;
-  align-items:center;
-  min-width:0;
-  padding:18px 20px 18px 15px;
-  color:var(--text-data);
-  font-size:var(--type-row-size);
-  line-height:17.25px
-}
-.compare-motion-row-ghost.is-compare .compare-title .list-title-main {
-  display:flex;
-  align-items:center;
-  min-width:0;
-  width:100%
-}
-.compare-motion-row-ghost.is-compare .entry-title-link {
-  display:inline-flex;
-  align-items:center;
-  gap:6px;
-  max-width:100%;
-  color:var(--text-data);
-  font-size:var(--type-row-size);
-  line-height:20px
-}
-.compare-motion-row-ghost.is-compare .compare-score {
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  min-width:0;
-  padding:6px;
-  font-size:var(--type-row-size);
-  line-height:17.25px;
-  font-variant-numeric:tabular-nums
-}
-.compare-motion-cell-ghost {
-  position:absolute;
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  color:var(--text-data);
-  font-size:var(--type-row-size);
-  font-weight:var(--type-row-weight);
-  white-space:nowrap;
-  will-change:translate,opacity,filter
-}
-.compare-motion-cell-ghost.is-header {
-  font-size:var(--type-table-heading-size);
-  font-weight:var(--type-table-heading-weight)
 }
 
 /* Mobile floating compare trigger (above nav) and red X cancel control (replaces nav while active). */
@@ -558,39 +451,6 @@
   }
   #entry-groups .compare-section .compare-row .entry-cover {
     margin-left:0
-  }
-  .compare-motion-row-ghost.is-compare {
-    grid-template-columns:var(--list-cover-column-width) minmax(0,1fr) 52px 56px;
-    grid-template-areas:"cover title target viewer";
-    grid-template-rows:auto;
-    column-gap:8px;
-    padding:12px var(--list-row-inline-padding)
-  }
-  .compare-motion-row-ghost.is-compare .entry-thumbnail {
-    grid-area:cover
-  }
-  .compare-motion-row-ghost.is-compare .compare-title {
-    grid-area:title;
-    padding:0;
-    font-size:var(--type-compact-row-size);
-    line-height:18px
-  }
-  .compare-motion-row-ghost.is-compare .entry-title-link {
-    font-size:var(--type-compact-row-size);
-    line-height:18px
-  }
-  .compare-motion-row-ghost.is-compare .compare-score {
-    justify-content:flex-end;
-    text-align:right;
-    padding:0;
-    font-size:var(--type-compact-row-size);
-    line-height:18px
-  }
-  .compare-motion-row-ghost.is-compare .compare-score-target {
-    grid-area:target
-  }
-  .compare-motion-row-ghost.is-compare .compare-score-viewer {
-    grid-area:viewer
   }
   #entry-groups .compare-section .compare-title {
     padding:0;

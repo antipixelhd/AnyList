@@ -49,16 +49,12 @@ type ServerCompareRow = {
 type CapturedCol = {
   key: string;
   rect: DOMRect;
-  text: string;
 };
 
 type CapturedRow = {
   key: string;
   sectionKey: string;
   rect: DOMRect;
-  html: string;
-  className: string;
-  isCompare: boolean;
   cols: Map<string, CapturedCol>;
 };
 
@@ -67,7 +63,6 @@ type CapturedSection = {
   rect: DOMRect;
   tableRect: DOMRect;
   headCols: Map<string, CapturedCol>;
-  rows: Map<string, CapturedRow>;
 };
 
 type CapturedState = {
@@ -75,12 +70,11 @@ type CapturedState = {
   rows: Map<string, CapturedRow>;
 };
 
-const COMPARE_DURATION = 300;
-const FOLD_DURATION = 180;
+const COMPARE_DURATION = 280;
+const REVEAL_DURATION = 220;
 const PRELOAD_TIMEOUT_MS = 200;
 const ROW_BATCH_LIMIT = 100;
 const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
-const EASE_IN = 'cubic-bezier(0.4, 0, 0.2, 1)';
 
 const HEART_SVG = '<svg class="ui-icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 512 512"><path fill="currentColor" d="M47.6 300.4L228.3 469.1c7.5 7 17.4 10.9 27.7 10.9s20.2-3.9 27.7-10.9L464.4 300.4c30.4-28.3 47.6-68 47.6-109.5v-5.8c0-69.9-50.5-129.5-119.4-141C347 36.5 300.6 51.4 268 84L256 96 244 84c-32.6-32.6-79-47.5-124.6-39.9C50.5 55.6 0 115.2 0 185.1v5.8c0 41.5 17.2 81.2 47.6 109.5z"/></svg>';
 const SORT_CARET_SVG = '<svg class="compare-sort-caret-svg" aria-hidden="true" focusable="false" viewBox="0 0 320 512"><path fill="currentColor" d="M137.4 374.6c12.5 12.5 32.8 12.5 45.3 0l128-128c9.2-9.2 11.9-22.9 6.9-34.9s-16.6-19.8-29.6-19.8L32 192c-12.9 0-24.6 7.8-29.6 19.8s-2.2 25.7 6.9 34.9l128 128z"/></svg>';
@@ -113,13 +107,13 @@ const emptyCapturedState = (): CapturedState => ({
   rows: new Map(),
 });
 
-function readNormalHeadCols(head: HTMLElement): Map<string, {el: HTMLElement; rect: DOMRect; text: string}> {
-  const cols = new Map<string, {el: HTMLElement; rect: DOMRect; text: string}>();
+function readNormalHeadCols(head: HTMLElement): Map<string, {el: HTMLElement; rect: DOMRect}> {
+  const cols = new Map<string, {el: HTMLElement; rect: DOMRect}>();
   const scoreHead = head.querySelector<HTMLElement>('.entry-score-column') || head.children[2] as HTMLElement | undefined;
   if (scoreHead && !scoreHead.hidden) {
     const rect = scoreHead.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
-      cols.set('col:target', {el: scoreHead, rect, text: scoreHead.textContent?.trim() || ''});
+      cols.set('col:target', {el: scoreHead, rect});
     }
   }
   let extraIdx = 0;
@@ -128,19 +122,19 @@ function readNormalHeadCols(head: HTMLElement): Map<string, {el: HTMLElement; re
     const rect = cell.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       const key = `col:extra:${cell.className.trim() || extraIdx++}`;
-      cols.set(key, {el: cell, rect, text: cell.textContent?.trim() || ''});
+      cols.set(key, {el: cell, rect});
     }
   });
   return cols;
 }
 
-function readNormalRowCols(rowEl: HTMLElement): Map<string, {el: HTMLElement; rect: DOMRect; text: string}> {
-  const cols = new Map<string, {el: HTMLElement; rect: DOMRect; text: string}>();
+function readNormalRowCols(rowEl: HTMLElement): Map<string, {el: HTMLElement; rect: DOMRect}> {
+  const cols = new Map<string, {el: HTMLElement; rect: DOMRect}>();
   const scoreEl = rowEl.querySelector<HTMLElement>('.entry-score');
   if (scoreEl) {
     const rect = scoreEl.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
-      cols.set('col:target', {el: scoreEl, rect, text: scoreEl.textContent?.trim() || ''});
+      cols.set('col:target', {el: scoreEl, rect});
     }
   }
   let extraIdx = 0;
@@ -148,23 +142,21 @@ function readNormalRowCols(rowEl: HTMLElement): Map<string, {el: HTMLElement; re
     if (cell.hidden) return;
     const rect = cell.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
-      const text = cell.querySelector('[data-progress-label],[data-game-list-hours],[data-game-list-achievements]')?.textContent?.trim()
-        || cell.textContent?.replace('+', '').trim() || '';
       const key = `col:extra:${cell.className.trim() || extraIdx++}`;
-      cols.set(key, {el: cell, rect, text});
+      cols.set(key, {el: cell, rect});
     }
   });
   return cols;
 }
 
-function readCompareCols(container: HTMLElement): Map<string, {el: HTMLElement; rect: DOMRect; text: string}> {
-  const cols = new Map<string, {el: HTMLElement; rect: DOMRect; text: string}>();
+function readCompareCols(container: HTMLElement): Map<string, {el: HTMLElement; rect: DOMRect}> {
+  const cols = new Map<string, {el: HTMLElement; rect: DOMRect}>();
   container.querySelectorAll<HTMLElement>('[data-compare-col]').forEach(cell => {
     if (cell.hidden) return;
     const rect = cell.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       const key = `col:${cell.dataset.compareCol}`;
-      cols.set(key, {el: cell, rect, text: cell.textContent?.trim() || ''});
+      cols.set(key, {el: cell, rect});
     }
   });
   return cols;
@@ -186,11 +178,10 @@ function captureNormalState(groups: HTMLElement): CapturedState {
     const head = section.querySelector<HTMLElement>('.entry-head');
     if (head && inViewport(head.getBoundingClientRect())) {
       for (const [key, col] of readNormalHeadCols(head)) {
-        headCols.set(key, {key, rect: col.rect, text: col.text});
+        headCols.set(key, {key, rect: col.rect});
       }
     }
 
-    const sectionRows = new Map<string, CapturedRow>();
     section.querySelectorAll<HTMLElement>('[data-list-entry]').forEach(node => {
       const rowEl = node.classList.contains('entry-row') ? node : node.querySelector<HTMLElement>('.entry-row');
       if (!rowEl) return;
@@ -200,22 +191,12 @@ function captureNormalState(groups: HTMLElement): CapturedState {
       if (!key) return;
       const cols = new Map<string, CapturedCol>();
       for (const [colKey, col] of readNormalRowCols(rowEl)) {
-        cols.set(colKey, {key: colKey, rect: col.rect, text: col.text});
+        cols.set(colKey, {key: colKey, rect: col.rect});
       }
-      const captured: CapturedRow = {
-        key,
-        sectionKey: status,
-        rect,
-        html: rowEl.innerHTML,
-        className: rowEl.className,
-        isCompare: false,
-        cols,
-      };
-      sectionRows.set(key, captured);
-      rows.set(key, captured);
+      rows.set(key, {key, sectionKey: status, rect, cols});
     });
 
-    sections.set(status, {key: status, rect: sectionRect, tableRect, headCols, rows: sectionRows});
+    sections.set(status, {key: status, rect: sectionRect, tableRect, headCols});
   });
 
   return {sections, rows};
@@ -237,11 +218,10 @@ function captureCompareState(groups: HTMLElement): CapturedState {
     const head = section.querySelector<HTMLElement>('.compare-head');
     if (head && inViewport(head.getBoundingClientRect())) {
       for (const [key, col] of readCompareCols(head)) {
-        headCols.set(key, {key, rect: col.rect, text: col.text});
+        headCols.set(key, {key, rect: col.rect});
       }
     }
 
-    const sectionRows = new Map<string, CapturedRow>();
     section.querySelectorAll<HTMLElement>('[data-compare-entry]').forEach(slot => {
       const rowEl = slot.querySelector<HTMLElement>('.compare-row') || slot;
       const rect = rowEl.getBoundingClientRect();
@@ -250,73 +230,15 @@ function captureCompareState(groups: HTMLElement): CapturedState {
       if (!key) return;
       const cols = new Map<string, CapturedCol>();
       for (const [colKey, col] of readCompareCols(rowEl)) {
-        cols.set(colKey, {key: colKey, rect: col.rect, text: col.text});
+        cols.set(colKey, {key: colKey, rect: col.rect});
       }
-      const captured: CapturedRow = {
-        key,
-        sectionKey: status,
-        rect,
-        html: rowEl.innerHTML,
-        className: rowEl.className,
-        isCompare: true,
-        cols,
-      };
-      sectionRows.set(key, captured);
-      rows.set(key, captured);
+      rows.set(key, {key, sectionKey: status, rect, cols});
     });
 
-    sections.set(status, {key: status, rect: sectionRect, tableRect, headCols, rows: sectionRows});
+    sections.set(status, {key: status, rect: sectionRect, tableRect, headCols});
   });
 
   return {sections, rows};
-}
-
-function spawnRowGhost(
-  layer: HTMLElement,
-  origin: DOMRect,
-  item: CapturedRow,
-  inTable: boolean,
-): Animation {
-  const ghost = document.createElement('article');
-  ghost.className = `${item.className} compare-motion-row-ghost${item.isCompare ? ' is-compare' : ' is-normal'}${inTable ? ' in-table' : ''}`;
-  ghost.innerHTML = item.html;
-  ghost.style.left = `${item.rect.left - origin.left}px`;
-  ghost.style.top = `${item.rect.top - origin.top}px`;
-  ghost.style.width = `${item.rect.width}px`;
-  ghost.style.height = `${item.rect.height}px`;
-  layer.append(ghost);
-  return ghost.animate(
-    [
-      {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
-      {opacity: 0, filter: 'blur(3px)', translate: '0px -4px'},
-    ],
-    {duration: FOLD_DURATION, easing: EASE_IN, fill: 'forwards'},
-  );
-}
-
-function spawnCellGhost(
-  layer: HTMLElement,
-  origin: DOMRect,
-  cell: CapturedCol,
-  isHeader: boolean,
-  exitDx: number,
-): Animation | null {
-  if (!cell.text) return null;
-  const ghost = document.createElement('span');
-  ghost.className = isHeader ? 'compare-motion-cell-ghost is-header' : 'compare-motion-cell-ghost';
-  ghost.textContent = cell.text;
-  ghost.style.left = `${cell.rect.left - origin.left}px`;
-  ghost.style.top = `${cell.rect.top - origin.top}px`;
-  ghost.style.width = `${cell.rect.width}px`;
-  ghost.style.height = `${cell.rect.height}px`;
-  layer.append(ghost);
-  return ghost.animate(
-    [
-      {opacity: 0.9, filter: 'blur(0px)', translate: '0px 0px'},
-      {opacity: 0, filter: 'blur(2.5px)', translate: `${exitDx}px 0px`},
-    ],
-    {duration: FOLD_DURATION, easing: EASE_IN, fill: 'forwards'},
-  );
 }
 
 let editorListenerBound = false;
@@ -364,7 +286,6 @@ export function mountProfileCompare(host: CompareHost) {
   const compareSections = new Map<string, {section: HTMLElement; windowEl: HTMLElement; renderedSlice: string}>();
   let compareEmptyEl: HTMLElement | null = null;
   let motionToken = 0;
-  let activeMotionLayers: HTMLElement[] = [];
   let activeMotionAnimations: Animation[] = [];
   let animatedTables: HTMLElement[] = [];
   let fetchController: AbortController | null = null;
@@ -465,8 +386,6 @@ export function mountProfileCompare(host: CompareHost) {
       try { anim.cancel(); } catch { /* ignore */ }
     }
     activeMotionAnimations = [];
-    for (const layer of activeMotionLayers) layer.remove();
-    activeMotionLayers = [];
     for (const table of animatedTables) {
       table.style.overflow = '';
       table.style.height = '';
@@ -752,28 +671,25 @@ export function mountProfileCompare(host: CompareHost) {
         if (!inViewport(section.getBoundingClientRect())) return;
         activeMotionAnimations.push(section.animate(
           [
-            {opacity: 0, filter: 'blur(2.5px)', translate: '0px 10px'},
-            {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
+            {opacity: 0, translate: '0px 8px'},
+            {opacity: 1, translate: '0px 0px'},
           ],
-          {duration: 240, delay: Math.min(index * 30, 90), easing: EASE_OUT, fill: 'backwards'},
+          {duration: REVEAL_DURATION, delay: Math.min(index * 24, 72), easing: EASE_OUT, fill: 'backwards'},
         ));
       });
       return;
     }
 
     groups.dataset.compareMotion = 'true';
-    const colEnterDx = mode === 'exit' ? -10 : 10;
-    const colExitDx = mode === 'exit' ? 10 : -10;
+    const colEnterDx = mode === 'exit' ? -6 : 6;
     const visibleSections = [...groups.querySelectorAll<HTMLElement>(sectionSelector)];
-    const survivingStatuses = new Set<string>();
 
     // Phase 1: Batch-read final geometry for all visible sections, tables, headers, and rows before animating.
     type TargetRow = {
       key: string;
       node: HTMLElement;
-      rowEl: HTMLElement;
       rect: DOMRect;
-      cols: Map<string, {el: HTMLElement; rect: DOMRect; text: string}>;
+      cols: Map<string, {el: HTMLElement; rect: DOMRect}>;
     };
     type TargetSection = {
       status: string;
@@ -781,7 +697,7 @@ export function mountProfileCompare(host: CompareHost) {
       table: HTMLElement | null;
       rect: DOMRect;
       tableRect: DOMRect | null;
-      headCols: Map<string, {el: HTMLElement; rect: DOMRect; text: string}>;
+      headCols: Map<string, {el: HTMLElement; rect: DOMRect}>;
       rows: TargetRow[];
     };
 
@@ -789,14 +705,13 @@ export function mountProfileCompare(host: CompareHost) {
     for (const section of visibleSections) {
       const status = (isCompareTarget ? section.dataset.compareGroup : section.dataset.listGroup) || '';
       if (!status) continue;
-      survivingStatuses.add(status);
       const rect = section.getBoundingClientRect();
       const table = section.querySelector<HTMLElement>(isCompareTarget ? '.compare-table' : '.entry-table');
       const tableRect = table ? table.getBoundingClientRect() : null;
       const head = section.querySelector<HTMLElement>(isCompareTarget ? '.compare-head' : '.entry-head');
       const headCols = head && inViewport(head.getBoundingClientRect())
         ? (isCompareTarget ? readCompareCols(head) : readNormalHeadCols(head))
-        : new Map<string, {el: HTMLElement; rect: DOMRect; text: string}>();
+        : new Map<string, {el: HTMLElement; rect: DOMRect}>();
 
       const rows: TargetRow[] = [];
       const rowNodes = section.querySelectorAll<HTMLElement>(isCompareTarget ? '[data-compare-entry]' : '[data-list-entry]');
@@ -810,70 +725,37 @@ export function mountProfileCompare(host: CompareHost) {
         const key = (isCompareTarget ? node.dataset.compareEntry : node.dataset.listEntry) || '';
         if (!key) return;
         const cols = isCompareTarget ? readCompareCols(rowEl) : readNormalRowCols(rowEl);
-        rows.push({key, node, rowEl, rect: rowRect, cols});
+        rows.push({key, node, rect: rowRect, cols});
       });
 
       targets.push({status, section, table, rect, tableRect, headCols, rows});
     }
 
-    const groupsOrigin = groups.getBoundingClientRect();
-    let backgroundLayer: HTMLElement | null = null;
-    const ensureBackgroundLayer = () => {
-      if (!backgroundLayer) {
-        backgroundLayer = document.createElement('div');
-        backgroundLayer.className = 'compare-motion-layer';
-        backgroundLayer.setAttribute('aria-hidden', 'true');
-        groups.append(backgroundLayer);
-        activeMotionLayers.push(backgroundLayer);
-      }
-      return backgroundLayer;
-    };
-
-    const ensureTableLayer = (table: HTMLElement) => {
-      const layer = document.createElement('div');
-      layer.className = 'compare-table-motion-layer';
-      layer.setAttribute('aria-hidden', 'true');
-      table.append(layer);
-      activeMotionLayers.push(layer);
-      return layer;
-    };
-
-    // Phase 2: Departing sections (were visible before, hidden now) fade/blur behind live sections.
-    let departingSectionGhosts = 0;
-    for (const [status, prevSection] of before.sections) {
-      if (survivingStatuses.has(status)) continue;
-      if (!inViewport(prevSection.rect)) continue;
-      const bg = ensureBackgroundLayer();
-      for (const prevRow of prevSection.rows.values()) {
-        if (departingSectionGhosts >= 12) break;
-        departingSectionGhosts++;
-        activeMotionAnimations.push(spawnRowGhost(bg, groupsOrigin, prevRow, false));
-      }
-    }
-
-    // Phase 3: Simultaneously animate table anchors, table height expansion/contraction, rows, and columns.
+    // Phase 2: Simultaneously animate table anchors, table height expansion/contraction, rows, and columns.
+    // No detached row/cell ghosts so surviving rows stay crisp with zero ghosting or flying numbers.
     for (const target of targets) {
       const prevSection = before.sections.get(target.status);
       let sectionDy = 0;
 
       if (prevSection) {
-        sectionDy = prevSection.rect.top - target.rect.top;
-        if (Math.abs(sectionDy) > 1 && Math.abs(sectionDy) < innerHeight * 2) {
+        const rawDy = prevSection.rect.top - target.rect.top;
+        const eitherInView = inViewport(prevSection.rect) || inViewport(target.rect);
+        if (eitherInView && Math.abs(rawDy) > 1 && Math.abs(rawDy) < innerHeight * 1.5) {
+          sectionDy = rawDy;
           activeMotionAnimations.push(target.section.animate(
             [{translate: `0px ${sectionDy}px`}, {translate: '0px 0px'}],
             {duration: COMPARE_DURATION, easing: EASE_OUT},
           ));
         }
 
-        // Smoothly expand/contract the table container in lockstep with section anchor motion,
-        // clipping departing rows inside so adjacent sections never overlap.
+        // Smoothly expand/contract the table container in lockstep with section anchor motion.
         if (target.table && target.tableRect) {
           const prevH = prevSection.tableRect.height;
           const nextH = target.tableRect.height;
           const bottomNearViewport =
             prevSection.tableRect.bottom < innerHeight + 260 ||
             target.tableRect.bottom < innerHeight + 260;
-          if (bottomNearViewport && Math.abs(prevH - nextH) > 1 && Math.abs(prevH - nextH) < innerHeight * 2) {
+          if (bottomNearViewport && Math.abs(prevH - nextH) > 1 && Math.abs(prevH - nextH) < innerHeight * 1.5) {
             target.table.style.overflow = 'hidden';
             animatedTables.push(target.table);
             activeMotionAnimations.push(target.table.animate(
@@ -886,10 +768,10 @@ export function mountProfileCompare(host: CompareHost) {
         // Newly revealed section smoothly unfolds in sync with neighboring anchors.
         activeMotionAnimations.push(target.section.animate(
           [
-            {opacity: 0, filter: 'blur(3px)', translate: '0px -8px'},
+            {opacity: 0, filter: 'blur(1.5px)', translate: '0px -6px'},
             {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
           ],
-          {duration: COMPARE_DURATION, easing: EASE_OUT, fill: 'backwards'},
+          {duration: REVEAL_DURATION, easing: EASE_OUT, fill: 'backwards'},
         ));
         if (target.table && target.tableRect && target.tableRect.height < innerHeight * 1.5) {
           target.table.style.overflow = 'hidden';
@@ -901,20 +783,13 @@ export function mountProfileCompare(host: CompareHost) {
         }
       }
 
-      let tableLayer: HTMLElement | null = null;
-      const getTableLayer = () => {
-        if (!target.table) return null;
-        if (!tableLayer) tableLayer = ensureTableLayer(target.table);
-        return tableLayer;
-      };
-
       // Header column transitions: diff generically by column key so unchanged columns (e.g. "You" on Shared<->All) stay static.
       if (prevSection) {
         for (const [colKey, nextCol] of target.headCols) {
           const prevCol = prevSection.headCols.get(colKey);
           if (prevCol) {
             const dx = prevCol.rect.left - nextCol.rect.left;
-            if (Math.abs(dx) > 1 && Math.abs(dx) < 480) {
+            if (Math.abs(dx) > 1 && Math.abs(dx) < 420) {
               activeMotionAnimations.push(nextCol.el.animate(
                 [{translate: `${dx}px 0px`}, {translate: '0px 0px'}],
                 {duration: COMPARE_DURATION, easing: EASE_OUT},
@@ -923,34 +798,12 @@ export function mountProfileCompare(host: CompareHost) {
           } else {
             activeMotionAnimations.push(nextCol.el.animate(
               [
-                {opacity: 0, filter: 'blur(2px)', translate: `${colEnterDx}px 0px`},
+                {opacity: 0, filter: 'blur(1.5px)', translate: `${colEnterDx}px 0px`},
                 {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
               ],
-              {duration: COMPARE_DURATION, easing: EASE_OUT, fill: 'backwards'},
+              {duration: REVEAL_DURATION, easing: EASE_OUT, fill: 'backwards'},
             ));
           }
-        }
-        if (target.table) {
-          for (const [colKey, prevCol] of prevSection.headCols) {
-            if (target.headCols.has(colKey)) continue;
-            const layer = getTableLayer();
-            if (!layer) continue;
-            const anim = spawnCellGhost(layer, prevSection.tableRect, prevCol, true, colExitDx);
-            if (anim) activeMotionAnimations.push(anim);
-          }
-        }
-      }
-
-      // Departing rows inside this surviving section: fade + blur inside the clipped table layer.
-      if (prevSection && target.table) {
-        const nextRowKeys = new Set(target.rows.map(r => r.key));
-        let departedInTable = 0;
-        for (const [rowKey, prevRow] of prevSection.rows) {
-          if (nextRowKeys.has(rowKey)) continue;
-          if (departedInTable >= 14) break;
-          departedInTable++;
-          const layer = getTableLayer();
-          if (layer) activeMotionAnimations.push(spawnRowGhost(layer, prevSection.tableRect, prevRow, true));
         }
       }
 
@@ -963,7 +816,7 @@ export function mountProfileCompare(host: CompareHost) {
           const rowDy = prevSection && prevRow.sectionKey === target.status
             ? (prevRow.rect.top - prevSection.rect.top) - (row.rect.top - target.rect.top)
             : (prevRow.rect.top - row.rect.top) - sectionDy;
-          if (Math.abs(rowDy) > 1 && Math.abs(rowDy) < innerHeight * 1.4) {
+          if (Math.abs(rowDy) > 1 && Math.abs(rowDy) < innerHeight * 1.2) {
             activeMotionAnimations.push(row.node.animate(
               [{translate: `0px ${rowDy}px`}, {translate: '0px 0px'}],
               {duration: COMPARE_DURATION, easing: EASE_OUT},
@@ -975,7 +828,7 @@ export function mountProfileCompare(host: CompareHost) {
             const prevCol = prevRow.cols.get(colKey);
             if (prevCol) {
               const dx = prevCol.rect.left - nextCol.rect.left;
-              if (Math.abs(dx) > 1 && Math.abs(dx) < 480) {
+              if (Math.abs(dx) > 1 && Math.abs(dx) < 420) {
                 activeMotionAnimations.push(nextCol.el.animate(
                   [{translate: `${dx}px 0px`}, {translate: '0px 0px'}],
                   {duration: COMPARE_DURATION, easing: EASE_OUT},
@@ -984,32 +837,23 @@ export function mountProfileCompare(host: CompareHost) {
             } else {
               activeMotionAnimations.push(nextCol.el.animate(
                 [
-                  {opacity: 0, filter: 'blur(2px)', translate: `${colEnterDx}px 0px`},
+                  {opacity: 0, filter: 'blur(1.5px)', translate: `${colEnterDx}px 0px`},
                   {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
                 ],
-                {duration: COMPARE_DURATION, easing: EASE_OUT, fill: 'backwards'},
+                {duration: REVEAL_DURATION, easing: EASE_OUT, fill: 'backwards'},
               ));
             }
           }
-          if (prevSection && target.table) {
-            for (const [colKey, prevCol] of prevRow.cols) {
-              if (row.cols.has(colKey)) continue;
-              const layer = getTableLayer();
-              if (!layer) continue;
-              const anim = spawnCellGhost(layer, prevSection.tableRect, prevCol, false, colExitDx);
-              if (anim) activeMotionAnimations.push(anim);
-            }
-          }
         } else if (prevSection) {
-          // Newly entering row inside an existing section: fade + subtle unblur synced with table expansion.
-          const stagger = Math.min(newlyEntered * 10, 60);
+          // Newly entering row inside an existing section: clean subtle settle synced with table expansion.
+          const stagger = Math.min(newlyEntered * 8, 48);
           newlyEntered++;
           activeMotionAnimations.push(row.node.animate(
             [
-              {opacity: 0, filter: 'blur(2.5px)', translate: '0px -6px'},
+              {opacity: 0, filter: 'blur(1.5px)', translate: '0px -4px'},
               {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
             ],
-            {duration: COMPARE_DURATION, delay: stagger, easing: EASE_OUT, fill: 'backwards'},
+            {duration: REVEAL_DURATION, delay: stagger, easing: EASE_OUT, fill: 'backwards'},
           ));
         }
       }
@@ -1193,11 +1037,13 @@ export function mountProfileCompare(host: CompareHost) {
       const willScrollToTop = mode === 'enter' && shouldScrollToListTop(scrollY, listTop, estimatedHeight, innerHeight);
 
       cleanupMotionLayer();
+      const prevScrollY = scrollY;
       const before = willScrollToTop
         ? emptyCapturedState()
         : mode === 'enter'
           ? captureNormalState(groups)
           : captureCompareState(groups);
+      if (!willScrollToTop) groups.style.minHeight = `${groups.offsetHeight}px`;
 
       selection = nextSelection;
 
@@ -1227,6 +1073,10 @@ export function mountProfileCompare(host: CompareHost) {
 
       if (willScrollToTop) window.scrollTo(0, listTop);
       paintVisibleWindows(true);
+      if (!willScrollToTop) {
+        if (scrollY !== prevScrollY) window.scrollTo(0, prevScrollY);
+        groups.style.minHeight = '';
+      }
       runTransitionMotion(before, mode, willScrollToTop);
 
       if (liveRegion) {
@@ -1267,7 +1117,9 @@ export function mountProfileCompare(host: CompareHost) {
     setLoading(false);
 
     cleanupMotionLayer();
+    const prevScrollY = scrollY;
     const visibleCompare = restoreMotion ? captureCompareState(groups) : null;
+    if (restoreMotion) groups.style.minHeight = `${groups.offsetHeight}px`;
     for (const {section} of compareSections.values()) section.remove();
     compareSections.clear();
     if (compareEmptyEl) compareEmptyEl.hidden = true;
@@ -1278,6 +1130,10 @@ export function mountProfileCompare(host: CompareHost) {
     host.setStatusCounts(null);
     host.setCompareActive(false);
     syncControlStates();
+    if (restoreMotion) {
+      if (scrollY !== prevScrollY) window.scrollTo(0, prevScrollY);
+      groups.style.minHeight = '';
+    }
 
     if (visibleCompare && groups.querySelector(':scope > [data-list-group]:not([hidden]) [data-list-entry]')) {
       runTransitionMotion(visibleCompare, 'exit', false);
