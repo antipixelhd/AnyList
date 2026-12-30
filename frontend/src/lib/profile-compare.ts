@@ -46,21 +46,37 @@ type ServerCompareRow = {
   favorite?: boolean;
 };
 
-type CapturedRow = {
+type CapturedCol = {
+  key: string;
   rect: DOMRect;
-  scoreRect: DOMRect | null;
-  extraCells: {rect: DOMRect; text: string}[];
+  text: string;
+};
+
+type CapturedRow = {
+  key: string;
+  sectionKey: string;
+  rect: DOMRect;
+  html: string;
+  className: string;
+  isCompare: boolean;
+  cols: Map<string, CapturedCol>;
+};
+
+type CapturedSection = {
+  key: string;
+  rect: DOMRect;
+  tableRect: DOMRect;
+  headCols: Map<string, CapturedCol>;
+  rows: Map<string, CapturedRow>;
 };
 
 type CapturedState = {
+  sections: Map<string, CapturedSection>;
   rows: Map<string, CapturedRow>;
-  nonMatchedRows: {rect: DOMRect; html: string; className: string}[];
-  removedHeaders: {rect: DOMRect; text: string}[];
-  scoreHeaderRects: Map<string, DOMRect>;
 };
 
-const COMPARE_DURATION = 320;
-const FOLD_DURATION = 220;
+const COMPARE_DURATION = 300;
+const FOLD_DURATION = 180;
 const PRELOAD_TIMEOUT_MS = 200;
 const ROW_BATCH_LIMIT = 100;
 const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
@@ -92,158 +108,215 @@ function listTopPosition(root: HTMLElement): number {
   return Math.max(0, Math.round(scrollY + anchor.getBoundingClientRect().top));
 }
 
-function captureNormalRows(groups: HTMLElement, keepKeys: Set<string>): CapturedState {
+const emptyCapturedState = (): CapturedState => ({
+  sections: new Map(),
+  rows: new Map(),
+});
+
+function readNormalHeadCols(head: HTMLElement): Map<string, {el: HTMLElement; rect: DOMRect; text: string}> {
+  const cols = new Map<string, {el: HTMLElement; rect: DOMRect; text: string}>();
+  const scoreHead = head.querySelector<HTMLElement>('.entry-score-column') || head.children[2] as HTMLElement | undefined;
+  if (scoreHead && !scoreHead.hidden) {
+    const rect = scoreHead.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      cols.set('col:target', {el: scoreHead, rect, text: scoreHead.textContent?.trim() || ''});
+    }
+  }
+  let extraIdx = 0;
+  head.querySelectorAll<HTMLElement>('.entry-progress-column, .game-hours-column, .entry-type-column, .game-achievements-column').forEach(cell => {
+    if (cell.hidden) return;
+    const rect = cell.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const key = `col:extra:${cell.className.trim() || extraIdx++}`;
+      cols.set(key, {el: cell, rect, text: cell.textContent?.trim() || ''});
+    }
+  });
+  return cols;
+}
+
+function readNormalRowCols(rowEl: HTMLElement): Map<string, {el: HTMLElement; rect: DOMRect; text: string}> {
+  const cols = new Map<string, {el: HTMLElement; rect: DOMRect; text: string}>();
+  const scoreEl = rowEl.querySelector<HTMLElement>('.entry-score');
+  if (scoreEl) {
+    const rect = scoreEl.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      cols.set('col:target', {el: scoreEl, rect, text: scoreEl.textContent?.trim() || ''});
+    }
+  }
+  let extraIdx = 0;
+  rowEl.querySelectorAll<HTMLElement>('.entry-progress, .entry-type, .game-hours, .game-list-achievements').forEach(cell => {
+    if (cell.hidden) return;
+    const rect = cell.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const text = cell.querySelector('[data-progress-label],[data-game-list-hours],[data-game-list-achievements]')?.textContent?.trim()
+        || cell.textContent?.replace('+', '').trim() || '';
+      const key = `col:extra:${cell.className.trim() || extraIdx++}`;
+      cols.set(key, {el: cell, rect, text});
+    }
+  });
+  return cols;
+}
+
+function readCompareCols(container: HTMLElement): Map<string, {el: HTMLElement; rect: DOMRect; text: string}> {
+  const cols = new Map<string, {el: HTMLElement; rect: DOMRect; text: string}>();
+  container.querySelectorAll<HTMLElement>('[data-compare-col]').forEach(cell => {
+    if (cell.hidden) return;
+    const rect = cell.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const key = `col:${cell.dataset.compareCol}`;
+      cols.set(key, {el: cell, rect, text: cell.textContent?.trim() || ''});
+    }
+  });
+  return cols;
+}
+
+function captureNormalState(groups: HTMLElement): CapturedState {
+  const sections = new Map<string, CapturedSection>();
   const rows = new Map<string, CapturedRow>();
-  const nonMatchedRows: CapturedState['nonMatchedRows'] = [];
-  const removedHeaders: CapturedState['removedHeaders'] = [];
-  const scoreHeaderRects = new Map<string, DOMRect>();
 
   groups.querySelectorAll<HTMLElement>(':scope > [data-list-group]:not([hidden])').forEach(section => {
     const status = section.dataset.listGroup || '';
+    const table = section.querySelector<HTMLElement>('.entry-table');
+    if (!status || !table) return;
+    const sectionRect = section.getBoundingClientRect();
+    const tableRect = table.getBoundingClientRect();
+    if (sectionRect.height <= 0) return;
+
+    const headCols = new Map<string, CapturedCol>();
     const head = section.querySelector<HTMLElement>('.entry-head');
     if (head && inViewport(head.getBoundingClientRect())) {
-      const scoreHead = head.querySelector<HTMLElement>('.entry-score-column') || head.children[2] as HTMLElement | undefined;
-      if (scoreHead) scoreHeaderRects.set(status, scoreHead.getBoundingClientRect());
-      head.querySelectorAll<HTMLElement>('.entry-progress-column, .game-hours-column, .entry-type-column, .game-achievements-column').forEach(cell => {
-        const rect = cell.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          removedHeaders.push({rect, text: cell.textContent?.trim() || ''});
-        }
-      });
+      for (const [key, col] of readNormalHeadCols(head)) {
+        headCols.set(key, {key, rect: col.rect, text: col.text});
+      }
     }
+
+    const sectionRows = new Map<string, CapturedRow>();
     section.querySelectorAll<HTMLElement>('[data-list-entry]').forEach(node => {
       const rowEl = node.classList.contains('entry-row') ? node : node.querySelector<HTMLElement>('.entry-row');
       if (!rowEl) return;
       const rect = rowEl.getBoundingClientRect();
       if (!inViewport(rect)) return;
       const key = node.dataset.listEntry || '';
-      if (keepKeys.has(key)) {
-        const scoreEl = rowEl.querySelector<HTMLElement>('.entry-score');
-        const extraCells: CapturedRow['extraCells'] = [];
-        rowEl.querySelectorAll<HTMLElement>('.entry-progress, .entry-type, .game-list-achievements').forEach(cell => {
-          const cellRect = cell.getBoundingClientRect();
-          if (cellRect.width > 0 && cellRect.height > 0) {
-            const text = cell.querySelector('[data-progress-label],[data-game-list-hours],[data-game-list-achievements]')?.textContent?.trim()
-              || cell.textContent?.replace('+', '').trim() || '';
-            extraCells.push({rect: cellRect, text});
-          }
-        });
-        rows.set(key, {
-          rect,
-          scoreRect: scoreEl ? scoreEl.getBoundingClientRect() : null,
-          extraCells,
-        });
-      } else if (nonMatchedRows.length < 18) {
-        nonMatchedRows.push({rect, html: rowEl.innerHTML, className: rowEl.className});
+      if (!key) return;
+      const cols = new Map<string, CapturedCol>();
+      for (const [colKey, col] of readNormalRowCols(rowEl)) {
+        cols.set(colKey, {key: colKey, rect: col.rect, text: col.text});
       }
+      const captured: CapturedRow = {
+        key,
+        sectionKey: status,
+        rect,
+        html: rowEl.innerHTML,
+        className: rowEl.className,
+        isCompare: false,
+        cols,
+      };
+      sectionRows.set(key, captured);
+      rows.set(key, captured);
     });
+
+    sections.set(status, {key: status, rect: sectionRect, tableRect, headCols, rows: sectionRows});
   });
 
-  return {rows, nonMatchedRows, removedHeaders, scoreHeaderRects};
+  return {sections, rows};
 }
 
-function captureCompareRows(groups: HTMLElement, keepKeys?: Set<string>): CapturedState {
+function captureCompareState(groups: HTMLElement): CapturedState {
+  const sections = new Map<string, CapturedSection>();
   const rows = new Map<string, CapturedRow>();
-  const nonMatchedRows: CapturedState['nonMatchedRows'] = [];
-  const removedHeaders: CapturedState['removedHeaders'] = [];
-  const scoreHeaderRects = new Map<string, DOMRect>();
 
   groups.querySelectorAll<HTMLElement>(':scope > [data-compare-group]:not([hidden])').forEach(section => {
     const status = section.dataset.compareGroup || '';
+    const table = section.querySelector<HTMLElement>('.compare-table');
+    if (!status || !table) return;
+    const sectionRect = section.getBoundingClientRect();
+    const tableRect = table.getBoundingClientRect();
+    if (sectionRect.height <= 0) return;
+
+    const headCols = new Map<string, CapturedCol>();
     const head = section.querySelector<HTMLElement>('.compare-head');
     if (head && inViewport(head.getBoundingClientRect())) {
-      const targetHead = head.querySelector<HTMLElement>('[data-compare-sort="target"]');
-      const viewerHead = head.querySelector<HTMLElement>('[data-compare-sort="viewer"]');
-      if (targetHead) scoreHeaderRects.set(status, targetHead.getBoundingClientRect());
-      if (viewerHead) {
-        const vr = viewerHead.getBoundingClientRect();
-        if (vr.width > 0 && vr.height > 0) removedHeaders.push({rect: vr, text: viewerHead.textContent?.trim() || 'You'});
+      for (const [key, col] of readCompareCols(head)) {
+        headCols.set(key, {key, rect: col.rect, text: col.text});
       }
     }
+
+    const sectionRows = new Map<string, CapturedRow>();
     section.querySelectorAll<HTMLElement>('[data-compare-entry]').forEach(slot => {
       const rowEl = slot.querySelector<HTMLElement>('.compare-row') || slot;
       const rect = rowEl.getBoundingClientRect();
       if (!inViewport(rect)) return;
       const key = slot.dataset.compareEntry || '';
-      const keep = !keepKeys || keepKeys.has(key);
-      if (keep) {
-        const targetScore = rowEl.querySelector<HTMLElement>('.compare-score-target');
-        const viewerScore = rowEl.querySelector<HTMLElement>('.compare-score-viewer');
-        const extraCells: CapturedRow['extraCells'] = [];
-        if (viewerScore) {
-          const vr = viewerScore.getBoundingClientRect();
-          if (vr.width > 0 && vr.height > 0) {
-            extraCells.push({rect: vr, text: viewerScore.textContent?.trim() || ''});
-          }
-        }
-        rows.set(key, {
-          rect,
-          scoreRect: targetScore ? targetScore.getBoundingClientRect() : null,
-          extraCells,
-        });
-      } else if (nonMatchedRows.length < 18) {
-        nonMatchedRows.push({rect, html: rowEl.innerHTML, className: rowEl.className});
+      if (!key) return;
+      const cols = new Map<string, CapturedCol>();
+      for (const [colKey, col] of readCompareCols(rowEl)) {
+        cols.set(colKey, {key: colKey, rect: col.rect, text: col.text});
       }
+      const captured: CapturedRow = {
+        key,
+        sectionKey: status,
+        rect,
+        html: rowEl.innerHTML,
+        className: rowEl.className,
+        isCompare: true,
+        cols,
+      };
+      sectionRows.set(key, captured);
+      rows.set(key, captured);
     });
+
+    sections.set(status, {key: status, rect: sectionRect, tableRect, headCols, rows: sectionRows});
   });
 
-  return {rows, nonMatchedRows, removedHeaders, scoreHeaderRects};
+  return {sections, rows};
 }
 
-function spawnGhostLayer(groups: HTMLElement): HTMLElement {
-  const layer = document.createElement('div');
-  layer.className = 'compare-motion-layer';
-  layer.setAttribute('aria-hidden', 'true');
-  groups.append(layer);
-  return layer;
-}
-
-function animateDepartingGhosts(
+function spawnRowGhost(
   layer: HTMLElement,
   origin: DOMRect,
-  nonMatchedRows: CapturedState['nonMatchedRows'],
-  removedCells: {rect: DOMRect; text: string; isHeader?: boolean}[],
-) {
-  const animations: Animation[] = [];
+  item: CapturedRow,
+  inTable: boolean,
+): Animation {
+  const ghost = document.createElement('article');
+  ghost.className = `${item.className} compare-motion-row-ghost${item.isCompare ? ' is-compare' : ' is-normal'}${inTable ? ' in-table' : ''}`;
+  ghost.innerHTML = item.html;
+  ghost.style.left = `${item.rect.left - origin.left}px`;
+  ghost.style.top = `${item.rect.top - origin.top}px`;
+  ghost.style.width = `${item.rect.width}px`;
+  ghost.style.height = `${item.rect.height}px`;
+  layer.append(ghost);
+  return ghost.animate(
+    [
+      {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
+      {opacity: 0, filter: 'blur(3px)', translate: '0px -4px'},
+    ],
+    {duration: FOLD_DURATION, easing: EASE_IN, fill: 'forwards'},
+  );
+}
 
-  for (const item of nonMatchedRows) {
-    const ghost = document.createElement('article');
-    ghost.className = `${item.className} compare-motion-row-ghost`;
-    ghost.innerHTML = item.html;
-    ghost.style.left = `${item.rect.left - origin.left}px`;
-    ghost.style.top = `${item.rect.top - origin.top}px`;
-    ghost.style.width = `${item.rect.width}px`;
-    ghost.style.height = `${item.rect.height}px`;
-    layer.append(ghost);
-    animations.push(ghost.animate(
-      [
-        {opacity: 1, transform: 'scaleY(1) translateY(0px)'},
-        {opacity: 0, transform: 'scaleY(0.24) translateY(-4px)'},
-      ],
-      {duration: FOLD_DURATION, easing: EASE_IN, fill: 'forwards'},
-    ));
-  }
-
-  for (const cell of removedCells) {
-    if (!cell.text) continue;
-    const ghost = document.createElement('span');
-    ghost.className = cell.isHeader ? 'compare-motion-cell-ghost is-header' : 'compare-motion-cell-ghost';
-    ghost.textContent = cell.text;
-    ghost.style.left = `${cell.rect.left - origin.left}px`;
-    ghost.style.top = `${cell.rect.top - origin.top}px`;
-    ghost.style.width = `${cell.rect.width}px`;
-    ghost.style.height = `${cell.rect.height}px`;
-    layer.append(ghost);
-    animations.push(ghost.animate(
-      [
-        {opacity: 0.9, transform: 'translateX(0px)'},
-        {opacity: 0, transform: 'translateX(12px)'},
-      ],
-      {duration: FOLD_DURATION, easing: EASE_IN, fill: 'forwards'},
-    ));
-  }
-
-  return animations;
+function spawnCellGhost(
+  layer: HTMLElement,
+  origin: DOMRect,
+  cell: CapturedCol,
+  isHeader: boolean,
+  exitDx: number,
+): Animation | null {
+  if (!cell.text) return null;
+  const ghost = document.createElement('span');
+  ghost.className = isHeader ? 'compare-motion-cell-ghost is-header' : 'compare-motion-cell-ghost';
+  ghost.textContent = cell.text;
+  ghost.style.left = `${cell.rect.left - origin.left}px`;
+  ghost.style.top = `${cell.rect.top - origin.top}px`;
+  ghost.style.width = `${cell.rect.width}px`;
+  ghost.style.height = `${cell.rect.height}px`;
+  layer.append(ghost);
+  return ghost.animate(
+    [
+      {opacity: 0.9, filter: 'blur(0px)', translate: '0px 0px'},
+      {opacity: 0, filter: 'blur(2.5px)', translate: `${exitDx}px 0px`},
+    ],
+    {duration: FOLD_DURATION, easing: EASE_IN, fill: 'forwards'},
+  );
 }
 
 let editorListenerBound = false;
@@ -290,7 +363,10 @@ export function mountProfileCompare(host: CompareHost) {
 
   const compareSections = new Map<string, {section: HTMLElement; windowEl: HTMLElement; renderedSlice: string}>();
   let compareEmptyEl: HTMLElement | null = null;
-  let activeMotionLayer: HTMLElement | null = null;
+  let motionToken = 0;
+  let activeMotionLayers: HTMLElement[] = [];
+  let activeMotionAnimations: Animation[] = [];
+  let animatedTables: HTMLElement[] = [];
   let fetchController: AbortController | null = null;
   let rowFetchController: AbortController | null = null;
   const rowFlights = new Set<number>();
@@ -384,8 +460,19 @@ export function mountProfileCompare(host: CompareHost) {
   };
 
   const cleanupMotionLayer = () => {
-    activeMotionLayer?.remove();
-    activeMotionLayer = null;
+    motionToken++;
+    for (const anim of activeMotionAnimations) {
+      try { anim.cancel(); } catch { /* ignore */ }
+    }
+    activeMotionAnimations = [];
+    for (const layer of activeMotionLayers) layer.remove();
+    activeMotionLayers = [];
+    for (const table of animatedTables) {
+      table.style.overflow = '';
+      table.style.height = '';
+    }
+    animatedTables = [];
+    delete groups.dataset.compareMotion;
   };
 
   const setLoading = (loading: boolean) => {
@@ -428,8 +515,8 @@ export function mountProfileCompare(host: CompareHost) {
             <a class="entry-title-link" href="${href}">${escapeHtml(title)}${heartHtml}</a>
           </div>
         </div>
-        <span class="compare-score compare-score-target" aria-label="${escapeHtml(username)} score">${escapeHtml(targetScore)}</span>
-        <span class="compare-score compare-score-viewer" aria-label="Your score">${escapeHtml(myScore)}</span>
+        <span class="compare-score compare-score-target" data-compare-col="target" aria-label="${escapeHtml(username)} score">${escapeHtml(targetScore)}</span>
+        <span class="compare-score compare-score-viewer" data-compare-col="viewer" aria-label="Your score">${escapeHtml(myScore)}</span>
       </article>
     </div>`;
   };
@@ -494,14 +581,14 @@ export function mountProfileCompare(host: CompareHost) {
             <div class="compare-head">
               <span class="compare-cover-col" aria-hidden="true"></span>
               <span class="compare-title-col">Title</span>
-              <span class="compare-head-cell compare-head-target">
+              <span class="compare-head-cell compare-head-target" data-compare-col="target">
                 <button type="button" class="compare-sort-btn compare-sort-target" data-compare-sort="target" aria-description="Sortable" title="Sort by ${escapeHtml(username)}'s score">
                   <span class="compare-color-dot" aria-hidden="true"></span>
                   <span class="compare-sort-name">${escapeHtml(username || 'Their')}</span>
                   <span class="compare-sort-caret" aria-hidden="true">${SORT_CARET_SVG}</span>
                 </button>
               </span>
-              <span class="compare-head-cell compare-head-viewer">
+              <span class="compare-head-cell compare-head-viewer" data-compare-col="viewer">
                 <button type="button" class="compare-sort-btn compare-sort-viewer" data-compare-sort="viewer" aria-description="Sortable" title="Sort by your score">
                   <span class="compare-color-dot" aria-hidden="true"></span>
                   <span class="compare-sort-name">You</span>
@@ -647,205 +734,290 @@ export function mountProfileCompare(host: CompareHost) {
     renderFrame = requestAnimationFrame(() => paintVisibleWindows(false));
   };
 
-  const runEnterOrUpdateMotion = (before: CapturedState, mode: 'enter' | 'update', scrolledToTop: boolean) => {
-    if (prefersReducedMotion()) return;
+  const runTransitionMotion = (
+    before: CapturedState,
+    mode: 'enter' | 'update' | 'exit',
+    scrolledToTop: boolean,
+  ) => {
     cleanupMotionLayer();
+    if (prefersReducedMotion()) return;
+    const token = motionToken;
+    const isCompareTarget = mode !== 'exit';
+    const sectionSelector = isCompareTarget
+      ? ':scope > [data-compare-group]:not([hidden])'
+      : ':scope > [data-list-group]:not([hidden])';
 
     if (scrolledToTop) {
-      groups.querySelectorAll<HTMLElement>(':scope > [data-compare-group]:not([hidden])').forEach((section, index) => {
+      groups.querySelectorAll<HTMLElement>(sectionSelector).forEach((section, index) => {
         if (!inViewport(section.getBoundingClientRect())) return;
-        section.animate(
+        activeMotionAnimations.push(section.animate(
           [
-            {opacity: 0, transform: 'translateY(10px)'},
-            {opacity: 1, transform: 'translateY(0px)'},
+            {opacity: 0, filter: 'blur(2.5px)', translate: '0px 10px'},
+            {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
           ],
-          {duration: 240, delay: Math.min(index * 35, 105), easing: EASE_OUT, fill: 'backwards'},
-        );
+          {duration: 240, delay: Math.min(index * 30, 90), easing: EASE_OUT, fill: 'backwards'},
+        ));
       });
       return;
     }
 
-    const origin = groups.getBoundingClientRect();
-    const layer = spawnGhostLayer(groups);
-    activeMotionLayer = layer;
-    const animations: Animation[] = [];
+    groups.dataset.compareMotion = 'true';
+    const colEnterDx = mode === 'exit' ? -10 : 10;
+    const colExitDx = mode === 'exit' ? 10 : -10;
+    const visibleSections = [...groups.querySelectorAll<HTMLElement>(sectionSelector)];
+    const survivingStatuses = new Set<string>();
 
-    const removedCells: {rect: DOMRect; text: string; isHeader?: boolean}[] = [
-      ...before.removedHeaders.map(header => ({...header, isHeader: true})),
-    ];
-    if (mode === 'enter') {
-      for (const captured of before.rows.values()) {
-        for (const extra of captured.extraCells) removedCells.push({rect: extra.rect, text: extra.text});
+    // Phase 1: Batch-read final geometry for all visible sections, tables, headers, and rows before animating.
+    type TargetRow = {
+      key: string;
+      node: HTMLElement;
+      rowEl: HTMLElement;
+      rect: DOMRect;
+      cols: Map<string, {el: HTMLElement; rect: DOMRect; text: string}>;
+    };
+    type TargetSection = {
+      status: string;
+      section: HTMLElement;
+      table: HTMLElement | null;
+      rect: DOMRect;
+      tableRect: DOMRect | null;
+      headCols: Map<string, {el: HTMLElement; rect: DOMRect; text: string}>;
+      rows: TargetRow[];
+    };
+
+    const targets: TargetSection[] = [];
+    for (const section of visibleSections) {
+      const status = (isCompareTarget ? section.dataset.compareGroup : section.dataset.listGroup) || '';
+      if (!status) continue;
+      survivingStatuses.add(status);
+      const rect = section.getBoundingClientRect();
+      const table = section.querySelector<HTMLElement>(isCompareTarget ? '.compare-table' : '.entry-table');
+      const tableRect = table ? table.getBoundingClientRect() : null;
+      const head = section.querySelector<HTMLElement>(isCompareTarget ? '.compare-head' : '.entry-head');
+      const headCols = head && inViewport(head.getBoundingClientRect())
+        ? (isCompareTarget ? readCompareCols(head) : readNormalHeadCols(head))
+        : new Map<string, {el: HTMLElement; rect: DOMRect; text: string}>();
+
+      const rows: TargetRow[] = [];
+      const rowNodes = section.querySelectorAll<HTMLElement>(isCompareTarget ? '[data-compare-entry]' : '[data-list-entry]');
+      rowNodes.forEach(node => {
+        const rowEl = isCompareTarget
+          ? (node.querySelector<HTMLElement>('.compare-row') || node)
+          : (node.classList.contains('entry-row') ? node : node.querySelector<HTMLElement>('.entry-row'));
+        if (!rowEl) return;
+        const rowRect = rowEl.getBoundingClientRect();
+        if (!inViewport(rowRect)) return;
+        const key = (isCompareTarget ? node.dataset.compareEntry : node.dataset.listEntry) || '';
+        if (!key) return;
+        const cols = isCompareTarget ? readCompareCols(rowEl) : readNormalRowCols(rowEl);
+        rows.push({key, node, rowEl, rect: rowRect, cols});
+      });
+
+      targets.push({status, section, table, rect, tableRect, headCols, rows});
+    }
+
+    const groupsOrigin = groups.getBoundingClientRect();
+    let backgroundLayer: HTMLElement | null = null;
+    const ensureBackgroundLayer = () => {
+      if (!backgroundLayer) {
+        backgroundLayer = document.createElement('div');
+        backgroundLayer.className = 'compare-motion-layer';
+        backgroundLayer.setAttribute('aria-hidden', 'true');
+        groups.append(backgroundLayer);
+        activeMotionLayers.push(backgroundLayer);
+      }
+      return backgroundLayer;
+    };
+
+    const ensureTableLayer = (table: HTMLElement) => {
+      const layer = document.createElement('div');
+      layer.className = 'compare-table-motion-layer';
+      layer.setAttribute('aria-hidden', 'true');
+      table.append(layer);
+      activeMotionLayers.push(layer);
+      return layer;
+    };
+
+    // Phase 2: Departing sections (were visible before, hidden now) fade/blur behind live sections.
+    let departingSectionGhosts = 0;
+    for (const [status, prevSection] of before.sections) {
+      if (survivingStatuses.has(status)) continue;
+      if (!inViewport(prevSection.rect)) continue;
+      const bg = ensureBackgroundLayer();
+      for (const prevRow of prevSection.rows.values()) {
+        if (departingSectionGhosts >= 12) break;
+        departingSectionGhosts++;
+        activeMotionAnimations.push(spawnRowGhost(bg, groupsOrigin, prevRow, false));
       }
     }
-    animations.push(...animateDepartingGhosts(layer, origin, before.nonMatchedRows, removedCells));
 
-    if (mode === 'enter') {
-      groups.querySelectorAll<HTMLElement>(':scope > [data-compare-group]:not([hidden])').forEach(section => {
-        const status = section.dataset.compareGroup || '';
-        const head = section.querySelector<HTMLElement>('.compare-head');
-        if (!head || !inViewport(head.getBoundingClientRect())) return;
-        const targetHead = head.querySelector<HTMLElement>('[data-compare-sort="target"]');
-        const viewerHead = head.querySelector<HTMLElement>('[data-compare-sort="viewer"]');
-        const prevScoreHeader = before.scoreHeaderRects.get(status);
-        if (targetHead && prevScoreHeader) {
-          const dx = prevScoreHeader.left - targetHead.getBoundingClientRect().left;
-          if (Math.abs(dx) > 1 && Math.abs(dx) < 420) {
-            animations.push(targetHead.animate(
-              [{transform: `translateX(${dx}px)`}, {transform: 'translateX(0px)'}],
+    // Phase 3: Simultaneously animate table anchors, table height expansion/contraction, rows, and columns.
+    for (const target of targets) {
+      const prevSection = before.sections.get(target.status);
+      let sectionDy = 0;
+
+      if (prevSection) {
+        sectionDy = prevSection.rect.top - target.rect.top;
+        if (Math.abs(sectionDy) > 1 && Math.abs(sectionDy) < innerHeight * 2) {
+          activeMotionAnimations.push(target.section.animate(
+            [{translate: `0px ${sectionDy}px`}, {translate: '0px 0px'}],
+            {duration: COMPARE_DURATION, easing: EASE_OUT},
+          ));
+        }
+
+        // Smoothly expand/contract the table container in lockstep with section anchor motion,
+        // clipping departing rows inside so adjacent sections never overlap.
+        if (target.table && target.tableRect) {
+          const prevH = prevSection.tableRect.height;
+          const nextH = target.tableRect.height;
+          const bottomNearViewport =
+            prevSection.tableRect.bottom < innerHeight + 260 ||
+            target.tableRect.bottom < innerHeight + 260;
+          if (bottomNearViewport && Math.abs(prevH - nextH) > 1 && Math.abs(prevH - nextH) < innerHeight * 2) {
+            target.table.style.overflow = 'hidden';
+            animatedTables.push(target.table);
+            activeMotionAnimations.push(target.table.animate(
+              [{height: `${prevH}px`}, {height: `${nextH}px`}],
               {duration: COMPARE_DURATION, easing: EASE_OUT},
             ));
           }
         }
-        if (viewerHead) {
-          animations.push(viewerHead.animate(
-            [{opacity: 0, transform: 'translateX(12px)'}, {opacity: 1, transform: 'translateX(0px)'}],
-            {duration: COMPARE_DURATION, delay: 35, easing: EASE_OUT, fill: 'backwards'},
-          ));
-        }
-      });
-    }
-
-    let newlyEntered = 0;
-    groups.querySelectorAll<HTMLElement>(':scope > [data-compare-group]:not([hidden]) [data-compare-entry]').forEach(slot => {
-      const rowEl = slot.querySelector<HTMLElement>('.compare-row');
-      if (!rowEl) return;
-      const rect = rowEl.getBoundingClientRect();
-      if (!inViewport(rect)) return;
-      const key = slot.dataset.compareEntry || '';
-      const prev = before.rows.get(key);
-      if (prev) {
-        const dy = prev.rect.top - rect.top;
-        if (Math.abs(dy) > 1 && Math.abs(dy) < innerHeight * 1.4) {
-          animations.push(rowEl.animate(
-            [{transform: `translateY(${dy}px)`}, {transform: 'translateY(0px)'}],
+      } else if (inViewport(target.rect)) {
+        // Newly revealed section smoothly unfolds in sync with neighboring anchors.
+        activeMotionAnimations.push(target.section.animate(
+          [
+            {opacity: 0, filter: 'blur(3px)', translate: '0px -8px'},
+            {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
+          ],
+          {duration: COMPARE_DURATION, easing: EASE_OUT, fill: 'backwards'},
+        ));
+        if (target.table && target.tableRect && target.tableRect.height < innerHeight * 1.5) {
+          target.table.style.overflow = 'hidden';
+          animatedTables.push(target.table);
+          activeMotionAnimations.push(target.table.animate(
+            [{height: `${Math.min(target.tableRect.height, 44)}px`}, {height: `${target.tableRect.height}px`}],
             {duration: COMPARE_DURATION, easing: EASE_OUT},
           ));
         }
-        if (mode === 'enter') {
-          const targetCell = rowEl.querySelector<HTMLElement>('.compare-score-target');
-          const viewerCell = rowEl.querySelector<HTMLElement>('.compare-score-viewer');
-          if (targetCell && prev.scoreRect) {
-            const dx = prev.scoreRect.left - targetCell.getBoundingClientRect().left;
-            if (Math.abs(dx) > 1 && Math.abs(dx) < 420) {
-              animations.push(targetCell.animate(
-                [{transform: `translateX(${dx}px)`}, {transform: 'translateX(0px)'}],
+      }
+
+      let tableLayer: HTMLElement | null = null;
+      const getTableLayer = () => {
+        if (!target.table) return null;
+        if (!tableLayer) tableLayer = ensureTableLayer(target.table);
+        return tableLayer;
+      };
+
+      // Header column transitions: diff generically by column key so unchanged columns (e.g. "You" on Shared<->All) stay static.
+      if (prevSection) {
+        for (const [colKey, nextCol] of target.headCols) {
+          const prevCol = prevSection.headCols.get(colKey);
+          if (prevCol) {
+            const dx = prevCol.rect.left - nextCol.rect.left;
+            if (Math.abs(dx) > 1 && Math.abs(dx) < 480) {
+              activeMotionAnimations.push(nextCol.el.animate(
+                [{translate: `${dx}px 0px`}, {translate: '0px 0px'}],
                 {duration: COMPARE_DURATION, easing: EASE_OUT},
               ));
             }
-          }
-          if (viewerCell) {
-            animations.push(viewerCell.animate(
-              [{opacity: 0, transform: 'translateX(12px)'}, {opacity: 1, transform: 'translateX(0px)'}],
-              {duration: COMPARE_DURATION, delay: 40, easing: EASE_OUT, fill: 'backwards'},
+          } else {
+            activeMotionAnimations.push(nextCol.el.animate(
+              [
+                {opacity: 0, filter: 'blur(2px)', translate: `${colEnterDx}px 0px`},
+                {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
+              ],
+              {duration: COMPARE_DURATION, easing: EASE_OUT, fill: 'backwards'},
             ));
           }
         }
-      } else {
-        const stagger = Math.min(newlyEntered * 14, 110);
-        newlyEntered++;
-        animations.push(rowEl.animate(
-          [
-            {opacity: 0, transform: 'translateY(8px)'},
-            {opacity: 1, transform: 'translateY(0px)'},
-          ],
-          {duration: COMPARE_DURATION, delay: stagger, easing: EASE_OUT, fill: 'backwards'},
-        ));
+        if (target.table) {
+          for (const [colKey, prevCol] of prevSection.headCols) {
+            if (target.headCols.has(colKey)) continue;
+            const layer = getTableLayer();
+            if (!layer) continue;
+            const anim = spawnCellGhost(layer, prevSection.tableRect, prevCol, true, colExitDx);
+            if (anim) activeMotionAnimations.push(anim);
+          }
+        }
       }
-    });
 
-    Promise.allSettled(animations.map(anim => anim.finished)).then(() => {
-      if (activeMotionLayer === layer) cleanupMotionLayer();
-    });
-  };
+      // Departing rows inside this surviving section: fade + blur inside the clipped table layer.
+      if (prevSection && target.table) {
+        const nextRowKeys = new Set(target.rows.map(r => r.key));
+        let departedInTable = 0;
+        for (const [rowKey, prevRow] of prevSection.rows) {
+          if (nextRowKeys.has(rowKey)) continue;
+          if (departedInTable >= 14) break;
+          departedInTable++;
+          const layer = getTableLayer();
+          if (layer) activeMotionAnimations.push(spawnRowGhost(layer, prevSection.tableRect, prevRow, true));
+        }
+      }
 
-  const runExitMotion = (before: CapturedState) => {
-    cleanupMotionLayer();
-    if (prefersReducedMotion()) return;
-    const origin = groups.getBoundingClientRect();
-    const layer = spawnGhostLayer(groups);
-    activeMotionLayer = layer;
-    const animations: Animation[] = [];
+      // Surviving and newly entering rows inside this section.
+      // Always animate `translate` (never `transform`) so virtualized `transform: translateY(var(--list-offset))` stays intact.
+      let newlyEntered = 0;
+      for (const row of target.rows) {
+        const prevRow = before.rows.get(row.key);
+        if (prevRow) {
+          const rowDy = prevSection && prevRow.sectionKey === target.status
+            ? (prevRow.rect.top - prevSection.rect.top) - (row.rect.top - target.rect.top)
+            : (prevRow.rect.top - row.rect.top) - sectionDy;
+          if (Math.abs(rowDy) > 1 && Math.abs(rowDy) < innerHeight * 1.4) {
+            activeMotionAnimations.push(row.node.animate(
+              [{translate: `0px ${rowDy}px`}, {translate: '0px 0px'}],
+              {duration: COMPARE_DURATION, easing: EASE_OUT},
+            ));
+          }
 
-    const removedCells: {rect: DOMRect; text: string; isHeader?: boolean}[] = [
-      ...before.removedHeaders.map(header => ({...header, isHeader: true})),
-    ];
-    for (const captured of before.rows.values()) {
-      for (const extra of captured.extraCells) removedCells.push({rect: extra.rect, text: extra.text});
+          // Diff row columns generically by column key.
+          for (const [colKey, nextCol] of row.cols) {
+            const prevCol = prevRow.cols.get(colKey);
+            if (prevCol) {
+              const dx = prevCol.rect.left - nextCol.rect.left;
+              if (Math.abs(dx) > 1 && Math.abs(dx) < 480) {
+                activeMotionAnimations.push(nextCol.el.animate(
+                  [{translate: `${dx}px 0px`}, {translate: '0px 0px'}],
+                  {duration: COMPARE_DURATION, easing: EASE_OUT},
+                ));
+              }
+            } else {
+              activeMotionAnimations.push(nextCol.el.animate(
+                [
+                  {opacity: 0, filter: 'blur(2px)', translate: `${colEnterDx}px 0px`},
+                  {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
+                ],
+                {duration: COMPARE_DURATION, easing: EASE_OUT, fill: 'backwards'},
+              ));
+            }
+          }
+          if (prevSection && target.table) {
+            for (const [colKey, prevCol] of prevRow.cols) {
+              if (row.cols.has(colKey)) continue;
+              const layer = getTableLayer();
+              if (!layer) continue;
+              const anim = spawnCellGhost(layer, prevSection.tableRect, prevCol, false, colExitDx);
+              if (anim) activeMotionAnimations.push(anim);
+            }
+          }
+        } else if (prevSection) {
+          // Newly entering row inside an existing section: fade + subtle unblur synced with table expansion.
+          const stagger = Math.min(newlyEntered * 10, 60);
+          newlyEntered++;
+          activeMotionAnimations.push(row.node.animate(
+            [
+              {opacity: 0, filter: 'blur(2.5px)', translate: '0px -6px'},
+              {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
+            ],
+            {duration: COMPARE_DURATION, delay: stagger, easing: EASE_OUT, fill: 'backwards'},
+          ));
+        }
+      }
     }
-    animations.push(...animateDepartingGhosts(layer, origin, before.nonMatchedRows, removedCells));
 
-    groups.querySelectorAll<HTMLElement>(':scope > [data-list-group]:not([hidden])').forEach(section => {
-      const status = section.dataset.listGroup || '';
-      const head = section.querySelector<HTMLElement>('.entry-head');
-      if (head && inViewport(head.getBoundingClientRect())) {
-        const scoreHead = head.querySelector<HTMLElement>('.entry-score-column') || head.children[2] as HTMLElement | undefined;
-        const prevScoreHeader = before.scoreHeaderRects.get(status);
-        if (scoreHead && prevScoreHeader) {
-          const dx = prevScoreHeader.left - scoreHead.getBoundingClientRect().left;
-          if (Math.abs(dx) > 1 && Math.abs(dx) < 420) {
-            animations.push(scoreHead.animate(
-              [{transform: `translateX(${dx}px)`}, {transform: 'translateX(0px)'}],
-              {duration: COMPARE_DURATION, easing: EASE_OUT},
-            ));
-          }
-        }
-        head.querySelectorAll<HTMLElement>('.entry-progress-column, .game-hours-column, .entry-type-column, .game-achievements-column').forEach(cell => {
-          animations.push(cell.animate(
-            [{opacity: 0, transform: 'translateX(-10px)'}, {opacity: 1, transform: 'translateX(0px)'}],
-            {duration: COMPARE_DURATION, delay: 35, easing: EASE_OUT, fill: 'backwards'},
-          ));
-        });
-      }
-    });
-
-    let returningCount = 0;
-    groups.querySelectorAll<HTMLElement>(':scope > [data-list-group]:not([hidden]) [data-list-entry]').forEach(node => {
-      const rowEl = node.classList.contains('entry-row') ? node : node.querySelector<HTMLElement>('.entry-row');
-      if (!rowEl) return;
-      const rect = rowEl.getBoundingClientRect();
-      if (!inViewport(rect)) return;
-      const key = node.dataset.listEntry || '';
-      const prev = before.rows.get(key);
-      if (prev) {
-        const dy = prev.rect.top - rect.top;
-        if (Math.abs(dy) > 1 && Math.abs(dy) < innerHeight * 1.4) {
-          animations.push(rowEl.animate(
-            [{transform: `translateY(${dy}px)`}, {transform: 'translateY(0px)'}],
-            {duration: COMPARE_DURATION, easing: EASE_OUT},
-          ));
-        }
-        const scoreCell = rowEl.querySelector<HTMLElement>('.entry-score');
-        if (scoreCell && prev.scoreRect) {
-          const dx = prev.scoreRect.left - scoreCell.getBoundingClientRect().left;
-          if (Math.abs(dx) > 1 && Math.abs(dx) < 420) {
-            animations.push(scoreCell.animate(
-              [{transform: `translateX(${dx}px)`}, {transform: 'translateX(0px)'}],
-              {duration: COMPARE_DURATION, easing: EASE_OUT},
-            ));
-          }
-        }
-        rowEl.querySelectorAll<HTMLElement>('.entry-progress, .entry-type, .game-list-achievements').forEach(cell => {
-          animations.push(cell.animate(
-            [{opacity: 0, transform: 'translateX(-10px)'}, {opacity: 1, transform: 'translateX(0px)'}],
-            {duration: COMPARE_DURATION, delay: 40, easing: EASE_OUT, fill: 'backwards'},
-          ));
-        });
-      } else {
-        const stagger = Math.min(returningCount * 12, 100);
-        returningCount++;
-        animations.push(rowEl.animate(
-          [
-            {opacity: 0, transform: 'translateY(6px)'},
-            {opacity: 1, transform: 'translateY(0px)'},
-          ],
-          {duration: COMPARE_DURATION, delay: stagger, easing: EASE_OUT, fill: 'backwards'},
-        ));
-      }
-    });
-
-    Promise.allSettled(animations.map(anim => anim.finished)).then(() => {
-      if (activeMotionLayer === layer) cleanupMotionLayer();
+    const tracked = [...activeMotionAnimations];
+    Promise.allSettled(tracked.map(anim => anim.finished)).then(() => {
+      if (motionToken === token) cleanupMotionLayer();
     });
   };
 
@@ -1020,12 +1192,12 @@ export function mountProfileCompare(host: CompareHost) {
       const listTop = listTopPosition(root);
       const willScrollToTop = mode === 'enter' && shouldScrollToListTop(scrollY, listTop, estimatedHeight, innerHeight);
 
-      const nextKeys = new Set(nextSelection.orderedIds.map(String));
+      cleanupMotionLayer();
       const before = willScrollToTop
-        ? {rows: new Map(), nonMatchedRows: [], removedHeaders: [], scoreHeaderRects: new Map()}
+        ? emptyCapturedState()
         : mode === 'enter'
-          ? captureNormalRows(groups, nextKeys)
-          : captureCompareRows(groups, nextKeys);
+          ? captureNormalState(groups)
+          : captureCompareState(groups);
 
       selection = nextSelection;
 
@@ -1055,7 +1227,7 @@ export function mountProfileCompare(host: CompareHost) {
 
       if (willScrollToTop) window.scrollTo(0, listTop);
       paintVisibleWindows(true);
-      runEnterOrUpdateMotion(before, mode, willScrollToTop);
+      runTransitionMotion(before, mode, willScrollToTop);
 
       if (liveRegion) {
         const sortName = sort === 'viewer' ? 'your score' : `${username}'s score`;
@@ -1094,7 +1266,8 @@ export function mountProfileCompare(host: CompareHost) {
     rowFetchController?.abort();
     setLoading(false);
 
-    const visibleCompare = restoreMotion ? captureCompareRows(groups) : null;
+    cleanupMotionLayer();
+    const visibleCompare = restoreMotion ? captureCompareState(groups) : null;
     for (const {section} of compareSections.values()) section.remove();
     compareSections.clear();
     if (compareEmptyEl) compareEmptyEl.hidden = true;
@@ -1106,30 +1279,8 @@ export function mountProfileCompare(host: CompareHost) {
     host.setCompareActive(false);
     syncControlStates();
 
-    if (visibleCompare) {
-      const restoredIds = new Set(
-        [...groups.querySelectorAll<HTMLElement>(':scope > [data-list-group]:not([hidden]) [data-list-entry]')]
-          .map(node => node.dataset.listEntry || ''),
-      );
-      const keepRows = new Map<string, CapturedRow>();
-      const exitingRows: CapturedState['nonMatchedRows'] = [...visibleCompare.nonMatchedRows];
-      for (const [key, data] of visibleCompare.rows) {
-        if (restoredIds.has(key)) keepRows.set(key, data);
-        else exitingRows.push({rect: data.rect, html: '', className: 'compare-row'});
-      }
-      // The list renderer restores its virtualized rows as part of
-      // setCompareActive(false). Wait one frame before measuring them so the
-      // exit FLIP animation starts from the actual list geometry. Measuring in
-      // the same turn races the renderer and can leave the list looking empty
-      // after the first close, especially when compare is opened repeatedly.
-      requestAnimationFrame(() => {
-        if (active || signal.aborted) return;
-        runExitMotion({
-          ...visibleCompare,
-          rows: keepRows,
-          nonMatchedRows: exitingRows,
-        });
-      });
+    if (visibleCompare && groups.querySelector(':scope > [data-list-group]:not([hidden]) [data-list-entry]')) {
+      runTransitionMotion(visibleCompare, 'exit', false);
     }
   };
 

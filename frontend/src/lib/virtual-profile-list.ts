@@ -690,13 +690,16 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
           if(dirty){
             dirty=false;
             reset();
-            if(local)render();
           }else{
             // Compare temporarily owns the list groups and can hydrate rows
             // that were never resident in the normal virtualizer. Rebuild the
             // normal geometry when it gives control back so every original
             // row can be selected again after repeated compare cycles.
             reset(false);
+          }
+          if(!refreshing){
+            if(frame){cancelAnimationFrame(frame);frame=0;}
+            render();
           }
         },
         setStatusCounts(compareCounts){
