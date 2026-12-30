@@ -461,7 +461,8 @@ def game_artwork(raw):
 
 def igdb_steam_identities(raw):
     return [identity('steam.app', x['uid']) for x in raw.get('external_games') or []
-            if (x.get('external_game_source') or {}).get('name') == 'Steam'
+            if isinstance(x, dict)
+            and (x.get('external_game_source') or {}).get('name') == 'Steam'
             and steam_app(x.get('url')) == str(x.get('uid'))]
 
 

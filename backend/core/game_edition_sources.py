@@ -300,7 +300,15 @@ def _load_local_game(capture, inbox, gid):
             if obs[0] or obs[1] == 'excluded':
                 return None
             if obs[2]:
-                raw = {**raw, **json.loads(obs[2])}
+                overlay = json.loads(obs[2])
+                merged = {**raw, **overlay}
+                # Webhook observations store unexpanded integer IDs for external_games;
+                # keep expanded capture dicts when the overlay only has integer refs.
+                if (isinstance(raw.get('external_games'), list)
+                        and isinstance(overlay.get('external_games'), list)
+                        and any(isinstance(x, int) for x in overlay['external_games'])):
+                    merged['external_games'] = raw['external_games']
+                raw = merged
     return raw or None
 
 

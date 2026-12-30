@@ -61,6 +61,30 @@ class LocalBundleLinksTests(unittest.TestCase):
         con = self._make_capture([(10, b1), (11, b2), (1, game)])
         self.assertEqual(local_bundle_links(con, None, [1]), {})
 
+    def test_webhook_int_external_games_do_not_break_local_bundle_resolution(self):
+        bundle = {
+            'id': 35132,
+            'name': 'LiEat',
+            'game_type': {'id': 3, 'type': 'Bundle'},
+            'external_games': [
+                {'uid': '373770', 'url': 'https://store.steampowered.com/app/373770',
+                 'external_game_source': {'name': 'Steam'}},
+            ],
+        }
+        chapter = {
+            'id': 57906, 'name': 'LiEat I', 'game_type': {'id': 0, 'type': 'Main Game'},
+            'bundles': [{'id': 35132}], 'external_games': [123456],
+        }
+        con = self._make_capture([(35132, bundle), (57906, chapter)])
+        inbox = sqlite3.connect(':memory:')
+        inbox.execute('CREATE TABLE observation (endpoint TEXT, native INTEGER, blocked INTEGER, scope TEXT, data TEXT)')
+        inbox.execute(
+            'INSERT INTO observation VALUES (?, ?, 0, ?, ?)',
+            ('games', 35132, 'included', json.dumps({'id': 35132, 'external_games': [999]})),
+        )
+        links = local_bundle_links(con, inbox, [57906])
+        self.assertEqual(links['57906'][0]['steam_app_id'], '373770')
+
 
 if __name__ == '__main__':
     unittest.main()
