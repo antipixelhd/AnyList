@@ -50,7 +50,17 @@ async function setup(){
   const applyContext=new WeakMap<HTMLElement,ApplyBrowseTabContext>();
   const captures=new WeakMap<HTMLElement,(target:HTMLElement)=>boolean>();
   const posterMotion = new WeakMap<HTMLElement, NonNullable<ReturnType<typeof initializeScrollMotion>>>();
+  const requestedUrls=new Map<BrowseTab,string>();
   let active=initial,wanted=initial,shown=first,loading:HTMLElement|undefined;
+  const restoreBrowseEntry=()=>{
+    const state=history.state;
+    const y=Number(state?.browseScrollY ?? state?.scrollY), x=Number(state?.browseScrollX ?? state?.scrollX);
+    if(!Number.isFinite(y))return;
+    const restore=()=>window.scrollTo({left:x||0,top:y,behavior:'instant'});
+    restore();
+    const timer=setInterval(restore,50);
+    setTimeout(()=>clearInterval(timer),1200);
+  };
 
   function capture(){
     const form=shown.querySelector<HTMLFormElement>('[data-browse-form]')!;
@@ -126,7 +136,7 @@ async function setup(){
     panelSignal.addEventListener('abort',()=>observer?.disconnect(),{once:true});
   }
   const tabs=createBrowseTabs<HTMLElement>(async(tab,requestSignal)=>{
-    const url=target(tab);
+    const url=requestedUrls.get(tab)||target(tab);requestedUrls.delete(tab);
     const response=await fetch(url,{signal:requestSignal,credentials:'same-origin',priority:wanted===tab?'auto':'low',headers:{Accept:'text/html'}});
     if(!response.ok||response.redirected)throw new Error('Unable to load this tab.');
     const html=await response.text();
@@ -176,7 +186,7 @@ async function setup(){
     });
   },{signal});
 
-  function select(tab:BrowseTab){
+  function select(tab:BrowseTab,pushHistory=true,historyUrl?:URL){
     if(tab===wanted)return;
     capture();
     wanted=tab;
@@ -184,19 +194,21 @@ async function setup(){
     const activate=(root:HTMLElement)=>{
       if(signal.aborted||wanted!==tab)return;
       shown.removeAttribute('data-browse-waiting');shown.removeAttribute('aria-busy');shown.querySelectorAll<HTMLElement>('[data-browse-form],[data-browse-region]').forEach(node=>node.inert=false);
-      const shared=context.forTab(tab);
-      applyContext.get(root)?.(shared.values,shared.moreOpen);
-      pushBrowseUrl(root.dataset.browseUrl||target(tab));
+      const shared=historyUrl ? {values:historyUrl.searchParams,moreOpen:undefined} : context.forTab(tab);
+      applyContext.get(root)?.(shared.values,shared.moreOpen,!!historyUrl);
+      if(pushHistory)pushBrowseUrl(root.dataset.browseUrl||target(tab));
       active=tab;display(root,tab);
       document.dispatchEvent(new Event('anylist:browse-category-visited'));
       loading?.remove();loading=undefined;
       posterMotion.get(root)?.replayVisible();
+      if(!pushHistory)restoreBrowseEntry();
       root.dispatchEvent(new Event('anylist:browse-active'));
     };
     const ready=tabs.peek(tab);if(ready){activate(ready);return;}
     // Keep real content in place until the destination's own shell/skeleton is ready.
     shown.setAttribute('data-browse-waiting','');shown.setAttribute('aria-busy','true');shown.querySelectorAll<HTMLElement>('[data-browse-form],[data-browse-region]').forEach(node=>node.inert=true);
     updateNav(tab);
+    if(historyUrl)requestedUrls.set(tab,historyUrl.href);
     void tabs.get(tab).then(activate).catch(()=>{
       if(signal.aborted||wanted!==tab)return;
       shown.removeAttribute('data-browse-waiting');shown.removeAttribute('aria-busy');shown.querySelectorAll<HTMLElement>('[data-browse-form],[data-browse-region]').forEach(node=>node.inert=false);
@@ -211,6 +223,14 @@ async function setup(){
     if(!link||event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
     event.preventDefault();event.stopImmediatePropagation();select(link.dataset.browseType as BrowseTab);
   },{signal,capture:true});
+  window.addEventListener('popstate',()=>{
+    const url=new URL(location.href),tab=browseTab(url);
+    if(!tab)return;
+    if(tab!==wanted){select(tab,false,url);return;}
+    const root=tabs.peek(tab);if(!root)return;
+    applyContext.get(root)?.(url.searchParams,undefined,true);
+    restoreBrowseEntry();
+  },{signal});
   bindPredictionIntent(nav,signal,link=>{
     const tab=link.dataset.browseType as BrowseTab;
     capture();
