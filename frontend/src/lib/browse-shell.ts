@@ -231,6 +231,9 @@ async function setup(){
     applyContext.get(root)?.(url.searchParams,undefined,true);
     restoreBrowseEntry();
   },{signal});
+  document.addEventListener('astro:after-swap',()=>{
+    if(browseTab(new URL(location.href)))restoreBrowseEntry();
+  },{signal});
   bindPredictionIntent(nav,signal,link=>{
     const tab=link.dataset.browseType as BrowseTab;
     capture();
