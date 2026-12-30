@@ -4,6 +4,20 @@ export type SearchSection = 'all' | 'movie' | 'series' | 'game' | 'people' | 'st
 export type ContributorScope = 'people' | 'studio';
 export type SearchRequest = {kind:'movie'|'series'|'game'|'contributors';url:string;scope?:ContributorScope};
 
+/** Build the Browse destination for a quick-search category without losing the query. */
+export function quickSearchBrowseHref(section: SearchSection, query: string) {
+  const paths: Record<SearchSection, string> = {
+    all: '/browse', movie: '/browse', series: '/browse', game: '/browse/games',
+    people: '/browse/staff', studio: '/browse/studios',
+  };
+  const params = new URLSearchParams();
+  if (section === 'movie') params.set('type', 'movie');
+  if (section === 'series') params.set('type', 'series');
+  if (query.trim()) params.set('q', query.trim());
+  const search = params.toString();
+  return paths[section] + (search ? `?${search}` : '');
+}
+
 function verificationPause(signal:AbortSignal, delay=1500) {
   return new Promise<void>((resolve,reject)=>{
     if(signal.aborted){reject(signal.reason);return;}
