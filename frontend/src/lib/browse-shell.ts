@@ -21,7 +21,7 @@ async function setup(){
   const controller=session=new AbortController(),{signal}=controller,viewer=document.body.dataset.cacheUser;
   // Astro owns traversal. Leave the outgoing panel intact for return-view
   // capture, then reconcile cold destinations once their real rows exist.
-  const position=restoring ? history.state : null;
+  const position=restoring ? {...history.state,scrollX:history.state?.browseScrollX??history.state?.scrollX,scrollY:history.state?.browseScrollY??history.state?.scrollY} : null;
   if(position?.scrollY>0){
     const pending=new AbortController();
     const cancel=()=>pending.abort();

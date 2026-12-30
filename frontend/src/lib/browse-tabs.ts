@@ -116,8 +116,8 @@ export function pushBrowseUrl(url:string){
   if(new URL(url,location.href).href===location.href)return;
   const state=history.state;
   const index=typeof state?.index==='number'?state.index:0;
-  history.replaceState({...state,index,scrollX,scrollY},'');
-  history.pushState({...state,index:index+1,scrollX:0,scrollY:0},'',url);
+  history.replaceState({...state,index,scrollX,scrollY,browseScrollX:scrollX,browseScrollY:scrollY},'');
+  history.pushState({...state,index:index+1,scrollX:0,scrollY:0,browseScrollX:0,browseScrollY:0},'',url);
   window.scrollTo({top:0,left:0,behavior:'instant'});
 }
 
