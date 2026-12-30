@@ -12,7 +12,7 @@ class TrackingStatus(str, Enum):
     completed = "completed"
 
 
-def normalize_score(value: float | None, increment: float = 0.5) -> float | None:
+def normalize_score(value: float | None, increment: float = 0.1) -> float | None:
     if value is None or value == 0:
         return None
     score = Decimal(str(value))
