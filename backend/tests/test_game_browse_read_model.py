@@ -74,6 +74,15 @@ class GameBrowseReadModelTests(unittest.TestCase):
         self.assertEqual(query['end'], '2026-12-30')
         self.assertEqual(query['released_before'], '2026-12-30')
 
+    def test_preparer_newest_query_applies_released_cutoff_and_default_policy(self):
+        from core.game_browse_preparer import _query
+        query = _query('newest')
+        self.assertIsNotNone(query['end'])
+        self.assertEqual(query['released_before'], query['end'])
+        self.assertIn('policy', query)
+        self.assertGreater(query['policy'].get('ratings', 0), 0)
+        self.assertGreater(query['policy'].get('follows', 0), 0)
+
     def test_prepared_cursor_round_trips_and_distinguishes_prefix(self):
         scope = 'a' * 64
         gen = '0123456789abcdef' * 2

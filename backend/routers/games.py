@@ -621,6 +621,7 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
             options['facet'] = facet
         can_use_prepared = (
             not preview and not q and not genres and not platforms and not start and not end
+            and not (unfiltered and category == 'newest')
             and (not timeline or category == 'newest') and not status and not min_metacritic and not min_igdb_score
         )
         if can_use_prepared:
@@ -628,7 +629,7 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
                 start=start,end=end,q=q,min_metacritic=min_metacritic,min_igdb_score=min_igdb_score,timeline=timeline,
                 hide_erotic_games=hide_erotic,status=status,today=today,policy=policy,**options)
             prepared = await game_browse.prepared_page(db, query, limit=limit, cursor=cursor)
-            if prepared is not None:
+            if prepared is not None and (prepared['rows'] or cursor is not None):
                 result = await game_browse.project(
                     db, viewer_id if approved else None, prepared,
                     check_local_visibility=is_local('igdb'), hide_erotic_games=hide_erotic,

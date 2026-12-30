@@ -594,13 +594,34 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   window.addEventListener('pageshow',event=>{
     if(event.persisted&&panelActive(panel))resetFiltersOnReturn();
   },{signal});
+  async function refreshCommitted(){
+    if(!panelActive(panel)){dirty=true;return;}
+    const version=++epoch,write=writeVersion;
+    requests.abort();requests=new AbortController();flights.clear();blocked.clear();
+    clearTimeout(retryTimer);retryTimer=undefined;
+    const params=new URLSearchParams(query);
+    params.set('offset','0');params.set('limit',String(profileListPageSize));params.set('grouped','true');
+    try{
+      const response=await fetch(`${endpoint}/list?${params}`,{signal:AbortSignal.any([requests.signal,AbortSignal.timeout(15_000)]),cache:'no-store'});
+      if(!response.ok||signal.aborted||version!==epoch||write!==writeVersion||!panelActive(panel))return;
+      const data:Page=await response.json();
+      if(signal.aborted||version!==epoch||write!==writeVersion||!panelActive(panel))return;
+      if(data.category_presentation&&data.category_presentation.revision!==presentationRevision){applyPresentation(data.category_presentation);return;}
+      data.results.forEach(rememberRead);
+      const ids=data.results.map(entryId);
+      pages.set(0,ids);
+      if(query.toString()===defaultQuery)defaultPage=saveDefault(data);
+      for(const offset of wanted)if(offset!==0)for(const id of pages.get(offset)??[])staleRows.add(id);
+      geometry(data);schedule();queueWarm();
+    }catch{/* Keep current mounted rows visible if background reconciliation fails. */}
+  }
   document.addEventListener('anylist:editor-state',event=>{
     const title=(event as CustomEvent<EditorTitle>).detail;if(!owner||!adapter.accepts(title))return;
     writeVersion++;warming?.abort();warmAttempts=0;
     if(adapter.projected?.(title))return;
     const state=fromTitle(title);remember(state);index.update(state);
-    // Reorder complete local membership immediately, preserving shared pending state.
-    if(local)reset();
+    // Reorder complete local membership immediately, preserving row geometry.
+    if(local)reset(true);
     queueWarm();
   },{signal});
   document.addEventListener('anylist:editor-committed',event=>{
@@ -610,15 +631,16 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     if(adapter.projected?.(title)){
       // One canonical edit can add, move or remove both display rows.
       for(const id of [title.id!,-title.id!])if(states.has(id))staleRows.add(id);
-      index.invalidate();reset(true);return;
+      index.invalidate();void refreshCommitted();return;
     }
     const state=fromTitle(title);remember(state);index.update(state);
     if(adapter.removeChildren&&!title.entry)for(const child of [...states.values()])if(child.base_work_id===title.id){
       const removed={...child,listed:false};remember(removed);index.update(removed);
     }
-    // State events already update a complete index. A server-backed view needs
-    // to recheck membership after a committed change.
-    if(!local||adapter.removeChildren&&!title.entry)reset();
+    // State events already update a complete index. Keep mounted rows in place
+    // while reconciling server-backed membership so saving never flashes the list.
+    if(local){if(adapter.removeChildren&&!title.entry)reset(true);}
+    else void refreshCommitted();
     queueWarm();
   },{signal});
   function seedEditor(event:Event){

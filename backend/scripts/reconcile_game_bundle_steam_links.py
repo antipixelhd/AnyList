@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from core import catalogue
 from core.catalogue_providers import CatalogueProviders, ProviderError
+from core.game_edition_sources import steam_store
 from db import AsyncSessionLocal, engine
 from models.catalogue import CatalogueEntity, CatalogueIdentity
 
@@ -41,11 +42,9 @@ async def run(args, *, factory=AsyncSessionLocal, providers=None):
                     if not before:
                         results.append({'igdb_id': native, 'status': 'missing'})
                         continue
-                    before_app = await db.scalar(select(CatalogueIdentity.external_id).where(
-                        CatalogueIdentity.entity_id == entity_id, CatalogueIdentity.namespace == 'steam.app'))
+                    _, before_app = await steam_store(db, before)
                     work = await catalogue.ingest_document(db, document, 'igdb')
-                    after_app = await db.scalar(select(CatalogueIdentity.external_id).where(
-                        CatalogueIdentity.entity_id == work.id, CatalogueIdentity.namespace == 'steam.app'))
+                    _, after_app = await steam_store(db, work)
                     results.append({'igdb_id': native, 'status': 'linked' if after_app and not before_app else 'unchanged',
                                     **({'steam_app_id': after_app} if after_app else {})})
             except (ProviderError, ValueError) as error:

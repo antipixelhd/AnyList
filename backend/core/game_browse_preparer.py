@@ -2,11 +2,11 @@
 import asyncio
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import select
 
-from core import game_browse, game_browse_read_model
+from core import game_browse, game_browse_policy, game_browse_read_model
 from core.game_release_bundles import original_ids
 from db import AsyncSessionLocal
 from models.catalogue import CatalogueEntity, CatalogueIdentity
@@ -27,12 +27,16 @@ MAX_PAGES = 20
 
 
 def _query(category):
-    return {
+    query = {
         'category': category, 'genres': [], 'platforms': [], 'start': None, 'end': None,
         'q': '', 'min_metacritic': 0, 'min_igdb_score': 0, 'timeline': False,
         # Publish a public superset. Viewer policy filters this at delivery.
         'hide_erotic_games': False,
     }
+    if category == 'newest':
+        today = date.today().isoformat()
+        query.update(end=today, released_before=today, policy=game_browse_policy.policy({}, released=True))
+    return query
 
 
 async def _dedupe_canonical(db, rows: list[dict]) -> list[dict]:

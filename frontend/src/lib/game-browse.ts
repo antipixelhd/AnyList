@@ -446,7 +446,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     paintRanges();changed();
   },{signal});
   more.addEventListener('click',()=>{automaticPages=0;void load(true);},{signal});find('[data-browse-retry]').addEventListener('click',()=>{automaticPages=0;void load(retryAppend);},{signal});
-  let near=false,frame=0;
+  let near=false,frame=0,predictionScrollY=scrollY;
   // Keep the observer as the source of truth, and explicitly re-check after a
   // page appends. IntersectionObserver does not emit another entry when the
   // sentinel remains inside the root margin after the DOM grows.

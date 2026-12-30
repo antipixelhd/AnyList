@@ -176,7 +176,7 @@ async def read(db, background, username, viewer, show_screen, show_games, prefet
         if favorites_prepared:
             query = profile_favorites.with_cards(query, 'screen', screen_join)
             if games_allowed:
-                query = profile_favorites.with_cards(query, 'game', game_join, limit=8)
+                query = profile_favorites.with_cards(query, 'game', game_join, limit=12)
         row = (await db.execute(query)).one_or_none()
     profile = authorize_profile_context(row, viewer)
     result = {'profile': profile, 'summaries': None, 'screen_favorites': [],
@@ -208,7 +208,7 @@ async def read(db, background, username, viewer, show_screen, show_games, prefet
             )
     if games_visible:
         favorites = await optional(db, favorites_prepared and row.game is not None,
-            lambda: profile_favorites.resolve_game(db, background, row, favorites_prepared, limit=8))
+            lambda: profile_favorites.resolve_game(db, background, row, favorites_prepared, limit=12))
         result['game_favorites'] = favorites['items'] if favorites is not None else None
         if shared is None:
             game_payload = row.game_activity if prepared_activity else None

@@ -256,6 +256,9 @@ async def prepared_sections(db, viewer_id, *, approved: bool, saved: dict, unfil
                     continue
                 seen_ids.add(card['id'])
             cards.append(card)
+        if not cards:
+            output.append({'key': cat, 'title': CATEGORIES[cat], 'payload': None})
+            continue
         output.append({
             'key': cat,
             'title': CATEGORIES[cat],

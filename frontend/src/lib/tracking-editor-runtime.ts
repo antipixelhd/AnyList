@@ -1,4 +1,4 @@
-import { setupScoreSteppers } from '../lib/scoreStepper';
+import { formatScoreInput, setupScoreSteppers, truncateScoreValue } from '../lib/scoreStepper';
 import {createSeriesEditor, type SeriesEditorSummary} from '../lib/series-editor';
 import { setupCalendarDateInputs } from '../lib/calendar-date-input';
 import { editorStore, seedEditorPage, type EditorTitle, type WorkSubject } from '../lib/editor-store';
@@ -492,7 +492,9 @@ export function ensureTrackingEditor() {
       const next=resumeExpansion;
       let closed:Promise<void>|undefined;
       try {
-        const body={status,score:Number(field('manual_score').value||0),
+        const gameScore = truncateScoreValue(field('manual_score').value);
+        field('manual_score').value = formatScoreInput(gameScore);
+        const body={status,score:gameScore,
           ...gameDatePatch(current,status,{start_date:field('start_date').value,finish_date:field('finish_date').value},gameFields.datesTouched,localToday()),
           ...(!child?{notes:field('notes').value,favorite:field('favorite').checked}:{}),...gameFields.patch()};
         saveButton.disabled=true;
@@ -528,12 +530,14 @@ export function ensureTrackingEditor() {
     };
     const body: any = {status, notes:field('notes').value, favorite:field('favorite').checked,
       rewatch_count:Number(values.rewatch_count || 0)};
-    const scoreChanged = values.manual_score !== displayedScore;
+    const normalizedScoreValue = truncateScoreValue(values.manual_score);
+    const normalizedScoreText = formatScoreInput(normalizedScoreValue);
+    const scoreChanged = normalizedScoreText !== formatScoreInput(truncateScoreValue(displayedScore));
     if (scoreChanged) {
       if (current.rating_mode === 'average' && ratedSeasonScores().length && !(await confirmScoreOverride())) {
         return;
       }
-      body.manual_score = Number(values.manual_score || 0);
+      body.manual_score = normalizedScoreValue;
       if (current.rating_mode === 'average') body.rating_mode = 'manual';
     }
     for (const name of ['start_date','finish_date'] as const) {

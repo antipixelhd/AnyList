@@ -11,10 +11,22 @@ const favoritesPage = readFileSync(join(root, 'src/pages/user/[username]/favorit
 const favoriteCard = readFileSync(join(root, 'src/components/FavoriteCard.astro'), 'utf8');
 const favoritesPanel = readFileSync(join(root, 'src/lib/profile-favorites-panel.ts'), 'utf8');
 
-test('profile overview keeps its compact favorite poster tracks', () => {
+test('profile overview favorite posters fill 6x2 on desktop and scale down to 3 columns with max 3 rows', () => {
   assert.match(
     overviewStyles,
-    /\.favorite-posters\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(64px,\s*84px\)\)/s,
+    /\.favorite-posters\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s,
+  );
+  assert.match(
+    overviewStyles,
+    /@container \(min-width: 500px\)[\s\S]*grid-template-columns:\s*repeat\(6,\s*minmax\(0,\s*1fr\)\)/,
+  );
+  assert.match(
+    overviewStyles,
+    /\.favorite-posters > \.favorite-poster:nth-child\(n \+ 10\)\s*\{\s*display:\s*none;\s*\}/,
+  );
+  assert.match(
+    overviewStyles,
+    /\.favorite-posters > \.favorite-poster:nth-child\(n \+ 13\)\s*\{\s*display:\s*none;\s*\}/,
   );
 });
 
