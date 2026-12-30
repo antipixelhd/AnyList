@@ -35,6 +35,13 @@ from schemas_games import ChildPatch
 URL = os.getenv('GAMES_TEST_DATABASE_URL')
 
 
+def asset(identifier=1):
+    return {
+        "id": identifier, "url": f"https://cdn2.steamgriddb.com/hero/{identifier}.png",
+        "width": 1920, "height": 620, "style": "alternate", "mime": "image/png", "language": "en",
+    }
+
+
 @unittest.skipUnless(URL, 'Requires explicit disposable games PostgreSQL')
 class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def install_public_game_read_models(self):
@@ -210,9 +217,27 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status_code,200,result.text)
         self.assertIsNone(result.json()['background_crop'])
 
+    async def test_artwork_changes_invalidate_only_affected_game_details(self):
+        from core import game_public_detail, game_read_model, read_models
+
+        await self.install_public_game_read_models()
+        async with self.Session() as db, db.begin():
+            work = await db.get(CatalogueEntity, self.base)
+            for field, value in (("artwork", ["scene"]), ("steamgriddb_hero", {"image": "hero"})):
+                keys = [game_read_model.key(self.base), game_public_detail.key(self.base)]
+                other = game_public_detail.key(self.dlc)
+                for key in [*keys, other]:
+                    source = read_models.Source("game_display", int(key.identity))
+                    expected = await read_models.observe_sources(db, [source])
+                    self.assertTrue(await read_models.publish(db, key, expected, {"image": "old"}))
+                work.attributes = {**work.attributes, field: value}
+                await db.flush()
+                for key in keys:
+                    self.assertTrue((await read_models.read_document(db, key)).stale)
+                self.assertFalse((await read_models.read_document(db, other)).stale)
+
     async def test_steamgriddb_cache_reuses_results_and_keeps_selected_artwork(self):
         from core import game_artwork
-        from test_game_artwork import asset
         from core.media_details import primary_details
         from types import SimpleNamespace
         async with self.Session() as db:
@@ -237,7 +262,6 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_animation_acquisition_prepares_overview_without_fetching_static(self):
         from core import game_artwork
-        from test_game_artwork import asset
         from sqlalchemy import event
 
         work_id = self.base
@@ -295,7 +319,6 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_steamgriddb_failure_preserves_stale_artwork_and_cools_down(self):
         from core import game_artwork
         from core.catalogue_providers import ProviderError
-        from test_game_artwork import asset
         from types import SimpleNamespace
         async with self.Session() as db:
             work=await db.get(CatalogueEntity,self.base)
@@ -315,7 +338,6 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_steamgriddb_legacy_cache_uses_the_games_release_age(self):
         from core import game_artwork
-        from test_game_artwork import asset
         from types import SimpleNamespace
 
         async with self.Session() as db:
@@ -340,7 +362,6 @@ class GamesDatabaseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_game_artwork_routes_keep_posters_lazy_and_require_access(self):
         from core import game_artwork
-        from test_game_artwork import asset
         async with self.Session() as db:
             work=await db.get(CatalogueEntity,self.base)
             work.image_url='https://example.test/original.jpg'

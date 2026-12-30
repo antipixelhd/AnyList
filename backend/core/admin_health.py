@@ -166,6 +166,13 @@ async def build_health_snapshot(db: AsyncSession, request: Any | None = None, *,
         checks.append(_check("runtime", "unknown", summary="Runtime diagnostics could not be read", details={"error": type(error).__name__}))
 
     checks.append(await _sync_jobs_check(db))
+    configured = bool((settings.steamgriddb_api_key or '').strip())
+    checks.append(_check(
+        "providers",
+        "healthy" if configured else "degraded",
+        summary="SteamGridDB credentials are configured" if configured else "SteamGridDB credentials are not configured",
+        details={"steamgriddb_configured": configured},
+    ))
     try:
         pipelines = await build_pipeline_snapshot(db)
         summary = pipelines["summary"]
