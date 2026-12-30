@@ -760,8 +760,8 @@ export function mountProfileCompare(host: CompareHost) {
   };
 
   const runExitMotion = (before: CapturedState) => {
-    if (prefersReducedMotion()) return;
     cleanupMotionLayer();
+    if (prefersReducedMotion()) return;
     const origin = groups.getBoundingClientRect();
     const layer = spawnGhostLayer(groups);
     activeMotionLayer = layer;
@@ -1117,10 +1117,18 @@ export function mountProfileCompare(host: CompareHost) {
         if (restoredIds.has(key)) keepRows.set(key, data);
         else exitingRows.push({rect: data.rect, html: '', className: 'compare-row'});
       }
-      runExitMotion({
-        ...visibleCompare,
-        rows: keepRows,
-        nonMatchedRows: exitingRows,
+      // The list renderer restores its virtualized rows as part of
+      // setCompareActive(false). Wait one frame before measuring them so the
+      // exit FLIP animation starts from the actual list geometry. Measuring in
+      // the same turn races the renderer and can leave the list looking empty
+      // after the first close, especially when compare is opened repeatedly.
+      requestAnimationFrame(() => {
+        if (active || signal.aborted) return;
+        runExitMotion({
+          ...visibleCompare,
+          rows: keepRows,
+          nonMatchedRows: exitingRows,
+        });
       });
     }
   };

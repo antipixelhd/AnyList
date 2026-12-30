@@ -692,12 +692,11 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
             reset();
             if(local)render();
           }else{
-            groups.forEach(group=>{
-              const count=counts[group.dataset.listWindow!]||0;
-              group.closest<HTMLElement>('[data-list-group]')!.hidden=!count;
-            });
-            root.querySelector<HTMLElement>('#list-empty')!.hidden=total!==0;
-            render();
+            // Compare temporarily owns the list groups and can hydrate rows
+            // that were never resident in the normal virtualizer. Rebuild the
+            // normal geometry when it gives control back so every original
+            // row can be selected again after repeated compare cycles.
+            reset(true);
           }
         },
         setStatusCounts(compareCounts){
