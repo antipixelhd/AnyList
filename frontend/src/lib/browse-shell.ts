@@ -254,6 +254,7 @@ const restoreBrowseAfterNavigation=()=>{
 };
 document.addEventListener('astro:after-swap',restoreBrowseAfterNavigation);
 document.addEventListener('astro:page-load',restoreBrowseAfterNavigation);
+window.addEventListener('popstate',()=>setTimeout(restoreBrowseAfterNavigation,0));
 document.addEventListener('astro:before-swap',event=>{
   restoring=event.navigationType==='traverse';session?.abort();mounted=undefined;
 });
