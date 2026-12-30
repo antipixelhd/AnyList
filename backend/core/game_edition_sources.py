@@ -279,7 +279,11 @@ async def steam_store(db, work, identities=None):
             native.namespace == 'igdb.game', native.external_id == bundle,
             ~ambiguous | (CatalogueEntity.attributes['steam_primary_app_id'].astext == app))
     owner = await db.scalar(owner_query)
-    return (owner, app) if owner and capabilities(owner.attributes).searchable else (work, None)
+    if owner and capabilities(owner.attributes).searchable:
+        return owner, app
+    if attrs.get('game_class') not in EDITION_CLASSES and re.fullmatch(r'[1-9][0-9]{0,9}', str(app)) and int(app) <= 4294967295:
+        return work, str(app)
+    return work, None
 
 
 LOCAL_BUNDLE_MEMBER_CLASSES = frozenset({'game', 'standalone_expansion', 'remake'})
@@ -373,21 +377,16 @@ async def publish_bundle_sources(db, links, apply):
             CatalogueIdentity.entity_id.in_([work.id for work, _ in works]),
         )
     ))
-    ingested_bundles = set()
     for work, native in works:
         if work.id in existing_steam:
             continue
-        sources, bundle = links[native]
+        sources, _bundle = links[native]
         attrs = dict(work.attributes or {})
         field_sources = dict(work.field_sources or {})
         if attrs.get(ATTRIBUTE) == sources and field_sources.get(f'attributes.{ATTRIBUTE}') == 'igdb':
             continue
         stats['bundle_steam_links'] += 1
         if apply:
-            bundle_key = sources['steam_bundle_id']
-            if bundle_key not in ingested_bundles:
-                await ingest_steam_bundle(db, bundle)
-                ingested_bundles.add(bundle_key)
             attrs[ATTRIBUTE] = sources
             field_sources[f'attributes.{ATTRIBUTE}'] = 'igdb'
             work.attributes = attrs

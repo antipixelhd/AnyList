@@ -663,9 +663,10 @@ class CatalogueProviders:
             elif game_class in ('game', 'bundle', 'standalone_expansion', 'remake', 'remaster', 'port'):
                 # Main games and chapter-like records can be members of a
                 # Steam-backed IGDB bundle without carrying their own Steam
-                # external_games row. Keep the relation as evidence and let
-                # the detail reader resolve the canonical bundle owner.
-                sources, bundle = steam_bundle_sources(raw) if game_class != 'bundle' else (None, None)
+                # external_games row. Keep the relation as evidence on the
+                # member work without creating an orphaned bundle stub entity.
+                sources, _ = steam_bundle_sources(raw) if game_class != 'bundle' else (None, None)
+                bundle = None
             else:
                 sources, bundle = (None, None)
 

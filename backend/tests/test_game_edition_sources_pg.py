@@ -646,9 +646,12 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             work = await catalogue.ingest_document(db, doc, 'igdb')
             await db.commit()
             owner, app = await steam_store(db, work)
+            bundle_count = await db.scalar(
+                select(CatalogueEntity.id).where(CatalogueEntity.attributes['game_class'].astext == 'bundle')
+            )
         self.assertEqual(app, '373770')
-        self.assertNotEqual(owner.id, work.id)
-        self.assertEqual(owner.attributes['game_class'], 'bundle')
+        self.assertEqual(owner.id, work.id)
+        self.assertIsNone(bundle_count)
 
     async def test_store_sections_share_the_bundle_app_and_preserve_import_routing(self):
         work_id = await self.publish_edition()
