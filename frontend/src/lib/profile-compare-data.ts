@@ -12,8 +12,14 @@ export type CompareEntry = {
   year: string | null;
   genres: string[];
   favorite: boolean;
+  compareFavorite: boolean;
   rank: number;
   base: number | null;
+};
+
+export type ViewerCompareData = {
+  scores: Map<number, number>;
+  favorites: Set<number>;
 };
 
 export type CompareFilterInput = {
@@ -34,16 +40,22 @@ export type CompareSelection = {
   orderedIds: number[];
 };
 
-export function extractViewerScores(rows: ReadonlyArray<ListIndexRow>): Map<number, number> {
+export function extractViewerCompareData(rows: ReadonlyArray<ListIndexRow>): ViewerCompareData {
   const present = new Set<number>();
   for (const row of rows) present.add(row[0]);
   const scores = new Map<number, number>();
+  const favorites = new Set<number>();
   for (const row of rows) {
-    const [id, , , score, , , , , , base] = row;
+    const [id, , , score, , , , , favorite, base] = row;
     if (base != null && !present.has(base)) continue;
     if (score != null) scores.set(id, score);
+    if (favorite) favorites.add(id);
   }
-  return scores;
+  return {scores, favorites};
+}
+
+export function extractViewerScores(rows: ReadonlyArray<ListIndexRow>): Map<number, number> {
+  return extractViewerCompareData(rows).scores;
 }
 
 export function selectCompareGroups(
@@ -52,6 +64,7 @@ export function selectCompareGroups(
   viewerScores: ReadonlyMap<number, number | null>,
   filter: CompareFilterInput,
   scoreFallback?: (id: number) => number | null | undefined,
+  viewerFavorites?: ReadonlySet<number>,
 ): CompareSelection {
   const present = new Set<number>();
   for (const row of targetRows) present.add(row[0]);
@@ -88,6 +101,7 @@ export function selectCompareGroups(
       year: rowYear,
       genres,
       favorite,
+      compareFavorite: Boolean(viewerFavorites?.has(id)),
       rank,
       base,
     });
@@ -155,13 +169,14 @@ export function shouldScrollToListTop(
   return true;
 }
 
-type CachedViewerScores = {
+type CachedViewerCompare = {
   userId: string;
   scores: Map<number, number>;
+  favorites: Set<number>;
   checkedAt: number;
 };
 
-const viewerCache = new Map<string, CachedViewerScores>();
+const viewerCache = new Map<string, CachedViewerCompare>();
 let viewerCacheOwner = '';
 
 function cacheKey(domain: CompareDomain, scope: string) {
@@ -184,11 +199,36 @@ export function publishViewerCompareIndex(
 ) {
   if (!userId || userId === 'anonymous' || !snapshot?.complete || snapshot.title_filters_only) return;
   ensureCacheOwner(userId);
+  const {scores, favorites} = extractViewerCompareData(snapshot.results);
   viewerCache.set(cacheKey(domain, scope), {
     userId,
-    scores: extractViewerScores(snapshot.results),
+    scores,
+    favorites,
     checkedAt: now,
   });
+}
+
+export function readViewerCompareData(
+  userId: string | undefined,
+  domain: CompareDomain,
+  scope: string,
+  maxAgeMs: number,
+  now = Date.now(),
+): ViewerCompareData | undefined {
+  if (!userId || userId === 'anonymous') return undefined;
+  ensureCacheOwner(userId);
+  const direct = viewerCache.get(cacheKey(domain, scope));
+  if (direct && residentListFresh(direct.checkedAt, maxAgeMs, now)) {
+    return {scores: direct.scores, favorites: direct.favorites};
+  }
+  // A viewer's combined screen index covers both movie and series IDs.
+  if (domain === 'screen' && scope !== 'all') {
+    const combined = viewerCache.get(cacheKey('screen', 'all'));
+    if (combined && residentListFresh(combined.checkedAt, maxAgeMs, now)) {
+      return {scores: combined.scores, favorites: combined.favorites};
+    }
+  }
+  return undefined;
 }
 
 export function readViewerCompareScores(
@@ -198,16 +238,7 @@ export function readViewerCompareScores(
   maxAgeMs: number,
   now = Date.now(),
 ): Map<number, number> | undefined {
-  if (!userId || userId === 'anonymous') return undefined;
-  ensureCacheOwner(userId);
-  const direct = viewerCache.get(cacheKey(domain, scope));
-  if (direct && residentListFresh(direct.checkedAt, maxAgeMs, now)) return direct.scores;
-  // A viewer's combined screen index covers both movie and series IDs.
-  if (domain === 'screen' && scope !== 'all') {
-    const combined = viewerCache.get(cacheKey('screen', 'all'));
-    if (combined && residentListFresh(combined.checkedAt, maxAgeMs, now)) return combined.scores;
-  }
-  return undefined;
+  return readViewerCompareData(userId, domain, scope, maxAgeMs, now)?.scores;
 }
 
 export function updateViewerCompareScore(
@@ -216,6 +247,7 @@ export function updateViewerCompareScore(
   id: number,
   score: number | null,
   listed: boolean,
+  favorite?: boolean,
 ) {
   if (!userId || userId === 'anonymous' || viewerCacheOwner !== userId) return;
   const prefix = `${domain}:`;
@@ -223,6 +255,8 @@ export function updateViewerCompareScore(
     if (!key.startsWith(prefix)) continue;
     if (!listed || score == null) entry.scores.delete(id);
     else entry.scores.set(id, score);
+    if (!listed || favorite === false) entry.favorites.delete(id);
+    else if (favorite === true) entry.favorites.add(id);
   }
 }
 

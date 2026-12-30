@@ -1,7 +1,7 @@
 import {
-  extractViewerScores,
+  extractViewerCompareData,
   publishViewerCompareIndex,
-  readViewerCompareScores,
+  readViewerCompareData,
   selectCompareGroups,
   shouldScrollToListTop,
   updateViewerCompareScore,
@@ -9,6 +9,7 @@ import {
   type CompareEntry,
   type CompareSelection,
   type CompareSort,
+  type ViewerCompareData,
 } from './profile-compare-data';
 import type {ListIndexResponse, ListState} from './profile-list-index';
 import {panelActive, profileRefreshAge} from './profile-panel';
@@ -44,6 +45,7 @@ type ServerCompareRow = {
   status?: string | null;
   year?: string | null;
   favorite?: boolean;
+  compare_favorite?: boolean;
 };
 
 type CapturedCol = {
@@ -245,7 +247,7 @@ let editorListenerBound = false;
 function bindViewerScoreSync() {
   if (editorListenerBound) return;
   editorListenerBound = true;
-  const sync = (title: {id?: number; type?: string; entry?: {score?: number | null} | null}) => {
+  const sync = (title: {id?: number; type?: string; entry?: {score?: number | null; favorite?: boolean} | null}) => {
     if (!title?.id) return;
     const domain: CompareDomain = title.type === 'game' ? 'game' : 'screen';
     updateViewerCompareScore(
@@ -254,6 +256,7 @@ function bindViewerScoreSync() {
       title.id,
       title.entry?.score ?? null,
       Boolean(title.entry),
+      title.entry?.favorite,
     );
   };
   document.addEventListener('anylist:editor-state', event => sync((event as CustomEvent).detail));
@@ -279,7 +282,7 @@ export function mountProfileCompare(host: CompareHost) {
   let sort: CompareSort = 'target';
   let viewerColor = document.body.dataset.themeViewerColor || '#3db4f2';
   let serverFallback = false;
-  let viewerScores: Map<number, number> | null = null;
+  let viewerData: ViewerCompareData | null = null;
   let selection: CompareSelection | null = null;
   let serverRowsById = new Map<number, ServerCompareRow>();
 
@@ -410,11 +413,12 @@ export function mountProfileCompare(host: CompareHost) {
       ? (state?.image_url ?? fallback?.image_url ?? '')
       : (state?.poster ?? fallback?.poster ?? '');
     const favorite = Boolean(state?.favorite ?? fallback?.favorite ?? entry.favorite);
-    return {id, title, rawArt, favorite, hydrated: Boolean(state || fallback)};
+    const compareFavorite = Boolean(fallback?.compare_favorite ?? entry.compareFavorite);
+    return {id, title, rawArt, favorite, compareFavorite, hydrated: Boolean(state || fallback)};
   };
 
   const buildRowHtml = (entry: CompareEntry, index: number, rowHeight: number, eager: boolean) => {
-    const {id, title, rawArt, favorite, hydrated} = resolveRowVisual(entry);
+    const {id, title, rawArt, favorite, compareFavorite, hydrated} = resolveRowVisual(entry);
     const artwork = rawArt ? artworkFor(rawArt, domain) : null;
     const href = domain === 'game' ? `/games/${id}` : `/title/${id}`;
     const targetScore = scoreLabel(entry.score);
@@ -424,15 +428,22 @@ export function mountProfileCompare(host: CompareHost) {
       : hydrated
         ? '<span class="entry-cover"></span>'
         : '<span class="entry-cover compare-cover-pending loading-surface" aria-hidden="true"></span>';
-    const heartHtml = favorite
-      ? `<span class="row-favorite" aria-label="Favorite"><span class="ui-icon">${HEART_SVG}</span></span>`
+    // Keep participant favorite hearts in the exact order of the score columns.
+    const favoriteParticipants = [
+      {key: 'target', active: favorite, label: `${username || 'Profile'} favorite`},
+      {key: 'viewer', active: compareFavorite, label: 'Your favorite'},
+    ].filter(participant => participant.active);
+    const heartsHtml = favoriteParticipants.length
+      ? `<span class="compare-favorites">${favoriteParticipants.map(p =>
+          `<span class="row-favorite compare-favorite compare-favorite-${p.key}" data-compare-favorite="${p.key}" aria-label="${escapeHtml(p.label)}" title="${escapeHtml(p.label)}"><span class="ui-icon">${HEART_SVG}</span></span>`,
+        ).join('')}</span>`
       : '';
     return `<div class="compare-entry-slot" data-compare-entry="${entry.id}" style="--list-row:${index};transform:translateY(${index * rowHeight}px)">
       <article class="compare-row" data-compare-row>
         <div class="entry-thumbnail"${rawArt ? ` data-preview-src="${escapeHtml(rawArt)}" data-artwork-path="${escapeHtml(rawArt)}"` : ''}>${coverHtml}</div>
         <div class="compare-title">
           <div class="list-title-main">
-            <a class="entry-title-link" href="${href}">${escapeHtml(title)}${heartHtml}</a>
+            <a class="entry-title-link" href="${href}"><span class="compare-title-text">${escapeHtml(title)}</span>${heartsHtml}</a>
           </div>
         </div>
         <span class="compare-score compare-score-target" data-compare-col="target" aria-label="${escapeHtml(username)} score">${escapeHtml(targetScore)}</span>
@@ -896,7 +907,7 @@ export function mountProfileCompare(host: CompareHost) {
     });
   };
 
-  const ensureLocalIndexes = async (readSignal: AbortSignal): Promise<{target: ListIndexResponse; viewer: Map<number, number>} | null> => {
+  const ensureLocalIndexes = async (readSignal: AbortSignal): Promise<{target: ListIndexResponse; viewer: ViewerCompareData} | null> => {
     const viewerUserId = document.body.dataset.cacheUser;
     const viewerUsername = document.body.dataset.cacheUsername;
     if (!viewerUserId || viewerUserId === 'anonymous' || !viewerUsername) return null;
@@ -908,7 +919,7 @@ export function mountProfileCompare(host: CompareHost) {
         targetSnap.results.every(row => host.getState(row[0]) !== undefined)
       ),
     );
-    let cachedViewer = viewerScores || readViewerCompareScores(viewerUserId, domain, scope, profileRefreshAge);
+    let cachedViewer = viewerData || readViewerCompareData(viewerUserId, domain, scope, profileRefreshAge);
 
     const tasks: Promise<void>[] = [];
     if (!targetHasScores) {
@@ -937,13 +948,13 @@ export function mountProfileCompare(host: CompareHost) {
         const incoming = await res.json() as ListIndexResponse;
         if (!incoming.complete) { serverFallback = true; return; }
         publishViewerCompareIndex(viewerUserId, domain, scope, incoming);
-        cachedViewer = extractViewerScores(incoming.results);
+        cachedViewer = extractViewerCompareData(incoming.results);
       })());
     }
 
     if (tasks.length) await Promise.all(tasks);
     if (readSignal.aborted || serverFallback || !targetSnap?.complete || !cachedViewer) return null;
-    viewerScores = cachedViewer;
+    viewerData = cachedViewer;
     return {target: targetSnap, viewer: cachedViewer};
   };
 
@@ -993,6 +1004,7 @@ export function mountProfileCompare(host: CompareHost) {
         year: row.year ?? null,
         genres: [],
         favorite: Boolean(row.favorite),
+        compareFavorite: Boolean(row.compare_favorite),
         rank,
         base: null,
       });
@@ -1033,9 +1045,10 @@ export function mountProfileCompare(host: CompareHost) {
           nextSelection = selectCompareGroups(
             localData.target.results,
             host.getStatuses(),
-            localData.viewer,
+            localData.viewer.scores,
             {...filters, showAll, sort},
             localData.target.title_filters_only ? (id => host.getState(id)?.score ?? null) : undefined,
+            localData.viewer.favorites,
           );
         }
       }

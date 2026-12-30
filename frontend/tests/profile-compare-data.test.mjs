@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   clearViewerCompareCache,
+  extractViewerCompareData,
   extractViewerScores,
   publishViewerCompareIndex,
+  readViewerCompareData,
   readViewerCompareScores,
   selectCompareGroups,
   shouldScrollToListTop,
@@ -142,4 +144,37 @@ test('mid-list scroll helper keeps near-top scroll and scrolls back to list top 
   assert.equal(shouldScrollToListTop(340, 220, 1200, 800), false);
   assert.equal(shouldScrollToListTop(600, 220, 1200, 800), true);
   assert.equal(shouldScrollToListTop(400, 220, 150, 800), true);
+});
+
+test('compare data extracts and updates viewer favorites alongside scores', () => {
+  const viewerData = extractViewerCompareData(viewerRows);
+  assert.equal(viewerData.favorites.has(2), true);
+  assert.equal(viewerData.favorites.has(1), false);
+
+  const result = selectCompareGroups(
+    targetRows,
+    statuses,
+    viewerData.scores,
+    { showAll: false, sort: 'target' },
+    undefined,
+    viewerData.favorites,
+  );
+  // id 1 is target favorite only; id 2 is viewer favorite only; id 3 is neither
+  assert.deepEqual(
+    result.groups.get('completed').map(e => [e.id, e.favorite, e.compareFavorite]),
+    [[1, true, false]],
+  );
+  assert.deepEqual(
+    result.groups.get('watching').map(e => [e.id, e.favorite, e.compareFavorite]),
+    [[2, false, true], [3, false, false]],
+  );
+
+  clearViewerCompareCache();
+  publishViewerCompareIndex('user-1', 'screen', 'all', { complete: true, results: viewerRows }, 1000);
+  assert.equal(readViewerCompareData('user-1', 'screen', 'movie', 60_000, 2000)?.favorites.has(2), true);
+  updateViewerCompareScore('user-1', 'screen', 1, 9, true, true);
+  assert.equal(readViewerCompareData('user-1', 'screen', 'all', 60_000, 2500)?.favorites.has(1), true);
+  updateViewerCompareScore('user-1', 'screen', 2, 10, true, false);
+  assert.equal(readViewerCompareData('user-1', 'screen', 'all', 60_000, 2600)?.favorites.has(2), false);
+  clearViewerCompareCache();
 });

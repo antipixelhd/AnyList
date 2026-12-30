@@ -219,10 +219,12 @@ WITH target AS (
         t.total_seconds AS total_seconds,
         c.genres AS genres,
         t.favorite AS favorite,
+        (vf.work_id IS NOT NULL) AS compare_favorite,
         t.base_work_id AS base_work_id
     FROM target_members t
     JOIN game_list_facts c ON c.id = t.work_id
     LEFT JOIN viewer_scores v ON v.work_id = t.work_id
+    LEFT JOIN game_favorites vf ON vf.user_id = :viewer AND vf.work_id = t.work_id
     WHERE (:search = '' OR strpos(c.title, lower(:search)) > 0)
       AND (:genre = '' OR :genre = ANY(c.genres))
       AND (CAST(:year AS text) IS NULL OR c.year = :year)
@@ -253,7 +255,7 @@ SELECT t.id, t.username, t.owner, t.public, t.profile_color, t.has_avatar, t.bac
             'year', CASE WHEN j.year ~ '^[0-9]{4}$' THEN j.year END,
             'image_url', j.image_url, 'total_seconds', j.total_seconds,
             'genres', to_jsonb(coalesce(j.genres, ARRAY[]::text[])),
-            'favorite', j.favorite, 'base_work_id', j.base_work_id
+            'favorite', j.favorite, 'compare_favorite', j.compare_favorite, 'base_work_id', j.base_work_id
         ) ORDER BY
             (CASE WHEN :sort = 'viewer' THEN j.compare_score ELSE j.score END) IS NULL,
             (CASE WHEN :sort = 'viewer' THEN j.compare_score ELSE j.score END) DESC NULLS LAST,

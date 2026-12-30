@@ -158,6 +158,7 @@ async def profile_list_compare(username: str, media_type: ScreenListScope, db: S
         ) or []
 
     viewer_scores = {m.id: m.score for m in viewer_members if m.score is not None}
+    viewer_favorites = {m.id for m in viewer_members if m.favorite is True}
     search = q.strip().casefold()
 
     def matches_target(member):
@@ -202,7 +203,8 @@ async def profile_list_compare(username: str, media_type: ScreenListScope, db: S
             'status': member.status, 'score': member.score, 'year': row.get('year'),
             'poster': row.get('poster'), 'progress': row.get('progress'),
             'updated_at': row.get('updated_at'), 'genres': row.get('genres', []),
-            'favorite': bool(row.get('favorite')), 'list_season': row.get('list_season'),
+            'favorite': bool(row.get('favorite')), 'compare_favorite': member.id in viewer_favorites,
+            'list_season': row.get('list_season'),
             'compare_score': viewer_scores.get(member.id),
         }
 

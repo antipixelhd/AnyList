@@ -241,13 +241,37 @@
 #entry-groups .compare-section .compare-title .entry-title-link {
   display:inline-flex;
   align-items:center;
-  gap:6px;
   max-width:100%;
   color:var(--text-data);
   font-size:var(--type-row-size);
   font-weight:var(--type-row-weight);
   line-height:20px;
   transition:color .15s ease
+}
+#entry-groups .compare-section .compare-title .compare-title-text {
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+#entry-groups .compare-section .compare-favorites {
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  margin-left:5px;
+  flex:none
+}
+#entry-groups .compare-section .compare-favorite {
+  margin-left:0;
+  display:inline-flex;
+  align-items:center;
+  transition:color .15s ease
+}
+#entry-groups .compare-section .compare-favorite-target {
+  color:var(--compare-target,var(--blue))
+}
+#entry-groups .compare-section .compare-favorite-viewer {
+  color:var(--compare-viewer,var(--blue))
 }
 #entry-groups .compare-section .compare-score {
   display:flex;
@@ -275,7 +299,7 @@
   background:var(--blue);
   color:#fff
 }
-.tracker #entry-groups .compare-section .compare-row:is(:hover,:has(:focus-visible)) :is(a,.compare-score) {
+.tracker #entry-groups .compare-section .compare-row:is(:hover,:has(:focus-visible)) :is(a,.compare-score,.compare-favorite) {
   color:#fff
 }
 
@@ -484,10 +508,12 @@
     .tracker #entry-groups .compare-section .compare-row:hover a {
       color:var(--text-data)
     }
-    .tracker #entry-groups .compare-section .compare-row:hover .compare-score-target {
+    .tracker #entry-groups .compare-section .compare-row:hover .compare-score-target,
+    .tracker #entry-groups .compare-section .compare-row:hover .compare-favorite-target {
       color:var(--compare-target,var(--blue))
     }
-    .tracker #entry-groups .compare-section .compare-row:hover .compare-score-viewer {
+    .tracker #entry-groups .compare-section .compare-row:hover .compare-score-viewer,
+    .tracker #entry-groups .compare-section .compare-row:hover .compare-favorite-viewer {
       color:var(--compare-viewer,var(--blue))
     }
   }
