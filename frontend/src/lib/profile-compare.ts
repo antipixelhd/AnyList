@@ -287,7 +287,8 @@ export function mountProfileCompare(host: CompareHost) {
   let compareEmptyEl: HTMLElement | null = null;
   let motionToken = 0;
   let activeMotionAnimations: Animation[] = [];
-  let animatedTables: HTMLElement[] = [];
+  let animatedContainers: HTMLElement[] = [];
+  let pendingHydrationPaint = false;
   let fetchController: AbortController | null = null;
   let rowFetchController: AbortController | null = null;
   const rowFlights = new Set<number>();
@@ -386,11 +387,11 @@ export function mountProfileCompare(host: CompareHost) {
       try { anim.cancel(); } catch { /* ignore */ }
     }
     activeMotionAnimations = [];
-    for (const table of animatedTables) {
-      table.style.overflow = '';
-      table.style.height = '';
+    for (const container of animatedContainers) {
+      container.style.overflow = '';
+      container.style.height = '';
     }
-    animatedTables = [];
+    animatedContainers = [];
     delete groups.dataset.compareMotion;
   };
 
@@ -463,19 +464,14 @@ export function mountProfileCompare(host: CompareHost) {
 
   const syncHeaderSortStates = () => {
     for (const {section} of compareSections.values()) {
-      const targetCell = section.querySelector<HTMLElement>('.compare-head-target');
-      const viewerCell = section.querySelector<HTMLElement>('.compare-head-viewer');
-      const targetBtn = section.querySelector<HTMLButtonElement>('[data-compare-sort="target"]');
-      const viewerBtn = section.querySelector<HTMLButtonElement>('[data-compare-sort="viewer"]');
-      if (sort === 'target') {
-        targetCell?.setAttribute('aria-sort', 'descending');
-        viewerCell?.removeAttribute('aria-sort');
-      } else {
-        viewerCell?.setAttribute('aria-sort', 'descending');
-        targetCell?.removeAttribute('aria-sort');
-      }
-      targetBtn?.setAttribute('aria-pressed', String(sort === 'target'));
-      viewerBtn?.setAttribute('aria-pressed', String(sort === 'viewer'));
+      section.querySelectorAll<HTMLElement>('[data-compare-col]').forEach(cell => {
+        const btn = cell.querySelector<HTMLButtonElement>('[data-compare-sort]');
+        if (!btn) return;
+        const isActiveSort = btn.dataset.compareSort === sort;
+        if (isActiveSort) cell.setAttribute('aria-sort', 'descending');
+        else cell.removeAttribute('aria-sort');
+        btn.setAttribute('aria-pressed', String(isActiveSort));
+      });
     }
   };
 
@@ -529,11 +525,12 @@ export function mountProfileCompare(host: CompareHost) {
         const windowEl = section.querySelector<HTMLElement>('[data-compare-window]')!;
         existing = {section, windowEl, renderedSlice: ''};
         compareSections.set(status, existing);
+        groups.append(section);
       } else {
         const heading = existing.section.querySelector('h2');
         if (heading && heading.textContent !== label) heading.textContent = label;
+        if (existing.section.parentElement !== groups) groups.append(existing.section);
       }
-      groups.append(existing.section);
     }
     syncHeaderSortStates();
   };
@@ -597,7 +594,13 @@ export function mountProfileCompare(host: CompareHost) {
     rowFetchController = new AbortController();
     const readSignal = AbortSignal.any([signal, rowFetchController.signal]);
     void fetchMissingRows(missing.slice(0, ROW_BATCH_LIMIT), readSignal).then(() => {
-      if (!readSignal.aborted && active) paintVisibleWindows(true);
+      if (readSignal.aborted || !active) return;
+      // Avoid replacing row DOM nodes while a transition animation is still in flight.
+      if (activeMotionAnimations.length > 0) {
+        pendingHydrationPaint = true;
+      } else {
+        paintVisibleWindows(true);
+      }
     });
   };
 
@@ -731,24 +734,29 @@ export function mountProfileCompare(host: CompareHost) {
       targets.push({status, section, table, rect, tableRect, headCols, rows});
     }
 
-    // Phase 2: Simultaneously animate table anchors, table height expansion/contraction, rows, and columns.
-    // No detached row/cell ghosts so surviving rows stay crisp with zero ghosting or flying numbers.
+    // Phase 2: Simultaneously animate table heights, residual section anchors, rows, and columns.
+    // Track cumulative layout height shift already produced by animated sections/tables above so
+    // lower sections never double-count the vertical shift with an extra FLIP translate.
+    let cumulativeShiftAbove = 0;
+
     for (const target of targets) {
       const prevSection = before.sections.get(target.status);
-      let sectionDy = 0;
+      const shiftAboveThisSection = cumulativeShiftAbove;
+      let residualSectionDy = 0;
 
       if (prevSection) {
         const rawDy = prevSection.rect.top - target.rect.top;
+        const residual = rawDy - shiftAboveThisSection;
         const eitherInView = inViewport(prevSection.rect) || inViewport(target.rect);
-        if (eitherInView && Math.abs(rawDy) > 1 && Math.abs(rawDy) < innerHeight * 1.5) {
-          sectionDy = rawDy;
+        if (eitherInView && Math.abs(residual) > 1 && Math.abs(residual) < innerHeight * 1.5) {
+          residualSectionDy = residual;
           activeMotionAnimations.push(target.section.animate(
-            [{translate: `0px ${sectionDy}px`}, {translate: '0px 0px'}],
+            [{translate: `0px ${residualSectionDy}px`}, {translate: '0px 0px'}],
             {duration: COMPARE_DURATION, easing: EASE_OUT},
           ));
         }
 
-        // Smoothly expand/contract the table container in lockstep with section anchor motion.
+        // Smoothly expand/contract the table container so lower sections ride in lockstep via document flow.
         if (target.table && target.tableRect) {
           const prevH = prevSection.tableRect.height;
           const nextH = target.tableRect.height;
@@ -757,28 +765,34 @@ export function mountProfileCompare(host: CompareHost) {
             target.tableRect.bottom < innerHeight + 260;
           if (bottomNearViewport && Math.abs(prevH - nextH) > 1 && Math.abs(prevH - nextH) < innerHeight * 1.5) {
             target.table.style.overflow = 'hidden';
-            animatedTables.push(target.table);
+            animatedContainers.push(target.table);
             activeMotionAnimations.push(target.table.animate(
               [{height: `${prevH}px`}, {height: `${nextH}px`}],
               {duration: COMPARE_DURATION, easing: EASE_OUT},
             ));
+            cumulativeShiftAbove += prevH - nextH;
           }
         }
       } else if (inViewport(target.rect)) {
         // Newly revealed section smoothly unfolds in sync with neighboring anchors.
-        activeMotionAnimations.push(target.section.animate(
-          [
-            {opacity: 0, filter: 'blur(1.5px)', translate: '0px -6px'},
-            {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
-          ],
-          {duration: REVEAL_DURATION, easing: EASE_OUT, fill: 'backwards'},
-        ));
-        if (target.table && target.tableRect && target.tableRect.height < innerHeight * 1.5) {
-          target.table.style.overflow = 'hidden';
-          animatedTables.push(target.table);
-          activeMotionAnimations.push(target.table.animate(
-            [{height: `${Math.min(target.tableRect.height, 44)}px`}, {height: `${target.tableRect.height}px`}],
+        if (target.rect.height < innerHeight * 1.5) {
+          target.section.style.overflow = 'hidden';
+          animatedContainers.push(target.section);
+          activeMotionAnimations.push(target.section.animate(
+            [
+              {height: '0px', opacity: 0, filter: 'blur(1.5px)'},
+              {height: `${target.rect.height}px`, opacity: 1, filter: 'blur(0px)'},
+            ],
             {duration: COMPARE_DURATION, easing: EASE_OUT},
+          ));
+          cumulativeShiftAbove -= target.rect.height;
+        } else {
+          activeMotionAnimations.push(target.section.animate(
+            [
+              {opacity: 0, filter: 'blur(1.5px)', translate: '0px -6px'},
+              {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
+            ],
+            {duration: REVEAL_DURATION, easing: EASE_OUT, fill: 'backwards'},
           ));
         }
       }
@@ -815,7 +829,7 @@ export function mountProfileCompare(host: CompareHost) {
         if (prevRow) {
           const rowDy = prevSection && prevRow.sectionKey === target.status
             ? (prevRow.rect.top - prevSection.rect.top) - (row.rect.top - target.rect.top)
-            : (prevRow.rect.top - row.rect.top) - sectionDy;
+            : (prevRow.rect.top - row.rect.top) - (shiftAboveThisSection + residualSectionDy);
           if (Math.abs(rowDy) > 1 && Math.abs(rowDy) < innerHeight * 1.2) {
             activeMotionAnimations.push(row.node.animate(
               [{translate: `0px ${rowDy}px`}, {translate: '0px 0px'}],
@@ -861,7 +875,12 @@ export function mountProfileCompare(host: CompareHost) {
 
     const tracked = [...activeMotionAnimations];
     Promise.allSettled(tracked.map(anim => anim.finished)).then(() => {
-      if (motionToken === token) cleanupMotionLayer();
+      if (motionToken !== token) return;
+      cleanupMotionLayer();
+      if (pendingHydrationPaint && active) {
+        pendingHydrationPaint = false;
+        paintVisibleWindows(true);
+      }
     });
   };
 
@@ -1014,7 +1033,7 @@ export function mountProfileCompare(host: CompareHost) {
       }
 
       // Hydrate the first viewport's missing rows and pre-decode covers BEFORE swapping the DOM.
-      const initialIds = nextSelection.orderedIds.slice(0, 24);
+      const initialIds = nextSelection.orderedIds.slice(0, 32);
       if (initialIds.length) {
         await fetchMissingRows(initialIds, readSignal);
         if (readSignal.aborted || !active) return;
@@ -1117,6 +1136,7 @@ export function mountProfileCompare(host: CompareHost) {
     setLoading(false);
 
     cleanupMotionLayer();
+    pendingHydrationPaint = false;
     const prevScrollY = scrollY;
     const visibleCompare = restoreMotion ? captureCompareState(groups) : null;
     if (restoreMotion) groups.style.minHeight = `${groups.offsetHeight}px`;
