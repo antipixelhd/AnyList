@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {browseTab,browseTabHref,createBrowseTabContext,createBrowseTabs,setBrowsePanelUrl} from '../src/lib/browse-tabs.ts';
-import {browseHomeHref,browseShortcutHref} from '../src/lib/browse-navigation.ts';
+import {browseHomeHref,browseShortcutHref,browseListHref} from '../src/lib/browse-navigation.ts';
 import {browseRequestParams} from '../src/lib/browse-view.ts';
 import {gameBrowseRequest,gameBrowseValues} from '../src/lib/game-browse-data.ts';
 import {mediaDomains} from '../src/lib/media-domains.ts';
@@ -12,6 +12,15 @@ test('Browse opens Movies by default and respects enabled media domains',()=>{
   assert.equal(browseHomeHref({...domains,can_access_games:false}),'/browse');
   assert.equal(browseHomeHref({...domains,show_movies_series:false}),'/browse/games');
   assert.equal(browseHomeHref({...domains,show_movies_series:false,can_access_games:false,show_game_discovery:false}),'/browse');
+});
+
+test('profile empty-state links use the exact Browse route for each media type', () => {
+  assert.equal(browseListHref('movie'), '/browse?type=movie');
+  assert.equal(browseListHref('series'), '/browse?type=series');
+  assert.equal(browseListHref('game'), '/browse/games');
+  assert.equal(browseTab(new URL(browseListHref('movie'), 'https://example.test')), 'movie');
+  assert.equal(browseTab(new URL(browseListHref('series'), 'https://example.test')), 'series');
+  assert.equal(browseTab(new URL(browseListHref('game'), 'https://example.test')), 'game');
 });
 
 test('Browse shortcuts open the selected category with the existing ranking and timeline requests',()=>{
