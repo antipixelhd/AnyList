@@ -19,7 +19,7 @@ const rows = id === 'watch_years' ? watchYearRows(allRows) : score || id === 'ep
   </div>
   <div class="overview-sr-only" id={`${id}-data`}>
     <div class="overview-table-scroll"><table><caption>{title}</caption><thead><tr><th scope="col" data-chart-category>{categoryLabel||(id === 'scores' ? 'Score interval' : id.includes('years') ? 'Year' : 'Episode count')}</th><th scope="col" data-chart-count>{countLabel}</th><th scope="col" hidden={!showHours}>Hours</th>{!score && <th scope="col">Mean score</th>}</tr></thead>
-      <tbody data-chart-table={id}>{rows.map(row => <tr><th scope="row" title={row.detail}>{id === 'scores' ? `(${Number(row.key) - .5}, ${row.key}]` : row.label}</th><td>{displayNumber(row.titles)}</td>{showHours&&<td>{displayNumber(row.time_known===false?null:row.minutes / 60, 1)}</td>}{!score && <td>{displayNumber(row.mean_score, 2)}</td>}</tr>)}</tbody>
+      <tbody data-chart-table={id}>{rows.map(row => <tr><th scope="row" title={row.detail}>{id === 'scores' ? `(${Number(row.key) - .1}, ${row.key}]` : row.label}</th><td>{displayNumber(row.titles)}</td>{showHours&&<td>{displayNumber(row.time_known===false?null:row.minutes / 60, 1)}</td>}{!score && <td>{displayNumber(row.mean_score, 2)}</td>}</tr>)}</tbody>
     </table></div>
   </div>
 </section>

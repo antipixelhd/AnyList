@@ -171,7 +171,9 @@ async def build_ratings(db: AsyncSession, user_id: int) -> dict[str, list[dict]]
 
     out: dict[str, list[dict]] = {"movies": [], "shows": [], "seasons": [], "episodes": []}
     for rating, media in rows:
-        base = {"rated_at": _iso(rating.rated_at), "rating": round(rating.rating) if rating.rating is not None else None}
+        # Personal exports preserve the tenth-point precision accepted by the
+        # tracking API. Provider syncs can still project to their own scale.
+        base = {"rated_at": _iso(rating.rated_at), "rating": round(float(rating.rating), 1) if rating.rating is not None else None}
         if media.media_type == MediaType.movie:
             out["movies"].append({**base, "type": "movie", "movie": _movie_dict(media)})
         elif media.media_type == MediaType.series and rating.season_number is None:

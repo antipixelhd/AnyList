@@ -527,8 +527,8 @@ async def _apply_item_patch(db, current_user, item, patch, remapped_item=None):
             item["outcome"].pop("manual_score", None)
             item["outcome"].pop("manual_score_staged", None)
         elif (isinstance(score, bool) or not isinstance(score, (int, float))
-              or not 0.5 <= score <= 10 or round(float(score) * 2) != float(score) * 2):
-            raise HTTPException(status_code=422, detail="Rating must be a half-step from 0.5 to 10, or null to clear it.")
+              or not 0.1 <= score <= 10 or round(float(score) * 10) != float(score) * 10):
+            raise HTTPException(status_code=422, detail="Rating must be a tenth-step from 0.1 to 10, or null to clear it.")
         else:
             item["outcome"]["manual_score"] = float(score)
             item["outcome"]["manual_score_staged"] = True
