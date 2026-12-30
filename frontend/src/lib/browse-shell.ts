@@ -242,6 +242,16 @@ async function setup(){
 }
 
 document.addEventListener('astro:page-load',()=>{void setup();});
+document.addEventListener('astro:after-swap',()=>{
+  if(!browseTab(new URL(location.href)))return;
+  const state=history.state;
+  const y=Number(state?.browseScrollY ?? state?.scrollY),x=Number(state?.browseScrollX ?? state?.scrollX);
+  if(!Number.isFinite(y))return;
+  const restore=()=>window.scrollTo({left:x||0,top:y,behavior:'instant'});
+  restore();
+  const timer=setInterval(restore,50);
+  setTimeout(()=>clearInterval(timer),1500);
+});
 document.addEventListener('astro:before-swap',event=>{
   restoring=event.navigationType==='traverse';session?.abort();mounted=undefined;
 });
