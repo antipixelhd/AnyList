@@ -26,7 +26,7 @@ async function setup(){
   const applyContext=new WeakMap<HTMLElement,ApplyBrowseTabContext>();
   const captures=new WeakMap<HTMLElement,(target:HTMLElement)=>boolean>();
   const posterMotion = new WeakMap<HTMLElement, NonNullable<ReturnType<typeof initializeScrollMotion>>>();
-  const positions=new Map<BrowseTab,number>();
+  const requestedUrls=new Map<BrowseTab,string>();
   let active=initial,wanted=initial,shown=first,loading:HTMLElement|undefined;
 
   function capture(){
@@ -103,7 +103,8 @@ async function setup(){
     panelSignal.addEventListener('abort',()=>observer?.disconnect(),{once:true});
   }
   const tabs=createBrowseTabs<HTMLElement>(async(tab,requestSignal)=>{
-    const url=target(tab);
+    const url=requestedUrls.get(tab)||target(tab);
+    requestedUrls.delete(tab);
     const response=await fetch(url,{signal:requestSignal,credentials:'same-origin',priority:wanted===tab?'auto':'low',headers:{Accept:'text/html'}});
     if(!response.ok||response.redirected)throw new Error('Unable to load this tab.');
     const html=await response.text();
@@ -153,21 +154,31 @@ async function setup(){
     });
   },{signal});
 
-  function select(tab:BrowseTab){
+  function select(tab:BrowseTab,pushHistory=true,historyUrl?:URL){
     if(tab===wanted)return;
     capture();
-    if(shown===tabs.peek(active))positions.set(active,scrollY);wanted=tab;
+    wanted=tab;
     document.dispatchEvent(new Event('anylist:browse-tab-changed'));
     const activate=(root:HTMLElement)=>{
       if(signal.aborted||wanted!==tab)return;
       shown.removeAttribute('data-browse-waiting');shown.removeAttribute('aria-busy');shown.querySelectorAll<HTMLElement>('[data-browse-form],[data-browse-region]').forEach(node=>node.inert=false);
-      const shared=context.forTab(tab);
-      applyContext.get(root)?.(shared.values,shared.moreOpen);
+      const shared=historyUrl ? {values:historyUrl.searchParams,moreOpen:undefined} : context.forTab(tab);
+      applyContext.get(root)?.(shared.values,shared.moreOpen,!!historyUrl);
       active=tab;display(root,tab);
-      history.replaceState(history.state,'',root.dataset.browseUrl||target(tab));
+      const url=root.dataset.browseUrl||target(tab);
+      if(pushHistory) {
+        // The destination is a new browse visit. Its scroll starts at the top,
+        // while traversal below restores the coordinates on the prior entry.
+        const state=history.state&&typeof history.state==='object'?history.state:{};
+        history.replaceState({...state,scrollX:window.scrollX,scrollY:window.scrollY},'',location.href);
+        history.pushState({...state,browse:true,scrollX:0,scrollY:0},'',url);
+      } else if (location.href!==new URL(url,location.origin).href) {
+        history.replaceState(history.state,'',url);
+      }
       document.dispatchEvent(new Event('anylist:browse-category-visited'));
       loading?.remove();loading=undefined;
-      window.scrollTo(0,positions.get(tab)||0);
+      if(pushHistory) window.scrollTo(0,0);
+      else if(Number.isFinite(history.state?.scrollY)) requestAnimationFrame(()=>window.scrollTo(history.state.scrollX||0,history.state.scrollY));
       posterMotion.get(root)?.replayVisible();
       root.dispatchEvent(new Event('anylist:browse-active'));
     };
@@ -175,6 +186,7 @@ async function setup(){
     // Keep real content in place until the destination's own shell/skeleton is ready.
     shown.setAttribute('data-browse-waiting','');shown.setAttribute('aria-busy','true');shown.querySelectorAll<HTMLElement>('[data-browse-form],[data-browse-region]').forEach(node=>node.inert=true);
     updateNav(tab);
+    if(historyUrl) requestedUrls.set(tab,historyUrl.href);
     void tabs.get(tab).then(activate).catch(()=>{
       if(signal.aborted||wanted!==tab)return;
       shown.removeAttribute('data-browse-waiting');shown.removeAttribute('aria-busy');shown.querySelectorAll<HTMLElement>('[data-browse-form],[data-browse-region]').forEach(node=>node.inert=false);
@@ -189,6 +201,16 @@ async function setup(){
     if(!link||event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
     event.preventDefault();event.stopImmediatePropagation();select(link.dataset.browseType as BrowseTab);
   },{signal,capture:true});
+  window.addEventListener('popstate',()=>{
+    const url=new URL(location.href);
+    const tab=browseTab(url);
+    if(!tab)return;
+    if(tab!==wanted){select(tab,false,url);return;}
+    const root=tabs.peek(tab);
+    if(!root)return;
+    applyContext.get(root)?.(url.searchParams,undefined,true);
+    if(Number.isFinite(history.state?.scrollY)) requestAnimationFrame(()=>window.scrollTo(history.state.scrollX||0,history.state.scrollY));
+  },{signal});
   bindPredictionIntent(nav,signal,link=>{
     const tab=link.dataset.browseType as BrowseTab;
     capture();

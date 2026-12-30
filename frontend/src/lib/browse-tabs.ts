@@ -82,7 +82,7 @@ export function browseTabHref(tab: BrowseTab, values: URLSearchParams, current?:
   return `${tab==='game'?'/browse/games':'/browse'}${old.size?'?'+old:''}`;
 }
 
-export type ApplyBrowseTabContext = (values: URLSearchParams, moreOpen?: boolean) => void;
+export type ApplyBrowseTabContext = (values: URLSearchParams, moreOpen?: boolean, replaceAll?: boolean) => void;
 
 export function browseTab(url:URL):BrowseTab|undefined {
   const path=url.pathname.replace(/\/$/,'');
@@ -112,10 +112,18 @@ export function createBrowseTabs<T>(load:(tab:BrowseTab,signal:AbortSignal)=>Pro
 }
 
 export const browsePanelActive=(root:HTMLElement)=>root.isConnected&&!root.hidden&&!root.inert&&!root.hasAttribute('data-browse-waiting');
-export function setBrowsePanelUrl(root:HTMLElement,url:string){
+export function setBrowsePanelUrl(root:HTMLElement,url:string,historyMode:'replace'|'push'='replace'){
   root.dataset.browseUrl=url;
   root.dispatchEvent(new Event('anylist:browse-url'));
-  if(browsePanelActive(root))history.replaceState(history.state,'',url);
+  if(!browsePanelActive(root))return;
+  // Keep the outgoing entry's native scroll position before adding a new
+  // browse state. Astro and the browser already use these coordinates for
+  // traversal, so browse does not need a second scroll cache.
+  if(historyMode==='push'){
+    const state=history.state&&typeof history.state==='object'?history.state:{};
+    history.replaceState({...state,scrollX:window.scrollX,scrollY:window.scrollY},'',location.href);
+    history.pushState({...state,browse:true,scrollX:0,scrollY:0},'',url);
+  }else history.replaceState(history.state,'',url);
 }
 export function browseElement<T extends HTMLElement>(root:HTMLElement,selector:string){
   return (root.querySelector<T>(selector.replace(/#([\w-]+)/g,'[data-browse-id="$1"]'))||root.querySelector<T>(selector))!;

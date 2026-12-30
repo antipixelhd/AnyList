@@ -323,7 +323,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   const demand=createBrowsePaginationDemand(scrollY);
   let recheckSentinel: (() => void) | undefined;
   let automaticPages = 0;
-  async function load(append=false,delay=0,typing=false){
+  async function load(append=false,delay=0,typing=false,historyMode:'replace'|'push'='replace'){
     if(signal.aborted||append&&(loading||presentedCategories||!payload.has_more))return;
     if(!append)automaticPages=0;
     const config=updateControls(),current=config.current,path=gameBrowseRequest(current,24,append?payload.cursor:null);
@@ -333,7 +333,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     request?.abort();request=new AbortController();const currentRequest=request,epoch=++generation;
     loading=true;retryAppend=append;error.hidden=true;empty.hidden=true;demand.reset(scrollY);
     if(!append){
-      setBrowsePanelUrl(root,gameBrowseHref(current));
+      setBrowsePanelUrl(root,gameBrowseHref(current),historyMode);
       grid.hidden=!(payload.verification_pending&&activeValues===current.toString());sections.hidden=true;
       if(config.category){sections.hidden=false;loadingView.finish();}
       else if(cached) loadingView.finish();
@@ -403,7 +403,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       find('[data-browse-retry]').textContent=cause instanceof BrowseReadError&&cause.status===409?'Refresh results':'Try again';
     }finally{if(!signal.aborted&&epoch===generation){loading=false;region.setAttribute('aria-busy','false');footer();queueMicrotask(()=>recheckSentinel?.());}}
   }
-  function changed(delay=0){void load(false,delay);}
+  function changed(delay=0,historyMode:'replace'|'push'='push'){void load(false,delay,false,historyMode);}
   function reset(){
     deviceSearch.value='';deviceLimit=40;picker.open=false;deviceList.replaceChildren();
     for(const key of ['q','genres','platforms','start','end','status','unfiltered'])field(key).value='';field('sort').value='all';field('min_metacritic').value='0';field('min_igdb_score').value='0';field('view').value='grid';
@@ -477,15 +477,27 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   if(!facetsReady)void facetLoader.load();
   if(initial.categories&&!initial.restored){request=new AbortController();void loadShelves(generation,request.signal);}
   else if(initial.pending||payload.verification_pending)void load(false);
-  const applyContext = (values: URLSearchParams) => {
+  const applyContext = (values: URLSearchParams, _moreOpen?: boolean, replaceAll = false) => {
     const q = values.get('q') || '', view = values.get('view')==='timeline' ? 'timeline' : 'grid';
     const nextStatus = gameBrowseStatus(values.get('status'), view === 'timeline');
-    if (field('q').value===q && field('view').value===view && status.value===nextStatus) return;
+    const nextSort = values.get('sort') || 'all';
+    const nextGenres = values.get('genres') || '', nextPlatforms = values.get('platforms') || '';
+    const nextStart = values.get('start') || '', nextEnd = values.get('end') || '';
+    const nextMeta = values.get('min_metacritic') || '0', nextIgdb = values.get('min_igdb_score') || '0';
+    if (!replaceAll && field('q').value===q && field('view').value===view && status.value===nextStatus) return;
     field('q').value=q;
     field('view').value=view;
     status.value=nextStatus;
+    if (replaceAll) {
+      field('sort').value=nextSort; field('genres').value=nextGenres; field('platforms').value=nextPlatforms;
+      field('start').value=nextStart; field('end').value=nextEnd;
+      field('min_metacritic').value=nextMeta; field('min_igdb_score').value=nextIgdb;
+      selectedPlatforms.clear(); nextPlatforms.split(',').filter(Boolean).forEach(value=>selectedPlatforms.add(value));
+      form.querySelectorAll<HTMLInputElement>('[name=genre]').forEach(input=>input.checked=nextGenres.split(',').includes(input.value));
+      syncGenres(); syncPlatforms(); paintRanges();
+    }
     if (q) field('unfiltered').value='';
-    changed();
+    changed(0,'replace');
   };
   return {applyContext,capture(target:HTMLElement){
     const loadedShelves=[...shelves.values()];

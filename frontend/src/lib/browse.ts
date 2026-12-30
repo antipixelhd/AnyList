@@ -174,7 +174,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   if (!restored && !initial.pending && error.hidden) responseCache.set(requestPath(initialValues), displayedCategories
     ? {sections: initial.sections, notice: payload.notice} : payload);
   if (!initial.pending) facetCache.set(`${field('type').value}:${field('region').value}:${field('genres').value}`, facets);
-  const updateUrl = () => {
+  const updateUrl = (historyMode: 'replace'|'push' = 'replace') => {
     const values = params();
     values.delete('unfiltered');
     values.delete("media_type");
@@ -183,7 +183,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     if (values.get("sort") === "all") values.delete("sort");
     if (values.get("min_score") === "0") values.delete("min_score");
     const pathname=root.dataset.browseTab?'/browse':location.pathname;
-    setBrowsePanelUrl(root,`${pathname}${values.size?`?${values}`:''}`);
+    setBrowsePanelUrl(root,`${pathname}${values.size?`?${values}`:''}`,historyMode);
     root.querySelectorAll<HTMLAnchorElement>('[data-browse-layout]').forEach(link=>{
       const target=new URLSearchParams(values);
       if(link.dataset.browseLayout==='timeline')target.set('view','timeline');else target.delete('view');
@@ -436,7 +436,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       !!grid.childElementCount ||
       !error.hidden;
   };
-  async function load(append = false, debounce = 0, typing = false) {
+  async function load(append = false, debounce = 0, typing = false, historyMode: 'replace'|'push' = 'replace') {
     if (
       signal.aborted ||
       (append &&
@@ -481,7 +481,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     empty.hidden = true;
     region.setAttribute("aria-busy", "true");
     updateFooter();
-    updateUrl();
+    updateUrl(historyMode);
     if (!append && !retryingWindow) {
       cancelUiMotion(region);
       grid.hidden = true;
@@ -690,7 +690,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       }
     }
   }
-  function changed(event?: Event) {
+  function changed(event?: Event, historyMode: 'replace'|'push' = event?.type === 'input' ? 'replace' : 'push') {
     if (sort.value === 'upcoming' && field('status').value !== 'upcoming') {
       if (event?.target === field('status')) sort.value = sortAfterBrowseStatus(sort.value, field('status').value);
       else {
@@ -701,7 +701,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     searchClear.hidden = !field("q").value;
     // Only text input can use the local first response while filters settle.
     const debounce = event?.type === 'input' ? 300 : 0;
-    void load(false, debounce, event?.target === field('q'));
+    void load(false, debounce, event?.target === field('q'), historyMode);
   }
   function clear() {
     (field('cinema') as HTMLInputElement).checked=false;
@@ -784,7 +784,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   );
   showAll.addEventListener('click', () => {
     resultOverride.set(true);
-    void load();
+    void load(false, 0, false, 'replace');
   }, {signal});
   curated.addEventListener('click', () => {
     resultOverride.set(false);
@@ -931,11 +931,24 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     },
     { once: true },
   );
-  const applyContext = (values: URLSearchParams, moreOpen?: boolean) => {
+  const applyContext = (values: URLSearchParams, moreOpen?: boolean, replaceAll = false) => {
     if (moreOpen !== undefined) find<HTMLDetailsElement>('.browse-more').open = moreOpen;
     let changedValues = false;
     const facetSelection = () => [field('region').value,...field('genres').value.split(',').filter(value=>value.startsWith('name:'))].join(',');
     const oldFacets = facetSelection();
+    const names = ['q','genres','start','end','status','provider','region','min_score','view','type','cinema','sort'];
+    const incoming = new Set(values.keys());
+    for (const name of replaceAll ? names : []) {
+      if (incoming.has(name)) continue;
+      const control = field(name);
+      if (!control) continue;
+      const next = name === 'view' ? 'grid' : name === 'min_score' ? '0' : name === 'sort' ? 'all' : '';
+      if (control.value !== next) {
+        control.value = next;
+        if (control instanceof HTMLSelectElement) refreshSelect(control);
+        changedValues = true;
+      }
+    }
     for (const [name, value] of values) {
       const control = field(name);
       if (!control) continue;
