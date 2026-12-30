@@ -10,6 +10,7 @@
  *   node scripts/verify_frontend.mjs --family browse --cdp-file .venv/cdp.txt
  *   node scripts/verify_frontend.mjs --url /user/example --origin https://beta.anylist.win --cdp-file .venv/cdp.txt
  */
+import {checkBrowseHistory} from './frontend-verification/browse-history.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -22,7 +23,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const values = new Map();
 const urls = [];
-const booleanFlags = new Set(['--dry-run']);
+const booleanFlags = new Set(['--dry-run','--browse-history']);
 for (let index = 0; index < args.length; index += 1) {
   const arg = args[index];
   if (arg === '--url') urls.push(args[++index]);
@@ -115,8 +116,11 @@ async function main() {
         await page.call('Emulation.setDeviceMetricsOverride', {...viewport, deviceScaleFactor: 1, mobile: viewport.width < 650});
         await page.call('Page.navigate', {url});
         await page.waitFor(readyExpression(familyConfig.readySelectors));
+        if (has('--browse-history')) await page.waitFor('[...document.querySelectorAll("[data-browse-sections] [data-browse-card]")].length >= 12');
         await sleep(100);
         const state = await page.evaluate(`({
+          build: document.querySelector('meta[name=anylist-build]')?.content,
+          anonymous: document.body.dataset.cacheUser === 'anonymous',
           readyState: document.readyState,
           scrollWidth: document.documentElement.scrollWidth,
           horizontalOverflow: document.documentElement.scrollWidth > innerWidth + 1,
@@ -131,16 +135,22 @@ async function main() {
         const screenshot = path.join(screenshotsDir, `${id}.png`);
         const image = await page.call('Page.captureScreenshot', {format: 'png', fromSurface: true});
         await fs.writeFile(screenshot, Buffer.from(image.data, 'base64'));
+        const traversal = has('--browse-history') && family === 'browse' ? await checkBrowseHistory(page) : null;
         const injected = await page.evaluate('({errors: window.__anylistVerify?.errors || []})');
         const networkFailures = page.events.filter(event => event.method === 'Network.loadingFailed').map(event => ({url: event.params?.url, errorText: event.params?.errorText}));
-        const errors = [...(injected.errors || []), ...page.events.filter(event => event.method === 'Runtime.exceptionThrown' || event.method === 'Log.entryAdded').map(event => event.params?.entry?.text || event.params?.exceptionDetails?.text).filter(Boolean)]
-          .filter(error => !(error.includes('Content Security Policy directive') && error.includes('report-only')))
-          // The public browse shell probes the viewer-only notification feed.
-          // Anonymous beta correctly answers that probe with 401, which Chrome
-          // reports as a console resource error even though page loading is
-          // healthy.
-          .filter(error => !error.includes('Failed to load resource') || !error.includes('401'));
-        return checksForCase({family, route: item.route || item, width: viewport.width, screenshot, state, errors, networkFailures});
+        const errors = [...(injected.errors || [])];
+        for (const {method,params} of page.events) {
+          if (method === 'Runtime.exceptionThrown') errors.push(params.exceptionDetails.text);
+          if (method !== 'Log.entryAdded') continue;
+          const {text, url} = params.entry;
+          if (text.includes('Content Security Policy directive') && text.includes('report-only')) continue;
+          if (state.anonymous && url === new URL('/api/proxy/tracking/notifications', absoluteUrl(item.route || item)).href
+              && text.includes('Failed to load resource') && text.includes('401')) continue;
+          errors.push(text);
+        }
+        const result = checksForCase({family, route: item.route || item, width: viewport.width, screenshot, state, errors, networkFailures});
+        if (traversal) result.checks.push(traversal);
+        return result;
       } finally {
         if (index !== 0) await page.close();
       }

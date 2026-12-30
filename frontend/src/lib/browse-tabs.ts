@@ -115,8 +115,9 @@ export const browsePanelActive=(root:HTMLElement)=>root.isConnected&&!root.hidde
 export function pushBrowseUrl(url:string){
   if(new URL(url,location.href).href===location.href)return;
   const state=history.state;
-  history.replaceState({...state,scrollX,scrollY},'');
-  history.pushState({...state,scrollX:0,scrollY:0},'',url);
+  const index=typeof state?.index==='number'?state.index:0;
+  history.replaceState({...state,index,scrollX,scrollY},'');
+  history.pushState({...state,index:index+1,scrollX:0,scrollY:0},'',url);
   window.scrollTo({top:0,left:0,behavior:'instant'});
 }
 
