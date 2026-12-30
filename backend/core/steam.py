@@ -113,7 +113,8 @@ class SteamSource:
                            'playtime_minutes': minutes, 'last_played': game.get('rtime_last_played') if type(game.get('rtime_last_played')) is int and game['rtime_last_played'] > 0 else None,
                            'poster': f'https://cdn.akamai.steamstatic.com/steam/apps/{app}/library_600x900.jpg',
                            'release_date': None, 'achievement_count': None, 'achievement_total': None})
-        return result
+        from core.steam_companions import fold_library
+        return fold_library(result)
 
     async def achievements(self, native, app):
         # Games without player stats commonly return 400. Treat that as unknown.
@@ -156,7 +157,8 @@ class SteamSource:
                 'poster': f'https://cdn.akamai.steamstatic.com/steam/apps/{app}/library_600x900.jpg',
                 'last_played': None, 'release_date': None, 'achievement_count': None, 'achievement_total': None})
         # Rank zero/omitted means unranked; preserve Steam order within ties.
-        return sorted(result, key=lambda game: game['wishlist_rank'] or 4294967296)
+        from core.steam_companions import fold_wishlist
+        return fold_wishlist(sorted(result, key=lambda game: game['wishlist_rank'] or 4294967296))
 
     async def software(self):
         """Public software IDs, paginated independently of a player's library."""

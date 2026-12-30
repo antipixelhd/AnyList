@@ -7,11 +7,29 @@ os.environ.setdefault('SECRET_KEY', 'steam-test-only')
 os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://test:test@localhost/test')
 
 from core.steam import SteamError, SteamSource, achievement_data, parse_profile
-from core.steam_sync import achievement_due
+from core.steam_sync import achievement_due, imported_progress_games
 from routers.steam import Draft, selected_games
+from core.steam_companions import fold_library
 
 
 class SteamTests(unittest.IsolatedAsyncioTestCase):
+    def test_tmodloader_is_folded_into_terraria(self):
+        rows = fold_library([
+            {'app_id': '105600', 'playtime_minutes': 120, 'last_played': 10},
+            {'app_id': '1281930', 'playtime_minutes': 45, 'last_played': 20},
+            {'app_id': '20', 'playtime_minutes': 1, 'last_played': None},
+        ])
+        self.assertEqual([row['app_id'] for row in rows], ['105600', '20'])
+        self.assertEqual((rows[0]['playtime_minutes'], rows[0]['last_played']), (165, 20))
+
+    def test_tmodloader_is_hidden_when_terraria_is_not_owned(self):
+        self.assertEqual(fold_library([{'app_id': '1281930', 'playtime_minutes': 45}]), [])
+
+    def test_imported_progress_keeps_legacy_checkpoints_in_achievement_sync(self):
+        state = type('State', (), {'checkpoints': {'105600': {'playtime_minutes': 90}}})()
+        self.assertEqual(imported_progress_games(state, ['105600']),
+                         [{'app_id': '105600', 'playtime_minutes': 90, 'last_played': None}])
+
     async def test_wishlist_checks_steam_result_count_and_private_cache_boundary(self):
         import httpx
         from contextlib import asynccontextmanager
