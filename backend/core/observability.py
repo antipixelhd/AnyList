@@ -1,0 +1,334 @@
+"""Opt-in OpenTelemetry logs and request traces for the AnyList backend.
+
+The module deliberately does not import OpenTelemetry at module import time.
+That keeps the normal development, test, and CI path a true no-op when
+``ANYLIST_OTEL_ENABLED`` is not enabled.  Exporters use bounded background
+queues and short timeouts so an unavailable collector cannot hold up requests.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import logging
+import os
+import re
+import time
+from contextvars import ContextVar
+from typing import Any, Callable
+
+
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+_QUERY_SECRET_RE = re.compile(
+    r"(?i)((?:[?&\s]|^)(?:api_key|token|access_token|refresh_token|password|secret|authorization)=)[^&\s\"]+"
+)
+_PATH_ID_RE = re.compile(r"/[0-9a-f]{8}-[0-9a-f-]{27,}|/\d{2,}", re.IGNORECASE)
+_SENSITIVE_KEYS = re.compile(
+    r"(?i)(authorization|cookie|set-cookie|password|passwd|token|secret|api[_-]?key|email|user[_-]?id|username)"
+)
+_request_metadata: ContextVar[dict[str, Any] | None] = ContextVar("anylist_otel_request_metadata", default=None)
+
+
+def _enabled(value: str | None) -> bool:
+    return (value or "").strip().lower() in _TRUE_VALUES
+
+
+def _environment() -> str:
+    value = os.getenv("OTEL_DEPLOYMENT_ENVIRONMENT") or os.getenv("PREVIEW_SLOT")
+    value = (value or os.getenv("ANYLIST_ENVIRONMENT") or "dev").strip().lower()
+    return value if value in {"beta", "main", "dev"} else "dev"
+
+
+def _bounded_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+def _endpoint(base: str, signal: str) -> str:
+    base = base.rstrip("/")
+    suffix = f"/v1/{signal}"
+    return base if base.endswith(suffix) else base + suffix
+
+
+def _headers() -> dict[str, str]:
+    result: dict[str, str] = {}
+    for pair in (os.getenv("OTEL_EXPORTER_OTLP_HEADERS") or "").split(","):
+        if "=" in pair:
+            key, value = pair.split("=", 1)
+            key, value = key.strip(), value.strip()
+            if key and value:
+                result[key] = value
+    return result
+
+
+def _safe_path(path: str) -> str:
+    path = path.split("?", 1)[0]
+    segments = path.split("/")
+    dynamic_parent = {"profile", "users", "contributors", "people", "title", "studios"}
+    for index, segment in enumerate(segments):
+        if not segment:
+            continue
+        if (
+            _PATH_ID_RE.fullmatch("/" + segment)
+            or "@" in segment
+            or len(segment) > 48
+            or (index and segments[index - 1].lower() in dynamic_parent)
+        ):
+            segments[index] = ":id"
+    return "/".join(segments)[:512]
+
+
+def _scrub_text(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    return _QUERY_SECRET_RE.sub(r"\1REDACTED", value)[:4096]
+
+
+class _ScrubLogFilter(logging.Filter):
+    """Remove credentials and common personal identifiers before export."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Exporter/HTTP client diagnostics must not feed back into the same
+        # exporter when a collector is unavailable.
+        if record.name.startswith(("opentelemetry", "urllib3", "requests")):
+            return False
+        # Materialise the message before dropping arguments.  This prevents
+        # secrets passed as ``logger.info('%s', token)`` from being exported.
+        try:
+            message = record.getMessage()
+        except Exception:
+            message = str(record.msg)
+        record.msg = _scrub_text(message)
+        record.args = ()
+        for key, value in (_request_metadata.get() or {}).items():
+            record.__dict__.setdefault(key, value)
+        for key in list(record.__dict__):
+            if _SENSITIVE_KEYS.search(key):
+                del record.__dict__[key]
+        if record.exc_info:
+            # Exception text can contain a provider token or a request body.
+            # Keep the normal log stream intact while avoiding a second copy in
+            # the OTLP record.  The message remains available above.
+            record.exc_info = None
+            record.exc_text = None
+        return True
+
+
+@dataclass(frozen=True)
+class ObservabilityConfig:
+    enabled: bool
+    endpoint: str | None
+    environment: str
+    service_name: str
+    queue_size: int
+    batch_size: int
+    schedule_delay_ms: int
+    export_timeout_ms: int
+
+    @classmethod
+    def from_env(cls) -> "ObservabilityConfig":
+        enabled = _enabled(os.getenv("ANYLIST_OTEL_ENABLED"))
+        endpoint = (os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT") or "").strip() or None
+        # An explicit enable flag without an endpoint remains a no-op.  This
+        # avoids accidental localhost network calls on developer machines.
+        enabled = enabled and endpoint is not None
+        return cls(
+            enabled=enabled,
+            endpoint=endpoint,
+            environment=_environment(),
+            service_name=(os.getenv("OTEL_SERVICE_NAME") or "anylist-backend").strip()[:128],
+            queue_size=_bounded_int("ANYLIST_OTEL_MAX_QUEUE_SIZE", 2048, 64, 8192),
+            batch_size=_bounded_int("ANYLIST_OTEL_MAX_EXPORT_BATCH_SIZE", 256, 16, 512),
+            schedule_delay_ms=_bounded_int("ANYLIST_OTEL_SCHEDULE_DELAY_MS", 5000, 100, 30000),
+            export_timeout_ms=_bounded_int("ANYLIST_OTEL_EXPORT_TIMEOUT_MS", 3000, 250, 10000),
+        )
+
+
+@dataclass
+class ObservabilityRuntime:
+    config: ObservabilityConfig
+    tracer_provider: Any = None
+    logger_provider: Any = None
+    log_handler: logging.Handler | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.config.enabled and self.tracer_provider is not None
+
+    def force_flush(self) -> None:
+        if self.logger_provider is not None:
+            self.logger_provider.force_flush()
+        if self.tracer_provider is not None:
+            self.tracer_provider.force_flush()
+
+    def shutdown(self) -> None:
+        if self.log_handler is not None:
+            logging.getLogger().removeHandler(self.log_handler)
+            self.log_handler = None
+        if self.logger_provider is not None:
+            self.logger_provider.shutdown()
+            self.logger_provider = None
+        if self.tracer_provider is not None:
+            self.tracer_provider.shutdown()
+            self.tracer_provider = None
+
+
+_runtime: ObservabilityRuntime | None = None
+
+
+def configure(*, _exporter_factory: Callable[[str, ObservabilityConfig], Any] | None = None) -> ObservabilityRuntime:
+    """Configure the process once, returning a disabled runtime by default.
+
+    ``_exporter_factory`` is intentionally private and exists for unit tests so
+    they can use in-memory exporters without making network calls.
+    """
+
+    global _runtime
+    config = ObservabilityConfig.from_env()
+    if _runtime is not None and _runtime.config == config:
+        return _runtime
+    if _runtime is not None:
+        _runtime.shutdown()
+        _runtime = None
+    runtime = ObservabilityRuntime(config)
+    if not config.enabled:
+        _runtime = runtime
+        return runtime
+    try:
+        from opentelemetry import propagate
+        from opentelemetry.sdk.logs import LoggerProvider
+        from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
+        from opentelemetry.sdk.resources import Resource
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+        from opentelemetry.instrumentation.logging.handler import LoggingHandler
+
+        _ = propagate  # imported here to verify the API is available
+        resource = Resource.create(
+            {
+                "service.name": config.service_name,
+                "deployment.environment": config.environment,
+            }
+        )
+        if _exporter_factory is None:
+            from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
+            from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+            log_exporter = OTLPLogExporter(
+                endpoint=_endpoint(config.endpoint or "", "logs"),
+                timeout=max(1, config.export_timeout_ms // 1000),
+                headers=_headers(),
+            )
+            span_exporter = OTLPSpanExporter(
+                endpoint=_endpoint(config.endpoint or "", "traces"),
+                timeout=max(1, config.export_timeout_ms // 1000),
+                headers=_headers(),
+            )
+        else:
+            log_exporter = _exporter_factory("logs", config)
+            span_exporter = _exporter_factory("traces", config)
+        logger_provider = LoggerProvider(resource=resource)
+        logger_provider.add_log_record_processor(
+            BatchLogRecordProcessor(
+                log_exporter,
+                max_queue_size=config.queue_size,
+                max_export_batch_size=config.batch_size,
+                schedule_delay_millis=config.schedule_delay_ms,
+                export_timeout_millis=config.export_timeout_ms,
+            )
+        )
+        tracer_provider = TracerProvider(resource=resource)
+        tracer_provider.add_span_processor(
+            BatchSpanProcessor(
+                span_exporter,
+                max_queue_size=config.queue_size,
+                max_export_batch_size=config.batch_size,
+                schedule_delay_millis=config.schedule_delay_ms,
+                export_timeout_millis=config.export_timeout_ms,
+            )
+        )
+        handler = LoggingHandler(level=logging.NOTSET, logger_provider=logger_provider)
+        handler.addFilter(_ScrubLogFilter())
+        logging.getLogger().addHandler(handler)
+        runtime.tracer_provider = tracer_provider
+        runtime.logger_provider = logger_provider
+        runtime.log_handler = handler
+    except Exception:
+        # Optional observability must never prevent the API from booting.
+        logging.getLogger(__name__).warning("OpenTelemetry setup unavailable; continuing without export")
+    _runtime = runtime
+    return runtime
+
+
+def shutdown() -> None:
+    global _runtime
+    if _runtime is not None:
+        _runtime.shutdown()
+        _runtime = None
+
+
+class ObservabilityMiddleware:
+    """Create a bounded server span and record safe request metadata."""
+
+    def __init__(self, app: Any, runtime: ObservabilityRuntime):
+        self.app = app
+        self.runtime = runtime
+        self.tracer = runtime.tracer_provider.get_tracer("anylist.backend")
+
+    async def __call__(self, scope: dict[str, Any], receive: Callable, send: Callable) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        from opentelemetry import context, propagate
+        from opentelemetry.trace import SpanKind, Status, StatusCode
+
+        carrier = {
+            key.decode("latin1"): value.decode("latin1")
+            for key, value in scope.get("headers", [])
+        }
+        parent = propagate.extract(carrier)
+        token = context.attach(parent)
+        started = time.perf_counter()
+        status_code = 500
+        path = _safe_path(scope.get("path", "/"))
+        metadata_token = _request_metadata.set(
+            {"http.request.method": scope.get("method", "GET"), "url.path": path}
+        )
+        try:
+            with self.tracer.start_as_current_span(
+                f"{scope.get('method', 'GET')} {path}", kind=SpanKind.SERVER
+            ) as span:
+                span.set_attribute("http.request.method", scope.get("method", "GET"))
+                span.set_attribute("url.path", path)
+                span.set_attribute("service.name", self.runtime.config.service_name)
+                span.set_attribute("deployment.environment", self.runtime.config.environment)
+
+                async def send_wrapper(message: dict[str, Any]) -> None:
+                    nonlocal status_code
+                    if message.get("type") == "http.response.start":
+                        status_code = int(message.get("status", 500))
+                        span.set_attribute("http.response.status_code", status_code)
+                    await send(message)
+
+                try:
+                    await self.app(scope, receive, send_wrapper)
+                except Exception as exc:
+                    span.record_exception(exc)
+                    span.set_status(Status(StatusCode.ERROR))
+                    raise
+                finally:
+                    span.set_attribute("http.server.duration_ms", round((time.perf_counter() - started) * 1000, 2))
+                    if status_code >= 500:
+                        span.set_status(Status(StatusCode.ERROR))
+        finally:
+            _request_metadata.reset(metadata_token)
+            context.detach(token)
+
+
+def install_middleware(app: Any, runtime: ObservabilityRuntime | None = None) -> None:
+    runtime = runtime or configure()
+    if runtime.enabled:
+        app.add_middleware(ObservabilityMiddleware, runtime=runtime)
+

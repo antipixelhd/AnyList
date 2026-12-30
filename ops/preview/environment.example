@@ -22,3 +22,10 @@ UPSTREAM_BACKEND_URL=http://127.0.0.1:8101
 # Optional operator-controlled PostgreSQL RAM budget (MiB) for ops/postgres_ram_tuning.py --from-env.
 # Leave unset to refuse automatic PostgreSQL config mutation.
 # POSTGRES_RAM_BUDGET_MB=6144
+
+# Optional OpenTelemetry. Disabled unless both values are set.
+# ANYLIST_OTEL_ENABLED=false
+# OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+# OTEL_EXPORTER_OTLP_HEADERS=
+# OTEL_SERVICE_NAME=anylist-backend
+# OTEL_DEPLOYMENT_ENVIRONMENT=beta

@@ -1,0 +1,41 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "datasource": {"type": "loki", "uid": "anylist-loki"},
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 0},
+      "id": 1,
+      "title": "Backend and read-sidecar logs",
+      "type": "logs",
+      "options": {"showTime": true, "showCommonLabels": true, "wrapLines": false, "prettifyLogMessage": true},
+      "targets": [{"expr": "{service_name=~\"anylist-.*\"}", "refId": "A"}]
+    },
+    {
+      "datasource": {"type": "loki", "uid": "anylist-loki"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 10},
+      "id": 2,
+      "title": "Errors by service",
+      "type": "timeseries",
+      "targets": [{"expr": "sum by (service_name) (count_over_time({service_name=~\"anylist-.*\"} |~ \"(?i)error|exception|failed\" [$__auto]))", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
+    },
+    {
+      "datasource": {"type": "tempo", "uid": "anylist-tempo"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 10},
+      "id": 3,
+      "title": "HTTP request latency",
+      "type": "timeseries",
+      "targets": [{"queryType": "nativeSearch", "query": "{ .service.name = `anylist-backend` } | avg_over_time(duration[$__auto])", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []}
+    }
+  ],
+  "schemaVersion": 39,
+  "tags": ["anylist", "operations"],
+  "templating": {"list": []},
+  "time": {"from": "now-6h", "to": "now"},
+  "title": "AnyList Operations",
+  "uid": "anylist-operations",
+  "version": 1
+}
