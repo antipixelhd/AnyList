@@ -280,3 +280,108 @@ async def steam_store(db, work, identities=None):
             ~ambiguous | (CatalogueEntity.attributes['steam_primary_app_id'].astext == app))
     owner = await db.scalar(owner_query)
     return (owner, app) if owner and capabilities(owner.attributes).searchable else (work, None)
+
+
+LOCAL_BUNDLE_MEMBER_CLASSES = frozenset({'game', 'standalone_expansion', 'remake'})
+
+
+def _load_local_game(capture, inbox, gid):
+    import json
+    raw = {}
+    row = capture.execute('SELECT facts FROM games WHERE id=?', (gid,)).fetchone()
+    if row and row[0]:
+        raw = json.loads(row[0])
+    if inbox is not None:
+        obs = inbox.execute(
+            "SELECT blocked, scope, data FROM observation WHERE endpoint='games' AND native=?",
+            (gid,),
+        ).fetchone()
+        if obs:
+            if obs[0] or obs[1] == 'excluded':
+                return None
+            if obs[2]:
+                raw = {**raw, **json.loads(obs[2])}
+    return raw or None
+
+
+def local_bundle_links(capture, inbox, ids):
+    """Resolve unambiguous Steam bundle sources for local IGDB mirror records."""
+    from core.catalogue_normalize import igdb_steam_identities
+
+    bundle_cache = {}
+    resolved = {}
+    for raw_gid in ids:
+        gid = int(raw_gid)
+        game = _load_local_game(capture, inbox, gid)
+        if not game or game.get('version_parent'):
+            continue
+        if igdb_game_class(game) not in LOCAL_BUNDLE_MEMBER_CLASSES:
+            continue
+        if igdb_steam_identities(game):
+            continue
+        raw_bundles = game.get('bundles') or []
+        if not isinstance(raw_bundles, list) or not raw_bundles:
+            continue
+        hydrated = []
+        for entry in raw_bundles:
+            bid = entry.get('id') if isinstance(entry, dict) else entry
+            if type(bid) is not int or bid <= 0 or bid == gid:
+                continue
+            if bid not in bundle_cache:
+                bundle_cache[bid] = _load_local_game(capture, inbox, bid)
+            bundle_doc = bundle_cache[bid]
+            if isinstance(bundle_doc, dict):
+                hydrated.append(bundle_doc)
+        if not hydrated:
+            continue
+        sources, target = steam_bundle_sources({**game, 'bundles': hydrated})
+        if sources and target:
+            resolved[str(gid)] = (sources, target)
+    return resolved
+
+
+async def publish_bundle_sources(db, links, apply):
+    """Persist unambiguous bundle Steam-link evidence and bundle stubs for local IGDB works."""
+    from collections import Counter
+
+    stats = Counter()
+    if not links:
+        return stats
+    works = (await db.execute(
+        select(CatalogueEntity, CatalogueIdentity.external_id)
+        .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+        .where(
+            CatalogueIdentity.namespace == 'igdb.game',
+            CatalogueIdentity.external_id.in_(list(links)),
+            CatalogueEntity.kind == 'game',
+        )
+        .order_by(CatalogueEntity.id)
+    )).all()
+    if not works:
+        return stats
+    existing_steam = set(await db.scalars(
+        select(CatalogueIdentity.entity_id).where(
+            CatalogueIdentity.namespace == 'steam.app',
+            CatalogueIdentity.entity_id.in_([work.id for work, _ in works]),
+        )
+    ))
+    ingested_bundles = set()
+    for work, native in works:
+        if work.id in existing_steam:
+            continue
+        sources, bundle = links[native]
+        attrs = dict(work.attributes or {})
+        field_sources = dict(work.field_sources or {})
+        if attrs.get(ATTRIBUTE) == sources and field_sources.get(f'attributes.{ATTRIBUTE}') == 'igdb':
+            continue
+        stats['bundle_steam_links'] += 1
+        if apply:
+            bundle_key = sources['steam_bundle_id']
+            if bundle_key not in ingested_bundles:
+                await ingest_steam_bundle(db, bundle)
+                ingested_bundles.add(bundle_key)
+            attrs[ATTRIBUTE] = sources
+            field_sources[f'attributes.{ATTRIBUTE}'] = 'igdb'
+            work.attributes = attrs
+            work.field_sources = field_sources
+    return stats
