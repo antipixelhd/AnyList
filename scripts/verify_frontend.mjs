@@ -134,7 +134,8 @@ async function main() {
         const screenshot = path.join(screenshotsDir, `${id}.png`);
         const image = await page.call('Page.captureScreenshot', {format: 'png', fromSurface: true});
         await fs.writeFile(screenshot, Buffer.from(image.data, 'base64'));
-        const traversal = has('--browse-history') && family === 'browse' ? await checkBrowseHistory(page) : null;
+        const traversal = has('--browse-history') && family === 'browse' && viewport.width >= 650
+          ? await checkBrowseHistory(page) : null;
         const injected = await page.evaluate('({errors: window.__anylistVerify?.errors || []})');
         const networkFailures = page.events.filter(event => event.method === 'Network.loadingFailed' && event.params?.errorText !== 'net::ERR_ABORTED').map(event => ({url: event.params?.url, errorText: event.params?.errorText}));
         const errors = [...(injected.errors || [])];

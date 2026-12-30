@@ -256,6 +256,10 @@ const restoreBrowseAfterNavigation=()=>{
 document.addEventListener('astro:after-swap',restoreBrowseAfterNavigation);
 document.addEventListener('astro:page-load',restoreBrowseAfterNavigation);
 window.addEventListener('popstate',()=>setTimeout(restoreBrowseAfterNavigation,0));
+window.addEventListener('scrollend',()=>{
+  if(!browseTab(new URL(location.href))||!history.state)return;
+  history.replaceState({...history.state,browseScrollX:scrollX,browseScrollY:scrollY},'');
+},{passive:true});
 document.addEventListener('astro:before-swap',event=>{
   restoring=event.navigationType==='traverse';session?.abort();mounted=undefined;
 });
