@@ -215,6 +215,8 @@ pub async fn forward(
         if cache_fill_key.is_some() && lower == "accept-encoding" {
             continue;
         }
+        // W3C trace context is intentionally forwarded unchanged.  It carries
+        // no credentials and lets the backend correlate sidecar and API logs.
         builder = builder.header(name, value);
     }
     if cache_fill_key.is_some() {

@@ -24,6 +24,9 @@ from core.config import settings
 from core.fast_json import FastJSONResponse
 from core.http_cache import ConditionalETagMiddleware
 from core.game_work import GameWorkMiddleware
+from core.observability import configure as configure_observability
+from core.observability import install_middleware as install_observability_middleware
+from core.observability import shutdown as shutdown_observability
 from core.limiter import GlobalRateLimitMiddleware, limiter
 from core.read_workers import ReadOnlyApp, ReadWorkerMiddleware, read_workers
 from core.sequence_health import REPAIR_PRIMARY_KEYS
@@ -205,7 +208,10 @@ async def lifespan(app: FastAPI):
                 print(f"ANYLIST_STARTUP phase=primary_ready seconds={time.monotonic()-started:.3f}", flush=True)
                 yield
     finally:
-        await close_clients()
+        try:
+            await close_clients()
+        finally:
+            shutdown_observability()
 
 
 async def close_clients():
@@ -244,6 +250,9 @@ def create_app(*, role: ApiRole | str = ApiRole.PRIMARY) -> FastAPI:
         openapi_url=None,
     )
     app.state.role = ApiRole(role)
+    observability = configure_observability()
+    app.state.observability = observability
+    install_observability_middleware(app, observability)
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
     if app.state.role == ApiRole.PRIMARY:

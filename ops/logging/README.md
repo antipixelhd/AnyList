@@ -35,3 +35,50 @@ operation; do not commit logs or host-specific audit findings.
 
 This controls the two selected containers. Audit gateway/provider logs separately;
 do not promise that every infrastructure log has the same retention period.
+
+## Grafana and OpenTelemetry
+
+`compose.observability.yaml` is a separate, private observability stack. It
+contains Grafana, an OpenTelemetry Collector, Loki for logs, and Tempo for
+traces. Loki and Tempo retain 30 days (`720h`) and every service has a bounded
+memory limit. Grafana and the OTLP receiver bind to localhost by default. Put
+them behind Tailscale or an authenticated reverse proxy before allowing any
+remote access. Never expose the collector or Grafana without authentication.
+
+The AnyList backend is completely disabled by default. To enable it, set these
+values in the beta or main environment file and restart the backend.
+
+```dotenv
+ANYLIST_OTEL_ENABLED=true
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+OTEL_SERVICE_NAME=anylist-backend
+OTEL_DEPLOYMENT_ENVIRONMENT=beta
+```
+
+The endpoint may be a private collector address. The backend appends `/v1/logs`
+and `/v1/traces` when needed. It exports structured logs and short server spans
+with `service.name`, `deployment.environment`, safe request method/path/status,
+duration, `trace_id`, and `span_id`. Authorization headers, cookies, tokens,
+passwords, API keys, email addresses, and user identifiers are removed or
+redacted. Queues are bounded and exports happen on background workers with
+short timeouts. An unavailable collector never prevents API startup.
+
+Start the stack from this directory with a private admin password.
+
+```sh
+GRAFANA_ADMIN_PASSWORD='use-a-private-secret' \
+  docker compose -f compose.observability.yaml up -d
+docker compose -f compose.observability.yaml ps
+curl -fsS http://127.0.0.1:4318/ || true
+```
+
+Use the same environment variables in the systemd slot file consumed by
+`ops/preview/backend.service.in`. For the Docker `main` image, set them in the
+private `.env` used by `docker-compose.yaml`, using a collector address that is
+reachable from the backend container. `127.0.0.1` refers to the backend
+container itself in Docker, so use a shared Docker network or a private host
+address for a separately started collector. The default remains off in both
+deployment modes. Validate the collector receives a test request, then check
+the provisioned **AnyList Operations** dashboard and open a log row's trace
+link. Do not commit environment files, admin passwords, tokens, or exported
+logs.
