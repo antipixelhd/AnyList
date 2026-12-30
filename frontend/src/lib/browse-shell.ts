@@ -38,8 +38,8 @@ async function setup(){
     observer.observe(first,{subtree:true,attributes:true,attributeFilter:['aria-busy','hidden']});
     pending.signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
     requestAnimationFrame(restore);
-    [120,350,700,1200,1800].forEach(delay=>setTimeout(restore,delay));
-    setTimeout(cancel,2000);
+    [120,350,700,1200,1800,3000,5000].forEach(delay=>setTimeout(restore,delay));
+    setTimeout(cancel,6000);
   }
   const host=mounted=first.closest<HTMLElement>('[data-browse-shell]')!;
   const nav=first.querySelector<HTMLElement>('.browse-types')!;
