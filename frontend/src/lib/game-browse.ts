@@ -153,7 +153,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     find('[data-browse-sentinel]').hidden=presentedCategories;
     more.hidden=!payload.has_more;more.disabled=loading;
     end.hidden=loading||!error.hidden||!!payload.verification_pending||payload.has_more||!grid.querySelector('[data-browse-card]');
-    end.textContent=payload.partial?'End of verified results':"You're all caught up";
+    end.textContent=payload.partial?'End of page':"You're all caught up";
     empty.hidden=presentedCategories||loading||!!payload.verification_pending||payload.has_more||!!grid.querySelector('[data-browse-card]')||!error.hidden;
     empty.querySelector('h2')!.textContent=payload.coverage_limited?'No verified games in this search window':'No matching games';
   };

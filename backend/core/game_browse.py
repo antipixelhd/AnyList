@@ -112,6 +112,8 @@ async def prepared_page(db, query, *, limit=24, cursor=None):
     total = 0
     pos = index
     pages_read = 0
+    # Reading page 0 without a cursor already reads the manifest directly.
+    checked_manifest = cursor is None
 
     while len(rows) < limit and pages_read < 4:
         page_offset = (pos // page_size) * page_size
@@ -122,6 +124,17 @@ async def prepared_page(db, query, *, limit=24, cursor=None):
         except Exception:
             return None
         if not doc:
+            if cursor and not checked_manifest:
+                checked_manifest = True
+                try:
+                    manifest = await game_browse_read_model.read_manifest(db, category)
+                except Exception:
+                    manifest = None
+                if manifest and int(manifest.get('count') or 0) > pos and manifest.get('generation') != generation:
+                    generation = manifest.get('generation')
+                    total = int(manifest.get('count') or 0)
+                    meta = manifest
+                    continue
             if cursor and pages_read == 0:
                 raise ProviderError('cursor_expired')
             if pages_read == 0:
@@ -132,6 +145,8 @@ async def prepared_page(db, query, *, limit=24, cursor=None):
             meta = doc
             generation = doc.get('generation') or generation
             total = int(doc.get('count') or 0)
+        else:
+            total = max(total, int(doc.get('count') or 0))
         page_rows = doc.get('rows') or []
         if not page_rows:
             break
@@ -153,10 +168,38 @@ async def prepared_page(db, query, *, limit=24, cursor=None):
             rows.append(candidate)
         pos = page_offset + consumed
         if pos >= total or len(page_rows) < page_size:
+            # Older page documents carry the count from when they were written.
+            # Re-read the manifest once so in-place extensions are visible to
+            # active viewers without breaking their cursor generation.
+            if not checked_manifest and not bool(meta.get('exhausted')):
+                checked_manifest = True
+                try:
+                    manifest = await game_browse_read_model.read_manifest(db, category)
+                except Exception:
+                    manifest = None
+                if manifest and int(manifest.get('count') or 0) > total:
+                    meta = manifest
+                    generation = manifest.get('generation') or generation
+                    total = int(manifest.get('count') or 0)
+                    if pos < total and len(rows) < limit:
+                        continue
             break
 
     if meta is None:
         return None
+    # Refresh manifest metadata when nearing the end so extension decisions use
+    # the current total/exhausted state rather than an older page snapshot.
+    if not checked_manifest and pos + page_size * 10 >= total:
+        try:
+            manifest = await game_browse_read_model.read_manifest(db, category)
+        except Exception:
+            manifest = None
+        if manifest and manifest.get('generation') == generation:
+            meta = manifest
+            total = max(total, int(manifest.get('count') or 0))
+    pages_prepared = int(meta.get('pages_prepared') or 0) or ((total + page_size - 1) // page_size)
+    exhausted = bool(meta.get('exhausted')) or pages_prepared >= game_browse_read_model.MAX_EXTENDED_PAGES
+    can_extend = not exhausted and pages_prepared < game_browse_read_model.MAX_EXTENDED_PAGES
     has_more = pos < total
     return {
         'rows': rows,
@@ -170,10 +213,12 @@ async def prepared_page(db, query, *, limit=24, cursor=None):
         'fetched_at': meta.get('published_at'),
         'prepared': True,
         'prepared_count': total,
+        'prepared_pages': pages_prepared,
+        'prepared_exhausted': exhausted,
         'prepared_position': pos,
-        # Start extending well before the last page. The preparer publishes a
-        # new generation while this request continues using the current one.
-        'prepare_more': has_more and pos + page_size * 15 >= total,
+        'can_extend': can_extend,
+        # Start extending ~10 pages before the edge so viewers never wait.
+        'prepare_more': can_extend and pos + page_size * 10 >= total,
     }
 
 

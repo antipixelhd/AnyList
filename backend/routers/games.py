@@ -1,4 +1,5 @@
 """Catalogue-keyed game tracking. Visibility preferences are presentation only."""
+import asyncio
 from core.api_roles import reader
 from typing import Annotated, Literal
 
@@ -630,9 +631,24 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
                 hide_erotic_games=hide_erotic,status=status,today=today,policy=policy,**options)
             prepared = await game_browse.prepared_page(db, query, limit=limit, cursor=cursor)
             if prepared is not None and (prepared['rows'] or cursor is not None):
-                if prepared.get('prepare_more'):
+                ext_task = None
+                if prepared.get('prepare_more') or (not prepared['has_more'] and prepared.get('can_extend')):
                     from core.game_browse_preparer import schedule_extension
-                    schedule_extension(category, prepared.get('prepared_count', 0))
+                    ext_task = schedule_extension(
+                        category,
+                        prepared.get('prepared_count', 0),
+                        pages_prepared=prepared.get('prepared_pages'),
+                        exhausted=bool(prepared.get('prepared_exhausted')),
+                    )
+                if not prepared['has_more'] and prepared.get('can_extend') and ext_task is not None:
+                    await db.close()
+                    try:
+                        await asyncio.wait_for(asyncio.shield(ext_task), timeout=10.0)
+                    except (asyncio.TimeoutError, Exception):
+                        pass
+                    extended = await game_browse.prepared_page(db, query, limit=limit, cursor=cursor)
+                    if extended is not None and (extended['rows'] or cursor is not None):
+                        prepared = extended
                 result = await game_browse.project(
                     db, viewer_id if approved else None, prepared,
                     check_local_visibility=is_local('igdb'), hide_erotic_games=hide_erotic,

@@ -11,6 +11,7 @@ from core import read_models
 NAMESPACE = 'game_browse_feed'
 SCHEMA_VERSION = 1
 PAGE_SIZE = 48
+MAX_EXTENDED_PAGES = 100
 SECTIONS_IDENTITY = 'sections'
 SECTIONS_PREVIEW_BUFFER = 24
 CATEGORY_ORDER = ('trending', 'most_played', 'sellers', 'newest', 'popular', 'score')
@@ -188,7 +189,9 @@ async def publish_sections(db, sections: dict[str, dict]) -> bool:
 
 
 async def publish(db, category: str, rows: list[dict], *, source: str | None = None,
-                  source_at: int | None = None, partial: bool = False) -> bool:
+                  source_at: int | None = None, partial: bool = False,
+                  next_cursor: str | None = None, pages_prepared: int | None = None,
+                  exhausted: bool | None = None) -> bool:
     if category not in PREPARED_CATEGORIES or not rows:
         return False
     rows = _dedupe_rows(rows)
@@ -200,8 +203,19 @@ async def publish(db, category: str, rows: list[dict], *, source: str | None = N
     previous_generation = previous.get('generation') if previous else None
     stamp = datetime.now(timezone.utc).isoformat()
     generation = uuid.uuid4().hex
-    metadata = {'generation': generation, 'source': source or f'prepared Games {category}', 'source_at': source_at,
-                'published_at': stamp, 'partial': bool(partial), 'count': len(rows)}
+    computed_pages = pages_prepared if pages_prepared is not None else (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE
+    is_exhausted = bool(exhausted) if exhausted is not None else (not next_cursor or computed_pages >= MAX_EXTENDED_PAGES)
+    metadata = {
+        'generation': generation,
+        'source': source or f'prepared Games {category}',
+        'source_at': source_at,
+        'published_at': stamp,
+        'partial': bool(partial),
+        'count': len(rows),
+        'next_cursor': None if is_exhausted else next_cursor,
+        'pages_prepared': min(computed_pages, MAX_EXTENDED_PAGES),
+        'exhausted': is_exhausted,
+    }
     for offset in range(0, len(rows), PAGE_SIZE):
         payload = {'rows': rows[offset:offset + PAGE_SIZE], **metadata}
         if not await read_models.publish(db, document_key(category, page_variant(generation, offset)), expected, payload):
@@ -223,6 +237,101 @@ async def publish(db, category: str, rows: list[dict], *, source: str | None = N
                 'new_pattern': f'g:{generation}:page:%',
                 'old_pattern': f'g:{previous_generation}:page:%' if previous_generation else None})
     return published
+
+
+async def append_pages(
+    db,
+    category: str,
+    generation: str,
+    new_rows: list[dict],
+    *,
+    next_cursor: str | None = None,
+    pages_prepared: int | None = None,
+    exhausted: bool = False,
+    partial: bool = False,
+) -> int:
+    """Append newly fetched rows into an existing generation in-place.
+
+    Active viewers stay on the same immutable generation and seamlessly read
+    past the old end once the manifest count and new page documents are written.
+    """
+    if category not in PREPARED_CATEGORIES:
+        return 0
+    manifest = await read_manifest(db, category)
+    if not manifest or manifest.get('generation') != generation:
+        return 0
+    existing_count = int(manifest.get('count') or 0)
+    if existing_count <= 0:
+        return 0
+
+    # Dedupe incoming rows against already-published pages in this generation.
+    seen_igdb: set[int] = set()
+    seen_canonical: set[int] = set()
+    last_offset = ((existing_count - 1) // PAGE_SIZE) * PAGE_SIZE
+    last_page_rows: list[dict] = []
+    for offset in range(0, existing_count, PAGE_SIZE):
+        page_rows = manifest.get('rows') if offset == 0 and isinstance(manifest.get('rows'), list) else await read_page(db, category, offset, generation)
+        if not isinstance(page_rows, list):
+            return 0
+        if offset == last_offset:
+            last_page_rows = list(page_rows)
+        for row in page_rows:
+            if not isinstance(row, dict):
+                continue
+            igdb_id = row.get('igdb_id')
+            canonical_id = row.get('canonical_id')
+            if igdb_id is not None:
+                seen_igdb.add(igdb_id)
+            if canonical_id is not None:
+                seen_canonical.add(canonical_id)
+
+    added: list[dict] = []
+    for row in new_rows:
+        if not isinstance(row, dict):
+            continue
+        igdb_id = row.get('igdb_id')
+        canonical_id = row.get('canonical_id')
+        if igdb_id in seen_igdb or (canonical_id is not None and canonical_id in seen_canonical):
+            continue
+        if igdb_id is not None:
+            seen_igdb.add(igdb_id)
+        if canonical_id is not None:
+            seen_canonical.add(canonical_id)
+        added.append(row)
+
+    new_total = existing_count + len(added)
+    computed_pages = pages_prepared if pages_prepared is not None else (new_total + PAGE_SIZE - 1) // PAGE_SIZE
+    is_exhausted = bool(exhausted) or not next_cursor or computed_pages >= MAX_EXTENDED_PAGES
+    metadata = {
+        **{k: v for k, v in manifest.items() if k != 'rows'},
+        'count': new_total,
+        'partial': bool(manifest.get('partial')) or bool(partial),
+        'next_cursor': None if is_exhausted else next_cursor,
+        'pages_prepared': min(computed_pages, MAX_EXTENDED_PAGES),
+        'exhausted': is_exhausted,
+    }
+    dependency = _source(category)
+    expected = await read_models.observe_sources(db, (dependency,))
+
+    if added:
+        combined_tail = last_page_rows + added
+        for chunk_idx in range(0, len(combined_tail), PAGE_SIZE):
+            offset = last_offset + chunk_idx
+            chunk = combined_tail[chunk_idx:chunk_idx + PAGE_SIZE]
+            payload = {'rows': chunk, **metadata}
+            if not await read_models.publish(db, document_key(category, page_variant(generation, offset)), expected, payload):
+                return 0
+            if offset == 0:
+                manifest_rows = chunk
+            else:
+                manifest_rows = manifest.get('rows') or []
+    else:
+        manifest_rows = manifest.get('rows') or []
+
+    manifest_payload = {**metadata, 'rows': manifest_rows[:PAGE_SIZE]}
+    if not await read_models.publish(db, document_key(category), expected, manifest_payload):
+        return 0
+    return new_total
 
 
 def due(payload: dict | None, now: float | None = None) -> bool:

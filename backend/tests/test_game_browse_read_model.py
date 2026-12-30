@@ -217,6 +217,96 @@ class GameBrowseReadModelTests(unittest.TestCase):
         result = asyncio.run(service.page(query, limit=1))
         self.assertEqual([row['igdb_id'] for row in result['rows']], [1])
 
+    def test_prepared_page_picks_up_in_place_extension_on_same_generation(self):
+        gen = '1122334455667788' * 2
+        page0_rows = [
+            {'igdb_id': idx, 'canonical_id': 1000 + idx, 'title': f'Game {idx}', 'rating_count': 100, 'mobile_only': False}
+            for idx in range(1, 49)
+        ]
+        page1_rows = [
+            {'igdb_id': idx, 'canonical_id': 1000 + idx, 'title': f'Game {idx}', 'rating_count': 100, 'mobile_only': False}
+            for idx in range(49, 73)
+        ]
+        # Page 0 doc still has the old count (48), while manifest has extended to 72 on the same generation.
+        old_page0_doc = {
+            'generation': gen, 'count': 48, 'rows': page0_rows,
+            'source': 'prepared Games score', 'source_at': None,
+            'published_at': datetime.now(timezone.utc).isoformat(),
+            'partial': True, 'pages_prepared': 1, 'exhausted': False,
+        }
+        extended_page1_doc = {
+            'generation': gen, 'count': 72, 'rows': page1_rows,
+            'source': 'prepared Games score', 'source_at': None,
+            'published_at': datetime.now(timezone.utc).isoformat(),
+            'partial': True, 'pages_prepared': 2, 'exhausted': False,
+        }
+        extended_manifest = {
+            'generation': gen, 'count': 72, 'rows': page0_rows,
+            'source': 'prepared Games score', 'source_at': None,
+            'published_at': datetime.now(timezone.utc).isoformat(),
+            'partial': True, 'pages_prepared': 2, 'exhausted': False,
+        }
+
+        async def fake_read_page_doc(_db, _cat, offset, _gen=None):
+            if offset == 0:
+                return old_page0_doc
+            if offset == 48:
+                return extended_page1_doc
+            return None
+
+        query = {
+            'category': 'score', 'genres': [], 'platforms': [], 'start': None,
+            'end': None, 'q': '', 'min_metacritic': 0, 'min_igdb_score': 0,
+            'timeline': False, 'hide_erotic_games': True,
+        }
+        with patch('core.game_browse_read_model.read_page_document', side_effect=fake_read_page_doc), \
+                patch('core.game_browse_read_model.read_manifest', AsyncMock(return_value=extended_manifest)):
+            first = asyncio.run(prepared_page(object(), query, limit=24))
+            self.assertEqual(len(first['rows']), 24)
+            self.assertTrue(first['has_more'])
+            self.assertTrue(first['prepare_more'])
+            second = asyncio.run(prepared_page(object(), query, limit=24, cursor=first['cursor']))
+            self.assertEqual(len(second['rows']), 24)
+            self.assertTrue(second['has_more'])
+            third = asyncio.run(prepared_page(object(), query, limit=24, cursor=second['cursor']))
+            self.assertEqual(len(third['rows']), 24)
+            self.assertEqual(third['rows'][0]['igdb_id'], 49)
+            self.assertFalse(third['has_more'])
+            self.assertTrue(third['can_extend'])
+
+    def test_schedule_extension_caps_at_100_pages_and_coalesces(self):
+        from core import game_browse_preparer
+
+        async def run():
+            game_browse_preparer._extension_tasks.clear()
+            game_browse_preparer._extension_cooldowns.clear()
+            self.assertEqual(game_browse_preparer.MAX_EXTENDED_PAGES, 100)
+            self.assertIsNone(game_browse_preparer.schedule_extension('score', 4800, pages_prepared=100, exhausted=False))
+            self.assertIsNone(game_browse_preparer.schedule_extension('score', 240, pages_prepared=5, exhausted=True))
+
+            started = asyncio.Event()
+            release = asyncio.Event()
+            calls = []
+
+            async def fake_extend(category, target_pages):
+                calls.append((category, target_pages))
+                started.set()
+                await release.wait()
+                return target_pages * 48
+
+            with patch('core.game_browse_preparer.extend', side_effect=fake_extend):
+                task1 = game_browse_preparer.schedule_extension('score', 240, pages_prepared=5, exhausted=False)
+                self.assertIsNotNone(task1)
+                await started.wait()
+                task2 = game_browse_preparer.schedule_extension('score', 240, pages_prepared=5, exhausted=False)
+                self.assertIs(task1, task2)
+                release.set()
+                await task1
+            # 5 pages < CATEGORY_MAX_PAGES['score'] (20), so it upgrades straight to 20 pages.
+            self.assertEqual(calls, [('score', 20)])
+
+        asyncio.run(run())
+
 
 if __name__ == '__main__':
     unittest.main()
