@@ -82,7 +82,7 @@ export function browseTabHref(tab: BrowseTab, values: URLSearchParams, current?:
   return `${tab==='game'?'/browse/games':'/browse'}${old.size?'?'+old:''}`;
 }
 
-export type ApplyBrowseTabContext = (values: URLSearchParams, moreOpen?: boolean, replaceAll?: boolean) => void;
+export type ApplyBrowseTabContext = (values: URLSearchParams, moreOpen?: boolean) => void;
 
 export function browseTab(url:URL):BrowseTab|undefined {
   const path=url.pathname.replace(/\/$/,'');
@@ -112,18 +112,20 @@ export function createBrowseTabs<T>(load:(tab:BrowseTab,signal:AbortSignal)=>Pro
 }
 
 export const browsePanelActive=(root:HTMLElement)=>root.isConnected&&!root.hidden&&!root.inert&&!root.hasAttribute('data-browse-waiting');
-export function setBrowsePanelUrl(root:HTMLElement,url:string,historyMode:'replace'|'push'='replace'){
+export function pushBrowseUrl(url:string){
+  if(new URL(url,location.href).href===location.href)return;
+  const state=history.state;
+  history.replaceState({...state,scrollX,scrollY},'');
+  history.pushState({...state,scrollX:0,scrollY:0},'',url);
+  window.scrollTo({top:0,left:0,behavior:'instant'});
+}
+
+export function setBrowsePanelUrl(root:HTMLElement,url:string,mode:'replace'|'push'='replace'){
   root.dataset.browseUrl=url;
   root.dispatchEvent(new Event('anylist:browse-url'));
   if(!browsePanelActive(root))return;
-  // Keep the outgoing entry's native scroll position before adding a new
-  // browse state. Astro and the browser already use these coordinates for
-  // traversal, so browse does not need a second scroll cache.
-  if(historyMode==='push'){
-    const state=history.state&&typeof history.state==='object'?history.state:{};
-    history.replaceState({...state,scrollX:window.scrollX,scrollY:window.scrollY},'',location.href);
-    history.pushState({...state,browse:true,scrollX:0,scrollY:0},'',url);
-  }else history.replaceState(history.state,'',url);
+  if(mode==='push')pushBrowseUrl(url);
+  else history.replaceState(history.state,'',url);
 }
 export function browseElement<T extends HTMLElement>(root:HTMLElement,selector:string){
   return (root.querySelector<T>(selector.replace(/#([\w-]+)/g,'[data-browse-id="$1"]'))||root.querySelector<T>(selector))!;

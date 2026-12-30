@@ -112,7 +112,6 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   const readyPosters = new Set<string>();
   let currentPath: string | undefined;
   let refreshingSelect = false;
-  let suppressHistory = false;
   const refreshSelect = (select: HTMLInputElement | HTMLSelectElement) => {
     refreshingSelect = true;
     select.dispatchEvent(new Event('change', {bubbles: true}));
@@ -688,16 +687,10 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         region.setAttribute("aria-busy", "false");
         updateFooter();
         queueMicrotask(() => recheckSentinel?.());
-        const restoreY=Number(root.dataset.browseRestoreY),restoreX=Number(root.dataset.browseRestoreX);
-        if(Number.isFinite(restoreY)){
-          requestAnimationFrame(()=>window.scrollTo(restoreX||0,restoreY));
-          setTimeout(()=>window.scrollTo(restoreX||0,restoreY),120);
-          delete root.dataset.browseRestoreX;delete root.dataset.browseRestoreY;
-        }
       }
     }
   }
-  function changed(event?: Event, historyMode: 'replace'|'push' = suppressHistory || event?.type === 'input' ? 'replace' : 'push') {
+  function changed(event?: Event, historyMode: 'replace'|'push' = event?.type === 'input' ? 'replace' : 'push') {
     if (sort.value === 'upcoming' && field('status').value !== 'upcoming') {
       if (event?.target === field('status')) sort.value = sortAfterBrowseStatus(sort.value, field('status').value);
       else {
@@ -791,7 +784,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   );
   showAll.addEventListener('click', () => {
     resultOverride.set(true);
-    void load(false, 0, false, 'replace');
+    void load();
   }, {signal});
   curated.addEventListener('click', () => {
     resultOverride.set(false);
@@ -938,27 +931,11 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     },
     { once: true },
   );
-  const applyContext = (values: URLSearchParams, moreOpen?: boolean, replaceAll = false) => {
-    const previousSuppressHistory = suppressHistory;
-    suppressHistory = true;
-    try {
+  const applyContext = (values: URLSearchParams, moreOpen?: boolean) => {
     if (moreOpen !== undefined) find<HTMLDetailsElement>('.browse-more').open = moreOpen;
     let changedValues = false;
     const facetSelection = () => [field('region').value,...field('genres').value.split(',').filter(value=>value.startsWith('name:'))].join(',');
     const oldFacets = facetSelection();
-    const names = ['q','genres','start','end','status','provider','region','min_score','view','type','cinema','sort'];
-    const incoming = new Set(values.keys());
-    for (const name of replaceAll ? names : []) {
-      if (incoming.has(name)) continue;
-      const control = field(name);
-      if (!control) continue;
-      const next = name === 'view' ? 'grid' : name === 'min_score' ? '0' : name === 'sort' ? 'all' : '';
-      if (control.value !== next) {
-        control.value = next;
-        if (control instanceof HTMLSelectElement) refreshSelect(control);
-        changedValues = true;
-      }
-    }
     for (const [name, value] of values) {
       const control = field(name);
       if (!control) continue;
@@ -984,10 +961,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     find('#browse-genres-value').textContent = genreSelectionLabel(field('genres').value, facets.genres);
     searchClear.hidden = !field('q').value;
     if (oldFacets !== facetSelection() && !categoryMode(params())) void loadFacets();
-    void load(false, 0, false, 'replace');
-    } finally {
-      suppressHistory = previousSuppressHistory;
-    }
+    void load();
   };
   return {applyContext, capture(target:HTMLElement) {
     const values=params();values.set('page','1');
