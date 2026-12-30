@@ -55,6 +55,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   let writeVersion=0,generation=0,request:AbortController|undefined;
   let loading=false,presentedCategories=initial.categories,paintedTimeline=initialValues.get('view')==='timeline';
   let payload=initial.payload as Payload,activeValues=initialValues.toString(),retryAppend=false,syncing=false;
+  let suppressHistory=false;
   const values=()=>{
     const result=new URLSearchParams();
     for(const key of ['q','sort','genres','platforms','start','end','min_metacritic','min_igdb_score','view','status','unfiltered']){const value=field(key).value.trim();if(value)result.set(key,value);}
@@ -403,7 +404,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       find('[data-browse-retry]').textContent=cause instanceof BrowseReadError&&cause.status===409?'Refresh results':'Try again';
     }finally{if(!signal.aborted&&epoch===generation){loading=false;region.setAttribute('aria-busy','false');footer();queueMicrotask(()=>recheckSentinel?.());}}
   }
-  function changed(delay=0,historyMode:'replace'|'push'='push'){void load(false,delay,false,historyMode);}
+  function changed(delay=0,historyMode:'replace'|'push'=suppressHistory?'replace':'push'){void load(false,delay,false,historyMode);}
   function reset(){
     deviceSearch.value='';deviceLimit=40;picker.open=false;deviceList.replaceChildren();
     for(const key of ['q','genres','platforms','start','end','status','unfiltered'])field(key).value='';field('sort').value='all';field('min_metacritic').value='0';field('min_igdb_score').value='0';field('view').value='grid';
@@ -478,6 +479,9 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   if(initial.categories&&!initial.restored){request=new AbortController();void loadShelves(generation,request.signal);}
   else if(initial.pending||payload.verification_pending)void load(false);
   const applyContext = (values: URLSearchParams, _moreOpen?: boolean, replaceAll = false) => {
+    const previousSuppressHistory=suppressHistory;
+    suppressHistory=true;
+    try {
     const q = values.get('q') || '', view = values.get('view')==='timeline' ? 'timeline' : 'grid';
     const nextStatus = gameBrowseStatus(values.get('status'), view === 'timeline');
     const nextSort = values.get('sort') || 'all';
@@ -498,6 +502,9 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     }
     if (q) field('unfiltered').value='';
     changed(0,'replace');
+    } finally {
+      suppressHistory=previousSuppressHistory;
+    }
   };
   return {applyContext,capture(target:HTMLElement){
     const loadedShelves=[...shelves.values()];

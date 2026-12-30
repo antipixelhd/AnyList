@@ -3,7 +3,14 @@ import fs from 'node:fs/promises';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function connectToCdp(cdpFile) {
-  const endpoint = (await fs.readFile(cdpFile, 'utf8')).trim().replace(/^\uFEFF/, '');
+  // PowerShell's `>` redirection writes UTF-16LE by default. The documented
+  // Windows setup uses that redirection for the CDP endpoint file, so accept
+  // both encodings before handing the value to WebSocket.
+  const raw = await fs.readFile(cdpFile);
+  const text = raw.length >= 2 && raw[0] === 0xff && raw[1] === 0xfe
+    ? raw.toString('utf16le')
+    : raw.toString('utf8');
+  const endpoint = text.trim().replace(/^\uFEFF/, '');
   if (!endpoint) throw new Error(`CDP endpoint file is empty: ${cdpFile}`);
   const socket = new WebSocket(endpoint);
   await new Promise((resolve, reject) => {

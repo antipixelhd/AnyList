@@ -112,6 +112,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   const readyPosters = new Set<string>();
   let currentPath: string | undefined;
   let refreshingSelect = false;
+  let suppressHistory = false;
   const refreshSelect = (select: HTMLInputElement | HTMLSelectElement) => {
     refreshingSelect = true;
     select.dispatchEvent(new Event('change', {bubbles: true}));
@@ -690,7 +691,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       }
     }
   }
-  function changed(event?: Event, historyMode: 'replace'|'push' = event?.type === 'input' ? 'replace' : 'push') {
+  function changed(event?: Event, historyMode: 'replace'|'push' = suppressHistory || event?.type === 'input' ? 'replace' : 'push') {
     if (sort.value === 'upcoming' && field('status').value !== 'upcoming') {
       if (event?.target === field('status')) sort.value = sortAfterBrowseStatus(sort.value, field('status').value);
       else {
@@ -932,6 +933,9 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     { once: true },
   );
   const applyContext = (values: URLSearchParams, moreOpen?: boolean, replaceAll = false) => {
+    const previousSuppressHistory = suppressHistory;
+    suppressHistory = true;
+    try {
     if (moreOpen !== undefined) find<HTMLDetailsElement>('.browse-more').open = moreOpen;
     let changedValues = false;
     const facetSelection = () => [field('region').value,...field('genres').value.split(',').filter(value=>value.startsWith('name:'))].join(',');
@@ -974,7 +978,10 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     find('#browse-genres-value').textContent = genreSelectionLabel(field('genres').value, facets.genres);
     searchClear.hidden = !field('q').value;
     if (oldFacets !== facetSelection() && !categoryMode(params())) void loadFacets();
-    void load();
+    void load(false, 0, false, 'replace');
+    } finally {
+      suppressHistory = previousSuppressHistory;
+    }
   };
   return {applyContext, capture(target:HTMLElement) {
     const values=params();values.set('page','1');
