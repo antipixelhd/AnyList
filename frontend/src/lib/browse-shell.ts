@@ -86,6 +86,15 @@ async function setup(){
     root.querySelector('[data-browse-tab-slot]')!.append(nav);
     updateNav(tab);focus?.focus({preventScroll:true});
   }
+  function markHistoryScroll(root:HTMLElement){
+    const state=history.state;
+    if(!Number.isFinite(state?.scrollY))return;
+    root.dataset.browseRestoreX=String(state.scrollX||0);
+    root.dataset.browseRestoreY=String(state.scrollY||0);
+    const restore=()=>window.scrollTo(Number(root.dataset.browseRestoreX)||0,Number(root.dataset.browseRestoreY)||0);
+    requestAnimationFrame(restore);
+    setTimeout(restore,180);
+  }
   function warmImages(root:HTMLElement,panelSignal:AbortSignal){
     const warmed=new Set<HTMLImageElement>();
     let observer:MutationObserver|undefined;
@@ -178,7 +187,7 @@ async function setup(){
       document.dispatchEvent(new Event('anylist:browse-category-visited'));
       loading?.remove();loading=undefined;
       if(pushHistory) window.scrollTo(0,0);
-      else if(Number.isFinite(history.state?.scrollY)) requestAnimationFrame(()=>window.scrollTo(history.state.scrollX||0,history.state.scrollY));
+      else markHistoryScroll(root);
       posterMotion.get(root)?.replayVisible();
       root.dispatchEvent(new Event('anylist:browse-active'));
     };
@@ -208,8 +217,8 @@ async function setup(){
     if(tab!==wanted){select(tab,false,url);return;}
     const root=tabs.peek(tab);
     if(!root)return;
+    markHistoryScroll(root);
     applyContext.get(root)?.(url.searchParams,undefined,true);
-    if(Number.isFinite(history.state?.scrollY)) requestAnimationFrame(()=>window.scrollTo(history.state.scrollX||0,history.state.scrollY));
   },{signal});
   bindPredictionIntent(nav,signal,link=>{
     const tab=link.dataset.browseType as BrowseTab;

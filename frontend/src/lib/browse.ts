@@ -688,6 +688,12 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
         region.setAttribute("aria-busy", "false");
         updateFooter();
         queueMicrotask(() => recheckSentinel?.());
+        const restoreY=Number(root.dataset.browseRestoreY),restoreX=Number(root.dataset.browseRestoreX);
+        if(Number.isFinite(restoreY)){
+          requestAnimationFrame(()=>window.scrollTo(restoreX||0,restoreY));
+          setTimeout(()=>window.scrollTo(restoreX||0,restoreY),120);
+          delete root.dataset.browseRestoreX;delete root.dataset.browseRestoreY;
+        }
       }
     }
   }

@@ -402,7 +402,10 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       error.querySelector('span')!.textContent=cause instanceof Error?cause.message:'Unable to load games. Try again.';error.hidden=false;
       if(cause instanceof BrowseReadError&&cause.status===409)retryAppend=false;
       find('[data-browse-retry]').textContent=cause instanceof BrowseReadError&&cause.status===409?'Refresh results':'Try again';
-    }finally{if(!signal.aborted&&epoch===generation){loading=false;region.setAttribute('aria-busy','false');footer();queueMicrotask(()=>recheckSentinel?.());}}
+    }finally{if(!signal.aborted&&epoch===generation){loading=false;region.setAttribute('aria-busy','false');footer();queueMicrotask(()=>recheckSentinel?.());
+      const restoreY=Number(root.dataset.browseRestoreY),restoreX=Number(root.dataset.browseRestoreX);
+      if(Number.isFinite(restoreY)){requestAnimationFrame(()=>window.scrollTo(restoreX||0,restoreY));setTimeout(()=>window.scrollTo(restoreX||0,restoreY),120);delete root.dataset.browseRestoreX;delete root.dataset.browseRestoreY;}
+    }}
   }
   function changed(delay=0,historyMode:'replace'|'push'=suppressHistory?'replace':'push'){void load(false,delay,false,historyMode);}
   function reset(){
