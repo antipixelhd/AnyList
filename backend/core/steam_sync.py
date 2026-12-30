@@ -37,9 +37,13 @@ def progress_pending(game):
 
 
 def imported_progress_games(state, apps):
-    return [{'app_id': app, 'playtime_minutes': checkpoint['observed_playtime_minutes'],
+    # Older imported checkpoints only persisted the high-water
+    # ``playtime_minutes`` field. Keep those apps in the server-owned
+    # achievement worker so selecting an import never disables future reads.
+    return [{'app_id': app, 'playtime_minutes': checkpoint.get('observed_playtime_minutes', checkpoint.get('playtime_minutes')),
              'last_played': checkpoint.get('last_played')}
-            for app in apps if (checkpoint := state.checkpoints.get(app)) and 'observed_playtime_minutes' in checkpoint]
+            for app in apps if (checkpoint := state.checkpoints.get(app))
+            and checkpoint.get('observed_playtime_minutes', checkpoint.get('playtime_minutes')) is not None]
 
 
 async def background_details(factory, user_id, connection_id, job_id):
@@ -178,7 +182,9 @@ async def apply_games(db, state, library, selected, *, initial=False, add_apps=N
     from core import steam_targets
     from core.game_metadata import native_id
     from core.game_release_bundles import original_ids as release_original_ids
-    by_app = {row['app_id']: row for row in library}
+    from core.steam_companions import is_excluded
+    by_app = {row['app_id']: row for row in library if not is_excluded(row['app_id'])}
+    selected = [app for app in selected if not is_excluded(app)]
     additions = set(add_apps or ())
     today = datetime.now(ZoneInfo(state.timezone or 'UTC')).date()
     await catalogue.write_lock(db)
@@ -435,6 +441,9 @@ async def _sync(factory, user_id, job_id, connection_id):
             await db.commit()
             return
         native, generation = state.steam_id, state.generation
+        from core.steam_companions import reconcile_state
+        await reconcile_state(db, state)
+        await db.commit()
         selected, checkpoints, known = list(state.selection), dict(state.checkpoints), set(state.known_apps)
         active_works = set(await db.scalars(select(GameEntry.work_id).where(GameEntry.user_id == user_id,
             GameEntry.work_id.in_([value['work_id'] for value in checkpoints.values() if value.get('work_id')]))))
@@ -449,7 +458,8 @@ async def _sync(factory, user_id, job_id, connection_id):
                 await db.commit()
             return
         source = SteamSource(factory)
-        library = await source.library(native, include_appinfo=bool(auto_add or wishlist_enabled or not known))
+        from core.steam_companions import fold_library, is_excluded
+        library = fold_library(await source.library(native, include_appinfo=bool(auto_add or wishlist_enabled or not known)))
         wishlist, wishlist_error = None, None
         if wishlist_enabled:
             try:
@@ -537,8 +547,8 @@ async def _sync(factory, user_id, job_id, connection_id):
             wishlist_result = await apply_wishlist(db, state, wishlist, library) if wishlist is not None else {}
             # Failed admissions remain new on the next sync. Previously declined
             # or deleted apps stay in known and cannot be resurrected.
-            state.known_apps = sorted(known | ({row['app_id'] for row in library} - additions)
-                | {app for app in additions if app in state.checkpoints})
+            state.known_apps = sorted((known | ({row['app_id'] for row in library} - additions)
+                | {app for app in additions if app in state.checkpoints}) - {app for app in state.known_apps if is_excluded(app)})
             state.selection = list(dict.fromkeys([*selected, *sorted(app for app in additions if app in state.checkpoints)]))
             job = await running_job(db, job_id)
             job.status, job.current_step = SyncStatus.completed, 'Steam up to date'

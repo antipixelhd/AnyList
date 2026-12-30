@@ -42,6 +42,8 @@ async def classify(factory, games, *, source=None):
                     'payload': statement.excluded.payload, 'fetched_at': stamp,
                     'expires_at': statement.excluded.expires_at, 'next_attempt_at': None}))
                 await db.commit()
-    excluded = [{'app_id': game['app_id'], 'steam_app_type': 'software'} for game in games if game['app_id'] in apps]
+    from core.steam_companions import is_excluded
+    excluded = [{'app_id': game['app_id'], 'steam_app_type': 'software'} for game in games
+                if game['app_id'] in apps or is_excluded(game['app_id'])]
     if excluded:
         await steam_cache.save_public(factory, excluded)
