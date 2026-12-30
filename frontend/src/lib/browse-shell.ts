@@ -2,7 +2,7 @@ import {preparePanelStyles} from './panel-readiness';
 import {initializeBrowse} from './browse';
 import {initializeScrollMotion} from './scroll-motion';
 import {bindPredictionIntent,predictionAllowed,predictionManifest} from './predictive-loading';
-import {pushBrowseUrl,browseTab,browseTabHref,createBrowseTabContext,createBrowseTabs,scopeBrowseIds,type ApplyBrowseTabContext,type BrowseTab} from './browse-tabs';
+import {consumeBrowseInteractionPosition,pushBrowseUrl,browseTab,browseTabHref,createBrowseTabContext,createBrowseTabs,scopeBrowseIds,type ApplyBrowseTabContext,type BrowseTab} from './browse-tabs';
 import {copyReturnForm,returnViewFreshness,type CaptureReturnView} from './return-view-cache';
 import {resetSavedBrowseFilterPositions} from './browse-mobile-filters';
 
@@ -188,7 +188,7 @@ async function setup(){
 
   function select(tab:BrowseTab,pushHistory=true,historyUrl?:URL){
     if(tab===wanted)return;
-    const outgoingPosition={x:scrollX,y:scrollY};
+    const outgoingPosition=consumeBrowseInteractionPosition()??{x:scrollX,y:scrollY};
     capture();
     wanted=tab;
     document.dispatchEvent(new Event('anylist:browse-tab-changed'));

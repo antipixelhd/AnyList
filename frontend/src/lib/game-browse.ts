@@ -1,4 +1,4 @@
-import {browseElement,browsePanelActive,setBrowsePanelUrl} from './browse-tabs';
+import {browseElement,browsePanelActive,consumeBrowseInteractionPosition,setBrowsePanelUrl} from './browse-tabs';
 import {editorStore,type EditorTitle} from './editor-store';
 import {bindBrowseCardActions,bindBrowseCardTouch,paintBrowseCardState,restoreBrowseItemState,type BrowseItem} from './browse-card-actions';
 import {browseCardKey,browseCardHref} from './browse-card-data';
@@ -324,7 +324,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   let recheckSentinel: (() => void) | undefined;
   let automaticPages = 0;
   async function load(append=false,delay=0,typing=false,historyMode:'replace'|'push'='replace'){
-    const outgoingPosition={x:scrollX,y:scrollY};
+    const outgoingPosition=consumeBrowseInteractionPosition()??{x:scrollX,y:scrollY};
     if(signal.aborted||append&&(loading||presentedCategories||!payload.has_more))return;
     if(!append)automaticPages=0;
     const config=updateControls(),current=config.current,path=gameBrowseRequest(current,24,append?payload.cursor:null);

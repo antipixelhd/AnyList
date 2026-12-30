@@ -1,4 +1,4 @@
-import {browseElement,browsePanelActive,setBrowsePanelUrl,sortAfterBrowseStatus} from './browse-tabs';
+import {browseElement,browsePanelActive,consumeBrowseInteractionPosition,setBrowsePanelUrl,sortAfterBrowseStatus} from './browse-tabs';
 import { bindBrowseCardActions, bindBrowseCardTouch, paintBrowseCardState, restoreBrowseItemState, type BrowseItem } from './browse-card-actions';
 import { formatDate } from './date-time';
 import { wireSearchWordCapitalization } from './search-word-capitalization';
@@ -437,7 +437,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       !error.hidden;
   };
   async function load(append = false, debounce = 0, typing = false, historyMode: 'replace'|'push' = 'replace') {
-    const outgoingPosition={x:scrollX,y:scrollY};
+    const outgoingPosition=consumeBrowseInteractionPosition()??{x:scrollX,y:scrollY};
     if (
       signal.aborted ||
       (append &&
