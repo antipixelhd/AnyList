@@ -18,6 +18,8 @@ import {gameBrowseValues,gameBrowseIsCategories,gameBrowseHasFilters,gameBrowseC
 import {createBrowseFacetLoader} from './browse-facet-loading';
 import {writeReturnSeed} from './return-view-cache';
 
+const MAX_AUTOMATIC_PAGES = 8;
+
 type Payload=GameVerificationPage&{results:BrowseItem[];has_more:boolean;cursor?:string|null;source?:string;source_at?:number|null;fetched_at?:string|null;partial?:boolean;stale?:boolean;coverage_limited?:boolean};
 type Shelf={key:string;title:string;payload:Payload|null};
 class BrowseReadError extends Error {status:number;constructor(message:string,status:number){super(message);this.status=status;}}
@@ -319,8 +321,11 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     await Promise.all([0,1].map(async()=>{while(queue.length&&!requestSignal.aborted&&!signal.aborted&&epoch===generation)await shelfLoad(queue.shift()!,epoch,requestSignal);}));
   }
   const demand=createBrowsePaginationDemand(scrollY);
+  let recheckSentinel: (() => void) | undefined;
+  let automaticPages = 0;
   async function load(append=false,delay=0,typing=false){
     if(signal.aborted||append&&(loading||presentedCategories||!payload.has_more))return;
+    if(!append)automaticPages=0;
     const config=updateControls(),current=config.current,path=gameBrowseRequest(current,24,append?payload.cursor:null);
     const cached=!!cache.get(path);
     const cachedSearch=typing&&current.has('q')&&cached;
@@ -396,7 +401,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       error.querySelector('span')!.textContent=cause instanceof Error?cause.message:'Unable to load games. Try again.';error.hidden=false;
       if(cause instanceof BrowseReadError&&cause.status===409)retryAppend=false;
       find('[data-browse-retry]').textContent=cause instanceof BrowseReadError&&cause.status===409?'Refresh results':'Try again';
-    }finally{if(!signal.aborted&&epoch===generation){loading=false;region.setAttribute('aria-busy','false');footer();}}
+    }finally{if(!signal.aborted&&epoch===generation){loading=false;region.setAttribute('aria-busy','false');footer();queueMicrotask(()=>recheckSentinel?.());}}
   }
   function changed(delay=0){void load(false,delay);}
   function reset(){
@@ -440,10 +445,20 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     else field(key).value=key==='min_metacritic'?'0':'';
     paintRanges();changed();
   },{signal});
-  more.addEventListener('click',()=>void load(true),{signal});find('[data-browse-retry]').addEventListener('click',()=>void load(retryAppend),{signal});
+  more.addEventListener('click',()=>{automaticPages=0;void load(true);},{signal});find('[data-browse-retry]').addEventListener('click',()=>{automaticPages=0;void load(retryAppend);},{signal});
   let near=false,frame=0;
-  const observer=new IntersectionObserver(entries=>{near=entries.some(entry=>entry.isIntersecting);},{rootMargin:'400px'});observer.observe(find('[data-browse-sentinel]'));
-  window.addEventListener('scroll',()=>{if(!browsePanelActive(root))return;demand.advance(scrollY,!loading&&!presentedCategories);if(frame)return;frame=requestAnimationFrame(()=>{frame=0;if(browsePanelActive(root)&&near&&!loading&&!presentedCategories&&payload.has_more&&demand.consume())void load(true);});},{passive:true,signal});
+  // Keep the observer as the source of truth, and explicitly re-check after a
+  // page appends. IntersectionObserver does not emit another entry when the
+  // sentinel remains inside the root margin after the DOM grows.
+  const autoLoadMore=(force=false)=>{
+    if(!near||!browsePanelActive(root)||signal.aborted||loading||presentedCategories||!payload.has_more||!error.hidden)return;
+    if(force){if(automaticPages>=MAX_AUTOMATIC_PAGES)return;}else if(!demand.consume())return;
+    automaticPages+=1;void load(true);
+  };
+  recheckSentinel=()=>autoLoadMore(true);
+  const observer=new IntersectionObserver(entries=>{near=entries.some(entry=>entry.isIntersecting);autoLoadMore(true);},{rootMargin:'400px'});
+  observer.observe(find('[data-browse-sentinel]'));
+  window.addEventListener('scroll',()=>{if(!browsePanelActive(root))return;const down=scrollY>predictionScrollY;predictionScrollY=scrollY;if(down)automaticPages=0;demand.advance(scrollY,!loading&&!presentedCategories);if(frame)return;frame=requestAnimationFrame(()=>{frame=0;if(browsePanelActive(root)&&near&&!loading&&!presentedCategories&&payload.has_more)autoLoadMore();});},{passive:true,signal});
   document.addEventListener('anylist:cache-invalidated',()=>cache.clear(),{signal});
   document.addEventListener('anylist:before-snapshot',()=>{
     const snapshot=gameBrowseSnapshot({loading,failed:!error.hidden,activeValues,categories:presentedCategories,values:values().toString(),sections:[...shelves.values()],payload,

@@ -315,7 +315,10 @@ async def filters(sources, *, category, genres='', platforms='', start=None, end
     query = {'category':category,'genres':chosen_genres,'platforms':sorted(identifiers),
         'start':start,'end':end,'q':q.strip(),'min_metacritic':min_metacritic,
         'min_igdb_score':min_igdb_score,'timeline':timeline,'hide_erotic_games':hide_erotic_games}
-    if status or timeline:
+    # Newest is a released feed even when the caller uses the default grid
+    # URL without an explicit status.  The provider/local SQL path already
+    # applies this cutoff, so keep prepared read-model pages equivalent.
+    if status or timeline or category == 'newest':
         today = today or date.today().isoformat()
         if status == 'upcoming':
             query.update(start=max(start or today, today), ascending=True)
