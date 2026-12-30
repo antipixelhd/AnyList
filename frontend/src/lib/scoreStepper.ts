@@ -6,13 +6,24 @@ export function nextStepperValue(value: number, direction: 1 | -1, increment: nu
 
 const bindings = new WeakMap<HTMLInputElement, AbortController>();
 
+/** Normalize a manually entered score, accepting either decimal separator. */
+export function normalizeScoreInput(raw: string): string | null {
+  const value = raw.trim().replace(',', '.');
+  if (value === '') return '';
+  if (!/^\d{1,2}(?:\.\d?)?$/.test(value)) return null;
+  if (value.endsWith('.')) return value;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > 10) return null;
+  return value;
+}
+
 /** Apply the live field maximum before native validity checks or draft updates. */
 export function capNumberInput(input: HTMLInputElement): void {
   if (input.disabled || input.readOnly || input.max === '') return;
   if (input.valueAsNumber > Number(input.max)) input.value = input.max;
 }
 
-/** Typed scores use tenths; their controls move by halves. Counts use their own step. */
+/** Score controls use the input's tenth-point step. Counts use their own step. */
 export function setupScoreSteppers(root: ParentNode, signal?: AbortSignal): void {
   root.querySelectorAll<HTMLElement>('[data-score-stepper], [data-number-stepper]').forEach(stepper => {
     const input = stepper.querySelector<HTMLInputElement>('input[type="number"]');
@@ -22,13 +33,20 @@ export function setupScoreSteppers(root: ParentNode, signal?: AbortSignal): void
     bindings.set(input, controller);
     signal?.addEventListener('abort', () => controller.abort(), {once:true, signal:controller.signal});
 
-    const capValue = () => capNumberInput(input);
+    let lastValidScore = input.value;
+    const capValue = () => {
+      if (stepper.hasAttribute('data-score-stepper')) {
+        const normalized = normalizeScoreInput(input.value);
+        if (normalized === null) input.value = lastValidScore;
+        else { input.value = normalized; lastValidScore = normalized; }
+      } else capNumberInput(input);
+    };
     input.addEventListener('input', capValue, {signal:controller.signal});
     input.addEventListener('change', capValue, {signal:controller.signal});
 
     const step = (direction: 1 | -1) => {
       if (input.disabled || input.readOnly) return;
-      const increment = stepper.hasAttribute('data-score-stepper') ? .5 : Number(input.step) || 1;
+      const increment = stepper.hasAttribute('data-score-stepper') ? (Number(input.step) || .1) : Number(input.step) || 1;
       const min = input.min === '' ? 0 : Number(input.min);
       const max = input.max === '' ? Infinity : Number(input.max);
       const offset = Number(stepper.dataset.stepIncrement);

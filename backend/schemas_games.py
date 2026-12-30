@@ -29,7 +29,7 @@ class ChildPatch(BaseModel):
     @classmethod
     def score_increment(cls, value):
         from core.tracking_rules import normalize_score
-        return normalize_score(value)
+        return normalize_score(value, 0.1)
 
 
 class GamePatch(ChildPatch):

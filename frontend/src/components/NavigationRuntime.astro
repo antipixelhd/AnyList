@@ -24,6 +24,7 @@
   import {settleNavigationContent,settleProfileTab,cancelLoadingReveals} from '../lib/loading-reveal';
   import {browseReturnTarget,isReturnViewTrackingWrite,returnViews,returnViewKey,returnViewIdentity,type CaptureReturnView} from '../lib/return-view-cache';
   import {clearProfileSessionCache} from '../lib/profile-session-cache';
+  import {shouldAlignListLanding} from '../lib/navigation-scroll';
   import {createEtagFetch, type EtagFetchController} from '../lib/etag-fetch';
   wirePasswordToggles();
 
@@ -50,6 +51,7 @@
   declare global {
     interface Window {
       __anyListNavigation?: NavigationState;
+      __anyListListLandingNavigation?: boolean;
       anyListToast?: (message: string) => void;
     }
   }
@@ -450,7 +452,13 @@
       const abort = () => { clear(); finishProgress(); };
       clearNavigationFeedback=clear;
       event.signal.addEventListener('abort',abort,{once:true});
-      state.alignListLanding = event.navigationType !== 'traverse';
+      // List-tab alignment is for a newly pushed visit. Astro owns the saved
+      // position for traversal, while the browser owns hard-reload restore.
+      state.alignListLanding = shouldAlignListLanding(event.navigationType, event.to.pathname !== event.from.pathname, event.to.hash);
+      // The initial document uses the head initializer. Any Astro navigation
+      // is handled by the after-swap path below, so it must not be aligned a
+      // second time on page-load.
+      window.__anyListListLandingNavigation = false;
       const key = keyFor(event.to);
       state.predictionNavigation=undefined;
       if(!event.formData&&event.navigationType!=='traverse'&&event.to.origin===location.origin&&prepareDiscoveryNavigation(event)){
@@ -552,6 +560,7 @@
     },{capture:true});
     document.addEventListener('astro:after-swap', () => {
       const listLanding=state.alignListLanding&&document.body.hasAttribute('data-list-landing');
+      state.alignListLanding = false;
       const tabs=(listLanding||profileTabPosition)&&document.querySelector<HTMLElement>('.profile-tabs');
       if(tabs){
         if(profileTabPosition)tabs.scrollLeft=profileTabPosition.left;
@@ -603,6 +612,12 @@
     };
     document.addEventListener('astro:before-preparation', cancelScheduledRemember);
     document.addEventListener('astro:page-load', () => {
+      const alignInitialList = window.__anyListListLandingNavigation;
+      window.__anyListListLandingNavigation = false;
+      if (alignInitialList && document.body.hasAttribute('data-list-landing')) {
+        const tabs = document.querySelector<HTMLElement>('.profile-tabs');
+        if (tabs) window.scrollTo(0, window.scrollY + tabs.getBoundingClientRect().top);
+      }
       finishProgress();
       state.predictionBudget=0;state.predictionNavigation=undefined;
       state.gameIntent?.reset();
