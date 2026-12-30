@@ -424,6 +424,7 @@
     bottom:max(20px,env(safe-area-inset-bottom));
     background:var(--alert,#e85d7d);
     color:#fff;
+    font-weight:700;
     font-size:25px
   }
   .mobile-compare-cancel:focus-visible {
