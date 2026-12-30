@@ -32,7 +32,7 @@ export function initializeFavorites(root:HTMLElement, signal:AbortSignal) {
     link.href = trackedWorkHref(item);
     link.title = item.title;
     link.setAttribute('aria-label', item.title);
-    const image = responsiveArtwork(item.poster, {size:'w342',sizes:'(max-width:650px) 30vw, 150px',route:'direct'});
+    const image = responsiveArtwork(item.poster, {size:'w342',sizes:'(max-width:650px) 30vw, min(30vw, 342px)',route:'direct'});
     if (image) {
       const poster = document.createElement('img');
       poster.alt = '';
