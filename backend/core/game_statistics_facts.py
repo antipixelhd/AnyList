@@ -133,7 +133,7 @@ def build_statistics(facts,credits):
             and seconds>=lower*3600 and (upper is None or seconds<upper*3600)]
         hours.append({**metric(str(lower),'<1h' if lower==0 else f'{lower}h+',rows),
             'lower_seconds':lower*3600,'upper_seconds':upper*3600 if upper is not None else None})
-    scores=[{**metric(str(half/2),str(half/2),[row for row in played if row.get('score') is not None and math.ceil(row['score']*2)==half])} for half in range(1,21)]
+    scores=[{**metric(str(step/10),str(step/10),[row for row in played if row.get('score') is not None and math.ceil(row['score']*10)==step])} for step in range(1,101)]
     score_values=[row['score'] for row in played if row.get('score') is not None]
     replays=[row['replay_count'] for row in played if nonnegative(row.get('replay_count')) is not None]
     overview={'domain':'game','totals':{'listed_games':len(facts),'played_games':len(played),'completed_games':len(completed),

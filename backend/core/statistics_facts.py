@@ -376,11 +376,11 @@ def aggregate_scope(facts, coverage, scope):
     score_groups = defaultdict(list)
     for title in watched:
         if title['score'] is not None:
-            # Nearest half-point; midpoint ties go up, rather than Python's
-            # round-to-even. Keep the original score for every aggregate.
-            bucket = min(20, max(1, int(project_score(title['score'], .5) * 2)))
+            # Keep tenth-point scores in their exact histogram bucket. Midpoint
+            # handling remains explicit through project_score's decimal math.
+            bucket = min(100, max(1, int(project_score(title['score'], .1) * 10)))
             score_groups[bucket].append(title)
-    score_bins = [grouped(score_groups[i], f'{i / 2:g}') for i in range(1, 21)]
+    score_bins = [grouped(score_groups[i], f'{i / 10:g}') for i in range(1, 101)]
     episode_bins = defaultdict(list)
     for title in watched:
         if title["kind"] != "series":

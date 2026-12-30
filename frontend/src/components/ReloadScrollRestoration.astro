@@ -1,4 +1,11 @@
 <script is:inline>
+  // The profile list initializer uses this value on the first document and
+  // after Astro swaps. Keep it stable until the next navigation event so a
+  // reload or history traversal cannot be mistaken for a new list visit.
+  if (typeof window.__anyListListLandingNavigation === 'undefined') {
+    const navigation = performance.getEntriesByType('navigation')[0];
+    window.__anyListListLandingNavigation = navigation?.type === 'navigate' && !history.state;
+  }
   // Astro leaves restoration manual between visits. Let the browser restore a
   // hard reload before deferred scripts run, rather than painting the top first.
   if (performance.getEntriesByType('navigation')[0]?.type === 'reload' && 'scrollRestoration' in history) {
@@ -6,7 +13,8 @@
     try {
       const saved = JSON.parse(sessionStorage.getItem('anylist:reload-scroll') || 'null');
       sessionStorage.removeItem('anylist:reload-scroll');
-      if (saved?.url === location.href && typeof history.state?.index === 'number' && saved.index === history.state.index &&
+      if (saved?.url === location.href &&
+          (saved.index === null || (typeof history.state?.index === 'number' && saved.index === history.state.index)) &&
           Number.isFinite(saved.x) && saved.x >= 0 && Number.isFinite(saved.y) && saved.y >= 0) {
         history.replaceState({ ...history.state, scrollX: saved.x, scrollY: saved.y }, '');
         // Native restoration runs before async browse/detail hydration. Repeat
@@ -35,7 +43,7 @@
     const idle = () => { navigating = false; restoration('auto'); };
     const prepare = () => { navigating = true; restoration('manual'); };
     document.addEventListener('astro:page-load', idle);
-    window.addEventListener('pageshow', idle);
+    window.addEventListener('pageshow', event => { if (!event.persisted) idle(); });
     document.addEventListener('astro:before-preparation', prepare);
     window.addEventListener('popstate', prepare, { capture: true });
     // ClientRouter saves its history coordinates on scrollend and sets manual
@@ -46,13 +54,12 @@
     }, 0), { passive: true });
     window.addEventListener('pagehide', () => {
       const state = history.state;
-      if (typeof state?.index === 'number') {
-        try {
-          sessionStorage.setItem('anylist:reload-scroll', JSON.stringify({
-            url: location.href, index: state.index, x: window.scrollX, y: window.scrollY,
-          }));
-        } catch {}
-      }
+      try {
+        sessionStorage.setItem('anylist:reload-scroll', JSON.stringify({
+          url: location.href, index: typeof state?.index === 'number' ? state.index : null,
+          x: window.scrollX, y: window.scrollY,
+        }));
+      } catch {}
     });
   }
 </script>

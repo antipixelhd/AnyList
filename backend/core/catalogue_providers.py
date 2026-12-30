@@ -360,7 +360,7 @@ IGDB_FIELDS = (
     )
     + ',remakes.parent_game.id,remasters.parent_game.id,expanded_games.parent_game.id'
     + ',ports.platforms.name,ports.platforms.platform_family.name,websites.url,'
-      'bundles.name,bundles.game_type.type,bundles.themes,bundles.external_games.uid,bundles.external_games.url,'
+      'bundles.id,bundles.name,bundles.game_type.type,bundles.themes,bundles.external_games.uid,bundles.external_games.url,'
       'bundles.external_games.external_game_source.name'
 )
 IGDB_ARTWORK_FIELDS = ('cover', 'artworks', 'screenshots')
@@ -638,7 +638,7 @@ class CatalogueProviders:
             from core.game_release_dates import VERSION as RELEASE_VERSION
             from core.game_edition_sources import (
                 ATTRIBUTE, EDITION_CLASSES, VERSION as EDITION_SOURCE_VERSION, WORKS_BUNDLE_ATTRIBUTE,
-                WORKS_BUNDLE_VERSION, edition_sources, verify_works_bundle, works_bundle_candidate,
+                WORKS_BUNDLE_VERSION, edition_sources, steam_bundle_sources, verify_works_bundle, works_bundle_candidate,
             )
             fields = IGDB_FIELDS if include_artwork else IGDB_FIELDS_WITHOUT_ARTWORK
             rows = await self.igdb("games", f"fields {fields}; where id = {id}; limit 1;")
@@ -658,7 +658,16 @@ class CatalogueProviders:
                 if raw.get("version_parent"):
                     raise ProviderError("identity_conflict")
             game_class = igdb_game_class(raw)
-            sources, bundle = edition_sources(raw) if game_class in EDITION_CLASSES else (None, None)
+            if game_class in EDITION_CLASSES:
+                sources, bundle = edition_sources(raw)
+            elif game_class in ('game', 'bundle', 'standalone_expansion', 'remake', 'remaster', 'port'):
+                # Main games and chapter-like records can be members of a
+                # Steam-backed IGDB bundle without carrying their own Steam
+                # external_games row. Keep the relation as evidence and let
+                # the detail reader resolve the canonical bundle owner.
+                sources, bundle = steam_bundle_sources(raw) if game_class != 'bundle' else (None, None)
+            else:
+                sources, bundle = (None, None)
 
             def document():
                 doc=normalize_igdb(raw)
@@ -678,6 +687,9 @@ class CatalogueProviders:
                 'children_complete':all(isinstance(raw.get(field,[]),list) and all(
                     isinstance(child,dict) and child.get('id') and child.get('name') and igdb_game_class(child)!='unknown'
                     for child in raw.get(field,[])) for field in ('dlcs','expansions'))}
+            if game_class in ('game', 'standalone_expansion', 'remake', 'remaster', 'expanded_game', 'port'):
+                from core.game_edition_sources import BUNDLE_SOURCE_VERSION
+                raw['_coverage']['bundle_source_version'] = BUNDLE_SOURCE_VERSION
             if sources is not None:
                 raw['_coverage']['edition_source_version'] = EDITION_SOURCE_VERSION
             if primary_only:

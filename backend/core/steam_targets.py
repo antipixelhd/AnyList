@@ -61,6 +61,7 @@ async def listed_apps(db, user_id, apps, **mapping):
 
 async def import_states(db, games, *, settled=False, user_id=None, public=None):
     """Batch indexed identities first; public evidence never contains viewer state."""
+    from core.steam_companions import is_excluded
     from core.steam_sync import verified_import_native
     apps = [game['app_id'] for game in games]
     if not apps:
@@ -79,7 +80,7 @@ async def import_states(db, games, *, settled=False, user_id=None, public=None):
     result = {}
     for app in apps:
         evidence = public.get(app, {}).get('igdb_classification')
-        if public.get(app, {}).get('steam_app_type') == 'software':
+        if is_excluded(app) or public.get(app, {}).get('steam_app_type') == 'software':
             result[app] = 'software'
         elif app in listed:
             result[app] = 'listed'

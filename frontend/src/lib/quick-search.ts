@@ -5,7 +5,7 @@ import { responsiveArtwork } from './responsive-artwork';
 import { quickSearchShortcut } from './quick-search-shortcut';
 import { wireSearchWordCapitalization } from './search-word-capitalization';
 import { isQuickSearchBackdropTarget, mountQuickSearchLayout, quickSearchKeepOpenRegions, quickSearchPointInRegions } from './quick-search-layout';
-import {quickSearchRequests,rankCombinedMedia,readQuickTitles,createQuickSearchReader,quickSearchTabOrder,availableQuickSearchTabs,resolvedQuickSearchTab,steppedQuickSearchTab,mergeContributorResults,type SearchSection} from './quick-search-data';
+import {quickSearchRequests,rankCombinedMedia,readQuickTitles,createQuickSearchReader,quickSearchTabOrder,availableQuickSearchTabs,resolvedQuickSearchTab,steppedQuickSearchTab,mergeContributorResults,quickSearchBrowseHref,type SearchSection} from './quick-search-data';
 import { animate } from 'motion/mini';
 import {gameResultHref,resolveGameId,type GameSearchResult} from './game-discovery';
 
@@ -42,6 +42,7 @@ export function mountQuickSearch() {
   ];
   let activeTab:SearchSection=combined()?'all':'movie';
   const tabTitle=dialog.querySelector<HTMLElement>('[data-search-tab-title]')!;
+  const categoryLinks=[...dialog.querySelectorAll<HTMLAnchorElement>('[data-search-category-link]')];
   const tabButtons=[...dialog.querySelectorAll<HTMLButtonElement>('[data-search-tab-step]')];
   const tabMarkers=[...dialog.querySelectorAll<HTMLElement>('[data-search-tab-marker]')];
   let tabAnimations:Array<ReturnType<typeof animate>>=[];
@@ -100,7 +101,12 @@ export function mountQuickSearch() {
   function updateTabs(available=availableTabs()) {
     activeTab=resolvedQuickSearchTab(activeTab,available);
     tabNav.hidden=!available.length;
-    tabTitle.textContent=tabs.find(tab=>tab.kind===activeTab)!.label;
+    const activeLabel=tabs.find(tab=>tab.kind===activeTab)!.label;
+    const activeCategory=tabTitle.querySelector<HTMLAnchorElement>('[data-search-category-link]');
+    if(activeCategory){activeCategory.textContent=activeLabel;activeCategory.dataset.searchCategory=activeTab;}
+    else tabTitle.textContent=activeLabel;
+    const query=input?.value.trim() || '';
+    categoryLinks.forEach(link=>{link.href=quickSearchBrowseHref(link.dataset.searchCategory as SearchSection,query);});
     tabButtons.forEach(button=>{
       const next=steppedQuickSearchTab(activeTab,available,Number(button.dataset.searchTabStep));
       button.hidden=!next;
@@ -339,6 +345,7 @@ export function mountQuickSearch() {
     failed = false;
     partialCoverage = false;
     const query = input?.value.trim() || '';
+    categoryLinks.forEach(link=>{link.href=quickSearchBrowseHref(link.dataset.searchCategory as SearchSection,query);});
     // Preserve desktop panel placement during debounce while disabling links from the previous query.
     const keepLayout = !mobile.matches && retainResults && query.length >= 2 && !resultShell.hidden;
     resultShell.inert = keepLayout;

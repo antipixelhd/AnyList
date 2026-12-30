@@ -35,7 +35,7 @@ export function activityTimeline(activity: ProfileStats['activity'], year: numbe
   return months;
 }
 
-/** Include half-point ratings and season averages in their exact one-point range. */
+/** Include tenth-point ratings and season averages in their exact one-point range. */
 export function scoreBuckets(distribution: ProfileStats['scores']['distribution']) {
   return Array.from({ length: 10 }, (_, index) => {
     const score = index + 1;

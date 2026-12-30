@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {quickSearchRequests,rankCombinedMedia,createQuickTitleBatch,createQuickSearchReader,quickSearchTabOrder,availableQuickSearchTabs,resolvedQuickSearchTab,steppedQuickSearchTab,mergeContributorResults,readQuickSearch} from '../src/lib/quick-search-data.ts';
+import {quickSearchRequests,rankCombinedMedia,createQuickTitleBatch,createQuickSearchReader,quickSearchBrowseHref,quickSearchTabOrder,availableQuickSearchTabs,resolvedQuickSearchTab,steppedQuickSearchTab,mergeContributorResults,readQuickSearch} from '../src/lib/quick-search-data.ts';
+
+test('quick-search category links preserve the trimmed query on the matching Browse route', () => {
+  assert.equal(quickSearchBrowseHref('all', '  Dune & Co  '), '/browse?q=Dune+%26+Co');
+  assert.equal(quickSearchBrowseHref('movie', 'Dune & Co'), '/browse?type=movie&q=Dune+%26+Co');
+  assert.equal(quickSearchBrowseHref('series', 'Dune & Co'), '/browse?type=series&q=Dune+%26+Co');
+  assert.equal(quickSearchBrowseHref('game', 'Dune & Co'), '/browse/games?q=Dune+%26+Co');
+  assert.equal(quickSearchBrowseHref('people', 'Dune & Co'), '/browse/staff?q=Dune+%26+Co');
+  assert.equal(quickSearchBrowseHref('studio', 'Dune & Co'), '/browse/studios?q=Dune+%26+Co');
+  assert.equal(quickSearchBrowseHref('all', '  '), '/browse');
+});
 
 test('local preview is immediate, scoped to enabled domains and discarded after cancellation or invalidation',async()=>{
   const calls = [];

@@ -137,7 +137,7 @@ class ExternalEntryPatch(BaseModel):
     @field_validator("manual_score")
     @classmethod
     def score(cls, value):
-        return normalize_score(value, 0.5)
+        return normalize_score(value, 0.1)
 
     @field_validator("season_scores")
     @classmethod
@@ -146,7 +146,7 @@ class ExternalEntryPatch(BaseModel):
             return value
         if any(k < 0 or k > 1000 for k in value):
             raise ValueError("Invalid season")
-        return {str(k): normalize_score(v, 0.5) for k, v in value.items()}
+        return {str(k): normalize_score(v, 0.1) for k, v in value.items()}
 
 ScreenListDB = Annotated[AsyncSession, Depends(get_db, scope="function")]
 
