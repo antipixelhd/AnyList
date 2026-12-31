@@ -422,10 +422,16 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.get(path))['has_streaming_library'])
 
     async def test_feed_uses_sync_job_headers_for_failure_alerts_and_respects_recovery(self):
-        for index in range(2):
+        # PostgreSQL now() stays at the outer fixture transaction's start across
+        # savepoint commits. Give every job an explicit place on one timeline.
+        recovered_at = datetime(2026, 1, 10, 12)
+        for seconds_before in (1, 2):
             self.db.add(SyncJob(user_id=self.owner.id, source=CollectionSource.trakt, status=SyncStatus.failed,
                 stats={'large_history': 'x'*30000}, error_message='Provider unavailable',
-                updated_at=datetime.utcnow()-timedelta(seconds=index)))
+                updated_at=recovered_at - timedelta(seconds=seconds_before)))
+        # An older success arriving out of order must not clear the alert.
+        self.db.add(SyncJob(user_id=self.owner.id, source=CollectionSource.trakt, status=SyncStatus.completed,
+                            updated_at=recovered_at - timedelta(seconds=3)))
         await self.db.commit()
         self.statements.clear()
         light = await self.get('/tracking/notifications')
@@ -435,7 +441,8 @@ class PageContextTests(unittest.IsolatedAsyncioTestCase):
         self.statements.clear()
         self.assertEqual(light, (await self.get('/auth/page-context'))['notifications'])
         self.assertEqual(sum(sql.startswith('SELECT') for sql in self.statements), 2)
-        self.db.add(SyncJob(user_id=self.owner.id, source=CollectionSource.trakt, status=SyncStatus.completed))
+        self.db.add(SyncJob(user_id=self.owner.id, source=CollectionSource.trakt, status=SyncStatus.completed,
+                            updated_at=recovered_at))
         await self.db.commit()
         self.assertEqual((await self.get('/tracking/notifications'))['results'], [])
 
