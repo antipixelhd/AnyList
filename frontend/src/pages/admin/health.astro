@@ -87,7 +87,7 @@ Astro.response.headers.set("Cache-Control", "no-store");
   .health-header-actions button:disabled { opacity:.55; cursor:wait; }
   .health-header-actions button:focus-visible { background:#1e40af; outline:none; }
   @media(max-width:700px) {
-    .charts { grid-template-columns:1fr; gap:12px; }
+    .charts { grid-template-columns:minmax(0,1fr); gap:12px; }
     .plot { height:110px; }
     .health-header { gap:10px; margin-bottom:14px; }
     .health-json { margin-left:auto; }
