@@ -288,6 +288,9 @@ async def title_people(media_id: Annotated[int, Path(gt=0)], db: Annotated[Async
         primary, readiness = await screen_primary(db, media, work)
         if background_tasks is not None:
             movie_read_model.schedule(background_tasks, db.bind, media_id, media.media_type)
+    if model is series_read_model and credits in ('updated', 'cached'):
+        from core.series_metadata_gaps import schedule
+        schedule(background_tasks, db.bind, media, details)
     primary_status = ({'state': 'deferred', 'pending': True, 'error': 'unavailable', 'retry_after': 60}
         if credits in ('failed', 'deferred') or (readiness['pending'] and credits != 'unavailable')
         else {'state': 'unavailable' if credits == 'unavailable' else 'ready', 'pending': False})

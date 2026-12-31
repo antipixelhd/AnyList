@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi import Response
 
 from core.admin_health import build_health_snapshot
-from core.pipelines import _sync_status, build_pipeline_snapshot
+from core.pipelines import _database_maintenance, _sync_status, build_pipeline_snapshot
 from routers.admin_pipelines import get_admin_pipelines
 
 
@@ -31,13 +31,25 @@ class AdminPipelinesTests(unittest.IsolatedAsyncioTestCase):
         now = datetime(2026, 12, 27, 12, 0)
         db = SimpleNamespace(execute=AsyncMock(side_effect=[
             _Result([{"job_type": "pull_cycle", "status": "completed", "created_at": now, "updated_at": now, "error_message": None, "job_count": 2}]),
-            _Result([{"table_name": "catalogue_credits", "n_live_tup": 100, "n_dead_tup": 20, "last_autovacuum": now, "last_autoanalyze": now}]),
+            _Result([{"table_name": "catalogue_credits", "n_live_tup": 10000, "n_dead_tup": 2000, "last_autovacuum": now, "last_autoanalyze": now}]),
         ]))
         result = await build_pipeline_snapshot(db)
         self.assertEqual(result["schema_version"], 1)
         self.assertTrue(any(job["id"] == "database_maintenance" for job in result["jobs"]))
         self.assertEqual(result["summary"]["database_maintenance"]["status"], "degraded")
         self.assertLessEqual(len(result["jobs"]), 100)
+
+    async def test_queue_churn_is_visible_but_only_material_backlogs_alert(self):
+        for live, dead, expected in [(0, 475, 'healthy'), (9000, 1000, 'degraded'), (3000, 1000, 'critical')]:
+            with self.subTest(live=live, dead=dead):
+                db = SimpleNamespace(execute=AsyncMock(return_value=_Result([{
+                    'table_name': 'queue', 'n_live_tup': live, 'n_dead_tup': dead,
+                    'last_autovacuum': None, 'last_autoanalyze': None}])))
+                job, summary = await _database_maintenance(db)
+                self.assertEqual(job['status'], expected)
+                self.assertEqual(summary['status'], expected)
+                self.assertEqual(summary['tables'][0]['dead_tuples'], dead)
+                self.assertEqual(summary['tables'][0]['dead_ratio'], dead / (live + dead))
 
     async def test_admin_endpoint_returns_no_store_pipeline_snapshot(self):
         response = Response()

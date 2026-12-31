@@ -24,6 +24,226 @@ def movie_payload(native=1492640, *, empty=False):
 
 @unittest.skipUnless(fixture.URL, 'Requires explicit disposable statistics PostgreSQL')
 class MediaCreditTests(unittest.IsolatedAsyncioTestCase):
+    async def mirror_series(self, db):
+        from contextlib import nullcontext
+        from core import catalogue
+        from core.series_metadata_gaps import now
+
+        self.providers.tvdb_key = 'fixture'
+        self.providers.http = SimpleNamespace(lane=lambda _: nullcontext())
+        raw = {'id': 42, 'name': 'Anthology', 'first_air_date': '2003-11-24',
+               'credits': {'cast': [], 'crew': []}}
+        media = Media(title='Anthology', media_type=MediaType.series, tmdb_id=42, tmdb_data={},
+                      poster_path='')
+        db.add(media)
+        await db.flush()
+        db.add(TrackedEntry(user_id=self.user_id, media_id=media.id))
+        work = await catalogue.ingest_document(db, normalize_tmdb(raw, 'series'), 'tmdb')
+        snap = MetadataSnapshot(provider='tmdb', kind='series', external_id='42', entity_id=work.id,
+            payload=raw, coverage={'mirror_projection': True, 'detail_credits_version': 3,
+                                   'detail_credit_groups': ['cast', 'crew', 'organizations']},
+            fetched_at=now(), expires_at=now()+timedelta(days=7))
+        db.add(snap)
+        await db.commit()
+        return media, work, snap
+
+    async def test_signed_in_view_rechecks_projected_empty_cast_after_response(self):
+        from core.series_metadata_gaps import _on_view
+        from fastapi import BackgroundTasks
+        from core.tracking_services.title import title_people
+
+        async with self.Session() as db:
+            media, work, snap = await self.mirror_series(db)
+            viewer = await db.get(User, self.user_id)
+            tasks = BackgroundTasks()
+            cast = {'id': 42, 'cast': [{'id': 123, 'name': 'Actor', 'roles': [
+                {'character': 'Lead', 'credit_id': 'cast-1'}]}]}
+            with patch('core.media_credits._screen_providers', AsyncMock(return_value=self.providers)), \
+                 patch('core.tmdb.get_show_aggregate_credits', AsyncMock(return_value=cast)) as aggregate, \
+                 patch('core.tvdb.search_series', AsyncMock(return_value=[])):
+                response = await title_people(media.id, db, viewer, background_tasks=tasks)
+                self.assertEqual(response['people'], [])
+                aggregate.assert_not_awaited()
+                self.assertTrue(any(task.func == _on_view for task in tasks.tasks))
+                await db.commit()
+                await tasks()
+                aggregate.assert_awaited_once()
+                self.assertTrue(await db.scalar(select(CatalogueCredit.id).where(
+                    CatalogueCredit.work_id == work.id, CatalogueCredit.role == 'actor')))
+                await db.refresh(snap)
+                self.assertNotIn('aggregate_credits', snap.payload)
+                fresh = await title_people(media.id, db, viewer)
+                self.assertIn('Actor', [p['name'] for p in fresh['people']])
+
+    async def test_signed_in_title_view_schedules_missing_cast_without_people_tab(self):
+        async with self.Session() as db:
+            media, _, _ = await self.mirror_series(db)
+            self.viewer = await db.get(User, self.user_id)
+        self.app.dependency_overrides[get_current_user] = lambda: self.viewer
+        with patch('core.media_credits._screen_providers', AsyncMock(return_value=self.providers)), \
+             patch('core.tmdb.get_show_aggregate_credits', AsyncMock(return_value={'id': 42, 'cast': []})) as aggregate, \
+             patch('core.tvdb.search_series', AsyncMock(return_value=[])) as search:
+            for _ in range(2):
+                response = await self.client.get(f'/tracking/title/{media.id}')
+                self.assertEqual(response.status_code, 200)
+            aggregate.assert_awaited_once()
+            search.assert_awaited_once()
+
+    async def test_changed_snapshot_discards_late_answer_and_protected_art_is_never_queried(self):
+        from core.series_metadata_gaps import GapRetry, complete_series_gaps
+        async with self.Session() as db:
+            media, work, snap = await self.mirror_series(db)
+            work.protected_fields = ['image_url']
+            await db.commit()
+
+            async def replace_snapshot(*args):
+                async with self.Session.begin() as writer:
+                    replacement = await writer.get(MetadataSnapshot, snap.id)
+                    replacement.fetched_at += timedelta(minutes=5)
+                    replacement.coverage = {'mirror_projection': True}
+                return {'id': 42, 'cast': [{'id': 123, 'name': 'Outdated'}]}
+
+            with patch('core.tmdb.get_show_aggregate_credits', side_effect=replace_snapshot), \
+                 patch('core.tvdb.search_series', AsyncMock()) as search:
+                with self.assertRaises(GapRetry):
+                    await complete_series_gaps(db, media, self.providers)
+                search.assert_not_awaited()
+                await db.refresh(snap)
+                self.assertEqual(snap.coverage, {'mirror_projection': True})
+                self.assertIsNone(await db.scalar(select(CatalogueCredit.id).where(
+                    CatalogueCredit.work_id == work.id)))
+
+    async def test_missing_sections_coalesce_and_expire_without_hiding_provider_errors(self):
+        from core.series_metadata_gaps import CHECKS, GapRetry, NEGATIVE_TTL, complete_series_gaps, now
+        async with self.Session() as db:
+            media, _, snap = await self.mirror_series(db)
+
+            async def concurrent(*args):
+                async with self.Session() as other:
+                    other_media = await other.get(Media, media.id)
+                    with self.assertRaises(GapRetry) as waiting:
+                        await complete_series_gaps(other, other_media, self.providers)
+                    self.assertFalse(waiting.exception.failed)
+                return {'id': 42, 'cast': []}
+
+            with patch('core.tmdb.get_show_aggregate_credits', AsyncMock(side_effect=concurrent)) as aggregate, \
+                 patch('core.tvdb.search_series', AsyncMock(return_value=[])) as search:
+                self.assertFalse(await complete_series_gaps(db, media, self.providers))
+                self.assertFalse(await complete_series_gaps(db, media, self.providers))
+                aggregate.assert_awaited_once()
+                search.assert_awaited_once()
+                await db.refresh(snap)
+                self.assertTrue(snap.coverage['mirror_projection'])
+                self.assertEqual([snap.coverage[CHECKS][s]['state'] for s in ('cast', 'poster')], ['empty'] * 2)
+                with patch('core.series_metadata_gaps.now', return_value=now()+NEGATIVE_TTL+timedelta(days=1)):
+                    await complete_series_gaps(db, media, self.providers)
+                self.assertEqual((aggregate.await_count, search.await_count), (2, 2))
+
+    async def test_admin_failure_retries_without_weekly_suppression_or_duplicate_counts(self):
+        from core.data_health_repairs import fill_screen_metadata
+        from core.series_metadata_gaps import CHECKS, now
+        async with self.Session() as db:
+            _, work, snap = await self.mirror_series(db)
+            with patch('core.tmdb.get_show_aggregate_credits', AsyncMock(side_effect=[
+                    TimeoutError(), {'id': 42, 'cast': []}])) as aggregate, \
+                 patch('core.tvdb.search_series', AsyncMock(return_value=[])) as search:
+                result = await fill_screen_metadata(db, self.providers)
+                self.assertEqual(result, {'examined': 1, 'updated': 0, 'failed': 1, 'deferred': 0})
+                await db.refresh(snap)
+                self.assertEqual(snap.coverage[CHECKS]['cast']['state'], 'retry')
+                self.assertNotIn('health_metadata_attempted_at', work.attributes)
+                self.assertEqual((await fill_screen_metadata(db, self.providers))['examined'], 0)
+                later = now() + timedelta(hours=2)
+                with patch('core.series_metadata_gaps.now', return_value=later), \
+                     patch('core.statistics_snapshots.utcnow', return_value=later):
+                    result = await fill_screen_metadata(db, self.providers)
+                self.assertEqual(result, {'examined': 1, 'updated': 1, 'failed': 0, 'deferred': 0})
+                self.assertNotIn('health_metadata_retry_at', work.attributes)
+                self.assertEqual(aggregate.await_count, 2)
+                search.assert_awaited_once()
+
+    async def test_scheduled_failure_does_not_count_success_or_wait_seven_days(self):
+        from core.actor_backfill import backfill_actors
+        async with self.Session() as db:
+            media, _, _ = await self.mirror_series(db)
+            with patch('core.tmdb.get_show_aggregate_credits', AsyncMock(return_value={'id': 99, 'cast': []})), \
+                 patch('core.tvdb.search_series', AsyncMock(return_value=[])):
+                self.assertEqual(await backfill_actors(db, self.providers),
+                                 {'examined': 1, 'updated': 0, 'failed': 1})
+                self.assertNotIn('actor_backfill_attempted_at', media.tmdb_data)
+                self.assertIn('actor_retry_at', media.tmdb_data)
+                self.assertEqual((await backfill_actors(db, self.providers))['examined'], 0)
+
+    async def test_tvdb_continues_after_candidate_failure_and_retries_incomplete_miss(self):
+        from core.series_metadata_gaps import verified_poster
+        from contextlib import nullcontext
+        self.providers.http = SimpleNamespace(lane=lambda _: nullcontext())
+        poster = 'https://artworks.thetvdb.com/banners/posters/87.jpg'
+        hits = [{'tvdb_id': i, 'year': '2003', 'image_url': poster} for i in (86, 87)]
+        valid = {'id': 87, 'image': poster, 'firstAired': '2003-11-24',
+                 'remoteIds': [{'sourceName': 'TheMovieDB.com', 'id': '42'}]}
+        with patch('core.tvdb.search_series', AsyncMock(return_value=hits)), \
+             patch('core.tvdb.get_series_airtime', AsyncMock(side_effect=[
+                 TimeoutError(), valid, TimeoutError(), {**valid, 'remoteIds': []}])):
+            self.assertEqual(await verified_poster(self.providers, 'Anthology', '2003-11-24', 42), poster)
+            with self.assertRaises(TimeoutError):
+                await verified_poster(self.providers, 'Anthology', '2003-11-24', 42)
+
+    async def test_scheduled_series_repair_fills_empty_mirror_cast_and_verified_art_once(self):
+        from copy import deepcopy
+        from core.actor_backfill import backfill_actors
+        from core.series_metadata_gaps import complete_series_gaps, now
+        from models.show import Show
+
+        async with self.Session() as db:
+            media, work, snap = await self.mirror_series(db)
+            raw = deepcopy(snap.payload)
+            show = Show(title='Anthology', tmdb_id=42, poster_path='')
+            db.add(show)
+            await db.commit()
+            poster = 'https://artworks.thetvdb.com/banners/posters/87.jpg'
+            hit = {'tvdb_id': 87, 'year': '2003', 'image_url': poster}
+            tv = {'id': 87, 'image': poster, 'firstAired': '2003-11-24',
+                  'remoteIds': [{'sourceName': 'TheMovieDB.com', 'id': '42'}]}
+            cast = {'id': 42, 'cast': [{'id': 123, 'name': 'Actor', 'roles': [
+                {'character': 'Lead', 'credit_id': 'cast-1'}]}]}
+            with patch('core.tmdb.get_show_aggregate_credits', AsyncMock(return_value=cast)) as aggregate, \
+                 patch('core.tvdb.search_series', AsyncMock(return_value=[hit])) as search, \
+                 patch('core.tvdb.get_series_airtime', AsyncMock(return_value=tv)):
+                snap.next_attempt_at = now() + timedelta(hours=1)
+                await db.commit()
+                self.assertFalse(await complete_series_gaps(db, media, self.providers))
+                aggregate.assert_not_awaited()
+                search.assert_not_awaited()
+                snap.next_attempt_at = None
+                await db.commit()
+                result = await backfill_actors(db, self.providers, force=True)
+                self.assertEqual(result['failed'], 0)
+                await db.refresh(show)
+                await db.refresh(media)
+                self.assertEqual(work.image_url, poster)
+                self.assertEqual(media.poster_path, poster)
+                self.assertEqual(show.poster_path, poster)
+                self.assertTrue(await db.scalar(select(CatalogueCredit.screen_character_id).where(
+                    CatalogueCredit.work_id == work.id, CatalogueCredit.role == 'actor')))
+                self.assertFalse(await complete_series_gaps(db, media, self.providers))
+                aggregate.assert_awaited_once()
+                search.assert_awaited_once()
+                self.assertIsNone(media.tvdb_id)
+                self.assertEqual(snap.payload, raw)
+
+    async def test_series_poster_rejects_same_title_without_matching_remote_identity(self):
+        from contextlib import nullcontext
+        from core.series_metadata_gaps import verified_poster
+        self.providers.http = SimpleNamespace(lane=lambda _: nullcontext())
+        poster = 'https://artworks.thetvdb.com/banners/posters/87.jpg'
+        hit = {'tvdb_id': 87, 'year': '2003', 'image_url': poster}
+        tv = {'id': 87, 'image': poster, 'firstAired': '2003-11-24',
+              'remoteIds': [{'sourceName': 'TheMovieDB.com', 'id': '99'}]}
+        with patch('core.tvdb.search_series', AsyncMock(return_value=[hit])), \
+             patch('core.tvdb.get_series_airtime', AsyncMock(return_value=tv)):
+            self.assertIsNone(await verified_poster(self.providers, 'Anthology', '2003-11-24', 42))
+
     async def test_cold_movie_and_series_publish_primary_information_without_another_fetch(self):
         async with self.Session() as db:
             self.viewer=await db.get(User,self.user_id)

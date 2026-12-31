@@ -286,15 +286,20 @@ async def validate_api_key(api_key: str, pin: str | None = None) -> bool:
         return False
 
 
-async def search_series(query: str, api_key: str, cache_ttl: float | None = DEFAULT_CACHE_TTL) -> list[dict]:
+async def search_series(query: str, api_key: str, cache_ttl: float | None = DEFAULT_CACHE_TTL,
+                        *, strict: bool = False) -> list[dict]:
     """Search for TV series by title. Returns list of simplified series dicts."""
     data = await _get("/search", api_key, params={"query": query, "type": "series"}, cache_ttl=cache_ttl)
+    if strict and (not isinstance(data.get("data"), list) or data.get("status", "success") != "success"):
+        raise ValueError("Invalid TVDB series search response")
     results = []
     for item in data.get("data") or []:
         tvdb_id_str = item.get("tvdb_id") or item.get("id") or ""
         try:
             tvdb_id = int(str(tvdb_id_str).lstrip("series-"))
         except (ValueError, TypeError):
+            if strict:
+                raise ValueError("Invalid TVDB search candidate") from None
             continue
         # The search endpoint's own "year" is sometimes blank even though it
         # returns a first_air_time - fall back to that so results still sort

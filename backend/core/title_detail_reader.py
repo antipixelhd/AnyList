@@ -459,6 +459,9 @@ async def _read_title_uncached(
     progress = await progress_context(db, media, editor_entry, release_rows=release_rows) if not episodes else {}
     if not document:
         movie_read_model.schedule(background_tasks, db.bind, media.id, media.media_type)
+    if viewer and model is series_read_model:
+        from core.series_metadata_gaps import schedule
+        schedule(background_tasks, db.bind, media, details)
     media_fields = tracking_projection.media_data(media)
     result = {
         **media_fields, **details, **primary, **progress,
