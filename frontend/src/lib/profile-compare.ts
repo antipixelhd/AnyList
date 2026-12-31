@@ -659,6 +659,18 @@ export function mountProfileCompare(host: CompareHost) {
     renderFrame = requestAnimationFrame(() => paintVisibleWindows(false));
   };
 
+  const finishMotion = (token: number) => {
+    const tracked = [...activeMotionAnimations];
+    Promise.allSettled(tracked.map(anim => anim.finished)).then(() => {
+      if (motionToken !== token) return;
+      cleanupMotionLayer();
+      if (pendingHydrationPaint && active) {
+        pendingHydrationPaint = false;
+        paintVisibleWindows(true);
+      }
+    });
+  };
+
   const runTransitionMotion = (
     before: CapturedState,
     mode: 'enter' | 'update' | 'exit',
@@ -683,6 +695,7 @@ export function mountProfileCompare(host: CompareHost) {
           {duration: REVEAL_DURATION, delay: Math.min(index * 24, 72), easing: EASE_OUT, fill: 'backwards'},
         ));
       });
+      finishMotion(token);
       return;
     }
 
@@ -888,15 +901,7 @@ export function mountProfileCompare(host: CompareHost) {
       }
     }
 
-    const tracked = [...activeMotionAnimations];
-    Promise.allSettled(tracked.map(anim => anim.finished)).then(() => {
-      if (motionToken !== token) return;
-      cleanupMotionLayer();
-      if (pendingHydrationPaint && active) {
-        pendingHydrationPaint = false;
-        paintVisibleWindows(true);
-      }
-    });
+    finishMotion(token);
   };
 
   let indexFlight: Promise<{target: ListIndexResponse; viewer: ViewerCompareData} | null> | undefined;
