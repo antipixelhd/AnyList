@@ -117,6 +117,7 @@ class DeploymentTests(unittest.TestCase):
             patch.object(production, name, return_value=[head] if head else None).start()
         patch.object(production, 'validate_slots').start()
         patch.object(production, 'check_slot').start()
+        patch.object(production, 'online_migration_safe', return_value=False).start()
         for name in ('route', 'wait_owner', 'verify_public', 'healthy', 'retire'):
             patch.object(production, name, side_effect=lambda *args, name=name:
                          self.events.append([name, *args])).start()
@@ -177,6 +178,16 @@ class DeploymentTests(unittest.TestCase):
                 self.assertEqual(self.events[4], ['start', DIGEST, 'green', False])
                 production.route.assert_not_called()
                 self.assertTrue(json.loads((self.state / 'transaction.json').read_text())['restore_database'])
+
+    def test_marked_online_migration_keeps_old_slot_serving_until_cutover(self):
+        self.slots(live='old', wanted='new', active='blue')
+        production.online_migration_safe.return_value = True
+        production.deploy(SHA)
+        self.assertIn(['start', DIGEST, 'green', True], self.events)
+        self.assertFalse(any('pg_dump' in ' '.join(map(str, event)) for event in self.events))
+        self.assertFalse(any('stop' in event for event in self.events))
+        self.assertEqual((self.state / 'active').read_text(), 'green')
+        self.assertFalse((self.state / 'online-migration').exists())
 
     def test_slot_validation_requires_shared_read_only_control(self):
         services = {name: {'environment': {'ANYLIST_SLOT': slot}, 'volumes': [

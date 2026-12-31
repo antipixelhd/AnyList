@@ -174,6 +174,28 @@ def candidate_heads(info, image):
         return None
 
 
+def online_migration_safe(image, current, target):
+    """Require every new migration to opt into the online contract.
+
+    The checker runs from the candidate image so the VPS never trusts a
+    migration list supplied by CI. An unmarked, malformed, or unavailable
+    checker deliberately falls back to the existing backup/offline path.
+    """
+    if not current or not target or current == target:
+        return False
+    try:
+        run([
+            'docker', 'run', '--rm', '--pull', 'never',
+            '--entrypoint', '/app/backend/.venv/bin/python', image,
+            '/app/backend/check_migrations.py', '--check-online',
+            ','.join(current), ','.join(target),
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as error:
+        print('ANYLIST_REVISION online_check_failed=' + type(error).__name__, flush=True)
+        return False
+    return True
+
+
 def current_database_heads():
     try:
         value = output(['docker', 'exec', database(), 'sh', '-ec',
@@ -270,12 +292,18 @@ def verify_public(slot, sha=None):
 
 
 def retire(slot):
-    run(compose(slot) + ['rm', '-s', '-f', service(slot)])
+    # Caddy reloads gracefully, so let already accepted requests finish before
+    # removing the old container. A bounded stop is safer than ``rm -s -f``
+    # which can terminate a long response immediately after cutover.
+    run(compose(slot) + ['stop', '-t', '30', service(slot)])
+    run(compose(slot) + ['rm', '-f', service(slot)])
 
 
 def promote(transaction, digest):
     old, new = transaction['slot'], transaction['standby']
     atomic(CONTROL / 'handover', '1', 0o644)
+    if transaction.get('online_migration'):
+        atomic(CONTROL / 'online-migration', new, 0o644)
     start(digest, new, standby=True)
     transaction['switching'] = True
     atomic(STATE / 'transaction.json', json.dumps(transaction))
@@ -292,6 +320,7 @@ def promote(transaction, digest):
         verify_public(new, transaction['sha'])
         retire(old)
     (CONTROL / 'handover').unlink(missing_ok=True)
+    (CONTROL / 'online-migration').unlink(missing_ok=True)
 
 
 def rollback_slot(transaction):
@@ -308,12 +337,15 @@ def rollback_slot(transaction):
         wait_owner(old)
         verify_public(old)
     (CONTROL / 'handover').unlink(missing_ok=True)
+    (CONTROL / 'online-migration').unlink(missing_ok=True)
     cleanup()
 
 
 def cleanup():
     (STATE / 'transaction.json').unlink(missing_ok=True)
     (STATE / 'database.dump').unlink(missing_ok=True)
+    (CONTROL / 'handover').unlink(missing_ok=True)
+    (CONTROL / 'online-migration').unlink(missing_ok=True)
     subprocess.run(['docker', 'image', 'rm', 'anylist-rollback:previous'],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -402,10 +434,12 @@ def _deploy(sha):
     else:
         reason = 'match' if wanted == live else 'mismatch'
     fast = reason == 'match'
-    path = ('blue_green' if slot else 'fast') if fast else 'backup'
+    online_migration = bool(slot and not fast and online_migration_safe(digest, live, wanted))
+    path = ('blue_green' if slot else 'fast') if fast else ('blue_green_online' if online_migration else 'backup')
     print(f'ANYLIST_PATH {path} reason={reason} candidate={wanted} live={live}', flush=True)
-    if slot and fast:
+    if slot and (fast or online_migration):
         transaction['standby'] = inactive
+        transaction['online_migration'] = online_migration
     atomic(pending, json.dumps(transaction))
     offline = None
     try:
@@ -413,7 +447,7 @@ def _deploy(sha):
             promote(transaction, digest)
         else:
             offline = time.monotonic()
-            if not fast:
+            if not fast and not online_migration:
                 with phase('stop'):
                     run(compose(slot) + ['stop', '-t', '5', service(slot)])
                 with phase('backup'):

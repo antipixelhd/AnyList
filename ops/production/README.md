@@ -130,11 +130,20 @@ the original configuration on failure. Inspect any retained backup before retryi
 
 Blue is `anylist-app-1` and green is `anylist-green-1`. Always load the base,
 slots and image override in that order. Never run an unqualified Compose up.
-The controller starts the inactive service only on matching heads, waits for
-stable HTTP and database health, reloads Caddy, then atomically changes
-`slots/active`. Both slots mount the directory read-only. Never replace
-`workers.lock` while either is running. Linux releases the exclusive lock when
-the owner exits. Only the selected process supervises readers and schedulers.
+The controller starts the inactive service on matching heads, or on an
+explicitly marked online migration path, waits for stable HTTP and database
+health, reloads Caddy, then atomically changes `slots/active`. Both slots mount
+the directory read-only. Never replace `workers.lock` while either is running.
+Linux releases the exclusive lock when the owner exits. Only the selected
+process supervises readers and schedulers.
+
+Schema changes may participate in blue-green only when every migration between
+the live and candidate heads declares `online_migration = True` in its Alembic
+module. This is a compatibility contract. The old application remains live
+while the standby applies those migrations, so the migration must be additive
+or otherwise safe for both application versions. Unmarked, unknown, branched,
+or failed migration checks use the existing dump-and-stop path. Do not mark a
+destructive or incompatible migration online.
 Cold recovery runs only on a selected boot outside handover, preserving sync
 and playback state during warm promotion. The controller checks ownership and
 the public slot and SHA twice around a ten-second drain before removing the old
@@ -157,8 +166,11 @@ sudo journalctl -u 'anylist-production-job-*' -n 300 --no-pager -o cat |
 
 Failures before switching remove only the candidate. After switching, recovery
 reactivates the prior route and worker owner before retiring the candidate.
-Schema changes still replace only the active service offline. Failed rollback
-retains the root-only journal and any snapshot. Boot recovery and the next
+Retirement first asks Docker to stop the old slot gracefully with a bounded
+30-second timeout, then removes it, so accepted long-running responses have a
+chance to finish after the Caddy handoff.
+Unmarked or incompatible schema changes still replace only the active service
+offline. Failed rollback retains the root-only journal and any snapshot. Boot recovery and the next
 deployment retry it automatically. For a manual retry run
 `sudo python3 -I /opt/anylist-preview/production.py --recover`.
 Never delete recovery state or restore an old snapshot over a healthy release.

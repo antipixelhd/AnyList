@@ -38,8 +38,9 @@ chmod o+w /dev/stdout /dev/stderr
 
 cd /app/backend
 phase permissions
+online_migration_slot=$(cat /run/anylist/online-migration 2>/dev/null || true)
 if ! gosu scrob .venv/bin/python check_migrations.py; then
-    if [ -n "$ANYLIST_SLOT" ] && { [ -e /run/anylist/handover ] || [ "$(cat /run/anylist/active)" != "$ANYLIST_SLOT" ]; }; then
+    if [ -n "$ANYLIST_SLOT" ] && { [ -e /run/anylist/handover ] || [ "$(cat /run/anylist/active)" != "$ANYLIST_SLOT" ]; } && [ "$online_migration_slot" != "$ANYLIST_SLOT" ]; then
         echo "Standby refused to migrate the live database" >&2
         exit 1
     fi
