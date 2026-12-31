@@ -69,9 +69,10 @@ Compare both nonempty lists. If either is unknown, inspect the image head file
 and the database service's PostgreSQL settings locally. Avoid printing the
 expanded Compose configuration or container environment. After merging to main,
 check the next release for `ANYLIST_PATH fast reason=match` and no backup phase.
-A mismatch or failed lookup stops writes with a five-second stop bound, then
+An unapproved mismatch or failed lookup stops writes with a five-second stop bound, then
 takes a durable uncompressed `pg_dump -Fc -Z 0` before starting the new image.
-Only this offline path can migrate a slot during deployment. A failed migration
+The controller holds the catalogue writer's lock during deployment and recovery.
+A failed offline migration
 restores the complete database and previous image. Writes during a failed
 candidate's verification window can be lost. The data volume is outside the dump.
 
@@ -86,7 +87,13 @@ means no planned stop. Use the independent samples to assess the 0-1s target.
 
 Publish the updated image via main while still in single-service mode. Check
 that Docker probes the backend (including PostgreSQL) and frontend at one-second
-intervals during startup for up to 180 seconds. Supervisor signals both services
+intervals during startup for up to 180 seconds. For a newly created container,
+the controller watches for the exact foreground `.venv/bin/python -m alembic upgrade head`
+command from `entrypoint.sh`. Long upgrades have their own two-hour limit.
+Docker can mark HTTP unhealthy during this phase. A restart or exit fails the
+deployment. Once Alembic finishes, the normal 180-second readiness deadline
+and five-second stability check apply. Keep the command and detector in sync.
+Supervisor signals both services
 in one group. Inspect startup timings and the slot protocol before proceeding.
 
 ```sh
@@ -141,13 +148,24 @@ Schema changes may participate in blue-green only when every migration between
 the live and candidate heads declares `online_migration = True` in its Alembic
 module. This is a compatibility contract. The old application remains live
 while the standby applies those migrations, so the migration must be additive
-or otherwise safe for both application versions. Unmarked, unknown, branched,
+or otherwise safe for both application versions. Avoid long blocking locks.
+Online rollback switches the application back and leaves committed DDL in place.
+Unmarked, unknown, branched,
 or failed migration checks use the existing dump-and-stop path. Do not mark a
 destructive or incompatible migration online.
 Cold recovery runs only on a selected boot outside handover, preserving sync
 and playback state during warm promotion. The controller checks ownership and
 the public slot and SHA twice around a ten-second drain before removing the old
 service. Verify the next matching release switches to green, then back to blue.
+
+Before replacing the live container, the controller retains its fingerprinted
+`/_astro/` JS and CSS in the gateway's persistent `/config/anylist-public`
+directory. It also retains the standby's bundle before switching, so rollback
+preserves lazy imports. Caddy asks the active app first and serves a retained
+file only on an asset 404. Each publish prunes files older than seven full days
+and accepts up to 32 MiB of scripts and styles per bundle. This does not cache
+HTML, API responses, or viewer data. Check both a previous release's chunk
+URL and the current login page after changing the gateway.
 
 ```sh
 sudo python3 -I - <<'PY'

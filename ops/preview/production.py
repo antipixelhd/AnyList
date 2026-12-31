@@ -5,12 +5,14 @@ try:
 except ImportError:  # Windows syntax/test environments
     fcntl = None
 from contextlib import contextmanager
+import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.parse
@@ -127,14 +129,46 @@ def select(image, slot=None):
     atomic(path, json.dumps({'services': services}))
 
 
-def healthy(container, timeout=180):
-    deadline = time.monotonic() + timeout
+def migrating(container):
+    # Match the entrypoint's foreground command only. Never log process arguments.
+    processes = output(['docker', 'top', container, '-eo', 'pid,args'])
+    return any(line.split()[1:] == ['.venv/bin/python', '-m', 'alembic', 'upgrade', 'head']
+               for line in processes.splitlines())
+
+
+def healthy(container, timeout=180, *, new_container=False, migration_timeout=7200):
+    started = time.monotonic()
+    deadline = started + timeout
+    migration_started = None
+    migrated = False
     stable_since = None
-    while time.monotonic() < deadline:
-        status = json.loads(output(['docker', 'inspect', container]))[0]['State']
-        if status['Status'] in ('exited', 'dead') or status.get('Health', {}).get('Status') == 'unhealthy':
+    while (now := time.monotonic()) < deadline or migration_started is not None:
+        info = json.loads(output(['docker', 'inspect', container]))[0]
+        status = info['State']
+        if status['Status'] in ('exited', 'dead', 'restarting') or (new_container and info.get('RestartCount')):
             raise RuntimeError('AnyList container failed its health check')
         ready = status.get('Health', {}).get('Status') == 'healthy'
+        # Docker's HTTP probe goes unhealthy during large transactional DDL.
+        # Only a running Alembic upgrade can extend the normal startup budget.
+        if new_container and not migrated and (migration_started is not None or
+                                               (not ready and now - started >= 30)):
+            if migrating(container):
+                if migration_started is None:
+                    migration_started = now
+                    print('ANYLIST_REVISION waiting_for_migration', flush=True)
+                if now - migration_started >= migration_timeout:
+                    raise RuntimeError('AnyList database migration timed out')
+                stable_since = None
+                time.sleep(5)
+                continue
+            if migration_started is not None:
+                print(f'ANYLIST_PHASE migration_wait seconds={now - migration_started:.3f}', flush=True)
+                migrated = True
+                migration_started = None
+                # The next scheduled Docker probe can be up to 15 seconds away.
+                deadline = now + timeout
+        if not migrated and status.get('Health', {}).get('Status') == 'unhealthy':
+            raise RuntimeError('AnyList container failed its health check')
         if ready:
             ready = subprocess.run(['docker', 'exec', container, 'curl', '-fsS', '--max-time',
                                     '5', '-o', '/dev/null', 'http://127.0.0.1:7330/'],
@@ -257,16 +291,74 @@ def start(image, slot=None, standby=False):
         select(image, slot)
         run(compose(slot) + ['up', '-d', '--no-deps', '--pull', 'never', '--force-recreate', service(slot)])
     with phase('readiness'):
-        healthy(container(slot))
+        healthy(container(slot), new_container=True)
         if slot:
             check_slot(slot)
             if not standby:
                 wait_owner(slot)
 
 
+def public_bundle(source):
+    """Rebuild the archive from regular, fingerprinted public scripts/styles only."""
+    bundle = io.BytesIO()
+    limit = 32 * 1024 * 1024
+    with tarfile.open(fileobj=source, mode='r|') as files, tarfile.open(fileobj=bundle, mode='w') as dest:
+        for item in files:
+            if not item.isfile() or not re.fullmatch(
+                    r'_astro/[a-zA-Z0-9._-]+\.[a-zA-Z0-9_-]{8}\.(?:js|css)', item.name):
+                continue
+            limit -= item.size
+            if item.size < 0 or limit < 0:
+                raise DeploymentError('Public build assets exceed the retention budget')
+            # Never extract an application-supplied tar header into the gateway.
+            clean = tarfile.TarInfo(item.name)
+            clean.size = item.size
+            dest.addfile(clean, files.extractfile(item))
+        if not dest.members:
+            raise DeploymentError('No fingerprinted public build assets found')
+    return bundle.getvalue()
+
+
+def publish_bundle(bundle):
+    # Stage on the same filesystem so readers never see a partially written file.
+    run(['docker', 'exec', '-i', 'public-gateway', 'sh', '-ec',
+         'mkdir -p /config/anylist-public/_astro; cd /config/anylist-public; '
+         'tmp=$(mktemp -d /config/anylist-stage.XXXXXX); '
+         'trap \'rm -rf "$tmp"\' EXIT; '
+         'tar -xmo -C "$tmp" -f -; mv -f "$tmp"/_astro/* _astro/; '
+         'find _astro -type f -mtime +7 -delete'], input=bundle)
+
+
+def retain_assets(slot):
+    with subprocess.Popen(['docker', 'cp', container(slot) + ':/app/frontend/dist/client/_astro', '-'],
+                          stdout=subprocess.PIPE) as copy:
+        bundle = public_bundle(copy.stdout)
+        # Consume any remaining end-of-archive padding before waiting for docker.
+        while copy.stdout.read(65536):
+            pass
+        if copy.wait():
+            raise DeploymentError('Could not retain previous public build assets')
+    publish_bundle(bundle)
+
+
+def gateway_route(slot):
+    # Keep the active app's compression, ETags and cache policy on every hit.
+    upstream = container(slot) + ':7330'
+    return f"""reverse_proxy /_astro/* {upstream} {{
+    @missing status 404
+    handle_response @missing {{
+        file_server {{
+            root /config/anylist-public
+        }}
+    }}
+}}
+reverse_proxy {upstream}
+"""
+
+
 def route(slot):
     # Imported separately from the file-mounted Caddyfile and beta gate.
-    upstream = 'reverse_proxy ' + container(slot) + ':7330\n'
+    upstream = gateway_route(slot)
     run(['docker', 'exec', '-i', 'public-gateway', 'sh', '-ec',
          'cat > /config/anylist-production.tmp && '
          'mv /config/anylist-production.tmp /config/anylist-production.caddy && '
@@ -305,6 +397,8 @@ def promote(transaction, digest):
     if transaction.get('online_migration'):
         atomic(CONTROL / 'online-migration', new, 0o644)
     start(digest, new, standby=True)
+    # A rollback can also strand a tab that already loaded candidate HTML.
+    retain_assets(new)
     transaction['switching'] = True
     atomic(STATE / 'transaction.json', json.dumps(transaction))
     with phase('cutover'):
@@ -424,6 +518,9 @@ def _deploy(sha):
         select(digest, slot)
         print('Requested image is already healthy', flush=True)
         return True
+    if slot:
+        with phase('retain_assets'):
+            retain_assets(slot)
     run(['docker', 'image', 'tag', old, 'anylist-rollback:previous'])
     transaction = {'previous': old, 'restore_database': False, 'sha': sha, 'slot': slot}
     with phase('revision_check'):
@@ -485,10 +582,12 @@ def _deploy(sha):
 def main():
     os.umask(0o077)
     STATE.mkdir(mode=0o700, exist_ok=True)
-    with (STATE / 'deploy.lock').open('w') as lock:
+    with (STATE / 'deploy.lock').open('w') as lock, (STATE / 'catalogue-sync.lock').open('a') as sync:
         if fcntl is None:
             raise RuntimeError('This controller requires Linux file locking')
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # The independent catalogue writer must not race a snapshot or pg_restore.
+        fcntl.flock(sync, fcntl.LOCK_EX)
         print('ANYLIST_DEPLOYMENT_CONTROLLER_STARTED', flush=True)
         if not (ROOT / 'compose.override.yaml').exists():
             raise DeploymentError('Missing immutable production image pins')

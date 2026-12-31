@@ -1,6 +1,8 @@
 import importlib.util
+import io
 import json
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,6 +28,7 @@ class DeploymentTests(unittest.TestCase):
         patch.object(production, 'CONTROL', self.state).start()
         patch.object(production, 'atomic', side_effect=lambda path, value, *args: path.write_text(value)).start()
         patch.object(production, 'output', side_effect=self.output).start()
+        patch.object(production, 'retain_assets').start()
         patch.object(production, 'run', side_effect=lambda args, **kwargs: self.events.append(args)).start()
         patch.object(production, 'start', side_effect=lambda image: self.events.append(['start', image])).start()
         patch.object(production, 'cleanup', side_effect=lambda: self.events.append(['cleanup'])).start()
@@ -138,6 +141,17 @@ class DeploymentTests(unittest.TestCase):
                     ['retire', old], ['cleanup'], ['discard', OLD]])
                 self.assertEqual((self.state / 'active').read_text(), new)
                 self.assertFalse((self.state / 'handover').exists())
+                self.assertEqual([call.args[0] for call in production.retain_assets.call_args_list], [old, new])
+                production.retain_assets.reset_mock()
+
+    def test_failed_asset_retention_preserves_serving_slot(self):
+        self.slots()
+        production.retain_assets.side_effect = production.DeploymentError('archive unavailable')
+        with self.assertRaises(production.DeploymentError):
+            production.deploy(SHA)
+        production.start.assert_not_called()
+        production.route.assert_not_called()
+        self.assertFalse((self.state / 'transaction.json').exists())
 
     def test_standby_failure_leaves_old_owner_and_gateway_untouched(self):
         self.slots()
@@ -231,6 +245,19 @@ class DeploymentTests(unittest.TestCase):
             production.deploy('--privileged')
         self.assertEqual(self.events, [])
 
+    def test_controller_serializes_with_catalogue_writer_before_recovery(self):
+        (self.state / 'compose.override.yaml').touch()
+        (self.state / 'transaction.json').write_text('{}')
+        locked = []
+        with patch.object(production, 'fcntl') as locks, \
+             patch.object(production.sys, 'argv', ['production.py', '--recover']), \
+             patch.object(production.os, 'umask'), patch.object(production, 'notify'), \
+             patch.object(production, 'recover') as recover:
+            locks.flock.side_effect = lambda handle, mode: locked.append(Path(handle.name).name)
+            recover.side_effect = lambda transaction: self.assertEqual(locked, ['deploy.lock', 'catalogue-sync.lock'])
+            production.main()
+            recover.assert_called_once_with({})
+
     def test_failed_rollback_preserves_recovery_files(self):
         (self.state / 'database.dump').write_bytes(b'backup')
         transaction = {'previous': OLD, 'restore_database': True}
@@ -279,7 +306,72 @@ class AvailabilityTests(unittest.TestCase):
         self.assertIn('estimated outage 1.50s, longest 1.00s (still down', report.call_args.args[0])
 
 
+class AssetTests(unittest.TestCase):
+    def test_repack_only_regular_hashed_public_files(self):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode='w') as archive:
+            for name in ['_astro/Auth.Ab-c_123.css', '_astro/page.Ab-c_123.js', '_astro/site.js',
+                         '_astro/../../config.Ab-c_123.js', '_astro/private.Ab-c_123.json', 'server/app.Ab-c_123.js']:
+                entry = tarfile.TarInfo(name)
+                entry.size = 3
+                archive.addfile(entry, io.BytesIO(b'abc'))
+            link = tarfile.TarInfo('_astro/link.Ab-c_123.js')
+            link.type = tarfile.SYMTYPE
+            link.linkname = '/etc/passwd'
+            archive.addfile(link)
+        data.seek(0)
+        with tarfile.open(fileobj=io.BytesIO(production.public_bundle(data))) as archive:
+            self.assertEqual(archive.getnames(), ['_astro/Auth.Ab-c_123.css', '_astro/page.Ab-c_123.js'])
+            self.assertEqual(archive.extractfile(archive.getnames()[0]).read(), b'abc')
+
+    def test_fallback_is_limited_to_missing_built_assets(self):
+        route = production.gateway_route('blue')
+        self.assertIn('reverse_proxy /_astro/* anylist-app-1:7330 {', route)
+        self.assertIn('@missing status 404', route)
+        self.assertIn('root /config/anylist-public', route)
+        self.assertTrue(route.endswith('reverse_proxy anylist-app-1:7330\n'))
+
+
 class HealthTests(unittest.TestCase):
+    def test_only_the_entrypoint_upgrade_extends_startup(self):
+        for command, expected in [
+                ('.venv/bin/python -m alembic upgrade head', True),
+                ('.venv/bin/python check_migrations.py', False),
+                ('echo .venv/bin/python -m alembic upgrade head', False)]:
+            with self.subTest(command=command), patch.object(
+                    production, 'output', return_value='PID COMMAND\n  42  ' + command):
+                self.assertEqual(production.migrating('candidate'), expected)
+
+    def test_long_upgrade_gets_a_fresh_bounded_http_readiness_window(self):
+        def state(health):
+            return json.dumps([{'State': {'Status': 'running', 'Health': {'Status': health}}}])
+        with patch.object(production, 'output', side_effect=[
+                state('starting'), state('unhealthy'), state('unhealthy'), state('healthy'), state('healthy')]), \
+             patch.object(production, 'migrating', side_effect=[True, True, False]), \
+             patch.object(production.time, 'monotonic', side_effect=[0, 35, 250, 300, 310, 310, 310, 316, 316]), \
+             patch.object(production.time, 'sleep'), patch.object(production.subprocess, 'run') as execute:
+            execute.return_value.returncode = 0
+            production.healthy('candidate', new_container=True)
+            self.assertEqual(execute.call_count, 2)
+
+    def test_stalled_upgrade_times_out_and_restart_is_not_success(self):
+        for restarts, error in [(0, 'migration timed out'), (1, 'failed its health')]:
+            state = [{'State': {'Status': 'running', 'Health': {'Status': 'starting'}},
+                      'RestartCount': restarts}]
+            with self.subTest(restarts=restarts), patch.object(production, 'output', return_value=json.dumps(state)), \
+                 patch.object(production, 'migrating', return_value=True), \
+                 patch.object(production.time, 'monotonic', side_effect=[0, 35, 300]), \
+                 patch.object(production.time, 'sleep'), self.assertRaisesRegex(RuntimeError, error):
+                production.healthy('candidate', new_container=True, migration_timeout=240)
+
+    def test_slow_boot_without_upgrade_retains_normal_timeout(self):
+        state = [{'State': {'Status': 'running', 'Health': {'Status': 'starting'}}}]
+        with patch.object(production, 'output', return_value=json.dumps(state)), \
+             patch.object(production, 'migrating', return_value=False), \
+             patch.object(production.time, 'monotonic', side_effect=[0, 35, 181]), \
+             patch.object(production.time, 'sleep'), self.assertRaisesRegex(RuntimeError, 'health check timed out'):
+            production.healthy('candidate', new_container=True)
+
     def test_exited_or_unhealthy_candidate_fails_immediately(self):
         for state in [{'Status': 'exited'}, {'Status': 'running', 'Health': {'Status': 'unhealthy'}}]:
             with self.subTest(state=state), patch.object(production, 'output', return_value=json.dumps([{'State': state}])):
