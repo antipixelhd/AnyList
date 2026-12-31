@@ -1,4 +1,4 @@
-import {browseElement,browsePanelActive,consumeBrowseInteractionPosition,setBrowsePanelUrl,sortAfterBrowseStatus} from './browse-tabs';
+import {browseElement,browsePanelActive,consumeBrowseInteractionPosition,saveBrowseReturnView,setBrowsePanelUrl,sortAfterBrowseStatus} from './browse-tabs';
 import { bindBrowseCardActions, bindBrowseCardTouch, paintBrowseCardState, restoreBrowseItemState, type BrowseItem } from './browse-card-actions';
 import { formatDate } from './date-time';
 import { wireSearchWordCapitalization } from './search-word-capitalization';
@@ -464,6 +464,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     const path = requestPath(values);
     if(!append&&!prediction.has(path))prediction.cancel();
     if (loading && currentPath === path) return;
+    if (!append && historyMode === 'push') saveBrowseReturnView();
     request?.abort();
     const current = new AbortController();
     request = current;
@@ -493,9 +494,9 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       root.dataset.browseView = view;
       grid.className = view === 'timeline' ? 'browse-timeline' : 'browse-grid';
       notice.textContent = "";
-      if (cached) loadingView.finish();
+      if (cached || prediction.peek(path)) loadingView.finish();
       else loadingView.show("replace", categoryView, field('view').value==='timeline');
-    } else {
+    } else if (!cached && !prediction.peek(path)) {
       loadingView.show("append", false, field('view').value==='timeline');
     }
     paintChips();
@@ -876,7 +877,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       sentinelNearEnd = entries.some((e) => e.isIntersecting);
       autoLoadMore(true);
     },
-    { rootMargin: "500px 0px" },
+    { rootMargin: "1200px 0px" },
   );
   observer.observe(sentinel);
   recheckSentinel = () => autoLoadMore(true);

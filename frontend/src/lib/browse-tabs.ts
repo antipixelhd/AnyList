@@ -122,6 +122,9 @@ export const consumeBrowseInteractionPosition=()=>{
   browseInteractionPosition=undefined;
   return position;
 };
+export function saveBrowseReturnView(){
+  if(typeof document!=='undefined')document.dispatchEvent(new Event('anylist:save-return-view'));
+}
 export function pushBrowseUrl(url:string,position?:{x:number;y:number}){
   if(new URL(url,location.href).href===location.href)return;
   const state=history.state;

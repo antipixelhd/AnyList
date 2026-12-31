@@ -1,4 +1,5 @@
-import {browseElement,browsePanelActive,consumeBrowseInteractionPosition,setBrowsePanelUrl} from './browse-tabs';
+import {browseElement,browsePanelActive,consumeBrowseInteractionPosition,saveBrowseReturnView,setBrowsePanelUrl} from './browse-tabs';
+import {createPrediction,paginationPosition} from './predictive-loading';
 import {editorStore,type EditorTitle} from './editor-store';
 import {bindBrowseCardActions,bindBrowseCardTouch,paintBrowseCardState,restoreBrowseItemState,type BrowseItem} from './browse-card-actions';
 import {browseCardKey,browseCardHref} from './browse-card-data';
@@ -50,6 +51,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   const curated=find<HTMLButtonElement>('[data-browse-curated]');
   const shelves=new Map<string,Shelf>((initial.sections as Shelf[]).map(s=>[s.key,s]));
   const cache=createBrowseCache<Payload>(),items=new Map<HTMLElement,BrowseItem>(),readyPosters=new Set<string>();
+  const prediction=createPrediction<Payload>(async(path,requestSignal)=>json(path,requestSignal),signal);
   const seen=new Set<string>();
   const edits=new Map<number,{version:number;status:string|null;score:number|null}>();
   let writeVersion=0,generation=0,request:AbortController|undefined;
@@ -333,16 +335,21 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     if(!append)automaticPages=0;
     const config=updateControls(),current=config.current,path=gameBrowseRequest(current,24,append?payload.cursor:null);
     const cached=!!cache.get(path);
+    const predictedReady=!!prediction.peek(path);
     const cachedSearch=typing&&current.has('q')&&cached;
     if(append&&activeValues!==current.toString())return;
+    if(!append&&historyMode==='push')saveBrowseReturnView();
+    if(!append&&!prediction.has(path))prediction.cancel();
     request?.abort();request=new AbortController();const currentRequest=request,epoch=++generation;
     loading=true;retryAppend=append;error.hidden=true;empty.hidden=true;demand.reset(scrollY);
     if(!append){
       setBrowsePanelUrl(root,gameBrowseHref(current),historyMode,outgoingPosition);
       grid.hidden=!(payload.verification_pending&&activeValues===current.toString());sections.hidden=true;
       if(config.category){sections.hidden=false;loadingView.finish();}
-      else if(cached) loadingView.finish();
+      else if(cached||predictedReady) loadingView.finish();
       else if(grid.hidden) loadingView.show("replace",false,config.timeline);
+    }else if(!cached&&!predictedReady){
+      loadingView.show("append",false,config.timeline);
     }
     region.setAttribute('aria-busy',String(!config.category));footer();
     let previewed=false;
@@ -372,7 +379,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       }
       let painted=false;
       await readVerifiedGamePage(async()=>{
-        const result = await json(path,currentRequest.signal);
+        const result = (await prediction.consume(path,currentRequest.signal)) ?? await json(path,currentRequest.signal);
         if (result.results.length || !result.verification_pending) {
           const wait = loadingView.settle(currentRequest.signal);
           if (wait) await wait;
@@ -461,10 +468,10 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     automaticPages+=1;void load(true);
   };
   recheckSentinel=()=>autoLoadMore(true);
-  const observer=new IntersectionObserver(entries=>{near=entries.some(entry=>entry.isIntersecting);autoLoadMore(true);},{rootMargin:'400px'});
+  const observer=new IntersectionObserver(entries=>{near=entries.some(entry=>entry.isIntersecting);autoLoadMore(true);},{rootMargin:'1200px 0px'});
   observer.observe(find('[data-browse-sentinel]'));
-  window.addEventListener('scroll',()=>{if(!browsePanelActive(root))return;const down=scrollY>predictionScrollY;predictionScrollY=scrollY;if(down)automaticPages=0;demand.advance(scrollY,!loading&&!presentedCategories);if(frame)return;frame=requestAnimationFrame(()=>{frame=0;if(browsePanelActive(root)&&near&&!loading&&!presentedCategories&&payload.has_more)autoLoadMore();});},{passive:true,signal});
-  document.addEventListener('anylist:cache-invalidated',()=>cache.clear(),{signal});
+  window.addEventListener('scroll',()=>{if(!browsePanelActive(root))return;const down=scrollY>predictionScrollY;predictionScrollY=scrollY;if(down)automaticPages=0;demand.advance(scrollY,!loading&&!presentedCategories);if(frame)return;frame=requestAnimationFrame(()=>{frame=0;if(!browsePanelActive(root))return;if(down&&!loading&&!presentedCategories&&payload.has_more&&payload.cursor&&error.hidden&&paginationPosition(region.getBoundingClientRect(),innerHeight).predict){const nextPath=gameBrowseRequest(values(),24,payload.cursor);if(!cache.get(nextPath))prediction.prefetch(nextPath);}if(near&&!loading&&!presentedCategories&&payload.has_more)autoLoadMore();});},{passive:true,signal});
+  document.addEventListener('anylist:cache-invalidated',()=>{prediction.cancel();cache.clear();},{signal});
   document.addEventListener('anylist:before-snapshot',()=>{
     const snapshot=gameBrowseSnapshot({loading,failed:!error.hidden,activeValues,categories:presentedCategories,values:values().toString(),sections:[...shelves.values()],payload,
       rows:[...grid.querySelectorAll<HTMLElement>('[data-browse-card]')].map(card=>items.get(card)).filter(Boolean)});

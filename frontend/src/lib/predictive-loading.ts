@@ -89,7 +89,7 @@ export function bindPredictionIntent(root:Document|HTMLElement,signal:AbortSigna
 
 export function paginationPosition(rect:{top:number;height:number;bottom:number},viewport:number) {
   const travel=Math.max(1,rect.height-viewport);
-  return {predict:Math.max(0,-rect.top)/travel>=.7,append:rect.bottom-viewport<=500};
+  return {predict:Math.max(0,-rect.top)/travel>=.45,append:rect.bottom-viewport<=1200};
 }
 
 export function bindPredictivePagination(region:HTMLElement,signal:AbortSignal,enabled:()=>boolean,

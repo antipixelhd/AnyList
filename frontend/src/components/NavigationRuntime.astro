@@ -432,6 +432,20 @@
     }, true);
 
     document.addEventListener('anylist:contributor-ready', () => remember(new URL(location.href),document));
+    document.addEventListener('anylist:save-return-view', () => {
+      const source = new URL(location.href);
+      const capture: CaptureReturnView = {
+        source,
+        save(url, apply) {
+          try {
+            const html = sanitizedHtml(document, url, apply);
+            if (!html) return;
+            if (returnViews.set(returnViewKey(url), html) && /^\/browse(?:\/games)?\/?$/.test(url.pathname)) lastBrowseView = url.href;
+          } catch (error) { console.debug('Unable to save return view.', error); }
+        },
+      };
+      document.dispatchEvent(new CustomEvent('anylist:capture-return-view', { detail: capture }));
+    });
     document.addEventListener('astro:before-preparation', rawEvent => {
       clearNavigationFeedback?.();
       cancelLoadingReveals();

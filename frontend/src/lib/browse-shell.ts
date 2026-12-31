@@ -2,7 +2,7 @@ import {preparePanelStyles} from './panel-readiness';
 import {initializeBrowse} from './browse';
 import {initializeScrollMotion} from './scroll-motion';
 import {bindPredictionIntent,predictionAllowed,predictionManifest} from './predictive-loading';
-import {consumeBrowseInteractionPosition,pushBrowseUrl,browseTab,browseTabHref,createBrowseTabContext,createBrowseTabs,scopeBrowseIds,type ApplyBrowseTabContext,type BrowseTab} from './browse-tabs';
+import {consumeBrowseInteractionPosition,pushBrowseUrl,saveBrowseReturnView,browseTab,browseTabHref,createBrowseTabContext,createBrowseTabs,scopeBrowseIds,type ApplyBrowseTabContext,type BrowseTab} from './browse-tabs';
 import {copyReturnForm,returnViewFreshness,type CaptureReturnView} from './return-view-cache';
 import {resetSavedBrowseFilterPositions} from './browse-mobile-filters';
 
@@ -170,7 +170,10 @@ async function setup(){
       shown.removeAttribute('data-browse-waiting');shown.removeAttribute('aria-busy');shown.querySelectorAll<HTMLElement>('[data-browse-form],[data-browse-region]').forEach(node=>node.inert=false);
       const shared=historyUrl ? {values:historyUrl.searchParams,moreOpen:undefined} : context.forTab(tab);
       applyContext.get(root)?.(shared.values,shared.moreOpen,!!historyUrl);
-      if(pushHistory)pushBrowseUrl(root.dataset.browseUrl||target(tab),outgoingPosition);
+      if(pushHistory){
+        saveBrowseReturnView();
+        pushBrowseUrl(root.dataset.browseUrl||target(tab),outgoingPosition);
+      }
       active=tab;display(root,tab);
       document.dispatchEvent(new Event('anylist:browse-category-visited'));
       loading?.remove();loading=undefined;
