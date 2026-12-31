@@ -1415,7 +1415,12 @@ async def browse_page(
             )
             if unified_response is not None:
                 return unified_response
-    remote_position, local_position, feed_position = cursor or (page, (page-1)*PAGE_SIZE, 0 if page == 1 else -1)
+    screen_deep_cursor = cursor[1] if isinstance(cursor, tuple) and len(cursor) == 2 and cursor[0] == 'screen_deep' else None
+    remote_position, local_position, feed_position = (
+        (page, (page - 1) * PAGE_SIZE, 0 if page == 1 else -1)
+        if screen_deep_cursor is not None or cursor is None
+        else cursor
+    )
     can_local_browse = (
         not term
         and source != "remote"
@@ -1427,20 +1432,31 @@ async def browse_page(
         and not filters.get('cinema')
         and not filters.get('status')
     )
-    if can_local_browse:
+    if screen_deep_cursor is not None and not term:
+        from core.screen_local_search import local_screen_keyset_browse
+        local_items, next_deep, local_has_more = await local_screen_keyset_browse(
+            db, media_type, sort=filters['sort'], filters=filters, show_anime=show_anime,
+            cursor=screen_deep_cursor, limit=PAGE_SIZE,
+        )
+        remote = {
+            '_local_catalogue': True,
+            'has_more': local_has_more,
+            'deep_cursor': next_deep,
+        }
+        items = local_items
+    elif can_local_browse:
         from core.config import settings as app_settings
         if app_settings.local_screen_search_enabled:
-            from core.screen_local_search import local_screen_browse_candidates
-            local_offset = max(cursor[1], 0) if cursor else (page - 1) * PAGE_SIZE
-            local_items, next_offset, local_has_more = await local_screen_browse_candidates(
+            from core.screen_local_search import local_screen_keyset_browse
+            local_items, next_deep, local_has_more = await local_screen_keyset_browse(
                 db, media_type, sort=filters['sort'], filters=filters, show_anime=show_anime,
-                offset=local_offset, limit=PAGE_SIZE,
+                cursor=None, limit=PAGE_SIZE,
             )
             if local_items or page > 1 or cursor is not None:
                 remote = {
                     '_local_catalogue': True,
                     'has_more': local_has_more,
-                    'local_browse_next': next_offset,
+                    'deep_cursor': next_deep,
                 }
                 items = local_items
     if remote is None and source != "local" and available:
@@ -1617,17 +1633,43 @@ async def browse_page(
     if show_season:
         await attach_ranked_seasons(db, results[:season_context_size], media_by_id, remote_by_id,
                                     key if remote is not None else None)
+    deep_cursor = remote.get('deep_cursor') if remote is not None else None
+    # Seamless spillover from remote TMDB/MDBList feeds into local keyset SQL
+    # when the remote provider hits its page/list ceiling and local search is enabled.
+    if (
+        not has_more
+        and not term
+        and remote is not None
+        and not remote.get('_local_catalogue')
+        and items
+        and filters.get('sort') in ('popular', 'newest', 'score', 'trending')
+        and not filters.get('provider')
+        and not filters.get('cinema')
+        and not filters.get('status')
+        and not named_genre
+    ):
+        from core.config import settings as app_settings
+        if app_settings.local_screen_search_enabled:
+            from core.screen_local_search import screen_deep_cursor_from_item
+            handoff = screen_deep_cursor_from_item(
+                media_type, filters['sort'], filters, show_anime, PAGE_SIZE, items[-1], 0,
+            )
+            if handoff:
+                has_more = True
+                deep_cursor = handoff
     return {
         "results": results,
         "page": page,
-        "cursor": encode_search_cursor(
-            remote.get('page',remote_position)+1 if remote.get('provider_more',False) else 501,
-            local_position+PAGE_SIZE if local_more else -1,remote.get('feed_next',-1)
-        ) if term and remote is not None and has_more else (
-            encode_search_cursor(501, remote['local_browse_next'], -1)
-            if remote is not None and 'local_browse_next' in remote and has_more else (
-                encode_search_cursor(1, -1, remote['scan_next'])
-                if remote is not None and 'scan_next' in remote and has_more else None
+        "cursor": deep_cursor if deep_cursor and has_more else (
+            encode_search_cursor(
+                remote.get('page',remote_position)+1 if remote.get('provider_more',False) else 501,
+                local_position+PAGE_SIZE if local_more else -1,remote.get('feed_next',-1)
+            ) if term and remote is not None and has_more else (
+                encode_search_cursor(501, remote['local_browse_next'], -1)
+                if remote is not None and 'local_browse_next' in remote and has_more else (
+                    encode_search_cursor(1, -1, remote['scan_next'])
+                    if remote is not None and 'scan_next' in remote and has_more else None
+                )
             )
         ),
         "has_more": has_more,

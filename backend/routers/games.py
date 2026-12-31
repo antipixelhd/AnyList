@@ -625,6 +625,18 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
             and not (unfiltered and category == 'newest')
             and (not timeline or category == 'newest') and not status and not min_metacritic and not min_igdb_score
         )
+        if cursor and is_local('igdb'):
+            from core.browse_deep_paging import is_deep_cursor
+            if is_deep_cursor(cursor, 'gk'):
+                query = await game_browse.filters(service.sources, category=category,genres=genres,platforms=platforms,
+                    start=start,end=end,q=q,min_metacritic=min_metacritic,min_igdb_score=min_igdb_score,timeline=timeline,
+                    hide_erotic_games=hide_erotic,status=status,today=today,policy=policy,**options)
+                from core.game_local_browse import local_keyset_browse
+                deep_page = await local_keyset_browse(db, query, limit=limit, cursor=cursor)
+                return await game_browse.project(
+                    db, viewer_id if approved else None, deep_page,
+                    check_local_visibility=True, hide_erotic_games=hide_erotic,
+                )
         if can_use_prepared:
             query = await game_browse.filters(service.sources, category=category,genres=genres,platforms=platforms,
                 start=start,end=end,q=q,min_metacritic=min_metacritic,min_igdb_score=min_igdb_score,timeline=timeline,

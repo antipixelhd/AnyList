@@ -81,6 +81,10 @@ def encode_keyset_cursor(
 def decode_search_cursor(value, *, now: float | None = None):
     if not value:
         return None
+    if isinstance(value, str) and value.startswith('sk:'):
+        if len(value) > 220:
+            raise InvalidSearchCursor('Invalid search cursor')
+        return ('screen_deep', value)
     if '.' in value:
         try:
             if len(value) > 160:

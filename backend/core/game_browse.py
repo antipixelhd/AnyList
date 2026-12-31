@@ -201,10 +201,27 @@ async def prepared_page(db, query, *, limit=24, cursor=None):
     exhausted = bool(meta.get('exhausted')) or pages_prepared >= game_browse_read_model.MAX_EXTENDED_PAGES
     can_extend = not exhausted and pages_prepared < game_browse_read_model.MAX_EXTENDED_PAGES
     has_more = pos < total
+    next_cursor = encode_prepared_cursor(scope, generation, pos, expires) if has_more and generation else None
+    # Seamless handoff from the 100-page prepared window into keyset-paginated
+    # local SQL over the entire IGDB catalogue when local authority is active.
+    if (
+        not has_more
+        and not can_extend
+        and pages_prepared >= game_browse_read_model.MAX_EXTENDED_PAGES
+        and rows
+        and category in {'trending', 'popular', 'newest'}
+    ):
+        from core.local_authority import is_local
+        if is_local('igdb'):
+            from core.game_local_browse import game_keyset_cursor_from_row
+            handoff_cursor = game_keyset_cursor_from_row(query, limit, rows[-1])
+            if handoff_cursor:
+                has_more = True
+                next_cursor = handoff_cursor
     return {
         'rows': rows,
         'has_more': has_more,
-        'cursor': encode_prepared_cursor(scope, generation, pos, expires) if has_more and generation else None,
+        'cursor': next_cursor,
         'partial': bool(meta.get('partial')),
         'coverage_limited': False,
         'stale': False,

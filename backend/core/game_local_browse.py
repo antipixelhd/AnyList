@@ -1173,3 +1173,219 @@ async def local_search(sessions, query, *, page=1, limit=20):
             'total_rating': card.get('total_rating'),
         })
     return results
+
+
+def game_keyset_scope(query: dict, limit: int) -> str:
+    from core.browse_deep_paging import deep_scope
+    return deep_scope('gk', {
+        'category': query.get('category'),
+        'genres': sorted(query.get('genres') or ()),
+        'platforms': sorted(query.get('platforms') or ()),
+        'start': query.get('start'),
+        'end': query.get('end'),
+        'released_before': query.get('released_before'),
+        'ascending': bool(query.get('ascending')),
+        'hide_erotic_games': bool(query.get('hide_erotic_games', True)),
+        'policy': query.get('policy') or {},
+        'limit': int(limit),
+    })
+
+
+def game_keyset_values(category: str, row: dict) -> list:
+    if category == 'popular':
+        return [int(row.get('rating_count') or 0), int(row.get('hypes') or 0)]
+    if category == 'trending':
+        return [int(row.get('hypes') or 0), int(row.get('rating_count') or 0)]
+    if category == 'newest':
+        return [row.get('release_date') or None]
+    if category == 'score':
+        return [float(row.get('total_rating') or 0.0), int(row.get('rating_count') or 0)]
+    return []
+
+
+def game_keyset_cursor_from_row(query: dict, limit: int, row: dict) -> str | None:
+    from core.browse_deep_paging import encode_deep_cursor
+    category = query.get('category')
+    entity_id = row.get('canonical_id')
+    if category not in {'trending', 'popular', 'newest', 'score'} or not isinstance(entity_id, int) or entity_id <= 0:
+        return None
+    scope = game_keyset_scope(query, limit)
+    return encode_deep_cursor('gk', scope, game_keyset_values(category, row), entity_id)
+
+
+async def local_keyset_browse(db, query: dict, *, limit: int = 24, cursor: str | None = None) -> dict:
+    """True infinite-scroll keyset pagination over local IGDB catalogue_entities.
+
+    Uses existing composite partial B-tree indexes (mt153_game_browse_indexes)
+    for O(log N) paging at any depth, backed by `local_search_ram` singleflight
+    and bounded compressed LRU so concurrent viewers share public pages.
+    """
+    from core.browse_deep_paging import (
+        DeepCursorExpired,
+        DeepCursorInvalid,
+        cached_deep_page,
+        decode_deep_cursor,
+        encode_deep_cursor,
+        keyset_predicate,
+    )
+
+    category = query.get('category')
+    if category not in {'trending', 'popular', 'newest', 'score'} or not 1 <= limit <= 48:
+        raise ProviderError('invalid_request')
+
+    scope = game_keyset_scope(query, limit)
+    after_values = None
+    after_id = None
+    if cursor:
+        try:
+            decoded = decode_deep_cursor(cursor, 'gk', scope)
+        except DeepCursorExpired:
+            raise ProviderError('cursor_expired') from None
+        except DeepCursorInvalid:
+            raise ProviderError('invalid_cursor') from None
+        if decoded is None:
+            raise ProviderError('invalid_cursor')
+        after_values, after_id = decoded
+
+    async def _build() -> dict:
+        rating_expr = func.coalesce(cast(CatalogueEntity.attributes['rating_count'].astext, Integer), 0)
+        hypes_expr = func.coalesce(cast(CatalogueEntity.attributes['hypes'].astext, Integer), 0)
+        score_expr = func.coalesce(cast(CatalogueEntity.attributes['total_rating'].astext, Float), 0.0)
+        rel_expr = CatalogueEntity.attributes['release_date'].astext
+
+        rule = query.get('policy') or {}
+        ascending = bool(query.get('ascending'))
+        cutoff = query.get('released_before')
+        start = query.get('start')
+        end = query.get('end')
+        genre_set = set(query.get('genres') or ())
+        platform_set = {f'igdb.platform:{p}' for p in (query.get('platforms') or ())}
+
+        clauses = _base_active_game_clauses(include_expansions=False, include_identity_namespace=False)
+        if category == 'popular':
+            clauses.append(rating_expr > 0)
+        elif category == 'score':
+            clauses.append(score_expr > 0)
+        elif category == 'newest':
+            clauses.append(rel_expr.is_not(None))
+        if rule.get('ratings') or rule.get('follows'):
+            eng = []
+            if rule.get('ratings'):
+                eng.append(rating_expr >= int(rule['ratings']))
+            if rule.get('follows'):
+                eng.append(hypes_expr >= int(rule['follows']))
+            clauses.append(or_(*eng))
+        if rule.get('score'):
+            clauses.append(score_expr >= float(rule['score']))
+        if genre_set:
+            clauses.append(
+                text(
+                    "jsonb_path_query_array(COALESCE(catalogue_entities.attributes->'genre_filters', '{}'::jsonb), '$.*') "
+                    "?| :genre_vals"
+                ).bindparams(bindparam('genre_vals', sorted(genre_set), type_=ARRAY(String)))
+            )
+        if query.get('platforms'):
+            plat_ids = sorted(set(query['platforms']))
+            clauses.append(
+                text(
+                    "EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(catalogue_entities.attributes->'platforms', '[]'::jsonb)) pl "
+                    "WHERE (pl->>'id') = ANY(:plat_vals))"
+                ).bindparams(plat_vals=[str(p) for p in plat_ids])
+            )
+        if cutoff:
+            clauses.append(rel_expr.is_not(None))
+            clauses.append(rel_expr <= cutoff)
+        if start:
+            clauses.append(rel_expr.is_not(None))
+            clauses.append(rel_expr >= str(start)[:4])
+        if end:
+            clauses.append(rel_expr.is_not(None))
+            clauses.append(rel_expr <= f'{str(end)[:4]}-12-31')
+
+        if after_values is not None and after_id is not None:
+            if category == 'popular' and len(after_values) == 2:
+                specs = [(rating_expr, int(after_values[0]), 'desc'), (hypes_expr, int(after_values[1]), 'desc'), (CatalogueEntity.id, after_id, 'asc')]
+            elif category == 'trending' and len(after_values) == 2:
+                specs = [(hypes_expr, int(after_values[0]), 'desc'), (rating_expr, int(after_values[1]), 'desc'), (CatalogueEntity.id, after_id, 'asc')]
+            elif category == 'newest' and len(after_values) == 1:
+                specs = [(rel_expr, after_values[0], 'asc' if ascending else 'desc'), (CatalogueEntity.id, after_id, 'asc')]
+            elif category == 'score' and len(after_values) == 2:
+                specs = [(score_expr, float(after_values[0]), 'desc'), (rating_expr, int(after_values[1]), 'desc'), (CatalogueEntity.id, after_id, 'asc')]
+            else:
+                raise ProviderError('invalid_cursor')
+            pred = keyset_predicate(specs)
+            if pred is not None:
+                clauses.append(pred)
+
+        primary_igdb = _primary_igdb_identity()
+        stmt = (
+            select(CatalogueEntity, primary_igdb.c.external_id)
+            .join(primary_igdb, text('true'))
+            .where(*clauses)
+        )
+        if category == 'popular':
+            stmt = stmt.order_by(rating_expr.desc(), hypes_expr.desc(), CatalogueEntity.id.asc())
+        elif category == 'trending':
+            stmt = stmt.order_by(hypes_expr.desc(), rating_expr.desc(), CatalogueEntity.id.asc())
+        elif category == 'score':
+            stmt = stmt.order_by(score_expr.desc(), rating_expr.desc(), CatalogueEntity.id.asc())
+        elif ascending:
+            stmt = stmt.order_by(rel_expr.asc().nullslast(), CatalogueEntity.id.asc())
+        else:
+            stmt = stmt.order_by(rel_expr.desc().nullslast(), CatalogueEntity.id.asc())
+
+        fetch_size = max(limit * 3, 72)
+        raw_rows = (await db.execute(stmt.limit(fetch_size + 1))).all()
+        rows: list[dict] = []
+        seen_igdb: set[int] = set()
+        seen_entities: set[int] = set()
+        last_key_row: dict | None = None
+        consumed = 0
+        for entity, ext_id in raw_rows[:fetch_size]:
+            consumed += 1
+            if not ext_id or not str(ext_id).isdigit() or entity.id in seen_entities:
+                continue
+            igdb_id = int(ext_id)
+            if igdb_id in seen_igdb:
+                continue
+            value = entity_to_card(entity, igdb_id, expansions=False)
+            if not value:
+                continue
+            if query.get('hide_erotic_games', True) and value.get('is_erotic'):
+                continue
+            if not accepts(value, rule):
+                continue
+            if genre_set and not genre_set.intersection(g['id'] for g in value['genres']):
+                continue
+            if platform_set and not platform_set.intersection(value['platform_ids']):
+                continue
+            if not in_range(value, start, end, released_before=cutoff):
+                continue
+            seen_entities.add(entity.id)
+            seen_igdb.add(igdb_id)
+            row = {**value, 'canonical_id': entity.id}
+            rows.append(row)
+            last_key_row = row
+            if len(rows) >= limit:
+                break
+
+        has_more = (len(raw_rows) > fetch_size or consumed < min(len(raw_rows), fetch_size)) and last_key_row is not None
+        next_cursor = (
+            encode_deep_cursor('gk', scope, game_keyset_values(category, last_key_row), last_key_row['canonical_id'])
+            if has_more and last_key_row is not None
+            else None
+        )
+        return {
+            'rows': rows,
+            'has_more': has_more,
+            'cursor': next_cursor,
+            'partial': False,
+            'coverage_limited': False,
+            'stale': False,
+            'source': 'Local IGDB catalogue',
+            'source_at': int(datetime.now(timezone.utc).timestamp()),
+            'fetched_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+            'prepared': False,
+        }
+
+    return await cached_deep_page(db, 'game_deep_keyset', (scope, after_values, after_id), _build)

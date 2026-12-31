@@ -116,7 +116,7 @@ async def browse_sections(response: Response, media_type: Literal['movie', 'seri
         raise HTTPException(502, 'Unable to load titles. Try again.')
 
 async def browse(response: Response, request: Request, q: str = Query('', max_length=200), media_type: Literal['movie', 'series'] = 'movie',
-                 page: int = Query(1, ge=1, le=500), genres: str = Query('', max_length=200),
+                 page: int = Query(1, ge=1, le=50000), genres: str = Query('', max_length=200),
                  start: date | None = None, end: date | None = None, status: Literal['', 'airing', 'returning', 'finished', 'cancelled', 'upcoming', 'released'] = '',
                  provider: int | None = Query(None, ge=1), region: str | None = Query(None, pattern='^[A-Z]{2}$'),
                  sort: Literal['trending', 'popular', 'score', 'newest', 'oldest', 'upcoming', 'title'] = 'popular', source: Literal['', 'local', 'remote'] = '',
@@ -127,7 +127,7 @@ async def browse(response: Response, request: Request, q: str = Query('', max_le
                  include_rereleases: Annotated[bool | None, Query()] = None,
                  timeline: Annotated[bool, Query()] = False,
                  with_facets: Annotated[bool, Query()] = False,
-                 cursor: Annotated[str | None, Query(max_length=160)] = None,
+                 cursor: Annotated[str | None, Query(max_length=220)] = None,
                  window_target: Annotated[int | None, Query(ge=24, le=96)] = None,
                  preview: bool = False,
                  membership_revision: Annotated[str | None, Query(pattern=r'^[0-9]{1,19}:[0-9]{1,19}:[0-9]{1,19}:[01]$')] = None,
