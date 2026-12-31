@@ -98,8 +98,11 @@ class WorksBundleEvidenceTests(unittest.IsolatedAsyncioTestCase):
         providers.igdb = AsyncMock(return_value=[raw])
         doc, _ = await providers._detail('igdb', 'game', 81348, primary_only=True)
         self.assertEqual(doc['work']['attributes']['igdb_edition_sources']['steam_app_id'], '373770')
-        self.assertEqual(doc['edition_steam_bundle']['identities'][-1],
-                         {'namespace': 'steam.app', 'external_id': '373770'})
+        self.assertEqual(doc['work']['attributes']['igdb_edition_sources']['steam_bundle_id'], '35132')
+        # A regular member inherits source evidence without claiming the bundle's identity.
+        self.assertNotIn('edition_steam_bundle', doc)
+        self.assertFalse(any(i['namespace'] == 'steam.app' for i in doc['work']['identities']))
+        providers.igdb.assert_awaited_once()
         self.assertEqual(doc['coverage']['bundle_source_version'], 1)
 
     async def test_full_detail_verifies_one_game_family_after_primary_is_ready(self):
