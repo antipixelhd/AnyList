@@ -12,6 +12,7 @@ from core.country_backfill import backfill_catalogue_countries, backfill_legacy_
 from core.data_health import COHORT, HAS_GENRES, JOB_TYPE, LOCK_KEY, NAMED_ROLE
 from core.runtime_backfill import backfill_history_runtimes
 from core.screen_metadata_policy import metadata_gaps, screen_sources
+from core.series_metadata_gaps import complete_series_gaps
 from db import AsyncSessionLocal, engine
 from models.catalogue import CatalogueCredit, CatalogueEntity, MetadataSnapshot
 from models.media import Media
@@ -98,6 +99,12 @@ async def fill_screen_metadata(db, providers, *, limit=10):
                 await db.rollback()
                 result['failed'] += 1
         if succeeded:
+            try:
+                media = await db.get(Media, row['id'])
+                await complete_series_gaps(db, media, providers)
+            except Exception:
+                await db.rollback()
+                result['failed'] += 1
             result['updated'] += 1
     return result
 

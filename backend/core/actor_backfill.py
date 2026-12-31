@@ -1,9 +1,10 @@
 """Bounded shared cast refresh for listed titles; no calls from statistics reads."""
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, exists, inspect, or_, select
 
 from core.media_credits import fill_screen_credits
+from core.series_metadata_gaps import complete_series_gaps
 from models.base import MediaType
 from models.media import Media
 from models.tracking import TrackedEntry
@@ -39,7 +40,18 @@ async def backfill_actors(db, providers, *, limit=BATCH_SIZE, force=False, user_
     result = {"examined": len(rows), "updated": 0, "failed": 0}
     for row in rows:
         try:
+            if inspect(row).expired:
+                await db.refresh(row)
             status = await fill_screen_credits(db, row, providers=providers, authoritative_primary=True)
+            if status in ('updated', 'cached'):
+                try:
+                    if await complete_series_gaps(db, row, providers):
+                        status = 'updated'
+                except Exception:
+                    # Preserve the successful primary refresh and its retry cadence.
+                    await db.rollback()
+                    await db.refresh(row)
+                    result['failed'] += 1
             result['updated'] += int(status == 'updated')
             result['failed'] += int(status == 'failed')
             if status != 'deferred':
