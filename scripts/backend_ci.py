@@ -4,12 +4,14 @@ Local tests can still use `python -m unittest discover -s tests` unchanged.
 CI uses Python 3.13 and the same discovery, fixtures, migrations and skip rules.
 """
 import argparse
+import html
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import unittest
 from pathlib import Path
 
@@ -110,6 +112,71 @@ def _write_record(record, manifest):
     manifest.write_text(json.dumps(record), encoding='utf-8')
 
 
+def _failure(kind, test, detail):
+    # A multiline assertion can end with a diff rather than the exception.
+    lines = detail.strip().splitlines()
+    message = next((line for line in reversed(lines) if line.startswith('AssertionError:')),
+                   lines[-1] if lines else '')
+    return {'kind': kind, 'test': test, 'message': message, 'traceback': detail}
+
+
+def _result_record(result, seconds):
+    failures = [
+        _failure(kind, test.id(), detail)
+        for kind, entries in [('FAIL', result.failures), ('ERROR', result.errors)]
+        for test, detail in entries
+    ]
+    failures.extend(_failure('UNEXPECTED SUCCESS', test.id(), '') for test in result.unexpectedSuccesses)
+    return {'tests_run': result.testsRun, 'skipped': len(result.skipped),
+            'successful': result.wasSuccessful(), 'seconds': seconds, 'failures': failures}
+
+
+def _worker_error(detail):
+    return {'tests_run': 0, 'skipped': 0, 'successful': False, 'seconds': 0,
+            'failures': [_failure('WORKER ERROR', None, detail)]}
+
+
+def _save_shard(tests, selected, records, manifest, index, count):
+    failures = [
+        dict(failure, worker=worker)
+        for worker, record in enumerate(records, 1)
+        for failure in record['failures']
+    ]
+    record = {
+        'index': index, 'count': count, 'inventory': [test.id() for test in tests],
+        'selected': [test.id() for test in selected],
+        'tests_run': sum(item['tests_run'] for item in records),
+        'skipped': sum(item['skipped'] for item in records),
+        'successful': all(item['successful'] for item in records),
+        'seconds': max(item['seconds'] for item in records), 'failures': failures,
+    }
+    _write_record(record, manifest)
+    if failures:
+        _report_failures([record])
+    return record['successful']
+
+
+def _report_failures(records, *, job_summary=False):
+    lines = []
+    for record in records:
+        for failure in record['failures']:
+            location = f"shard {record['index'] + 1}/{record['count']} worker {failure['worker']}"
+            message = failure['message']
+            test = ' '.join((failure['test'] or '').splitlines())
+            lines.append(f"{location} {failure['kind']} {test} {message[:500]}".rstrip())
+    if not lines:
+        return
+    # Keep the combined job tail useful even when PostgreSQL floods the shard logs.
+    body = '\n'.join(lines[:40])[:12000]
+    if len(body.splitlines()) < len(lines) or len(body) == 12000:
+        body += '\n… See shard artifacts for all failures.'
+    title = f'Backend failures ({len(lines)}) — full tracebacks in backend-tests-* JSON artifacts'
+    print(f'{title}\n{body}', flush=True)
+    if job_summary and os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+            summary.write(f'### {title}\n\n<pre>{html.escape(body)}</pre>\n')
+
+
 def _database_url_for_worker(url, name):
     if not url:
         return url
@@ -205,14 +272,17 @@ def _run_parallel(tests, selected, workers, manifest, index, count):
                             env[variable] = _database_url_for_worker(env[variable], db_names[i])
                 processes.append((subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'worker', '--ids', str(ids_path), '--manifest', str(out_path)], env=env), out_path))
             for process, out_path in processes:
-                if process.wait() != 0:
-                    raise RuntimeError(f'backend worker failed with exit code {process.returncode}')
-                records.append(json.loads(out_path.read_text(encoding='utf-8')))
+                status = process.wait()
+                try:
+                    record = json.loads(out_path.read_text(encoding='utf-8'))
+                except (OSError, json.JSONDecodeError) as exc:
+                    record = _worker_error(f'Exit {status}, unreadable worker report: {exc}')
+                if status and record['successful']:
+                    record = _worker_error(f'Worker exited with status {status} after reporting success')
+                records.append(record)
     finally:
         _drop_databases(db_names)
-    record = {'index': index, 'count': count, 'inventory': [test.id() for test in tests], 'selected': [test.id() for test in selected], 'tests_run': sum(item['tests_run'] for item in records), 'skipped': sum(item['skipped'] for item in records), 'successful': all(item['successful'] for item in records), 'seconds': round(max(item['seconds'] for item in records), 3)}
-    _write_record(record, manifest)
-    return record['successful']
+    return _save_shard(tests, selected, records, manifest, index, count)
 
 
 def run_suite(tests, index, count, manifest, runner=None, workers=1):
@@ -223,9 +293,7 @@ def run_suite(tests, index, count, manifest, runner=None, workers=1):
     if workers > 1 and runner is None:
         return _run_parallel(tests, selected, workers, manifest, index, count)
     result, seconds = _run_selected(selected, runner=runner)
-    record = {'index': index, 'count': count, 'inventory': [test.id() for test in tests], 'selected': [test.id() for test in selected], 'tests_run': result.testsRun, 'skipped': len(result.skipped), 'successful': result.wasSuccessful(), 'seconds': seconds}
-    _write_record(record, manifest)
-    return record['successful']
+    return _save_shard(tests, selected, [_result_record(result, seconds)], manifest, index, count)
 
 
 def run_worker(ids_path, manifest):
@@ -249,11 +317,12 @@ def run_worker(ids_path, manifest):
         sample = [test.id() for test in discovered[:5]]
         raise ValueError(f'Worker test inventory mismatch: {missing[:5]} failed_imports={details} discovered_sample={sample}')
     result, seconds = _run_selected(selected)
-    _write_record({'selected': [test.id() for test in selected], 'tests_run': result.testsRun, 'skipped': len(result.skipped), 'successful': result.wasSuccessful(), 'seconds': seconds}, manifest)
+    _write_record(_result_record(result, seconds), manifest)
     return result.wasSuccessful()
 
 
 def verify(records):
+    _report_failures(records, job_summary=True)
     if not records:
         raise ValueError('No backend shard reports found')
     reference = records[0]
@@ -292,7 +361,11 @@ def main(argv=None):
         verify([json.loads(path.read_text(encoding='utf-8')) for path in sorted(args.directory.glob('*.json'))])
         return 0
     if args.command == 'worker':
-        return 0 if run_worker(args.ids, args.manifest) else 1
+        try:
+            return 0 if run_worker(args.ids, args.manifest) else 1
+        except Exception:
+            _write_record(_worker_error(traceback.format_exc()), args.manifest)
+            raise
     tests = _discover()
     return 0 if run_suite(tests, args.index, args.count, args.manifest, workers=max(1, args.workers)) else 1
 
