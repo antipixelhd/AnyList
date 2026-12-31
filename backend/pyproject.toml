@@ -52,6 +52,7 @@ dependencies = [
     "opentelemetry-sdk>=1.42,<2",
     "opentelemetry-exporter-otlp-proto-http>=1.42,<2",
     "opentelemetry-instrumentation-logging>=0.63b0,<1",
+    "psutil>=7.2.2",
 ]
 
 [dependency-groups]

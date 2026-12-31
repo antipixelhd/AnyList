@@ -33,3 +33,49 @@ class AdminHealthTests(unittest.TestCase):
         self.assertEqual(result["source"], "app_version")
         self.assertEqual(len(result["value"]), 128)
 
+
+
+class DashboardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scan_is_shared_cached_and_refreshable(self):
+        import asyncio
+        from routers.admin_health import DashboardReport
+
+        cache = DashboardReport()
+        with patch("routers.admin_health.data_health_check", return_value={"name": "data_health"}) as scan:
+            first, second = await asyncio.gather(cache.read(), cache.read())
+            self.assertIs(first, second)
+            self.assertIs(await cache.read(), first)
+            scan.assert_awaited_once()
+            await cache.read(refresh=True)
+            self.assertEqual(scan.await_count, 2)
+            cache.expires = 0
+            await cache.read()
+            self.assertEqual(scan.await_count, 3)
+
+    async def test_quick_report_skips_catalogue(self):
+        from unittest.mock import AsyncMock
+        from core.admin_health import build_health_snapshot
+
+        with (
+            patch("core.admin_health.data_health_check") as scan,
+            patch("core.admin_health._database_check", return_value={"status": "healthy"}),
+            patch("core.admin_health._migration_check", return_value={"status": "healthy"}),
+            patch("core.admin_health._sync_jobs_check", return_value={"status": "healthy"}),
+            patch("core.admin_health.build_pipeline_snapshot", side_effect=RuntimeError),
+        ):
+            await build_health_snapshot(AsyncMock(), include_data=False)
+            scan.assert_not_awaited()
+            scan.return_value = {"name": "data_health", "status": "critical"}
+            report = await build_health_snapshot(AsyncMock())
+            self.assertEqual(report["status"], "critical")
+            scan.assert_awaited_once()
+
+    async def test_instance_sample_has_bounded_history_and_no_paths(self):
+        from core.instance_metrics import InstanceMetrics
+        sampler = InstanceMetrics()
+        self.assertEqual(sampler.history.maxlen, 60)
+        self.assertIsNone(sampler.read()["cpu"])
+        sample = sampler.read()
+        self.assertGreater(sample["memory_total"], 0)
+        self.assertNotIn("path", sample)
+        self.assertGreater(sample["rss"], 0)

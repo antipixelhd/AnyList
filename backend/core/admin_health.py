@@ -131,19 +131,24 @@ async def _sync_jobs_check(db: AsyncSession) -> dict[str, Any]:
     return _check("sync_jobs", status, summary=summary, details={"active": active, "stale": stale, "failed_last_24h": failed})
 
 
-async def build_health_snapshot(db: AsyncSession, request: Any | None = None) -> dict[str, Any]:
+async def data_health_check(db: AsyncSession) -> dict[str, Any]:
+    try:
+        report = await data_health.report(db)
+        warnings = sum(int(item.get("count") or 0) for item in report.get("checks", []) if item.get("severity") == "warning")
+        infos = sum(int(item.get("count") or 0) for item in report.get("checks", []) if item.get("severity") == "info")
+        return _check("data_health", "degraded" if warnings else "healthy", summary="No data-health warnings" if not warnings else "Data-health findings need review", details={"warning_findings": warnings, "info_findings": infos, "tracked_titles": report.get("tracked_titles"), "catalogue_records": report.get("catalogue_records"), "checked_at": report.get("checked_at")})
+    except Exception as error:
+        return _check("data_health", "unknown", summary="Data-health report could not be generated", details={"error": type(error).__name__})
+
+
+async def build_health_snapshot(db: AsyncSession, request: Any | None = None, *, include_data: bool = True) -> dict[str, Any]:
     """Build a small, deterministic, provider-free health report."""
     checks: list[dict[str, Any]] = []
     checks.append(await _database_check(db))
     checks.append(await _migration_check(db))
 
-    try:
-        report = await data_health.report(db)
-        warnings = sum(int(item.get("count") or 0) for item in report.get("checks", []) if item.get("severity") == "warning")
-        infos = sum(int(item.get("count") or 0) for item in report.get("checks", []) if item.get("severity") == "info")
-        checks.append(_check("data_health", "degraded" if warnings else "healthy", summary="No data-health warnings" if not warnings else "Data-health findings need review", details={"warning_findings": warnings, "info_findings": infos, "tracked_titles": report.get("tracked_titles"), "catalogue_records": report.get("catalogue_records"), "checked_at": report.get("checked_at")}))
-    except Exception as error:
-        checks.append(_check("data_health", "unknown", summary="Data-health report could not be generated", details={"error": type(error).__name__}))
+    if include_data:
+        checks.append(await data_health_check(db))
 
     try:
         from core import ram_warmer, read_model_ram
