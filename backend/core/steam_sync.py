@@ -219,7 +219,7 @@ async def apply_games(db, state, library, selected, *, initial=False, add_apps=N
             work = await db.get(CatalogueEntity, mapping[app])
         elif identity:
             work = await db.get(CatalogueEntity, identity.entity_id)
-        elif initial or app in additions:
+        elif initial or app in additions or app in progress_only:
             evidence = public.get(app, {}).get('igdb_classification')
             native = verified_import_native(evidence)
             if not native or not capabilities({'game_class':evidence.get('game_class','unknown')}).independent:
@@ -229,7 +229,7 @@ async def apply_games(db, state, library, selected, *, initial=False, add_apps=N
                 work = await db.get(CatalogueEntity, existing.entity_id)
                 await catalogue.bind_identity(db, work.id, 'steam.app', app, 'igdb',
                     {'igdb_classification': evidence})
-            else:
+            elif may_add:
                 identities = [{'namespace': 'steam.app', 'external_id': app}]
                 if native:
                     identities.append({'namespace': 'igdb.game', 'external_id': native})
@@ -240,6 +240,8 @@ async def apply_games(db, state, library, selected, *, initial=False, add_apps=N
                         **({'release_date': data['release_date'], 'release_date_precision': 'day' if len(data['release_date']) == 10 else 'month' if len(data['release_date']) == 7 else 'year'} if data.get('release_date') else {})},
                     'identities': identities,
                 }, 'steam')
+            else:
+                continue
         else:
             continue
         # Every admission path, including combined-app progress targets, must
@@ -377,7 +379,7 @@ async def apply_games(db, state, library, selected, *, initial=False, add_apps=N
             changed += 1
         for game in games:
             app = game['app_id']
-            checkpoints[app] = {**priors[app], 'work_id': work.id,
+            checkpoints[app] = {**priors[app], 'work_id': work.id, 'entry_id': entry.id,
                 'observed_playtime_minutes': game['playtime_minutes'],
                 **({'last_played': game['last_played']} if game.get('last_played') is not None else {}),
                 **({'playtime_minutes': max(priors[app].get('playtime_minutes', 0), game['playtime_minutes'])} if state.sync_playtime else {}),
@@ -445,9 +447,14 @@ async def _sync(factory, user_id, job_id, connection_id):
         await reconcile_state(db, state)
         await db.commit()
         selected, checkpoints, known = list(state.selection), dict(state.checkpoints), set(state.known_apps)
-        active_works = set(await db.scalars(select(GameEntry.work_id).where(GameEntry.user_id == user_id,
-            GameEntry.work_id.in_([value['work_id'] for value in checkpoints.values() if value.get('work_id')]))))
-        selected = [app for app in selected if checkpoints.get(app, {}).get('work_id') in active_works]
+        active_entries = dict((await db.execute(select(GameEntry.work_id, GameEntry.id).where(
+            GameEntry.user_id == user_id,
+            GameEntry.work_id.in_([value['work_id'] for value in checkpoints.values() if value.get('work_id')])))).all())
+        # A replacement entry needs the full Steam baseline, even if it was
+        # deleted and re-added between two polls. Older checkpoints lack IDs.
+        selected = [app for app in selected if (prior := checkpoints.get(app))
+                    and (entry_id := active_entries.get(prior.get('work_id'))) is not None
+                    and prior.get('entry_id', entry_id) == entry_id]
         achievements_enabled, playtime_enabled, auto_add = state.sync_achievements, state.sync_playtime, state.auto_add_games
         wishlist_enabled = state.sync_wishlist
     try:
@@ -475,7 +482,7 @@ async def _sync(factory, user_id, job_id, connection_id):
         # classification is only useful for new apps or evidence that has
         # expired.  Reclassifying every imported app every 15 minutes added a
         # large amount of database work without changing the result.
-        from core.steam_targets import classify
+        from core.steam_targets import classify, listed_work_map
         from core.steam_software import KIND as SOFTWARE_KIND
         classification_cutoff = now() - timedelta(days=30)
         async with factory() as db:
@@ -505,6 +512,14 @@ async def _sync(factory, user_id, job_id, connection_id):
                 public = await steam_cache.public_metadata(db, [game['app_id'] for game in all_games])
             library = await attach_dates(db, library, public=public)
             library = await steam_cache.read_progress(db, user_id, native, library)
+            # Match only currently owned apps against this user's list. Reuse
+            # the poll's public evidence, including exact IGDB-only matches.
+            unlinked = {row['app_id'] for row in library if row.get('steam_app_type') != 'software'} - set(selected)
+            matches = await listed_work_map(db, user_id, unlinked, public=public) if (
+                unlinked and (achievements_enabled or playtime_enabled)) else {}
+            linked = set(matches)
+            target_ids |= linked
+            additions -= linked
         pending = [row for row in library if row['app_id'] in target_ids and row.get('steam_app_type') != 'software' and achievements_enabled and row['achievement_refresh_due']]
         pending.sort(key=lambda row: (not achievement_due(row, checkpoints.get(row['app_id'], {}), now()),
                                      checkpoints.get(row['app_id'], {}).get('achievement_checked_at', '')))
@@ -521,7 +536,7 @@ async def _sync(factory, user_id, job_id, connection_id):
         refreshed_apps = {app for app, row in patches.items() if row.pop('_progress_refreshed', False)}
         unlock_apps = {app for app, row in patches.items() if row.pop('_achievement_flags_changed', False)}
         changed_playtime_apps = changed_progress_apps(library, target_ids, checkpoints)
-        changed_apps = refreshed_apps | changed_playtime_apps | additions
+        changed_apps = refreshed_apps | changed_playtime_apps | additions | linked
         async with factory() as db:
             await game_tracking.lock_owner(db, user_id)
             await raise_if_cancelled(db, job_id)
@@ -530,7 +545,16 @@ async def _sync(factory, user_id, job_id, connection_id):
                 raise SteamError('Steam connection changed during sync. Retry the sync.')
             from core.steam_wishlist import handoff_purchases, apply as apply_wishlist
             handed_off = await handoff_purchases(db, state, library) if wishlist_enabled else []
-            selected = list(dict.fromkeys([*selected, *handed_off]))
+            linked -= set(handed_off)
+            # Discard counters from deleted entries. A progress-only match
+            # cannot recreate a game removed while provider reads were in flight.
+            legacy = {app: active_entries[checkpoints[app]['work_id']] for app in selected
+                      if 'entry_id' not in checkpoints[app]}
+            if linked or legacy:
+                state.checkpoints = {
+                    app: {**prior, 'entry_id': legacy[app]} if app in legacy else prior
+                    for app, prior in state.checkpoints.items() if app not in linked}
+            selected = list(dict.fromkeys([*selected, *handed_off, *sorted(linked)]))
             changed_apps |= set(handed_off)
             # A canonical game can have several Steam apps contributing
             # progress. Include the other selected apps for an affected work
@@ -538,18 +562,25 @@ async def _sync(factory, user_id, job_id, connection_id):
             # unaffected works stay out of reconciliation entirely.
             affected_work_ids = {checkpoints[app].get('work_id') for app in changed_apps
                                  if checkpoints.get(app, {}).get('work_id') is not None}
+            affected_work_ids.update(matches.values())
             affected_work_apps = {app for app in selected
                                   if checkpoints.get(app, {}).get('work_id') in affected_work_ids}
             apply_ids = [app for app in dict.fromkeys([*selected, *sorted(additions)])
                          if app in changed_apps | affected_work_apps]
             changed = await apply_games(db, state, library, apply_ids, add_apps=additions | set(handed_off),
-                                       unlock_apps=unlock_apps) if apply_ids else 0
+                                       progress_only=linked, unlock_apps=unlock_apps - linked) if apply_ids else 0
+            selected = [app for app in selected if app in state.checkpoints]
             wishlist_result = await apply_wishlist(db, state, wishlist, library) if wishlist is not None else {}
             # Failed admissions remain new on the next sync. Previously declined
             # or deleted apps stay in known and cannot be resurrected.
             state.known_apps = sorted((known | ({row['app_id'] for row in library} - additions)
                 | {app for app in additions if app in state.checkpoints}) - {app for app in state.known_apps if is_excluded(app)})
             state.selection = list(dict.fromkeys([*selected, *sorted(app for app in additions if app in state.checkpoints)]))
+            # Cached unlock projection verifies membership in the saved selection.
+            if achievements_enabled and linked:
+                await db.flush()
+                for app in linked.intersection(state.selection):
+                    await steam_cache.sync_cached_unlocks(db, user_id, native, state.checkpoints[app]['work_id'], app)
             job = await running_job(db, job_id)
             job.status, job.current_step = SyncStatus.completed, 'Steam up to date'
             job.total_items = job.processed_items = len(target_ids)

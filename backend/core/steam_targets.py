@@ -51,12 +51,16 @@ async def work_map(db, apps, *, direct=None, combined=None, public=None):
 
 
 async def listed_apps(db, user_id, apps, **mapping):
+    return set(await listed_work_map(db, user_id, apps, **mapping))
+
+
+async def listed_work_map(db, user_id, apps, **mapping):
     works = await work_map(db, apps, **mapping)
     if not works:
-        return set()
+        return {}
     listed = set(await db.scalars(select(GameEntry.work_id).where(
         GameEntry.user_id == user_id, GameEntry.work_id.in_(set(works.values())))))
-    return {app for app, work_id in works.items() if work_id in listed}
+    return {app: work_id for app, work_id in works.items() if work_id in listed}
 
 
 async def import_states(db, games, *, settled=False, user_id=None, public=None):
