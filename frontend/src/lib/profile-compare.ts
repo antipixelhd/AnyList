@@ -1202,7 +1202,7 @@ export function mountProfileCompare(host: CompareHost) {
   window.addEventListener('resize', () => { if (active) paintVisibleWindows(true); }, {signal});
 
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && active && !document.querySelector('dialog[open]')) {
+    if (event.key === 'Escape' && active && !document.querySelector('dialog[open], .mobile-navigation-panel:popover-open')) {
       close();
       if (matchMedia('(min-width: 1041px)').matches) button.focus();
     }
