@@ -23,6 +23,9 @@ SCHEMA_VERSION = 1
 MAX_JOBS = 100
 MAX_MIRRORS = 32
 MAX_SNAPSHOT_BYTES = 128 * 1024
+# A queue drained between vacuum cycles can be 100% dead with a few rows.
+# Keep small samples visible, but require a material backlog for ratio alerts.
+MIN_DEAD_TUPLES = 1000
 _MIRROR_TIMER_RE = re.compile(r"^(anylist-mirror-[a-z0-9-]+)\.timer\s+", re.IGNORECASE)
 
 
@@ -146,9 +149,11 @@ async def _database_maintenance(db: AsyncSession) -> tuple[dict[str, Any], dict[
             SELECT relname AS table_name, n_live_tup, n_dead_tup,
                    last_autovacuum, last_autoanalyze
             FROM pg_stat_user_tables
-            ORDER BY n_dead_tup DESC
+            ORDER BY CASE WHEN n_dead_tup >= :minimum
+                          THEN n_dead_tup::numeric / greatest(n_live_tup + n_dead_tup, 1)
+                          ELSE 0 END DESC, n_dead_tup DESC, relname
             LIMIT 12
-        """))).mappings())
+        """), {"minimum": MIN_DEAD_TUPLES})).mappings())
     except Exception as error:
         return _job("database_maintenance", "PostgreSQL autovacuum and autoanalyze health", "Managed by PostgreSQL", status="unknown", category="database", details={"error": type(error).__name__}), {"status": "unknown", "tables": []}
     tables = []
@@ -157,10 +162,12 @@ async def _database_maintenance(db: AsyncSession) -> tuple[dict[str, Any], dict[
         dead = int(row["n_dead_tup"] or 0)
         ratio = dead / max(1, live + dead)
         tables.append({"table": row["table_name"], "live_tuples": live, "dead_tuples": dead, "dead_ratio": round(ratio, 4), "last_autovacuum": _iso(row["last_autovacuum"]), "last_autoanalyze": _iso(row["last_autoanalyze"])})
-    worst = max((item["dead_ratio"] for item in tables), default=0.0)
+    worst = max((item["dead_ratio"] for item in tables
+                 if item["dead_tuples"] >= MIN_DEAD_TUPLES), default=0.0)
     status = "critical" if worst >= 0.25 else "degraded" if worst >= 0.10 else "healthy"
-    item = _job("database_maintenance", "PostgreSQL autovacuum and autoanalyze health", "Managed by PostgreSQL", status=status, category="database", details={"tables": tables, "worst_dead_ratio": worst})
-    return item, {"status": status, "tables": tables, "worst_dead_ratio": worst}
+    details = {"tables": tables, "worst_dead_ratio": worst, "minimum_dead_tuples": MIN_DEAD_TUPLES}
+    item = _job("database_maintenance", "PostgreSQL autovacuum and autoanalyze health", "Managed by PostgreSQL", status=status, category="database", details=details)
+    return item, {"status": status, **details}
 
 
 async def build_pipeline_snapshot(db: AsyncSession) -> dict[str, Any]:

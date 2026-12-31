@@ -24,6 +24,73 @@ def movie_payload(native=1492640, *, empty=False):
 
 @unittest.skipUnless(fixture.URL, 'Requires explicit disposable statistics PostgreSQL')
 class MediaCreditTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scheduled_series_repair_fills_empty_mirror_cast_and_verified_art_once(self):
+        from contextlib import nullcontext
+        from core.actor_backfill import backfill_actors
+        from core import catalogue
+        from core.series_metadata_gaps import complete_series_gaps
+        from models.show import Show
+
+        self.providers.tvdb_key = 'fixture'
+        self.providers.http = SimpleNamespace(lane=lambda _: nullcontext())
+        raw = {'id': 42, 'name': 'Anthology', 'first_air_date': '2003-11-24',
+               'credits': {'cast': [], 'crew': []}}
+        async with self.Session() as db:
+            media = Media(title='Anthology', media_type=MediaType.series, tmdb_id=42, tmdb_data={})
+            show = Show(title='Anthology', tmdb_id=42)
+            db.add(show)
+            db.add(media)
+            await db.flush()
+            db.add(TrackedEntry(user_id=self.user_id, media_id=media.id))
+            work = await catalogue.ingest_document(db, normalize_tmdb(raw, 'series'), 'tmdb')
+            snap = MetadataSnapshot(provider='tmdb', kind='series', external_id='42', entity_id=work.id,
+                payload=raw, coverage={'mirror_projection': True, 'detail_credits_version': 3},
+                fetched_at=datetime.utcnow(), expires_at=datetime.utcnow()+timedelta(days=7))
+            db.add(snap)
+            await db.commit()
+            poster = 'https://artworks.thetvdb.com/banners/posters/87.jpg'
+            hit = {'tvdb_id': 87, 'year': '2003', 'image_url': poster}
+            tv = {'id': 87, 'image': poster, 'firstAired': '2003-11-24',
+                  'remoteIds': [{'sourceName': 'TheMovieDB.com', 'id': '42'}]}
+            cast = {'id': 42, 'cast': [{'id': 123, 'name': 'Actor', 'roles': [
+                {'character': 'Lead', 'credit_id': 'cast-1'}]}]}
+            with patch('core.tmdb.get_show_aggregate_credits', AsyncMock(return_value=cast)) as aggregate, \
+                 patch('core.tvdb.search_series', AsyncMock(return_value=[hit])) as search, \
+                 patch('core.tvdb.get_series_airtime', AsyncMock(return_value=tv)):
+                snap.next_attempt_at = datetime.utcnow() + timedelta(hours=1)
+                await db.commit()
+                self.assertFalse(await complete_series_gaps(db, media, self.providers))
+                aggregate.assert_not_awaited()
+                search.assert_not_awaited()
+                snap.next_attempt_at = None
+                await db.commit()
+                result = await backfill_actors(db, self.providers, force=True)
+                self.assertEqual(result['failed'], 0)
+                await db.refresh(show)
+                await db.refresh(media)
+                self.assertEqual(work.image_url, poster)
+                self.assertEqual(media.poster_path, poster)
+                self.assertEqual(show.poster_path, poster)
+                self.assertTrue(await db.scalar(select(CatalogueCredit.screen_character_id).where(
+                    CatalogueCredit.work_id == work.id, CatalogueCredit.role == 'actor')))
+                self.assertFalse(await complete_series_gaps(db, media, self.providers))
+                aggregate.assert_awaited_once()
+                search.assert_awaited_once()
+                self.assertIsNone(media.tvdb_id)
+                self.assertEqual(snap.payload, raw)
+
+    async def test_series_poster_rejects_same_title_without_matching_remote_identity(self):
+        from contextlib import nullcontext
+        from core.series_metadata_gaps import verified_poster
+        self.providers.http = SimpleNamespace(lane=lambda _: nullcontext())
+        poster = 'https://artworks.thetvdb.com/banners/posters/87.jpg'
+        hit = {'tvdb_id': 87, 'year': '2003', 'image_url': poster}
+        tv = {'id': 87, 'image': poster, 'firstAired': '2003-11-24',
+              'remoteIds': [{'sourceName': 'TheMovieDB.com', 'id': '99'}]}
+        with patch('core.tvdb.search_series', AsyncMock(return_value=[hit])), \
+             patch('core.tvdb.get_series_airtime', AsyncMock(return_value=tv)):
+            self.assertIsNone(await verified_poster(self.providers, 'Anthology', '2003-11-24', 42))
+
     async def test_cold_movie_and_series_publish_primary_information_without_another_fetch(self):
         async with self.Session() as db:
             self.viewer=await db.get(User,self.user_id)
