@@ -204,31 +204,31 @@ WITH target AS (
         WHERE user_id = a.id AND base_entry_id IS NOT NULL
     ) m
     LEFT JOIN game_favorites f ON f.user_id = a.id AND f.work_id = m.work_id
-), viewer_scores AS (
-    SELECT work_id, score FROM game_entries WHERE user_id = :viewer AND score IS NOT NULL
+), viewer_members AS (
+    SELECT work_id, status, score, NULL::integer AS base_work_id FROM game_entries WHERE user_id = :viewer
     UNION ALL
-    SELECT work_id, score FROM game_child_states
-    WHERE user_id = :viewer AND base_entry_id IS NOT NULL AND score IS NOT NULL
+    SELECT work_id, status, score, base_work_id FROM game_child_states
+    WHERE user_id = :viewer AND base_entry_id IS NOT NULL
 ), eligible AS (
     SELECT
-        t.work_id AS id,
-        t.status AS status,
+        c.id AS id,
+        coalesce(t.status, v.status) AS status,
         t.score AS score,
         v.score AS compare_score,
         c.year AS year,
         t.total_seconds AS total_seconds,
         c.genres AS genres,
-        t.favorite AS favorite,
+        coalesce(t.favorite, false) AS favorite,
         (vf.work_id IS NOT NULL) AS compare_favorite,
-        t.base_work_id AS base_work_id
+        CASE WHEN t.work_id IS NULL THEN v.base_work_id ELSE t.base_work_id END AS base_work_id
     FROM target_members t
-    JOIN game_list_facts c ON c.id = t.work_id
-    LEFT JOIN viewer_scores v ON v.work_id = t.work_id
-    LEFT JOIN game_favorites vf ON vf.user_id = :viewer AND vf.work_id = t.work_id
+    FULL JOIN viewer_members v ON v.work_id = t.work_id
+    JOIN game_list_facts c ON c.id = coalesce(t.work_id, v.work_id)
+    LEFT JOIN game_favorites vf ON vf.user_id = :viewer AND vf.work_id = c.id
     WHERE (:search = '' OR strpos(c.title, lower(:search)) > 0)
       AND (:genre = '' OR :genre = ANY(c.genres))
       AND (CAST(:year AS text) IS NULL OR c.year = :year)
-      AND (NOT :favorites OR t.favorite)
+      AND (NOT :favorites OR coalesce(t.favorite, vf.work_id IS NOT NULL))
       AND (:show_all OR (t.score IS NOT NULL AND v.score IS NOT NULL))
 ), joined AS (
     SELECT

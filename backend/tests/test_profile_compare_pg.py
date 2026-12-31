@@ -63,7 +63,7 @@ class ProfileCompareTests(unittest.IsolatedAsyncioTestCase):
                 TrackedEntry(user_id=self.user_id, media_id=m2.id, status='completed', manual_score=None),
                 TrackedEntry(user_id=self.user_id, media_id=m3.id, status='completed', manual_score=9),
             ])
-            m1_id, m2_id = m1.id, m2.id
+            m1_id, m2_id, m3_id = m1.id, m2.id, m3.id
 
         shared = (await self.client.get('/tracking/profile/alice/series/compare', params={'status': 'completed'})).json()
         self.assertEqual([row['id'] for row in shared['results']], [m1_id])
@@ -74,8 +74,12 @@ class ProfileCompareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shared['group_counts'], {'completed': 1})
 
         full = (await self.client.get('/tracking/profile/alice/series/compare', params={'show_all': 'true'})).json()
-        self.assertEqual({row['id'] for row in full['results']}, {m1_id, m2_id})
-        self.assertEqual(full['status_counts'], {'completed': 1, 'watching': 1})
+        self.assertEqual({row['id'] for row in full['results']}, {m1_id, m2_id, m3_id})
+        self.assertEqual(full['total'], 3)
+        only = next(row for row in full['results'] if row['id'] == m3_id)
+        self.assertIsNone(only['score'])
+        self.assertEqual(only['compare_score'], 9)
+        self.assertEqual(full['status_counts'], {'completed': 2, 'watching': 1})
 
     async def test_games_compare_mirrors_target_status_and_reports_counts(self):
         async with self.Session.begin() as db:
@@ -99,7 +103,7 @@ class ProfileCompareTests(unittest.IsolatedAsyncioTestCase):
                        (:g3, 'viewer only game', '2023', ARRAY['RPG'])
                 ON CONFLICT (id) DO NOTHING
             """), {'g1': g1.id, 'g2': g2.id, 'g3': g3.id})
-            g1_id, g2_id = g1.id, g2.id
+            g1_id, g2_id, g3_id = g1.id, g2.id, g3.id
 
         shared = (await self.client.get('/tracking/games/users/alice/compare', params={'status': 'completed'})).json()
         self.assertEqual([row['id'] for row in shared['results']], [g1_id])
@@ -110,8 +114,12 @@ class ProfileCompareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shared['group_counts'], {'completed': 1})
 
         full = (await self.client.get('/tracking/games/users/alice/compare', params={'show_all': 'true'})).json()
-        self.assertEqual({row['id'] for row in full['results']}, {g1_id, g2_id})
-        self.assertEqual(full['status_counts'], {'completed': 1, 'playing': 1})
+        self.assertEqual({row['id'] for row in full['results']}, {g1_id, g2_id, g3_id})
+        self.assertEqual(full['total'], 3)
+        only = next(row for row in full['results'] if row['id'] == g3_id)
+        self.assertIsNone(only['score'])
+        self.assertEqual(only['compare_score'], 10)
+        self.assertEqual(full['status_counts'], {'completed': 2, 'playing': 1})
 
 
 if __name__ == '__main__':

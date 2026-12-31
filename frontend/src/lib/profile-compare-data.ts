@@ -15,9 +15,11 @@ export type CompareEntry = {
   compareFavorite: boolean;
   rank: number;
   base: number | null;
+  viewerOnly?: boolean;
 };
 
 export type ViewerCompareData = {
+  rows: Map<number, ListIndexRow>;
   scores: Map<number, number>;
   favorites: Set<number>;
 };
@@ -43,15 +45,17 @@ export type CompareSelection = {
 export function extractViewerCompareData(rows: ReadonlyArray<ListIndexRow>): ViewerCompareData {
   const present = new Set<number>();
   for (const row of rows) present.add(row[0]);
+  const members = new Map<number, ListIndexRow>();
   const scores = new Map<number, number>();
   const favorites = new Set<number>();
   for (const row of rows) {
     const [id, , , score, , , , , favorite, base] = row;
     if (base != null && !present.has(base)) continue;
+    members.set(id, row);
     if (score != null) scores.set(id, score);
     if (favorite) favorites.add(id);
   }
-  return {scores, favorites};
+  return {rows: members, scores, favorites};
 }
 
 export function extractViewerScores(rows: ReadonlyArray<ListIndexRow>): Map<number, number> {
@@ -65,6 +69,7 @@ export function selectCompareGroups(
   filter: CompareFilterInput,
   scoreFallback?: (id: number) => number | null | undefined,
   viewerFavorites?: ReadonlySet<number>,
+  viewerRows?: ReadonlyMap<number, ListIndexRow>,
 ): CompareSelection {
   const present = new Set<number>();
   for (const row of targetRows) present.add(row[0]);
@@ -78,19 +83,19 @@ export function selectCompareGroups(
   const eligible: CompareEntry[] = [];
   const statusCounts: Record<string, number> = {};
 
-  for (const row of targetRows) {
+  const add = (row: ListIndexRow, viewerOnly: boolean) => {
     const [id, title, status, rawScore, , , rowYear, genres, favorite, base, rank] = row;
-    if (base != null && !present.has(base)) continue;
-    const score = rawScore ?? scoreFallback?.(id) ?? null;
+    if (!viewerOnly && base != null && !present.has(base)) return;
+    const score = viewerOnly ? null : rawScore ?? scoreFallback?.(id) ?? null;
     const compareScore = viewerScores.get(id) ?? null;
-    if (!filter.showAll && (score == null || compareScore == null)) continue;
-    if (query && !title.toLowerCase().includes(query)) continue;
-    if (genre && !genres.includes(genre)) continue;
-    if (year && rowYear !== year) continue;
-    if (favorites && !favorite) continue;
+    if (!filter.showAll && (score == null || compareScore == null)) return;
+    if (query && !title.toLowerCase().includes(query)) return;
+    if (genre && !genres.includes(genre)) return;
+    if (year && rowYear !== year) return;
+    if (favorites && !(viewerOnly ? viewerFavorites?.has(id) : favorite)) return;
 
     statusCounts[status] = (statusCounts[status] || 0) + 1;
-    if (selectedStatus && status !== selectedStatus) continue;
+    if (selectedStatus && status !== selectedStatus) return;
 
     eligible.push({
       id,
@@ -100,11 +105,18 @@ export function selectCompareGroups(
       title,
       year: rowYear,
       genres,
-      favorite,
+      viewerOnly,
+      favorite: !viewerOnly && favorite,
       compareFavorite: Boolean(viewerFavorites?.has(id)),
       rank,
       base,
     });
+  };
+  for (const row of targetRows) add(row, false);
+  if (filter.showAll && viewerRows) {
+    for (const [id, row] of viewerRows) {
+      if (!present.has(id)) add(row, true);
+    }
   }
 
   const groups = new Map<string, CompareEntry[]>();
@@ -169,10 +181,7 @@ export function shouldScrollToListTop(
   return true;
 }
 
-type CachedViewerCompare = {
-  userId: string;
-  scores: Map<number, number>;
-  favorites: Set<number>;
+type CachedViewerCompare = ViewerCompareData & {
   checkedAt: number;
 };
 
@@ -199,11 +208,9 @@ export function publishViewerCompareIndex(
 ) {
   if (!userId || userId === 'anonymous' || !snapshot?.complete || snapshot.title_filters_only) return;
   ensureCacheOwner(userId);
-  const {scores, favorites} = extractViewerCompareData(snapshot.results);
+  const data = extractViewerCompareData(snapshot.results);
   viewerCache.set(cacheKey(domain, scope), {
-    userId,
-    scores,
-    favorites,
+    ...data,
     checkedAt: now,
   });
 }
@@ -214,18 +221,19 @@ export function readViewerCompareData(
   scope: string,
   maxAgeMs: number,
   now = Date.now(),
+  exactScope = false,
 ): ViewerCompareData | undefined {
   if (!userId || userId === 'anonymous') return undefined;
   ensureCacheOwner(userId);
   const direct = viewerCache.get(cacheKey(domain, scope));
   if (direct && residentListFresh(direct.checkedAt, maxAgeMs, now)) {
-    return {scores: direct.scores, favorites: direct.favorites};
+    return direct;
   }
   // A viewer's combined screen index covers both movie and series IDs.
-  if (domain === 'screen' && scope !== 'all') {
+  if (!exactScope && domain === 'screen' && scope !== 'all') {
     const combined = viewerCache.get(cacheKey('screen', 'all'));
     if (combined && residentListFresh(combined.checkedAt, maxAgeMs, now)) {
-      return {scores: combined.scores, favorites: combined.favorites};
+      return {rows: new Map(), scores: combined.scores, favorites: combined.favorites};
     }
   }
   return undefined;
@@ -253,6 +261,8 @@ export function updateViewerCompareScore(
   const prefix = `${domain}:`;
   for (const [key, entry] of viewerCache) {
     if (!key.startsWith(prefix)) continue;
+    if (!listed) entry.rows.delete(id);
+    else if (!entry.rows.has(id)) entry.checkedAt = 0;
     if (!listed || score == null) entry.scores.delete(id);
     else entry.scores.set(id, score);
     if (!listed || favorite === false) entry.favorites.delete(id);

@@ -121,12 +121,7 @@ async def profile_list_compare(username: str, media_type: ScreenListScope, db: S
         show_all: bool = False, sort: Literal['target', 'viewer'] = 'target',
         status: str | None = None, q: str = '', genre: str = '', year: str | None = None,
         favorites: bool = False):
-    """Return the compact score overlay mirroring the viewed profile's statuses.
-
-    Entry membership, status grouping, and filters always follow the viewed
-    profile; the viewer's own scores are matched by list ID regardless of what
-    status the viewer has placed the title in.
-    """
+    """Keep target statuses for overlaps and use viewer statuses for viewer-only titles."""
     from collections import Counter
     from core import list_categories, profile_list_read_model, screen_list
     from core.tracking_access import anime_is_visible, profile_header, profile_access
@@ -148,20 +143,26 @@ async def profile_list_compare(username: str, media_type: ScreenListScope, db: S
         target_members = await screen_list.members(
             db, target.id, media_type, progress=False, placements=target_placements, show_anime=show_anime
         ) or []
+    viewer_placements: dict = {}
     _, viewer_members = await profile_list_read_model.screen_members(
-        db, background_tasks, viewer.id, media_type, progress=False,
+        db, background_tasks, viewer.id, media_type, progress=False, placements=viewer_placements,
         show_anime=show_anime, schedule_build=False,
     )
     if viewer_members is None:
         viewer_members = await screen_list.members(
-            db, viewer.id, media_type, progress=False, show_anime=show_anime
+            db, viewer.id, media_type, progress=False, placements=viewer_placements, show_anime=show_anime
         ) or []
 
     viewer_scores = {m.id: m.score for m in viewer_members if m.score is not None}
     viewer_favorites = {m.id for m in viewer_members if m.favorite is True}
     search = q.strip().casefold()
 
-    def matches_target(member):
+    target_ids = {m.id for m in target_members}
+    candidates = list(target_members)
+    if show_all:
+        candidates.extend(m for m in viewer_members if m.id not in target_ids)
+
+    def matches(member):
         return (
             (not search or search in member.title)
             and (not genre or genre in member.genres)
@@ -170,7 +171,7 @@ async def profile_list_compare(username: str, media_type: ScreenListScope, db: S
             and (show_all or (member.score is not None and viewer_scores.get(member.id) is not None))
         )
 
-    eligible = [m for m in target_members if matches_target(m)]
+    eligible = [m for m in candidates if matches(m)]
     status_counts = dict(Counter(m.status for m in eligible))
     filtered = [m for m in eligible if not status or m.status == status]
     group_counts = dict(Counter(m.status for m in filtered))
@@ -186,32 +187,34 @@ async def profile_list_compare(username: str, media_type: ScreenListScope, db: S
             'group_counts': group_counts, 'status_counts': status_counts,
         }
 
-    target_map = {m.id: m for m in filtered}
-    hydrated_target = {
-        row.get('list_id', row.get('id')): row
-        for row in await screen_list.rows_for_profile(
-            db, target.id, viewer, False, media_type, list(target_map),
-            placements=target_placements, show_anime=show_anime,
-        )
-    }
+    hydrated = {}
+    for user_id, placements, ids in (
+        (target.id, target_placements, [m.id for m in filtered if m.id in target_ids]),
+        (viewer.id, viewer_placements, [m.id for m in filtered if m.id not in target_ids]),
+    ):
+        if ids:
+            for row in await screen_list.rows_for_profile(
+                db, user_id, viewer, False, media_type, ids, placements=placements, show_anime=show_anime,
+            ):
+                hydrated[row.get('list_id', row.get('id'))] = row
 
     def compact(row, member):
         return {
             'id': row.get('id'), 'list_id': row.get('list_id', row.get('id')),
             'title': row.get('title', ''),
             'series_title': row.get('series_title'), 'type': row.get('type'),
-            'status': member.status, 'score': member.score, 'year': row.get('year'),
+            'status': member.status, 'score': member.score if member.id in target_ids else None, 'year': row.get('year'),
             'poster': row.get('poster'), 'progress': row.get('progress'),
             'updated_at': row.get('updated_at'), 'genres': row.get('genres', []),
-            'favorite': bool(row.get('favorite')), 'compare_favorite': member.id in viewer_favorites,
+            'favorite': member.id in target_ids and bool(row.get('favorite')), 'compare_favorite': member.id in viewer_favorites,
             'list_season': row.get('list_season'),
             'compare_score': viewer_scores.get(member.id),
         }
 
     rows = [
-        compact(hydrated_target[member.id], member)
+        compact(hydrated[member.id], member)
         for member in filtered
-        if member.id in hydrated_target
+        if member.id in hydrated
     ]
     score = (lambda row: row['score'] if sort == 'target' else row['compare_score'])
     rows.sort(key=lambda row: (

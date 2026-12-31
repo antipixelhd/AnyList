@@ -4,7 +4,13 @@
  * to this document and avoids retaining DOM or page data.
  */
 type ScrollPoint = { x: number; y: number };
-type RetentionWindow = Window & { __anyListScrollRetention?: ReturnType<typeof installScrollRetention> };
+type ScrollRetention = {
+  save(): void;
+  restore(point: ScrollPoint): void;
+  cancel(): void;
+  destroy(): void;
+};
+type RetentionWindow = Window & { __anyListScrollRetention?: ScrollRetention };
 import {pageScrollPosition} from './page-scroll-position.ts';
 
 const KEY = '__anyListScrollKey';

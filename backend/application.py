@@ -167,6 +167,7 @@ async def follow_slot(app, slot, ready=None):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from core.instance_metrics import metrics
     from core.fast_json import CODEC_INFO
     from db import POOL_OVERFLOW, POOL_SIZE
 
@@ -179,6 +180,7 @@ async def lifespan(app: FastAPI):
         f"read_workers={settings.api_read_workers} db_pool={POOL_SIZE}+{POOL_OVERFLOW}",
         flush=True,
     )
+    sampler = asyncio.create_task(metrics.run()) if app.state.role == ApiRole.PRIMARY else None
     try:
         slot = os.getenv("ANYLIST_SLOT")
         if app.state.role != ApiRole.PRIMARY:
@@ -208,6 +210,10 @@ async def lifespan(app: FastAPI):
                 print(f"ANYLIST_STARTUP phase=primary_ready seconds={time.monotonic()-started:.3f}", flush=True)
                 yield
     finally:
+        if sampler:
+            sampler.cancel()
+            await asyncio.gather(sampler, return_exceptions=True)
+            await admin_health.dashboard.close()
         try:
             await close_clients()
         finally:

@@ -237,7 +237,7 @@ jobs:
           --index ${{ strategy.job-index }} --count ${{ strategy.job-total }}
           --manifest ../ci-results/backend/shard-${{ strategy.job-index }}.json
           --workers 4
-      - name: Upload test inventory
+      - name: Upload test inventory and failure tracebacks
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -251,27 +251,28 @@ jobs:
     needs: [changes, backend-tests]
     runs-on: ubuntu-latest
     steps:
-      - name: Require every backend job to succeed
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          RESULT: ${{ needs.backend-tests.result }}
-        run: test "$CHANGES_RESULT" = success -a \( "$RESULT" = success -o "$RESULT" = skipped \)
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        if: needs.backend-tests.result == 'success'
+        if: ${{ !cancelled() && needs.backend-tests.result != 'skipped' }}
         with:
           sparse-checkout: |
             scripts/backend_ci.py
             scripts/backend_ci_timings.json
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        if: needs.backend-tests.result == 'success'
+        if: ${{ !cancelled() && needs.backend-tests.result != 'skipped' }}
         with:
           pattern: backend-tests-*
           merge-multiple: true
           path: ci-results/backend
-      - name: Verify complete test coverage
-        if: needs.backend-tests.result == 'success'
+      - name: Report backend failures and verify complete test coverage
+        if: ${{ !cancelled() && needs.backend-tests.result != 'skipped' }}
         run: python scripts/backend_ci.py verify ci-results/backend
+      - name: Require every backend job to succeed
+        if: always()
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          RESULT: ${{ needs.backend-tests.result }}
+        run: test "$CHANGES_RESULT" = success -a \( "$RESULT" = success -o "$RESULT" = skipped \)
 
   frontend:
     needs: changes

@@ -311,11 +311,15 @@
   position:relative
 }
 
-/* Mobile floating compare trigger (above nav) and red X cancel control (replaces nav while active). */
+/* Mobile floating compare trigger (above nav) and matching exit control. */
 .mobile-compare-portal {
   display:none
 }
 @media (max-width:1040px) {
+  /* Keep moving columns inside the list without creating a scroll container. */
+  #entry-groups[data-compare-motion] {
+    overflow-x:clip
+  }
   .compare-profile-button {
     display:none
   }
@@ -336,6 +340,7 @@
   .mobile-compare-cancel {
     position:fixed;
     right:max(20px,env(safe-area-inset-right));
+    bottom:calc(max(20px,env(safe-area-inset-bottom)) + 62px);
     z-index:81;
     display:grid;
     place-items:center;
@@ -350,7 +355,6 @@
     transition:background-color .14s ease,color .14s ease,opacity .14s ease,transform .18s cubic-bezier(.22,1,.36,1)
   }
   .mobile-compare-fab {
-    bottom:calc(max(20px,env(safe-area-inset-bottom)) + 62px);
     background:#151f2e;
     color:var(--blue,#3db4f2);
     font-size:21px
@@ -363,7 +367,6 @@
     opacity:.72
   }
   .mobile-compare-cancel {
-    bottom:max(20px,env(safe-area-inset-bottom));
     background:var(--alert,#e85d7d);
     color:#fff;
     font-weight:700;
@@ -395,17 +398,12 @@
     fill:currentColor
   }
   /* Keep the floating compare button clear when the mobile navigation menu is open. */
-  body:has(.mobile-navigation-panel:popover-open) .mobile-compare-fab {
+  body:has(.mobile-navigation-panel:popover-open) .mobile-compare-portal button {
     opacity:0;
     pointer-events:none;
     transform:translateY(6px)
   }
-  /* While comparing on mobile, the bottom-right slot becomes the red X cancel button. */
-  body[data-profile-compare-active="true"] .mobile-navigation-trigger {
-    opacity:0;
-    pointer-events:none;
-    visibility:hidden
-  }
+
 }
 
 @media (max-width:650px) {

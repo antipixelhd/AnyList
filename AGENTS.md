@@ -6,6 +6,7 @@ Push any commits
 ## Branches and runtime modes
 
 - `main` deploys the public production site at anylist.win using the production build.
+- Merge all of `beta` into `main` only when the user explicitly requests the entire beta branch. For requests to ship specific changes (including “get this to main”), start from current `origin/main`, apply only the requested changes, and verify the complete diff against `origin/main` before pushing. If other changes are needed, flag them instead of silently expanding the release.
 - `beta` is the persistent staging site. It builds the frontend for production and serves compressed responses so interaction and loading tests resemble main. Do work on beta and push to beta unless the user directs otherwise.
 - `development-1` and `development-2` are optional isolated development slots. They use Astro development mode for automatic reloads and source debugging, with disposable databases copied from beta.
 - Local 
