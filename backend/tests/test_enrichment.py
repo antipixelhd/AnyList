@@ -420,6 +420,27 @@ class EnrichMediaRuntimeColumnTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SeriesCatalogueMetadataTests(unittest.IsolatedAsyncioTestCase):
+    async def test_verified_tvdb_poster_survives_blank_refresh_until_tmdb_supplies_art(self):
+        from core.show_metadata import apply_show_metadata
+
+        fallback = "https://artworks.thetvdb.com/banners/posters/117071-1.jpg"
+        show = Show(tmdb_id=81125, title="Series", poster_path=fallback)
+        media = Media(tmdb_id=81125, media_type=MediaType.series, poster_path=fallback)
+        data = {"id": 81125, "name": "Refreshed", "poster_path": None}
+        apply_show_metadata(show, data)
+        await enrich_media(media, mirrored_data=data)
+        self.assertEqual((show.poster_path, media.poster_path), (fallback, fallback))
+        self.assertEqual((show.title, media.title), ("Refreshed", "Refreshed"))
+        show.poster_path = ""
+        enrich_series_from_show(media, show)
+        self.assertEqual(media.poster_path, fallback)
+        apply_show_metadata(show, {**data, "poster_path": "/new.jpg"})
+        enrich_series_from_show(media, show)
+        self.assertTrue(show.poster_path.endswith("/new.jpg"))
+        self.assertEqual(media.poster_path, show.poster_path)
+        apply_show_metadata(show, data)
+        self.assertIsNone(show.poster_path)
+
     async def test_series_enrichment_stores_seasons_and_preserves_tracking_markers(self) -> None:
         media = Media(
             media_type=MediaType.series,

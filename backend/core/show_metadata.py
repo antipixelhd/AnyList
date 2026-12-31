@@ -13,6 +13,13 @@ from core.release_events import offer_countries
 from models.show import Show
 
 
+def series_poster(incoming: str | None, current: str | None) -> str | None:
+    """A missing TMDB poster says nothing about an existing TVDB fallback."""
+    if not incoming and current and current.startswith("https://artworks.thetvdb.com/banners/"):
+        return current
+    return incoming
+
+
 def apply_show_metadata(show: Show, data: dict) -> None:
     """Writes TMDB show-detail fields onto a local Show row. Shared by the
     manual 'Refresh Metadata' action below, the daily metadata sweep
@@ -25,7 +32,7 @@ def apply_show_metadata(show: Show, data: dict) -> None:
     show.title = data.get("name") or show.title
     show.original_title = data.get("original_name")
     show.overview = data.get("overview")
-    show.poster_path = tmdb.poster_url(data.get("poster_path"))
+    show.poster_path = series_poster(tmdb.poster_url(data.get("poster_path")), show.poster_path)
     show.backdrop_path = tmdb.poster_url(data.get("backdrop_path"), size="w1280")
     show.tmdb_rating = data.get("vote_average")
     show.status = data.get("status")
