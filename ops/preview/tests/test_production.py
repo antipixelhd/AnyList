@@ -231,6 +231,19 @@ class DeploymentTests(unittest.TestCase):
             production.deploy('--privileged')
         self.assertEqual(self.events, [])
 
+    def test_controller_serializes_with_catalogue_writer_before_recovery(self):
+        (self.state / 'compose.override.yaml').touch()
+        (self.state / 'transaction.json').write_text('{}')
+        locked = []
+        with patch.object(production, 'fcntl') as locks, \
+             patch.object(production.sys, 'argv', ['production.py', '--recover']), \
+             patch.object(production.os, 'umask'), patch.object(production, 'notify'), \
+             patch.object(production, 'recover') as recover:
+            locks.flock.side_effect = lambda handle, mode: locked.append(Path(handle.name).name)
+            recover.side_effect = lambda transaction: self.assertEqual(locked, ['deploy.lock', 'catalogue-sync.lock'])
+            production.main()
+            recover.assert_called_once_with({})
+
     def test_failed_rollback_preserves_recovery_files(self):
         (self.state / 'database.dump').write_bytes(b'backup')
         transaction = {'previous': OLD, 'restore_database': True}
@@ -280,6 +293,45 @@ class AvailabilityTests(unittest.TestCase):
 
 
 class HealthTests(unittest.TestCase):
+    def test_only_the_entrypoint_upgrade_extends_startup(self):
+        for command, expected in [
+                ('.venv/bin/python -m alembic upgrade head', True),
+                ('.venv/bin/python check_migrations.py', False),
+                ('echo .venv/bin/python -m alembic upgrade head', False)]:
+            with self.subTest(command=command), patch.object(
+                    production, 'output', return_value='PID COMMAND\n  42  ' + command):
+                self.assertEqual(production.migrating('candidate'), expected)
+
+    def test_long_upgrade_gets_a_fresh_bounded_http_readiness_window(self):
+        def state(health):
+            return json.dumps([{'State': {'Status': 'running', 'Health': {'Status': health}}}])
+        with patch.object(production, 'output', side_effect=[
+                state('starting'), state('unhealthy'), state('unhealthy'), state('healthy'), state('healthy')]), \
+             patch.object(production, 'migrating', side_effect=[True, True, False]), \
+             patch.object(production.time, 'monotonic', side_effect=[0, 35, 250, 300, 310, 310, 310, 316, 316]), \
+             patch.object(production.time, 'sleep'), patch.object(production.subprocess, 'run') as execute:
+            execute.return_value.returncode = 0
+            production.healthy('candidate', new_container=True)
+            self.assertEqual(execute.call_count, 2)
+
+    def test_stalled_upgrade_times_out_and_restart_is_not_success(self):
+        for restarts, error in [(0, 'migration timed out'), (1, 'failed its health')]:
+            state = [{'State': {'Status': 'running', 'Health': {'Status': 'starting'}},
+                      'RestartCount': restarts}]
+            with self.subTest(restarts=restarts), patch.object(production, 'output', return_value=json.dumps(state)), \
+                 patch.object(production, 'migrating', return_value=True), \
+                 patch.object(production.time, 'monotonic', side_effect=[0, 35, 300]), \
+                 patch.object(production.time, 'sleep'), self.assertRaisesRegex(RuntimeError, error):
+                production.healthy('candidate', new_container=True, migration_timeout=240)
+
+    def test_slow_boot_without_upgrade_retains_normal_timeout(self):
+        state = [{'State': {'Status': 'running', 'Health': {'Status': 'starting'}}}]
+        with patch.object(production, 'output', return_value=json.dumps(state)), \
+             patch.object(production, 'migrating', return_value=False), \
+             patch.object(production.time, 'monotonic', side_effect=[0, 35, 181]), \
+             patch.object(production.time, 'sleep'), self.assertRaisesRegex(RuntimeError, 'health check timed out'):
+            production.healthy('candidate', new_container=True)
+
     def test_exited_or_unhealthy_candidate_fails_immediately(self):
         for state in [{'Status': 'exited'}, {'Status': 'running', 'Health': {'Status': 'unhealthy'}}]:
             with self.subTest(state=state), patch.object(production, 'output', return_value=json.dumps([{'State': state}])):
