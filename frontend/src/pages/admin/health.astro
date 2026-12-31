@@ -9,7 +9,7 @@ Astro.response.headers.set("Cache-Control", "no-store");
 <TrackerSettings title="System health">
   <div class="health-dashboard">
     <header class="health-header">
-      <div><h3>System health</h3><p class="health-intro" id="live-status">Connecting…</p></div>
+      <div><p class="health-intro" id="live-status">Connecting…</p></div>
       <div class="health-header-actions"><span id="health-last-checked"></span><button id="health-refresh" type="button"><Icon name="arrows-rotate" /> Refresh</button></div>
     </header>
 
@@ -60,29 +60,30 @@ Astro.response.headers.set("Cache-Control", "no-store");
 
 <style>
   .health-dashboard { max-width: 1080px; margin: 0 auto; color: #f4f4f5; }
-  .health-header { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; margin-bottom: 28px; }
-  .health-header h3 { font-size: clamp(1.45rem, 3vw, 2rem); letter-spacing: -.03em; margin: 0; }
-  .health-intro { color: #a1a1aa; margin: 8px 0 0; max-width: 55ch; }
-  .health-header-actions { display: flex; align-items: center; gap: 12px; color: #71717a; font-size: .78rem; white-space: nowrap; }
+  .health-header { display: flex; justify-content: space-between; gap: 24px; align-items: center; margin-bottom: 16px; }
+  .health-intro { color: #a6b6c8; margin: 0; font-size: 14px; }
+  .health-header-actions { display: flex; align-items: center; gap: 12px; color: #95a7bb; font-size: 12px; white-space: nowrap; }
   .health-header-actions button { display: inline-flex; align-items: center; gap: 7px; color: #bfdbfe; background: #1e3a8a66; border: 0; border-radius: 8px; padding: 9px 11px; cursor: pointer; font: inherit; } .health-header-actions button:hover { background: #1e40af88; } .health-header-actions svg { width: 14px; height: 14px; }
-  .health-state { display: flex; align-items: center; gap: 14px; padding: 18px 20px; border-radius: 14px; margin-bottom: 20px; background: #27272a; } .health-state.is-healthy { background: #14532d33; } .health-state.is-degraded { background: #713f1233; } .health-state.is-critical { background: #7f1d1d44; }
-  .health-state strong, .health-state span { display: block; } .health-state strong { font-size: 1rem; } .health-state span { color: #a1a1aa; font-size: .8rem; margin-top: 3px; } .health-json { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: #93c5fd; font-size: .78rem; } .health-json svg { width: 13px; height: 13px; }
-  .health-checks { background: #18181b; border: 1px solid #27272a; border-radius: 14px; overflow: hidden; } .health-section-heading { display: flex; justify-content: space-between; align-items: baseline; padding: 20px 22px 14px; } .health-section-heading h4 { margin: 0; font-size: 1.05rem; } .health-section-heading span { color: #71717a; font-size: .75rem; }
-  .health-check { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 22px; border-top: 1px solid #27272a; } .health-check-title { display: flex; gap: 11px; align-items: flex-start; } .health-check-title > svg { width: 17px; height: 17px; margin-top: 2px; color: #86efac; } .health-check.is-degraded .health-check-title > svg { color: #fcd34d; } .health-check.is-critical .health-check-title > svg { color: #fca5a5; } .health-check.is-unknown .health-check-title > svg { color: #a1a1aa; } .health-check-title strong, .health-check-title span { display: block; } .health-check-title strong { text-transform: capitalize; font-size: .9rem; } .health-check-title span { color: #a1a1aa; font-size: .78rem; margin-top: 3px; } .health-check-status { color: #86efac; font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; } .health-check.is-degraded .health-check-status { color: #fcd34d; } .health-check.is-critical .health-check-status { color: #fca5a5; }
-  .health-details { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: #27272a; border: 1px solid #27272a; border-radius: 14px; overflow: hidden; margin-top: 20px; } .health-detail { background: #18181b; padding: 17px 18px; } .health-detail span, .health-detail small { display: block; color: #a1a1aa; font-size: .75rem; } .health-detail strong { display: block; font-size: 1.15rem; margin: 7px 0 3px; font-variant-numeric: tabular-nums; } .health-detail small { color: #71717a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  @media (max-width: 700px) { .health-header { flex-direction: column; } .health-header-actions { width: 100%; justify-content: space-between; } .health-state { align-items: flex-start; flex-wrap: wrap; } .health-json { margin-left: 48px; } .health-details { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .health-state { display: flex; align-items: center; gap: 14px; padding: 18px 20px; border-radius: 14px; margin-bottom: 20px; background: #213346; } .health-state.is-healthy { background: #14532d33; } .health-state.is-degraded { background: #713f1233; } .health-state.is-critical { background: #7f1d1d44; }
+  .health-state strong, .health-state span { display: block; } .health-state strong { font-size: 16px; } .health-state span { color: #a6b6c8; font-size: 13px; margin-top: 3px; } .health-json { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: #93c5fd; font-size: 12px; } .health-json svg { width: 13px; height: 13px; }
+  .health-checks { background: #142232; border: 1px solid #213346; border-radius: 14px; overflow: hidden; } .health-section-heading { display: flex; justify-content: space-between; align-items: baseline; padding: 20px 22px 14px; } .health-section-heading h4 { margin: 0; font-size: 17px; } .health-section-heading span { color: #95a7bb; font-size: 12px; }
+  .health-check { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 22px; border-top: 1px solid #213346; } .health-check-title { display: flex; gap: 11px; align-items: flex-start; } .health-check-title > :global(.ui-icon) { width: 17px; height: 17px; margin-top: 2px; color: #86efac; } .health-check.is-degraded .health-check-title > :global(.ui-icon) { color: #fcd34d; } .health-check.is-critical .health-check-title > :global(.ui-icon) { color: #fca5a5; } .health-check.is-unknown .health-check-title > :global(.ui-icon) { color: #a6b6c8; } .health-check-title strong, .health-check-title div span { display: block; } .health-check-title strong { text-transform: capitalize; font-size: 14px; } .health-check-title div span { color: #a6b6c8; font-size: 12px; margin-top: 3px; } .health-check-status { color: #86efac; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; } .health-check.is-degraded .health-check-status { color: #fcd34d; } .health-check.is-critical .health-check-status { color: #fca5a5; }
+  .health-details { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: #213346; border: 1px solid #213346; border-radius: 14px; overflow: hidden; margin-top: 20px; } .health-detail { background: #142232; padding: 17px 18px; } .health-detail span, .health-detail small { display: block; color: #a6b6c8; font-size: 12px; } .health-detail strong { display: block; font-size: 18px; margin: 7px 0 3px; font-variant-numeric: tabular-nums; } .health-detail small { color: #95a7bb; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 700px) { .health-header { flex-direction: column; align-items:flex-start; } .health-header-actions { width: 100%; justify-content: space-between; } .health-state { align-items: flex-start; flex-wrap: wrap; } .health-json { margin-left: 48px; } .health-details { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .charts { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap:16px; }
-  .charts article { background:#18181b; border:1px solid #27272a; border-radius:14px; padding:16px 18px; }
+  .charts article { background:#142232; border:1px solid #213346; border-radius:14px; padding:16px 18px; }
   .chart-heading { display:flex; justify-content:space-between; align-items:center; }
-  .chart-heading h4 { font-size:1rem; margin:0; }
-  .chart-heading strong { color:#7dbaff; font-size:1.45rem; font-variant-numeric:tabular-nums; }
+  .chart-heading h4 { font-size:16px; margin:0; }
+  .chart-heading strong { color:#7dbaff; font-size:23px; font-variant-numeric:tabular-nums; }
   article + article .chart-heading strong { color:#5eead4; }
   .plot { position:relative; height:142px; margin:10px 0; }
-  .charts small { color:#a1a1aa; font-size:.8rem; }
+  .charts small { color:#a6b6c8; font-size:13px; }
   .health-state { margin-top:20px; }
+  .plot canvas { opacity:0; transition:opacity .2s ease; }
+  .charts.ready canvas { opacity:1; }
   .health-json { white-space:nowrap; }
-  .health-check-title > svg { flex:none; }
-  .is-unknown .health-check-status { color:#a1a1aa; }
+  .health-check-title > :global(.ui-icon) { flex:none; font-size:16px; }
+  .is-unknown .health-check-status { color:#a6b6c8; }
   .health-header-actions button:disabled { opacity:.55; cursor:wait; }
   .health-header-actions button:focus-visible { background:#1e40af; outline:none; }
   @media(max-width:700px) {

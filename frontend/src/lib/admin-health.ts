@@ -51,10 +51,11 @@ function attachDashboard(root: HTMLElement) {
   const refresh = root.querySelector<HTMLButtonElement>("#health-refresh")!;
   const charts = Array.from(root.querySelectorAll("canvas"), (node, i) => usageChart(node, i ? "#5eead4" : "#7dbaff"));
   let timer: ReturnType<typeof setTimeout>;
+  const plots = root.querySelector(".charts")!;
   let running = false;
 
   async function poll() {
-    if (running || document.hidden || signal.aborted) return;
+    if (running || signal.aborted) return;
     running = true;
     try {
       const response = await fetch("/api/proxy/admin/metrics", { signal, cache: "no-store" });
@@ -81,6 +82,7 @@ function attachDashboard(root: HTMLElement) {
         chart.options.scales!.x!.max = m.ts;
         chart.update();
       });
+      plots.classList.add("ready");
     } catch {
       if (!signal.aborted) set("#live-status", "Live updates unavailable · Retrying…");
     } finally {
@@ -95,9 +97,9 @@ function attachDashboard(root: HTMLElement) {
       const row = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
       row.classList.add("is-" + check.status);
       const icon = check.status === "healthy" ? 0 : check.status === "critical" ? 2 : 1;
-      row.querySelectorAll("svg").forEach((svg, i) => { if (i !== icon) svg.remove(); });
+      row.querySelectorAll(".health-check-title > .ui-icon").forEach((svg, i) => { if (i !== icon) svg.remove(); });
       row.querySelector("strong")!.textContent = check.name.replaceAll("_", " ");
-      row.querySelector(".health-check-title span")!.textContent = check.summary;
+      row.querySelector(".health-check-title div span")!.textContent = check.summary;
       row.querySelector(".health-check-status")!.textContent = label(check.status);
       return row;
     });
@@ -158,7 +160,7 @@ function attachDashboard(root: HTMLElement) {
   }
 
   refresh.addEventListener("click", () => load(true), { signal });
-  document.addEventListener("visibilitychange", () => { clearTimeout(timer); void poll(); }, { signal });
+  document.addEventListener("visibilitychange", () => { clearTimeout(timer); if (!document.hidden) void poll(); }, { signal });
   document.addEventListener("astro:before-swap", () => {
     controller.abort();
     clearTimeout(timer);
