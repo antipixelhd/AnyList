@@ -411,6 +411,7 @@ class EpisodeOrderMappingTests(unittest.IsolatedAsyncioTestCase):
         ]
 
         db = SimpleNamespace(
+            scalar=AsyncMock(return_value=201),
             execute=AsyncMock(
                 side_effect=[
                     _ScalarOneResult(show),                             # show_result
@@ -441,6 +442,8 @@ class EpisodeOrderMappingTests(unittest.IsolatedAsyncioTestCase):
                 current_user=SimpleNamespace(id=7),
             )
 
+        self.assertTrue(result["show_in_library"])
+        db.scalar.assert_awaited_once()
         episodes_by_number = {ep["episode_number"]: ep for ep in result["episodes"]}
         self.assertEqual(episodes_by_number[1]["id"], 201)
         self.assertTrue(episodes_by_number[1]["watched"])

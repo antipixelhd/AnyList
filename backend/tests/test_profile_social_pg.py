@@ -76,8 +76,12 @@ class ProfileSocialTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get(redirect)).status_code, 200)
         async with self.Session.begin() as db:
             (await db.get(GlobalSettings, 1)).enable_logged_out_navigation = False
-        self.assertEqual((await self.client.get(redirect)).status_code, 403)
+        hidden = await self.client.get(redirect)
+        missing = await self.client.get('/profile/2147483647/redirect-target')
+        self.assertEqual((hidden.status_code, missing.status_code), (404, 404))
+        self.assertEqual(hidden.json(), missing.json())
         async with self.Session.begin() as db:
+            (await db.get(GlobalSettings, 1)).enable_logged_out_navigation = True
             profile = await db.get(UserProfileData, peer.id)
             profile.privacy_level = PrivacyLevel.private
             (await db.get(User, peer.id)).username = 'renamed-peer'

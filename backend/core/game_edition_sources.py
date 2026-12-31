@@ -75,8 +75,7 @@ def steam_bundle_sources(raw, *, require_same_name=False):
 
 def edition_sources(raw):
     """Project an original game and an explicitly linked matching Steam bundle."""
-    from core.catalogue_normalize import entity, igdb_steam_identities
-    from core.game_content import erotic_game
+    from core.catalogue_normalize import igdb_steam_identities
 
     sources = {'version': VERSION}
     parent = raw.get('parent_game')
