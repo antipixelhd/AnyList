@@ -1,11 +1,11 @@
 services:
   scrob-db:
     container_name: scrob-db
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     restart: unless-stopped
     environment:
       POSTGRES_USER: scrob
-      POSTGRES_PASSWORD: changeme
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: scrob
     volumes:
       - db_data:/var/lib/postgresql/data
@@ -23,14 +23,15 @@ services:
       scrob-db:
         condition: service_healthy
     ports:
-      - "7330:7330"
+      - "127.0.0.1:7330:7330"
     environment:
       # ── Database ────────────────────────────────────────────────────────────
-      DATABASE_URL: postgresql+asyncpg://scrob:changeme@scrob-db:5432/scrob
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
 
       # ── Security ────────────────────────────────────────────────────────────
       # Generate with: openssl rand -hex 32
-      SECRET_KEY: changeme
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      BOOTSTRAP_RESTORE_TOKEN: ${BOOTSTRAP_RESTORE_TOKEN:-}
 
       # Public legal notices; personal values remain in the private .env file.
       LEGAL_PAGES_ENABLED: ${LEGAL_PAGES_ENABLED:-false}
@@ -77,6 +78,14 @@ services:
       # PUID: "1000"
       # PGID: "1000"
       TZ: UTC
+
+      # OpenTelemetry is disabled unless explicitly enabled with a collector
+      # endpoint. Keep the collector on localhost or a private network.
+      ANYLIST_OTEL_ENABLED: ${ANYLIST_OTEL_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-anylist-backend}
+      OTEL_DEPLOYMENT_ENVIRONMENT: ${OTEL_DEPLOYMENT_ENVIRONMENT:-main}
 
       # ── Advanced ─────────────────────────────────────────────────────────────
       # Override the internal backend port (only needed if 7331 conflicts on bare metal installations)

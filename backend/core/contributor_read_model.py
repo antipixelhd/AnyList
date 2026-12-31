@@ -106,6 +106,7 @@ async def credit_facts(db, contributor_ids, *, studio, key, revisions):
     statement = select(credit.role, credit.role_label, credit.character_label,
         work.id, work.name, work.kind, work.image_url, work.attributes).join(
         work, work.id == credit.work_id).where(credit.contributor_id.in_(contributor_ids),
+        credit.attributes['source_active'].astext.is_distinct_from('false'),
         work.kind.in_(('movie', 'series'))).order_by(work.id, credit.id)
     if studio:
         statement = statement.where(credit.role == 'producer')

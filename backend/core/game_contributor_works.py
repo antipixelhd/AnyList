@@ -151,38 +151,85 @@ def game_credits(entity_id, kind):
 def pending_character_ids(work_ids):
     from models.catalogue import MetadataSnapshot
     from core.game_imdb_enrichment import now
-    jobs=select(MetadataSnapshot.entity_id).where(MetadataSnapshot.provider=='igdb',MetadataSnapshot.kind=='game',
-        MetadataSnapshot.entity_id.in_(work_ids),MetadataSnapshot.error_code.is_(None),
-        MetadataSnapshot.coverage['characters_complete'].astext.is_distinct_from('true'),
-        or_(MetadataSnapshot.next_attempt_at.is_not(None),MetadataSnapshot.lease_until>now()))
-    from sqlalchemy import Integer,column
+    from sqlalchemy import Integer, column
     from sqlalchemy.orm import aliased
-    active=aliased(MetadataSnapshot)
-    bulk=func.jsonb_to_recordset(MetadataSnapshot.payload['rows']).table_valued(
-        column('work_id',Integer)).render_derived(name='pending_character_rows',with_types=True)
-    awaiting=select(bulk.c.work_id).select_from(MetadataSnapshot).join(bulk,literal(True)).where(
-        MetadataSnapshot.provider=='anylist',MetadataSnapshot.kind=='game_bulk',bulk.c.work_id.in_(work_ids),
-        select(active.id).where(active.provider=='imdb',active.kind.in_(('game_person_job','game_person_discovery')),
-            active.entity_id==MetadataSnapshot.entity_id,active.error_code.is_(None),
-            or_(active.next_attempt_at.is_not(None),active.lease_until>now())).exists())
-    # Participation may publish before the final career tick queues detail jobs.
-    # Keep that known enrichment handoff pending rather than flashing an empty caption.
-    waiting_people=select(active.entity_id).where(active.provider=='imdb',
-        active.kind.in_(('game_person_job','game_person_discovery')),active.error_code.is_(None),
-        or_(active.next_attempt_at.is_not(None),active.lease_until>now()))
-    future=select(CatalogueCredit.work_id).where(CatalogueCredit.provider=='imdb',CatalogueCredit.scope=='person',
-        CatalogueCredit.role.in_(ACTING),CatalogueCredit.contributor_id.in_(waiting_people),
-        CatalogueCredit.attributes['source_active'].astext.is_distinct_from('false'))
-    parents=select(CatalogueRelationship.target_id).where(CatalogueRelationship.source_id.in_(future),
-        CatalogueRelationship.relation.in_(('port',*CREDIT_CHILDREN)),
-        CatalogueRelationship.attributes['source_active'].astext.is_distinct_from('false'))
-    future_ids=future.union(parents).subquery()
-    queued=select(future_ids.c.work_id).where(future_ids.c.work_id.in_(work_ids))
-    candidates=jobs.union(awaiting,queued).subquery()
-    completed=aliased(MetadataSnapshot)
+
+    stamp = now()
+    active_snap = aliased(MetadataSnapshot)
+    jobs = select(MetadataSnapshot.entity_id).where(
+        MetadataSnapshot.provider == 'igdb',
+        MetadataSnapshot.kind == 'game',
+        MetadataSnapshot.entity_id.in_(work_ids),
+        MetadataSnapshot.error_code.is_(None),
+        MetadataSnapshot.coverage['characters_complete'].astext.is_distinct_from('true'),
+        or_(MetadataSnapshot.next_attempt_at.is_not(None), MetadataSnapshot.lease_until > stamp),
+    )
+
+    # Start from the <=24 displayed work_ids (and their credited children) so
+    # PostgreSQL only probes snapshots for contributors attached to this page
+    # instead of scanning every game_bulk / game_person_job snapshot globally.
+    child_works = select(CatalogueRelationship.source_id.label('work_id'), CatalogueRelationship.target_id.label('parent_id')).where(
+        CatalogueRelationship.target_id.in_(work_ids),
+        CatalogueRelationship.relation.in_(('port', *CREDIT_CHILDREN)),
+        CatalogueRelationship.attributes['source_active'].astext.is_distinct_from('false'),
+    ).subquery()
+    page_and_child_ids = select(CatalogueCredit.work_id.label('work_id'), CatalogueCredit.contributor_id).where(
+        CatalogueCredit.provider == 'imdb',
+        CatalogueCredit.scope == 'person',
+        CatalogueCredit.role.in_(ACTING),
+        CatalogueCredit.work_id.in_(work_ids),
+        CatalogueCredit.attributes['source_active'].astext.is_distinct_from('false'),
+    ).union(
+        select(child_works.c.parent_id.label('work_id'), CatalogueCredit.contributor_id)
+        .select_from(child_works.join(CatalogueCredit, CatalogueCredit.work_id == child_works.c.work_id))
+        .where(
+            CatalogueCredit.provider == 'imdb',
+            CatalogueCredit.scope == 'person',
+            CatalogueCredit.role.in_(ACTING),
+            CatalogueCredit.attributes['source_active'].astext.is_distinct_from('false'),
+        )
+    ).subquery()
+
+    queued = select(page_and_child_ids.c.work_id.label('entity_id')).where(
+        select(active_snap.id).where(
+            active_snap.entity_id == page_and_child_ids.c.contributor_id,
+            active_snap.provider == 'imdb',
+            active_snap.kind.in_(('game_person_job', 'game_person_discovery')),
+            active_snap.error_code.is_(None),
+            or_(active_snap.next_attempt_at.is_not(None), active_snap.lease_until > stamp),
+        ).exists()
+    )
+
+    # Only inspect anylist/game_bulk rows belonging to currently active person jobs
+    # (indexed via ix_catalogue_snapshot_provider_kind_due / lease_until).
+    active_people = select(active_snap.entity_id).where(
+        active_snap.provider == 'imdb',
+        active_snap.kind.in_(('game_person_job', 'game_person_discovery')),
+        active_snap.error_code.is_(None),
+        active_snap.entity_id.is_not(None),
+        or_(active_snap.next_attempt_at.is_not(None), active_snap.lease_until > stamp),
+    ).distinct().subquery()
+    bulk = func.jsonb_to_recordset(MetadataSnapshot.payload['rows']).table_valued(
+        column('work_id', Integer)).render_derived(name='pending_character_rows', with_types=True)
+    awaiting = (
+        select(bulk.c.work_id.label('entity_id'))
+        .select_from(active_people.join(MetadataSnapshot, MetadataSnapshot.entity_id == active_people.c.entity_id))
+        .join(bulk, literal(True))
+        .where(
+            MetadataSnapshot.provider == 'anylist',
+            MetadataSnapshot.kind == 'game_bulk',
+            bulk.c.work_id.in_(work_ids),
+        )
+    )
+
+    candidates = jobs.union(awaiting, queued).subquery()
+    completed = aliased(MetadataSnapshot)
     return select(candidates.c.entity_id).where(~select(completed.id).where(
-        completed.provider=='igdb',completed.kind=='game',completed.entity_id==candidates.c.entity_id,
-        completed.coverage['characters_complete'].astext=='true').exists())
+        completed.provider == 'igdb',
+        completed.kind == 'game',
+        completed.entity_id == candidates.c.entity_id,
+        completed.coverage['characters_complete'].astext == 'true',
+    ).exists())
 
 
 async def pending_characters(db, work_ids):

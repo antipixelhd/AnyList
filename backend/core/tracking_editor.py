@@ -1,6 +1,6 @@
 """Viewer-owned editor snapshots, loaded in batches without provider requests."""
 
-from sqlalchemy import and_, case, func, or_, select, true, tuple_
+from sqlalchemy import and_, case, func, inspect, or_, select, true, tuple_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Bundle
 
@@ -90,6 +90,14 @@ async def progress_context(db, media, entry, *, release_rows=None):
 async def attach_editor_context(db, viewer, results, *, media_rows=None, tracked_rows=None):
     if not viewer or not results:
         return
+    # Browse may commit before attaching the private overlay. The request user
+    # can therefore be expired, so use its identity tuple instead of triggering
+    # an implicit async refresh while building a read-only response.
+    inspected_viewer = inspect(viewer, raiseerr=False)
+    viewer_id = (inspected_viewer.identity[0] if inspected_viewer and inspected_viewer.identity
+                 else getattr(viewer, "id", None))
+    if viewer_id is None:
+        return
     ids = {row["id"] for row in results if row.get("id")}
     external = {(row["type"], row["tmdb_id"]) for row in results if row.get("tmdb_id")}
     media = media_rows if media_rows is not None else (await db.execute(select(Media).where(or_(
@@ -101,24 +109,24 @@ async def attach_editor_context(db, viewer, results, *, media_rows=None, tracked
     # Owner list rows already contain the viewer's authoritative tracking and favorites.
     if tracked_rows is None:
         entries = {row.media_id: row for row in (await db.execute(select(TrackedEntry).where(
-            TrackedEntry.user_id == viewer.id, TrackedEntry.media_id.in_(ids),
+            TrackedEntry.user_id == viewer_id, TrackedEntry.media_id.in_(ids),
         ))).scalars().all()} if ids else {}
         favorites = set(await db.scalars(select(MediaFavorite.media_id).where(
-            MediaFavorite.user_id == viewer.id, MediaFavorite.media_id.in_(ids)))) if ids else set()
+            MediaFavorite.user_id == viewer_id, MediaFavorite.media_id.in_(ids)))) if ids else set()
         tracked_rows = {media_id: (entries.get(media_id), media_id in favorites) for media_id in ids}
     available = bool((await db.execute(select(MediaServerConnection.id).where(
-        MediaServerConnection.user_id == viewer.id,
+        MediaServerConnection.user_id == viewer_id,
         MediaServerConnection.type.in_(("stremio", "nuvio", "jellyfin")),
     ).limit(1))).first())
     intents, observed = {}, set()
     if available and ids:
         intents = dict((await db.execute(select(
             StreamingLibraryIntent.media_id, StreamingLibraryIntent.desired,
-        ).where(StreamingLibraryIntent.user_id == viewer.id,
+        ).where(StreamingLibraryIntent.user_id == viewer_id,
                 StreamingLibraryIntent.media_id.in_(ids)))).all())
         observed = set((await db.execute(select(Collection.media_id).join(
             CollectionFile, CollectionFile.collection_id == Collection.id,
-        ).where(Collection.user_id == viewer.id, Collection.media_id.in_(ids),
+        ).where(Collection.user_id == viewer_id, Collection.media_id.in_(ids),
                 (CollectionFile.source.in_((CollectionSource.stremio, CollectionSource.nuvio)) | CollectionFile.library_member.is_(True)),
                 CollectionFile.connection_id.isnot(None)))).scalars().all())
     for row in results:

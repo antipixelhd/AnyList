@@ -58,7 +58,7 @@ class Unlock(Record):
 
 class Activity(Record):
     status: GameStatus
-    score: float | None = Field(None, ge=.5, le=10, allow_inf_nan=False)
+    score: float | None = Field(None, ge=.1, le=10, allow_inf_nan=False)
     payload: dict
     created_at: datetime
 
@@ -190,6 +190,7 @@ async def restore_games(db, user_id, backup, *, cancelled):
                         if capabilities(work.attributes).game_class == 'bundle' and await release_original_id(db, work.id):
                             raise ValueError('Track the original game for this release')
                         db.add(GameEntry(user_id=user_id, work_id=work.id, revision=1,
+                                         listed_at=datetime.utcnow(),
                             **game.entry.model_dump(include=set(ENTRY_FIELDS))))
                         await db.flush()
                         for unlock in game.unlocks:

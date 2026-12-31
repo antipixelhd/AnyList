@@ -25,6 +25,7 @@ class ContributorImages(BaseModel):
 
 class ContributorAvailability(BaseModel):
     key: str
+    requested_key: str | None = None
     domains: ContributorDomains | None = None
     roles: PersonTabRoles | None = None
     pending: bool

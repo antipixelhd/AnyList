@@ -3,9 +3,15 @@ name: CI
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
+      - beta
+      - development-1
+      - development-2
     paths:
       - 'backend/**'
       - 'frontend/**'
+      - 'read-sidecar/**'
       - 'scripts/**'
       - 'Dockerfile*'
       - '.github/workflows/ci.yml'
@@ -26,10 +32,17 @@ jobs:
       backend: ${{ steps.filter.outputs.backend }}
       media: ${{ steps.filter.outputs.media }}
       frontend: ${{ steps.filter.outputs.frontend }}
+      read_sidecar: ${{ steps.filter.outputs.read_sidecar }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: |
+            .github/workflows/ci.yml
+            read-sidecar
+            scripts/ci_path_filter.py
+          sparse-checkout-cone-mode: false
       - name: Classify changed files
         id: filter
         shell: bash
@@ -41,44 +54,93 @@ jobs:
           set -euo pipefail
           if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
             changed='*'
+          elif [[ "$EVENT_NAME" == pull_request ]]; then
+            # pull_request checks out GitHub's merge commit at depth 2; HEAD^1 is the base branch.
+            changed=$(git diff --name-only --no-renames HEAD^1 HEAD 2>/dev/null || echo '*')
           else
             base="$BASE_SHA"
             if [[ -z "$base" || "$base" == 0000000000000000000000000000000000000000 ]]; then
-              base=$(git rev-list --max-count=1 HEAD^)
+              base=$(git rev-list --max-count=1 HEAD^ 2>/dev/null || true)
             fi
-            changed=$(git diff --name-only "$base" "$HEAD_SHA")
+            if [[ -n "$base" ]] && (git cat-file -e "${base}^{commit}" 2>/dev/null || git fetch --quiet --no-tags --depth=1 --filter=blob:none origin "$base"); then
+              changed=$(git diff --name-only --no-renames "$base" "$HEAD_SHA" 2>/dev/null || echo '*')
+            else
+              changed='*'
+            fi
           fi
           printf '%s\n' "$changed"
-          has_path() {
-            local path
-            while IFS= read -r path; do
-              [[ "$path" == '*' || "$path" == "$1" || "$path" == "$1"/* ]] && return 0
-            done <<< "$changed"
-            return 1
-          }
-          if has_path backend || has_path scripts/backend_ci.py || has_path scripts/backend_ci_timings.json || has_path .github/workflows/ci.yml; then backend=true; else backend=false; fi
-          if has_path frontend; then frontend=true; else frontend=false; fi
-          if has_path backend || has_path scripts/run_media_provider_matrix.py; then media=true; else media=false; fi
-          if [[ "$changed" == '*' ]]; then backend=true; media=true; frontend=true; fi
-          {
-            echo "backend=$backend"
-            echo "media=$media"
-            echo "frontend=$frontend"
-          } >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT_NAME" == "push" && ( "${GITHUB_REF:-}" == "refs/heads/main" || "${GITHUB_REF:-}" == "refs/heads/beta" ) ]]; then
+            # Always keep full media-provider matrix coverage on direct main/beta pushes.
+            printf '%s\n' "$changed" | python3 scripts/ci_path_filter.py --force-media | tee -a "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "$changed" | python3 scripts/ci_path_filter.py | tee -a "$GITHUB_OUTPUT"
+          fi
+          if printf '%s\n' "$changed" | grep -Eq '(^|/)read-sidecar(/|$)|^\*$'; then
+            echo 'read_sidecar=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'read_sidecar=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  read-sidecar-tests:
+    name: read-sidecar tests
+    needs: changes
+    if: needs.changes.outputs.read_sidecar == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: read-sidecar
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            read-sidecar/target
+          key: read-sidecar-${{ runner.os }}-${{ hashFiles('read-sidecar/Cargo.lock', 'read-sidecar/Cargo.toml') }}
+          restore-keys: read-sidecar-${{ runner.os }}-
+      - name: Run Rust tests
+        run: cargo test --manifest-path read-sidecar/Cargo.toml --locked
 
   media-provider-matrix:
-    name: media provider matrix
+    name: media provider matrix (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.media == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+        env:
+          POSTGRES_USER: anylist
+          POSTGRES_PASSWORD: test-only-password
+          POSTGRES_DB: anylist_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U anylist -d anylist_test"
+          --health-interval 1s
+          --health-timeout 2s
+          --health-retries 20
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=1g
+    env:
+      DATABASE_URL: postgresql+asyncpg://anylist:test-only-password@127.0.0.1:5432/anylist_test
+      PGOPTIONS: "-c synchronous_commit=off"
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: |
+            backend
+            scripts/run_media_provider_matrix.py
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.13"
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
@@ -88,9 +150,11 @@ jobs:
       - name: Run disposable media provider matrix
         run: >-
           uv run --directory backend --no-sync python ../scripts/run_media_provider_matrix.py
-          --json ../ci-results/media-provider-matrix.json
+          --database-url "$DATABASE_URL" --workers 2
+          --shard-index ${{ strategy.job-index }} --shard-count ${{ strategy.job-total }}
+          --json ../ci-results/media-provider-matrix-${{ strategy.job-index }}.json
       - name: Check real Jellyfin and Emby servers on manual runs
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && strategy.job-index == 0
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
@@ -98,9 +162,9 @@ jobs:
             --readbacks-only --local --json ../ci-results/media-provider-local.json
       - name: Upload provider matrix report
         if: ${{ always() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: media-provider-matrix
+          name: media-provider-matrix-${{ strategy.job-index }}
           path: ci-results/media-provider-*.json
           if-no-files-found: error
           retention-days: 7
@@ -116,7 +180,7 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
         env:
           POSTGRES_USER: anylist
           POSTGRES_PASSWORD: test-only-password
@@ -128,18 +192,25 @@ jobs:
           --health-interval 1s
           --health-timeout 2s
           --health-retries 20
-          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=512m
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=2g
     env:
       SECRET_KEY: test-only-secret
       DATABASE_URL: postgresql+asyncpg://anylist:test-only-password@127.0.0.1:5432/anylist_test
       TRACKING_TEST_DATABASE_URL: postgresql+asyncpg://anylist:test-only-password@127.0.0.1:5432/anylist_test
       PGOPTIONS: "-c synchronous_commit=off"
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: |
+            backend
+            ops
+            scripts
+            .github/workflows/ci.yml
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.13"
-      - uses: astral-sh/setup-uv@v10.1.0
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
@@ -148,25 +219,32 @@ jobs:
         run: uv sync --frozen --group dev
       - name: Initialize disposable test database
         working-directory: backend
-        run: uv run --no-sync alembic upgrade head
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ strategy.job-index }}" == "0" ]]; then
+            uv run --no-sync ruff check . &
+            ruff_pid=$!
+            uv run --no-sync alembic upgrade head
+            wait "$ruff_pid"
+          else
+            uv run --no-sync alembic upgrade head
+          fi
       - name: Run backend tests
         working-directory: backend
         run: >-
           uv run --no-sync python ../scripts/backend_ci.py run
           --index ${{ strategy.job-index }} --count ${{ strategy.job-total }}
           --manifest ../ci-results/backend/shard-${{ strategy.job-index }}.json
+          --workers 4
       - name: Upload test inventory
         if: ${{ always() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: backend-tests-${{ strategy.job-index }}
           path: ci-results/backend/shard-${{ strategy.job-index }}.json
           if-no-files-found: error
           retention-days: 7
-      - name: Lint backend
-        if: ${{ strategy.job-index == 0 }}
-        working-directory: backend
-        run: uv run --no-sync ruff check .
 
   backend:
     if: ${{ always() }}
@@ -178,14 +256,14 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           RESULT: ${{ needs.backend-tests.result }}
         run: test "$CHANGES_RESULT" = success -a \( "$RESULT" = success -o "$RESULT" = skipped \)
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: needs.backend-tests.result == 'success'
         with:
           sparse-checkout: |
             scripts/backend_ci.py
             scripts/backend_ci_timings.json
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         if: needs.backend-tests.result == 'success'
         with:
           pattern: backend-tests-*
@@ -200,25 +278,53 @@ jobs:
     if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: |
+            frontend
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Restore frontend node_modules
+        id: frontend-deps-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: frontend/node_modules
+          key: frontend-node-modules-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('frontend/package-lock.json') }}
       - name: Install frontend dependencies
+        if: steps.frontend-deps-cache.outputs.cache-hit != 'true'
         working-directory: frontend
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
       - name: Check, build, and test frontend in parallel
         working-directory: frontend
         shell: bash
         run: |
           set -o errexit -o nounset -o pipefail
-          (npm run check && npm run build) &
-          pid_build=$!
-          npm test &
-          pid_test=$!
+          npx astro sync
+          log_dir=$(mktemp -d)
+          pids=()
+          titles=()
+          start() {
+            titles+=("$1")
+            shift
+            "$@" > "$log_dir/${#pids[@]}" 2>&1 &
+            pids+=($!)
+          }
+          start "astro check" npm run check
+          start "astro build" npm run build
+          start "frontend tests" npm test
           status=0
-          wait "$pid_build" || status=1
-          wait "$pid_test" || status=1
+          for i in "${!pids[@]}"; do
+            code=0
+            wait "${pids[$i]}" || code=$?
+            echo "::group::${titles[$i]} (exit $code, ${SECONDS}s)"
+            cat "$log_dir/$i"
+            echo "::endgroup::"
+            if [ "$code" -ne 0 ]; then
+              echo "::error::${titles[$i]} failed with exit code $code"
+              status=1
+            fi
+          done
           exit "$status"

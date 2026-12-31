@@ -151,7 +151,7 @@ async def window(db, username, viewer, *, status, sort, q, genre, year, favorite
     sql = (_WINDOW.replace('{members}', _MEMBERS).replace('{ordering}', ordering)
            .replace('{attributes}', 'CASE WHEN (SELECT fits FROM resident_budget) THEN '
                     '(SELECT attributes FROM resident_candidates WHERE id=c.id) '
-                    'ELSE c.attributes END' if resident else 'c.attributes')
+                    f'ELSE {_LIST_ATTRIBUTES} END' if resident else _LIST_ATTRIBUTES)
            .replace('{resident_budget}', _RESIDENT_BUDGET.replace('{list_attributes}', _LIST_ATTRIBUTES) if resident else '')
            .replace('{page_limit}', page_limit).replace('{resident_index}', _RESIDENT_INDEX if resident else ''))
     row = (await db.execute(text(sql), params)).mappings().one_or_none()
@@ -183,3 +183,116 @@ async def window(db, username, viewer, *, status, sort, q, genre, year, favorite
         response.local_filter_index = None
         response.resident_rows = None
     return response
+
+
+_COMPARE_SQL = """
+WITH target AS (
+    SELECT u.id, u.username, u.id = :viewer AS owner, p.privacy_level = 'public' AS public,
+           p.profile_color, p.avatar_path IS NOT NULL AS has_avatar, p.background_url, p.background_crop
+    FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id WHERE u.username = :username
+), allowed AS (
+    SELECT * FROM target WHERE NOT owner AND public
+), target_members AS (
+    SELECT m.work_id, m.status, m.score, m.total_seconds, m.base_work_id,
+           f.work_id IS NOT NULL AS favorite
+    FROM allowed a
+    CROSS JOIN LATERAL (
+        SELECT work_id, status, score, total_seconds, NULL::integer AS base_work_id
+        FROM game_entries WHERE user_id = a.id
+        UNION ALL
+        SELECT work_id, status, score, NULL, base_work_id FROM game_child_states
+        WHERE user_id = a.id AND base_entry_id IS NOT NULL
+    ) m
+    LEFT JOIN game_favorites f ON f.user_id = a.id AND f.work_id = m.work_id
+), viewer_scores AS (
+    SELECT work_id, score FROM game_entries WHERE user_id = :viewer AND score IS NOT NULL
+    UNION ALL
+    SELECT work_id, score FROM game_child_states
+    WHERE user_id = :viewer AND base_entry_id IS NOT NULL AND score IS NOT NULL
+), eligible AS (
+    SELECT
+        t.work_id AS id,
+        t.status AS status,
+        t.score AS score,
+        v.score AS compare_score,
+        c.year AS year,
+        t.total_seconds AS total_seconds,
+        c.genres AS genres,
+        t.favorite AS favorite,
+        (vf.work_id IS NOT NULL) AS compare_favorite,
+        t.base_work_id AS base_work_id
+    FROM target_members t
+    JOIN game_list_facts c ON c.id = t.work_id
+    LEFT JOIN viewer_scores v ON v.work_id = t.work_id
+    LEFT JOIN game_favorites vf ON vf.user_id = :viewer AND vf.work_id = t.work_id
+    WHERE (:search = '' OR strpos(c.title, lower(:search)) > 0)
+      AND (:genre = '' OR :genre = ANY(c.genres))
+      AND (CAST(:year AS text) IS NULL OR c.year = :year)
+      AND (NOT :favorites OR t.favorite)
+      AND (:show_all OR (t.score IS NOT NULL AND v.score IS NOT NULL))
+), joined AS (
+    SELECT
+        el.*,
+        e.name AS title,
+        e.image_url AS image_url
+    FROM eligible el
+    JOIN catalogue_entities e ON e.id = el.id AND e.kind = 'game'
+    WHERE (CAST(:status AS text) IS NULL OR el.status = :status)
+)
+SELECT t.id, t.username, t.owner, t.public, t.profile_color, t.has_avatar, t.background_url, t.background_crop,
+       (SELECT image_cache_enabled FROM global_settings WHERE id = 1) AS image_cache_enabled,
+       EXISTS(SELECT FROM follows WHERE follower_id = :viewer AND following_id = t.id) AS following,
+       EXISTS(SELECT FROM follows WHERE follower_id = t.id AND following_id = :viewer) AS follows_you,
+       (SELECT combine_lists FROM tracking_preferences WHERE user_id = t.id) AS combine_lists,
+       (SELECT coalesce(profile_color, '#3db4f2') FROM user_profiles WHERE user_id = :viewer) AS viewer_profile_color,
+       (SELECT coalesce(jsonb_object_agg(s.status, s.n), '{}'::jsonb)
+        FROM (SELECT status, count(*) AS n FROM eligible GROUP BY status) s) AS status_counts,
+       (SELECT coalesce(jsonb_object_agg(g.status, g.n), '{}'::jsonb)
+        FROM (SELECT status, count(*) AS n FROM joined GROUP BY status) g) AS group_counts,
+       (SELECT coalesce(jsonb_agg(jsonb_build_object(
+            'id', j.id, 'title', coalesce(j.title, ''), 'type', 'game',
+            'status', j.status, 'score', j.score, 'compare_score', j.compare_score,
+            'year', CASE WHEN j.year ~ '^[0-9]{4}$' THEN j.year END,
+            'image_url', j.image_url, 'total_seconds', j.total_seconds,
+            'genres', to_jsonb(coalesce(j.genres, ARRAY[]::text[])),
+            'favorite', j.favorite, 'compare_favorite', j.compare_favorite, 'base_work_id', j.base_work_id
+        ) ORDER BY
+            (CASE WHEN :sort = 'viewer' THEN j.compare_score ELSE j.score END) IS NULL,
+            (CASE WHEN :sort = 'viewer' THEN j.compare_score ELSE j.score END) DESC NULLS LAST,
+            lower(coalesce(j.title, '')),
+            j.id
+        ), '[]'::jsonb) FROM joined j) AS rows
+FROM target t
+"""
+
+
+async def compare_games_fast(db, username, viewer, *, show_all, sort, status, q, genre, year, favorites):
+    """Compare two users' Games lists in one compact SQL join mirroring the viewed profile's statuses."""
+    params = dict(
+        username=username, viewer=viewer.id, show_all=bool(show_all), sort=sort,
+        status=status, search=q.strip(), genre=genre, year=year, favorites=bool(favorites),
+    )
+    row = (await db.execute(text(_COMPARE_SQL), params)).mappings().one_or_none()
+    if row is None:
+        raise HTTPException(404, 'Profile not found')
+    if row.owner:
+        raise HTTPException(400, 'A profile cannot be compared with itself')
+    if not row.public:
+        raise HTTPException(403, 'This profile is private')
+    profile = SimpleNamespace(user_id=row.id, background_url=row.background_url)
+    header = dict(
+        id=row.id, username=row.username, display_name=row.username, owner=False,
+        following=row.following, follows_you=row.follows_you,
+        combine_lists=row.combine_lists is not False, has_avatar=row.has_avatar,
+        background_crop=row.background_crop, profile_color=row.profile_color or '#3db4f2',
+        background_url=configured_background_url(profile, SimpleNamespace(image_cache_enabled=row.image_cache_enabled)),
+    )
+    rows = list(row.rows or [])
+    return {
+        'results': rows,
+        'total': len(rows),
+        'profile': header,
+        'viewer_profile_color': row.viewer_profile_color or '#3db4f2',
+        'group_counts': dict(row.group_counts or {}),
+        'status_counts': dict(row.status_counts or {}),
+    }

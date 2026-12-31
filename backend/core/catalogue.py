@@ -217,6 +217,9 @@ def merge_fields(row, values, source):
             sources[field] = source
     attrs = dict(row.attributes or {})
     incoming_attrs = values.get("attributes") or {}
+    if row.kind in ('movie', 'series'):
+        from core.catalogue_normalize import normalize_screen_attributes
+        incoming_attrs = normalize_screen_attributes(incoming_attrs)
     from core.game_release_dates import KEYS as RELEASE_KEYS, merge_release
     release_source=sources.get('attributes.release_date')
     release_handled = row.kind in ('game','release') and merge_release(

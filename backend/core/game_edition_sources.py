@@ -13,6 +13,7 @@ EDITION_CLASSES = frozenset({'expanded_game', 'remaster', 'port'})
 WORKS_EDITION_CLASSES = EDITION_CLASSES - {'port'}
 ATTRIBUTE = 'igdb_edition_sources'
 VERSION = 1
+BUNDLE_SOURCE_VERSION = 1
 WORKS_BUNDLE_ATTRIBUTE = 'igdb_works_bundle'
 WORKS_BUNDLE_VERSION = 1
 MEMBER_LIMIT = 33
@@ -35,6 +36,43 @@ def steam_website_apps(raw):
     return apps
 
 
+def steam_bundle_sources(raw, *, require_same_name=False):
+    """Find one unambiguous Steam app exposed by an IGDB bundle relation.
+
+    IGDB uses ``bundles`` for both edition records and games that are sold as
+    part of a collection.  The member often has no ``external_games`` entry of
+    its own, so only looking at the member loses a valid store link.  A single
+    bundle and app is safe evidence because the relation and the Steam
+    identity are both provider-owned.  Ambiguous bundles remain unresolved.
+    """
+    from core.catalogue_normalize import entity, igdb_steam_identities
+    from core.game_content import erotic_game
+
+    candidates = {}
+    raw_id = raw.get('id')
+    raw_name = raw.get('name')
+    for bundle in raw.get('bundles') or []:
+        if (not isinstance(bundle, dict) or igdb_game_class(bundle) != 'bundle'
+                or type(bundle.get('id')) is not int or bundle['id'] <= 0
+                or bundle['id'] == raw_id):
+            continue
+        if require_same_name and (not isinstance(bundle.get('name'), str)
+                or not isinstance(raw_name, str)
+                or bundle['name'].casefold() != raw_name.casefold()):
+            continue
+        for app in {row['external_id'] for row in igdb_steam_identities(bundle)}:
+            if re.fullmatch(r'[1-9][0-9]{0,9}', app) and int(app) <= 4294967295:
+                candidates[(str(bundle['id']), app)] = bundle
+    if len(candidates) != 1:
+        return None, None
+    (native, app), bundle = next(iter(candidates.items()))
+    target = entity('game', 'igdb.game', bundle,
+                    attributes={'game_class': 'bundle', 'igdb_id': native})
+    target['identities'].append({'namespace': 'steam.app', 'external_id': app})
+    return {'version': VERSION, 'steam_bundle_id': native, 'steam_app_id': app,
+            'steam_bundle_erotic': erotic_game(bundle)}, target
+
+
 def edition_sources(raw):
     """Project an original game and an explicitly linked matching Steam bundle."""
     from core.catalogue_normalize import entity, igdb_steam_identities
@@ -50,22 +88,10 @@ def edition_sources(raw):
         return sources, None
 
     apps = steam_website_apps(raw)
-    candidates = {}
-    for bundle in raw.get('bundles') or []:
-        if (not isinstance(bundle, dict) or igdb_game_class(bundle) != 'bundle' or type(bundle.get('id')) is not int
-                or not 0 < bundle['id'] != raw['id']
-                or not isinstance(bundle.get('name'), str) or bundle['name'].casefold() != raw['name'].casefold()):
-            continue
-        identities = igdb_steam_identities(bundle)
-        for app in {row['external_id'] for row in identities} & apps:
-            if len(app) <= 10 and int(app) <= 4294967295:
-                candidates[(bundle['id'], app)] = bundle
-    if len(candidates) != 1:
+    sources_from_bundle, target = steam_bundle_sources(raw, require_same_name=True)
+    if not sources_from_bundle or sources_from_bundle['steam_app_id'] not in apps:
         return sources, None
-    (native, app), bundle = next(iter(candidates.items()))
-    sources.update(steam_bundle_id=str(native), steam_app_id=app, steam_bundle_erotic=erotic_game(bundle))
-    target = entity('game', 'igdb.game', bundle, attributes={'game_class': 'bundle', 'igdb_id': str(native)})
-    target['identities'].append({'namespace': 'steam.app', 'external_id': app})
+    sources.update(sources_from_bundle)
     return sources, target
 
 
@@ -236,8 +262,7 @@ async def steam_store(db, work, identities=None):
     if app or any(row.namespace == 'steam.app' for row in identities):
         return work, app if app and int(app) <= 4294967295 else None
     sources = attrs.get(ATTRIBUTE)
-    if (not isinstance(sources, dict) or attrs.get('game_class') not in EDITION_CLASSES
-            or (work.field_sources or {}).get(f'attributes.{ATTRIBUTE}') != 'igdb'):
+    if (not isinstance(sources, dict) or (work.field_sources or {}).get(f'attributes.{ATTRIBUTE}') != 'igdb'):
         return work, None
     app, bundle = sources.get('steam_app_id'), sources.get('steam_bundle_id')
     if not app or not bundle:
@@ -246,11 +271,124 @@ async def steam_store(db, work, identities=None):
     other_app = aliased(CatalogueIdentity)
     ambiguous = select(other_app.id).where(other_app.entity_id == CatalogueEntity.id,
         other_app.namespace == 'steam.app', other_app.external_id != app).exists()
-    owner = await db.scalar(select(CatalogueEntity).join(CatalogueIdentity,
-        CatalogueIdentity.entity_id == CatalogueEntity.id).join(native, native.entity_id == CatalogueEntity.id).where(
+    owner_query = select(CatalogueEntity).join(CatalogueIdentity,
+            CatalogueIdentity.entity_id == CatalogueEntity.id).join(native, native.entity_id == CatalogueEntity.id).where(
             CatalogueEntity.id != work.id, CatalogueEntity.kind == 'game',
             CatalogueEntity.attributes['game_class'].astext == 'bundle',
             CatalogueIdentity.namespace == 'steam.app', CatalogueIdentity.external_id == app,
             native.namespace == 'igdb.game', native.external_id == bundle,
-            ~ambiguous | (CatalogueEntity.attributes['steam_primary_app_id'].astext == app)))
-    return (owner, app) if owner and capabilities(owner.attributes).searchable else (work, None)
+            ~ambiguous | (CatalogueEntity.attributes['steam_primary_app_id'].astext == app))
+    owner = await db.scalar(owner_query)
+    if owner and capabilities(owner.attributes).searchable:
+        return owner, app
+    if attrs.get('game_class') not in EDITION_CLASSES and re.fullmatch(r'[1-9][0-9]{0,9}', str(app)) and int(app) <= 4294967295:
+        return work, str(app)
+    return work, None
+
+
+LOCAL_BUNDLE_MEMBER_CLASSES = frozenset({'game', 'standalone_expansion', 'remake'})
+
+
+def _load_local_game(capture, inbox, gid):
+    import json
+    raw = {}
+    row = capture.execute('SELECT facts FROM games WHERE id=?', (gid,)).fetchone()
+    if row and row[0]:
+        raw = json.loads(row[0])
+    if inbox is not None:
+        obs = inbox.execute(
+            "SELECT blocked, scope, data FROM observation WHERE endpoint='games' AND native=?",
+            (gid,),
+        ).fetchone()
+        if obs:
+            if obs[0] or obs[1] == 'excluded':
+                return None
+            if obs[2]:
+                overlay = json.loads(obs[2])
+                merged = {**raw, **overlay}
+                # Webhook observations store unexpanded integer IDs for external_games;
+                # keep expanded capture dicts when the overlay only has integer refs.
+                if (isinstance(raw.get('external_games'), list)
+                        and isinstance(overlay.get('external_games'), list)
+                        and any(isinstance(x, int) for x in overlay['external_games'])):
+                    merged['external_games'] = raw['external_games']
+                raw = merged
+    return raw or None
+
+
+def local_bundle_links(capture, inbox, ids):
+    """Resolve unambiguous Steam bundle sources for local IGDB mirror records."""
+    from core.catalogue_normalize import igdb_steam_identities
+
+    bundle_cache = {}
+    resolved = {}
+    for raw_gid in ids:
+        gid = int(raw_gid)
+        game = _load_local_game(capture, inbox, gid)
+        if not game or game.get('version_parent'):
+            continue
+        if igdb_game_class(game) not in LOCAL_BUNDLE_MEMBER_CLASSES:
+            continue
+        if igdb_steam_identities(game):
+            continue
+        raw_bundles = game.get('bundles') or []
+        if not isinstance(raw_bundles, list) or not raw_bundles:
+            continue
+        hydrated = []
+        for entry in raw_bundles:
+            bid = entry.get('id') if isinstance(entry, dict) else entry
+            if type(bid) is not int or bid <= 0 or bid == gid:
+                continue
+            if bid not in bundle_cache:
+                bundle_cache[bid] = _load_local_game(capture, inbox, bid)
+            bundle_doc = bundle_cache[bid]
+            if isinstance(bundle_doc, dict):
+                hydrated.append(bundle_doc)
+        if not hydrated:
+            continue
+        sources, target = steam_bundle_sources({**game, 'bundles': hydrated})
+        if sources and target:
+            resolved[str(gid)] = (sources, target)
+    return resolved
+
+
+async def publish_bundle_sources(db, links, apply):
+    """Persist unambiguous bundle Steam-link evidence and bundle stubs for local IGDB works."""
+    from collections import Counter
+
+    stats = Counter()
+    if not links:
+        return stats
+    works = (await db.execute(
+        select(CatalogueEntity, CatalogueIdentity.external_id)
+        .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+        .where(
+            CatalogueIdentity.namespace == 'igdb.game',
+            CatalogueIdentity.external_id.in_(list(links)),
+            CatalogueEntity.kind == 'game',
+        )
+        .order_by(CatalogueEntity.id)
+    )).all()
+    if not works:
+        return stats
+    existing_steam = set(await db.scalars(
+        select(CatalogueIdentity.entity_id).where(
+            CatalogueIdentity.namespace == 'steam.app',
+            CatalogueIdentity.entity_id.in_([work.id for work, _ in works]),
+        )
+    ))
+    for work, native in works:
+        if work.id in existing_steam:
+            continue
+        sources, _bundle = links[native]
+        attrs = dict(work.attributes or {})
+        field_sources = dict(work.field_sources or {})
+        if attrs.get(ATTRIBUTE) == sources and field_sources.get(f'attributes.{ATTRIBUTE}') == 'igdb':
+            continue
+        stats['bundle_steam_links'] += 1
+        if apply:
+            attrs[ATTRIBUTE] = sources
+            field_sources[f'attributes.{ATTRIBUTE}'] = 'igdb'
+            work.attributes = attrs
+            work.field_sources = field_sources
+    return stats

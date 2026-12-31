@@ -1,18 +1,18 @@
 ---
 import MediaDetailSocial from '../../../components/MediaDetailSocial.astro';
 import {localMediaId} from '../../../lib/media-detail-data';
-import {tracker} from '../../../lib/tracker';
+import {tracker,TrackerRequestError} from '../../../lib/tracker';
 const id=localMediaId(Astro.params.id);
-if(!id||!Astro.locals.user)Astro.response.status=404;
+if(!id||!Astro.locals.token)Astro.response.status=404;
 Astro.response.headers.set('Cache-Control','private, no-store');
 let data:{people:any[];activities:any[];following_activities:any[]}={people:[],activities:[],following_activities:[]};
 let type:'movie'|'series'='movie';
-if(id&&Astro.locals.user){
+if(id&&Astro.locals.token){
   try {
     const result=await tracker(`title/${id}/social`,Astro.locals.token);
     data={people:result.people||[],activities:result.activities||[],following_activities:result.following_activities||[]};
     type=result.type==='series'?'series':'movie';
-  } catch {Astro.response.status=503;}
+  } catch (cause) {Astro.response.status=cause instanceof TrackerRequestError&&[401,403,404].includes(cause.status)?404:503;}
 }
 ---
 {Astro.response.status===200&&<MediaDetailSocial {data} {type}/>}

@@ -8,5 +8,9 @@ ListenStream=/var/lib/docker/volumes/public-gateway_caddy_config/_data/anylist-b
 SocketMode=0600
 RemoveOnStop=true
 Service=anylist-public-beta.service
+# 1,600 concurrent users should not be constrained by systemd's small default
+# connection queue or a proxy process file-descriptor limit.
+Backlog=4096
+MaxConnections=4096
 
 # Deliberately not enabled at boot. The gateway gate service restores its state.

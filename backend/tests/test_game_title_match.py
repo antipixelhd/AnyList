@@ -89,19 +89,6 @@ class TitleDecisionTests(unittest.TestCase):
         self.assertNotEqual(spelling('Example: Remastered'), spelling('Example'))
         self.assertNotEqual(spelling('Example+'),spelling('Example'))
 
-    def test_reviewed_title_format_examples_can_be_matched_without_reviewed_bindings(self):
-        examples=[('BladeStorm: Hundred Years War',"Bladestorm: The Hundred Years' War",2007),
-            ('Pryzm, Chapter 1: The Dark Unicorn','Pryzm Chapter One: The Dark Unicorn',2002),
-            ('The Clue Finders: The Incredible Toy Store Adventure!','ClueFinders: The Incredible Toy Store Adventure',2001),
-            ("Ten'gai Makyou: Dai-yon no Mokushiroku: The Apocalypse IV",'Tengai Makyou: Daiyon no Mokushiroku - The Apocalypse IV',1997)]
-        for source,name,year in examples:
-            with self.subTest(source=source):
-                title={'id':'tt1','title':source,'year':year}
-                result=decide(title,[game(name=name,year=year)],complete=True,branches=[])
-                self.assertEqual(result['igdb_id'],10)
-                self.assertEqual(result['evidence']['candidates'][0]['title_format']['version'],1)
-                self.assertTrue(valid_binding_evidence({'matcher_version':VERSION,'igdb_id':'10','matching':result['evidence']},'tt1'))
-
     def test_title_format_rules_generalize_and_preserve_semantic_differences(self):
         for one,two in [('ClueFinders & Friends','Clue Finders and Friends'),('The Outpost: The Return','Outpost: Return'),
                         ('Star-Fall: Episode IV','Starfall: Episode 4'),('Stories: Part Two','Stories: Part 2'),

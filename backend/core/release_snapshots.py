@@ -1,10 +1,11 @@
 """Bounded public release selections survive process restarts; no viewer state."""
 import asyncio
 import hashlib
-import json
 import time
 import uuid
 from pathlib import Path
+
+from core.fast_json import dumps_bytes, loads as json_loads
 
 FRESH_SECONDS = 4 * 3600
 STALE_SECONDS = 6 * 3600
@@ -24,9 +25,42 @@ class ReleaseSnapshots:
         self.accept = accept
         self.max_age = max_age
 
+    @staticmethod
+    def digest(identity) -> str:
+        return hashlib.sha256(repr(identity).encode()).hexdigest()
+
     def path(self, identity):
-        digest = hashlib.sha256(repr(identity).encode()).hexdigest()
-        return Path(self.directory()) / f'v1-{digest}.json'
+        return Path(self.directory()) / f'v1-{self.digest(identity)}.json'
+
+    async def load_all_fresh(self, *, limit: int = MAX_RECORDS):
+        """Scan up to ``limit`` newest valid snapshots on disk for boot RAM warming."""
+        def scan():
+            root = Path(self.directory())
+            if not root.is_dir():
+                return []
+            loaded = []
+            now = time.time()
+            try:
+                files = sorted(root.glob('v1-*.json'), key=lambda entry: entry.stat().st_mtime, reverse=True)
+            except OSError:
+                return []
+            for path in files[:limit]:
+                try:
+                    if path.stat().st_size > MAX_BYTES:
+                        continue
+                    stem = path.stem
+                    if not stem.startswith('v1-'):
+                        continue
+                    saved = json_loads(path.read_bytes())
+                    age = now - saved['fetched_at']
+                    result = saved['result']
+                    if not 0 <= age < self.max_age or not self.accept(result):
+                        continue
+                    loaded.append((stem[3:], result, self.max_age - age))
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    continue
+            return loaded
+        return await asyncio.to_thread(scan)
 
     async def read(self, identity):
         def load():
@@ -34,7 +68,7 @@ class ReleaseSnapshots:
                 path = self.path(identity)
                 if path.stat().st_size > MAX_BYTES:
                     return None
-                saved = json.loads(path.read_text(encoding='utf-8'))
+                saved = json_loads(path.read_bytes())
                 age = time.time() - saved['fetched_at']
                 result = saved['result']
                 if not 0 <= age < self.max_age or not self.accept(result):
@@ -48,13 +82,13 @@ class ReleaseSnapshots:
         def save():
             temporary = None
             try:
-                encoded = json.dumps({'fetched_at': time.time(), 'result': result}, separators=(',', ':'))
-                if len(encoded.encode()) > MAX_BYTES:
+                encoded = dumps_bytes({'fetched_at': time.time(), 'result': result})
+                if len(encoded) > MAX_BYTES:
                     return
                 path = self.path(identity)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 temporary = path.with_suffix(f'.{uuid.uuid4().hex}.tmp')
-                temporary.write_text(encoded, encoding='utf-8')
+                temporary.write_bytes(encoded)
                 temporary.replace(path)
                 for old in sorted(path.parent.glob('v1-*.json'), key=lambda entry: entry.stat().st_mtime, reverse=True)[MAX_RECORDS:]:
                     old.unlink(missing_ok=True)

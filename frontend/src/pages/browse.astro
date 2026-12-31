@@ -55,7 +55,7 @@ if (staticBrowse) params.set('page', String(staticPage));
 params.delete("source");
 const categories = isCategoryView(params);
 const minScore = Math.max(0, Math.min(10, Number(params.get("min_score") ?? 0) || 0));
-const preloadFetches: string[] = [];
+const preloadFetches: Array<string | { url: string; priority?: 'high' | 'low' | 'auto' }> = [];
 if (!staticBrowse && !params.get('q')?.trim()) {
   if (categories) {
     preloadFetches.push(`/api/proxy/tracking/browse/sections?${new URLSearchParams({
@@ -80,15 +80,22 @@ if (!staticBrowse && !params.get('q')?.trim()) {
     const isDefaultTimeline =
       view === 'timeline' && !hasBrowseFilters(initialBrowseValues) && initialBrowseValues.get('sort') !== 'upcoming';
     const initialBrowseParams = browseRequestParams(initialBrowseValues);
-    preloadFetches.push(
-      `/api/proxy/tracking/browse?${initialBrowseParams}${isDefaultTimeline ? '&with_facets=true' : ''}`,
-    );
+    // Signed-in visits attach a viewer membership_revision query parameter in
+    // browse.ts, which would mismatch a bare preload URL and trigger a duplicate fetch.
+    if (!Astro.locals.user) {
+      preloadFetches.push(
+        `/api/proxy/tracking/browse?${initialBrowseParams}${isDefaultTimeline ? '&with_facets=true' : ''}`,
+      );
+    }
     if (!isDefaultTimeline) {
-      preloadFetches.push(`/api/proxy/tracking/browse/facets?${new URLSearchParams({
-        media_type: type,
-        region,
-        genres: params.get('genres') || '',
-      })}`);
+      preloadFetches.push({
+        url: `/api/proxy/tracking/browse/facets?${new URLSearchParams({
+          media_type: type,
+          region,
+          genres: params.get('genres') || '',
+        })}`,
+        priority: 'low',
+      });
     }
   }
 }

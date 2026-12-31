@@ -84,7 +84,7 @@ if (hasMedia) {
     }
   }
 }
-Astro.response.headers.set('Cache-Control', 'private, no-store');
+if (Astro.locals.user) Astro.response.headers.set('Cache-Control', 'private, no-store');
 ---
 <Tracker {title}>
   <section class="page-width browse-page contributor-directory" data-contributor-directory data-birthday={birthday || landing ? calendarDay : undefined}>

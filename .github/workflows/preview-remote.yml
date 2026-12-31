@@ -10,12 +10,14 @@ on:
       TS_OAUTH_CLIENT_ID: {required: true}
       TS_AUDIENCE: {required: true}
       PREVIEW_VPS_HOST: {required: true}
+      ANYLIST_NTFY_URL: {required: false}
+      ANYLIST_NTFY_TOKEN: {required: false}
 permissions:
   contents: read
   id-token: write
 jobs:
   remote:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Mask private preview hostname
         env:
@@ -24,10 +26,63 @@ jobs:
           printf '::add-mask::%s\n' "$HOST"
           printf '::add-mask::%s\n' "${HOST%%.*}"
           printf '::add-mask::%s\n' "${HOST#*.}"
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: beta
           persist-credentials: false
+          sparse-checkout: |
+            ops/preview/controller.py
+            ops/preview/slots.json
+            ops/production/availability.py
+            tailscale-version.txt
+          sparse-checkout-cone-mode: false
+      - name: Checkout requested read-sidecar source
+        if: inputs.operation == 'deploy' && inputs.sha != ''
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.sha }}
+          path: sidecar-source
+          sparse-checkout: read-sidecar
+          sparse-checkout-cone-mode: false
+      - name: Set up Rust for read-sidecar
+        if: inputs.operation == 'deploy' && inputs.sha != '' && hashFiles('sidecar-source/read-sidecar/Cargo.toml') != ''
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache read-sidecar Cargo dependencies
+        if: inputs.operation == 'deploy' && inputs.sha != '' && hashFiles('sidecar-source/read-sidecar/Cargo.toml') != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            sidecar-source/read-sidecar/target
+          key: preview-read-sidecar-${{ runner.os }}-${{ hashFiles('sidecar-source/read-sidecar/Cargo.lock', 'sidecar-source/read-sidecar/Cargo.toml') }}
+          restore-keys: preview-read-sidecar-${{ runner.os }}-
+      - name: Build Linux arm64 read-sidecar artifact when changed
+        id: read-sidecar
+        if: inputs.operation == 'deploy' && inputs.sha != '' && hashFiles('sidecar-source/read-sidecar/Cargo.toml') != ''
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == push && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && \
+             git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null && \
+             git cat-file -e "${{ inputs.sha }}^{commit}" 2>/dev/null && \
+             ! git diff --name-only "$BASE_SHA" "${{ inputs.sha }}" -- read-sidecar/ | grep -q .; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          rustup target add aarch64-unknown-linux-gnu
+          mkdir -p "$RUNNER_TEMP/read-sidecar"
+          CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+            cargo build --locked --release --target aarch64-unknown-linux-gnu \
+            --manifest-path sidecar-source/read-sidecar/Cargo.toml
+          install -m 0755 sidecar-source/read-sidecar/target/aarch64-unknown-linux-gnu/release/anylist-read-sidecar \
+            "$RUNNER_TEMP/read-sidecar/anylist-read-sidecar"
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
       - name: Validate request and required configuration
         env:
           SLOT: ${{ inputs.preview }}
@@ -57,15 +112,51 @@ jobs:
           for name in ['CLIENT_ID', 'AUDIENCE']:
               if not os.environ[name]: raise SystemExit('Missing preview configuration: ' + name)
           PY
+      - name: Skip superseded preview deploy before connecting to Tailscale
+        id: freshness
+        if: inputs.operation == 'deploy' && inputs.sha != ''
+        env:
+          SLOT: ${{ inputs.preview }}
+          SHA: ${{ inputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          remote_sha=$(gh api "repos/${REPO}/git/ref/heads/${SLOT}" --jq '.object.sha' 2>/dev/null || true)
+          if [[ "$remote_sha" =~ ^[0-9a-f]{40}$ && "$remote_sha" != "$SHA" ]]; then
+            echo "SUPERSEDED: requested ${SHA:0:12}; remote ${SLOT} is ${remote_sha:0:12}."
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            {
+              printf '### Deployment %s — skipped (superseded)\n\n' "$SLOT"
+              printf 'Requested %s, but %s is already at %s.\n' "${SHA:0:12}" "$SLOT" "${remote_sha:0:12}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "superseded=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Read pinned Tailscale client version
+        id: tailscale
+        if: steps.freshness.outputs.superseded != 'true'
+        env:
+          TAILSCALE_VERSION_FILE: tailscale-version.txt
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < "$TAILSCALE_VERSION_FILE")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo 'Invalid Tailscale version pin' >&2
+            exit 1
+          }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Join temporary CI tailnet node with workload identity
-        uses: tailscale/github-action@v4
+        if: steps.freshness.outputs.superseded != 'true'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:ci
-          version: latest
+          version: ${{ steps.tailscale.outputs.version }}
           log-mode: quiet
       - name: Verify private connectivity
+        if: steps.freshness.outputs.superseded != 'true'
         timeout-minutes: 2
         env:
           HOST: ${{ secrets.PREVIEW_VPS_HOST }}
@@ -108,7 +199,7 @@ jobs:
               time.sleep(2)
           PY
       - name: Verify restricted CI commands
-        if: inputs.operation == 'status'
+        if: inputs.operation == 'status' && steps.freshness.outputs.superseded != 'true'
         env:
           HOST: ${{ secrets.PREVIEW_VPS_HOST }}
         run: |
@@ -166,7 +257,18 @@ jobs:
               raise SystemExit('Forwarding denial was not verified')
           PY
           echo 'Restricted commands, accounts, interactive login, protected SFTP reads and forwarding verified.'
+      - name: Install changed read-sidecar artifact in the preview slot
+        if: steps.read-sidecar.outputs.changed == 'true' && steps.freshness.outputs.superseded != 'true'
+        env:
+          HOST: ${{ secrets.PREVIEW_VPS_HOST }}
+          SLOT: ${{ inputs.preview }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          tailscale ssh "anylist-preview-ci@$HOST" "preview install-read-sidecar $SLOT $SHA" \
+            < "$RUNNER_TEMP/read-sidecar/anylist-read-sidecar"
       - name: Run installed deployment entrypoint
+        if: steps.freshness.outputs.superseded != 'true'
         env:
           HOST: ${{ secrets.PREVIEW_VPS_HOST }}
           SLOT: ${{ inputs.preview }}
@@ -210,10 +312,17 @@ jobs:
         if: failure() && inputs.operation == 'production-deploy'
         env:
           SHA: ${{ inputs.sha }}
+          NTFY_URL: ${{ secrets.ANYLIST_NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.ANYLIST_NTFY_TOKEN }}
         run: |
           # Once the detached controller starts, the VPS owns the final notification.
           if grep -q '^ANYLIST_DEPLOYMENT_CONTROLLER_STARTED$' preview-result.log 2>/dev/null; then exit 0; fi
+          [ -n "$NTFY_URL" ] || exit 0
+          case "$NTFY_URL" in https://*) ;; *) exit 0 ;; esac
+          auth=()
+          [ -n "$NTFY_TOKEN" ] && auth=(-H "Authorization: Bearer $NTFY_TOKEN")
           curl --fail --silent --show-error --max-time 10 --retry 2 \
+            "${auth[@]}" \
             -H 'Title: AnyList deployment failed' -H 'Tags: warning' -H 'Priority: high' \
             --data-binary "GitHub could not confirm that production deployment ${SHA:0:12} started. Check the Actions run and VPS logs." \
-            https://ntfy.sh/anylist-deployment-1111 >/dev/null
+            "$NTFY_URL" >/dev/null

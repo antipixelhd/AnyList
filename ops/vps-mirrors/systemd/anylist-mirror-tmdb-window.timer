@@ -1,0 +1,10 @@
+﻿# /etc/systemd/system/anylist-mirror-tmdb-window.timer
+[Unit]
+Description=Continue beta TMDB daily change sweeps and overlap
+[Timer]
+OnCalendar=*-*-* *:05,20,35,50:00
+RandomizedDelaySec=30
+Persistent=true
+[Install]
+WantedBy=timers.target
+

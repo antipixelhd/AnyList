@@ -48,8 +48,17 @@ const minScore=Number(values.get('min_metacritic')||0);
 const minIgdbScore=Number(values.get('min_igdb_score')||0);
 const firstYear=1900,lastYear=Math.max(new Date().getFullYear()+3,Number(values.get('end')?.slice(0,4))||0,Number(values.get('start')?.slice(0,4))||0);
 const staticValues=new URLSearchParams(values);staticValues.set('static','1');
+const preloadFetches: Array<string | { url: string; priority?: 'high' | 'low' | 'auto' }> = [];
+if(pending && !values.get('q')?.trim()){
+  if(categories){
+    preloadFetches.push('/api/proxy/tracking/games/browse/sections');
+  }else{
+    preloadFetches.push(`/api/proxy/tracking/${gameBrowseRequest(values,24)}`);
+  }
+  preloadFetches.push({ url: '/api/proxy/tracking/games/browse/facets', priority: 'low' });
+}
 ---
-<Tracker title="Browse Games">
+<Tracker title="Browse Games" preloadFetches={preloadFetches}>
   <div data-browse-shell>
   <div class="page-width browse-page" data-browse-page data-game-browse data-browse-view={timeline?'timeline':'grid'} data-browse-sorted={!categories?'':undefined}>
     <BrowseInitialEntrance />
@@ -113,7 +122,7 @@ const staticValues=new URLSearchParams(values);staticValues.set('static','1');
         </div>
         <BrowseLoadingSkeletons {timeline} sectionTitles={gameBrowseCategories.map(([,title])=>title)} active={!categories&&(pending||!!payload.verification_pending)&&!payload.results.length}/>
         <div class="empty-state" data-browse-empty hidden={pending||categories||payload.verification_pending||payload.results.length>0||payload.has_more||!!error}><h2>{payload.coverage_limited?'No verified games in this search window':'No matching games'}</h2><button type="button" class="button-secondary" data-browse-clear>Clear filters</button></div>
-        <div class="browse-load" data-browse-sentinel hidden={categories}><button type="button" class="button-quiet" data-browse-more hidden={!payload.has_more}>Load more</button><span data-browse-end hidden={!!error||payload.verification_pending||payload.has_more||!payload.results.length}>{payload.partial?'End of verified results':"You're all caught up"}</span></div>
+        <div class="browse-load" data-browse-sentinel hidden={categories}><button type="button" class="button-quiet" data-browse-more hidden={!payload.has_more}>Load more</button><span data-browse-end hidden={!!error||payload.verification_pending||payload.has_more||!payload.results.length}>{payload.partial?'End of page':"You're all caught up"}</span></div>
       </section>
     </div>
     <template data-browse-close-icon><Icon name="close"/></template>

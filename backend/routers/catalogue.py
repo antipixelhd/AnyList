@@ -39,7 +39,8 @@ from core.screen_characters import character_detail
 from core.catalogue_detail_reader import authorize_entity, read_media_detail, safe_error
 from core.game_access import require as require_games, allowed as games_allowed
 
-router = APIRouter(prefix="/catalogue", tags=["catalogue"])
+from core.fast_json import FastJSONRoute
+router = APIRouter(prefix="/catalogue", tags=["catalogue"], route_class=FastJSONRoute)
 DB = Annotated[AsyncSession, Depends(get_db, scope="function")]
 Caller = Annotated[User, Depends(get_current_user)]
 OptionalCaller = Annotated[User | None, Depends(get_optional_user)]
@@ -246,20 +247,47 @@ async def screen_characters(db: DB, current_user: Caller,
     work_id: Annotated[int | None, Query(gt=0)] = None,
     page: Annotated[int, Query(ge=1, le=10000)] = 1,
     limit: Annotated[int, Query(ge=1, le=100)] = 30):
+    from core.screen_characters import character_details_batch
     if actor_id is None and work_id is None:
         raise HTTPException(422, "Select an actor or media")
     if work_id is not None:
         work = await db.get(CatalogueEntity, work_id)
         if work:
             await authorize_entity(db, work, current_user)
-    query = select(ScreenCharacter.id)
-    if actor_id is not None:
-        query = query.where(ScreenCharacter.actor_id == actor_id)
     if work_id is not None:
-        query = query.where(select(CatalogueCredit.id).where(CatalogueCredit.work_id == work_id,
-            CatalogueCredit.screen_character_id == ScreenCharacter.id).exists())
-    ids = list(await db.scalars(query.order_by(ScreenCharacter.id).offset((page-1)*limit).limit(limit)))
-    return {'page': page, 'limit': limit, 'results': [await character_detail(db, id) for id in ids]}
+        # Drive from catalogue_credits (indexed on work_id) rather than scanning
+        # 2.94M catalogue_screen_characters in PK order.
+        query = (
+            select(CatalogueCredit.screen_character_id)
+            .distinct()
+            .where(
+                CatalogueCredit.work_id == work_id,
+                CatalogueCredit.screen_character_id.is_not(None),
+            )
+        )
+        if actor_id is not None:
+            query = query.join(
+                ScreenCharacter,
+                ScreenCharacter.id == CatalogueCredit.screen_character_id,
+            ).where(ScreenCharacter.actor_id == actor_id)
+        ids = list(
+            await db.scalars(
+                query.order_by(CatalogueCredit.screen_character_id)
+                .offset((page - 1) * limit)
+                .limit(limit)
+            )
+        )
+    else:
+        ids = list(
+            await db.scalars(
+                select(ScreenCharacter.id)
+                .where(ScreenCharacter.actor_id == actor_id)
+                .order_by(ScreenCharacter.id)
+                .offset((page - 1) * limit)
+                .limit(limit)
+            )
+        )
+    return {'page': page, 'limit': limit, 'results': await character_details_batch(db, ids)}
 
 
 @router.get("/characters/{character_id}", response_model=ScreenCharacterDetail)
@@ -414,20 +442,17 @@ async def related(
         elif section == 'sources':
             condition = condition & (model.provider != 'imdb')
     pk = list(model.__table__.primary_key)[0]
+    columns = [getattr(model, field) for field in fields]
     rows = (
-        (
-            await db.execute(
-                select(model)
-                .where(condition)
-                .order_by(pk)
-                .offset((page - 1) * limit)
-                .limit(limit + 1)
-            )
+        await db.execute(
+            select(*columns)
+            .where(condition)
+            .order_by(pk)
+            .offset((page - 1) * limit)
+            .limit(limit + 1)
         )
-        .scalars()
-        .all()
-    )
-    out = [{field: getattr(row, field) for field in fields} for row in rows[:limit]]
+    ).all()
+    out = [dict(zip(fields, row)) for row in rows[:limit]]
     return {"results": out, "page": page, "has_more": len(rows) > limit}
 
 

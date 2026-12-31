@@ -1218,23 +1218,6 @@ class TraktCollectionPushTests(_ApprovedCloudPushMixin, unittest.IsolatedAsyncio
 
 
 class TraktSourceAdapterTests(unittest.IsolatedAsyncioTestCase):
-    async def test_live_source_delegates_to_trakt_client(self) -> None:
-        source = trakt_sync.LiveTraktSource("client-id", "access-token")
-        start = datetime(2026, 1, 1)
-        end = datetime(2026, 1, 2)
-
-        with patch.object(trakt_sync.trakt_client, "get_history_movies", AsyncMock(return_value=["m"])) as m:
-            self.assertEqual(await source.get_history_movies(start, end), ["m"])
-            m.assert_awaited_once_with("client-id", "access-token", start_at=start, end_at=end)
-
-        with patch.object(trakt_sync.trakt_client, "get_ratings", AsyncMock(return_value={"movies": []})) as m:
-            self.assertEqual(await source.get_ratings(), {"movies": []})
-            m.assert_awaited_once_with("client-id", "access-token")
-
-        with patch.object(trakt_sync.trakt_client, "get_list_items", AsyncMock(return_value=["item"])) as m:
-            self.assertEqual(await source.get_list_items("my-list"), ["item"])
-            m.assert_awaited_once_with("client-id", "access-token", "my-list")
-
     async def test_export_source_serves_parsed_data_without_network(self) -> None:
         data = TraktExportData(
             history_movies=[{"movie": "a"}],

@@ -31,6 +31,17 @@ FAILURE_ROWS = f"""SELECT s.id,coalesce(e.name,s.provider || ' ' || replace(s.ki
  AND s.kind NOT IN ('game_rating_all_time','game_rating_recent','game_rating_critic',
                     'game_achievement_globals','game_achievement_schema','game_store_info')"""
 
+# These outcomes are deliberately retained as on-demand evidence. They mean
+# the provider has no usable record for this request, not that a background
+# worker is stuck. Unexpected background failures remain visible below.
+EXPECTED_PROVIDER_LIMITS = "('forbidden','content_unavailable','not_found','identity_conflict','local_authority_only')"
+ACTIONABLE_DEFERRED = f"""{WORKER_REQUEST}
+ AND coalesce(s.coverage->>'retry_mode','')='background'
+ AND coalesce(s.coverage->>'state','')<>'unavailable'
+ AND s.error_code NOT IN {EXPECTED_PROVIDER_LIMITS}
+ AND s.next_attempt_at IS NULL
+ AND (s.lease_until IS NULL OR s.lease_until<=timezone('UTC',now()))"""
+
 # One cohort shared by all title checks. Prefer an explicit, kind-checked bridge;
 # also inspect verified identities so disagreements cannot look like completeness.
 COHORT = """
@@ -59,23 +70,39 @@ WITH tracked AS (
 
 # Counts use records/roles/groups as indicated, not repeated user memberships.
 CHECKS = [
- ('orphaned_games', 'Games without an IGDB identity', 'Legacy Steam or tracked game records without a canonical IGDB identity. Run a game scan to verify possible matches.', 'warning', 'games', 'game_scan',
+ ('catalogue_search_attributes', 'Malformed search attributes', 'Catalogue title attributes must keep typed numeric, array, and date values so indexed search can remain a single bounded read.', 'warning', 'titles', None,
+  """SELECT id,name,'Search attribute shape requires repair' AS detail
+      FROM catalogue_entities
+      WHERE kind IN ('movie','series') AND (
+        jsonb_typeof(attributes->'popularity') NOT IN ('null','number') OR
+        jsonb_typeof(attributes->'vote_count') NOT IN ('null','number') OR
+        jsonb_typeof(attributes->'vote_average') NOT IN ('null','number') OR
+        jsonb_typeof(attributes->'runtime') NOT IN ('null','number') OR
+        jsonb_typeof(attributes->'genres') NOT IN ('null','array') OR
+        jsonb_typeof(attributes->'genre_ids') NOT IN ('null','array') OR
+        jsonb_typeof(attributes->'aliases') NOT IN ('null','array') OR
+        jsonb_typeof(attributes->'origin_country') NOT IN ('null','array') OR
+        jsonb_typeof(attributes->'origin_countries') NOT IN ('null','array') OR
+        jsonb_typeof(attributes->'production_countries') NOT IN ('null','array') OR
+        jsonb_typeof(attributes->'release_date') NOT IN ('null','string') OR
+        jsonb_typeof(attributes->'first_air_date') NOT IN ('null','string'))"""),
+ ('orphaned_games', 'Games without an IGDB identity', 'Legacy Steam or tracked game records without a canonical IGDB identity. Run a game scan to verify possible matches.', 'info', 'games', 'game_scan',
   f"SELECT id,name,CASE WHEN cardinality(apps)>0 THEN 'Steam app ' || array_to_string(apps,', ') ELSE 'No verified provider identity' END AS detail FROM ({ORPHANS}) g"),
  ('identity_conflicts', 'Conflicting title identities', 'Provider identities point to different catalogue titles. Review before changing mappings.', 'warning', 'titles', None,
   "SELECT id,name,'Review identity mappings' AS detail FROM titles WHERE root_count>1"),
- ('unmatched_titles', 'Titles without a catalogue match', 'Tracked movies and series without a verified catalogue identity.', 'warning', 'titles', 'metadata',
-  "SELECT id,name,CASE WHEN tmdb_id IS NULL AND tvdb_id IS NULL THEN 'No verified TMDB or TVDB ID' ELSE 'Verified ID available' END AS detail FROM titles WHERE entity_id IS NULL AND coalesce(root_count,0)=0"),
- ('genres', 'Missing genres', 'Tracked titles with no genre metadata in either local source.', 'warning', 'titles', 'metadata',
-  f"SELECT id,name,'' AS detail FROM titles WHERE NOT {HAS_GENRES}"),
- ('country', 'Missing country', 'Tracked titles without origin or production country metadata.', 'warning', 'titles', 'metadata',
-  "SELECT id,name,'' AS detail FROM titles WHERE NOT EXISTS (SELECT 1 FROM (SELECT * FROM jsonb_each(legacy) UNION ALL SELECT * FROM jsonb_each(attrs)) v WHERE v.key IN ('countries','origin_countries','origin_country','production_countries') AND v.value NOT IN ('[]'::jsonb,'null'::jsonb,'\"\"'::jsonb,'{}'::jsonb))"),
- ('posters', 'Missing posters', 'Tracked titles with no catalogue image or legacy poster.', 'warning', 'titles', 'metadata',
-  "SELECT id,name,'' AS detail FROM titles WHERE nullif(image_url,'') IS NULL AND nullif(poster_path,'') IS NULL"),
+ ('unmatched_titles', 'Titles without a catalogue match', 'Tracked titles with a supported TMDB or TVDB identity but no verified catalogue root.', 'warning', 'titles', 'metadata',
+  "SELECT id,name,'Verified ID available' AS detail FROM titles WHERE entity_id IS NULL AND coalesce(root_count,0)=0 AND (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL)"),
+ ('genres', 'Missing genres', 'Matched tracked titles with no genre metadata in either local source.', 'warning', 'titles', 'metadata',
+  f"SELECT id,name,'' AS detail FROM titles WHERE entity_id IS NOT NULL AND NOT {HAS_GENRES}"),
+ ('country', 'Missing country', 'Matched tracked titles without origin or production country metadata.', 'warning', 'titles', 'metadata',
+  "SELECT id,name,'' AS detail FROM titles WHERE entity_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM jsonb_each(legacy) UNION ALL SELECT * FROM jsonb_each(attrs)) v WHERE v.key IN ('countries','origin_countries','origin_country','production_countries') AND v.value NOT IN ('[]'::jsonb,'null'::jsonb,'\"\"'::jsonb,'{}'::jsonb))"),
+ ('posters', 'Missing posters', 'Matched tracked titles with no catalogue image or legacy poster.', 'warning', 'titles', 'metadata',
+  "SELECT id,name,'' AS detail FROM titles WHERE entity_id IS NOT NULL AND nullif(image_url,'') IS NULL AND nullif(poster_path,'') IS NULL"),
  ('cast', 'Missing cast', 'Matched titles with no actor credits. Some providers do not publish cast.', 'warning', 'titles', 'metadata',
   "SELECT id,name,'' AS detail FROM titles t WHERE entity_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tracked_credits c WHERE c.work_id=t.entity_id AND c.role='actor')"),
- ('staff', 'Missing staff', 'Matched titles with no non-acting person credits.', 'warning', 'titles', 'metadata',
+ ('staff', 'Missing staff', 'Matched titles with no non-acting person credits.', 'info', 'titles', 'metadata',
   "SELECT id,name,'' AS detail FROM titles t WHERE entity_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tracked_credits c JOIN catalogue_entities p ON p.id=c.contributor_id AND p.kind='person' WHERE c.work_id=t.entity_id AND lower(c.role) NOT IN ('actor','acting','voice actor','voice acting','guest star','gueststar','self') AND lower(coalesce(c.role_label,c.role)) NOT IN ('actor','acting','voice actor','voice acting','guest star','gueststar','self'))"),
- ('studios', 'Missing studios', 'Matched titles with no production company credits.', 'warning', 'titles', 'metadata',
+ ('studios', 'Missing studios', 'Matched titles with no production company credits.', 'info', 'titles', 'metadata',
   "SELECT id,name,'' AS detail FROM titles t WHERE entity_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tracked_credits c JOIN catalogue_entities p ON p.id=c.contributor_id AND p.kind='organization' WHERE c.work_id=t.entity_id AND c.role='producer')"),
  ('character_links', 'Unmapped character roles', 'Named actor credits on tracked titles without a derived character link.', 'warning', 'credits', 'characters',
   f"SELECT c.id,p.name, e.name || ' — ' || c.character_label AS detail FROM tracked_credits c JOIN catalogue_entities p ON p.id=c.contributor_id JOIN catalogue_entities e ON e.id=c.work_id WHERE c.role='actor' AND {NAMED_ROLE} AND c.screen_character_id IS NULL"),
@@ -83,7 +110,7 @@ CHECKS = [
   f"SELECT min(c.id)::int AS id,p.name,e.name AS detail FROM tracked_credits c JOIN catalogue_entities p ON p.id=c.contributor_id JOIN catalogue_entities e ON e.id=c.work_id WHERE c.role='actor' AND NOT EXISTS (SELECT 1 FROM tracked_credits named WHERE named.work_id=c.work_id AND named.contributor_id=c.contributor_id AND named.role='actor' AND {NAMED_ROLE.replace('c.character_label','named.character_label')}) GROUP BY c.work_id,c.contributor_id,p.name,e.name"),
  ('character_images', 'Characters without artwork', 'Named roles without artwork from this title or another title for the same actor and role. Posters remain available as fallback.', 'info', 'roles', 'metadata',
   "SELECT DISTINCT sc.id,p.name,sc.name AS detail FROM tracked_credits c JOIN catalogue_screen_characters sc ON sc.id=c.screen_character_id JOIN catalogue_entities p ON p.id=sc.actor_id WHERE NOT EXISTS (SELECT 1 FROM catalogue_credits donor WHERE donor.screen_character_id=sc.id AND donor.character_image_url LIKE 'https://%')"),
- ('history_runtime', 'Missing watched runtimes', 'Completed movie or episode history without a duration. Series averages can still provide an estimate.', 'warning', 'media', 'metadata',
+ ('history_runtime', 'Missing watched runtimes', 'Completed movie or episode history without a duration. Series averages can still provide an estimate.', 'info', 'media', 'metadata',
   "SELECT m.id,m.title AS name,'Movie / episode duration' AS detail FROM media m WHERE m.media_type::text IN ('movie','episode') AND coalesce(m.runtime,0)<=0 AND CASE WHEN coalesce(m.tmdb_data->>'runtime','') ~ '^[0-9]+$' THEN (m.tmdb_data->>'runtime')::numeric ELSE 0 END<=0 AND EXISTS (SELECT 1 FROM watch_events w WHERE w.media_id=m.id AND w.completed)"),
  ('history_dates', 'Unknown historical watch dates', 'History imported without an actual watch date. Metadata repair cannot recover personal dates.', 'info', 'events', None,
   "SELECT w.id,m.title AS name,'Actual watch date unavailable' AS detail FROM watch_events w JOIN media m ON m.id=w.media_id WHERE w.completed AND w.watched_at IS NULL"),
@@ -97,10 +124,10 @@ CHECKS = [
   "SELECT min(id)::int AS id,min(title) AS name, provider || ': ' || external_id || ' · IDs ' || string_agg(id::text,', ' ORDER BY id) AS detail FROM (SELECT id,title,media_type, 'TMDB' AS provider,tmdb_id::text AS external_id FROM media WHERE tmdb_id IS NOT NULL UNION ALL SELECT id,title,media_type,'TVDB',tvdb_id::text FROM media WHERE tvdb_id IS NOT NULL UNION ALL SELECT id,title,media_type,'IMDb',imdb_id FROM media WHERE nullif(imdb_id,'') IS NOT NULL) ids GROUP BY media_type,provider,external_id HAVING count(*)>1"),
  ('duplicate_people', 'People sharing a name', 'Same-name catalogue people are candidates for review, not proof of a duplicate identity.', 'info', 'groups', None,
   "SELECT min(id)::int AS id,min(name) AS name,'Catalogue IDs ' || string_agg(id::text,', ' ORDER BY id) AS detail FROM catalogue_entities WHERE kind='person' AND nullif(trim(name),'') IS NOT NULL GROUP BY lower(trim(name)) HAVING count(*)>1"),
- ('provider_failures', 'Scheduled enrichment retries', 'Failed enrichment jobs with a retry deadline. Provider backoff is respected and usable data is retained.', 'warning', 'requests', None,
+ ('provider_failures', 'Scheduled enrichment retries', 'Failed enrichment jobs with a retry deadline. Provider backoff is respected and usable data is retained.', 'info', 'requests', None,
   FAILURE_ROWS + f" AND {WORKER_REQUEST} AND (s.next_attempt_at IS NOT NULL OR s.lease_until>timezone('UTC',now()))"),
- ('provider_deferred', 'Deferred enrichment gaps', 'Unverified content waiting for an on-demand recheck. These records are not recurring retry jobs.', 'warning', 'requests', None,
-  FAILURE_ROWS + f" AND {WORKER_REQUEST} AND s.next_attempt_at IS NULL AND (s.lease_until IS NULL OR s.lease_until<=timezone('UTC',now()))"),
+ ('provider_deferred', 'Deferred enrichment gaps', 'Unexpected background enrichment failures with no scheduled retry. Provider-limited and on-demand records remain retained for later rechecks.', 'warning', 'requests', None,
+  FAILURE_ROWS + f" AND {ACTIONABLE_DEFERRED}"),
  ('provider_cache_failures', 'On-demand provider failures', 'Lookup caches and metadata refreshes retry when needed again, after their cooldown. These are not background retry jobs or title counts.', 'info', 'requests', None,
   FAILURE_ROWS + f" AND NOT {WORKER_REQUEST}"),
  ('statistics_errors', 'Statistics calculation failures', 'Accounts with a failed calculation. The last successful snapshot is retained.', 'warning', 'accounts', 'statistics',

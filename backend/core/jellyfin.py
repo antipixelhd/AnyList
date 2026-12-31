@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import AsyncIterator
 import re
 import httpx
+from core.url_validator import service_async_client
 from datetime import datetime
 from typing import Optional, List, Dict
 
@@ -16,7 +17,7 @@ _CLIENT_HEADERS = {
 
 async def quick_connect_initiate(url: str) -> dict:
     """Start a Jellyfin Quick Connect request and return its display code/secret."""
-    async with httpx.AsyncClient(timeout=QUICK_CONNECT_TIMEOUT, follow_redirects=False,
+    async with service_async_client(timeout=QUICK_CONNECT_TIMEOUT, follow_redirects=False,
                                  verify=default_verification()) as client:
         response = await client.post(f"{url.rstrip('/')}/QuickConnect/Initiate", headers=_CLIENT_HEADERS)
         response.raise_for_status()
@@ -25,7 +26,7 @@ async def quick_connect_initiate(url: str) -> dict:
 
 async def quick_connect_poll(url: str, secret: str) -> dict:
     """Poll approval, exchanging the approved secret for an access token."""
-    async with httpx.AsyncClient(timeout=QUICK_CONNECT_TIMEOUT, follow_redirects=False,
+    async with service_async_client(timeout=QUICK_CONNECT_TIMEOUT, follow_redirects=False,
                                  verify=default_verification()) as client:
         response = await client.get(f"{url.rstrip('/')}/QuickConnect/Connect",
                                     headers=_CLIENT_HEADERS, params={"secret": secret})
@@ -82,7 +83,7 @@ def _auth_headers(token: str) -> Dict[str, str]:
 
 
 async def _get(url: str, token: str, path: str, params: Optional[Dict] = None) -> Dict:
-    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False, verify=default_verification()) as client:
+    async with service_async_client(timeout=TIMEOUT, follow_redirects=False, verify=default_verification()) as client:
         headers = _auth_headers(token)
         full_url = f"{url.rstrip('/')}/{path.lstrip('/')}"
         r = await client.get(full_url, headers=headers, params=params)
@@ -134,7 +135,7 @@ async def get_items_batch(
             r.raise_for_status()
             data = r.json()
         else:
-            async with httpx.AsyncClient(timeout=PUSH_TIMEOUT, follow_redirects=False) as c:
+            async with service_async_client(timeout=PUSH_TIMEOUT, follow_redirects=False) as c:
                 r = await c.get(full_url, headers=headers, params=params)
                 r.raise_for_status()
                 data = r.json()
@@ -180,7 +181,7 @@ async def apply_watched_delta(url, token, user_id, items, *, watched, before_wri
     """Confirm current state in batches and write only the mismatched server items."""
     if not items:
         return {}
-    async with httpx.AsyncClient(timeout=PUSH_TIMEOUT, follow_redirects=False) as client:
+    async with service_async_client(timeout=PUSH_TIMEOUT, follow_redirects=False) as client:
         remote = await get_items_watched_state(url, token, list(items), user_id=user_id, client=client)
         limit = asyncio.Semaphore(10)
 
@@ -204,7 +205,7 @@ async def apply_watched_delta(url, token, user_id, items, *, watched, before_wri
 
 async def validate_connection(url: str, token: str, user_id: Optional[str] = None) -> bool:
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(10.0), follow_redirects=False) as client:
+        async with service_async_client(timeout=httpx.Timeout(10.0), follow_redirects=False) as client:
             headers = _auth_headers(token)
 
             # Basic connectivity check
@@ -503,7 +504,7 @@ async def build_tvdb_index(url: str, token: str, item_type: str) -> Dict[int, st
 async def scan_libraries(url: str, token: str) -> bool:
     """Trigger a full library scan on the server."""
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False) as client:
+        async with service_async_client(timeout=TIMEOUT, follow_redirects=False) as client:
             headers = _auth_headers(token)
             r = await client.post(
                 f"{url.rstrip('/')}/Library/Refresh",
@@ -530,7 +531,7 @@ async def _post_played_item(url: str, token: str, user_id: str, item_id: str,
         if client:
             r = await client.post(f"{url.rstrip('/')}/Users/{user_id}/PlayedItems/{item_id}", headers=headers, params=params)
             return r.status_code < 400
-        async with httpx.AsyncClient(timeout=PUSH_TIMEOUT, follow_redirects=False) as c:
+        async with service_async_client(timeout=PUSH_TIMEOUT, follow_redirects=False) as c:
             r = await c.post(f"{url.rstrip('/')}/Users/{user_id}/PlayedItems/{item_id}", headers=headers, params=params)
             return r.status_code < 400
     except Exception:
@@ -543,7 +544,7 @@ async def mark_unwatched(url: str, token: str, user_id: str, item_id: str, clien
         if client:
             r = await client.delete(f"{url.rstrip('/')}/Users/{user_id}/PlayedItems/{item_id}", headers=headers)
             return r.status_code < 400
-        async with httpx.AsyncClient(timeout=PUSH_TIMEOUT, follow_redirects=False) as c:
+        async with service_async_client(timeout=PUSH_TIMEOUT, follow_redirects=False) as c:
             r = await c.delete(f"{url.rstrip('/')}/Users/{user_id}/PlayedItems/{item_id}", headers=headers)
             return r.status_code < 400
     except Exception:
@@ -572,7 +573,7 @@ async def set_rating(url: str, token: str, user_id: str, item_id: str, rating: f
     try:
         if client:
             return await _do(client)
-        async with httpx.AsyncClient(timeout=PUSH_TIMEOUT, follow_redirects=False) as c:
+        async with service_async_client(timeout=PUSH_TIMEOUT, follow_redirects=False) as c:
             return await _do(c)
     except Exception:
         return False

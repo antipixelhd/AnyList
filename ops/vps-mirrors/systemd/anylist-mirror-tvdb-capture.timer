@@ -1,0 +1,13 @@
+﻿# /etc/systemd/system/anylist-mirror-tvdb-capture.timer
+[Unit]
+Description=Poll the TheTVDB update journal with bounded pacing
+
+[Timer]
+OnCalendar=*-*-* *:00,15,30,45:00
+RandomizedDelaySec=20s
+Persistent=true
+Unit=anylist-mirror-tvdb-capture.service
+
+[Install]
+WantedBy=timers.target
+

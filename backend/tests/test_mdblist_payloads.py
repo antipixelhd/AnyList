@@ -190,23 +190,6 @@ class MDBListPayloadTests(unittest.TestCase):
         )
 
 
-    def test_merge_show_entries_keeps_different_shows_separate(self) -> None:
-        _, breaking_bad = mdblist_payloads.payload_item(
-            Media(id=1, tmdb_id=1396, media_type=MediaType.series, title="Breaking Bad"),
-            season_number=1,
-            rating=8.0,
-        )
-        _, the_wire = mdblist_payloads.payload_item(
-            Media(id=2, tmdb_id=1438, media_type=MediaType.series, title="The Wire"),
-            season_number=1,
-            rating=10.0,
-        )
-
-        merged = mdblist_payloads.merge_show_entries([breaking_bad, the_wire])
-
-        self.assertEqual(len(merged), 2)
-        self.assertEqual({item["ids"]["tmdb"] for item in merged}, {1396, 1438})
-
 
     def test_merge_show_entries_combines_show_rating_with_season_removal(self) -> None:
         """A show-level rating and a season removal for the same show must

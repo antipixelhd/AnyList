@@ -1,0 +1,22 @@
+﻿# /etc/systemd/system/anylist-mirror-tvdb-capture.service
+[Unit]
+Description=Capture bounded TheTVDB update journal and title inventory
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=PYTHONPATH=/opt/anylist-mirror-common
+Type=oneshot
+WorkingDirectory=/home/ubuntu/.local/share/anylist-mirror/3.1.2-tvdb-capture-v1
+ExecStart=/usr/bin/python3 /home/ubuntu/.local/share/anylist-mirror/3.1.2-tvdb-capture-v1/launch.py 240
+PrivateTmp=true
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+Slice=anylist-mirrors.slice
+MemoryHigh=512M
+MemoryMax=1G
+CPUQuota=50%
+TimeoutStartSec=350s
+
+

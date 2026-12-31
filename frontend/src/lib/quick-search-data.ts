@@ -4,6 +4,20 @@ export type SearchSection = 'all' | 'movie' | 'series' | 'game' | 'people' | 'st
 export type ContributorScope = 'people' | 'studio';
 export type SearchRequest = {kind:'movie'|'series'|'game'|'contributors';url:string;scope?:ContributorScope};
 
+/** Build the Browse destination for a quick-search category without losing the query. */
+export function quickSearchBrowseHref(section: SearchSection, query: string) {
+  const paths: Record<SearchSection, string> = {
+    all: '/browse', movie: '/browse', series: '/browse', game: '/browse/games',
+    people: '/browse/staff', studio: '/browse/studios',
+  };
+  const params = new URLSearchParams();
+  if (section === 'movie') params.set('type', 'movie');
+  if (section === 'series') params.set('type', 'series');
+  if (query.trim()) params.set('q', query.trim());
+  const search = params.toString();
+  return paths[section] + (search ? `?${search}` : '');
+}
+
 function verificationPause(signal:AbortSignal, delay=1500) {
   return new Promise<void>((resolve,reject)=>{
     if(signal.aborted){reject(signal.reason);return;}
@@ -57,7 +71,7 @@ export function createQuickSearchReader(lifetime: AbortSignal, fetcher: typeof f
   lifetime.addEventListener('abort', clear, {once:true});
   return {
     clear,
-    async preview(q:string, screen:boolean, games:boolean, signal:AbortSignal, area:'titles'|'contributors'='titles') {
+    async preview(q:string, screen:boolean, games:boolean, signal:AbortSignal, area:'titles'|'contributors'|'all'='titles') {
       if (signal.aborted || lifetime.aborted || (!screen && !games)) return;
       const epoch = generation;
       const url = '/api/proxy/tracking/quick-search/local?' + new URLSearchParams({

@@ -11,7 +11,8 @@ async function request<T>(
   method: string = "GET",
   params?: Record<string, ParamValue | ParamValue[]>,
   body?: unknown,
-  token?: string
+  token?: string,
+  clientIp?: string
 ): Promise<T> {
   const url = new URL(path.startsWith("/") ? path.slice(1) : path, BASE.endsWith("/") ? BASE : BASE + "/");
   if (params) {
@@ -29,6 +30,7 @@ async function request<T>(
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
   }
+  if (clientIp) headers["CF-Connecting-IP"] = clientIp;
 
   let finalBody: BodyInit | undefined;
   if (body instanceof FormData) {
@@ -59,8 +61,15 @@ async function get<T>(path: string, params?: Record<string, ParamValue | ParamVa
   return request<T>(path, "GET", params, undefined, token);
 }
 
-async function post<T>(path: string, body?: unknown, token?: string): Promise<T> {
-  return request<T>(path, "POST", undefined, body, token);
+async function post<T>(path: string, body?: unknown, token?: string, clientIp?: string): Promise<T> {
+  return request<T>(path, "POST", undefined, body, token, clientIp);
+}
+
+export function forwardedClientIp(headers: Headers, clientAddress?: string): string | undefined {
+  const cf = headers.get("CF-Connecting-IP")?.trim();
+  if (cf) return cf;
+  const xff = headers.get("X-Forwarded-For")?.split(",").map(value => value.trim()).find(Boolean);
+  return xff || headers.get("X-Real-IP")?.trim() || clientAddress;
 }
 
 // Shared sub-types
@@ -70,6 +79,41 @@ export interface CastMember {
   name: string;
   character: string;
   profile_path: string | null;
+}
+
+export interface AdminPipelineJob {
+  id: string;
+  name: string;
+  description: string;
+  schedule: string;
+  last_run_at: string | null;
+  status: string;
+  last_duration_ms: number | null;
+  category: string;
+  details?: Record<string, unknown>;
+}
+
+export interface AdminPipelineSnapshot {
+  schema_version: number;
+  checked_at: string;
+  jobs: AdminPipelineJob[];
+  summary: { total: number; failed: number; degraded: number; database_maintenance?: Record<string, unknown> };
+}
+
+export interface IdentityConflict {
+  id: number;
+  external_id: string;
+  status: string;
+  created_at: string | null;
+  duplicate: { id: number; title: string | null };
+  canonical: { id: number; title: string | null };
+  reasons: string[];
+  summary: Record<string, unknown>;
+  evidence: Record<string, unknown>;
+}
+
+export interface IdentityConflictsResponse {
+  conflicts: IdentityConflict[];
 }
 
 export interface ProductionCompany {
@@ -179,6 +223,26 @@ export interface AdminUser {
   api_key: string;
   created_at: string;
   avatar_url: string | null;
+  role?: string;
+  email_confirmed?: boolean;
+  totp_enabled?: boolean;
+  has_password?: boolean;
+  updated_at?: string | null;
+}
+
+export interface AdminHealthCheck {
+  name: string;
+  status: 'healthy' | 'degraded' | 'critical' | 'unknown' | string;
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface AdminHealthSnapshot {
+  schema_version: number;
+  status: 'healthy' | 'degraded' | 'critical' | string;
+  checked_at: string;
+  checks: AdminHealthCheck[];
+  runtime?: Record<string, unknown>;
 }
 
 export interface GlobalSettings {
@@ -698,20 +762,20 @@ export type ViewerContextResponse = Omit<PageContext, 'profile' | 'preferences' 
 
 export const api = {
   auth: {
-    login: (body: FormData) =>
-      post<LoginResponse>("/auth/login", body),
-    register: (body: unknown) =>
-      post<UserProfile>("/auth/register", body),
+    login: (body: FormData, clientIp?: string) =>
+      post<LoginResponse>("/auth/login", body, undefined, clientIp),
+    register: (body: unknown, clientIp?: string) =>
+      post<UserProfile>("/auth/register", body, undefined, clientIp),
     registrationStatus: () =>
       get<{ enabled: boolean; smtp_configured: boolean }>("/auth/registration-status"),
     hasUsers: () =>
       get<{ has_users: boolean }>("/auth/has-users"),
     activateEmail: (token: string) =>
       post<{ success: boolean }>(`/auth/activate/${token}`, undefined),
-    forgotPassword: (email: string) =>
-      post<{ message: string }>("/auth/forgot-password", { email }),
-    resetPassword: (token: string, new_password: string) =>
-      post<{ message: string }>(`/auth/reset-password/${token}`, { new_password }),
+    forgotPassword: (email: string, clientIp?: string) =>
+      post<{ message: string }>("/auth/forgot-password", { email }, undefined, clientIp),
+    resetPassword: (token: string, new_password: string, clientIp?: string) =>
+      post<{ message: string }>(`/auth/reset-password/${token}`, { new_password }, undefined, clientIp),
     me: (token: string) =>
       get<UserProfile>("/auth/me", undefined, token),
     pageContext: (token: string, notifications = true, libraryAvailability?: true | string, revision?: string) =>
@@ -745,8 +809,8 @@ export const api = {
       get<ScrobbleConnection[]>("/auth/scrobble-connections", undefined, token),
     totp2faBackupCodes: (token: string) =>
       get<TotpBackupCodesResponse>("/auth/2fa/backup-codes", undefined, token),
-    totp2faVerifyLogin: (body: { temp_token: string; code: string }) =>
-      post<LoginResponse>("/auth/2fa/verify-login", body),
+    totp2faVerifyLogin: (body: { temp_token: string; code: string }, clientIp?: string) =>
+      post<LoginResponse>("/auth/2fa/verify-login", body, undefined, clientIp),
     oidcConfig: () =>
       get<OidcConfig>("/auth/oidc/config"),
     accountSecurity: (token: string) =>
@@ -817,8 +881,26 @@ export const api = {
       get<PublicProfile>(`/profile/${userId}`, undefined, token),
     getRedirectTarget: (userId: number, token?: string) =>
       get<Pick<PublicProfile, 'username'>>(`/profile/${userId}/redirect-target`, undefined, token),
-    publicAccessStatus: () =>
-      get<{ enable_logged_out_navigation: boolean; disable_comments: boolean; image_cache_enabled: boolean }>("/profile/public-access-status"),
+    publicAccessStatus: (() => {
+      type PublicAccess = { enable_logged_out_navigation: boolean; disable_comments: boolean; image_cache_enabled: boolean };
+      const ttlMs = process.env.NODE_ENV === "production" ? 15_000 : 0;
+      let cached: Promise<PublicAccess> | undefined;
+      let expires = 0;
+      return (): Promise<PublicAccess> => {
+        if (ttlMs > 0 && cached && Date.now() < expires) return cached;
+        const pending = get<PublicAccess>("/profile/public-access-status");
+        if (ttlMs <= 0) return pending;
+        cached = pending;
+        expires = Date.now() + ttlMs;
+        pending.catch(() => {
+          if (cached === pending) {
+            cached = undefined;
+            expires = 0;
+          }
+        });
+        return pending;
+      };
+    })(),
   },
 
   admin: {
@@ -828,10 +910,16 @@ export const api = {
       get<GlobalSettings>("/admin/settings", undefined, token),
     listUsers: (token: string) =>
       get<AdminUser[]>("/admin/users", undefined, token),
+    getHealth: (token: string) =>
+      get<AdminHealthSnapshot>("/admin/health", undefined, token),
+    getPipelines: (token: string) =>
+      get<AdminPipelineSnapshot>("/admin/pipelines", undefined, token),
     getPendingCount: (token: string) =>
       get<{ pending: number }>("/admin/requests/pending-count", undefined, token),
     getRequests: (token: string) =>
       get<MediaRequestItem[]>("/admin/requests", undefined, token),
+    getIdentityConflicts: (token: string) =>
+      get<IdentityConflictsResponse>("/admin/identity-conflicts", undefined, token),
   },
 };
 

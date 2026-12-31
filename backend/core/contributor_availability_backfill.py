@@ -1,77 +1,57 @@
-"""Backfill explicit contributor tab availability, including verified empties."""
+"""Reconcile local contributor flags without certifying absent provider credits."""
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from core import contributor_evidence as evidence
-from core.contributor_availability import TAB_SNAPSHOT, STUDIO_TAB_SNAPSHOT
-from core.credit_roles import work_credit
-from models.catalogue import CatalogueCredit, CatalogueEntity, ContributorSearch, MetadataSnapshot
+from core.contributor_availability import TAB_FACTS, TAB_INDEX, TAB_SNAPSHOT, STUDIO_TAB_SNAPSHOT
+from models.catalogue import ContributorSearch, MetadataSnapshot
 
 
-def _screen_states(kind, rows):
-    roles = ("studio",) if kind == "organization" else ("actor", "staff")
-    found = {role: {"movie": False, "series": False} for role in roles}
-    for row in rows:
-        label = (row.role_label or row.role or "").strip()
-        if kind == "organization":
-            selected, target = row.role == "producer", "studio"
-        else:
-            acting = row.role == "actor" or label.casefold() in {
-                "actor", "acting", "voice actor", "voice acting", "guest star", "gueststar", "self"
-            }
-            selected, target = work_credit(label, row.character_label if acting else None), ("actor" if acting else "staff")
-        if selected and row.kind in ("movie", "series"):
-            found[target][row.kind] = True
-    return {role: {domain: ("available" if present else "empty") for domain, present in domains.items()}
-            for role, domains in found.items()}
-
-
-def _game_states(kind, summary):
-    if kind == "organization":
-        return {"studio": {"game": "available" if summary.game_work_count else "empty"}}
-    return {
-        "actor": {"game": "available" if summary.game_actor_count else "empty"},
-        "staff": {"game": "available" if summary.game_staff_count else "empty"},
-    }
-
-
-async def backfill(db, *, after=0, limit=500):
-    """Materialize one bounded batch and return ``(last_id, written)``."""
-    summaries = list((await db.scalars(select(ContributorSearch).where(
+async def backfill(db, *, after=0, limit=500, dry_run=False):
+    """Reuse the ingestion view, including canonical members and active credits."""
+    summaries = select(ContributorSearch).where(
         ContributorSearch.entity_id > after,
         ContributorSearch.kind.in_(("person", "organization")),
-    ).order_by(ContributorSearch.entity_id).limit(limit))).all())
-    if not summaries:
+    ).order_by(ContributorSearch.entity_id).limit(limit)
+    # Serialize with the existing ingestion projection, only for this batch.
+    if not dry_run:
+        summaries = summaries.with_for_update()
+    rows = list(await db.scalars(summaries))
+    if not rows:
         return None, 0
-    ids = [row.entity_id for row in summaries]
-    credits = (await db.execute(select(
-        CatalogueCredit.contributor_id, CatalogueCredit.role, CatalogueCredit.role_label,
-        CatalogueCredit.character_label, CatalogueEntity.kind,
-    ).join(CatalogueEntity, CatalogueEntity.id == CatalogueCredit.work_id).where(
-        CatalogueCredit.contributor_id.in_(ids),
-        CatalogueEntity.kind.in_(("movie", "series")),
-        CatalogueEntity.attributes["adult"].astext.is_distinct_from("true"),
-        CatalogueCredit.attributes["source_active"].astext.is_distinct_from("false"),
-    ))).all()
-    by_entity = {}
-    for row in credits:
-        by_entity.setdefault(row.contributor_id, []).append(row)
+    ids = [row.entity_id for row in rows]
+    local = {row.entity_id: row for row in (await db.execute(
+        select(TAB_FACTS).where(TAB_FACTS.c.entity_id.in_(ids)))).mappings()}
+    if dry_run:
+        return ids[-1], len(local)
+    index = insert(TAB_INDEX).values([dict(row) for row in local.values()])
+    fields = [name for name in TAB_INDEX.c.keys() if name != "entity_id"]
+    await db.execute(index.on_conflict_do_update(index_elements=["entity_id"], set_={
+        field: index.excluded[field] for field in fields
+    }, where=or_(*(TAB_INDEX.c[field] != index.excluded[field] for field in fields))))
     writes = []
-    for summary in summaries:
-        screen, games = _screen_states(summary.kind, by_entity.get(summary.entity_id, ())), _game_states(summary.kind, summary)
-        roles = {role: {"movie": domains["movie"], "series": domains["series"], "game": games[role]["game"]}
-                 for role, domains in screen.items()}
+    for summary in rows:
+        flags = local[summary.entity_id]
         studio = summary.kind == "organization"
+        states = ({"studio.movie": flags.movie, "studio.series": flags.series,
+                   "studio.game": summary.game_work_count} if studio else {
+            "actor.movie": flags.movie, "actor.series": flags.series,
+            "staff.movie": flags.staff_movie, "staff.series": flags.staff_series,
+            "actor.game": summary.game_actor_count, "staff.game": summary.game_staff_count,
+        })
+        # A local miss proves nothing about source completeness. Current
+        # provider negatives are composed separately at read time.
         writes.append(dict(provider="anylist", kind=STUDIO_TAB_SNAPSHOT if studio else TAB_SNAPSHOT,
             external_id=f"catalogue:{summary.entity_id}" if studio else str(summary.entity_id),
             entity_id=summary.entity_id,
-            payload={f"{role}.{domain}": value for role, domains in roles.items() for domain, value in domains.items()},
-            coverage={"availability_backfill": 1, "screen": True, "games": True}, fetched_at=evidence.now()))
-    statement = insert(MetadataSnapshot).values(writes)
+            payload={key: "available" if present else "unknown" for key, present in states.items()},
+            coverage={"availability_backfill": 2, "screen": False, "games": False}, fetched_at=evidence.now()))
+    statement = insert(MetadataSnapshot)
     await db.execute(statement.on_conflict_do_update(constraint="uq_catalogue_snapshot", set_={
-        "payload": MetadataSnapshot.payload.op("||")(statement.excluded.payload),
+        "payload": statement.excluded.payload,
         "coverage": MetadataSnapshot.coverage.op("||")(statement.excluded.coverage),
         "fetched_at": statement.excluded.fetched_at,
-    }))
+    }, where=or_(MetadataSnapshot.payload.is_distinct_from(statement.excluded.payload),
+                 MetadataSnapshot.coverage["availability_backfill"].astext.is_distinct_from("2"))), writes)
     return ids[-1], len(writes)

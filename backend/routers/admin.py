@@ -11,7 +11,7 @@ import struct
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile, status
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.future import select
@@ -25,7 +25,7 @@ from models.global_settings import GlobalSettings
 from models.media import Media
 from models.collection import Collection
 from models.sync import SyncJob, SyncStatus
-from models.base import CollectionSource, MediaType
+from models.base import CollectionSource, MediaType, UserRole
 from models.media_request import MediaRequest, RequestStatus
 from models.users import UserSettings
 from dependencies import require_admin
@@ -76,6 +76,9 @@ async def update_global_settings(
 
     await db.commit()
     await db.refresh(gs)
+    from core import local_search_ram
+    local_search_ram.clear()
+    settings_store.invalidate_global_settings_cache(db)
     return gs
 
 
@@ -99,6 +102,11 @@ async def list_users(
             api_key=u.api_key,
             created_at=u.created_at,
             avatar_url=f"/profile/avatar/{u.id}" if (p and p.avatar_path) else None,
+            role=u.role.value if hasattr(u.role, "value") else str(u.role),
+            email_confirmed=u.email_confirmed,
+            totp_enabled=u.totp_enabled,
+            has_password=u.has_password,
+            updated_at=u.updated_at,
         )
         for u, p in result.all()
     ]
@@ -120,6 +128,8 @@ async def approve_games(user_id: int, body: GamesAccessPatch,
     target.games_approved_by = current_user.id if body.approved else None
     target.games_approved_at = datetime.now(timezone.utc).replace(tzinfo=None) if body.approved else None
     await db.commit()
+    from core import read_model_ram
+    read_model_ram.invalidate_auth_user(None, user_id)
     return {'id': target.id, 'games_access': target.games_access}
 
 
@@ -176,6 +186,11 @@ async def create_user(
         api_key=user.api_key,
         created_at=user.created_at,
         avatar_url=None,
+        role=user.role.value if hasattr(user.role, "value") else str(user.role),
+        email_confirmed=user.email_confirmed,
+        totp_enabled=user.totp_enabled,
+        has_password=user.has_password,
+        updated_at=user.updated_at,
     )
 
 
@@ -222,8 +237,11 @@ async def toggle_admin(
             )
 
     target.is_admin = not target.is_admin
+    target.role = UserRole.admin if target.is_admin else UserRole.user
     await db.commit()
     await db.refresh(target)
+    from core import read_model_ram
+    read_model_ram.invalidate_auth_user(None, user_id)
     return target
 
 
@@ -248,6 +266,8 @@ async def delete_user(
 
     await db.execute(delete(User).where(User.id == user_id))
     await db.commit()
+    from core import read_model_ram
+    read_model_ram.invalidate_auth_user(None, user_id)
     return {"status": "deleted"}
 
 
@@ -297,6 +317,9 @@ async def get_cache_stats(
     db: AsyncSession = Depends(get_db, scope="function"),
     _: User = Depends(require_admin),
 ):
+    from core import ram_warmer, read_model_ram
+    from core.ram_budget import budget_manager
+    from core.rebuild_coalescer import coalescer
     from models.image_cache import ImageCache
     total_size = (await db.execute(select(func.sum(ImageCache.file_size)))).scalar() or 0
     count = (await db.execute(select(func.count(ImageCache.id)))).scalar() or 0
@@ -305,7 +328,53 @@ async def get_cache_stats(
         "total_size_bytes": total_size,
         "entry_count": count,
         "limit_gb": gs.image_cache_limit_gb if gs else None,
+        "ram_budget": budget_manager.snapshot(),
+        "ram_warmer": ram_warmer.status(),
+        "read_model_listener": read_model_ram.listener_status(),
+        "rebuild_coalescer": coalescer.stats(),
     }
+
+
+@router.get("/maintenance/ram-budget")
+async def get_ram_budget_stats(
+    request: Request,
+    _: User = Depends(require_admin),
+):
+    """Inspect variable RAM budget allocations, utilization, hit rates, and soft warnings."""
+    import asyncio
+    from core import ram_warmer, read_model_ram
+    from core.fast_json import CODEC_INFO
+    from core.ram_budget import budget_manager
+    from core.rebuild_coalescer import coalescer
+    from db import POOL_OVERFLOW, POOL_SIZE
+
+    pool = getattr(request.app.state, "read_workers", None)
+    return {
+        "ram_budget": budget_manager.snapshot(),
+        "ram_warmer": ram_warmer.status(),
+        "read_model_listener": read_model_ram.listener_status(),
+        "rebuild_coalescer": coalescer.stats(),
+        "read_workers": pool.stats() if pool is not None else {
+            "configured_workers": app_settings.api_read_workers,
+            "active_workers": 0,
+        },
+        "runtime": {
+            "loop": type(asyncio.get_running_loop()).__module__,
+            "codecs": CODEC_INFO,
+            "db_pool": {"pool_size": POOL_SIZE, "max_overflow": POOL_OVERFLOW},
+        },
+    }
+
+
+@router.post("/maintenance/clear-ram-cache")
+async def clear_ram_cache(
+    _: User = Depends(require_admin),
+):
+    """Clear all in-process RAM-budgeted caches and reset warning history."""
+    from core.ram_budget import budget_manager
+    cleared = budget_manager.clear_all()
+    budget_manager.reset_warnings()
+    return {"status": "success", "cleared_entries": cleared}
 
 
 @router.post("/maintenance/clear-cache")

@@ -177,8 +177,23 @@ export function responsiveArtwork(
     const width=widthFromSize(options.size||'w500');
     const bucket=options.size==='original'?'1080p':width!=null&&width<=185?'cover_small_2x':width!=null&&width<=500?'cover_big_2x':'720p';
     const url=(size:string)=>`https://images.igdb.com/igdb/image/upload/t_${size}${parsed.suffix}`;
-    return {src:url(bucket),...(options.compactIgdbCover&&options.sizes?{sizes:options.sizes,
-      srcset:`${url('cover_small_2x')} 180w, ${url('cover_big_2x')} 528w`}:{})};
+    if (options.sizes) {
+      if (width != null && width <= 500) {
+        return {
+          src: url(bucket),
+          sizes: options.sizes,
+          srcset: `${url('cover_small')} 90w, ${url('cover_small_2x')} 180w, ${url('cover_big')} 264w, ${url('cover_big_2x')} 528w`,
+        };
+      }
+      if (options.size !== 'original') {
+        return {
+          src: url(bucket),
+          sizes: options.sizes,
+          srcset: `${url('screenshot_med')} 569w, ${url('720p')} 1280w, ${url('1080p')} 1920w`,
+        };
+      }
+    }
+    return {src:url(bucket)};
   }
   if (parsed.kind === "tvdb") {
     return {src:route==='proxy'?`${PROXY_PREFIX}tvdb${parsed.suffix??''}`:`https://${TVDB_HOST}${parsed.suffix??''}`};

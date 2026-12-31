@@ -4,14 +4,15 @@ import { showDialog, closeDialog } from './ui-motion';
 import { responsiveArtwork } from './responsive-artwork';
 import { quickSearchShortcut } from './quick-search-shortcut';
 import { wireSearchWordCapitalization } from './search-word-capitalization';
-import { mountQuickSearchLayout } from './quick-search-layout';
-import {quickSearchRequests,rankCombinedMedia,readQuickTitles,createQuickSearchReader,quickSearchTabOrder,availableQuickSearchTabs,resolvedQuickSearchTab,steppedQuickSearchTab,mergeContributorResults,type SearchSection} from './quick-search-data';
+import { isQuickSearchBackdropTarget, mountQuickSearchLayout, quickSearchKeepOpenRegions, quickSearchPointInRegions } from './quick-search-layout';
+import {quickSearchRequests,rankCombinedMedia,readQuickTitles,createQuickSearchReader,quickSearchTabOrder,availableQuickSearchTabs,resolvedQuickSearchTab,steppedQuickSearchTab,mergeContributorResults,quickSearchBrowseHref,type SearchSection} from './quick-search-data';
 import { animate } from 'motion/mini';
 import {gameResultHref,resolveGameId,type GameSearchResult} from './game-discovery';
 
 let pageListeners: AbortController;
 let mountedDialog:HTMLDialogElement|null=null;
 const SEARCH_DEBOUNCE_MS = 300;
+const PREVIEW_DEBOUNCE_MS = 75;
 const SKELETON_DELAY_MS = 120;
 const PROGRESS_DELAY_MS = 150;
 const RESULT_LIMIT = 8;
@@ -20,7 +21,7 @@ export function mountQuickSearch() {
   if(nextDialog===mountedDialog&&pageListeners&&!pageListeners.signal.aborted)return;
   pageListeners?.abort();
   pageListeners = new AbortController();
-  type MediaSearchResult = { id: number | null; tmdb_id?: number; type: 'movie' | 'series'; title: string; poster?: string | null; year?: string | null; search_rank?:number };
+  type MediaSearchResult = { id: number | null; tmdb_id?: number; type: 'movie' | 'series'; title: string; poster?: string | null; year?: string | null; search_rank?:number; intent_score?:number };
   type SearchResult = MediaSearchResult | GameSearchResult;
   const openButton = document.querySelector<HTMLButtonElement>('[data-quick-search-open]');
   if (!nextDialog || !openButton) return;
@@ -41,10 +42,11 @@ export function mountQuickSearch() {
   ];
   let activeTab:SearchSection=combined()?'all':'movie';
   const tabTitle=dialog.querySelector<HTMLElement>('[data-search-tab-title]')!;
+  const categoryLinks=[...dialog.querySelectorAll<HTMLAnchorElement>('[data-search-category-link]')];
   const tabButtons=[...dialog.querySelectorAll<HTMLButtonElement>('[data-search-tab-step]')];
   const tabMarkers=[...dialog.querySelectorAll<HTMLElement>('[data-search-tab-marker]')];
   let tabAnimations:Array<ReturnType<typeof animate>>=[];
-  type ContributorResult={key:string;name:string;image?:string|null;roles:string[];url:string};
+  type ContributorResult={key:string;name:string;image?:string|null;roles:string[];url:string;intent_score?:number};
   const closeButton = dialog?.querySelector<HTMLButtonElement>('[data-quick-search-close]');
   const input = dialog?.querySelector<HTMLInputElement>('#quick-search-input');
   if (input) wireSearchWordCapitalization(input, pageListeners.signal);
@@ -71,6 +73,7 @@ export function mountQuickSearch() {
   let controller: AbortController | null = null;
   let preview: AbortController | null = null;
   let timer = 0;
+  let previewTimer = 0;
   let revealTimer = 0;
   let progressTimer = 0;
   let revealed = false;
@@ -98,7 +101,12 @@ export function mountQuickSearch() {
   function updateTabs(available=availableTabs()) {
     activeTab=resolvedQuickSearchTab(activeTab,available);
     tabNav.hidden=!available.length;
-    tabTitle.textContent=tabs.find(tab=>tab.kind===activeTab)!.label;
+    const activeLabel=tabs.find(tab=>tab.kind===activeTab)!.label;
+    const activeCategory=tabTitle.querySelector<HTMLAnchorElement>('[data-search-category-link]');
+    if(activeCategory){activeCategory.textContent=activeLabel;activeCategory.dataset.searchCategory=activeTab;}
+    else tabTitle.textContent=activeLabel;
+    const query=input?.value.trim() || '';
+    categoryLinks.forEach(link=>{link.href=quickSearchBrowseHref(link.dataset.searchCategory as SearchSection,query);});
     tabButtons.forEach(button=>{
       const next=steppedQuickSearchTab(activeTab,available,Number(button.dataset.searchTabStep));
       button.hidden=!next;
@@ -189,6 +197,7 @@ export function mountQuickSearch() {
     const {panel, target, kind, skeleton, secondRow, rows} = content;
     const people = kind === 'people' || kind === 'studio';
     const items = people ? contributors[kind] : latest[kind].slice(0, RESULT_LIMIT);
+    panel.dataset.searchItemCount = String(items.length);
     const signatures = items.map(item => JSON.stringify(item));
     const wanted = new Set(signatures);
     const loading = pending.has(kind);
@@ -254,8 +263,17 @@ export function mountQuickSearch() {
     const animateChange = !wasStale && !reducedMotion.matches;
     const previousTab = activeTab;
     if (mobile.matches) {
-      activeTab = mobileTabs.best(available, kind => kind === 'people' || kind === 'studio'
-        ? contributors[kind][0]?.name : latest[kind][0]?.title) ?? activeTab;
+      activeTab = mobileTabs.best(available, kind => {
+        if (kind === 'people' || kind === 'studio') {
+          const top = contributors[kind][0];
+          return {label: top?.name, intentScore: top?.intent_score, hasResults: !!top, pending: pending.has(kind)};
+        }
+        const top = latest[kind][0];
+        const intentScore = kind === 'all'
+          ? Math.max(top?.intent_score ?? 0, latest.movie[0]?.intent_score ?? 0, latest.series[0]?.intent_score ?? 0) || undefined
+          : top?.intent_score;
+        return {label: top?.title, intentScore, hasResults: !!top, pending: pending.has(kind)};
+      }, pending.size === 0) ?? activeTab;
     }
     updateTabs(available);
     const visible = mobile.matches
@@ -299,6 +317,7 @@ export function mountQuickSearch() {
   }
   function stopSearch() {
     clearTimeout(timer);
+    clearTimeout(previewTimer);
     clearTimeout(revealTimer);
     clearTimeout(progressTimer);
     controller?.abort();
@@ -326,6 +345,7 @@ export function mountQuickSearch() {
     failed = false;
     partialCoverage = false;
     const query = input?.value.trim() || '';
+    categoryLinks.forEach(link=>{link.href=quickSearchBrowseHref(link.dataset.searchCategory as SearchSection,query);});
     // Preserve desktop panel placement during debounce while disabling links from the previous query.
     const keepLayout = !mobile.matches && retainResults && query.length >= 2 && !resultShell.hidden;
     resultShell.inert = keepLayout;
@@ -483,15 +503,18 @@ export function mountQuickSearch() {
   };
   resultShell?.addEventListener('pointerover', prepareEditor, {signal:pageListeners.signal});
   resultShell?.addEventListener('focusin', prepareEditor, {signal:pageListeners.signal});
-  // A click can target the dialog after a drag starts in a child and ends outside it.
-  // Dismiss only when the pointer also started on the backdrop.
+  // A click can target the backdrop after a drag starts in a child and ends outside it.
+  // Dismiss only when both pointerdown and click land on empty backdrop space outside all keep-open regions.
   let pointerStartedOnBackdrop = false;
+  const isBackdropDismiss = (event: MouseEvent | PointerEvent) =>
+    isQuickSearchBackdropTarget(event.target, dialog, resultShell)
+    && !quickSearchPointInRegions({x: event.clientX, y: event.clientY}, quickSearchKeepOpenRegions(dialog, RESULT_LIMIT));
   dialog.addEventListener('pointerdown', event => {
-    pointerStartedOnBackdrop = event.isPrimary && event.button === 0 && event.target === dialog;
+    pointerStartedOnBackdrop = event.isPrimary && event.button === 0 && isBackdropDismiss(event);
   }, {signal:pageListeners.signal});
   dialog.addEventListener('pointercancel', () => { pointerStartedOnBackdrop = false; }, {signal:pageListeners.signal});
   dialog.addEventListener('click', event => {
-    const dismiss = pointerStartedOnBackdrop && event.target === dialog;
+    const dismiss = pointerStartedOnBackdrop && isBackdropDismiss(event);
     pointerStartedOnBackdrop = false;
     if (dismiss) void closeDialog(dialog);
   }, {signal:pageListeners.signal});
@@ -508,23 +531,23 @@ export function mountQuickSearch() {
     if (query.length < 2) return;
     // Only the complete search (including possible provider misses) waits for typing to settle.
     timer = window.setTimeout(search, SEARCH_DEBOUNCE_MS);
-    const current = preview = new AbortController();
-    for (const area of ['titles','contributors'] as const) {
-      void searchReader.preview(query, showMoviesSeries(), showGames(), current.signal, area).then(data => {
+    previewTimer = window.setTimeout(() => {
+      const current = preview = new AbortController();
+      // Fetch titles and contributors in one combined local preview round-trip
+      // so all categories arrive together (halving preview traffic and avoiding
+      // mid-flight mobile tab flicker).
+      void searchReader.preview(query, showMoviesSeries(), showGames(), current.signal, 'all').then(data => {
         if (!data || current !== preview || current.signal.aborted) return;
-        if (area === 'titles') {
-          latest.movie = unique<MediaSearchResult>(data.movie || []);
-          latest.series = unique<MediaSearchResult>(data.series || []);
-          latest.all = rankCombinedMedia(latest.movie, latest.series);
-          latest.game = unique<GameSearchResult>(data.game || []);
-        } else {
-          contributors = mergeContributorResults(contributors, data);
-        }
+        latest.movie = unique<MediaSearchResult>(data.movie || []);
+        latest.series = unique<MediaSearchResult>(data.series || []);
+        latest.all = rankCombinedMedia(latest.movie, latest.series);
+        latest.game = unique<GameSearchResult>(data.game || []);
+        contributors = mergeContributorResults(contributors, data);
         panelOrder().forEach(kind => pending.add(kind));
         revealed = true;
         render();
       }).catch(() => { /* The complete search handles errors and retries. */ });
-    }
+    }, PREVIEW_DEBOUNCE_MS);
   },{signal:pageListeners.signal});
   function refreshPolicy() {
     if (dialog.open && prepareSearch(false).length >= 2) void search();

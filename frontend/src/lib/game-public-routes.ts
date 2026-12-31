@@ -1,6 +1,6 @@
 /** Routing reachability only. Backend approval is checked independently. */
 export function anonymousGameDiscoveryRoute(method:string,path:string){
-  if(method==='GET'||method==='HEAD')return /^\/(?:browse\/games|discover-game|api\/proxy\/tracking\/games\/(?:search|browse(?:\/facets)?|works\/[1-9][0-9]*\/(?:info|children|ratings|offers|achievements)))\/?$/.test(path);
+  if(method==='GET'||method==='HEAD')return /^\/(?:browse\/games|discover-game|api\/proxy\/tracking\/games\/(?:search|browse(?:\/(?:facets|sections))?|works\/[1-9][0-9]*\/(?:info|children|ratings|offers|achievements)))\/?$/.test(path);
   return method==='POST'&&/^\/api\/proxy\/tracking\/games\/resolve\/[1-9][0-9]*\/?$/.test(path);
 }
 

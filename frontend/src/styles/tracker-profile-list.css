@@ -234,6 +234,9 @@
 .list-content > .list-toolbar .view-switch button {
   padding:0 4.5px
 }
+#entry-groups {
+  position:relative
+}
 .filters {
   gap:8px
 }

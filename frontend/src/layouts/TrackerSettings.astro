@@ -2,12 +2,14 @@
 import '../styles/typography.css';
 import '../styles/global.css';
 import '../styles/tracker.css';
+import '../styles/tracker-settings.css';
 import '../styles/checkbox.css';
 import '../styles/action-controls.css';
 import '../styles/footer.css';
 import SiteFooter from '../components/SiteFooter.astro';
 import '../styles/profile-theme.css';
 import Icon from '../components/Icon.astro';
+import IconSprite from '../components/IconSprite.astro';
 import AppBar from '../components/AppBar.astro';
 import QuickRating from '../components/QuickRating.astro';
 import AttentionPrompt from '../components/AttentionPrompt.astro';
@@ -32,6 +34,7 @@ import {viewerProfilePreferences} from '../lib/viewer-profile-preferences';
 
 const { title = 'Settings' } = Astro.props;
 const { user } = Astro.locals;
+Astro.locals.hasIconSprite = true;
 const viewerTheme = await viewerProfileTheme(Astro.locals.token,viewerProfilePreferences(Astro.locals));
 const activeColor = viewerTheme.applySiteWide ? viewerTheme.profileColor : undefined;
 const pathname = Astro.url.pathname;
@@ -54,6 +57,7 @@ const pathname = Astro.url.pathname;
     <ClientRouter fallback="swap" />
   </head>
   <body class:list={['tracker', 'settings-app', { 'connections-settings-page': pathname === '/connections' }]} data-cache-user={user?.id ?? 'anonymous'} data-cache-username={user?.username} data-games-approved={String(user?.can_access_games===true)} data-theme-viewer-color={viewerTheme.profileColor} data-theme-site-wide={String(viewerTheme.applySiteWide)} data-theme-active={activeColor ? '' : undefined} style={activeColor ? `--blue: ${activeColor}` : undefined}>
+    <IconSprite />
     <a class="skip-link" href="#settings-content">Skip to settings</a>
     <AppBar />
 
@@ -72,7 +76,7 @@ const pathname = Astro.url.pathname;
             return <a href={item.href} class:list={{ active }} aria-current={active ? 'page' : undefined}><Icon name={item.icon} fixedWidth class="settings-nav-icon" /><span>{item.label}</span></a>;
           })}
         </div>)}
-        {user?.is_admin && <div class="settings-nav-group"><p class="settings-nav-heading">Instance</p><a href="/admin" class:list={{ active: pathname === '/admin' }} aria-current={pathname === '/admin' ? 'page' : undefined}><Icon name="gear" fixedWidth class="settings-nav-icon" /><span>Administration</span></a><a href="/admin/data-health" class:list={{ active: pathname === '/admin/data-health' }} aria-current={pathname === '/admin/data-health' ? 'page' : undefined}><Icon name="circle-check" fixedWidth class="settings-nav-icon" /><span>Data health</span></a></div>}
+        {user?.is_admin && <div class="settings-nav-group"><p class="settings-nav-heading">Instance</p><a href="/admin" class:list={{ active: pathname === '/admin' }} aria-current={pathname === '/admin' ? 'page' : undefined}><Icon name="gear" fixedWidth class="settings-nav-icon" /><span>Administration</span></a><a href="/admin/health" class:list={{ active: pathname === '/admin/health' }} aria-current={pathname === '/admin/health' ? 'page' : undefined}><Icon name="circle-check" fixedWidth class="settings-nav-icon" /><span>System health</span></a><a href="/admin/pipelines" class:list={{ active: pathname === '/admin/pipelines' }} aria-current={pathname === '/admin/pipelines' ? 'page' : undefined}><Icon name="arrows-rotate" fixedWidth class="settings-nav-icon" /><span>Automatic jobs</span></a><a href="/admin/users" class:list={{ active: pathname === '/admin/users' }} aria-current={pathname === '/admin/users' ? 'page' : undefined}><Icon name="users" fixedWidth class="settings-nav-icon" /><span>User management</span></a><a href="/admin/data-health" class:list={{ active: pathname === '/admin/data-health' }} aria-current={pathname === '/admin/data-health' ? 'page' : undefined}><Icon name="circle-check" fixedWidth class="settings-nav-icon" /><span>Data health</span></a><a href="/admin/identity-conflicts" class:list={{ active: pathname === '/admin/identity-conflicts' }} aria-current={pathname === '/admin/identity-conflicts' ? 'page' : undefined}><Icon name="warning" fixedWidth class="settings-nav-icon" /><span>Identity conflicts</span></a></div>}
       </nav>
       <main id="settings-content" class="settings-content" aria-labelledby="settings-category-title">
         <h2 id="settings-category-title" class="settings-category-title">{title}</h2>

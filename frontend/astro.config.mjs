@@ -24,42 +24,19 @@ const previewUrl = previewHostname ? new URL(process.env.SERVER_URL || '') : und
 
 /** @param {string} id */
 const sourceId = (id) => id.replaceAll('\\', '/');
-/** @param {string} id @param {RegExp} pattern */
-const sourceFile = (id, pattern) => pattern.test(sourceId(id));
-/** @param {string} id */
-const isTrackingEditorSource = (id) => sourceFile(id, /\/src\/(?:lib\/tracking-editor-runtime|lib\/(?:calendar-date-input|series-editor|scoreStepper|game-editor|game-category-store|season-editor-artwork)|components\/(?:CalendarDateInput|SeriesEditorPanel|NumberStepper|EditorSelect))\b/);
-/** @param {string} id */
-const isQuickSearchSource = (id) => sourceFile(id, /\/src\/lib\/(?:quick-search(?!-bootstrap)|quick-search-data|quick-search-layout|quick-search-shortcut|game-discovery)\b/);
-/** @param {string} id */
-const isBrowseSource = (id) => sourceFile(id, /\/src\/lib\/(?:browse|browse-[^/]+|search-fallback|viewer-membership)\b/);
-/** @param {string} id */
-const isGameBrowseSource = (id) => sourceFile(id, /\/src\/lib\/(?:game-browse|game-browse-[^/]+|game-list[^/]*)\b/);
-/** @param {string} id */
-const isDetailSource = (id) => sourceFile(id, /\/src\/lib\/(?:media-detail|detail-[^/]+|media-detail-[^/]+)\b/);
-/** @param {string} id */
-const isProfileSource = (id) => sourceFile(id, /\/src\/lib\/(?:profile|virtual-profile-list|screen-list[^/]*|list-cover-preview|list-.*)\b/);
-/** @param {string} id */
-const isStatsSource = (id) => sourceFile(id, /\/src\/lib\/(?:stats|chart|statistics)[^/]*\b/) || sourceId(id).includes('/node_modules/chart.js/');
-/** @param {string} id */
-const isConnectionsSource = (id) => sourceFile(id, /\/src\/lib\/(?:streaming-remap-search|netflix|connection)[^/]*\b/);
 const shellComponentPattern = /\/src\/components\/(?:AppBar|NavigationRuntime|QuickRating|QuickSearch|TrackingEditor|GameCategoryRuntime|PwaRuntime|MotionRuntime|StyledSelectRuntime|ProfileThemeRuntime|ToastRuntime|DateTimeRuntime|ActivityRuntime|BrowseRegionRuntime|MobileNavigation)\.astro/;
-const shellLibraryPattern = /\/src\/lib\/(?:action-failure|activity-rating|appbar-appearance|browse-navigation|browse-tabs|contributor-banner|contributor-panel|date-time(?:-dom)?|detail-loading|detail-resolution|dialog-back|dropdown-position|editor-store|entry-confirmation|frontend-build|game-banner-visit|game-category-store|game-intent|game-public-routes|handled-failures|instant-page-transitions|list-categories|loading-reveal|media-domains|mobile-navigation|mutation-fetch|navigation-games-access|notification-store|page-scroll-position|password-toggle|predictive-loading|press-feedback|profile-panel|profile-session-cache|responsive-artwork|return-view-cache|roving-options|state-feedback|store-country|streaming-region|toasts|tracker|ui-motion|viewer-media-preferences|viewer-notifications|viewer-profile-preferences)\b/;
+const shellLibraryPattern = /\/src\/lib\/(?:action-failure|activity-rating|appbar-appearance|browse-cache|browse-navigation|browse-tabs|contributor-banner|contributor-panel|date-region|date-time(?:-dom)?|decoded-artwork|detail-artwork|detail-loading|detail-resolution|dialog-back|dropdown-arrow-motion|dropdown-position|editor-store|entry-confirmation|frontend-build|game-banner-visit|game-category-store|game-discovery|game-hero-choice|game-intent|game-public-routes|handled-failures|instant-page-transitions|list-categories|loading-reveal|media-domains|mobile-navigation|mutation-fetch|navigation-games-access|notification-store|page-scroll-position|password-toggle|predictive-loading|press-feedback|profile-image-sync|profile-panel|profile-session-cache|quick-search-bootstrap|responsive-artwork|return-view-cache|roving-options|scroll-motion|state-feedback|statistics-refresh-request|store-country|streaming-region|title-discovery|toast-store|toasts|tracker|tracking-editor-bootstrap|tracking-statuses|ui-motion|viewer-media-preferences|viewer-notifications|viewer-profile-preferences|visible-refresh)\b/;
 /** @param {string} id */
 const isShellSource = (id) => shellComponentPattern.test(sourceId(id)) || shellLibraryPattern.test(sourceId(id));
 
-/** @param {string} id @returns {string | undefined} */
-const chunkForId = (id) => {
-  const normalized = sourceId(id);
-  if (isTrackingEditorSource(normalized)) return 'tracking-editor-runtime';
-  if (isQuickSearchSource(normalized)) return 'quick-search-runtime';
-  if (isGameBrowseSource(normalized)) return 'game-browse-runtime';
-  if (isBrowseSource(normalized)) return 'browse-runtime';
-  if (isDetailSource(normalized)) return 'media-detail-runtime';
-  if (isProfileSource(normalized)) return 'profile-runtime';
-  if (isStatsSource(normalized)) return 'stats-runtime';
-  if (isConnectionsSource(normalized)) return 'connections-runtime';
-  if (isShellSource(normalized)) return 'shell-runtime';
-  return undefined;
+// Isolate the shared layout shell and Chart.js into explicit chunks while
+// letting Rolldown automatically code-split route entries and dynamic imports
+// without cross-route coupling.
+const clientCodeSplitting = {
+  groups: [
+    { name: 'shell-runtime', test: isShellSource, priority: 100 },
+    { name: 'chartjs', test: /node_modules[\\/]chart\.js/, priority: 50 },
+  ],
 };
 
 // Astro uses separate named environments. The browser-only policy is applied
@@ -90,7 +67,7 @@ export default defineConfig({
       client: {
         build: {
           rolldownOptions: {
-            output: {manualChunks: chunkForId},
+            output: {codeSplitting: clientCodeSplitting},
           },
         },
       },
@@ -99,7 +76,7 @@ export default defineConfig({
     // dependencies at startup so visiting a new page does not invalidate
     // optimized URLs already referenced by an open page.
     optimizeDeps: {
-      include: ['qrcode', 'chart.js/auto'],
+      include: ['qrcode', 'chart.js'],
     },
     server: {
       allowedHosts,
@@ -113,6 +90,6 @@ export default defineConfig({
   },
 
   adapter: node({
-    mode: 'standalone'
+    mode: 'middleware'
   })
 });

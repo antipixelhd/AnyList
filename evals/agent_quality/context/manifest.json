@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "live_inputs": {
+    "system_prompt": "evals/agent_quality/context/system-prompt.md",
+    "agentmd": "AGENTS.md",
+    "skills_root": ".agents/skills",
+    "tool_contract": "evals/agent_quality/context/tool-contract.md",
+    "antigravity_contract": "evals/agent_quality/context/antigravity.md"
+  },
+  "optional_external_inputs": {
+    "antigravity_root_env": "AGENT_EVAL_ANTIGRAVITY_ROOT",
+    "fleet_corpus_env": "AGENT_EVAL_CORPUS"
+  },
+  "privacy": "Do not copy raw external transcripts, credentials, cookies, provider URLs, or absolute user paths into the eval fixtures."
+}

@@ -1,10 +1,14 @@
+import base64
+import hashlib
+import json
 from datetime import datetime, timezone
 import unittest
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jose import jwt, jwk
+import jwt
+from jwt.algorithms import RSAAlgorithm
 from sqlalchemy import select
 from fastapi import HTTPException
 
@@ -322,7 +326,7 @@ class OidcSignatureTests(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls):
         cls.private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         cls.keys = {
-            "keys": [jwk.construct(cls.private_key.public_key(), "RS256").to_dict()]
+            "keys": [json.loads(RSAAlgorithm.to_jwk(cls.private_key.public_key()))]
         }
 
     async def verify(self, **overrides):
@@ -350,6 +354,14 @@ class OidcSignatureTests(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         self.assertIsInstance(await self.verify(), int)
+
+    def test_at_hash_matches_the_oidc_access_token(self):
+        access_token = "provider-access-token"
+        digest = hashlib.sha256(access_token.encode()).digest()[:16]
+        at_hash = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+        oidc._validate_at_hash({"at_hash": at_hash}, access_token)
+        with self.assertRaises(ValueError):
+            oidc._validate_at_hash({"at_hash": "wrong"}, access_token)
 
     async def test_wrong_issuer_audience_nonce_subject_and_stale_token_rejected(self):
         now = int(datetime.now(timezone.utc).timestamp())

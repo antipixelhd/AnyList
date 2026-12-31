@@ -67,7 +67,7 @@ def review_data(review, media):
         'previous_score': review.previous_score, 'proposed_score': review.proposed_score,
         'season_number': review.season_number, 'priority': review_priority(review),
         'dismissible': review.state != 'pending' or review.kind in {'new_season_release_date', 'new_season_release'},
-        'payload': review.payload or {}, 'media': tracking_projection.media_data(media) if media else None,
+        'payload': review.payload or {}, 'media': tracking_projection.notification_media_data(media) if media else None,
         'created_at': review.created_at}
 
 

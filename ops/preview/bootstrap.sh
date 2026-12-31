@@ -9,7 +9,7 @@ done
 [[ -x /usr/local/bin/uv && -x /usr/bin/node ]] || { echo 'Install uv at /usr/local/bin/uv and Node at /usr/bin/node' >&2; exit 1; }
 install -d -m 755 /opt/anylist-preview /etc/anylist-preview /srv/anylist-preview
 install -d -m 700 /var/lib/anylist-preview
-for name in controller.py migration_state.py gateway.py ci_entry.py production.py public_beta.py public-beta.caddy.in slots.json backend.service.in frontend.service.in; do
+for name in controller.py migration_state.py gateway.py ci_entry.py production.py public_beta.py public-beta.caddy.in slots.json backend.service.in frontend.service.in read-sidecar.service.in; do
   install -o root -g root -m 644 "$source_dir/$name" "/opt/anylist-preview/$name"
 done
 install -o root -g root -m 644 "$source_dir/production-recovery.service" /etc/systemd/system/anylist-production-recovery.service
@@ -22,7 +22,7 @@ id anylist-preview-ci >/dev/null 2>&1 || useradd --system --no-create-home \
   --home-dir /var/empty/anylist-preview-ci --shell /usr/local/bin/anylist-preview-ci anylist-preview-ci
 usermod --home /var/empty/anylist-preview-ci --shell /usr/local/bin/anylist-preview-ci anylist-preview-ci
 cat > /etc/sudoers.d/anylist-preview-ci <<'EOF'
-anylist-preview-ci ALL=(root) NOPASSWD: /usr/bin/python3 -I /opt/anylist-preview/gateway.py *
+anylist-preview-ci ALL=(root) NOPASSWD: /usr/bin/python3 -I /opt/anylist-preview/gateway.py
 EOF
 chmod 440 /etc/sudoers.d/anylist-preview-ci
 visudo -cf /etc/sudoers.d/anylist-preview-ci

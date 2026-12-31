@@ -1,4 +1,4 @@
-import {browseElement,browsePanelActive,setBrowsePanelUrl,sortAfterBrowseStatus} from './browse-tabs';
+import {browseElement,browsePanelActive,consumeBrowseInteractionPosition,saveBrowseReturnView,setBrowsePanelUrl,sortAfterBrowseStatus} from './browse-tabs';
 import { bindBrowseCardActions, bindBrowseCardTouch, paintBrowseCardState, restoreBrowseItemState, type BrowseItem } from './browse-card-actions';
 import { formatDate } from './date-time';
 import { wireSearchWordCapitalization } from './search-word-capitalization';
@@ -27,6 +27,8 @@ import { cancelUiMotion } from "./ui-motion";
 import {readBrowseSections} from './browse-sections';
 import {initializeBrowseMenus} from "./browse-menus";
 import {writeReturnSeed} from './return-view-cache';
+
+const MAX_AUTOMATIC_PAGES = 8;
 import {applyScreenMembership,viewerMembership} from './viewer-membership';
 
 type Item = BrowseItem & {search_rank?: number};
@@ -120,9 +122,12 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   let request: AbortController | undefined,
     facetRequest: AbortController | undefined;
   let loading = false,
+    appendLoading = false,
     suspended = false;
   let generation = 0;
   const paginationDemand = createBrowsePaginationDemand(scrollY);
+  let recheckSentinel: (() => void) | undefined;
+  let automaticPages = 0;
   const titleKey = (item: Item) => `${item.type}:${item.tmdb_id || item.id}`;
   const key = (item: Item) => item.release_event || titleKey(item);
   const params = () => {
@@ -170,7 +175,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   if (!restored && !initial.pending && error.hidden) responseCache.set(requestPath(initialValues), displayedCategories
     ? {sections: initial.sections, notice: payload.notice} : payload);
   if (!initial.pending) facetCache.set(`${field('type').value}:${field('region').value}:${field('genres').value}`, facets);
-  const updateUrl = () => {
+  const updateUrl = (historyMode: 'replace'|'push' = 'replace',position?:{x:number;y:number}) => {
     const values = params();
     values.delete('unfiltered');
     values.delete("media_type");
@@ -179,7 +184,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     if (values.get("sort") === "all") values.delete("sort");
     if (values.get("min_score") === "0") values.delete("min_score");
     const pathname=root.dataset.browseTab?'/browse':location.pathname;
-    setBrowsePanelUrl(root,`${pathname}${values.size?`?${values}`:''}`);
+    setBrowsePanelUrl(root,`${pathname}${values.size?`?${values}`:''}`,historyMode,position);
     root.querySelectorAll<HTMLAnchorElement>('[data-browse-layout]').forEach(link=>{
       const target=new URLSearchParams(values);
       if(link.dataset.browseLayout==='timeline')target.set('view','timeline');else target.delete('view');
@@ -432,13 +437,15 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       !!grid.childElementCount ||
       !error.hidden;
   };
-  async function load(append = false, debounce = 0, typing = false) {
+  async function load(append = false, debounce = 0, typing = false, historyMode: 'replace'|'push' = 'replace') {
+    const outgoingPosition=consumeBrowseInteractionPosition()??{x:scrollX,y:scrollY};
     if (
       signal.aborted ||
       (append &&
         (displayedCategories || loading || !payload.has_more || suspended))
     )
       return;
+    if (!append) automaticPages = 0;
     if (!form.reportValidity()) {
       loadingView.finish();
       region.setAttribute("aria-busy", "false");
@@ -464,6 +471,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     currentPath = path;
     const epoch = ++generation;
     loading = true;
+    appendLoading = append;
     paginationDemand.reset(scrollY);
     suspended = false;
     error.hidden = true;
@@ -476,7 +484,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     empty.hidden = true;
     region.setAttribute("aria-busy", "true");
     updateFooter();
-    updateUrl();
+    updateUrl(historyMode,outgoingPosition);
     if (!append && !retryingWindow) {
       cancelUiMotion(region);
       grid.hidden = true;
@@ -487,9 +495,9 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       root.dataset.browseView = view;
       grid.className = view === 'timeline' ? 'browse-timeline' : 'browse-grid';
       notice.textContent = "";
-      if (cached) loadingView.finish();
+      if (cached || prediction.peek(path)) loadingView.finish();
       else loadingView.show("replace", categoryView, field('view').value==='timeline');
-    } else {
+    } else if (!cached && !prediction.peek(path)) {
       loadingView.show("append", false, field('view').value==='timeline');
     }
     paintChips();
@@ -675,16 +683,18 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       if (request === current && epoch === generation && !signal.aborted) {
         currentPath = undefined;
         loading = false;
+        appendLoading = false;
         paginationDemand.reset(scrollY);
         loadingView.finish();
         grid.hidden = displayedCategories;
         sections.hidden = !displayedCategories;
         region.setAttribute("aria-busy", "false");
         updateFooter();
+        queueMicrotask(() => recheckSentinel?.());
       }
     }
   }
-  function changed(event?: Event) {
+  function changed(event?: Event, historyMode: 'replace'|'push' = event?.type === 'input' ? 'replace' : 'push') {
     if (sort.value === 'upcoming' && field('status').value !== 'upcoming') {
       if (event?.target === field('status')) sort.value = sortAfterBrowseStatus(sort.value, field('status').value);
       else {
@@ -695,7 +705,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     searchClear.hidden = !field("q").value;
     // Only text input can use the local first response while filters settle.
     const debounce = event?.type === 'input' ? 300 : 0;
-    void load(false, debounce, event?.target === field('q'));
+    void load(false, debounce, event?.target === field('q'), historyMode);
   }
   function clear() {
     (field('cinema') as HTMLInputElement).checked=false;
@@ -829,6 +839,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     event.preventDefault();
     const view=link.dataset.browseLayout!;
     if(field('view').value===view)return;
+    saveBrowseReturnView();
     field('view').value=view;
     changed();
   },{signal}));
@@ -839,6 +850,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     "click",
     () => {
       suspended = false;
+      automaticPages = 0;
       void load(true);
     },
     { signal },
@@ -857,21 +869,25 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   let predictionScrollY=scrollY;
   const canAutoLoad = () => browsePanelActive(root) && !signal.aborted && !displayedCategories &&
     !loading && !suspended && payload.has_more && !payload.window_incomplete;
-  const autoLoadMore = () => {
-    if (sentinelNearEnd && canAutoLoad() && paginationDemand.consume())
-      void load(true);
+  const autoLoadMore = (force = false) => {
+    if (!sentinelNearEnd || !canAutoLoad()) return;
+    if (force ? automaticPages >= MAX_AUTOMATIC_PAGES : !paginationDemand.consume()) return;
+    automaticPages += 1;
+    void load(true);
   };
   const observer = new IntersectionObserver(
     (entries) => {
       sentinelNearEnd = entries.some((e) => e.isIntersecting);
-      autoLoadMore();
+      autoLoadMore(true);
     },
-    { rootMargin: "500px 0px" },
+    { rootMargin: "1200px 0px" },
   );
   observer.observe(sentinel);
+  recheckSentinel = () => autoLoadMore(true);
   window.addEventListener("scroll", () => {
     if(!browsePanelActive(root))return;
     const down=scrollY>predictionScrollY;predictionScrollY=scrollY;
+    if (down) automaticPages = 0;
     paginationDemand.advance(scrollY, canAutoLoad());
     if (!paginationFrame) paginationFrame = requestAnimationFrame(() => {
       paginationFrame = 0;
@@ -954,7 +970,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   };
   return {applyContext, capture(target:HTMLElement) {
     const values=params();values.set('page','1');
-    if(loading||!error.hidden||requestPath(values)!==completedPath)return false;
+    if((loading&&!appendLoading)||!error.hidden||requestPath(values)!==completedPath)return false;
     const rows=Array.from(grid.querySelectorAll<HTMLElement>('[data-browse-card]'),card=>items.get(card));
     if(rows.some(row=>!row))return false;
     writeReturnSeed(target,'[data-browse-id="browse-data"]',{

@@ -745,6 +745,34 @@ class SteamDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await db.scalar(select(GameEntry).where(GameEntry.user_id == self.user.id, GameEntry.work_id == self.base)))
             self.assertIsNone(await db.scalar(select(CatalogueIdentity).where(CatalogueIdentity.namespace == 'steam.app', CatalogueIdentity.external_id == '30')))
 
+    async def test_unchanged_poll_skips_entry_reconciliation_and_one_changed_app_isolated(self):
+        await self.imported()
+        self.source.achievements.reset_mock()
+        with patch('core.steam_sync.apply_games', wraps=steam_sync.apply_games) as apply:
+            stats = await self.sync()
+            self.assertEqual(stats['reconciled'], 0)
+            apply.assert_not_awaited()
+
+            self.source.library.return_value[1]['playtime_minutes'] = 1
+            stats = await self.sync()
+            self.assertEqual(stats['reconciled'], 1)
+            self.assertEqual(apply.await_args.args[3], ['20'])
+
+    async def test_playtime_only_sync_reconciles_changed_app_without_achievement_refresh(self):
+        await self.imported()
+        response = await self.client.patch(f'/connections/steam/{self.id}', json={
+            'sync_playtime': True, 'sync_achievements': False})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.source.library.return_value[1]['playtime_minutes'] = 1
+        stats = await self.sync()
+        self.assertEqual(stats['reconciled'], 1)
+        self.assertEqual(stats['achievement_requests'], 0)
+        async with self.Session() as db:
+            work = await db.scalar(select(CatalogueIdentity.entity_id).where(
+                CatalogueIdentity.namespace == 'steam.app', CatalogueIdentity.external_id == '20'))
+            entry = await db.scalar(select(GameEntry).where(GameEntry.user_id == self.user.id, GameEntry.work_id == work))
+            self.assertEqual(entry.total_seconds, 60)
+
     async def test_owner_access_unknown_preservation_and_forged_selection(self):
         await self.connect()
         path = f'/connections/steam/{self.id}'
@@ -945,6 +973,34 @@ class SteamDatabaseTests(unittest.IsolatedAsyncioTestCase):
         async with self.Session() as db:
             state = (await game_tracking.states(db, self.user.id, [self.base]))[0]
             self.assertEqual((state.achievements.count, state.achievements.total, state.achievements.percentage), (1, 2, 50))
+
+    async def test_confirmed_total_change_invalidates_only_that_achievement_catalogue(self):
+        from core import steam_cache
+        await self.imported()
+        expiry = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=3)
+        async with self.Session() as db:
+            work = await db.get(CatalogueEntity, self.base)
+            work.attributes = {**(work.attributes or {}), 'achievement_catalogue': {
+                'steam_app_id': '1245620', 'total': 3, 'definitions_complete': True}}
+            db.add_all([
+                MetadataSnapshot(provider='steam', kind='game_achievement_job', external_id=str(self.base),
+                                 entity_id=self.base, coverage={'steam_app_id': '1245620'}, expires_at=expiry),
+                MetadataSnapshot(provider='steam', kind='game_achievement_globals', external_id=str(self.base),
+                                 entity_id=self.base, coverage={'steam_app_id': '1245620'}, expires_at=expiry),
+                MetadataSnapshot(provider='steam', kind='game_achievement_schema', external_id=str(self.base),
+                                 entity_id=self.base, coverage={'steam_app_id': '1245620'}, expires_at=expiry),
+                MetadataSnapshot(provider='steam', kind='game_achievement_groups', external_id=str(self.base),
+                                 entity_id=self.base, coverage={'steam_app_id': '1245620'}, expires_at=expiry),
+            ])
+            await db.commit()
+        await steam_cache.publish_totals(self.Session, {'1245620': 4})
+        async with self.Session() as db:
+            rows = list(await db.scalars(select(MetadataSnapshot).where(
+                MetadataSnapshot.entity_id == self.base,
+                MetadataSnapshot.kind.in_(('game_achievement_job', 'game_achievement_globals',
+                                           'game_achievement_schema', 'game_achievement_groups')))))
+            self.assertEqual(len(rows), 4)
+            self.assertTrue(all(row.expires_at is None for row in rows))
 
     async def test_played_import_restores_hidden_category_without_completion_date(self):
         from core import list_categories

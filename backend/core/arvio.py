@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 import httpx
+from core.url_validator import service_async_client
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +92,7 @@ def _parse_session(payload: dict[str, Any]) -> ArvioSession:
 
 async def sign_in(url: str, email: str, password: str, api_key: str | None = None) -> ArvioSession:
     base = _base_url(url)
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with service_async_client(timeout=15.0) as client:
         try:
             resp = await client.post(
                 f"{base}/auth-login",
@@ -105,7 +106,7 @@ async def sign_in(url: str, email: str, password: str, api_key: str | None = Non
 
 async def refresh_session(url: str, refresh_token: str, api_key: str | None = None) -> ArvioSession:
     base = _base_url(url)
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with service_async_client(timeout=15.0) as client:
         try:
             resp = await client.post(
                 f"{base}/auth-refresh",
@@ -119,7 +120,7 @@ async def refresh_session(url: str, refresh_token: str, api_key: str | None = No
 
 async def pull_snapshot(url: str, access_token: str, api_key: str | None = None) -> dict[str, Any]:
     base = _base_url(url)
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with service_async_client(timeout=30.0) as client:
         try:
             resp = await client.get(
                 f"{base}/account-sync-pull",

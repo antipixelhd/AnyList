@@ -31,13 +31,15 @@ from core.translations import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+from core.api_roles import reader
+from core.fast_json import FastJSONRoute
+router = APIRouter(route_class=FastJSONRoute)
 
 
 async def _check_list_access(lst: ListModel, current_user: Optional[User], db: AsyncSession) -> None:
     """Raises 403 if current_user (None for an anonymous viewer) can't view this list."""
     is_owner = bool(current_user and current_user.id == lst.user_id)
-    is_admin = bool(current_user and current_user.role == "admin")
+    is_admin = bool(current_user and current_user.is_admin)
 
     is_mutual_follow = False
     if current_user and not is_owner and lst.privacy_level == PrivacyLevel.friends_only:
@@ -168,7 +170,66 @@ async def _attach_season_show_info(db: AsyncSession, media: dict) -> None:
         media["show_tvdb_id"] = show.tvdb_id
 
 
+async def _fetch_list_summaries(db: AsyncSession, list_ids: list[int]) -> dict[int, tuple[int, list[dict]]]:
+    """Load item counts and up to 3 preview posters per list in 2 narrow SQL queries
+    without hydrating full ListItem -> Media (tmdb_data) -> Show (tmdb_data) ORM graphs."""
+    if not list_ids:
+        return {}
+    counts = dict(
+        (
+            await db.execute(
+                select(ListItem.list_id, func.count(ListItem.id))
+                .where(ListItem.list_id.in_(list_ids))
+                .group_by(ListItem.list_id)
+            )
+        ).all()
+    )
+    poster_expr = func.coalesce(Media.poster_path, ShowModel.poster_path)
+    ranked = (
+        select(
+            ListItem.list_id.label("list_id"),
+            poster_expr.label("poster"),
+            Media.adult.label("adult"),
+            func.row_number()
+            .over(
+                partition_by=ListItem.list_id,
+                order_by=(ListItem.sort_order.asc(), ListItem.added_at.asc(), ListItem.id.asc()),
+            )
+            .label("rn"),
+        )
+        .join(Media, Media.id == ListItem.media_id)
+        .outerjoin(ShowModel, ShowModel.id == Media.show_id)
+        .where(ListItem.list_id.in_(list_ids), poster_expr.is_not(None))
+        .subquery()
+    )
+    poster_rows = (
+        await db.execute(
+            select(ranked.c.list_id, ranked.c.poster, ranked.c.adult)
+            .where(ranked.c.rn <= 3)
+            .order_by(ranked.c.list_id, ranked.c.rn)
+        )
+    ).all()
+    previews: dict[int, list[dict]] = {}
+    for list_id, poster, adult in poster_rows:
+        previews.setdefault(list_id, []).append({"url": poster, "adult": bool(adult)})
+    return {lid: (int(counts.get(lid, 0)), previews.get(lid, [])) for lid in list_ids}
+
+
+def _format_list_summary(lst: ListModel, item_count: int, preview_posters: list[dict]) -> dict:
+    return {
+        "id": lst.id,
+        "name": lst.name,
+        "description": lst.description,
+        "privacy_level": lst.privacy_level,
+        "item_count": item_count,
+        "created_at": lst.created_at.isoformat(),
+        "updated_at": lst.updated_at.isoformat(),
+        "preview_posters": preview_posters,
+    }
+
+
 @router.get("/public")
+@reader
 async def get_public_lists(
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -183,13 +244,18 @@ async def get_public_lists(
         result = await db.execute(
             select(ListModel, User.username)
             .join(User, User.id == ListModel.user_id)
-            .options(selectinload(ListModel.items).selectinload(ListItem.media).selectinload(Media.show))
             .where(ListModel.privacy_level == PrivacyLevel.public)
             .order_by(ListModel.updated_at.desc())
             .limit(60)
         )
         rows = result.all()
-        return {"lists": [{**_format_list(lst), "username": username} for lst, username in rows]}
+        summaries = await _fetch_list_summaries(db, [lst.id for lst, _ in rows])
+        return {
+            "lists": [
+                {**_format_list_summary(lst, *summaries.get(lst.id, (0, []))), "username": username}
+                for lst, username in rows
+            ]
+        }
 
     # Friends-only lists of mutual follows belong in discovery too — they were
     # invisible to the very friends they're shared with (#210).
@@ -212,16 +278,16 @@ async def get_public_lists(
     result = await db.execute(
         select(ListModel, User.username)
         .join(User, User.id == ListModel.user_id)
-        .options(selectinload(ListModel.items).selectinload(ListItem.media).selectinload(Media.show))
         .where(visibility, ListModel.user_id != current_user.id)
         .order_by(func.random())
         .limit(3)
     )
     rows = result.all()
+    summaries = await _fetch_list_summaries(db, [lst.id for lst, _ in rows])
     return {
         "lists": [
             {
-                **_format_list(lst),
+                **_format_list_summary(lst, *summaries.get(lst.id, (0, []))),
                 "username": username,
             }
             for lst, username in rows
@@ -230,18 +296,19 @@ async def get_public_lists(
 
 
 @router.get("")
+@reader
 async def get_lists(
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     result = await db.execute(
         select(ListModel)
-        .options(selectinload(ListModel.items).selectinload(ListItem.media).selectinload(Media.show))
         .where(ListModel.user_id == current_user.id)
         .order_by(ListModel.updated_at.desc())
     )
     lists = result.scalars().all()
-    return {"lists": [_format_list(lst) for lst in lists]}
+    summaries = await _fetch_list_summaries(db, [lst.id for lst in lists])
+    return {"lists": [_format_list_summary(lst, *summaries.get(lst.id, (0, []))) for lst in lists]}
 
 
 @router.post("", status_code=201)
@@ -272,6 +339,7 @@ async def create_list(
 
 
 @router.get("/{list_id}")
+@reader
 async def get_list(
     list_id: int,
     db: AsyncSession = Depends(get_db, scope="function"),

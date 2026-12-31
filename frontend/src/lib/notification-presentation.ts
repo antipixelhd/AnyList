@@ -9,6 +9,9 @@ export type NotificationSnapshot = {
 
 export const isNewSeasonReleaseDate = (event: any) => event.kind === 'new_season_release_date';
 export const isNewSeasonRelease = (event: any) => event.kind === 'new_season_release';
+export const isGameReleaseDate = (event: any) => ['game_release_date','game_dlc_release_date'].includes(event.kind);
+export const isGameRelease = (event: any) => ['game_release','game_dlc_release'].includes(event.kind);
+export const isGameReleaseNotification = (event: any) => isGameReleaseDate(event) || isGameRelease(event);
 export const canUseSeasonAction = (event: any, action: 'add_watching' | 'add_planning') =>
   isNewSeasonRelease(event) && event.state === 'pending' && event.season_actions?.includes(action) === true;
 
@@ -65,22 +68,24 @@ export const eventTitle = (event: any) => {
 };
 const watchRemoval = (event: any) => event.payload?.watch_removal;
 export const eventSource = (event: any) => isSeasonReleaseNotification(event) || watchRemoval(event) ? undefined
+  : isGameReleaseNotification(event) ? (event.kind.startsWith('game_dlc_') ? 'DLC update' : 'Game update')
   : event.provider ? `${event.provider} sync` : event.kind?.startsWith('initial_') ? 'First import' : 'Connection sync';
 export const eventVariant = (event: any) => event.state === 'pending'
   ? (event.kind?.includes('conflict') || event.kind === 'unmatched_import' ? 'warning' : 'info')
   : event.state === 'corrected' ? 'info' : 'success';
 export const eventIcon = (event: any) => event.kind === 'rating_needed' ? 'star'
   : isSeasonReleaseNotification(event) ? 'calendar'
+  : isGameReleaseNotification(event) ? 'calendar'
   : event.kind === 'unmatched_import' ? 'search'
   : event.kind === 'connection_failure' ? 'warning'
   : event.kind?.includes('conflict') ? 'warning'
   : event.kind === 'playback_removed' ? 'arrows-rotate'
   : event.state === 'pending' ? 'inbox' : 'check';
-export const eventBadge = (event: any) => isSeasonReleaseNotification(event) ? undefined
+export const eventBadge = (event: any) => isSeasonReleaseNotification(event) || isGameReleaseNotification(event) ? undefined
   : event.kind === 'connection_failure' ? 'Connection issue' : event.state === 'pending' ? 'Needs review' : undefined;
 export const eventHref = (event: any) => event.media?.type === 'episode' ? event.payload?.episode_context?.href
   : event.media ? `/title/${event.media.id}` : event.payload?.resolve_url;
-export const eventImage = (event: any) => event.payload?.season_poster_path || event.payload?.episode_context?.poster || event.media?.poster || null;
+export const eventImage = (event: any) => event.payload?.image_url || event.payload?.season_poster_path || event.payload?.episode_context?.poster || event.media?.poster || null;
 export const eventCanChooseStatus = (event: any) => Boolean(event.media && event.previous_status && event.proposed_status && event.previous_status !== event.proposed_status && !['rating_conflict', 'deletion_conflict'].includes(event.kind));
 export const eventCanKeepPrevious = (event: any) => event.kind === 'resume_conflict' || Boolean(event.media && !['rating_conflict', 'deletion_conflict'].includes(event.kind));
 export const eventConfirmLabel = (event: any) => event.kind === 'resume_conflict' ? 'Use incoming'
@@ -127,7 +132,9 @@ export function resumeChoices(event: any) {
     return { name, time, position: [episode, position].filter(Boolean).join(' · ') };
   });
 }
-export const eventMessage = (event: any) => watchRemoval(event) ? watchRemovalMessage(event) : isNewSeasonReleaseDate(event)
+export const eventMessage = (event: any) => watchRemoval(event) ? watchRemovalMessage(event) : isGameReleaseDate(event)
+  ? `Release date: ${formatDate(String(event.payload?.release_date || '').slice(0, 10)) || 'Date unavailable'}`
+  : isGameRelease(event) ? `${event.payload?.title || 'Game'} is now released` : isNewSeasonReleaseDate(event)
   ? `Release date: ${seasonReleaseDate(event) || 'Date unavailable'}`
   : isNewSeasonRelease(event)
     ? `${seasonLabel(event) || 'New season'} is now releasing`

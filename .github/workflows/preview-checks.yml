@@ -1,10 +1,10 @@
 name: Preview Infrastructure Checks
 on:
   pull_request:
-    paths: ['ops/preview/**', 'ops/cloud/**', '.github/workflows/preview-*.yml']
+    paths: ['ops/preview/**', 'ops/cloud/**', 'scripts/update_tailscale.py', '.github/workflows/preview-*.yml', '.github/workflows/tailscale-update.yml']
   push:
     branches: [codex/preview-control-plane, beta, development-1, development-2]
-    paths: ['ops/preview/**', 'ops/cloud/**', '.github/workflows/preview-*.yml']
+    paths: ['ops/preview/**', 'ops/cloud/**', 'scripts/update_tailscale.py', '.github/workflows/preview-*.yml', '.github/workflows/tailscale-update.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,10 +15,10 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && 'beta' || github.sha }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
       - name: Unit and syntax checks
@@ -39,3 +39,5 @@ jobs:
           curl -fsSLo actionlint.tar.gz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           tar xzf actionlint.tar.gz actionlint
           ./actionlint
+      - name: Check Tailscale updater
+        run: python scripts/update_tailscale.py --check

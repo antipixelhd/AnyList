@@ -24,6 +24,7 @@ import {mountContributorBanner} from './contributor-banner';
 import {replaceContributorSelection} from './contributor-selection';
 import {mountContributorAppearances, paintWorkAppearance} from './contributor-appearances';
 import {mountContributorEpisodeCredits} from './contributor-episode-credits';
+import {copyReturnForm, type CaptureReturnView} from './return-view-cache';
 
 export function initializeContributorPage(root: HTMLElement, signal: AbortSignal) {
   if(root.dataset.mediaType==='game')mountGamePersonImages(root,signal);
@@ -370,7 +371,7 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
   };
   const pages=contributorPages<ContributorPage>(requestPage,signal);
   const pathFor=(query:URLSearchParams)=>contributorRequestPath(root.dataset.endpoint!,query,true);
-  pages.seed(pathFor(params),structuredClone(data));
+  if(data.page===1)pages.seed(pathFor(params),structuredClone(data));
   const prediction=createPrediction<ContributorPage>(requestPage,signal);
   let filterRequest:AbortController|undefined,revision=0;
   signal.addEventListener('abort',()=>filterRequest?.abort(),{once:true});
@@ -471,6 +472,7 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
           Object.assign(data,next);
           for(const key of [...params.keys()])params.delete(key);
           query.forEach((value,key)=>params.set(key,value));
+          root.dataset.contributorQuery=params.toString();
           root.dataset.mediaType=params.get('media_type')||'all';
           sourceRefresh.update(params.get('media_type')==='game'?next.game_company_status||next.game_person_status:null);
           const count=root.querySelector('[data-contributor-list-count]');
@@ -618,5 +620,40 @@ export function initializeContributorPage(root: HTMLElement, signal: AbortSignal
   bindContributorTabIntent(form,signal,warmSibling);
   bindPredictivePagination(region,signal,()=>!filterRequest&&!syncing&&data.has_more&&!more.disabled&&error.hidden,
     ()=>prediction.prefetch(nextPath()),()=>void loadMore());
+  // Keep the complete loaded work window in the return-view cache. A fresh SSR
+  // page only contains the first page, which makes a restored deep scroll land
+  // on a short document and then rerun the entrance animation.
+  const pagePath = location.pathname;
+  document.addEventListener('anylist:capture-return-view', event => {
+    const {source, save} = (event as CustomEvent<CaptureReturnView>).detail;
+    if (!root.isConnected || filterRequest || source.pathname !== pagePath) return;
+    save(source, (content, body, title) => {
+      const copy = content.ownerDocument.importNode(root, true) as HTMLElement;
+      copy.dataset.contributorQuery = params.toString();
+      copy.dataset.mediaType = params.get('media_type') || 'all';
+      copy.dataset.view = requestedView || 'timeline';
+      const script = copy.querySelector('[data-contributor-data]');
+      if (script) {
+        const snapshot: ContributorPage = { ...data, works: [...items.values()] };
+        script.textContent = JSON.stringify(snapshot).replaceAll('<', '\\u003c');
+      }
+      copyReturnForm(root, copy);
+      const copyMore = copy.querySelector<HTMLButtonElement>('[data-contributor-more]');
+      if (copyMore) { copyMore.disabled = false; copyMore.textContent = 'Load more'; copyMore.hidden = !data.has_more; }
+      const copyError = copy.querySelector<HTMLElement>('[data-contributor-error]');
+      if (copyError) { copyError.hidden = true; copyError.textContent = ''; }
+      const copyLoading = copy.querySelector<HTMLElement>('[data-contributor-loading]');
+      if (copyLoading) copyLoading.hidden = true;
+      const copyRegion = copy.querySelector<HTMLElement>('[data-contributor-works]');
+      if (copyRegion) { copyRegion.removeAttribute('aria-busy'); copyRegion.inert = false; copyRegion.hidden = false; }
+      copy.querySelectorAll('.browse-scroll-reveal,[data-contributor-pointer-hover]').forEach(node => {
+        node.classList.remove('browse-scroll-reveal'); node.removeAttribute('data-contributor-pointer-hover');
+      });
+      content.append(copy);
+      if (title) title.textContent = document.title;
+      body.removeAttribute('data-list-landing');
+      return true;
+    });
+  }, {signal});
 
 }

@@ -3,6 +3,7 @@ import {acceptGameCategories} from './game-category-store.ts';
 import {initializeEntryAnnotations} from './entry-annotations';
 import {editorStore,type EditorTitle} from './editor-store';
 import {ProfileListIndex,entryId,residentListFresh,type ListIndexResponse,type ListState} from './profile-list-index';
+import {publishViewerCompareIndex} from './profile-compare-data';
 import {viewerMembership} from './viewer-membership';
 import {mountListCoverPreview} from './list-cover-preview';
 import {mountListFilterControls} from './list-filter-controls';
@@ -38,6 +39,11 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   const listeners=new AbortController(),{signal}=listeners;
   lifetime.addEventListener('abort',()=>listeners.abort(),{once:true});
   const owner=root.dataset.owner==='true';
+  const domain=root.dataset.listDomain==='game'?'game':'screen';
+  const scope=domain==='game'?'game':(root.dataset.screenScope||'all');
+  const publishOwnerIndex=(snapshot:ListIndexResponse|undefined)=>{
+    if(owner)publishViewerCompareIndex(document.body.dataset.cacheUser,domain,scope,snapshot);
+  };
   if(owner)editorStore.scope(document.body.dataset.cacheUser||'anonymous');
   const filters=root.querySelector<HTMLElement>('#list-filters')!;
   const controls=mountListFilterControls(filters,signal);
@@ -127,6 +133,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     panel.removeAttribute('data-return-list-dirty');
     if(retained.index&&(!retained.index.title_filters_only||residentListFresh(checkedAt,profileRefreshAge))){
       index.publish(retained.index);local=index.select(query);
+      publishOwnerIndex(retained.index);
       residentDisplay=!!retained.residentDisplay;
     }
     retained.pages.forEach(([offset,ids])=>pages.set(offset,ids));
@@ -136,6 +143,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
            !editorStore.hasPendingWrites()){
     checkedAt=panelCheckedAt;
     index.publish(local_filter_index);
+    publishOwnerIndex(local_filter_index);
     local=index.select(query);
     root.dataset.listIndex=local?'ready':'server';
   }
@@ -214,9 +222,15 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       }
     }finally{if(version===epoch){flights.delete(offset);schedule();}}
   }
+  let cachedRowHeight = 0;
+  const readRowHeight = () => {
+    if (!cachedRowHeight) cachedRowHeight = parseFloat(getComputedStyle(root!).getPropertyValue('--list-row-height')) || 56;
+    return cachedRowHeight;
+  };
+  window.addEventListener('resize', () => { cachedRowHeight = 0; }, { passive: true, signal });
   function render(){
-    frame=0;if(signal.aborted||!panelActive(panel)||refreshing)return;
-    const rowHeight=parseFloat(getComputedStyle(root!).getPropertyValue('--list-row-height'))||56;
+    frame=0;if(signal.aborted||!panelActive(panel)||refreshing||root.dataset.compareActive==='true')return;
+    const rowHeight=readRowHeight();
     // SSR rows start in flow. Carry their measured positions into virtualization
     // in the same frame, including rows that are taller than the default slot.
     if(root.hasAttribute('data-list-seeded')){
@@ -235,16 +249,18 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       }
       root.removeAttribute('data-list-seeded');
     }
-    // Direct visits and programmatic alignment can scroll the profile header
-    // without entering the list. Only look ahead once the first rows move offscreen.
-    const firstGroup=groups.find(group=>counts[group.dataset.listWindow!]>0);
-    const lead=firstGroup&&firstGroup.getBoundingClientRect().top<0?Math.min(ahead,innerHeight):0;
+    // Batch all layout reads before mutating group heights or child rows
+    // so every scroll frame triggers at most one layout pass instead of N.
+    const groupTops=groups.map(group=>group.getBoundingClientRect().top);
+    const firstGroupIndex=groups.findIndex(group=>counts[group.dataset.listWindow!]>0);
+    const lead=firstGroupIndex>=0&&groupTops[firstGroupIndex]<0?Math.min(ahead,innerHeight):0;
     const visiblePages=new Set<number>();
+    const mounted=new Set<number>();
     wanted.clear();let base=0;
     const active=document.activeElement?.closest<HTMLElement>('[data-list-entry]');
     const activeId=Number(active?.dataset.listEntry);
-    for(const group of groups){
-      const key=group.dataset.listWindow!,count=counts[key]||0,top=group.getBoundingClientRect().top;
+    for(let groupIndex=0;groupIndex<groups.length;groupIndex++){
+      const group=groups[groupIndex],key=group.dataset.listWindow!,count=counts[key]||0,top=groupTops[groupIndex];
       let layout=layouts.get(key);
       if(!layout||layout.estimate!==rowHeight){layout=new ProfileListGeometry(rowHeight);layouts.set(key,layout);}
       group.style.height=`${layout.offset(count)}px`;
@@ -279,6 +295,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
         if(row!==cursor)group.insertBefore(row,cursor);
         cursor=row.nextSibling;
         rowLifecycle?.observe?.(row);
+        mounted.add(Number(row.dataset.listEntry));
       });
       base+=count;
     }
@@ -293,7 +310,6 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       ids?.forEach(id=>nearbyIds.add(id));
       if(!previewingYear&&flights.size<2&&!ids?.every(id=>states.has(id)&&!staleRows.has(id))&&!flights.has(offset)&&!blocked.has(offset)&&retryTimer===undefined)void acquire(offset);
     }
-    const mounted=new Set([...root!.querySelectorAll<HTMLElement>('[data-list-entry]')].map(row=>Number(row.dataset.listEntry)));
     for(const id of rowCache.keys()){
       if(rowCache.size<=rowNodeLimit)break;
       if(!mounted.has(id))rowCache.delete(id);
@@ -347,7 +363,8 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       checkedAt=Date.now();
       residentDisplay=false;
       index.publish(snapshot);
-      if(refreshing)return;
+      publishOwnerIndex(snapshot);
+      if(refreshing||root.dataset.compareActive==='true')return;
       local=index.select(query);
       root.dataset.listIndex=local?'ready':'server';
       if(local){geometry({...local,offset:0,results:[]});schedule();}
@@ -392,6 +409,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
         for(const id of changes)if(states.has(id))staleRows.add(id);
         residentDisplay=false;
         index.publish(snapshot);
+        publishOwnerIndex(snapshot);
         defaultPage=undefined;
         if(snapshot.category_presentation&&snapshot.category_presentation.revision!==presentationRevision)applyPresentation(snapshot.category_presentation);
         else reset(true);
@@ -461,6 +479,8 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     previewingYear=yearMode==='preview';
     query=next;controls.sync(query.get('status')||'all',defaultSort);
     root.dataset.status=query.get('status')||'';root.dataset.sort=query.get('sort')||'title';root.dataset.favorites=String(query.has('favorites'));
+    root.dispatchEvent(new CustomEvent('anylist:list-filters-changed',{detail:{query:query.toString()}}));
+    if(root.dataset.compareActive==='true'){dirty=true;return;}
     reset(false,fallback,yearMode==='commit'&&!cached);
   }
   function resetFiltersOnReturn(){
@@ -574,13 +594,34 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   window.addEventListener('pageshow',event=>{
     if(event.persisted&&panelActive(panel))resetFiltersOnReturn();
   },{signal});
+  async function refreshCommitted(){
+    if(!panelActive(panel)){dirty=true;return;}
+    const version=++epoch,write=writeVersion;
+    requests.abort();requests=new AbortController();flights.clear();blocked.clear();
+    clearTimeout(retryTimer);retryTimer=undefined;
+    const params=new URLSearchParams(query);
+    params.set('offset','0');params.set('limit',String(profileListPageSize));params.set('grouped','true');
+    try{
+      const response=await fetch(`${endpoint}/list?${params}`,{signal:AbortSignal.any([requests.signal,AbortSignal.timeout(15_000)]),cache:'no-store'});
+      if(!response.ok||signal.aborted||version!==epoch||write!==writeVersion||!panelActive(panel))return;
+      const data:Page=await response.json();
+      if(signal.aborted||version!==epoch||write!==writeVersion||!panelActive(panel))return;
+      if(data.category_presentation&&data.category_presentation.revision!==presentationRevision){applyPresentation(data.category_presentation);return;}
+      data.results.forEach(rememberRead);
+      const ids=data.results.map(entryId);
+      pages.set(0,ids);
+      if(query.toString()===defaultQuery)defaultPage=saveDefault(data);
+      for(const offset of wanted)if(offset!==0)for(const id of pages.get(offset)??[])staleRows.add(id);
+      geometry(data);schedule();queueWarm();
+    }catch{/* Keep current mounted rows visible if background reconciliation fails. */}
+  }
   document.addEventListener('anylist:editor-state',event=>{
     const title=(event as CustomEvent<EditorTitle>).detail;if(!owner||!adapter.accepts(title))return;
     writeVersion++;warming?.abort();warmAttempts=0;
     if(adapter.projected?.(title))return;
     const state=fromTitle(title);remember(state);index.update(state);
-    // Reorder complete local membership immediately, preserving shared pending state.
-    if(local)reset();
+    // Reorder complete local membership immediately, preserving row geometry.
+    if(local)reset(true);
     queueWarm();
   },{signal});
   document.addEventListener('anylist:editor-committed',event=>{
@@ -590,15 +631,16 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     if(adapter.projected?.(title)){
       // One canonical edit can add, move or remove both display rows.
       for(const id of [title.id!,-title.id!])if(states.has(id))staleRows.add(id);
-      index.invalidate();reset(true);return;
+      index.invalidate();void refreshCommitted();return;
     }
     const state=fromTitle(title);remember(state);index.update(state);
     if(adapter.removeChildren&&!title.entry)for(const child of [...states.values()])if(child.base_work_id===title.id){
       const removed={...child,listed:false};remember(removed);index.update(removed);
     }
-    // State events already update a complete index. A server-backed view needs
-    // to recheck membership after a committed change.
-    if(!local||adapter.removeChildren&&!title.entry)reset();
+    // State events already update a complete index. Keep mounted rows in place
+    // while reconciling server-backed membership so saving never flashes the list.
+    if(local){if(adapter.removeChildren&&!title.entry)reset(true);}
+    else void refreshCommitted();
     queueWarm();
   },{signal});
   function seedEditor(event:Event){
@@ -612,5 +654,61 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   }
   for(const event of ['pointerover','focusin','click'])root.addEventListener(event,seedEditor,{signal});
   signal.addEventListener('abort',()=>{warming?.abort();clearTimeout(warmTimer);states.clear();stateSizes.clear();rowCache.clear();staleRows.clear();index.invalidate();requests.abort();rowSizes.disconnect();clearTimeout(searchTimer);clearTimeout(retryTimer);cancelAnimationFrame(frame);pages.clear();layouts.clear();},{once:true});
+  if(!owner&&root.querySelector('[data-profile-compare]')){
+    const applyStatusCounts=(statusCounts:Record<string,number>)=>{
+      const totalCount=Object.values(statusCounts).reduce((a,b)=>a+Number(b),0);
+      root.querySelectorAll<HTMLElement>('[data-list-status-count]').forEach(node=>{
+        node.textContent=String(node.dataset.listStatusCount==='all'?totalCount:statusCounts[node.dataset.listStatusCount!]||0);
+      });
+    };
+    void import('./profile-compare').then(({mountProfileCompare})=>{
+      if(signal.aborted)return;
+      mountProfileCompare({
+        root,
+        panel,
+        signal,
+        domain,
+        scope,
+        endpoint,
+        getStatuses:()=>adapter.statuses,
+        getIndexSnapshot:()=>index.snapshot(),
+        publishTargetIndex(snapshot){
+          checkedAt=Date.now();
+          residentDisplay=false;
+          index.publish(snapshot);
+          local=index.select(query);
+          root.dataset.listIndex=local?'ready':'server';
+        },
+        getState:id=>states.get(id),
+        rememberState:state=>rememberRead(state),
+        setCompareActive(active){
+          if(active){
+            root.dataset.compareActive='true';
+            return;
+          }
+          delete root.dataset.compareActive;
+          if(dirty){
+            dirty=false;
+            reset();
+          }else{
+            // Compare temporarily owns the list groups and can hydrate rows
+            // that were never resident in the normal virtualizer. Rebuild the
+            // normal geometry when it gives control back so every original
+            // row can be selected again after repeated compare cycles.
+            reset(false);
+          }
+          if(!refreshing){
+            if(frame){cancelAnimationFrame(frame);frame=0;}
+            render();
+          }
+        },
+        setStatusCounts(compareCounts){
+          if(compareCounts)applyStatusCounts(compareCounts);
+          else applyStatusCounts(JSON.parse(root.dataset.statusCounts||'{}'));
+        },
+        refreshCoverPreview:()=>preview.refresh(),
+      });
+    });
+  }
   controls.sync(query.get('status')||'all',defaultSort);schedule();queueWarm();
 }

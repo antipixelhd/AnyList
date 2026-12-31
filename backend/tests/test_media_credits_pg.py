@@ -272,7 +272,6 @@ class MediaCreditTests(unittest.IsolatedAsyncioTestCase):
         self.providers.detail.assert_not_awaited()
 
     async def asyncSetUp(self):
-        await fixture.StatisticsDatabaseTests.asyncSetUp(self)
         import importlib
         from alembic.migration import MigrationContext
         from alembic.operations import Operations
@@ -284,8 +283,9 @@ class MediaCreditTests(unittest.IsolatedAsyncioTestCase):
                              'mt150_read_model_field_scopes'):
                     importlib.import_module('migrations.versions.' + name).upgrade()
 
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
+        await fixture.StatisticsDatabaseTests.asyncSetUp(
+            self, template_key='stats_media_credits', post_migrate=migrate
+        )
         self.providers = SimpleNamespace(tmdb_key='fixture', tvdb_key=None,
             validate=lambda *args: None, detail=AsyncMock())
 

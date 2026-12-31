@@ -82,10 +82,6 @@ export function bindPredictionIntent(root:Document|HTMLElement,signal:AbortSigna
     if(target&&!target.contains((event as PointerEvent).relatedTarget as Node|null))clear();
   },{signal});
   root.addEventListener('focusout',clear,{signal});
-  root.addEventListener('pointerdown',event=>{
-    if(navigating||(event as PointerEvent).pointerType!=='touch'||!predictionAllowed())return;
-    const link=linkFor(event);if(link)predict(link);
-  },{signal,passive:true});
   documentRoot.addEventListener('astro:before-preparation',()=>{navigating=true;clear();},{signal});
   documentRoot.addEventListener('astro:page-load',()=>{navigating=false;},{signal});
   signal.addEventListener('abort',clear,{once:true});
@@ -93,7 +89,7 @@ export function bindPredictionIntent(root:Document|HTMLElement,signal:AbortSigna
 
 export function paginationPosition(rect:{top:number;height:number;bottom:number},viewport:number) {
   const travel=Math.max(1,rect.height-viewport);
-  return {predict:Math.max(0,-rect.top)/travel>=.7,append:rect.bottom-viewport<=500};
+  return {predict:Math.max(0,-rect.top)/travel>=.45,append:rect.bottom-viewport<=1200};
 }
 
 export function bindPredictivePagination(region:HTMLElement,signal:AbortSignal,enabled:()=>boolean,

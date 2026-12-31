@@ -452,13 +452,14 @@ class GameIMDbPersonEnrichment:
             job.next_attempt_at=now()+timedelta(seconds=min(3600,delay));await db.commit()
 
     async def tick(self):
-        from core.game_work import eligible_jobs, job_order
+        from core.game_work import active_search_targets, eligible_jobs, job_order
         from core.game_person_identity import JOB as IDENTITY_JOB,GamePersonIdentity
         async with self.sessions() as db:
+            demanded = await active_search_targets(db, (f'job:imdb:{JOB}:', f'job:imdb:{IDENTITY_JOB}:'))
             queued=(await db.execute(select(MetadataSnapshot.kind,MetadataSnapshot.external_id).where(MetadataSnapshot.provider=='imdb',
                 MetadataSnapshot.kind.in_((JOB,IDENTITY_JOB)),eligible_jobs(),
                 MetadataSnapshot.next_attempt_at<=now(),or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
-                .order_by(job_order(),case((MetadataSnapshot.payload['projection_only'].astext=='true',0),
+                .order_by(job_order(demanded),case((MetadataSnapshot.payload['projection_only'].astext=='true',0),
                     (MetadataSnapshot.kind==JOB,1),else_=2),
                     MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(1))).one_or_none()
         if queued:
@@ -476,6 +477,7 @@ async def scheduler():
     service=GameIMDbPersonEnrichment(AsyncSessionLocal,page_budget=1)
     waiter=TopicWaiter(snapshot_topic('imdb', JOB), snapshot_topic('imdb', IDENTITY_JOB))
     next_backfill=0
+    drained=0
     try:
         while True:
             waiter.clear()
@@ -484,9 +486,19 @@ async def scheduler():
                 if monotonic()>=next_backfill:
                     async with AsyncSessionLocal() as db:found=await backfill(db)
                     next_backfill=monotonic()+(60 if found else 3600)
-                if await service.tick():delay=0
+                if await service.tick():
+                    drained+=1
+                    if drained>=8:
+                        drained=0
+                        await asyncio.sleep(0.5)
+                    else:
+                        await asyncio.sleep(0.05)
+                    continue
+                drained=0
             except asyncio.CancelledError:raise
-            except Exception:delay=30
+            except Exception:
+                drained=0
+                delay=30
             if delay:
                 await waiter.wait(delay)
     finally:

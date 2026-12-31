@@ -22,6 +22,7 @@ class FakePreview(c.Preview):
         self.events = []
         self.remote, self.compatible, self.non_ff = SHA, True, False
         self.changed = False
+        self.changed_frontend = False
         self.fail_migration = False
 
     def fetch(self):
@@ -30,11 +31,15 @@ class FakePreview(c.Preview):
 
     def git(self, *args, **kwargs):
         self.events.append(args[0])
+        if args[0] == "rev-parse":
+            return SHA
         if args[0] == "merge-base":
             return int(self.non_ff)
         if args[0] == "cat-file":
             return 0
         if args[0] == "diff":
+            if "frontend" in args:
+                return "frontend/src/pages/index.astro" if self.changed_frontend else ""
             return "backend/migrations/versions/new.py" if self.changed else ""
         return ""
 
@@ -145,26 +150,26 @@ class ControllerTests(unittest.TestCase):
             else:
                 self.assertEqual(commands, [])
 
-    def test_service_templates_select_beta_production_and_development_reload(self):
-        templates = Path(__file__).parents[1]
-        for branch in ("beta", "development-1"):
-            p = self.preview(branch)
-            p.user = "anylist-" + branch
-            units = self.state / branch
-            units.mkdir()
-            def path(value):
-                return units if str(value) == "/etc/systemd/system" else Path(value)
-            with patch.object(c, "INSTALL", templates), patch.object(c, "Path", path), patch.object(c, "run") as run:
-                c.Preview.configure_services(p)
-            unit = (units / f"anylist-preview-{branch}-frontend.service").read_text()
-            self.assertNotIn("@FRONTEND_COMMAND@", unit)
-            if branch == "beta":
-                self.assertIn("Environment=NODE_ENV=production", unit)
-                self.assertIn("ExecStart=/usr/bin/node scripts/serve.mjs", unit)
-            else:
-                self.assertIn("Environment=NODE_ENV=development", unit)
-                self.assertIn("astro.mjs dev --host 127.0.0.1 --port 8002", unit)
-            run.assert_called_once_with(["systemctl", "daemon-reload"])
+    def test_beta_skips_frontend_build_only_when_frontend_is_unchanged_and_dist_exists(self):
+        p = self.preview("beta")
+        entry = p.checkout / "frontend/dist/server/entry.mjs"
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text("export default {};")
+        p.deploy(SHA)
+        self.assertNotIn("build-production", p.events)
+
+        p2 = self.preview("beta")
+        entry2 = p2.checkout / "frontend/dist/server/entry.mjs"
+        entry2.parent.mkdir(parents=True, exist_ok=True)
+        entry2.write_text("export default {};")
+        p2.changed_frontend = True
+        p2.deploy(SHA)
+        self.assertIn("build-production", p2.events)
+
+        entry.unlink()
+        p3 = self.preview("beta")
+        p3.deploy(SHA)
+        self.assertIn("build-production", p3.events)
 
     def test_beta_incompatibility_and_migration_failure_fail_safely(self):
         for compatible in [False, True]:

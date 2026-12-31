@@ -82,7 +82,7 @@ export function browseTabHref(tab: BrowseTab, values: URLSearchParams, current?:
   return `${tab==='game'?'/browse/games':'/browse'}${old.size?'?'+old:''}`;
 }
 
-export type ApplyBrowseTabContext = (values: URLSearchParams, moreOpen?: boolean) => void;
+export type ApplyBrowseTabContext = (values: URLSearchParams, moreOpen?: boolean, replaceAll?: boolean) => void;
 
 export function browseTab(url:URL):BrowseTab|undefined {
   const path=url.pathname.replace(/\/$/,'');
@@ -112,10 +112,37 @@ export function createBrowseTabs<T>(load:(tab:BrowseTab,signal:AbortSignal)=>Pro
 }
 
 export const browsePanelActive=(root:HTMLElement)=>root.isConnected&&!root.hidden&&!root.inert&&!root.hasAttribute('data-browse-waiting');
-export function setBrowsePanelUrl(root:HTMLElement,url:string){
+let browseInteractionPosition:{x:number;y:number}|undefined;
+if(typeof document!=='undefined')document.addEventListener('pointerdown',event=>{
+  const target=event.target instanceof Element?event.target:null;
+  if(!browseInteractionPosition&&target?.closest('[data-browse-page] button,[data-browse-page] input,[data-browse-page] select,[data-browse-page] [role="option"]'))browseInteractionPosition={x:scrollX,y:scrollY};
+},{capture:true,passive:true});
+export const consumeBrowseInteractionPosition=()=>{
+  const position=browseInteractionPosition;
+  browseInteractionPosition=undefined;
+  return position;
+};
+export function saveBrowseReturnView(){
+  if(typeof document!=='undefined')document.dispatchEvent(new Event('anylist:save-return-view'));
+}
+export function pushBrowseUrl(url:string,position?:{x:number;y:number}){
+  if(new URL(url,location.href).href===location.href)return;
+  const state=history.state;
+  const index=typeof state?.index==='number'?state.index:0;
+  const savedX=position?.x??scrollX,savedY=position?.y??scrollY;
+  const key=()=>typeof crypto!=='undefined'&&'randomUUID' in crypto?crypto.randomUUID():`${Date.now()}-${Math.random()}`;
+  history.replaceState({...state,index,scrollX:savedX,scrollY:savedY,browseScrollX:savedX,browseScrollY:savedY,__anyListScrollPoint:{x:savedX,y:savedY}},'');
+  history.pushState({...state,index:index+1,scrollX:0,scrollY:0,browseScrollX:0,browseScrollY:0,__anyListScrollKey:key(),__anyListScrollPoint:{x:0,y:0}},'',url);
+  window.dispatchEvent(new Event('anylist:history-entry'));
+  window.scrollTo({top:0,left:0,behavior:'instant'});
+}
+
+export function setBrowsePanelUrl(root:HTMLElement,url:string,mode:'replace'|'push'='replace',position?:{x:number;y:number}){
   root.dataset.browseUrl=url;
   root.dispatchEvent(new Event('anylist:browse-url'));
-  if(browsePanelActive(root))history.replaceState(history.state,'',url);
+  if(!browsePanelActive(root))return;
+  if(mode==='push')pushBrowseUrl(url,position);
+  else history.replaceState(history.state,'',url);
 }
 export function browseElement<T extends HTMLElement>(root:HTMLElement,selector:string){
   return (root.querySelector<T>(selector.replace(/#([\w-]+)/g,'[data-browse-id="$1"]'))||root.querySelector<T>(selector))!;

@@ -153,7 +153,11 @@ class UserSettings(Base):
     simkl_auto_sync_interval : Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     simkl_auto_push_interval : Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
-    preferences    : Mapped[Optional[dict]] = mapped_column(JSONB)
+    preferences    : Mapped[Optional[dict]] = mapped_column(
+        JSONB,
+        default=lambda: {'show_list_counts': False},
+        server_default='{"show_list_counts": false}',
+    )
     blur_explicit   : Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     time_format_24h : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     use_hls_player  : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")

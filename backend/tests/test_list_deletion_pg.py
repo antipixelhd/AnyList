@@ -31,7 +31,7 @@ URL = os.getenv('LIST_DELETION_TEST_DATABASE_URL') or os.getenv('TRACKING_TEST_D
 class ListDeletionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         target = urlsplit(URL)
-        if target.hostname not in ('localhost', '127.0.0.1') or target.port not in (5432, 55449) or target.path != '/anylist_test':
+        if target.hostname not in ('localhost', '127.0.0.1') or target.port not in (5432, 55449) or not target.path.startswith('/anylist_test'):
             raise RuntimeError('Refusing non-disposable list-deletion database')
         self.schema = 'list_delete_' + uuid.uuid4().hex
         self.admin = create_async_engine(URL)

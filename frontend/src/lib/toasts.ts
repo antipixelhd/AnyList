@@ -25,8 +25,17 @@ export function mountToasts() {
     if (host.parentElement !== parent) parent.append(host);
   };
   const modalObserver = new MutationObserver(placeHost);
-  modalObserver.observe(document.documentElement, {subtree:true, attributes:true, attributeFilter:['open']});
-  placeHost();
+  let observingModal = false;
+  const syncModalObserver = (active: boolean) => {
+    if (active && !observingModal) {
+      observingModal = true;
+      placeHost();
+      modalObserver.observe(document.documentElement, {subtree:true, attributes:true, attributeFilter:['open']});
+    } else if (!active && observingModal) {
+      observingModal = false;
+      modalObserver.disconnect();
+    }
+  };
   const rows = new Map<number, HTMLElement>();
   const messageRenderers = new Map<number, () => void>();
   window.addEventListener('resize', () => messageRenderers.forEach(render => render()), {signal});
@@ -71,6 +80,7 @@ export function mountToasts() {
       if (document.hidden) toastStore.pause(toast.id, 'visibility');
       if (fresh) reveal(row);
     });
+    syncModalObserver(rows.size > 0);
   });
   signal.addEventListener('abort', () => { modalObserver.disconnect(); unsubscribe(); rows.forEach(cancelUiMotion); if (host.parentElement !== home) home.append(host); }, {once:true});
   document.addEventListener('visibilitychange', () => toastStore.toasts.forEach(toast => {

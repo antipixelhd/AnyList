@@ -42,6 +42,8 @@ class LoginShellTests(unittest.TestCase):
                          ["restart", "beta"])
         self.assertEqual(entry.parse_command(["-l", "-c", f"preview deploy development-1 {SHA} true"], SLOTS),
                          ["deploy", "development-1", SHA, "true"])
+        self.assertEqual(entry.parse_command(["-c", f"preview install-read-sidecar beta {SHA}"], SLOTS),
+                         ["install-read-sidecar", "beta", SHA, "artifact"])
 
     def test_interactive_shell_sftp_and_arbitrary_execution_are_refused(self):
         for args in [[], ["-l"], ["-i"], ["-c", "bash"], ["-c", "id"],
@@ -81,10 +83,12 @@ class LoginShellTests(unittest.TestCase):
         with patch.object(entry, "load_slots", return_value=SLOTS), \
              patch.object(entry.sys.stdin, "isatty", return_value=False), \
              patch.object(entry.sys.stdout, "isatty", return_value=False), \
-             patch.object(entry.os, "execv") as execute:
+             patch.object(entry.subprocess, "run") as execute:
             entry.main(["-c", "preview status beta"])
-            execute.assert_called_once_with("/usr/bin/sudo", ["sudo", "-n", "/usr/bin/python3",
-                                            "-I", "/opt/anylist-preview/gateway.py", "status", "beta"])
+            execute.assert_called_once_with(
+                ["/usr/bin/sudo", "-n", "/usr/bin/python3", "-I", "/opt/anylist-preview/gateway.py"],
+                input='["status", "beta"]', text=True, check=False,
+            )
 
     def test_isolated_login_process_ignores_forwarded_pythonpath(self):
         with tempfile.TemporaryDirectory() as temporary:

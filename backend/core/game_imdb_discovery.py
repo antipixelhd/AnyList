@@ -79,13 +79,14 @@ class GamePersonDiscovery:
             return await self._run(native)
 
     async def claim(self,native=None):
-        from core.game_work import eligible_jobs, job_order
+        from core.game_work import active_search_targets, eligible_jobs, job_order
         async with self.sessions() as db:
+            demanded = await active_search_targets(db, f'job:imdb:{JOB}:')
             query=select(MetadataSnapshot).where(MetadataSnapshot.provider=='imdb',MetadataSnapshot.kind==JOB,
                 MetadataSnapshot.next_attempt_at<=now(),or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
             if native is not None:query=query.where(MetadataSnapshot.external_id==native)
             else:query=query.where(eligible_jobs())
-            query=query.order_by(job_order(),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(1).with_for_update(skip_locked=True)
+            query=query.order_by(job_order(demanded),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(1).with_for_update(skip_locked=True)
             job=await db.scalar(query)
             if not job:return None
             token=uuid.uuid4().hex;job.lease_token=token;job.lease_until=now()+timedelta(minutes=3)
@@ -327,16 +328,24 @@ class GamePersonDiscovery:
         topic = snapshot_topic('imdb', JOB)
         waiter = TopicWaiter(topic)
         idle_timeout = 30 if index == 0 else 300
+        drained = 0
         while True:
             waiter.clear()
             try:
                 if await self.tick():
+                    drained += 1
                     if index == 0 and WORKERS > 1:
                         wake(topic)
-                    await asyncio.sleep(0)
+                    if drained >= 8:
+                        drained = 0
+                        await asyncio.sleep(0.5)
+                    else:
+                        await asyncio.sleep(0.05)
                     continue
+                drained = 0
             except asyncio.CancelledError:raise
             except Exception:
+                drained = 0
                 await asyncio.sleep(30)
                 continue
             await waiter.wait(idle_timeout)

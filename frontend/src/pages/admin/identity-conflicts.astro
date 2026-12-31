@@ -1,0 +1,89 @@
+---
+import TrackerSettings from '../../layouts/TrackerSettings.astro';
+import { api } from '../../lib/api';
+import type { IdentityConflict } from '../../lib/api';
+
+const { token, user } = Astro.locals;
+if (!user?.is_admin) return Astro.redirect('/');
+Astro.response.headers.set('Cache-Control', 'no-store');
+let conflicts: IdentityConflict[] = [];
+try { conflicts = (await api.admin.getIdentityConflicts(token!)).conflicts; } catch { /* Recheck remains available. */ }
+---
+<TrackerSettings title="Identity conflicts">
+  <div id="identity-conflicts" data-initial={JSON.stringify({ conflicts })}>
+    <div class="conflict-toolbar">
+      <p>Held relinks stay unchanged until their identities and histories are reviewed.</p>
+      <button type="button" class="conflict-button" data-refresh>Refresh</button>
+    </div>
+    <p class="conflict-feedback" data-feedback role="status" aria-live="polite"></p>
+    <div class="conflict-list" data-list>
+      {conflicts.length === 0 && <p class="conflict-empty">No held identity conflicts.</p>}
+      {conflicts.map(conflict => <article class="conflict-card" data-conflict={conflict.id}>
+        <header><div><h3>{conflict.duplicate.title || `Media ${conflict.duplicate.id}`} <span aria-hidden="true">→</span> {conflict.canonical.title || `Media ${conflict.canonical.id}`}</h3><p>Review {conflict.id} · {conflict.status}</p></div><span class="conflict-state">{conflict.status}</span></header>
+        <ul class="conflict-reasons">{conflict.reasons.map(reason => <li>{reason}</li>)}</ul>
+        <div class="conflict-actions"><button type="button" class="conflict-button" data-action="evaluate">Evaluate</button><button type="button" class="conflict-button" data-action="apply">Apply safe relink</button><button type="button" class="conflict-button quiet" data-action="dismiss">Dismiss</button></div>
+        <pre data-result hidden></pre>
+      </article>)}
+    </div>
+  </div>
+</TrackerSettings>
+
+<script>
+  type ConflictPayload = { conflicts: Array<{ id: number; duplicate: { title: string | null; id: number }; canonical: { title: string | null; id: number }; status: string; reasons: string[] }> };
+  const root = document.querySelector<HTMLElement>('#identity-conflicts');
+  if (root) {
+    const list = root.querySelector<HTMLElement>('[data-list]')!;
+    const feedback = root.querySelector<HTMLElement>('[data-feedback]')!;
+    const escapeHtml = (value: string) => value.replace(/[&<>'"]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[character]!));
+    const render = (payload: ConflictPayload) => {
+      list.innerHTML = payload.conflicts.length ? payload.conflicts.map(item => `<article class="conflict-card" data-conflict="${item.id}"><header><div><h3>${escapeHtml(item.duplicate.title || `Media ${item.duplicate.id}`)} <span aria-hidden="true">→</span> ${escapeHtml(item.canonical.title || `Media ${item.canonical.id}`)}</h3><p>Review ${item.id} · ${escapeHtml(item.status)}</p></div><span class="conflict-state">${escapeHtml(item.status)}</span></header><ul class="conflict-reasons">${item.reasons.map(reason => `<li>${escapeHtml(reason)}</li>`).join('')}</ul><div class="conflict-actions"><button type="button" class="conflict-button" data-action="evaluate">Evaluate</button><button type="button" class="conflict-button" data-action="apply">Apply safe relink</button><button type="button" class="conflict-button quiet" data-action="dismiss">Dismiss</button></div><pre data-result hidden></pre></article>`).join('') : '<p class="conflict-empty">No held identity conflicts.</p>';
+    };
+    const refresh = async () => {
+      const response = await fetch('/api/proxy/admin/identity-conflicts', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (!response.ok) throw new Error('Identity conflicts could not be loaded');
+      render(await response.json());
+    };
+    root.querySelector('[data-refresh]')?.addEventListener('click', async () => { try { await refresh(); feedback.textContent = 'Conflict list refreshed.'; } catch (error) { feedback.textContent = (error as Error).message; } });
+    root.addEventListener('click', async event => {
+      const button = (event.target as Element).closest<HTMLButtonElement>('[data-action]');
+      if (!button) return;
+      const card = button.closest<HTMLElement>('[data-conflict]');
+      if (!card) return;
+      const id = card.dataset.conflict;
+      button.disabled = true;
+      try {
+        const action = button.dataset.action;
+        const response = await fetch(`/api/proxy/admin/identity-conflicts/${id}/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(action === 'dismiss' ? { note: 'Dismissed from admin review' } : {}) });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail?.message || result.detail || 'Identity conflict action failed');
+        const output = card.querySelector<HTMLElement>('[data-result]')!;
+        output.hidden = false;
+        output.textContent = JSON.stringify(result, null, 2);
+        feedback.textContent = action === 'apply' ? 'Relink applied.' : action === 'dismiss' ? 'Conflict dismissed.' : 'Evaluation complete.';
+        if (action !== 'evaluate') await refresh();
+      } catch (error) { feedback.textContent = (error as Error).message; } finally { button.disabled = false; }
+    });
+  }
+</script>
+
+<style>
+  #identity-conflicts { max-width: 960px; font-size: 14px; }
+  .conflict-toolbar { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin-bottom:1.5rem; }
+  .conflict-toolbar p, .conflict-card header p { color:var(--text-muted, #9aadc0); }
+  .conflict-button { border:0; background:var(--bg-secondary, #192b3e); color:var(--text-primary, #edf5ff); border-radius:8px; padding:9px 14px; cursor:pointer; font-weight:600; transition:background 180ms ease, color 180ms ease; }
+  .conflict-button:hover, .conflict-button:focus-visible { background:var(--bg-hover, #263e57); color:var(--blue, #5bb8ff); outline:none; }
+  .conflict-button:disabled { opacity:.5; cursor:wait; }
+  .conflict-button.quiet { color:var(--text-muted, #9aadc0); }
+  .conflict-feedback { min-height:20px; color:#86efac; margin:0 0 1rem; }
+  .conflict-list { display:grid; gap:1rem; }
+  .conflict-card { background:var(--bg-secondary, #192b3e); border-radius:12px; padding:18px; }
+  .conflict-card header { display:flex; justify-content:space-between; gap:1rem; align-items:flex-start; }
+  .conflict-card h3 { margin:0; font-size:1rem; }
+  .conflict-card header p { margin:.4rem 0 0; font-size:.8rem; }
+  .conflict-state { color:#fcd34d; font-size:.72rem; text-transform:uppercase; letter-spacing:.06em; }
+  .conflict-reasons { margin:1rem 0; color:#fcd34d; display:grid; gap:.3rem; padding-left:1.2rem; }
+  .conflict-actions { display:flex; flex-wrap:wrap; gap:.6rem; }
+  .conflict-card pre { margin:1rem 0 0; white-space:pre-wrap; color:var(--text-muted, #9aadc0); font-size:.75rem; }
+  .conflict-empty { color:var(--text-muted, #9aadc0); }
+  @media (max-width:700px) { .conflict-toolbar, .conflict-card header { flex-direction:column; align-items:flex-start; } }
+</style>

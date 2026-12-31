@@ -128,7 +128,7 @@ function setup(){
     const revision=generation;
     const dataRevision=summaryRevision;
     const pending:Promise<Panel>=(async()=>{
-      const saved=owner?returnViews.get(returnViewKey(new URL(url))):undefined;
+      const saved=returnViews.get(returnViewKey(new URL(url)));
       const savedDoc=saved?new DOMParser().parseFromString(saved.html,'text/html'):undefined;
       const savedContent=savedDoc?.querySelector('#content');
       const savedTabs=savedContent?.querySelector<HTMLElement>('.profile-tabs');
@@ -426,10 +426,11 @@ function setup(){
       if(!detail.saved)return;
     }else if(panel.kind.startsWith('stats')){
       const stats=copy.querySelector<HTMLElement>('[data-integrated-statistics]');
+      const statsStatus=stats?.dataset.statsStatus || (stats?.dataset.initial ? JSON.parse(stats.dataset.initial).status : '');
       if(!stats||stats.querySelector('.overview-results')?.hasAttribute('hidden')||
         Number(new URL(panel.root.dataset.profileUrl||panel.url).searchParams.get('page')||1)!==1||
         stats.dataset.section!=='overview'||stats.dataset.media!=='all'||
-        JSON.parse(stats.dataset.initial||'{}').status!=='ready')return;
+        statsStatus!=='ready')return;
     }else if(!panel.summary||panel.kind==='social'&&panel.root.querySelector('[data-social-panel="search"]:not([hidden])'))return;
     copy.querySelectorAll('.virtual-list-error,[data-profile-switch-error]').forEach(error=>error.remove());
     copy.querySelectorAll('dialog[open]').forEach(dialog=>dialog.removeAttribute('open'));
@@ -461,10 +462,16 @@ function setup(){
     if(active.startsWith('stats')||active==='social')return;
     const links=[...nav.querySelectorAll<HTMLAnchorElement>('a[href]')].map(target);
     const missing=links.filter(next=>next&&next.key!=='social'&&!attempted.has(next.key)&&!panels.get(next.key)?.ready&&next.key!==active);
-    const lighter=missing.filter(next=>next&&!next.key.startsWith('stats'));
-    const candidates=lighter.length?lighter:missing;
-    const cached=candidates.find(next=>next&&(panels.has(next.key)||savedPanels?.get(returnViewKey(new URL(next.url)))||owner&&returnViews.get(returnViewKey(new URL(next.url)))));
-    const next=cached||(predictionAllowed()?candidates[0]:undefined);
+    // Keep heavy tabs (stats with Chart.js, favorites with 30+ posters) on
+    // hover/click intent rather than downloading them speculatively on boot.
+    const lighter=missing.filter(next=>next&&!next.key.startsWith('stats')&&next.key!=='favorites');
+    const cached=lighter.find(next=>next&&(panels.has(next.key)||savedPanels?.get(returnViewKey(new URL(next.url)))||owner&&returnViews.get(returnViewKey(new URL(next.url)))));
+    // On mobile / touch devices, avoid eagerly fetching unvisited sibling tabs
+    // (which downloads hidden list JSON + dozens of offscreen covers); only
+    // re-prepare already-cached panels. Desktop still warms lighter tabs and
+    // preserves 180ms hover-intent prefetch on every tab link.
+    const desktopHover=matchMedia('(hover: hover) and (pointer: fine)').matches;
+    const next=cached||(desktopHover&&predictionAllowed()?lighter[0]:undefined);
     if(!next){savedPanels?.flush();return;}
     attempted.add(next.key);warming=true;
     const request=new AbortController();
@@ -504,7 +511,7 @@ function setup(){
   },{signal,capture:true});
   bindPredictionIntent(host,signal,link=>{const next=target(link);if(next&&next.key!==wanted)void read(next.key,next.url).catch(()=>{});});
   document.addEventListener('anylist:capture-return-view',event=>{
-    if(!owner||viewer==='anonymous'||editorStore.hasPendingWrites()||shown!==panels.get(active)?.root)return;
+    if(viewer==='anonymous'||editorStore.hasPendingWrites()||shown!==panels.get(active)?.root)return;
     const {source,save}=(event as CustomEvent<CaptureReturnView>).detail;
     const match=profilePanelKey(source);
     if(match?.username!==route.username)return;

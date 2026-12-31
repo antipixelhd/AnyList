@@ -1,4 +1,5 @@
 """Catalogue-keyed game tracking. Visibility preferences are presentation only."""
+import asyncio
 from core.api_roles import reader
 from typing import Annotated, Literal
 
@@ -27,7 +28,8 @@ from schemas_games import (AchievementOut, AchievementPage, ChildPatch, Favorite
 from schemas_game_statistics import GameStatsResponse,GameStatsSection,GameStatsSort
 from core.limiter import limiter
 
-router = APIRouter(prefix='/tracking/games', tags=['games'])
+from core.fast_json import FastJSONRoute
+router = APIRouter(prefix='/tracking/games', tags=['games'], route_class=FastJSONRoute)
 approved_router = APIRouter(dependencies=[Depends(approved_games_viewer)])
 DB = Annotated[AsyncSession, Depends(get_db, scope="function")]
 Reader = Annotated[User, Depends(get_current_user_or_api_key)]
@@ -561,6 +563,20 @@ async def browse_facets(db: DB, viewer: Viewer, response: Response) -> dict:
         raise HTTPException(503, 'Game filters are temporarily unavailable') from None
 
 
+@router.get('/browse/sections')
+@reader
+async def browse_game_sections(db: DB, viewer: Viewer, response: Response, unfiltered: bool = False) -> dict:
+    """Serve all prepared main Games Browse shelves in one read."""
+    from core import game_browse, game_browse_policy
+
+    await catalog_access(db, viewer)
+    response.headers['Cache-Control'] = 'private, no-store'
+    viewer_id = viewer.id if viewer else None
+    approved = games_allowed(viewer)
+    saved = await game_browse_policy.viewer_preferences(db, viewer_id)
+    return await game_browse.prepared_sections(db, viewer_id, approved=approved, saved=saved, unfiltered=unfiltered)
+
+
 @router.get('/browse')
 @reader
 async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, response:Response,
@@ -580,6 +596,7 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
     from core import game_browse
     from core import game_browse_policy
     from core.catalogue_providers import ProviderError
+    from core.local_authority import is_local
     await catalog_access(db, viewer)
     response.headers['Cache-Control'] = 'private, no-store'
     viewer_id = viewer.id if viewer else None
@@ -589,14 +606,10 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
     policy = game_browse_policy.policy(saved, upcoming=status=='upcoming',
         released=status=='released' or status is None and (timeline or category=='newest'),
         unfiltered=unfiltered)
-    # Authentication/catalog policy reads must not occupy a pooled connection
-    # while a cold public ranking is waiting on providers.
-    await db.close()
     service = game_browse.GameBrowse()
     try:
         options = {}
         if preview:
-            from core.local_authority import is_local
             from core.game_local_browse import browse_preview, local_facets
             if (not is_local('igdb') or len(q.strip()) < 2 or timeline or cursor
                     or min_metacritic or min_igdb_score or unfiltered):
@@ -607,6 +620,58 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
             if facet is None:
                 return {'results': []}
             options['facet'] = facet
+        can_use_prepared = (
+            not preview and not q and not genres and not platforms and not start and not end
+            and not (unfiltered and category == 'newest')
+            and (not timeline or category == 'newest') and not status and not min_metacritic and not min_igdb_score
+        )
+        if cursor and is_local('igdb'):
+            from core.browse_deep_paging import is_deep_cursor
+            if is_deep_cursor(cursor, 'gk'):
+                query = await game_browse.filters(service.sources, category=category,genres=genres,platforms=platforms,
+                    start=start,end=end,q=q,min_metacritic=min_metacritic,min_igdb_score=min_igdb_score,timeline=timeline,
+                    hide_erotic_games=hide_erotic,status=status,today=today,policy=policy,**options)
+                from core.game_local_browse import local_keyset_browse
+                deep_page = await local_keyset_browse(db, query, limit=limit, cursor=cursor)
+                return await game_browse.project(
+                    db, viewer_id if approved else None, deep_page,
+                    check_local_visibility=True, hide_erotic_games=hide_erotic,
+                )
+        if can_use_prepared:
+            query = await game_browse.filters(service.sources, category=category,genres=genres,platforms=platforms,
+                start=start,end=end,q=q,min_metacritic=min_metacritic,min_igdb_score=min_igdb_score,timeline=timeline,
+                hide_erotic_games=hide_erotic,status=status,today=today,policy=policy,**options)
+            prepared = await game_browse.prepared_page(db, query, limit=limit, cursor=cursor)
+            if prepared is not None and (prepared['rows'] or cursor is not None):
+                ext_task = None
+                if prepared.get('prepare_more') or (not prepared['has_more'] and prepared.get('can_extend')):
+                    from core.game_browse_preparer import schedule_extension
+                    ext_task = schedule_extension(
+                        category,
+                        prepared.get('prepared_count', 0),
+                        pages_prepared=prepared.get('prepared_pages'),
+                        exhausted=bool(prepared.get('prepared_exhausted')),
+                    )
+                if not prepared['has_more'] and prepared.get('can_extend') and ext_task is not None:
+                    await db.close()
+                    try:
+                        await asyncio.wait_for(asyncio.shield(ext_task), timeout=10.0)
+                    except (asyncio.TimeoutError, Exception):
+                        pass
+                    extended = await game_browse.prepared_page(db, query, limit=limit, cursor=cursor)
+                    if extended is not None and (extended['rows'] or cursor is not None):
+                        prepared = extended
+                result = await game_browse.project(
+                    db, viewer_id if approved else None, prepared,
+                    check_local_visibility=is_local('igdb'), hide_erotic_games=hide_erotic,
+                )
+                if approved and cursor is None:
+                    from core.game_background import observe_browse
+                    background.add_task(observe_browse,db.bind,viewer_id,category,result['results'])
+                return result
+        # Authentication/catalog policy reads must not occupy a pooled connection
+        # while a cold public ranking is waiting on providers.
+        await db.close()
         query = await game_browse.filters(service.sources, category=category,genres=genres,platforms=platforms,
             start=start,end=end,q=q,min_metacritic=min_metacritic,min_igdb_score=min_igdb_score,timeline=timeline,
             hide_erotic_games=hide_erotic,status=status,today=today,policy=policy,**options)
@@ -616,6 +681,8 @@ async def browse_games(db: DB, viewer: Viewer, background:BackgroundTasks, respo
         page = await service.page(query,limit=limit,cursor=cursor,
             wait_seconds=.15 if min_metacritic else None)
         result=await game_browse.project(db,viewer_id if approved else None,page)
+        if page.get('cursor'):
+            background.add_task(game_browse.warm_continuation, query, page['cursor'])
         if approved and cursor is None and not q and not genres and not platforms and not start and not end and not timeline and not status:
             from core.game_background import observe_browse
             background.add_task(observe_browse,db.bind,viewer_id,category,result['results'])
@@ -866,6 +933,23 @@ async def user_list(username: str, db: DB, viewer: Viewer, response: Response, b
     rows = {r.subject.catalogue_id: r for r in await tracking.states(db, user.id, ids, owner=owner)}
     return GameListOut(**summary, results=[rows[i] for i in ids if i in rows],
         profile=GameListProfile.model_validate(await profile_header(db, user, owner, viewer)))
+
+
+@approved_router.get('/users/{username}/compare')
+@reader
+async def compare_games(username: str, db: DB, viewer: Annotated[User, Depends(approved_games_viewer)], response: Response,
+                        background_tasks: BackgroundTasks, show_all: bool = False,
+                        sort: Literal['target', 'viewer'] = 'target', status: str | None = None,
+                        q: str = '', genre: str = '', year: str | None = None,
+                        favorites: bool = False):
+    """Return compact score rows for an inline profile comparison."""
+    from core import game_profile_window
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    return await game_profile_window.compare_games_fast(
+        db, username, viewer, show_all=show_all, sort=sort, status=status,
+        q=q, genre=genre, year=year, favorites=favorites,
+    )
 
 
 @approved_router.get('/users/{username}/favorites')

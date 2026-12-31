@@ -200,7 +200,15 @@ async def credits_stats(db: AsyncSession, user_id: int, date_filters: list) -> d
     if not weight:
         return empty
 
-    credits = (await db.execute(select(TitleCredits))).scalars().all()
+    from sqlalchemy import tuple_
+    keys = list(weight.keys())
+    credits = (
+        await db.execute(
+            select(TitleCredits).where(
+                tuple_(TitleCredits.media_type, TitleCredits.tmdb_id).in_(keys)
+            )
+        )
+    ).scalars().all()
     by_key = {(c.media_type, c.tmdb_id): c for c in credits}
 
     buckets = {"actors": {}, "directors": {}, "writers": {}, "studios": {}, "networks": {}}

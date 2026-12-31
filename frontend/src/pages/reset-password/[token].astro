@@ -1,10 +1,11 @@
 ---
 import Base from "../../layouts/Base.astro";
-import { api } from "../../lib/api";
+import { api, forwardedClientIp } from "../../lib/api";
 
 const { token } = Astro.params as { token: string };
 
 let error = "";
+const clientIp = forwardedClientIp(Astro.request.headers, Astro.clientAddress);
 
 if (Astro.request.method === "POST") {
   try {
@@ -17,7 +18,7 @@ if (Astro.request.method === "POST") {
     } else if (newPassword.length < 8) {
       error = "Password must be at least 8 characters.";
     } else {
-      await api.auth.resetPassword(token, newPassword);
+      await api.auth.resetPassword(token, newPassword, clientIp);
       return Astro.redirect("/login?password_reset=true");
     }
   } catch (e: unknown) {

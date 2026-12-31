@@ -3,7 +3,7 @@ import asyncio
 from collections import defaultdict
 from datetime import datetime
 
-import httpx
+from core.url_validator import service_async_client
 from sqlalchemy import select
 
 from core import jellyfin, plex, catalog_import
@@ -15,7 +15,7 @@ _locks = defaultdict(asyncio.Lock)
 
 
 async def request(conn, method, path, *, params=None, body=None, legacy=None):
-    async with httpx.AsyncClient(timeout=20, verify=default_verification(),
+    async with service_async_client(timeout=20, verify=default_verification(),
                                  headers=jellyfin._auth_headers(conn.token)) as client:
         response = await client.request(method, f"{conn.url.rstrip('/')}/{path}", params=params, json=body)
         if legacy and response.status_code in (404, 405):
@@ -232,7 +232,7 @@ async def push_progress(conn, media, record):
         if not item:
             raise ValueError("Missing Plex item")
         sid = item["ratingKey"]
-        async with httpx.AsyncClient(timeout=15, verify=default_verification()) as client:
+        async with service_async_client(timeout=15, verify=default_verification()) as client:
             response = await client.get(f"{conn.url.rstrip('/')}/:/progress",
                 headers={"X-Plex-Token": conn.token}, params={"key": sid, "time": ms,
                 "identifier": "com.plexapp.plugins.library", "state": "stopped"})

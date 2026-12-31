@@ -18,6 +18,44 @@ from test_contributor_evidence import FILTERS, film
 
 @unittest.skipUnless(fixture.URL, 'Requires explicit disposable PostgreSQL')
 class EvidenceDatabaseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_indexed_intent_reaches_numbered_titles_and_close_literal_names(self):
+        from core.quick_local import title_candidates
+        from core.local_contributor_search import indexed_names
+        from core.contributor_search import ranked_results, screen_groups
+        from models.catalogue import CatalogueIdentity
+
+        def setup(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                importlib.import_module('migrations.versions.mt144_quick_title_prefixes').upgrade()
+
+        async with self.engine.begin() as conn:
+            await conn.run_sync(setup)
+        async with self.Session() as db:
+            movie_id = await db.scalar(select(CatalogueEntity.id).where(CatalogueEntity.kind == 'movie'))
+            game = CatalogueEntity(kind='game', name='The Witcher IV')
+            db.add(game)
+            await db.flush()
+            db.add(CatalogueIdentity(entity_id=game.id, namespace='igdb.game', external_id='910001', source='igdb'))
+            for index, name in enumerate(('Robert Patterson', 'Robert Pattinson', 'Robert Patrick')):
+                person = CatalogueEntity(kind='person', name=name)
+                db.add(person)
+                await db.flush()
+                db.add(CatalogueIdentity(entity_id=person.id, namespace='tmdb.person',
+                                         external_id=str(910002 + index), source='tmdb'))
+                db.add(CatalogueCredit(work_id=movie_id, contributor_id=person.id, provider='tmdb',
+                                       source_key=f'intent-{index}', role='actor', role_label='Actor'))
+            await db.flush()
+            games = await title_candidates(db, 'Witcher 4', ('game',))
+            self.assertEqual([row.name for row in games], ['The Witcher IV'])
+            for term in ('Robert Patterson', 'Robert Pattison'):
+                rows = await indexed_names(db, term, 'all', 'movies_series', preview=True)
+                cards = ranked_results(screen_groups(rows, 'all'), term, people=True)['people']
+                names = [row['name'] for row in cards]
+                self.assertIn('Robert Pattinson', names)
+                self.assertNotIn('Robert Patrick', names)
+                if term == 'Robert Patterson':
+                    self.assertEqual(names[0], term)
+
     async def test_search_uses_tmdb_shortlist_when_local_credits_are_nonprincipal(self):
         from core import catalogue, contributor_search as search
         from core.catalogue_normalize import normalize_tmdb

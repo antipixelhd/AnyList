@@ -1,0 +1,10 @@
+﻿# /etc/systemd/system/anylist-mirror-tvmaze-pilot.timer
+[Unit]
+Description=Hourly TVmaze pilot with overlapping day feed
+[Timer]
+OnCalendar=*-*-* *:23:00
+RandomizedDelaySec=60
+Persistent=true
+[Install]
+WantedBy=timers.target
+

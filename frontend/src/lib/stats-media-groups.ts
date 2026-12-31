@@ -1,5 +1,5 @@
 import type { MediaGroup, Overview } from './stats-overview-data';
-import { displayNumber } from './stats-overview-data';
+import { displayNumber, statsCardSignature } from './stats-overview-data';
 import { genreSort, genreTime } from './stats-genres-data';
 import type { createStatisticsArtwork } from './stats-artwork';
 import { setPanelUrl } from './profile-panel';
@@ -24,8 +24,8 @@ export function mountMediaGroups<T extends MediaGroup>(root: HTMLElement, option
   let overview: Overview | null = null;
   const updateCards = createStatsCardMotion(grid, reduced, events.signal, settleScroll);
   const query = <T extends HTMLElement = HTMLElement>(card: HTMLElement, selector: string) => card.querySelector<T>(selector)!;
-  function updateCard(card: HTMLElement, row: T) {
-    card.dataset[`${prefix}Key`] = row.key; card.dataset[`${prefix}Signature`] = JSON.stringify(row); card.setAttribute('aria-label', row.label);
+  function updateCard(card: HTMLElement, row: T, sig: string) {
+    card.dataset[`${prefix}Key`] = row.key; card.dataset[`${prefix}Signature`] = sig; card.setAttribute('aria-label', row.label);
     query(card, `[data-${prefix}-link]`).textContent = row.label;
     query(card, `[data-${prefix}-count]`).textContent = displayNumber(row.titles);
     query(card, `[data-${prefix}-score]`).textContent = displayNumber(row.mean_score, 2);
@@ -53,7 +53,8 @@ export function mountMediaGroups<T extends MediaGroup>(root: HTMLElement, option
     const rows = next ? options.rows(next) : [];
     const cards = rows.map((row, index) => {
       const card = existing.get(row.key) ?? cardTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
-      if (card.dataset[`${prefix}Signature`] !== JSON.stringify(row)) updateCard(card, row);
+      const sig = statsCardSignature(row);
+      if (card.dataset[`${prefix}Signature`] !== sig) updateCard(card, row, sig);
       const posters = query(card, '[data-genre-track]').children;
       row.top_titles.forEach((title, i) => setArtwork(posters[i] as HTMLElement, title.poster, title.title));
       const link = query<HTMLAnchorElement>(card, `[data-${prefix}-link]`); link.href = options.href(row, next!);

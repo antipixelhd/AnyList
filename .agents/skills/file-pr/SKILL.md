@@ -5,6 +5,12 @@ description: File a concise pull request. Use when the user asks to file, open, 
 
 # File PR
 
+Before any commit or push, confirm the current branch and compare changed paths
+with the task scope. An explicit no-commit or no-push request remains in force
+even when the repository normally pushes completed work. Never push `main`
+unless the user explicitly requested production work. Report the branch, head
+SHA, target, and authorization state in the handoff.
+
 Before filing, check whether a PR for this branch already exists. Review the
 diff locally against the base branch (usually `origin/main`) to make sure its
 contents match the goal.

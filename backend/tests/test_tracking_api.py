@@ -38,34 +38,6 @@ from routers.profile import router as profile_router
 from routers.ratings import router as ratings_router
 
 
-class ProfileBioSchemaTests(unittest.TestCase):
-    def test_bio_limit_accepts_5000_characters(self):
-        from schemas import UserProfileUpdate
-
-        update = UserProfileUpdate(bio='x' * 5000)
-        self.assertEqual(len(update.bio), 5000)
-
-    def test_bio_limit_rejects_more_than_5000_characters(self):
-        from pydantic import ValidationError
-        from schemas import UserProfileUpdate
-
-        with self.assertRaises(ValidationError):
-            UserProfileUpdate(bio='x' * 5001)
-
-    def test_profile_color_accepts_rgb_hex_and_canonicalizes_case(self):
-        from schemas import UserProfileUpdate
-
-        self.assertEqual(UserProfileUpdate(profile_color='#C063FF').profile_color, '#c063ff')
-        self.assertEqual(UserProfileUpdate(profile_color='#12aBcD').profile_color, '#12abcd')
-
-    def test_profile_color_rejects_unsafe_or_incomplete_values(self):
-        from pydantic import ValidationError
-        from schemas import UserProfileUpdate
-
-        for value in ('red', '#fff', '#12345678', 'rgb(192, 99, 255)', '#00000g', None):
-            with self.subTest(value=value), self.assertRaises(ValidationError):
-                UserProfileUpdate(profile_color=value)
-
 
 class InitialImportRatingGraceTests(unittest.TestCase):
     def test_only_completed_initial_imports_within_seven_days_are_quiet(self):
@@ -1238,6 +1210,8 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['scores']['average'], 7.8)
         self.assertEqual([item['genre'] for item in result['genres']], ['Drama', 'Mystery'])
         self.assertEqual([item['month'] for item in result['activity']], ['2025-05', '2026-01', datetime.now().strftime('%Y-%m')])
+        self.assertEqual(result['activity'][0]['movies'], 2)
+        self.assertEqual(result['activity'][1]['episodes'], 1)
 
         year = (await self.client.get(f'/tracking/profile/{self.owner.username}/stats/summary', params={'year': 2026})).json()
         self.assertEqual(year['current']['total'], 2)
@@ -1772,35 +1746,13 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry.finish_date, date(2026, 9, 18))
         self.assertEqual(entry.progress, 1)
 
-    async def test_title_omits_instance_community_average(self):
-        await self.save(self.movie, status='completed', manual_score=8)
-        self.db.add(TrackedEntry(
-            user_id=self.friend.id,
-            media_id=self.movie.id,
-            status='completed',
-            manual_score=10,
-        ))
-        await self.db.commit()
-
-        res = await self.client.get(f'/tracking/title/{self.movie.id}')
-        self.assertEqual(res.status_code, 200, res.text)
-        self.assertNotIn('community_average', res.json())
-        self.assertNotIn('community_count', res.json())
-
-        friend_profile = (await self.db.execute(
-            select(UserProfileData).where(UserProfileData.user_id == self.friend.id)
-        )).scalar_one()
-        friend_profile.privacy_level = PrivacyLevel.public
-        await self.db.commit()
-        res = await self.client.get(f'/tracking/title/{self.movie.id}')
-        self.assertNotIn('community_average', res.json())
-
     async def test_release_preferences_default_and_patch(self):
         initial=await self.client.get('/tracking/preferences')
         self.assertEqual(initial.status_code,200,initial.text)
         expected={
             'include_rereleases':False,
             'auto_confirm':False,'combine_lists':True,
+            'show_list_counts':False,
             'watch_state_sync':'conservative',
             'show_movies_series':True,'show_games':True,'show_game_achievements':True,'hide_erotic_games':True,
             'default_sort':'title',

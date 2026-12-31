@@ -10,3 +10,4 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+LimitNOFILE=8192

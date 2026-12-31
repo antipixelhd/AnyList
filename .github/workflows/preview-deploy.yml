@@ -5,6 +5,7 @@ on:
     paths:
       - 'backend/**'
       - 'frontend/**'
+      - 'read-sidecar/**'
       - 'ops/production/**'
       - 'ops/preview/**'
       - 'ops/cloud/**'
@@ -16,6 +17,7 @@ on:
       - '.dockerignore'
       - '.github/workflows/preview-deploy.yml'
       - '.github/workflows/preview-remote.yml'
+      - 'tailscale-version.txt'
 permissions:
   contents: read
   id-token: write

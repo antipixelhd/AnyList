@@ -6,6 +6,7 @@ on:
     paths:
       - 'backend/**'
       - 'frontend/**'
+      - 'read-sidecar/**'
       - 'ops/production/**'
       - 'scripts/**'
       - 'Dockerfile*'
@@ -16,14 +17,49 @@ on:
       - '.github/workflows/docker.yml'
   workflow_dispatch:
 
-concurrency:
-  group: anylist-production
-  cancel-in-progress: false
-
 jobs:
+  check-latest:
+    name: Check latest main commit
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.latest.outputs.should_build }}
+    steps:
+      - name: Verify commit is still HEAD of main
+        id: latest
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          latest_sha=$(gh api "repos/${REPO}/commits/main" --jq '.sha' 2>/dev/null || true)
+          if [[ ! "$latest_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Could not resolve latest main SHA; failing open and continuing build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$latest_sha" == "$TARGET_SHA" ]]; then
+            echo "Commit ${TARGET_SHA:0:12} is latest on main."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping superseded commit ${TARGET_SHA:0:12} (main is now at ${latest_sha:0:12})."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build ${{ matrix.arch }} image
-    if: github.ref == 'refs/heads/main'
+    needs: check-latest
+    if: github.ref == 'refs/heads/main' && needs.check-latest.outputs.should_build == 'true'
+    concurrency:
+      group: anylist-production-build-${{ matrix.arch }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -40,22 +76,22 @@ jobs:
       packages: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Compute Alembic heads
         id: migrations
         shell: bash
         run: echo "heads=$(python3 backend/check_migrations.py --print-heads)" >> "$GITHUB_OUTPUT"
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push by digest
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           platforms: ${{ matrix.platform }}
@@ -68,7 +104,7 @@ jobs:
       - name: Record digest
         run: echo "${{ steps.build.outputs.digest }}" > digest-${{ matrix.arch }}
       - name: Upload digest
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: digest-${{ matrix.arch }}
           path: digest-${{ matrix.arch }}
@@ -78,20 +114,21 @@ jobs:
   merge:
     name: Merge multi-arch manifest
     needs: build
+    concurrency:
+      group: anylist-production-merge
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     permissions:
       packages: write
     steps:
       - name: Download digests
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: digest-*
           path: digests
           merge-multiple: true
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -109,6 +146,9 @@ jobs:
   deploy:
     name: Update VPS with automatic rollback
     needs: merge
+    concurrency:
+      group: anylist-production-deploy
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -129,8 +169,15 @@ jobs:
       - name: Notify ntfy
         env:
           SHA: ${{ github.sha }}
+          NTFY_URL: ${{ secrets.ANYLIST_NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.ANYLIST_NTFY_TOKEN }}
         run: |
+          [ -n "$NTFY_URL" ] || exit 0
+          case "$NTFY_URL" in https://*) ;; *) exit 0 ;; esac
+          auth=()
+          [ -n "$NTFY_TOKEN" ] && auth=(-H "Authorization: Bearer $NTFY_TOKEN")
           curl --fail --silent --show-error --max-time 10 --retry 2 \
+            "${auth[@]}" \
             -H 'Title: AnyList deployment failed' -H 'Tags: warning' -H 'Priority: high' \
             --data-binary "Production AnyList image build ${SHA:0:12} failed. The VPS deployment was not started." \
-            https://ntfy.sh/anylist-deployment-1111 >/dev/null
+            "$NTFY_URL" >/dev/null

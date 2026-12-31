@@ -7,10 +7,16 @@ import { api } from "../lib/api";
 import type { TotpBackupCode } from "../lib/api";
 
 const { token } = Astro.locals;
-const me = await api.auth.me(token!);
-const security = await api.auth.accountSecurity(token!);
-let backupCodes: TotpBackupCode[] = [];
-if (me.totp_enabled) {
+const knownUser = Astro.locals.user;
+const [me, security, earlyBackupCodes] = await Promise.all([
+  knownUser ? Promise.resolve(knownUser) : api.auth.me(token!),
+  api.auth.accountSecurity(token!),
+  knownUser?.totp_enabled
+    ? api.auth.totp2faBackupCodes(token!).then(res => res.codes).catch(() => [] as TotpBackupCode[])
+    : Promise.resolve(null),
+]);
+let backupCodes: TotpBackupCode[] = earlyBackupCodes ?? [];
+if (me.totp_enabled && earlyBackupCodes === null) {
   try {
     const res = await api.auth.totp2faBackupCodes(token!);
     backupCodes = res.codes;
@@ -720,7 +726,6 @@ if (me.totp_enabled) {
 </script>
 
 <script>
-  import QRCode from 'qrcode';
   import { escapeHtml as esc, showMessage, errorMessage } from '../lib/settings-feedback';
 
   const appData = document.getElementById('app-data') as HTMLElement | null;
@@ -772,6 +777,7 @@ if (me.totp_enabled) {
         if (secretDisplay) secretDisplay.textContent = data.secret;
 
         if (qrCanvas) {
+          const { default: QRCode } = await import('qrcode');
           await QRCode.toCanvas(qrCanvas, data.provisioning_uri, {
             width: 160,
             margin: 1,

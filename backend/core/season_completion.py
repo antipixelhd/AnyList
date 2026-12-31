@@ -543,7 +543,7 @@ async def clear_unavailable_jobs(factory, limit):
         return len(pairs)
 
 
-async def run_batch(factory, limit=20):
+async def run_batch(factory, limit=5):
     # Reserve a full reconciliation turn even under a large unhydrated backlog.
     count = await clear_unavailable_jobs(factory, max(0, limit-1))
     failed = []
@@ -566,6 +566,8 @@ async def run_batch(factory, limit=20):
                 log.exception('Season reconciliation receipt retained for retry')
                 continue
             count += 1
+        # Yield cleanly between reconciliations so bulk backlogs never starve foreground requests.
+        await asyncio.sleep(0.05)
     return count
 
 

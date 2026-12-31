@@ -94,10 +94,10 @@ test('only same-origin title and contributor pages can be predicted',()=>{
   for(const path of ['/logout','/discover-title?id=7','/title/0','/title/1#gallery','https://other.test/title/1'])assert.equal(predictivePage(new URL(path,origin),origin),false);
 });
 
-test('pagination predicts at 70% and appends within 500px of the end',()=>{
-  assert.deepEqual(paginationPosition({top:-1399,height:3000,bottom:1601},1000),{predict:false,append:false});
-  assert.deepEqual(paginationPosition({top:-1400,height:3000,bottom:1600},1000),{predict:true,append:false});
-  assert.deepEqual(paginationPosition({top:-1500,height:3000,bottom:1500},1000),{predict:true,append:true});
+test('pagination predicts at 45% and appends within 1200px of the end',()=>{
+  assert.deepEqual(paginationPosition({top:-899,height:3000,bottom:2201},1000),{predict:false,append:false});
+  assert.deepEqual(paginationPosition({top:-900,height:3000,bottom:2201},1000),{predict:true,append:false});
+  assert.deepEqual(paginationPosition({top:-1000,height:3000,bottom:2200},1000),{predict:true,append:true});
 });
 
 test('approved Games tab manifests require an explicit restricted-tab caller',()=>{

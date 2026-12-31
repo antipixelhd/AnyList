@@ -35,7 +35,9 @@ from models.show import Show as ShowModel
 from models.users import User, UserSettings
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+from core.api_roles import reader
+from core.fast_json import FastJSONRoute
+router = APIRouter(route_class=FastJSONRoute)
 
 MOVIE_GENRE_IDS: dict[str, int] = {
     "Action": 28, "Adventure": 12, "Animation": 16, "Comedy": 35,
@@ -82,6 +84,7 @@ async def _sync_trending(
 
 
 @router.get("/trending/movies")
+@reader
 async def trending_movies(
     page: int = Query(1, ge=1),
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -136,6 +139,7 @@ async def trending_movies(
 
 
 @router.get("/trending/shows")
+@reader
 async def trending_shows(
     page: int = Query(1, ge=1),
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -286,6 +290,7 @@ async def public_poster_wall(
 
 
 @router.get("/on-air-today")
+@reader
 async def on_air_today(
     page: int = Query(default=1, ge=1),
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -324,6 +329,7 @@ async def on_air_today(
 
 
 @router.get("/airing-today/collected")
+@reader
 async def airing_today_collected(
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -413,6 +419,7 @@ def recently_added_order(max_added):
 
 
 @router.get("/recently-added")
+@reader
 async def recently_added(
     type: MediaType | None = Query(None),
     limit: int = Query(default=20, le=100),
@@ -468,6 +475,7 @@ _PERSON_PAGE_SIZE = 20
 
 
 @router.get("/person/{person_id}")
+@reader
 async def get_person_details(
     person_id: int,
     page: int = Query(1, ge=1),
@@ -625,6 +633,7 @@ async def get_person_details(
 
 
 @router.get("/collection/{collection_id}")
+@reader
 async def get_collection_details(
     collection_id: int,
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -719,6 +728,7 @@ def _format_studio(data: dict) -> dict:
 
 
 @router.get("/network/{network_id}")
+@reader
 async def get_network_details(
     network_id: int,
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -741,6 +751,7 @@ async def get_network_details(
 
 
 @router.get("/company/{company_id}")
+@reader
 async def get_company_details(
     company_id: int,
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -1106,6 +1117,7 @@ async def _show_library_ids(db: AsyncSession, user_id: int, tmdb_ids: list[int])
 
 
 @router.get("/now-playing")
+@reader
 async def now_playing(
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -1129,6 +1141,7 @@ async def now_playing(
 
 
 @router.get("/trending/trailers")
+@reader
 async def trending_trailers(
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -1173,6 +1186,7 @@ async def trending_trailers(
 
 
 @router.get("/upcoming")
+@reader
 async def upcoming_movies(
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -1196,6 +1210,7 @@ async def upcoming_movies(
 
 
 @router.get("/on-air-this-week")
+@reader
 async def on_air_this_week(
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -1219,6 +1234,7 @@ async def on_air_this_week(
 
 
 @router.get("/hidden-gems")
+@reader
 async def hidden_gems(
     type: MediaType = Query(MediaType.movie),
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -1262,6 +1278,7 @@ async def hidden_gems(
 
 
 @router.get("/top-rated-movies")
+@reader
 async def top_rated_movies(
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -1285,6 +1302,7 @@ async def top_rated_movies(
 
 
 @router.get("/top-rated-shows")
+@reader
 async def top_rated_shows(
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -1308,6 +1326,7 @@ async def top_rated_shows(
 
 
 @router.get("/streaming")
+@reader
 async def streaming(
     provider_id: int,
     type: MediaType = Query(MediaType.movie),

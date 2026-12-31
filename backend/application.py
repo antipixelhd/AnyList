@@ -21,7 +21,12 @@ from core import netflix_sessions, scheduler
 from core.access_log import install as install_access_log_redaction
 from core.api_roles import ApiRole, ReaderRoutes
 from core.config import settings
+from core.fast_json import FastJSONResponse
+from core.http_cache import ConditionalETagMiddleware
 from core.game_work import GameWorkMiddleware
+from core.observability import configure as configure_observability
+from core.observability import install_middleware as install_observability_middleware
+from core.observability import shutdown as shutdown_observability
 from core.limiter import GlobalRateLimitMiddleware, limiter
 from core.read_workers import ReadOnlyApp, ReadWorkerMiddleware, read_workers
 from core.sequence_health import REPAIR_PRIMARY_KEYS
@@ -32,7 +37,10 @@ from models.sync import SyncJob, SyncStatus
 from models.users import User
 from routers import (
     admin,
+    admin_health,
+    admin_pipelines,
     admin_data_health,
+    admin_identity_conflicts,
     auth,
     bingebase,
     calendar,
@@ -159,12 +167,29 @@ async def follow_slot(app, slot, ready=None):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from core.fast_json import CODEC_INFO
+    from db import POOL_OVERFLOW, POOL_SIZE
+
     started = time.monotonic()
     app.state.worker_owner = False
+    loop_name = type(asyncio.get_running_loop()).__module__
+    print(
+        f"ANYLIST_RUNTIME role={app.state.role.value} loop={loop_name} "
+        f"json_loads={CODEC_INFO['json_loads']} compression={CODEC_INFO['compression']} "
+        f"read_workers={settings.api_read_workers} db_pool={POOL_SIZE}+{POOL_OVERFLOW}",
+        flush=True,
+    )
     try:
         slot = os.getenv("ANYLIST_SLOT")
         if app.state.role != ApiRole.PRIMARY:
-            yield
+            from core import read_model_ram
+            inval_task = asyncio.create_task(read_model_ram.listen_loop()) if read_model_ram.enabled() else None
+            try:
+                yield
+            finally:
+                if inval_task is not None:
+                    inval_task.cancel()
+                    await asyncio.gather(inval_task, return_exceptions=True)
         elif slot:
             if slot not in ("blue", "green") or (CONTROL / "active").read_text().strip() not in ("blue", "green"):
                 raise RuntimeError("Invalid production slot configuration")
@@ -183,21 +208,29 @@ async def lifespan(app: FastAPI):
                 print(f"ANYLIST_STARTUP phase=primary_ready seconds={time.monotonic()-started:.3f}", flush=True)
                 yield
     finally:
-        await close_clients()
+        try:
+            await close_clients()
+        finally:
+            shutdown_observability()
 
 
 async def close_clients():
     from core import (
         chronological_discovery,
         game_metadata,
+        mdblist,
         tmdb,
         tracking_episode_loading,
+        tvdb,
     )
 
     await game_metadata.close(engine)
     await tracking_episode_loading.close()
     await chronological_discovery.close()
     await tmdb.close()
+    await tvdb.close()
+    await mdblist.close()
+    await media.close_rpdb_client()
 
     await engine.dispose()
 
@@ -211,16 +244,21 @@ def create_app(*, role: ApiRole | str = ApiRole.PRIMARY) -> FastAPI:
         title="AnyList",
         version=settings.app_version,
         lifespan=lifespan,
+        default_response_class=FastJSONResponse,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
     )
     app.state.role = ApiRole(role)
+    observability = configure_observability()
+    app.state.observability = observability
+    install_observability_middleware(app, observability)
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
     if app.state.role == ApiRole.PRIMARY:
         app.add_middleware(GlobalRateLimitMiddleware)
     app.add_middleware(GameWorkMiddleware)
+    app.add_middleware(ConditionalETagMiddleware)
     if app.state.role == ApiRole.PRIMARY:
         app.add_middleware(ReadWorkerMiddleware)
     else:
@@ -242,14 +280,16 @@ def create_app(*, role: ApiRole | str = ApiRole.PRIMARY) -> FastAPI:
 
     # The backend is internal-only (localhost), but lock CORS to the configured
     # frontend origin as defence-in-depth. The backend uses Bearer token auth only
-    # (no cookies), so allow_credentials is not needed.
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[settings.server_url],
-        allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # (no cookies), so allow_credentials is not needed. Internal read workers sit
+    # behind the primary's middleware and do not need a second CORS wrapper.
+    if app.state.role == ApiRole.PRIMARY:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=[settings.server_url],
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     app.include_router(season_tracking.router)
     app.include_router(catalogue.router)
@@ -277,7 +317,10 @@ def create_app(*, role: ApiRole | str = ApiRole.PRIMARY) -> FastAPI:
     app.include_router(bingebase.router, prefix="/bingebase", tags=["bingebase"])
     app.include_router(comments.router, prefix="/comments", tags=["comments"])
     app.include_router(admin.router, prefix="/admin", tags=["admin"])
+    app.include_router(admin_health.router)
+    app.include_router(admin_pipelines.router)
     app.include_router(admin_data_health.router)
+    app.include_router(admin_identity_conflicts.router)
     app.include_router(export.router, prefix="/export", tags=["export"])
     app.include_router(yamtrack.router, prefix="/yamtrack", tags=["yamtrack"])
     app.include_router(netflix_import.router, prefix="/imports", tags=["imports"])

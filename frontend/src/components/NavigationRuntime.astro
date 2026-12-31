@@ -24,7 +24,11 @@
   import {settleNavigationContent,settleProfileTab,cancelLoadingReveals} from '../lib/loading-reveal';
   import {browseReturnTarget,isReturnViewTrackingWrite,returnViews,returnViewKey,returnViewIdentity,type CaptureReturnView} from '../lib/return-view-cache';
   import {clearProfileSessionCache} from '../lib/profile-session-cache';
+  import {shouldAlignListLanding} from '../lib/navigation-scroll';
+  import {createEtagFetch, type EtagFetchController} from '../lib/etag-fetch';
+  import {installScrollRetention} from '../lib/scroll-retention';
   wirePasswordToggles();
+  installScrollRetention();
 
   type CachedPage = { html: string; bytes: number; storedAt: number; predicted?:boolean; requiresGamesAccess?:boolean };
   type NavigationState = {
@@ -38,6 +42,7 @@
     initialized?: boolean;
     alignListLanding?: boolean;
     originalFetch?: typeof window.fetch;
+    etagFetch?: EtagFetchController;
     prediction?: ReturnType<typeof createPrediction<CachedPage>>;
     predictionNavigation?: {key:string;signal:AbortSignal;generation:number};
     predictionBudget?: number;
@@ -48,6 +53,7 @@
   declare global {
     interface Window {
       __anyListNavigation?: NavigationState;
+      __anyListListLandingNavigation?: boolean;
       anyListToast?: (message: string) => void;
     }
   }
@@ -82,6 +88,7 @@
     detailHints.scope(user);
     if (state.user === user) return;
     clearProfileSessionCache();
+    state.etagFetch?.clear();
     state.user = user;
     clearPages();
   }
@@ -190,7 +197,7 @@
     if(!reusableGamesPage(url)&&(doc.body.hasAttribute('data-games-access')||doc.querySelector('[data-contributor-page][data-media-type="game"]')))return;
     const html = sanitizedHtml(doc, url);
     if (!html) return;
-    const bytes = new Blob([html]).size;
+    const bytes = html.length * 2;
     if (bytes > 2_000_000) return;
     const key = keyFor(url);
     const previous = state.pages.get(key);
@@ -232,15 +239,20 @@
       state.usedCached.delete(key);
       return;
     }
-    const generation = state.generation;
     const contributor = document.querySelector<HTMLElement>('[data-contributor-page]');
+    const cached = state.pages.get(key);
+    if (!contributor && cached && !cached.predicted && Date.now() - cached.storedAt < 15_000) {
+      state.usedCached.delete(key);
+      return;
+    }
+    const generation = state.generation;
     try {
       // A cached article is already visible. Complete a cold refresh in this
       // background request so validation can never downgrade it to a shell.
       const refresh = new URL(url);
       if (contributor) refresh.searchParams.set('complete_contributor','1');
       const response = await (state.originalFetch || window.fetch)(refresh.href, {
-        credentials: 'same-origin', headers: { Accept: 'text/html' },
+        credentials: 'same-origin', priority: 'low', headers: { Accept: 'text/html' },
       });
       if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) return;
       const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
@@ -312,10 +324,11 @@
       try { clearStoredBrowseCache(window.sessionStorage); } catch { /* Storage is optional. */ }
     });
     state.originalFetch = window.fetch.bind(window);
+    state.etagFetch = createEtagFetch(state.originalFetch, currentUser);
     const lifetime=new AbortController();
     state.prediction=createPrediction<CachedPage>(async(href,signal)=>{
       const url=new URL(href),generation=state.generation,user=state.user;
-      const response=await state.originalFetch!(href,{signal:AbortSignal.any([signal,AbortSignal.timeout(6000)]),credentials:'same-origin',cache:'no-store',headers:{Accept:'text/html'}});
+      const response=await state.originalFetch!(href,{signal:AbortSignal.any([signal,AbortSignal.timeout(6000)]),credentials:'same-origin',cache:'no-store',priority:'low',headers:{Accept:'text/html'}});
       if(!response.ok||response.redirected||!response.headers.get('content-type')?.includes('text/html'))throw new Error('Prediction unavailable');
       const html=await response.text(),sources=predictionManifest(html,user,reusableGamesPage(url));
       if(signal.aborted||generation!==state.generation||!sources)throw new Error('Prediction invalidated');
@@ -328,7 +341,7 @@
     },lifetime.signal);
     state.previewPrediction=createPrediction<EditorTitle>(async(path,signal)=>{
       const generation=state.generation,user=state.user;
-      const response=await state.originalFetch!(path,{signal:AbortSignal.any([signal,AbortSignal.timeout(6000)]),cache:'no-store'});
+      const response=await state.originalFetch!(path,{signal:AbortSignal.any([signal,AbortSignal.timeout(6000)]),cache:'no-store',priority:'low'});
       if(!response.ok)throw new Error('Preview unavailable');
       const title=await response.json();
       if(signal.aborted||generation!==state.generation||user!==currentUser())throw new Error('Preview invalidated');
@@ -394,7 +407,7 @@
           return new Response(page.html,{headers:{'Content-Type':'text/html'}});
         }
       }
-      return state.originalFetch!(input,init);
+      return state.etagFetch!.fetch(input,init);
     };
     window.fetch = mutationFetch(navigationFetch, location.href, url => {
       if(url.pathname!=='/api/proxy/tracking/recent-events/seen')clearProfileSessionCache();
@@ -411,6 +424,7 @@
       const form = event.target as HTMLFormElement;
       if (new URL(form.action, location.href).pathname === '/logout') {
         clearProfileSessionCache();
+        state.etagFetch?.clear();
         clearPages();
         returnViews.clear();
         lastBrowseView=undefined;
@@ -418,6 +432,20 @@
     }, true);
 
     document.addEventListener('anylist:contributor-ready', () => remember(new URL(location.href),document));
+    document.addEventListener('anylist:save-return-view', () => {
+      const source = new URL(location.href);
+      const capture: CaptureReturnView = {
+        source,
+        save(url, apply) {
+          try {
+            const html = sanitizedHtml(document, url, apply);
+            if (!html) return;
+            if (returnViews.set(returnViewKey(url), html) && /^\/browse(?:\/games)?\/?$/.test(url.pathname)) lastBrowseView = url.href;
+          } catch (error) { console.debug('Unable to save return view.', error); }
+        },
+      };
+      document.dispatchEvent(new CustomEvent('anylist:capture-return-view', { detail: capture }));
+    });
     document.addEventListener('astro:before-preparation', rawEvent => {
       clearNavigationFeedback?.();
       cancelLoadingReveals();
@@ -440,7 +468,13 @@
       const abort = () => { clear(); finishProgress(); };
       clearNavigationFeedback=clear;
       event.signal.addEventListener('abort',abort,{once:true});
-      state.alignListLanding = event.navigationType !== 'traverse';
+      // List-tab alignment is for a newly pushed visit. Astro owns the saved
+      // position for traversal, while the browser owns hard-reload restore.
+      state.alignListLanding = shouldAlignListLanding(event.navigationType, event.to.pathname !== event.from.pathname, event.to.hash);
+      // The initial document uses the head initializer. Any Astro navigation
+      // is handled by the after-swap path below, so it must not be aligned a
+      // second time on page-load.
+      window.__anyListListLandingNavigation = false;
       const key = keyFor(event.to);
       state.predictionNavigation=undefined;
       if(!event.formData&&event.navigationType!=='traverse'&&event.to.origin===location.origin&&prepareDiscoveryNavigation(event)){
@@ -542,6 +576,7 @@
     },{capture:true});
     document.addEventListener('astro:after-swap', () => {
       const listLanding=state.alignListLanding&&document.body.hasAttribute('data-list-landing');
+      state.alignListLanding = false;
       const tabs=(listLanding||profileTabPosition)&&document.querySelector<HTMLElement>('.profile-tabs');
       if(tabs){
         if(profileTabPosition)tabs.scrollLeft=profileTabPosition.left;
@@ -563,7 +598,42 @@
       pageEntrance=undefined;
       profileTabPosition=undefined;
     });
+    let rememberHandle: number | undefined;
+    let rememberUsedIdle = false;
+    const cancelScheduledRemember = () => {
+      if (rememberHandle === undefined) return;
+      const cancelIdle = (globalThis as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+      if (rememberUsedIdle && cancelIdle) cancelIdle(rememberHandle);
+      else window.clearTimeout(rememberHandle);
+      rememberHandle = undefined;
+      rememberUsedIdle = false;
+    };
+    const scheduleRemember = (url: URL, key: string) => {
+      cancelScheduledRemember();
+      const generation = state.generation;
+      const run = () => {
+        rememberHandle = undefined;
+        rememberUsedIdle = false;
+        if (generation !== state.generation || location.href !== url.href) return;
+        if (!state.pages.has(key) || !document.querySelector('[data-contributor-page]')) remember(url, document);
+      };
+      const requestIdle = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      if (requestIdle) {
+        rememberUsedIdle = true;
+        rememberHandle = requestIdle(run, { timeout: 1500 });
+      } else {
+        rememberUsedIdle = false;
+        rememberHandle = window.setTimeout(run, 150);
+      }
+    };
+    document.addEventListener('astro:before-preparation', cancelScheduledRemember);
     document.addEventListener('astro:page-load', () => {
+      const alignInitialList = window.__anyListListLandingNavigation;
+      window.__anyListListLandingNavigation = false;
+      if (alignInitialList && document.body.hasAttribute('data-list-landing')) {
+        const tabs = document.querySelector<HTMLElement>('.profile-tabs');
+        if (tabs) window.scrollTo(0, window.scrollY + tabs.getBoundingClientRect().top);
+      }
       finishProgress();
       state.predictionBudget=0;state.predictionNavigation=undefined;
       state.gameIntent?.reset();
@@ -572,7 +642,7 @@
       const url = new URL(location.href);
       const key = keyFor(url);
       if (state.usedCached.has(key)) void validate(url, key);
-      else if(!state.pages.has(key)||!document.querySelector('[data-contributor-page]'))remember(url, document);
+      else scheduleRemember(url, key);
     });
     window.addEventListener('pagehide', closeNavigationDialogs);
     window.addEventListener('pageshow', event => {
@@ -589,6 +659,4 @@
   function closeNavigationDialogs() {
     document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach(dialog => dialog.close());
   }
-
-  remember(new URL(location.href), document);
 </script>

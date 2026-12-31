@@ -138,7 +138,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // A separate /auth/me preflight adds a round trip to every request without
   // strengthening that check. Keep cookie-write CSRF protection above this.
   // These private fragments validate their own session and load their data with it.
-  if ((token && pathname.startsWith('/api/proxy/')) || /^\/partials\/home-sidebar\/?$/.test(pathname) ||
+  if ((token && (pathname.startsWith('/api/proxy/') || (context.request.method === 'GET' && /^\/(?:(?:title|games)\/[1-9]\d*\/social|partials\/(?:recommendations|person-credits))\/?$/.test(pathname)))) || /^\/partials\/home-sidebar\/?$/.test(pathname) ||
       (context.request.method === 'GET' && /^\/title\/[1-9]\d*\/seasons\/?$/.test(pathname))) {
     context.locals.token = token;
     const response = await next();
@@ -180,7 +180,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
       PUBLIC_MEDIA_ROWS_PROXY_RE.test(pathname);
     if (!isGatedPage) return false;
     try {
-      const status = await api.profile.publicAccessStatus();
+      context.locals.publicAccessStatus ??= api.profile.publicAccessStatus().catch(() => ({ enable_logged_out_navigation: false }));
+      const status = await context.locals.publicAccessStatus;
       return status.enable_logged_out_navigation;
     } catch {
       return false;

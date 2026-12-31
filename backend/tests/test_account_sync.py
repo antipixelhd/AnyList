@@ -68,6 +68,12 @@ class AccountSyncRulesTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await account_sync.queue_account_pull(db, 7, scheduled=True))
         db.add.assert_not_called()
 
+    async def test_scheduled_account_waits_for_steam_details_job(self):
+        db = SimpleNamespace(execute=AsyncMock(side_effect=[result(1)]), add=Mock())
+        with patch.object(account_sync, "require_idle_account", AsyncMock()):
+            self.assertIsNone(await account_sync.queue_account_pull(db, 7, scheduled=True))
+        db.add.assert_not_called()
+
     async def test_only_unconfigured_media_server_returns_setup_error_without_creating_jobs(self):
         pending = SimpleNamespace(type="plex", id=3, sync_watched=True, libraries_confirmed=False)
         db = SimpleNamespace(execute=AsyncMock(side_effect=[result(), result(values=[pending])]), add=Mock())

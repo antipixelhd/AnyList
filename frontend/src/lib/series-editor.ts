@@ -3,7 +3,7 @@ import {setupEditorSelect} from './editor-select';
 import {editorStore, type EditorTitle} from './editor-store';
 import {bindProgressRanges, releaseDateLabel, setupSeriesProgressPicker, syncProgressRange} from './series-progress-picker';
 import {createProgressMotion} from './series-progress-motion';
-import {capNumberInput} from './scoreStepper';
+import {capNumberInput, truncateScoreValue} from './scoreStepper';
 
 type Episode = {id:number; number:number; watched:boolean};
 type Season = {season_number:number; membership:string; name?:string|null; poster?:string|null; total:number;
@@ -400,11 +400,12 @@ export function createSeriesEditor(dialog:HTMLDialogElement, form:HTMLFormElemen
       const edits=seasons().flatMap(season=>{
         const fields=draft(season.season_number);
         if (!fields) return [];
-        const scoreChanged=Number(fields.manual_score)!==Number(season.score??0);
+        const parsedScore=truncateScoreValue(fields.manual_score);
+        const scoreChanged=parsedScore!==Number(season.score??0);
         const finishChanged=season.manual_completion && fields.finish_date!==(season.completion_date??'');
         if (!scoreChanged && !finishChanged) return [];
         return [{season_number:season.season_number,membership:season.membership,
-          ...(scoreChanged?{score:Number(fields.manual_score)||null}:{}),
+          ...(scoreChanged?{score:parsedScore||null}:{}),
           ...(finishChanged?{completion_date:fields.finish_date||null}:{})}];
       });
       return {revision:summary?.revision,order:summary?.order,watch_date:localToday(),seasons:edits,

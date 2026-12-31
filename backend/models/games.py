@@ -16,7 +16,7 @@ class GameEntry(Base):
         UniqueConstraint('user_id', 'work_id', name='uq_game_entry_owner_work'),
         UniqueConstraint('id', 'user_id', 'work_id', name='uq_game_entry_reference'),
         CheckConstraint("status IN ('planning','playing','played','paused','completed','dropped')", name='ck_game_entry_status'),
-        CheckConstraint('score IS NULL OR (score >= 0.5 AND score <= 10)', name='ck_game_entry_score'),
+        CheckConstraint('score IS NULL OR (score >= 0.1 AND score <= 10)', name='ck_game_entry_score'),
         CheckConstraint('total_seconds IS NULL OR total_seconds >= 0', name='ck_game_entry_total'),
         CheckConstraint('completion_seconds IS NULL OR completion_seconds >= 0', name='ck_game_entry_completion'),
         CheckConstraint('replay_count IS NULL OR replay_count >= 0', name='ck_game_entry_replay'),
@@ -42,6 +42,9 @@ class GameEntry(Base):
     achievement_count: Mapped[int | None] = mapped_column(Integer)
     achievement_percentage: Mapped[float | None] = mapped_column(Float)
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default='1')
+    # First time this work entered the user's list. Release notifications use
+    # this clock to avoid announcing metadata that was already known at add.
+    listed_at: Mapped[datetime | None] = mapped_column(DateTime)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 
 
@@ -57,6 +60,27 @@ class GameFavorite(Base):
     position: Mapped[int | None] = mapped_column(Integer)
 
 
+class GameReleaseNotificationObservation(Base):
+    __tablename__ = 'game_release_notification_observations'
+    __table_args__ = (UniqueConstraint('user_id', 'work_id', name='uq_game_release_notification_observation'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    work_id: Mapped[int] = mapped_column(ForeignKey('catalogue_entities.id', ondelete='CASCADE'), index=True)
+    baseline_date: Mapped[str | None] = mapped_column(String(20))
+    observed_date: Mapped[str | None] = mapped_column(String(20))
+    release_processed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default='false')
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class GameReleaseNotificationIgnore(Base):
+    __tablename__ = 'game_release_notification_ignores'
+    __table_args__ = (UniqueConstraint('user_id', 'work_id', name='uq_game_release_notification_ignore'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    work_id: Mapped[int] = mapped_column(ForeignKey('catalogue_entities.id', ondelete='CASCADE'), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
 class GameChildState(Base):
     __tablename__ = 'game_child_states'
     __table_args__ = (
@@ -66,7 +90,7 @@ class GameChildState(Base):
                              name='fk_game_child_owner_base', deferrable=True, initially='DEFERRED'),
         CheckConstraint('work_id <> base_work_id', name='ck_game_child_distinct'),
         CheckConstraint("status IN ('planning','playing','played','paused','completed','dropped')", name='ck_game_child_status'),
-        CheckConstraint('score IS NULL OR (score >= 0.5 AND score <= 10)', name='ck_game_child_score'),
+        CheckConstraint('score IS NULL OR (score >= 0.1 AND score <= 10)', name='ck_game_child_score'),
         CheckConstraint('revision >= 1', name='ck_game_child_revision'),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

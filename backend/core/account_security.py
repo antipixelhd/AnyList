@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
-from jose import JWTError, jwt
+import jwt
 from sqlalchemy import delete
 
 from core.config import settings
@@ -17,6 +17,8 @@ async def invalidate_account_links(db, user_id: int) -> None:
 
 
 def revoke_sessions(user) -> None:
+    from core import read_model_ram
+    read_model_ram.invalidate_auth_user(None, user.id)
     user.session_version = (user.session_version or 0) + 1
 
 
@@ -30,7 +32,7 @@ def require_account_proof(
             or claims.get("sub") != str(user.id)
             or not session_is_current(user, claims)
         ):
-            raise JWTError("Session revoked")
+            raise jwt.InvalidTokenError("Session revoked")
         if (
             user.password_hash
             and current_password
@@ -40,7 +42,7 @@ def require_account_proof(
         age = datetime.now(timezone.utc).timestamp() - claims["oidc_auth_time"]
         if 0 <= age <= 300:
             return
-    except (JWTError, KeyError, TypeError, ValueError):
+    except (jwt.InvalidTokenError, KeyError, TypeError, ValueError):
         pass
     raise HTTPException(
         status_code=403,

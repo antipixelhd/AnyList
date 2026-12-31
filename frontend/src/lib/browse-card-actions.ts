@@ -147,8 +147,9 @@ export function bindBrowseCardActions<T extends BrowseItem>(
         saved(await editorStore.write(title, {status,...(game&&status==='playing'&&title.entry?.status!=='playing'&&!title.entry?.start_date?{start_date:localToday()}:{} )}));
       } else {
         (window as any).anyListQuickRate?.({title:item.title,poster:item.poster,posterSrc:card.querySelector<HTMLImageElement>('[data-poster]')?.currentSrc,
+          releaseDate:item.release_date,completionEnabled:true,
           score:title.entry?.score,ratingMode:title.entry?.rating_mode || 'manual',
-          onScore: async (score: number | null) => saved(await editorStore.write(title, game?{score,...(score!=null?{status:'completed',...(title.entry?.status!=='completed'&&!title.entry?.finish_date?{finish_date:localToday()}:{})}:{})}:{manual_score:score ?? 0,...(score != null ? {status:'completed',rating_mode:'manual'} : {})})),
+          onScore: async (score: number | null, completionDate?: string) => saved(await editorStore.write(title, game?{score,...(score!=null?{status:'completed',...(title.entry?.status!=='completed'&&!title.entry?.finish_date?{finish_date:completionDate||localToday()}:{})}:{})}:{manual_score:score ?? 0,...(score != null ? {status:'completed',rating_mode:'manual',...(title.entry?.status!=='completed'&&!title.entry?.finish_date?{finish_date:completionDate||localToday()}:{})} : {})})),
         });
       }
     } catch (error) { if (!signal.aborted) showActionFailure(wasNew ? 'add' : 'status', item.title, error); }

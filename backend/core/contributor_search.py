@@ -25,6 +25,7 @@ from core.studio_discovery import verified_studios
 from core.studio_groups import matching_studio_members
 from core.contributor_evidence import cached_evidence, evidence_key, local_evidence, work_summary, verification_policy
 from core.catalog_search import result_filters
+from core.catalog_search import search_normalize
 from models import GlobalSettings
 from models.catalogue import CatalogueEntity, CatalogueIdentity, ContributorSearch
 
@@ -194,6 +195,8 @@ def merge_game_matches(groups, games):
                 item = known[row['key']]
                 item['name'] = row['name']
                 item['roles'] = sorted(set(item.get('roles', ())) | set(row['roles']), key=lambda label:(role_order(label),label))[:2]
+                item['_screen_works'] = item.get('_screen_works', item.get('_works', 0))
+                item['_game_works'] = item.get('_game_works', 0) + row.get('_game_works', row['_works'])
                 item['_works'] = item.get('_works', 0) + row['_works']
                 item['image'] = (row.get('image') or item.get('image')) if provider_candidate else row.get('image')
                 if '_role_works' in item or '_role_works' in row:
@@ -204,13 +207,13 @@ def merge_game_matches(groups, games):
 
 
 def ranked_results(groups, term, *, people=False, people_pending=False):
-    query = term.casefold()
+    query = search_normalize(term)
     spelling = person_name_spelling(term) if people else ''
     def exact_person(item):
         return spelling and (item.get('_exact_name') or person_name_spelling(item['name']) == spelling)
 
     def rank(item, section):
-        name = item.get('name', '').casefold()
+        name = search_normalize(item.get('name', ''))
         similarity = item.get('_typo_similarity', 0)
         full_token = '_recognition' in item and query in name.split()
         match = 0 if name == query or exact_person(item) else 1 if name.startswith(query) or full_token else 3 if similarity else 2
@@ -233,7 +236,9 @@ def ranked_results(groups, term, *, people=False, people_pending=False):
         # A local typo recovery cannot make a verified exact name a fallback.
         if exact:
             ordered = [(key, matches) for key, matches in ordered
-                       if key in exact or any(not row.get('_typo_similarity') for _, row in matches)]
+                       if key in exact or any(not row.get('_typo_similarity') or
+                           (' ' in query and row['_typo_similarity'] >= .85)
+                           for _, row in matches)]
         primary = set()
         for key, matches in ordered:
             popularity = max((row['_popularity'] for _, row in matches if row.get('_popularity') is not None),
@@ -259,11 +264,24 @@ def ranked_results(groups, term, *, people=False, people_pending=False):
                 label = 'Actor' if role == 'actor' else next(
                     (row['roles'][0] for section, row in matches if section == role and row['roles']), None)
             game_only = all(row['url'].endswith('?media_type=game') for _, row in matches)
+            from core.quick_search_intent import score_contributor_item
+            merged_person = {
+                'name': best['name'],
+                '_screen_works': max((row.get('_screen_works', 0 if row['url'].endswith('?media_type=game') else row.get('_works', 0)) for _, row in matches), default=0),
+                '_game_works': max((row.get('_game_works', row.get('_works', 0) if row['url'].endswith('?media_type=game') else 0) for _, row in matches), default=0),
+                '_reach': max((row.get('_reach', 0) for _, row in matches), default=0),
+                '_votes': max((row.get('_votes', 0) for _, row in matches), default=0),
+                '_popularity': max((row['_popularity'] for _, row in matches if row.get('_popularity') is not None), default=None),
+                '_recognition': max((row['_recognition'] for _, row in matches if row.get('_recognition') is not None), default=None),
+            }
             cards.append({'key': key, 'name': best['name'],
                 'image': next((row['image'] for _, row in matches if row.get('image')), None),
-                'roles': [label] if label else [], 'url': f'/person/{key}' + ('?media_type=game' if game_only else '')})
+                'roles': [label] if label else [], 'url': f'/person/{key}' + ('?media_type=game' if game_only else ''),
+                'intent_score': score_contributor_item(term, merged_person, kind='people')})
         return {'people': cards}
-    return {section: [{key: value for key, value in item.items() if not key.startswith('_')}
+    from core.quick_search_intent import score_contributor_item
+    return {section: [{**{key: value for key, value in item.items() if not key.startswith('_')},
+                       'intent_score': score_contributor_item(term, item, kind='studio' if section == 'studio' else 'people')}
                      for item in sorted(rows, key=lambda item: rank(item, section))[:LIMIT]]
             for section, rows in groups.items()}
 
@@ -334,8 +352,13 @@ async def verified_people(db, viewer, groups, api_key, section_pending=None, *, 
 
 
 async def _discover_candidates(db, viewer, term, kind, key):
-    groups = ({section: [] for section in KINDS} if app_settings.local_contributor_search_enabled
-              else await local_matches(db, term, kind))
+    # Local contributor mode is catalogue-only.  In particular, do not turn a
+    # miss into a TMDB discovery request.  ``screen_matches`` is also used by
+    # expanded/unfiltered searches, so this guard belongs at the discovery
+    # boundary rather than only in the quick-search wrapper.
+    if app_settings.local_contributor_search_enabled:
+        return await local_matches(db, term, kind), False
+    groups = await local_matches(db, term, kind)
     if not key:
         return groups, False
 
@@ -400,7 +423,7 @@ async def _discover_candidates(db, viewer, term, kind, key):
     return groups, failed
 
 
-_candidate_cache = tmdb._TTLCache(maxsize=128)
+_candidate_cache = tmdb._TTLCache(maxsize=128, budget_name="contributor_candidates")
 
 
 async def screen_matches(db, viewer, term, kind, section_pending=None):
@@ -463,23 +486,24 @@ async def search_contributors(db, viewer, term, kind='all', work_domain='all', *
         require(viewer)
     if not allowed(viewer):
         work_domain = 'movies_series'
-    if app_settings.local_contributor_search_enabled and not expand:
+    if app_settings.local_contributor_search_enabled:
         from core.local_contributor_search import local_results
         local = await local_results(db, viewer, term, kind, work_domain, group_people)
         if local is not None:
             return local
-        if kind == 'studio':
-            # Every studio eligible for Quick Search (released popularity >= 14 or IGDB game)
-            # is already in the local mirror. Avoid slow TMDB /search/company calls and
-            # background verification polling on non-studio searches (e.g. people/titles).
-            return {
-                'results': {section: [] for section in KINDS},
-                'partial': False,
-                'unavailable': False,
-                'verification_pending': False,
-                'section_pending': {section: False for section in KINDS},
-                **({'game_coverage': 'saved_credits'} if work_domain != 'movies_series' else {}),
-            }
+        # A local miss is a complete empty result.  Falling through here would
+        # make local mode query TMDB, including for expanded/unfiltered calls.
+        result_sections = ('people',) if group_people else KINDS
+        if group_people and kind == 'all':
+            result_sections = ('people', 'studio')
+        return {
+            'results': {section: [] for section in result_sections},
+            'partial': False,
+            'unavailable': False,
+            'verification_pending': False,
+            'section_pending': {section: False for section in result_sections},
+            **({'game_coverage': 'saved_credits'} if work_domain != 'movies_series' else {}),
+        }
     demand = await search_demand.begin(db, viewer.id, search_id, search_generation, term, work_domain) if search_id else None
     with search_demand.context(demand):
         return await provider_results(db, viewer, term, kind, work_domain, group_people)

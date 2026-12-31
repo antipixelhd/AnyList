@@ -73,7 +73,11 @@ class DataHealthTests(unittest.IsolatedAsyncioTestCase):
                     error_code='PRIVATE_KEY',attempts=1),
                 MetadataSnapshot(provider='tmdb',kind='movie',external_id='on-demand',entity_id=entity_id,
                     error_code='unavailable',attempts=2,next_attempt_at=snapshots.utcnow()+timedelta(hours=1)),
-                MetadataSnapshot(provider='tvdb',kind='character_art',external_id='1',entity_id=entity_id,error_code='identity_conflict',attempts=3,
+                MetadataSnapshot(provider='tvdb',kind='character_art',external_id='1',entity_id=entity_id,error_code='bad_response',attempts=3,
+                    coverage={'retry_mode':'background'},
+                    expires_at=snapshots.utcnow()+timedelta(days=90)),
+                MetadataSnapshot(provider='tvdb',kind='character_art',external_id='expected',entity_id=entity_id,error_code='identity_conflict',attempts=3,
+                    coverage={'retry_mode':'on_demand'},
                     expires_at=snapshots.utcnow()+timedelta(days=90)),
             ])
             await db.commit()
@@ -86,10 +90,13 @@ class DataHealthTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         # Reuse the neighbouring migration-backed fixture, without inheriting tests.
-        await statistics_fixture.StatisticsDatabaseTests.asyncSetUp(self)
-        async with self.engine.begin() as conn:
-            await conn.run_sync(GameMappingGeneration.__table__.create)
-            await conn.run_sync(GameMappingReference.__table__.create)
+        def migrate(conn):
+            GameMappingGeneration.__table__.create(conn)
+            GameMappingReference.__table__.create(conn)
+
+        await statistics_fixture.StatisticsDatabaseTests.asyncSetUp(
+            self, template_key='stats_data_health', post_migrate=migrate
+        )
         await self.client.aclose()
         app = FastAPI()
         app.include_router(router)

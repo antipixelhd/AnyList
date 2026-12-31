@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+import hashlib
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from typing import Any
+import weakref
 
 import httpx
+
+from core.fast_json import loads as json_loads
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +68,60 @@ def _retry_after(response: httpx.Response) -> float | None:
         return None
 
 
+_http_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+_loop_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
+_rating_inflight: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple, list]] = weakref.WeakKeyDictionary()
+_MAX_RATING_INFLIGHT = 128
+
+
+def _semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _loop_slots.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(8)
+        _loop_slots[loop] = sem
+    return sem
+
+
+def _inflight_map() -> dict[tuple, list]:
+    loop = asyncio.get_running_loop()
+    table = _rating_inflight.get(loop)
+    if table is None:
+        table = {}
+        _rating_inflight[loop] = table
+    return table
+
+
+@asynccontextmanager
+async def _http_client() -> AsyncIterator[httpx.AsyncClient]:
+    if httpx.AsyncClient is not _REAL_ASYNC_CLIENT:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            yield client
+        return
+    loop = asyncio.get_running_loop()
+    client = _http_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=60.0,
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+        _http_clients[loop] = client
+    yield client
+
+
+async def close() -> None:
+    inflight = _rating_inflight.pop(asyncio.get_running_loop(), None)
+    if inflight:
+        tasks = [entry[0] for entry in inflight.values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    for client in list(_http_clients.values()):
+        if not client.is_closed:
+            await client.aclose()
+    _http_clients.clear()
+
+
 async def _request(
     method: str,
     path: str,
@@ -77,13 +138,14 @@ async def _request(
     query["apikey"] = api_key
     for attempt in range(rate_limit_retries + 1):
         try:
-            async with httpx.AsyncClient(timeout=60.0) as client:
-                response = await client.request(
-                    method,
-                    f"{MDBLIST_BASE}{path}",
-                    params=query,
-                    json=payload,
-                )
+            async with _semaphore():
+                async with _http_client() as client:
+                    response = await client.request(
+                        method,
+                        f"{MDBLIST_BASE}{path}",
+                        params=query,
+                        json=payload,
+                    )
             if ignore_statuses and response.status_code in ignore_statuses:
                 return {}
             if response.status_code == 202:
@@ -122,7 +184,7 @@ async def _request(
 
     if response.status_code == 204 or not response.content:
         return {}
-    data = response.json()
+    data = json_loads(response.content)
     if not isinstance(data, dict):
         raise MDBListAPIError(f"MDBList {method} {path} returned an invalid response")
     return data
@@ -138,21 +200,12 @@ async def validate_api_key(api_key: str) -> bool:
         return False
 
 
-async def get_catalog_rating(
+async def _fetch_catalog_rating(
     api_key: str,
     media_type: str,
     tmdb_id: int,
     source: str,
 ) -> float | None:
-    """Return one catalog rating using MDBList's documented batch endpoint.
-
-    ``source`` is one of ``imdb``, ``tomatoes`` (critic), or ``audience``.
-    MDBList has returned both a single result object and a result collection
-    over the lifetime of this endpoint, so the small parser accepts either
-    without guessing a score from unrelated fields.
-    """
-    if media_type not in {"movie", "show"} or source not in {"imdb", "tomatoes", "audience"}:
-        raise ValueError("Unsupported MDBList catalog rating request")
     result = await _request(
         "POST",
         f"/rating/{media_type}/{source}",
@@ -178,6 +231,41 @@ async def get_catalog_rating(
         except (TypeError, ValueError):
             continue
     return None
+
+
+async def get_catalog_rating(
+    api_key: str,
+    media_type: str,
+    tmdb_id: int,
+    source: str,
+) -> float | None:
+    """Return one catalog rating using MDBList's documented batch endpoint.
+
+    ``source`` is one of ``imdb``, ``tomatoes`` (critic), or ``audience``.
+    Concurrent cold calls for the same title/source/credential coalesce into a
+    single upstream request to prevent stampeding MDBList rate limits.
+    """
+    if media_type not in {"movie", "show"} or source not in {"imdb", "tomatoes", "audience"}:
+        raise ValueError("Unsupported MDBList catalog rating request")
+    inflight = _inflight_map()
+    auth_hash = hashlib.sha256(api_key.encode()).digest()
+    flight_key = (media_type, int(tmdb_id), source, auth_hash)
+    entry = inflight.get(flight_key)
+    if entry is None and len(inflight) >= _MAX_RATING_INFLIGHT:
+        return await _fetch_catalog_rating(api_key, media_type, tmdb_id, source)
+    if entry is None:
+        entry = [asyncio.create_task(_fetch_catalog_rating(api_key, media_type, tmdb_id, source)), 0]
+        inflight[flight_key] = entry
+    entry[1] += 1
+    try:
+        return await asyncio.shield(entry[0])
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0:
+            inflight.pop(flight_key, None)
+            if not entry[0].done():
+                entry[0].cancel()
+            entry[0].add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
 
 
 async def _get_all(api_key: str, path: str) -> dict[str, Any]:

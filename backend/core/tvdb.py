@@ -10,10 +10,21 @@ from settings register its PIN via ``set_subscriber_pin`` so every downstream
 request for that key picks it up.
 """
 import asyncio
+from contextlib import asynccontextmanager
+import copy
+import hashlib
 import time
 from urllib.parse import parse_qs, urlsplit
+import weakref
 
 import httpx
+
+from core.fast_json import loads as json_loads
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+_RETRYABLE = (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError)
+_MAX_RETRIES = 2
+_MAX_INFLIGHT = 128
 
 TVDB_BASE = "https://api4.thetvdb.com/v4"
 
@@ -41,33 +52,56 @@ def set_subscriber_pin(api_key: str | None, pin: str | None) -> None:
         _subscriber_pins.pop(api_key, None)
 
 
-class _TTLCache:
-    """Minimal bounded in-process cache: TTL expiry checked lazily on read, oldest
-    entry evicted on overflow (dict insertion order). No shared/multi-worker
-    guarantees - fine here since scrob runs a single uvicorn process. Mirrors
-    core/tmdb.py's _TTLCache exactly."""
+from core.tmdb import _TTLCache
 
-    def __init__(self, maxsize: int = 2000):
-        self._store: dict[tuple, tuple[float, dict]] = {}
-        self._maxsize = maxsize
-
-    def get(self, key: tuple):
-        entry = self._store.get(key)
-        if entry is None:
-            return None
-        expires_at, value = entry
-        if time.monotonic() >= expires_at:
-            del self._store[key]
-            return None
-        return value
-
-    def set(self, key: tuple, value: dict, ttl: float) -> None:
-        if key not in self._store and len(self._store) >= self._maxsize:
-            self._store.pop(next(iter(self._store)))
-        self._store[key] = (time.monotonic() + ttl, value)
+_cache = _TTLCache(maxsize=2000, compressed_json=True, max_bytes=16 * 1024 * 1024, budget_name="tvdb_http")
+_http_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+_transports: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, "_Transport"] = weakref.WeakKeyDictionary()
 
 
-_cache = _TTLCache()
+class _Transport:
+    def __init__(self) -> None:
+        self.slots = asyncio.Semaphore(12)
+        self.inflight: dict[tuple, list] = {}
+
+
+def _transport() -> _Transport:
+    loop = asyncio.get_running_loop()
+    state = _transports.get(loop)
+    if state is None:
+        state = _Transport()
+        _transports[loop] = state
+    return state
+
+
+@asynccontextmanager
+async def _http_client():
+    if httpx.AsyncClient is not _REAL_ASYNC_CLIENT:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+            yield client
+        return
+    loop = asyncio.get_running_loop()
+    client = _http_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0),
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+        )
+        _http_clients[loop] = client
+    yield client
+
+
+async def close() -> None:
+    state = _transports.pop(asyncio.get_running_loop(), None)
+    if state is not None:
+        tasks = [entry[0] for entry in state.inflight.values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    for client in list(_http_clients.values()):
+        if not client.is_closed:
+            await client.aclose()
+    _http_clients.clear()
 
 # BCP 47 (metadata_language) → ISO 639-3 used by TVDB
 _TVDB_LANG: dict[str, str] = {
@@ -137,14 +171,15 @@ async def _get_token(api_key: str, pin: str | None = None) -> str:
         body = {"apikey": api_key}
         if pin:
             body["pin"] = pin
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+        async with _http_client() as client:
             r = await client.post(
                 f"{TVDB_BASE}/login",
                 json=body,
                 headers={"Content-Type": "application/json", "Accept": "application/json"},
             )
-            r.raise_for_status()
-            data = r.json()
+        r.raise_for_status()
+        content = getattr(r, "content", None)
+        data = json_loads(content) if isinstance(content, (bytes, bytearray)) and content else r.json()
 
         payload = data.get("data") if isinstance(data, dict) else None
         token = payload.get("token") if isinstance(payload, dict) else None
@@ -154,6 +189,36 @@ async def _get_token(api_key: str, pin: str | None = None) -> str:
         expires_at = time.time() + 29 * 86400
         _token_cache[cache_key] = (token, expires_at)
         return token
+
+
+async def _fetch_once(path: str, api_key: str, params: dict | None) -> dict:
+    token = await _get_token(api_key)
+    last_exc: Exception | None = None
+    for attempt in range(_MAX_RETRIES + 1):
+        try:
+            async with _http_client() as client:
+                r = await client.get(
+                    f"{TVDB_BASE}{path}",
+                    headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                    params=params or {},
+                )
+            if r.status_code == 429:
+                from core.catalogue_providers import retry_after_seconds
+                wait = retry_after_seconds(r.headers.get("Retry-After", ""), 2 ** (attempt + 1))
+                last_exc = httpx.HTTPStatusError("429 Too Many Requests", request=r.request, response=r)
+                if attempt >= _MAX_RETRIES or wait > 5:
+                    raise last_exc
+                await asyncio.sleep(wait)
+                continue
+            r.raise_for_status()
+            content = getattr(r, "content", None)
+            return json_loads(content) if isinstance(content, (bytes, bytearray)) and content else r.json()
+        except _RETRYABLE as exc:
+            last_exc = exc
+            if attempt >= _MAX_RETRIES:
+                raise
+            await asyncio.sleep(0.5 * (2**attempt))
+    raise last_exc  # pragma: no cover
 
 
 async def _get(
@@ -174,18 +239,41 @@ async def _get(
         if cached is not None:
             return cached
 
-    token = await _get_token(api_key)
-    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
-        r = await client.get(
-            f"{TVDB_BASE}{path}",
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-            params=params or {},
-        )
-        r.raise_for_status()
-        data = r.json()
-        if cache_key is not None:
+    state = _transport()
+    if cache_key is None:
+        async with state.slots:
+            return await _fetch_once(path, api_key, params)
+
+    pin = _subscriber_pins.get(api_key) or ""
+    auth_hash = hashlib.sha256(f"{api_key}:{pin}".encode()).digest()
+    flight_key = (cache_key, auth_hash, cache_ttl)
+    entry = state.inflight.get(flight_key)
+    if entry is None and len(state.inflight) >= _MAX_INFLIGHT:
+        async with state.slots:
+            cached = _cache.get(cache_key)
+            if cached is not None:
+                return cached
+            data = await _fetch_once(path, api_key, params)
             _cache.set(cache_key, data, cache_ttl)
-        return data
+            return data
+    if entry is None:
+        async def load():
+            async with state.slots:
+                data = await _fetch_once(path, api_key, params)
+                _cache.set(cache_key, data, cache_ttl)
+                return data
+        entry = [asyncio.create_task(load()), 0]
+        state.inflight[flight_key] = entry
+    entry[1] += 1
+    try:
+        return copy.deepcopy(await asyncio.shield(entry[0]))
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0:
+            state.inflight.pop(flight_key, None)
+            if not entry[0].done():
+                entry[0].cancel()
+            entry[0].add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
 
 
 async def validate_api_key(api_key: str, pin: str | None = None) -> bool:

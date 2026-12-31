@@ -669,6 +669,10 @@ async def _show_metadata_refresher():
                     # Cached confirmed dates can still reach their premiere
                     # while the metadata provider is temporarily unavailable.
                     await refresh_season_release_notifications(db)
+                    from core.game_release_notifications import refresh_game_release_notifications
+                    game_events = await refresh_game_release_notifications(db)
+                    log.info("Game release notifications: %s new dates, %s releases",
+                             game_events['date_notices'], game_events['release_notices'])
                     continue
 
                 all_shows = (
@@ -721,6 +725,12 @@ async def _show_metadata_refresher():
                 log.info(
                     "Season release notifications: "
                     f"{season_events['date_notices']} new dates, {season_events['release_notices']} releases"
+                )
+                from core.game_release_notifications import refresh_game_release_notifications
+                game_events = await refresh_game_release_notifications(db)
+                log.info(
+                    "Game release notifications: "
+                    f"{game_events['date_notices']} new dates, {game_events['release_notices']} releases"
                 )
                 from core.screen_appearance_backfill import backfill_screen_appearances
                 if api_key:
@@ -874,6 +884,7 @@ async def _watchlist_poller():
 @asynccontextmanager
 async def catalogue_jobs():
     from core.game_background import scheduler as game_background
+    from core.game_browse_preparer import scheduler as game_browse_preparer
     from core.contributor_evidence import scheduler as contributor_verification
     from core.contributor_ranks import scheduler as contributor_ranks
     from core.game_imdb_enrichment import scheduler as game_credit_enrichment
@@ -911,6 +922,7 @@ async def catalogue_jobs():
         game_mapping_index,
         tmdb_daily_export,
         game_background,
+        game_browse_preparer,
     ):
         yield
 
@@ -944,7 +956,7 @@ async def background_jobs():
 @asynccontextmanager
 async def _background_jobs():
     """Run HTTP service maintenance and optionally host the catalogue worker."""
-    from core import activity_cards, worker_signals
+    from core import activity_cards, ram_warmer, read_model_ram, worker_signals
     from core.catalogue_worker import run_catalogue_worker
     from core.config import settings
     from core.season_completion import scheduler as season_completion
@@ -957,6 +969,8 @@ async def _background_jobs():
     async with running_jobs(
         *catalogue,
         *activity,
+        read_model_ram.listen_loop,
+        ram_warmer.scheduler,
         season_completion,
         statistics_scheduler,
         _auto_sync_scheduler,

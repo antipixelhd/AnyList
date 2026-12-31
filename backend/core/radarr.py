@@ -1,4 +1,5 @@
-import httpx
+import httpx  # noqa: F401 - retained as a patch point for provider tests
+from core.url_validator import service_async_client
 import logging
 import time
 from typing import Optional, List, Dict, Any, Set
@@ -22,7 +23,7 @@ async def get_all_movie_tmdb_ids(url: str, token: str) -> Optional[Set[int]]:
         if time.monotonic() - ts < ttl:
             return ids
     try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+        async with service_async_client(timeout=10.0, follow_redirects=False) as client:
             response = await client.get(
                 f"{url.rstrip('/')}/api/v3/movie",
                 headers={"X-Api-Key": token}
@@ -40,7 +41,7 @@ async def validate_connection(url: str, token: str) -> bool:
     """Check if we can connect to Radarr and if the API key is valid."""
     try:
         url = url.rstrip("/")
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+        async with service_async_client(timeout=10.0, follow_redirects=False) as client:
             response = await client.get(
                 f"{url}/api/v3/system/status",
                 headers={"X-Api-Key": token}
@@ -54,7 +55,7 @@ async def get_root_folders(url: str, token: str) -> List[Dict[str, Any]]:
     """Fetch root folders from Radarr."""
     try:
         url = url.rstrip("/")
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+        async with service_async_client(timeout=10.0, follow_redirects=False) as client:
             response = await client.get(
                 f"{url}/api/v3/rootfolder",
                 headers={"X-Api-Key": token}
@@ -69,7 +70,7 @@ async def get_quality_profiles(url: str, token: str) -> List[Dict[str, Any]]:
     """Fetch quality profiles from Radarr."""
     try:
         url = url.rstrip("/")
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+        async with service_async_client(timeout=10.0, follow_redirects=False) as client:
             response = await client.get(
                 f"{url}/api/v3/qualityprofile",
                 headers={"X-Api-Key": token}
@@ -84,7 +85,7 @@ async def get_tags(url: str, token: str) -> List[Dict[str, Any]]:
     """Fetch tags from Radarr."""
     try:
         url = url.rstrip("/")
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+        async with service_async_client(timeout=10.0, follow_redirects=False) as client:
             response = await client.get(
                 f"{url}/api/v3/tag",
                 headers={"X-Api-Key": token}
@@ -109,7 +110,7 @@ async def add_movie(
     """Add a movie to Radarr."""
     try:
         url = url.rstrip("/")
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+        async with service_async_client(timeout=10.0, follow_redirects=False) as client:
             # First, check if movie already exists or get more details from Radarr's lookup
             lookup_res = await client.get(
                 f"{url}/api/v3/movie/lookup",

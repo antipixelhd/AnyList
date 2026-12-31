@@ -78,11 +78,12 @@ export function handoffBrowseSkeletons(source: HTMLElement, cards: Iterable<HTML
     if (cover) inheritedSkeletons.add(cover);
     if (phase) (cover ?? card).style.setProperty('--skeleton-delay', `-${phase}ms`);
     const entrance = slot.getAnimations().find(animation =>
+      animation.id === 'browse-scale-entrance' ||
       (animation as CSSAnimation).animationName === 'browse-initial-entrance' ||
       (animation.effect as KeyframeEffect | null)?.getKeyframes().some(frame => frame.scale === '0.92'));
     const effect = entrance?.effect as KeyframeEffect | undefined;
     if (entrance?.playState === 'running' && effect && entrance.startTime != null && typeof card.animate === 'function') {
-      const continuation = card.animate(effect.getKeyframes(), {...effect.getTiming(), fill: 'none'});
+      const continuation = card.animate(effect.getKeyframes(), {...effect.getTiming(), id: 'browse-scale-entrance', fill: 'none'});
       continuation.startTime = entrance.startTime;
     } else if (!entrance && !options.painted && slot.hasAttribute('data-browse-initial-entrance')) {
       // Only carry or start the initial entrance when the skeleton handed off
@@ -92,7 +93,7 @@ export function handoffBrowseSkeletons(source: HTMLElement, cards: Iterable<HTML
         card.setAttribute('data-browse-initial-entrance', '');
       } else if (typeof card.animate === 'function' &&
           !card.ownerDocument?.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        const animation = card.animate(scaleEntranceFrames, {duration: scaleEntranceDuration, easing: 'linear', fill: 'none'});
+        const animation = card.animate(scaleEntranceFrames, {id: 'browse-scale-entrance', duration: scaleEntranceDuration, easing: 'linear', fill: 'none'});
         const startTime = card.ownerDocument?.timeline?.currentTime;
         if (startTime != null) animation.startTime = startTime;
       }

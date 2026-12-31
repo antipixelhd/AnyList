@@ -48,7 +48,7 @@ class Connect(Options):
 
 class Draft(BaseModel):
     wishlist_overrides: dict[str, bool] = Field(default_factory=dict, max_length=100000)
-    ratings: dict[str, Annotated[float, Field(ge=0.5, le=10, allow_inf_nan=False)] | None] = Field(default_factory=dict, max_length=100000)
+    ratings: dict[str, Annotated[float, Field(ge=0, le=10, allow_inf_nan=False)] | None] = Field(default_factory=dict, max_length=100000)
     statuses: dict[str, Literal['completed', 'playing', 'played', 'planning', 'paused', 'dropped']] = Field(default_factory=dict, max_length=100000)
     start_dates: dict[str, date | None] = Field(default_factory=dict, max_length=100000)
     import_status: Literal['completed', 'playing', 'played', 'planning', 'paused', 'dropped'] = 'completed'
@@ -56,6 +56,12 @@ class Draft(BaseModel):
     generation: int = Field(ge=1)
     minimum_playtime: int = Field(default=30, ge=0, le=10000000)
     minimum_achievements: int = Field(default=1, ge=0, le=50000)
+
+    @field_validator('ratings')
+    @classmethod
+    def valid_ratings(cls, value):
+        from core.tracking_rules import normalize_score
+        return {key: normalize_score(score, 0.1) for key, score in value.items()}
     playtime_enabled: bool = True
     achievements_enabled: bool = True
     overrides: dict[str, bool] = Field(default_factory=dict, max_length=100000)
@@ -95,7 +101,8 @@ async def metadata(body: MetadataBatch, viewer: Viewer, db: DB) -> dict:
 
 
 def selected_games(library, draft):
-    return [row['app_id'] for row in library if draft.overrides.get(row['app_id'],
+    from core.steam_companions import is_excluded
+    return [row['app_id'] for row in library if not is_excluded(row['app_id']) and draft.overrides.get(row['app_id'],
         (draft.playtime_enabled and row['playtime_minutes'] >= draft.minimum_playtime)
         or (draft.achievements_enabled and row.get('achievement_count') is not None
             and row['achievement_count'] >= draft.minimum_achievements))]
@@ -181,7 +188,8 @@ async def connect(body: Connect, background: BackgroundTasks, db: DB, viewer: Vi
     source = SteamSource(AsyncSessionLocal)
     try:
         profile = await source.profile(body.profile)
-        library = await source.library(profile['steam_id'])
+        from core.steam_companions import fold_library
+        library = fold_library(await source.library(profile['steam_id']))
     except SteamError as error:
         raise HTTPException(422, str(error)) from None
     try:
@@ -273,7 +281,8 @@ async def retry(connection_id: int, background: BackgroundTasks, db: DB, viewer:
     # Network I/O stays outside owner/state locks.
     native, generation = state.steam_id, state.generation
     try:
-        library = await SteamSource(AsyncSessionLocal).library(native)
+        from core.steam_companions import fold_library
+        library = fold_library(await SteamSource(AsyncSessionLocal).library(native))
     except SteamError as error:
         raise HTTPException(422, str(error)) from None
     await require_import_slot(db, viewer.id, connection_id=connection_id)
@@ -295,11 +304,14 @@ async def retry(connection_id: int, background: BackgroundTasks, db: DB, viewer:
 
 
 async def validate_draft(db, viewer, connection_id, body):
+    from core.steam_companions import is_excluded
     await game_tracking.lock_owner(db, viewer.id)
     state = await owned(db, viewer.id, connection_id, lock=True)
     if state.imported or state.generation != body.generation:
         raise HTTPException(409, 'Steam import changed. Reload to continue.')
     apps = {row['app_id'] for row in state.library}
+    if any(is_excluded(app) for app in body.overrides):
+        raise HTTPException(422, 'tModLoader is folded into Terraria and cannot be imported separately.')
     if (body.overrides.keys() | body.statuses.keys() | body.start_dates.keys() | body.completion_dates.keys() | body.ratings.keys()) - apps:
         raise HTTPException(422, 'Selection contains games outside this Steam library.')
     if body.wishlist_overrides.keys() - {row['app_id'] for row in state.wishlist or []}:

@@ -185,3 +185,22 @@ test('multipart bodies and their boundary reach the backend intact', async (t) =
   ctx.request = new Request(ctx.request.url, { method: 'POST', body, headers: { 'Content-Type': 'multipart/form-data; boundary=boundary' } });
   assert.equal((await POST(ctx)).status, 204);
 });
+
+test('304 Not Modified responses forward ETag with null body and redirects preserve Cache-Control', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, {
+    status: 304,
+    headers: { ETag: 'W/"abc"', 'Cache-Control': 'private, no-store' },
+  }));
+  const notModified = await GET(context('GET', { 'If-None-Match': 'W/"abc"' }));
+  assert.equal(notModified.status, 304);
+  assert.equal(notModified.body, null);
+  assert.equal(notModified.headers.get('ETag'), 'W/"abc"');
+
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, {
+    status: 307,
+    headers: { Location: 'https://image.tmdb.org/t/p/w500/p.jpg', 'Cache-Control': 'public, max-age=86400' },
+  }));
+  const redir = await GET(context());
+  assert.equal(redir.status, 307);
+  assert.equal(redir.headers.get('Cache-Control'), 'public, max-age=86400');
+});

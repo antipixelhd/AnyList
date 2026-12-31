@@ -735,7 +735,7 @@ class GameIMDbEnrichment:
             await db.commit()
 
     async def tick(self):
-        from core.game_work import eligible_jobs, job_order
+        from core.game_work import active_search_targets, eligible_jobs, job_order
         from models.catalogue import CatalogueIdentity
         lane_filters = []
         if self.mapping_only:
@@ -756,12 +756,13 @@ class GameIMDbEnrichment:
                 ).exists(),
             ))
         async with self.sessions() as db:
+            demanded = await active_search_targets(db, f'job:imdb:{JOB}:')
             due=select(MetadataSnapshot.entity_id).where(MetadataSnapshot.provider=='imdb',
                 MetadataSnapshot.kind==JOB,MetadataSnapshot.next_attempt_at<=now(),
                 *lane_filters,
                 or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
             ids=list(await db.scalars(due.where(eligible_jobs())
-                .order_by(job_order(),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(
+                .order_by(job_order(demanded),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(
                     max(1, int(os.environ.get('GAME_IMDB_TICK_LIMIT', '2'))))))
             if not ids and not self.detail_only:
                 # The broad IGDB feeder may be disabled or have no viewer interest.

@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import httpx
+from core.url_validator import service_async_client
 from datetime import datetime, timezone
 from typing import Optional, List, Dict
 
@@ -11,7 +12,7 @@ logger = logging.getLogger(__name__)
 TIMEOUT = httpx.Timeout(120.0)
 
 async def _get(url: str, token: str, params: Optional[Dict] = None) -> Dict:
-    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False) as client:
+    async with service_async_client(timeout=TIMEOUT, follow_redirects=False) as client:
         headers = {
             "X-Plex-Token": token,
             "Accept": "application/json"
@@ -206,7 +207,7 @@ async def find_episode_by_ids(url: str, token: str, series_tmdb_id: int, season:
 
 async def validate_connection(url: str, token: str) -> bool:
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(10.0), follow_redirects=False) as client:
+        async with service_async_client(timeout=httpx.Timeout(10.0), follow_redirects=False) as client:
             headers = {
                 "X-Plex-Token": token,
                 "Accept": "application/json"
@@ -373,7 +374,7 @@ async def create_auth_pin(client_id: str) -> Dict:
     The user then visits build_auth_url(client_id, code) and signs in; once they
     do, poll_auth_pin() returns the account auth token.
     """
-    async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=True) as client:
+    async with service_async_client(timeout=httpx.Timeout(15.0), follow_redirects=True) as client:
         res = await client.post(
             f"{PLEX_TV_BASE}/api/v2/pins",
             headers=_plextv_headers(client_id),
@@ -386,7 +387,7 @@ async def create_auth_pin(client_id: str) -> Dict:
 
 async def poll_auth_pin(client_id: str, pin_id: int) -> Optional[str]:
     """Return the account auth token once the PIN has been claimed, else None."""
-    async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=True) as client:
+    async with service_async_client(timeout=httpx.Timeout(15.0), follow_redirects=True) as client:
         res = await client.get(
             f"{PLEX_TV_BASE}/api/v2/pins/{pin_id}",
             headers=_plextv_headers(client_id),
@@ -412,7 +413,7 @@ def build_auth_url(client_id: str, code: str) -> str:
 async def get_account(client_id: str, token: str) -> Optional[Dict]:
     """Fetch the signed-in plex.tv account. Returns {id, username, title, email}."""
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=True) as client:
+        async with service_async_client(timeout=httpx.Timeout(15.0), follow_redirects=True) as client:
             res = await client.get(
                 f"{PLEX_TV_BASE}/api/v2/user",
                 headers=_plextv_headers(client_id, token),
@@ -437,7 +438,7 @@ async def get_servers(client_id: str, token: str) -> List[Dict]:
     [{uri, local, relay, protocol}]}. The per-server access_token is scoped to
     that server and is what belongs in MediaServerConnection.token.
     """
-    async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=True) as client:
+    async with service_async_client(timeout=httpx.Timeout(20.0), follow_redirects=True) as client:
         res = await client.get(
             f"{PLEX_TV_BASE}/api/v2/resources",
             headers=_plextv_headers(client_id, token),
@@ -525,7 +526,7 @@ async def resolve_connections(server: Dict) -> Dict:
 
     want_mid = server.get("machine_identifier")
     token = server.get("access_token")
-    async with httpx.AsyncClient(timeout=httpx.Timeout(4.0), follow_redirects=False) as client:
+    async with service_async_client(timeout=httpx.Timeout(4.0), follow_redirects=False) as client:
         flags = await asyncio.gather(
             *(_probe_connection(client, c["uri"], token, want_mid) for c in ordered)
         )
@@ -557,7 +558,7 @@ async def _post_graphql(token: str, query: str, variables: Optional[Dict] = None
     payload: Dict = {"query": query}
     if variables:
         payload["variables"] = variables
-    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+    async with service_async_client(timeout=TIMEOUT, follow_redirects=True) as client:
         res = await client.post(
             f"{COMMUNITY_BASE}/api",
             headers={"X-Plex-Token": token, "Content-Type": "application/json", "Accept": "application/json"},
@@ -669,7 +670,7 @@ async def resolve_tmdb_ratingkey(token: str, tmdb_id: int, media_type: str, titl
     libtype = "movies" if media_type == "movie" else "tv"
     want_guid = f"tmdb://{tmdb_id}"
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+        async with service_async_client(timeout=TIMEOUT, follow_redirects=True) as client:
             res = await client.get(
                 f"{DISCOVER_BASE}/library/search",
                 headers={"X-Plex-Token": token, "Accept": "application/json"},
@@ -763,7 +764,7 @@ async def resolve_season_rating_key(
 async def add_to_watchlist(token: str, rating_key: str) -> bool:
     """Add a Plex item to the user's watchlist by its Discover ratingKey."""
     try:
-        async with httpx.AsyncClient(timeout=PUSH_TIMEOUT, follow_redirects=True) as client:
+        async with service_async_client(timeout=PUSH_TIMEOUT, follow_redirects=True) as client:
             r = await client.put(
                 f"{DISCOVER_BASE}/actions/addToWatchlist",
                 headers={"X-Plex-Token": token, "Accept": "application/json"},
@@ -777,7 +778,7 @@ async def add_to_watchlist(token: str, rating_key: str) -> bool:
 async def remove_from_watchlist(token: str, rating_key: str) -> bool:
     """Remove a Plex item from the user's watchlist by its Discover ratingKey."""
     try:
-        async with httpx.AsyncClient(timeout=PUSH_TIMEOUT, follow_redirects=True) as client:
+        async with service_async_client(timeout=PUSH_TIMEOUT, follow_redirects=True) as client:
             r = await client.delete(
                 f"{DISCOVER_BASE}/actions/removeFromWatchlist",
                 headers={"X-Plex-Token": token, "Accept": "application/json"},
@@ -794,7 +795,7 @@ async def get_watchlist(token: str) -> List[Dict]:
     start = 0
     url = f"{DISCOVER_BASE}/library/sections/watchlist/all"
     while True:
-        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+        async with service_async_client(timeout=TIMEOUT, follow_redirects=True) as client:
             res = await client.get(
                 url,
                 headers={"X-Plex-Token": token, "Accept": "application/json"},
@@ -822,7 +823,7 @@ async def mark_watched(url: str, token: str, rating_key: str, client: httpx.Asyn
         if client:
             r = await client.get(f"{url.rstrip('/')}/:/scrobble", headers=headers, params=params)
             return r.status_code < 400
-        async with httpx.AsyncClient(timeout=PUSH_TIMEOUT, follow_redirects=False) as c:
+        async with service_async_client(timeout=PUSH_TIMEOUT, follow_redirects=False) as c:
             r = await c.get(f"{url.rstrip('/')}/:/scrobble", headers=headers, params=params)
             return r.status_code < 400
     except Exception:
@@ -831,7 +832,7 @@ async def mark_watched(url: str, token: str, rating_key: str, client: httpx.Asyn
 async def mark_unwatched(url: str, token: str, rating_key: str) -> bool:
     """Unscrobble a media item on Plex."""
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False) as client:
+        async with service_async_client(timeout=TIMEOUT, follow_redirects=False) as client:
             headers = {"X-Plex-Token": token, "Accept": "application/json"}
             r = await client.get(
                 f"{url.rstrip('/')}/:/unscrobble",
@@ -848,7 +849,7 @@ async def scan_libraries(url: str, token: str, section_keys: list[str]) -> bool:
         if not section_keys:
             libraries = await get_libraries(url, token)
             section_keys = [lib["key"] for lib in libraries]
-        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False) as client:
+        async with service_async_client(timeout=TIMEOUT, follow_redirects=False) as client:
             headers = {"X-Plex-Token": token, "Accept": "application/json"}
             for key in section_keys:
                 r = await client.get(
@@ -870,7 +871,7 @@ async def set_rating(url: str, token: str, rating_key: str, rating: float, clien
         if client:
             r = await client.put(f"{url.rstrip('/')}/:/rate", headers=headers, params=params)
             return r.status_code < 400
-        async with httpx.AsyncClient(timeout=PUSH_TIMEOUT, follow_redirects=False) as c:
+        async with service_async_client(timeout=PUSH_TIMEOUT, follow_redirects=False) as c:
             r = await c.put(f"{url.rstrip('/')}/:/rate", headers=headers, params=params)
             return r.status_code < 400
     except Exception:

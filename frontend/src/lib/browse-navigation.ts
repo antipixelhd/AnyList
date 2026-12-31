@@ -40,6 +40,11 @@ export function cleanBrowseHref(tab: BrowseTab) {
   return browseTabHref(tab, new URLSearchParams());
 }
 
+/** Use the canonical route for a profile list's empty-state CTA. */
+export function browseListHref(media: BrowseTab) {
+  return media === 'game' ? '/browse/games' : `/browse?type=${media}`;
+}
+
 export function browseHomeHref(domains: MediaDomains) {
   return !domains.show_movies_series && browseNavigationEnabled('game', domains) ? '/browse/games' : '/browse';
 }

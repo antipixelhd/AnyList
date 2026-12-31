@@ -13,7 +13,7 @@ export function initializeScrollMotion(
   revealClass = "lab-scroll-reveal",
   options: { animateInitial?: boolean; animateVisibleArrivals?: boolean; downwardOnly?: boolean; scaleEntrance?: boolean; once?: boolean; appearedAttribute?: string; prepareBeforeEntry?: boolean; deferHidden?: boolean } = {},
 ) {
-  const scaleTiming = { duration: scaleEntranceDuration, easing: "linear" };
+  const scaleTiming = { id: "browse-scale-entrance", duration: scaleEntranceDuration, easing: "linear" };
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   if (reduced.matches || signal.aborted) return;
   const mobile = matchMedia("(max-width: 650px), (pointer: coarse)");
@@ -42,6 +42,10 @@ export function initializeScrollMotion(
     pending.get(element)?.cancel();
     element.classList.remove(revealClass);
     pending.delete(element);
+    if (options.once && appeared.has(element)) {
+      const idx = modules.indexOf(element);
+      if (idx !== -1) modules.splice(idx, 1);
+    }
   };
   const start = (element: HTMLElement) => {
     markAppeared(element);
@@ -105,12 +109,20 @@ export function initializeScrollMotion(
       modules.push(element);
       if ((options.once && appeared.has(element)) || (options.appearedAttribute && element.hasAttribute(options.appearedAttribute))) {
         appeared.add(element);
+        if (options.once) {
+          const idx = modules.indexOf(element);
+          if (idx !== -1) modules.splice(idx, 1);
+        }
         return;
       }
       const bounds = element.getBoundingClientRect();
       if (!visible && options.animateVisibleArrivals === false) return;
       if (visible && bounds.top < viewport().bottom) {
         markAppeared(element);
+        if (options.once) {
+          const idx = modules.indexOf(element);
+          if (idx !== -1) modules.splice(idx, 1);
+        }
         const animate = initialRegistration ? options.animateInitial !== false : options.animateVisibleArrivals !== false;
         if (animateArrivals && animate && bounds.bottom > 0) enter(element);
         return;
@@ -131,13 +143,15 @@ export function initializeScrollMotion(
     const { top: viewportTop, bottom } = viewport();
     // Batch position reads before starting/cancelling animations. Use the
     // unshifted box, so the entrance itself cannot move its trigger point.
+    if (!modules.length) return;
     const positions = modules
       .filter((element) => element.isConnected)
       .map((element) => {
         const animation = pending.get(element);
         const visible = !!element.getClientRects().length;
-        const shift =
-          parseFloat(getComputedStyle(element).translate.split(" ")[1]) || 0;
+        const shift = animation
+          ? parseFloat(getComputedStyle(element).translate.split(" ")[1]) || 0
+          : 0;
         // Measure the card's reserved box, not its temporarily scaled poster.
         const bounds = options.scaleEntrance
           ? (element.parentElement ?? element).getBoundingClientRect()
@@ -268,7 +282,7 @@ export function initializeScrollMotion(
       if (reduced.matches || signal.aborted) return;
       register(false);
       const { top, bottom } = viewport();
-      const visible = modules.filter((element) => {
+      const visible = [...root.querySelectorAll<HTMLElement>(selector)].filter((element) => {
         if (!element.getClientRects().length) return false;
         const bounds = (element.parentElement ?? element).getBoundingClientRect();
         return bounds.top < bottom && bounds.bottom > top;

@@ -18,6 +18,10 @@ from models.users import User, UserSettings
 from models.connections import MediaServerConnection
 from models.sync import SyncJob, SyncStatus
 from models.events import WatchEvent
+from models.ratings import Rating
+from models.tracking import TrackedEntry, MediaFavorite
+from models.playback_progress import PlaybackProgress
+from models.lists import List as UserList, ListItem
 from models.library_selections import JellyfinLibrarySelection, EmbyLibrarySelection, PlexLibrarySelection
 from models.season_override import ShowSeasonOverride
 from datetime import datetime, timedelta
@@ -907,6 +911,7 @@ async def apply_season_override(
                 await enrich_episode_from_tvdb(media, tvdb_client.format_episode(raw_ep))
 
         for media in episodes:
+            media = await _isolate_media_for_user(db, media, current_user.id)
             raw_ep = tvdb_ep_map.get(media.episode_number)
             await apply_media_change_safely(
                 db, media, lambda media=media, raw_ep=raw_ep: remap_episode_tvdb(media, raw_ep)
@@ -976,6 +981,7 @@ async def apply_season_override(
 
     # Remap and re-enrich episodes
     for media in episodes:
+        media = await _isolate_media_for_user(db, media, current_user.id)
         ep = ep_map.get(media.episode_number)
         await apply_media_change_safely(db, media, lambda media=media, ep=ep: remap_episode(media, ep))
 
@@ -1136,6 +1142,7 @@ async def match_unmatched_show(
         id - which happens when the user keeps two library versions of the same
         show (a colour and a B&W cut, say) - fold this stub's files and history
         into that row instead of leaving it stranded as 'unmatched'."""
+        media = await _isolate_media_for_user(db, media, current_user.id)
         loser_id = media.id
         result = await apply_media_change_safely(db, media, mutate)
         if result is not None and result is not media:
@@ -1184,15 +1191,16 @@ async def match_unmatched_show(
             db.add(target_show)
             await db.flush()
         else:
-            target_show.title = show_fmt["title"] or body.show_title or target_show.title
-            target_show.original_title = show_fmt.get("original_title") or target_show.original_title
-            target_show.overview = show_fmt.get("overview") or target_show.overview
-            target_show.poster_path = show_fmt.get("poster_path") or target_show.poster_path
-            target_show.backdrop_path = show_fmt.get("backdrop_path") or target_show.backdrop_path
-            target_show.status = show_fmt.get("status") or target_show.status
-            target_show.first_air_date = show_fmt.get("first_air_date") or target_show.first_air_date
-            target_show.last_air_date = show_fmt.get("last_air_date") or target_show.last_air_date
-            target_show.tmdb_data = {"seasons": show_fmt.get("seasons", []), "genres": show_fmt.get("genres", []), "source": "tvdb"}
+            if not await db.scalar(select(func.count()).select_from(Media).join(Collection, Collection.media_id == Media.id).where(Media.show_id == target_show.id, Collection.user_id != current_user.id)):
+                target_show.title = show_fmt["title"] or body.show_title or target_show.title
+                target_show.original_title = show_fmt.get("original_title") or target_show.original_title
+                target_show.overview = show_fmt.get("overview") or target_show.overview
+                target_show.poster_path = show_fmt.get("poster_path") or target_show.poster_path
+                target_show.backdrop_path = show_fmt.get("backdrop_path") or target_show.backdrop_path
+                target_show.status = show_fmt.get("status") or target_show.status
+                target_show.first_air_date = show_fmt.get("first_air_date") or target_show.first_air_date
+                target_show.last_air_date = show_fmt.get("last_air_date") or target_show.last_air_date
+                target_show.tmdb_data = {"seasons": show_fmt.get("seasons", []), "genres": show_fmt.get("genres", []), "source": "tvdb"}
 
         async def _fetch_season_tvdb(season_number: int) -> dict | None:
             async with sem:
@@ -1328,18 +1336,20 @@ async def match_unmatched_show(
             await db.flush()
         else:
             # Refresh metadata in case it has stale data from a previous wrong match.
-            target_show.title = show_data.get("name") or show_data.get("original_name") or target_show.title
-            target_show.original_title = show_data.get("original_name") or target_show.original_title
-            target_show.overview = show_data.get("overview") or target_show.overview
-            target_show.poster_path = tmdb.poster_url(show_data.get("poster_path")) or target_show.poster_path
-            target_show.backdrop_path = tmdb.poster_url(show_data.get("backdrop_path"), size="w1280") or target_show.backdrop_path
-            target_show.tmdb_rating = show_data.get("vote_average") or target_show.tmdb_rating
-            target_show.status = show_data.get("status") or target_show.status
-            target_show.tagline = show_data.get("tagline") or target_show.tagline
-            target_show.first_air_date = show_data.get("first_air_date") or target_show.first_air_date
-            target_show.last_air_date = show_data.get("last_air_date") or target_show.last_air_date
-            target_show.tmdb_data = {**show_data, "seasons": seasons_meta}
-            await link_show_ids(db, target_show, tvdb_id=tmdb_tvdb_id)
+            if not await db.scalar(select(func.count()).select_from(Media).join(Collection, Collection.media_id == Media.id).where(Media.show_id == target_show.id, Collection.user_id != current_user.id)):
+                target_show.title = show_data.get("name") or show_data.get("original_name") or target_show.title
+                target_show.original_title = show_data.get("original_name") or target_show.original_title
+                target_show.overview = show_data.get("overview") or target_show.overview
+                target_show.poster_path = tmdb.poster_url(show_data.get("poster_path")) or target_show.poster_path
+                target_show.backdrop_path = tmdb.poster_url(show_data.get("backdrop_path"), size="w1280") or target_show.backdrop_path
+                target_show.tmdb_rating = show_data.get("vote_average") or target_show.tmdb_rating
+                target_show.status = show_data.get("status") or target_show.status
+                target_show.tagline = show_data.get("tagline") or target_show.tagline
+                target_show.first_air_date = show_data.get("first_air_date") or target_show.first_air_date
+                target_show.last_air_date = show_data.get("last_air_date") or target_show.last_air_date
+                target_show.tmdb_data = {**show_data, "seasons": seasons_meta}
+            if not await db.scalar(select(func.count()).select_from(Media).join(Collection, Collection.media_id == Media.id).where(Media.show_id == target_show.id, Collection.user_id != current_user.id)):
+                await link_show_ids(db, target_show, tvdb_id=tmdb_tvdb_id)
 
         async def _fetch_season(season_number: int) -> dict | None:
             async with sem:
@@ -1660,6 +1670,42 @@ async def heal_stuck_unwatched(
     return {"status": "ok", "healed": len(ids)}
 
 
+async def _isolate_media_for_user(db: AsyncSession, media: Media, user_id: int) -> Media:
+    """Return a user-owned media row when the canonical row is shared."""
+    other = await db.scalar(select(func.count()).select_from(Collection).where(
+        Collection.media_id == media.id, Collection.user_id != user_id
+    ))
+    other += await db.scalar(select(func.count()).select_from(WatchEvent).where(
+        WatchEvent.media_id == media.id, WatchEvent.user_id != user_id
+    ))
+    other += await db.scalar(select(func.count()).select_from(Rating).where(
+        Rating.media_id == media.id, Rating.user_id != user_id
+    ))
+    other += await db.scalar(select(func.count()).select_from(TrackedEntry).where(
+        TrackedEntry.media_id == media.id, TrackedEntry.user_id != user_id
+    ))
+    other += await db.scalar(select(func.count()).select_from(MediaFavorite).where(
+        MediaFavorite.media_id == media.id, MediaFavorite.user_id != user_id
+    ))
+    other += await db.scalar(select(func.count()).select_from(PlaybackProgress).where(
+        PlaybackProgress.media_id == media.id, PlaybackProgress.user_id != user_id
+    ))
+    other += await db.scalar(select(func.count()).select_from(ListItem).join(UserList, UserList.id == ListItem.list_id).where(
+        ListItem.media_id == media.id, UserList.user_id != user_id
+    ))
+    if not other:
+        return media
+    values = {column.name: getattr(media, column.name) for column in Media.__table__.columns
+              if column.name not in {"id", "created_at", "updated_at"}}
+    clone = Media(**values)
+    db.add(clone)
+    await db.flush()
+    await db.execute(update(Collection).where(
+        Collection.media_id == media.id, Collection.user_id == user_id
+    ).values(media_id=clone.id))
+    return clone
+
+
 class UnmatchShowBody(BaseModel):
     show_title: str
 
@@ -1716,7 +1762,10 @@ async def unmatch_show(
         raise HTTPException(status_code=404, detail="No matched stub episodes found for this show title")
 
     show_ids_to_check: set[int] = set()
+    isolated_episodes = []
     for ep in episodes:
+        ep = await _isolate_media_for_user(db, ep, current_user.id)
+        isolated_episodes.append(ep)
         if ep.show_id:
             show_ids_to_check.add(ep.show_id)
         ep.show_id = None
@@ -1737,6 +1786,11 @@ async def unmatch_show(
             select(func.count()).select_from(Media).where(Media.show_id == show_id)
         )
         if remaining.scalar_one() == 0:
+            other_show_refs = await db.scalar(select(func.count()).select_from(Media).join(Collection, Collection.media_id == Media.id).where(
+                Media.show_id == show_id, Collection.user_id != current_user.id
+            ))
+            if other_show_refs:
+                continue
             show_q = await db.execute(
                 select(Show).where(Show.id == show_id, Show.tvdb_id.is_(None))
             )
@@ -1822,6 +1876,7 @@ async def match_unmatched_movie(
 
     matched_title = movie_data.get("title") or body.movie_title
     for media in movies:
+        media = await _isolate_media_for_user(db, media, current_user.id)
         # Multiple unmatched stubs can share this title; if an earlier one in
         # this loop already claimed body.tmdb_id, this one stays unmatched
         # rather than colliding with it.
@@ -1896,7 +1951,10 @@ async def unmatch_movie(
     if not movies:
         raise HTTPException(status_code=404, detail="No matched movies found for this title")
 
+    isolated_movies = []
     for media in movies:
+        media = await _isolate_media_for_user(db, media, current_user.id)
+        isolated_movies.append(media)
         media.tmdb_id = None
         media.overview = None
         media.poster_path = None

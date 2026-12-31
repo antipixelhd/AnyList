@@ -92,9 +92,9 @@ class SteamSource:
             raise SteamError('Your Steam profile is private. Set Profile and Game details to Public, then try again.')
         return {'steam_id': native, 'name': str(player.get('personaname') or 'Steam')[:255]}
 
-    async def library(self, native):
+    async def library(self, native, *, include_appinfo=True):
         raw = await self.request('IPlayerService/GetOwnedGames/v1/', steamid=native,
-                                 include_appinfo=1, include_played_free_games=1, skip_unvetted_apps=0)
+                                 include_appinfo=1 if include_appinfo else 0, include_played_free_games=1, skip_unvetted_apps=0)
         data = raw.get('response', {})
         if type(data.get('game_count')) is not int:
             raise SteamError('Steam Game details are private or unavailable. Set Game details to Public and allow playtime to be visible, then try again.')
@@ -113,7 +113,8 @@ class SteamSource:
                            'playtime_minutes': minutes, 'last_played': game.get('rtime_last_played') if type(game.get('rtime_last_played')) is int and game['rtime_last_played'] > 0 else None,
                            'poster': f'https://cdn.akamai.steamstatic.com/steam/apps/{app}/library_600x900.jpg',
                            'release_date': None, 'achievement_count': None, 'achievement_total': None})
-        return result
+        from core.steam_companions import fold_library
+        return fold_library(result)
 
     async def achievements(self, native, app):
         # Games without player stats commonly return 400. Treat that as unknown.
@@ -156,7 +157,8 @@ class SteamSource:
                 'poster': f'https://cdn.akamai.steamstatic.com/steam/apps/{app}/library_600x900.jpg',
                 'last_played': None, 'release_date': None, 'achievement_count': None, 'achievement_total': None})
         # Rank zero/omitted means unranked; preserve Steam order within ties.
-        return sorted(result, key=lambda game: game['wishlist_rank'] or 4294967296)
+        from core.steam_companions import fold_wishlist
+        return fold_wishlist(sorted(result, key=lambda game: game['wishlist_rank'] or 4294967296))
 
     async def software(self):
         """Public software IDs, paginated independently of a player's library."""

@@ -1,6 +1,7 @@
 """Bounded server-only metadata clients. No user-controlled endpoints/queries."""
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -10,11 +11,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
+import weakref
 
 import httpx
 from sqlalchemy import update, func
 
 from core.config import settings
+from core.fast_json import dumps_bytes, loads as json_loads
 from core.http_tls import default_verification
 from models.catalogue import MetadataProviderBudget
 from .catalogue_normalize import (
@@ -104,6 +107,8 @@ _local_locks = {}
 _local_next = {}
 _local_igdb_slots = None
 _cache = OrderedDict()
+_provider_inflight: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple, list]] = weakref.WeakKeyDictionary()
+_MAX_PROVIDER_INFLIGHT = 128
 _tokens = {}
 _token_locks = {}
 MAX_RESPONSE_BYTES = 4_000_000
@@ -190,26 +195,7 @@ class ProviderHTTP:
         else:
             _local_next[provider] = max(_local_next.get(provider, 0), time.monotonic() + delay)
 
-    async def request(self, provider, method, url, *, cache=True, attempts=3, steam_result=False, raw_body=False, **kwargs):
-        from core.local_authority import forbid_remote
-        forbid_remote(provider)
-        if type(attempts) is not int or not 1 <= attempts <= 3:
-            raise ProviderError('invalid_request')
-        # WDQS and the Action API are separate services. A query-service 429
-        # must not prevent reading explicit entities from the Action API.
-        budget = 'wikidata_query' if provider=='wikidata' and urlsplit(url).hostname=='query.wikidata.org' else provider
-        # Cache keys are digests, never raw credentials. Max 128 responses, 10m.
-        key = hashlib.sha256(
-            json.dumps(
-                [provider, method, url, kwargs, steam_result], sort_keys=True, default=str
-            ).encode()
-        ).hexdigest()
-        if raw_body:
-            cache = False
-        hit = _cache.get(key)
-        if cache and hit and hit[0] > time.monotonic():
-            _cache.move_to_end(key)
-            return json.loads(hit[1])
+    async def _request_uncached(self, provider, budget, method, url, key, *, cache, attempts, steam_result, raw_body, **kwargs):
         owned = self.client is None
         client = self.client or self.open_client()
         try:
@@ -266,7 +252,7 @@ class ProviderHTTP:
                     if raw_body:
                         return bytes(body)
                     try:
-                        data = json.loads(body)
+                        data = json_loads(body)
                     except ValueError:
                         raise ProviderError("invalid_json") from None
                     if isinstance(data, dict) and data.get("errors"):
@@ -274,9 +260,7 @@ class ProviderHTTP:
                     if cache:
                         _cache[key] = (
                             time.monotonic() + 600,
-                            json.dumps(
-                                data, ensure_ascii=False, separators=(",", ":")
-                            ).encode("utf-8"),
+                            dumps_bytes(data),
                         )
                         while (
                             len(_cache) > 128
@@ -296,6 +280,64 @@ class ProviderHTTP:
         finally:
             if owned:
                 await client.aclose()
+
+    async def request(self, provider, method, url, *, cache=True, attempts=3, steam_result=False, raw_body=False, **kwargs):
+        from core.local_authority import forbid_remote
+        forbid_remote(provider)
+        if type(attempts) is not int or not 1 <= attempts <= 3:
+            raise ProviderError('invalid_request')
+        # WDQS and the Action API are separate services. A query-service 429
+        # must not prevent reading explicit entities from the Action API.
+        budget = 'wikidata_query' if provider=='wikidata' and urlsplit(url).hostname=='query.wikidata.org' else provider
+        # Cache keys are digests, never raw credentials. Max 128 responses, 10m.
+        key = hashlib.sha256(
+            json.dumps(
+                [provider, method, url, kwargs, steam_result], sort_keys=True, default=str
+            ).encode()
+        ).hexdigest()
+        if raw_body:
+            cache = False
+        hit = _cache.get(key)
+        if cache and hit and hit[0] > time.monotonic():
+            _cache.move_to_end(key)
+            return json_loads(hit[1])
+        if not cache:
+            return await self._request_uncached(
+                provider, budget, method, url, key,
+                cache=False, attempts=attempts, steam_result=steam_result, raw_body=raw_body, **kwargs,
+            )
+        # Singleflight coalescing for cacheable cold fetches so concurrent misses
+        # for the same upstream resource collapse into one provider request.
+        loop = asyncio.get_running_loop()
+        inflight = _provider_inflight.setdefault(loop, {})
+        flight_key = (key, id(self.client) if self.client is not None else 0, attempts)
+        entry = inflight.get(flight_key)
+        if entry is None and len(inflight) >= _MAX_PROVIDER_INFLIGHT:
+            return await self._request_uncached(
+                provider, budget, method, url, key,
+                cache=True, attempts=attempts, steam_result=steam_result, raw_body=False, **kwargs,
+            )
+        if entry is None:
+            entry = [
+                asyncio.create_task(
+                    self._request_uncached(
+                        provider, budget, method, url, key,
+                        cache=True, attempts=attempts, steam_result=steam_result, raw_body=False, **kwargs,
+                    )
+                ),
+                0,
+            ]
+            inflight[flight_key] = entry
+        entry[1] += 1
+        try:
+            return copy.deepcopy(await asyncio.shield(entry[0]))
+        finally:
+            entry[1] -= 1
+            if entry[1] == 0:
+                inflight.pop(flight_key, None)
+                if not entry[0].done():
+                    entry[0].cancel()
+                entry[0].add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
 
 
 IGDB_FIELDS = (
@@ -318,7 +360,7 @@ IGDB_FIELDS = (
     )
     + ',remakes.parent_game.id,remasters.parent_game.id,expanded_games.parent_game.id'
     + ',ports.platforms.name,ports.platforms.platform_family.name,websites.url,'
-      'bundles.name,bundles.game_type.type,bundles.themes,bundles.external_games.uid,bundles.external_games.url,'
+      'bundles.id,bundles.name,bundles.game_type.type,bundles.themes,bundles.external_games.uid,bundles.external_games.url,'
       'bundles.external_games.external_game_source.name'
 )
 IGDB_ARTWORK_FIELDS = ('cover', 'artworks', 'screenshots')
@@ -596,7 +638,7 @@ class CatalogueProviders:
             from core.game_release_dates import VERSION as RELEASE_VERSION
             from core.game_edition_sources import (
                 ATTRIBUTE, EDITION_CLASSES, VERSION as EDITION_SOURCE_VERSION, WORKS_BUNDLE_ATTRIBUTE,
-                WORKS_BUNDLE_VERSION, edition_sources, verify_works_bundle, works_bundle_candidate,
+                WORKS_BUNDLE_VERSION, edition_sources, steam_bundle_sources, verify_works_bundle, works_bundle_candidate,
             )
             fields = IGDB_FIELDS if include_artwork else IGDB_FIELDS_WITHOUT_ARTWORK
             rows = await self.igdb("games", f"fields {fields}; where id = {id}; limit 1;")
@@ -616,7 +658,17 @@ class CatalogueProviders:
                 if raw.get("version_parent"):
                     raise ProviderError("identity_conflict")
             game_class = igdb_game_class(raw)
-            sources, bundle = edition_sources(raw) if game_class in EDITION_CLASSES else (None, None)
+            if game_class in EDITION_CLASSES:
+                sources, bundle = edition_sources(raw)
+            elif game_class in ('game', 'bundle', 'standalone_expansion', 'remake', 'remaster', 'port'):
+                # Main games and chapter-like records can be members of a
+                # Steam-backed IGDB bundle without carrying their own Steam
+                # external_games row. Keep the relation as evidence on the
+                # member work without creating an orphaned bundle stub entity.
+                sources, _ = steam_bundle_sources(raw) if game_class != 'bundle' else (None, None)
+                bundle = None
+            else:
+                sources, bundle = (None, None)
 
             def document():
                 doc=normalize_igdb(raw)
@@ -636,6 +688,9 @@ class CatalogueProviders:
                 'children_complete':all(isinstance(raw.get(field,[]),list) and all(
                     isinstance(child,dict) and child.get('id') and child.get('name') and igdb_game_class(child)!='unknown'
                     for child in raw.get(field,[])) for field in ('dlcs','expansions'))}
+            if game_class in ('game', 'standalone_expansion', 'remake', 'remaster', 'expanded_game', 'port'):
+                from core.game_edition_sources import BUNDLE_SOURCE_VERSION
+                raw['_coverage']['bundle_source_version'] = BUNDLE_SOURCE_VERSION
             if sources is not None:
                 raw['_coverage']['edition_source_version'] = EDITION_SOURCE_VERSION
             if primary_only:
@@ -827,6 +882,7 @@ class CatalogueProviders:
                             if c['contributor']['kind'] == 'person' and c['attributes']['principal']
                             and (credit_groups is None or credit_group(c) in credit_groups)}
         counts = {True: 0, False: 0}
+        person_ids = []
         for member in sorted(raw.get("characters") or [], key=lambda p: p.get("sort") or 0):
             pid = member.get("peopleId") or member.get("personId")
             if not pid or str(pid) in people or str(pid) not in principal_people:
@@ -835,25 +891,42 @@ class CatalogueProviders:
             if counts[acting] >= 12:
                 continue
             counts[acting] += 1
+            person_ids.append(str(pid))
+
+        enrichment_sem = asyncio.Semaphore(8)
+
+        async def fetch_person(pid):
             try:
-                async with self.http.lane("tvdb"):
-                    people[str(pid)] = await tvdb.get_person(int(pid), self.tvdb_key)
-                    if str(people[str(pid)].get('id')) != str(pid):
-                        people[str(pid)] = {}
+                async with enrichment_sem:
+                    async with self.http.lane("tvdb"):
+                        value = await tvdb.get_person(int(pid), self.tvdb_key)
+                if str(value.get('id')) != pid:
+                    return pid, {}
+                return pid, value
             except Exception:
-                people[str(pid)] = {}  # Retain title credits when optional people enrichment fails.
+                # Retain title credits when optional people enrichment fails.
+                return pid, {}
+
+        if person_ids:
+            people.update(dict(await asyncio.gather(*(fetch_person(pid) for pid in person_ids))))
         companies = {}
-        for c in [c for c in provisional['credits']
-                  if c['contributor']['kind'] == 'organization' and c['role'] == 'producer'
-                  and (credit_groups is None or 'organizations' in credit_groups)][:4]:
-            native = c['contributor']['identities'][0]['external_id']
+        company_ids = [c['contributor']['identities'][0]['external_id'] for c in provisional['credits']
+                       if c['contributor']['kind'] == 'organization' and c['role'] == 'producer'
+                       and (credit_groups is None or 'organizations' in credit_groups)][:4]
+
+        async def fetch_company(native):
             try:
-                async with self.http.lane('tvdb'):
-                    company = await tvdb.get_company(int(native), self.tvdb_key)
-                if str(company.get('id')) == str(native):
-                    companies[str(native)] = company
+                async with enrichment_sem:
+                    async with self.http.lane('tvdb'):
+                        company = await tvdb.get_company(int(native), self.tvdb_key)
+                return native, company if str(company.get('id')) == str(native) else None
             except Exception:
-                pass  # Optional identity evidence must not fail title credits.
+                return native, None  # Optional identity evidence must not fail title credits.
+
+        if company_ids:
+            companies.update({native: company for native, company in await asyncio.gather(
+                *(fetch_company(native) for native in company_ids)
+            ) if company is not None})
         raw = {**raw, "_people": people, '_companies': companies}
         return normalize_tvdb(raw, kind), raw
 

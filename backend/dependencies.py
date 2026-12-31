@@ -1,7 +1,7 @@
 from typing import Optional
 from fastapi import Depends, Header, HTTPException, Query, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import jwt, JWTError
+import jwt
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
@@ -11,6 +11,23 @@ from models.users import User
 from models.oauth_device import OAuthDeviceGrant
 from core.config import settings
 from core.security import ALGORITHM, session_is_current
+
+
+async def _session_user(db: AsyncSession, user_id: int, *, session_version: int | None = None) -> User | None:
+    """Resolve a JWT user through the push-invalidated detached auth snapshot."""
+    from core import read_model_ram
+
+    cached = read_model_ram.get_auth_user(db, user_id, session_version)
+    if cached is not None:
+        return cached
+    query = select(User).where(User.id == user_id).options(joinedload(User.profile))
+    if session_version is not None:
+        query = query.where(User.session_version == session_version)
+    result = await db.execute(query)
+    user = result.scalar_one_or_none()
+    if user is not None:
+        read_model_ram.put_auth_user(db, user)
+    return user
 
 # Scopes carried by device-authorization-grant access tokens (#331). These
 # tokens are deliberately weaker than a full session: they authorize data
@@ -98,7 +115,7 @@ def strict_session_claims(token: str) -> tuple[int, int]:
         if type(version) is not int or not -(2**31) <= version < 2**31:
             raise credentials_exception
         return user_id, version
-    except (JWTError, TypeError, ValueError):
+    except (jwt.InvalidTokenError, TypeError, ValueError):
         raise credentials_exception
 
 
@@ -142,12 +159,10 @@ async def get_optional_user(
         if user_id_val is None:
             return None
         user_id = int(user_id_val)
-    except (JWTError, ValueError, TypeError):
+    except (jwt.InvalidTokenError, ValueError, TypeError):
         return None
 
-    query = select(User).where(User.id == user_id).options(joinedload(User.profile))
-    result = await db.execute(query)
-    user = result.scalar_one_or_none()
+    user = await _session_user(db, user_id)
     return _work_user(user) if user is not None and session_is_current(user, payload) else None
 
 
@@ -182,7 +197,7 @@ async def get_tracking_write_user(
         user_id = int(payload.get("sub"))
     except HTTPException:
         raise
-    except (JWTError, TypeError, ValueError):
+    except (jwt.InvalidTokenError, TypeError, ValueError):
         raise credentials_exception
 
     result = await db.execute(select(User).where(User.id == user_id).options(joinedload(User.profile)))

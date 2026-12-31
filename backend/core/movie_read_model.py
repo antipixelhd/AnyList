@@ -55,6 +55,11 @@ _DEFAULT_READ = read
 
 
 def schedule(background_tasks, engine, media_id, kind=MediaType.movie):
+    from core.rebuild_coalescer import coalescer, debounce_seconds
+
+    if debounce_seconds() > 0:
+        coalescer.schedule('screen_detail', (id(engine), media_id, kind.value), lambda: _run_build(engine, media_id, kind))
+        return
     task = (engine, media_id)
     if task in _scheduled or len(_scheduled) >= _LIMIT:
         return

@@ -28,7 +28,8 @@ from dependencies import get_current_user_or_api_key
 from models.calendar_cache import UserCalendarCache
 from models.users import User
 
-router = APIRouter()
+from core.fast_json import FastJSONRoute
+router = APIRouter(route_class=FastJSONRoute)
 
 @router.get("")
 async def get_calendar(

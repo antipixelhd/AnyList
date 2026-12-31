@@ -29,6 +29,7 @@ from models.statistics import UserStatsSnapshot, UserStatsState
 from models.tracking import TrackedEntry
 from routers.tracking import router
 from core.statistics_refresh import refresh_account, refresh_status
+import pg_template_cache
 
 URL = os.getenv("STATISTICS_TEST_DATABASE_URL") or os.getenv("TRACKING_TEST_DATABASE_URL")
 
@@ -284,19 +285,15 @@ class StatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         self.assertEqual((await self.client.get(f'{root}/all/index')).status_code,401)
 
-    async def asyncSetUp(self):
+    async def asyncSetUp(self, *, template_key=None, post_migrate=None):
         if not (":55449/catalogue_test" in URL or "/anylist_test" in URL):
             raise RuntimeError("Refusing non-disposable statistics DB")
-        self.schema = "statistics_test_" + uuid.uuid4().hex
-        self.admin = create_async_engine(URL)
-        async with self.admin.begin() as conn:
-            await conn.execute(text(f'CREATE SCHEMA "{self.schema}"'))
-        # Runtime queries need public pg_trgm operators, but setup must not see
-        # pre-existing public application tables through SQLAlchemy checkfirst.
-        self.engine = create_async_engine(URL, connect_args={"server_settings": {"search_path": f'{self.schema},public'}})
+        from core import read_model_ram
+        read_model_ram._doc_cache.clear()
+        read_model_ram._stats_cache.clear()
 
-        def setup(conn):
-            conn.execute(text(f'SET LOCAL search_path TO "{self.schema}"'))
+        def _apply_base_schema(conn, schema_name):
+            conn.execute(text(f'SET LOCAL search_path TO "{schema_name}"'))
             wanted = [t for t in Base.metadata.sorted_tables if not t.name.startswith("user_stats_") and t.name not in ("stats_metadata_revision", "catalogue_contributor_search", "game_stats_state")]
             Base.metadata.create_all(conn, tables=wanted)
             # This production identity index is created by its data migration,
@@ -328,39 +325,111 @@ class StatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 "WHERE conrelid='user_stats_state'::regclass AND conname='fk_stats_active_owner'"
             )).one()), (True, True))
 
-        async with self.engine.begin() as conn:
-            await conn.run_sync(setup)
-            precision = await conn.scalars(text("SELECT DISTINCT datetime_precision FROM information_schema.columns WHERE table_schema=current_schema() AND table_name IN ('user_stats_state', 'user_stats_snapshots') AND data_type LIKE 'timestamp%'"))
-            self.assertEqual(list(precision), [3])
-        self.Session = async_sessionmaker(self.engine, expire_on_commit=False)
-        async with self.Session() as db:
-            user = await db.scalar(select(User).where(User.username == "statistics-fixture"))
-            db.add(GlobalSettings(id=1, show_anime=True, enable_logged_out_navigation=True))
-            await db.flush()
-            db.add(UserProfileData(user_id=user.id, privacy_level=PrivacyLevel.public))
-            movie = Media(title="Fixture movie", media_type=MediaType.movie, runtime=100, release_date="2020-01-01", tmdb_data={"genres": ["Drama"]})
-            db.add(movie)
-            await db.flush()
-            work = CatalogueEntity(kind="movie", name="Fixture movie", attributes={})
-            person = CatalogueEntity(kind="person", name="Fixture Actor", attributes={})
-            db.add_all([work, person])
-            await db.flush()
-            db.add(CatalogueLegacyLink(media_id=movie.id, entity_id=work.id))
-            db.add(CatalogueCredit(work_id=work.id, contributor_id=person.id, provider="tvdb", source_key="fixture-role",
-                role="actor", character_label="Fixture Character", character_image_url="https://artworks.thetvdb.com/role.jpg"))
-            studio = CatalogueEntity(kind="organization", name="Fixture Studio", image_url="https://example.test/logo.png", description="Independent film studio.", attributes={"origin_country": "US"})
-            network = CatalogueEntity(kind="organization", name="Fixture Network", attributes={})
-            db.add_all([studio, network])
-            await db.flush()
-            db.add(CatalogueIdentity(entity_id=studio.id, namespace="tmdb.company", external_id="99", source="tmdb"))
-            db.add_all([CatalogueCredit(work_id=work.id, contributor_id=studio.id, provider="tmdb", source_key="company", role="producer"),
-                        CatalogueCredit(work_id=work.id, contributor_id=studio.id, provider="tvdb", source_key="company", role="producer"),
-                        CatalogueCredit(work_id=work.id, contributor_id=network.id, provider="tmdb", source_key="network", role="broadcaster")])
-            db.add(TrackedEntry(user_id=user.id, media_id=movie.id, status="completed", rating_mode="manual", manual_score=8))
-            db.add(WatchEvent(user_id=user.id, media_id=movie.id, completed=True, watched_at=datetime(2026, 1, 1)))
-            await db.commit()
-            self.user_id, self.media_id = user.id, movie.id
-            self.studio_id, self.network_id = studio.id, network.id
+        async def _seed_base_rows(session_factory):
+            async with session_factory() as db:
+                user = await db.scalar(select(User).where(User.username == "statistics-fixture"))
+                db.add(GlobalSettings(id=1, show_anime=True, enable_logged_out_navigation=True))
+                await db.flush()
+                db.add(UserProfileData(user_id=user.id, privacy_level=PrivacyLevel.public))
+                movie = Media(title="Fixture movie", media_type=MediaType.movie, runtime=100, release_date="2020-01-01", tmdb_data={"genres": ["Drama"]})
+                db.add(movie)
+                await db.flush()
+                work = CatalogueEntity(kind="movie", name="Fixture movie", attributes={})
+                person = CatalogueEntity(kind="person", name="Fixture Actor", attributes={})
+                db.add_all([work, person])
+                await db.flush()
+                db.add(CatalogueLegacyLink(media_id=movie.id, entity_id=work.id))
+                db.add(CatalogueCredit(work_id=work.id, contributor_id=person.id, provider="tvdb", source_key="fixture-role",
+                    role="actor", character_label="Fixture Character", character_image_url="https://artworks.thetvdb.com/role.jpg"))
+                studio = CatalogueEntity(kind="organization", name="Fixture Studio", image_url="https://example.test/logo.png", description="Independent film studio.", attributes={"origin_country": "US"})
+                network = CatalogueEntity(kind="organization", name="Fixture Network", attributes={})
+                db.add_all([studio, network])
+                await db.flush()
+                db.add(CatalogueIdentity(entity_id=studio.id, namespace="tmdb.company", external_id="99", source="tmdb"))
+                db.add_all([CatalogueCredit(work_id=work.id, contributor_id=studio.id, provider="tmdb", source_key="company", role="producer"),
+                            CatalogueCredit(work_id=work.id, contributor_id=studio.id, provider="tvdb", source_key="company", role="producer"),
+                            CatalogueCredit(work_id=work.id, contributor_id=network.id, provider="tmdb", source_key="network", role="broadcaster")])
+                db.add(TrackedEntry(user_id=user.id, media_id=movie.id, status="completed", rating_mode="manual", manual_score=8))
+                db.add(WatchEvent(user_id=user.id, media_id=movie.id, completed=True, watched_at=datetime(2026, 1, 1)))
+                await db.commit()
+                return {
+                    "user_id": user.id,
+                    "media_id": movie.id,
+                    "studio_id": studio.id,
+                    "network_id": network.id,
+                }
+
+        async def _build_base_template(tpl_engine, _meta):
+            async with tpl_engine.begin() as conn:
+                await conn.run_sync(lambda sync_conn: _apply_base_schema(sync_conn, "statistics_test"))
+                precision = await conn.scalars(text("SELECT DISTINCT datetime_precision FROM information_schema.columns WHERE table_schema=current_schema() AND table_name IN ('user_stats_state', 'user_stats_snapshots') AND data_type LIKE 'timestamp%'"))
+                self.assertEqual(list(precision), [3])
+            tpl_session = async_sessionmaker(tpl_engine, expire_on_commit=False)
+            return await _seed_base_rows(tpl_session)
+
+        tpl_db, tpl_meta = await pg_template_cache.ensure_template(
+            URL, "stats_base", "statistics_test", _build_base_template
+        )
+        if tpl_db is not None:
+            active_tpl = tpl_db
+            if template_key and post_migrate is not None:
+                async def _build_derived_template(tpl_engine, parent_meta):
+                    async with tpl_engine.begin() as conn:
+                        await conn.run_sync(post_migrate)
+                    return parent_meta
+
+                derived_db, derived_meta = await pg_template_cache.ensure_template(
+                    URL,
+                    template_key,
+                    "statistics_test",
+                    _build_derived_template,
+                    parent_key="stats_base",
+                )
+                if derived_db is not None:
+                    active_tpl = derived_db
+                    tpl_meta = derived_meta
+            self.schema = "statistics_test"
+            self.admin = None
+            self._cloned_db, self.database_url = await pg_template_cache.clone_from_template(
+                URL, active_tpl, template_key or "stats"
+            )
+            self.engine = create_async_engine(
+                self.database_url,
+                connect_args={"server_settings": {"search_path": f"{self.schema},public"}},
+            )
+            self.Session = async_sessionmaker(self.engine, expire_on_commit=False)
+            self.user_id = tpl_meta["user_id"]
+            self.media_id = tpl_meta["media_id"]
+            self.studio_id = tpl_meta["studio_id"]
+            self.network_id = tpl_meta["network_id"]
+            async with self.Session() as db:
+                user = await db.get(User, self.user_id)
+        else:
+            self._cloned_db = None
+            self.database_url = URL
+            self.schema = "statistics_test_" + uuid.uuid4().hex
+            self.admin = create_async_engine(URL)
+            async with self.admin.begin() as conn:
+                await conn.execute(text(f'CREATE SCHEMA "{self.schema}"'))
+            # Runtime queries need public pg_trgm operators, but setup must not see
+            # pre-existing public application tables through SQLAlchemy checkfirst.
+            self.engine = create_async_engine(URL, connect_args={"server_settings": {"search_path": f'{self.schema},public'}})
+            async with self.engine.begin() as conn:
+                await conn.run_sync(lambda sync_conn: _apply_base_schema(sync_conn, self.schema))
+                precision = await conn.scalars(text("SELECT DISTINCT datetime_precision FROM information_schema.columns WHERE table_schema=current_schema() AND table_name IN ('user_stats_state', 'user_stats_snapshots') AND data_type LIKE 'timestamp%'"))
+                self.assertEqual(list(precision), [3])
+            self.Session = async_sessionmaker(self.engine, expire_on_commit=False)
+            ids = await _seed_base_rows(self.Session)
+            if post_migrate is not None:
+                async with self.engine.begin() as conn:
+                    await conn.run_sync(post_migrate)
+            self.user_id = ids["user_id"]
+            self.media_id = ids["media_id"]
+            self.studio_id = ids["studio_id"]
+            self.network_id = ids["network_id"]
+            async with self.Session() as db:
+                user = await db.get(User, self.user_id)
+
         app = FastAPI()
         self.app = app
         app.include_router(router, prefix="/tracking")
@@ -382,9 +451,13 @@ class StatisticsDatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.client.aclose()
         await self.engine.dispose()
-        async with self.admin.begin() as conn:
-            await conn.execute(text(f'DROP SCHEMA "{self.schema}" CASCADE'))
-        await self.admin.dispose()
+        if getattr(self, "_cloned_db", None):
+            await pg_template_cache.drop_cloned_database(URL, self._cloned_db)
+            self._cloned_db = None
+        elif getattr(self, "admin", None) is not None:
+            async with self.admin.begin() as conn:
+                await conn.execute(text(f'DROP SCHEMA "{self.schema}" CASCADE'))
+            await self.admin.dispose()
 
     async def build(self):
         claim = await snapshots.claim_next(self.Session)

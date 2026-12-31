@@ -54,13 +54,15 @@ async def status(db,entity_id,kind,state,*,current=None):
             from sqlalchemy.orm import aliased
             from core.game_imdb_discovery import MAP,VERSION
             mapped=aliased(MetadataSnapshot)
-            settled=select(mapped.external_id).where(mapped.provider=='wikidata',mapped.kind==MAP,
+            not_settled=~select(literal(1)).where(mapped.provider=='wikidata',mapped.kind==MAP,
+                mapped.external_id==sources.c.id,
                 mapped.expires_at>now(),mapped.payload['matcher_version'].as_integer()==VERSION,
-                mapped.payload['retry_after'].as_integer().is_(None),mapped.payload['status'].astext!='verified')
+                mapped.payload['retry_after'].as_integer().is_(None),mapped.payload['status'].astext!='verified').exists()
         else:
-            settled=select(literal('',String)).where(literal(False))
+            not_settled=literal(True)
+        not_accepted=~select(literal(1)).where(accepted_ids.subquery().c.source==sources.c.id).exists()
         remaining=await db.scalar(select(func.count(func.distinct(sources.c.id))).where(
-            sources.c.id.not_in(accepted_ids),sources.c.id.not_in(settled),
+            not_accepted,not_settled,
             ~select(literal(1)).where(CatalogueCredit.contributor_id==entity_id,
                 CatalogueCredit.provider=='imdb' if kind!='studio' else CatalogueCredit.provider=='igdb',
                 (CatalogueCredit.attributes['imdb_title_id'].astext if kind!='studio' else CatalogueCredit.attributes['source_record']['id'].astext)==sources.c.id,
@@ -229,11 +231,12 @@ class GameBulk:
     async def tick(self):
         token=uuid.uuid4().hex
         async with self.sessions() as db:
-            from core.game_work import job_order
+            from core.game_work import active_search_targets, job_order
+            demanded = await active_search_targets(db, f'job:{PROVIDER}:{JOB}:')
             job=await db.scalar(select(MetadataSnapshot).where(MetadataSnapshot.provider==PROVIDER,
                 MetadataSnapshot.kind==JOB,MetadataSnapshot.next_attempt_at<=now(),
                 or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
-                .order_by(job_order(),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(1).with_for_update(skip_locked=True))
+                .order_by(job_order(demanded),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(1).with_for_update(skip_locked=True))
             if not job:return False
             job.lease_token=token;job.lease_until=now()+timedelta(minutes=1)
             key=job.external_id;coverage=dict(job.coverage);await db.commit()

@@ -11,7 +11,7 @@ const BACKEND = `http://127.0.0.1:${BACKEND_PORT}`;
 // TheTVDB when the local image cache is disabled or misses.
 const ALLOWED_REDIRECT_HOSTS = new Set(["image.tmdb.org", "artworks.thetvdb.com", "images.igdb.com", "cdn2.steamgriddb.com", "images.metahub.space"]);
 
-async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Promise<Response> {
+async function handle({ params, request, locals, clientAddress }: Parameters<APIRoute>[0]): Promise<Response> {
   const path = params.path ?? "";
   const {search, searchParams} = new URL(request.url);
   const backendUrl = `${BACKEND}/${path}${search}`;
@@ -20,6 +20,16 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
   const browseWindow = request.method === 'GET' && path === 'tracking/browse' && searchParams.has('window_target');
 
   const forwardHeaders = new Headers();
+
+  // FastAPI only trusts forwarded client addresses from this loopback proxy.
+  // Preserve the edge-provided chain, falling back to Astro's socket address.
+  const clientIpHeader = request.headers.get("CF-Connecting-IP");
+  const forwardedFor = request.headers.get("X-Forwarded-For");
+  const realIp = request.headers.get("X-Real-IP");
+  if (clientIpHeader) forwardHeaders.set("CF-Connecting-IP", clientIpHeader);
+  else if (forwardedFor) forwardHeaders.set("X-Forwarded-For", forwardedFor);
+  else if (realIp) forwardHeaders.set("X-Real-IP", realIp);
+  else if (clientAddress) forwardHeaders.set("CF-Connecting-IP", clientAddress);
 
   try {
     const auth = request.headers.get("Authorization");
@@ -44,9 +54,11 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
   const ct = request.headers.get("Content-Type");
   if (ct) forwardHeaders.set("Content-Type", ct);
 
-  // Forward Range for video seeking
-  const range = request.headers.get("Range");
-  if (range) forwardHeaders.set("Range", range);
+  // Forward Range for video seeking and conditional/negotiation headers
+  for (const h of ["Range", "If-None-Match", "If-Modified-Since", "Accept"]) {
+    const v = request.headers.get(h);
+    if (v) forwardHeaders.set(h, v);
+  }
 
   // Forward API key for Radarr/Sonarr import list compat endpoints
   const apiKey = request.headers.get("X-Api-Key");
@@ -93,6 +105,7 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
   }
 
   if (res.status >= 300 && res.status < 400) {
+    void res.body?.cancel().catch(() => {});
     const location = res.headers.get("Location");
     if (location) {
       let allowed = false;
@@ -106,7 +119,10 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
         console.error('Proxy refused to forward an unexpected redirect');
         return new Response(null, { status: 502 });
       }
-      return new Response(null, { status: res.status, headers: { Location: location } });
+      const redirectHeaders: Record<string, string> = { Location: location };
+      const redirectCc = res.headers.get("Cache-Control");
+      if (redirectCc) redirectHeaders["Cache-Control"] = redirectCc;
+      return new Response(null, { status: res.status, headers: redirectHeaders });
     }
   }
 
@@ -122,7 +138,7 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
   }
 
   // Forward streaming, download and caching headers
-  for (const h of ["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "X-Accel-Buffering"]) {
+  for (const h of ["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "Retry-After", "Vary", "X-Accel-Buffering"]) {
     const v = res.headers.get(h);
     if (v) responseHeaders.set(h, v);
   }
@@ -136,7 +152,11 @@ async function handle({ params, request, locals }: Parameters<APIRoute>[0]): Pro
     responseHeaders.set('Cloudflare-CDN-Cache-Control', 'public, s-maxage=86400');
   }
 
-  return new Response(request.method === 'HEAD' ? null : res.body, { status: res.status, headers: responseHeaders });
+  if (request.method === 'HEAD' || res.status === 204 || res.status === 304) {
+    void res.body?.cancel().catch(() => {});
+    return new Response(null, { status: res.status, headers: responseHeaders });
+  }
+  return new Response(res.body, { status: res.status, headers: responseHeaders });
 }
 
 export const GET: APIRoute = (ctx) => handle(ctx);

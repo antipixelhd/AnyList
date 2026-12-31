@@ -1,4 +1,4 @@
-# AnyList read-model migration
+﻿# AnyList read-model migration
 
 The owner approved the Phase 1 handoff. Implementation can begin on beta with the [pre-migration baseline](1.3-acceptance.md), followed by [2.1 Foundation](2.2-movies.md). Resolve measurement-dependent choices in their owning milestone. All implementation and publication run on the current VPS. Existing sessions, access settings, appearance, interactions and canonical identities remain part of every milestone's acceptance criteria.
 
@@ -12,11 +12,11 @@ Provider mirroring runs on beta ahead of the remaining Phase 2 checks. TMDB and 
 
 Performance analysis returns measured request cost, database work, storage, queue lag and user-facing latency to the owner. Those results guide pacing and capacity work without deferring provider ingestion or identity mapping.
 
-Keep the mirror jobs and provider data off GitHub. Run and maintain the mirror implementation on the VPS outside the AnyList checkout. Local testing is allowed. Keep local test copies of mirror code and authorized provider data outside Git. Store only plans, sanitized checks and handoffs for the mirror in the beta repository. [Storage and handoff rules](3.1-ingestion.md#mirror-storage-and-handoff)
+Provider data, credentials, databases, and runtime artifacts remain on the VPS. The sanitized mirror source, systemd templates, tests, and operating notes are tracked in [ops/vps-mirrors/](../../ops/vps-mirrors/). Never commit provider dumps or secrets. [Storage and handoff rules](3.1-ingestion.md#mirror-storage-and-handoff)
 
 ## Goal
 
-Maximize the number of concurrent active users the current VPS can support at the agreed responsiveness, reliability, correctness and privacy thresholds. Use the [capacity criteria](1.3-acceptance.md) to compare successful journeys per second and the highest usable concurrency. Treat the 3× throughput target as a minimum. Consider changes to both delivery and API design when they reduce total work for the same user journey.
+Maximize the number of concurrent active users the current VPS can support at the agreed responsiveness, reliability, correctness and privacy thresholds. Use the [capacity criteria](1.3-acceptance.md) to compare successful journeys per second and the highest usable concurrency. Treat the 3Ã— throughput target as a minimum. Consider changes to both delivery and API design when they reduce total work for the same user journey.
 
 Minimize the total work for a settled warm journey across the initial page, normal tab changes, repeat visits and direct links. Prepare or reuse local data by default. Keep a live operation only when the journey needs current authority, an explicit action, missing or due data, or a separately measured payload trade-off. Account for every remaining request and SQL statement before opening a gate, including refresh admission, and assign each accepted follow-up to a milestone.
 
@@ -40,7 +40,7 @@ Apply the [shared delivery rules](1.1-routes.md#delivery-for-page-milestones) ac
 
 ## 3.5 Post-cutover provider budgets
 
-3.5.1 After main and beta are fully local and offline reads, parity, freshness and recovery have been proven, measure the remaining TMDB and TheTVDB traffic from the updater, repair jobs, development slots and any authorized fallbacks. Compare peak starts, throttling and queue age with the operational cost of linking deployments. Decide then whether a shared limiter is warranted. Keep [independent TMDB and TheTVDB pacing](3.1-ingestion.md#provider-request-budgets) during the migration.
+> **Deferred:** Moved to [docs/FUTURE-ROADMAP.md](../FUTURE-ROADMAP.md#1-beta--main-environment-bridge-planning-only--deferred-from-read-model-35) as a separate planning-only initiative for a `beta` â†” `main` environment bridge covering cross-environment provider rate limits and shared diagnostic telemetry. Keep [independent TMDB and TheTVDB pacing](3.1-ingestion.md#provider-request-budgets) until that bridge is designed and approved.
 
 ## 5.1 Background artwork acquisition and caching
 
@@ -51,3 +51,5 @@ Apply the [shared delivery rules](1.1-routes.md#delivery-for-page-milestones) ac
 5.1.3 Compare a **SteamGridDB mirror limited to one selected main hero per canonical game** with targeted worker acquisition and the [existing demand-driven URL](2.7.8.5-banner-evidence.md#cold-animation-follow-up). Evaluate data availability, access terms, coverage, provider calls, refresh and removal signals. Apply the Phase 3 provider scope approval if a new mirror is proposed. Full galleries and alternate variants remain outside this mirror candidate.
 
 5.1.4 Compare caching only image references with caching the bytes for a bounded set of primary assets. Start from direct CDN delivery and the browser cache, including compact editor artwork. Measure time to usable artwork on cold and repeat visits, provider and VPS transfer, disk usage and eviction, CPU, SQL, write volume, queue delay and recovery under foreground traffic. Include unavailable images, upstream outages and mobile/desktop renditions. Give the owner the comparison and get approval for the chosen scope before introducing scheduled acquisition or changing image-byte delivery. Record the decision even if direct delivery wins.
+
+5.1.5 See the [Phase 5.1 local image storage study](../audits/image-local-storage-study-2026-12-27.md) for measured beta inventory counts, WebP/AVIF benchmark results, and VPS tier budgets.

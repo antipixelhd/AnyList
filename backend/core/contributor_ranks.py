@@ -99,7 +99,7 @@ async def scheduler():
         if count:
             await asyncio.sleep(.2)
         else:
-            await waiter.wait(30)
+            await waiter.wait(300)
 
 
 async def backfill():

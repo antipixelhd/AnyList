@@ -8,22 +8,38 @@ zero DB writes on read, zero extra DB connections, full anime & adult visibility
 enforcement across both CatalogueEntity and legacy Media, and zero sequential scans.
 """
 from datetime import datetime
-from sqlalchemy import Boolean, Float, Integer, func, or_, select, text
+import logging
+import time
+from sqlalchemy import Boolean, Float, Integer, case, func, or_, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import load_only
 
 from core.catalog_search import (
     matches_result_filters,
+    fuzzy_name_match,
     search_rank,
+    search_normalize,
     title_ends_with_world_premiere,
     title_substring,
 )
 from core.game_search import normalized
+from core.discovery_policy import numeric
 from core.result_categories import default_excluded_categories
 from models.catalogue import CatalogueEntity, CatalogueIdentity, MetadataSnapshot
 
 TIER1_MIN_POPULARITY = 1.0
 TIER1_MIN_VOTES = 250
 FIXED_CANDIDATE_WINDOW = 500
+logger = logging.getLogger(__name__)
+_CTS_FALLBACK_COOLDOWN_SECONDS = 60.0
+_cts_fallback_until: dict[int, float] = {}
+_NUMERIC_TEXT = r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$"
+
+
+def _json_number(field, cast_type):
+    """Cast a JSON number only after validating its textual representation."""
+    raw = CatalogueEntity.attributes[field].astext
+    return case((raw.op('~')(_NUMERIC_TEXT), raw.cast(cast_type)), else_=None)
 
 
 def screen_searchable_names(entity) -> list[str]:
@@ -336,11 +352,11 @@ def _sql_viewer_filter_clauses(
         ~CatalogueEntity.name.op('~*')(r'\yworld\s+premiere[^[:alnum:]_]*$'),
     ]
     if 'movie' in kinds and min_runtime:
-        rt_expr = CatalogueEntity.attributes['runtime'].astext.cast(Float)
+        rt_expr = _json_number('runtime', Float)
         clauses.append(or_(CatalogueEntity.kind != 'movie', rt_expr.is_(None), rt_expr == 0, rt_expr >= float(min_runtime)))
     if apply_popularity_floor and (min_popularity > 0 or min_votes > 0):
-        pop_expr = func.coalesce(CatalogueEntity.attributes['popularity'].astext.cast(Float), 0.0)
-        votes_expr = func.coalesce(CatalogueEntity.attributes['vote_count'].astext.cast(Integer), 0)
+        pop_expr = func.coalesce(_json_number('popularity', Float), 0.0)
+        votes_expr = func.coalesce(_json_number('vote_count', Integer), 0)
         eng = []
         if min_popularity > 0:
             eng.append(pop_expr >= float(min_popularity))
@@ -348,7 +364,7 @@ def _sql_viewer_filter_clauses(
             eng.append(votes_expr >= int(min_votes))
         clauses.append(or_(*eng))
     if min_score > 0:
-        score_expr = func.coalesce(CatalogueEntity.attributes['vote_average'].astext.cast(Float), 0.0)
+        score_expr = func.coalesce(_json_number('vote_average', Float), 0.0)
         clauses.append(score_expr >= float(min_score))
     if start or end:
         rel_expr = func.coalesce(
@@ -384,12 +400,27 @@ async def _fetch_screen_candidates_indexed(
     """Run separate indexed branches (exact lower name, exact lower original_title,
     exact alias, pg_trgm name, pg_trgm original_title, partial pg_trgm aliases) with
     SQL viewer filters pushed down BEFORE branch limits."""
+    from core.title_search_index import cts_available, fetch_screen_candidates_fast
+    bind_key = id(getattr(db, 'bind', None))
+    if await cts_available(db) and time.monotonic() >= _cts_fallback_until.get(bind_key, 0.0):
+        try:
+            return await fetch_screen_candidates_fast(
+                db, q, kinds, branch_limit=branch_limit, sql_filters=sql_filters
+            )
+        except SQLAlchemyError:
+            # The compact projection is an optimization. A stale or partially
+            # migrated projection must not turn title search into a 500. The
+            # entity query below has the same bounded candidate contract and
+            # remains the recovery path until the projection is healthy again.
+            logger.warning("Compact screen search failed; using entity fallback", exc_info=True)
+            await db.rollback()
+            _cts_fallback_until[bind_key] = time.monotonic() + _CTS_FALLBACK_COOLDOWN_SECONDS
     q_lower = q.lower()
     orig_expr = func.coalesce(
         CatalogueEntity.attributes['original_title'].astext,
         CatalogueEntity.attributes['original_name'].astext,
     )
-    pop_expr = func.coalesce(CatalogueEntity.attributes['popularity'].astext.cast(Float), 0.0)
+    pop_expr = func.coalesce(_json_number('popularity', Float), 0.0)
     entities_by_id = {}
     candidates = select(CatalogueEntity).options(load_only(
         CatalogueEntity.id, CatalogueEntity.name, CatalogueEntity.kind,
@@ -563,6 +594,8 @@ async def _ranked_screen_catalogue(
     preview: bool = False,
     typo_only: bool = False,
 ) -> tuple[list[dict], bool]:
+    from core import local_search_ram, ram_warmer
+
     q = (query or '').strip()
     if len(q) < 2:
         return [], False
@@ -575,6 +608,25 @@ async def _ranked_screen_catalogue(
         flt.setdefault('min_popularity', TIER1_MIN_POPULARITY)
         flt.setdefault('min_votes', TIER1_MIN_VOTES)
 
+    cache_key = local_search_ram.make_key(
+        db,
+        'screen_title',
+        q.casefold(),
+        tuple(kinds),
+        int(limit),
+        int(min_runtime or 0),
+        tuple(sorted(excluded)),
+        bool(tier1_only),
+        flt,
+        bool(preview),
+        bool(typo_only),
+    )
+    if cache_key is not None:
+        ram_warmer.record_touch('search_screen', f'{media_type or "all"}:{q.casefold()}')
+        cached = local_search_ram.get(cache_key)
+        if cached is not None:
+            return cached['results'], bool(cached['partial'])
+
     branch_limit = FIXED_CANDIDATE_WINDOW if limit == FIXED_CANDIDATE_WINDOW else min(max(200, limit + 100), 1000)
     if preview or typo_only:
         from core.quick_local import title_candidates
@@ -582,35 +634,77 @@ async def _ranked_screen_catalogue(
         candidates = [(row, {f'tmdb.{row.kind}':row.native}) for row in rows]
         saturated = False
     else:
-        candidates, saturated = await _fetch_screen_candidates_indexed(
-            db, q, kinds, branch_limit=branch_limit, sql_filters=flt
+        try:
+            candidates, saturated = await _fetch_screen_candidates_indexed(
+                db, q, kinds, branch_limit=branch_limit, sql_filters=flt
+            )
+        except (SQLAlchemyError, TypeError, ValueError, AttributeError):
+            logger.warning("Local screen candidate search failed; continuing without local candidates", exc_info=True)
+            candidates, saturated = [], False
+        # A numeral/article variant may have no useful trigram overlap with
+        # the stored spelling ("Witcher 4" versus "The Witcher IV"). Reuse
+        # one indexed distinctive token only after the normal bounded query
+        # misses, then apply the full normalized matcher below.
+        credible = any(
+            fuzzy_name_match(q, name, threshold=.72)
+            for entity, _ in candidates for name in screen_searchable_names(entity)
         )
+        if not credible:
+            tokens = [token for token in search_normalize(q).split() if len(token) >= 3]
+            if tokens:
+                original = {entity.id: (entity, ids) for entity, ids in candidates}
+                try:
+                    fallback, fallback_saturated = await _fetch_screen_candidates_indexed(
+                        db, max(tokens, key=len), kinds, branch_limit=branch_limit, sql_filters=flt
+                    )
+                except (SQLAlchemyError, TypeError, ValueError, AttributeError):
+                    logger.warning("Local screen token fallback failed; keeping initial candidates", exc_info=True)
+                    fallback, fallback_saturated = [], False
+                original.update({entity.id: (entity, ids) for entity, ids in fallback
+                    if any(fuzzy_name_match(q, name, threshold=.72)
+                           for name in screen_searchable_names(entity))})
+                candidates = list(original.values())
+                saturated = saturated or fallback_saturated
 
     results = []
-    q_norm = normalized(q)
+    from core.quick_search_intent import acronym_query_key, title_acronyms
+
+    q_norm = search_normalize(q)
+    q_acr = acronym_query_key(q)
     for entity, ids in candidates:
-        attrs = entity.attributes or {}
-        if attrs.get('adult') is True or attrs.get('source_active') is False:
-            continue
-        names = screen_searchable_names(entity)
-        exact = any(normalized(n) == q_norm for n in names)
-        pop = float(attrs.get('popularity') or 0.0)
-        votes = int(attrs.get('vote_count') or 0)
-        if tier1_only and not exact and pop < TIER1_MIN_POPULARITY and votes < TIER1_MIN_VOTES:
-            continue
-        item_meta = {
-            'title': entity.name,
-            'original_title': attrs.get('original_title') or attrs.get('original_name'),
-            'genres': attrs.get('genres') or [],
-            'genre_ids': attrs.get('genre_ids') or [],
-            'runtime': attrs.get('runtime'),
-        }
-        if not matches_result_filters(item_meta, entity.kind, min_runtime=min_runtime, excluded_genres=excluded):
-            continue
-        best_rank = max((search_rank(q_norm, {'name': normalized(n)}) for n in names), default=0)
-        tmdb_ns = f'tmdb.{entity.kind}'
-        tvdb_ns = f'tvdb.{entity.kind}'
-        results.append({
+        try:
+            attrs = entity.attributes or {}
+            if attrs.get('adult') is True or attrs.get('source_active') is False:
+                continue
+            names = screen_searchable_names(entity)
+            exact = any(normalized(n) == q_norm for n in names)
+            pop = numeric(attrs.get('popularity')) or 0.0
+            votes = int(numeric(attrs.get('vote_count')) or 0)
+            if tier1_only and not exact and pop < TIER1_MIN_POPULARITY and votes < TIER1_MIN_VOTES:
+                continue
+            raw_genres = attrs.get('genres')
+            genres = raw_genres if isinstance(raw_genres, list) else []
+            raw_genre_ids = attrs.get('genre_ids')
+            genre_ids = [value for value in raw_genre_ids if isinstance(value, (int, str))] \
+                if isinstance(raw_genre_ids, list) else []
+            release_date = attrs.get('release_date') or attrs.get('first_air_date')
+            if not isinstance(release_date, str):
+                release_date = None
+            item_meta = {
+                'title': entity.name,
+                'original_title': attrs.get('original_title') or attrs.get('original_name'),
+                'genres': genres,
+                'genre_ids': genre_ids,
+                'runtime': numeric(attrs.get('runtime')),
+            }
+            if not matches_result_filters(item_meta, entity.kind, min_runtime=min_runtime, excluded_genres=excluded):
+                continue
+            best_rank = max((search_rank(q_norm, {'name': normalized(n)}) for n in names), default=0)
+            if q_acr and q_acr in title_acronyms(entity.name, tuple(names[1:])):
+                best_rank = max(best_rank, 76.0)
+            tmdb_ns = f'tmdb.{entity.kind}'
+            tvdb_ns = f'tvdb.{entity.kind}'
+            results.append({
             'entity_id': entity.id,
             'media_type': entity.kind,
             'title': entity.name,
@@ -623,23 +717,32 @@ async def _ranked_screen_catalogue(
             'tmdb_id': int(ids[tmdb_ns]) if tmdb_ns in ids and ids[tmdb_ns].isdigit() else None,
             'tvdb_id': int(ids[tvdb_ns]) if tvdb_ns in ids and ids[tvdb_ns].isdigit() else None,
             'poster': entity.image_url,
-            'release_date': attrs.get('release_date') or attrs.get('first_air_date'),
+            'release_date': release_date,
             'popularity': pop,
             'vote_count': votes,
-            'genres': attrs.get('genres') or [],
-            'genre_ids': attrs.get('genre_ids') or [],
-            'runtime': attrs.get('runtime'),
-            'vote_average': attrs.get('vote_average'),
+            'genres': genres,
+            'genre_ids': genre_ids,
+            'runtime': numeric(attrs.get('runtime')),
+            'vote_average': numeric(attrs.get('vote_average')),
             'original_language': attrs.get('original_language'),
             'origin_country': _normalize_origin_countries(attrs),
             'production_countries': _normalize_production_countries(attrs),
             '_exact': exact,
             '_rank': best_rank,
-        })
+            })
+        except (TypeError, ValueError, AttributeError):
+            logger.warning("Skipping malformed local screen candidate", exc_info=True)
 
     results.sort(key=lambda r: (0 if r['_exact'] else 1, -r['_rank'], -r['popularity'], -r['vote_count'], r['entity_id']))
     partial = saturated or len(results) > limit
-    return results[:limit], partial
+    final_results = results[:limit]
+    if cache_key is not None:
+        local_search_ram.set_result(
+            cache_key,
+            {'results': final_results, 'partial': partial},
+            is_empty=not final_results,
+        )
+    return final_results, partial
 
 
 async def search_local_screen_catalogue(
@@ -829,9 +932,9 @@ async def local_screen_browse_candidates(
             item = {
                 'id': tid,
                 'poster_path': entity.image_url,
-                'popularity': float(attrs.get('popularity') or 0.0),
-                'vote_count': int(attrs.get('vote_count') or 0),
-                'vote_average': attrs.get('vote_average'),
+                'popularity': numeric(attrs.get('popularity')) or 0.0,
+                'vote_count': int(numeric(attrs.get('vote_count')) or 0),
+                'vote_average': numeric(attrs.get('vote_average')),
                 'genres': attrs.get('genres') or [],
                 'genre_ids': genre_ids,
                 'runtime': attrs.get('runtime'),
@@ -863,3 +966,231 @@ async def local_screen_browse_candidates(
             exhausted = True
             break
     return items[:limit], consumed, not exhausted
+
+
+def screen_deep_scope(media_type: str, sort: str, filters: dict, show_anime: bool, limit: int) -> str:
+    from core.browse_deep_paging import deep_scope
+    return deep_scope('sk', {
+        'media_type': media_type,
+        'sort': sort,
+        'show_anime': bool(show_anime),
+        'genres': sorted(filters.get('genres') or (), key=str),
+        'start': filters.get('start'),
+        'end': filters.get('end'),
+        'min_score': float(filters.get('min_score') or 0),
+        'min_runtime': int(filters.get('min_runtime') or 0),
+        'excluded_genres': sorted(int(g) for g in (filters.get('excluded_genres') or ())),
+        'min_votes': int(filters.get('min_votes') or 0),
+        'min_popularity': float(filters.get('min_popularity') or 0),
+        'require_release': bool(filters.get('require_release')),
+        'require_poster': bool(filters.get('require_poster')),
+        'limit': int(limit),
+    })
+
+
+def _screen_sort_values(sort: str, item: dict) -> list:
+    rel = item.get('release_date') or item.get('first_air_date') or None
+    if sort in ('oldest', 'newest'):
+        return [rel]
+    if sort == 'title':
+        return [(item.get('title') or item.get('name') or '').lower()]
+    if sort == 'score':
+        return [float(numeric(item.get('vote_average')) or 0.0), int(numeric(item.get('vote_count')) or 0)]
+    return [float(numeric(item.get('popularity')) or 0.0), int(numeric(item.get('vote_count')) or 0)]
+
+
+def screen_deep_cursor_from_item(
+    media_type: str,
+    sort: str,
+    filters: dict,
+    show_anime: bool,
+    limit: int,
+    item: dict,
+    entity_id: int = 0,
+) -> str | None:
+    from core.browse_deep_paging import encode_deep_cursor
+    if media_type not in ('movie', 'series') or sort not in ('oldest', 'title', 'newest', 'popular', 'score', 'trending'):
+        return None
+    scope = screen_deep_scope(media_type, sort, filters, show_anime, limit)
+    return encode_deep_cursor('sk', scope, _screen_sort_values(sort, item), max(0, int(entity_id)))
+
+
+async def local_screen_keyset_browse(
+    db,
+    media_type: str,
+    *,
+    sort: str,
+    filters: dict,
+    show_anime: bool,
+    cursor: str | None = None,
+    limit: int = 24,
+) -> tuple[list[dict], str | None, bool]:
+    """Keyset-paginated local Movies/Series browse backed by `local_search_ram` singleflight LRU."""
+    from core.browse import anime_visible, matches
+    from core.browse_cursor import ExpiredSearchCursor, InvalidSearchCursor
+    from core.browse_deep_paging import (
+        DeepCursorExpired,
+        DeepCursorInvalid,
+        cached_deep_page,
+        decode_deep_cursor,
+        encode_deep_cursor,
+        keyset_predicate,
+    )
+    from core.browse_programming import wrestling_program
+
+    if media_type not in ('movie', 'series') or sort not in ('oldest', 'title', 'newest', 'popular', 'score', 'trending'):
+        return [], None, False
+
+    scope = screen_deep_scope(media_type, sort, filters, show_anime, limit)
+    after_values = None
+    after_id = None
+    if cursor:
+        try:
+            decoded = decode_deep_cursor(cursor, 'sk', scope)
+        except DeepCursorExpired:
+            raise ExpiredSearchCursor('Search cursor expired') from None
+        except DeepCursorInvalid:
+            raise InvalidSearchCursor('Invalid search cursor') from None
+        if decoded is None:
+            raise InvalidSearchCursor('Invalid search cursor')
+        after_values, after_id = decoded
+
+    async def _build() -> dict:
+        rel_expr = func.coalesce(
+            CatalogueEntity.attributes['release_date'].astext,
+            CatalogueEntity.attributes['first_air_date'].astext,
+        )
+        pop_expr = func.coalesce(_json_number('popularity', Float), 0.0)
+        votes_expr = func.coalesce(_json_number('vote_count', Integer), 0)
+        score_expr = func.coalesce(_json_number('vote_average', Float), 0.0)
+        title_expr = func.lower(CatalogueEntity.name)
+
+        clauses = [
+            CatalogueEntity.kind == media_type,
+            CatalogueIdentity.namespace == f'tmdb.{media_type}',
+            *_sql_viewer_filter_clauses(
+                kinds=[media_type],
+                min_runtime=filters.get('min_runtime', 0),
+                min_popularity=filters.get('min_popularity', 0.0),
+                min_votes=filters.get('min_votes', 0),
+                min_score=filters.get('min_score', 0.0),
+                start=filters.get('start'),
+                end=filters.get('end'),
+                apply_popularity_floor=True,
+            ),
+        ]
+        for idx, gid in enumerate(g for g in (filters.get('genres') or ()) if isinstance(g, int)):
+            pname = f'req_kset_genre_{idx}'
+            clauses.append(
+                text(
+                    f"(EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(catalogue_entities.attributes->'genre_ids', '[]'::jsonb)) gid "
+                    f"WHERE gid = :{pname}) "
+                    f"OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(catalogue_entities.attributes->'genres', '[]'::jsonb)) gobj "
+                    f"WHERE (gobj->>'id') = :{pname}))"
+                ).bindparams(**{pname: str(gid)})
+            )
+        if sort in ('oldest', 'newest') or filters.get('require_release'):
+            clauses.append(rel_expr.is_not(None))
+            clauses.append(rel_expr != '')
+        if filters.get('require_poster'):
+            clauses.append(CatalogueEntity.image_url.is_not(None))
+            clauses.append(CatalogueEntity.image_url != '')
+
+        if after_values is not None and after_id is not None:
+            if sort == 'oldest' and len(after_values) == 1:
+                specs = [(rel_expr, after_values[0], 'asc'), (CatalogueEntity.id, after_id, 'asc')]
+            elif sort == 'newest' and len(after_values) == 1:
+                specs = [(rel_expr, after_values[0], 'desc'), (CatalogueEntity.id, after_id, 'asc')]
+            elif sort == 'title' and len(after_values) == 1:
+                specs = [(title_expr, str(after_values[0]), 'asc'), (CatalogueEntity.id, after_id, 'asc')]
+            elif sort == 'score' and len(after_values) == 2:
+                specs = [(score_expr, float(after_values[0]), 'desc'), (votes_expr, int(after_values[1]), 'desc'), (CatalogueEntity.id, after_id, 'asc')]
+            elif len(after_values) == 2:
+                specs = [(pop_expr, float(after_values[0]), 'desc'), (votes_expr, int(after_values[1]), 'desc'), (CatalogueEntity.id, after_id, 'asc')]
+            else:
+                raise InvalidSearchCursor('Invalid search cursor')
+            pred = keyset_predicate(specs)
+            if pred is not None:
+                clauses.append(pred)
+
+        stmt = (
+            select(CatalogueEntity, CatalogueIdentity.external_id)
+            .options(load_only(
+                CatalogueEntity.id, CatalogueEntity.name, CatalogueEntity.kind,
+                CatalogueEntity.image_url, CatalogueEntity.attributes,
+            ))
+            .join(CatalogueIdentity, CatalogueIdentity.entity_id == CatalogueEntity.id)
+            .where(*clauses)
+        )
+        if sort == 'oldest':
+            stmt = stmt.order_by(rel_expr.asc().nullslast(), CatalogueEntity.id.asc())
+        elif sort == 'newest':
+            stmt = stmt.order_by(rel_expr.desc().nullslast(), CatalogueEntity.id.asc())
+        elif sort == 'title':
+            stmt = stmt.order_by(title_expr.asc(), CatalogueEntity.id.asc())
+        elif sort == 'score':
+            stmt = stmt.order_by(score_expr.desc(), votes_expr.desc(), CatalogueEntity.id.asc())
+        else:
+            stmt = stmt.order_by(pop_expr.desc(), votes_expr.desc(), CatalogueEntity.id.asc())
+
+        predicate = {k: v for k, v in filters.items() if k != 'sort'}
+        items, seen = [], set()
+        batch_size = max(limit * 3, 72)
+        raw_rows = (await db.execute(stmt.limit(batch_size + 1))).all()
+        last_item: dict | None = None
+        last_entity_id: int | None = None
+        consumed = 0
+        for entity, ext_id in raw_rows[:batch_size]:
+            consumed += 1
+            if not ext_id.isdigit():
+                continue
+            tid = int(ext_id)
+            if tid in seen:
+                continue
+            attrs = entity.attributes or {}
+            if attrs.get('adult') is True or attrs.get('source_active') is False:
+                continue
+            genre_ids = list(attrs.get('genre_ids') or [])
+            if not genre_ids:
+                genre_ids = [
+                    g['id'] for g in attrs.get('genres') or []
+                    if isinstance(g, dict) and isinstance(g.get('id'), int) and g.get('slug') != 'awards-show'
+                ]
+            item = {
+                'id': tid,
+                'poster_path': entity.image_url,
+                'popularity': numeric(attrs.get('popularity')) or 0.0,
+                'vote_count': int(numeric(attrs.get('vote_count')) or 0),
+                'vote_average': numeric(attrs.get('vote_average')),
+                'genre_ids': genre_ids,
+                'original_language': attrs.get('original_language'),
+                'origin_country': _normalize_origin_countries(attrs),
+                'production_countries': _normalize_production_countries(attrs),
+                'runtime': attrs.get('runtime'),
+                'adult': False,
+                '_local_catalogue': True,
+                'title' if media_type == 'movie' else 'name': entity.name,
+                'original_title' if media_type == 'movie' else 'original_name': attrs.get('original_title') or attrs.get('original_name') or entity.name,
+                'release_date' if media_type == 'movie' else 'first_air_date': attrs.get('release_date') or attrs.get('first_air_date') or '',
+            }
+            if not anime_visible(item, show_anime) or wrestling_program(item):
+                continue
+            if not matches(item, media_type=media_type, **predicate):
+                continue
+            seen.add(tid)
+            items.append(item)
+            last_item = item
+            last_entity_id = entity.id
+            if len(items) >= limit:
+                break
+
+        has_more = (len(raw_rows) > batch_size or consumed < min(len(raw_rows), batch_size)) and last_item is not None and last_entity_id is not None
+        next_cursor = (
+            encode_deep_cursor('sk', scope, _screen_sort_values(sort, last_item), last_entity_id)
+            if has_more and last_item is not None and last_entity_id is not None
+            else None
+        )
+        return {'items': items, 'cursor': next_cursor, 'has_more': has_more}
+
+    result = await cached_deep_page(db, 'screen_deep_keyset', (scope, after_values, after_id), _build)
+    return result['items'], result['cursor'], result['has_more']

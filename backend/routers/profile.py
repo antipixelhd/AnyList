@@ -4,7 +4,7 @@ import asyncio
 from collections import defaultdict
 from html import escape
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile, File, Form
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, UploadFile, File, Form
 from fastapi.responses import FileResponse, Response, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -33,6 +33,7 @@ from models.follows import Follow
 from models.global_settings import GlobalSettings
 from core.config import settings
 from core.backup import AVATAR_WRITE_LOCK_SQL
+from core.api_roles import reader
 from core.fast_json import FastJSONRoute
 import schemas
 
@@ -40,6 +41,7 @@ router = APIRouter(route_class=FastJSONRoute)
 
 
 @router.get("/public-access-status")
+@reader
 async def get_public_access_status(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
@@ -60,6 +62,10 @@ async def get_public_access_status(
 
 async def _check_profile_access(user_id: int, current_user, db: AsyncSession):
     """Returns (user, profile) or raises 404/403."""
+    if current_user is None:
+        enabled = await db.scalar(select(GlobalSettings.enable_logged_out_navigation).where(GlobalSettings.id == 1))
+        if not enabled:
+            raise HTTPException(status_code=404, detail="User not found")
     user = await db.scalar(select(User).where(User.id == user_id))
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
@@ -112,6 +118,7 @@ def _latest_episode_per_show_subquery(user_id: int):
 
 
 @router.get("/me", response_model=schemas.UserProfileResponse)
+@reader
 async def get_profile(
     current_user: User = Depends(get_current_user_or_api_key),
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -130,6 +137,7 @@ async def get_profile(
 
 
 @router.get('/me/countries')
+@reader
 async def account_countries(current_user: Annotated[User, Depends(get_current_user)]) -> list[dict[str,str]]:
     import pycountry
     return sorted([{'code':country.alpha_2,'name':country.name} for country in pycountry.countries],key=lambda row:row['name'])
@@ -260,15 +268,17 @@ async def delete_background(db:Annotated[AsyncSession,Depends(get_db, scope="fun
 
 
 @router.get('/background/{user_id}')
+@reader
 async def get_background(user_id:int,db:Annotated[AsyncSession,Depends(get_db, scope="function")],
     current_user:Annotated[User|None,Depends(get_optional_user_or_api_key)]) -> Response:
     _,profile=await _check_profile_access(user_id,current_user,db)
     if not profile or not profile.background_url:raise HTTPException(404,'No profile background')
     from core import profile_images
+    headers={'Cache-Control':'private, no-cache','Vary':'Authorization, Cookie'}
     if profile.background_url==profile_images.background_route(user_id):
         path=settings.data_dir/'avatars'/profile_images.filename(user_id,'background')
         if not path.is_file() or path.is_symlink():raise HTTPException(404,'No profile background')
-        return FileResponse(path,media_type='image/webp',headers={'Cache-Control':'private, no-store'})
+        return FileResponse(path,media_type='image/webp',headers=headers)
     from core.image_cache import download_and_cache_image,parse_image_url,prune_cache_bg
     size,path=parse_image_url(profile.background_url)
     config=await settings_store.get_global_settings(db)
@@ -276,8 +286,8 @@ async def get_background(user_id:int,db:Annotated[AsyncSession,Depends(get_db, s
         local=await download_and_cache_image(db,size,path)
         if local:
             from starlette.background import BackgroundTask
-            return FileResponse(local,media_type='image/jpeg' if size=='metahub' else None,headers={'Cache-Control':'private, no-store'},background=BackgroundTask(prune_cache_bg,limit_gb=config.image_cache_limit_gb))
-    return RedirectResponse(profile.background_url,headers={'Cache-Control':'private, no-store'})
+            return FileResponse(local,media_type='image/jpeg' if size=='metahub' else None,headers=headers,background=BackgroundTask(prune_cache_bg,limit_gb=config.image_cache_limit_gb))
+    return RedirectResponse(profile.background_url,headers=headers)
 
 
 @router.delete("/me/avatar")
@@ -526,8 +536,10 @@ async def _run_translation_backfill(user_id: int, language: str, tmdb_key: str) 
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.get("/avatar/{user_id}")
+@reader
 async def get_avatar(
     user_id: int,
+    request: Request,
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User | None = Depends(get_optional_user_or_api_key),
 ):
@@ -537,17 +549,24 @@ async def get_avatar(
     profile = result.scalar_one_or_none()
     name = profile.avatar_path if profile else None
     path = settings.data_dir / "avatars" / name if name in (f"{user_id}.jpg", f"{user_id}.png", f"{user_id}.webp") else None
+    headers = {"Cache-Control": "private, no-cache", "Vary": "Authorization, Cookie"}
     if not path or not path.is_file() or path.is_symlink():
         initial = escape((user.username.strip()[:1] or "?").upper())
         svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 140"><rect width="140" height="140" fill="#2b435a"/><text x="70" y="92" text-anchor="middle" fill="#badcf5" font-family="sans-serif" font-size="70" font-weight="700">{initial}</text></svg>'
-        return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "private, no-store"})
+        from core.http_cache import etag_matches, weak_etag_for_bytes
+        etag = weak_etag_for_bytes(svg.encode("utf-8"))
+        headers["ETag"] = etag
+        if etag_matches(request.headers.get("if-none-match"), etag):
+            return Response(status_code=304, headers=headers)
+        return Response(svg, media_type="image/svg+xml", headers=headers)
 
     ext = path.suffix.lstrip(".")
     media_type = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}.get(ext, "image/jpeg")
-    return FileResponse(str(path), media_type=media_type, headers={"Cache-Control": "private, no-store"})
+    return FileResponse(str(path), media_type=media_type, headers=headers)
 
 
 @router.get("/search")
+@reader
 async def search_users(
     q: str = "",
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -686,6 +705,7 @@ async def unfollow_user(
 
 
 @router.get('/{user_id}/redirect-target')
+@reader
 async def profile_redirect_target(
     user_id: int,
     db: Annotated[AsyncSession, Depends(get_db, scope='function')],
@@ -694,6 +714,10 @@ async def profile_redirect_target(
 ) -> dict[str, str]:
     row = (await db.execute(select(User.username, UserProfileData.privacy_level).outerjoin(
         UserProfileData, UserProfileData.user_id == User.id).where(User.id == user_id))).one_or_none()
+    if current_user is None:
+        enabled = await db.scalar(select(GlobalSettings.enable_logged_out_navigation).where(GlobalSettings.id == 1))
+        if not enabled:
+            raise HTTPException(404, 'User not found')
     if row is None:
         raise HTTPException(404, 'User not found')
     await _require_profile_access(user_id, current_user, db, row.privacy_level)
@@ -702,6 +726,7 @@ async def profile_redirect_target(
 
 
 @router.get("/{user_id}", response_model=schemas.PublicProfileResponse)
+@reader
 async def get_public_profile(
     user_id: int,
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -709,7 +734,7 @@ async def get_public_profile(
 ):
     user, profile = await _check_profile_access(user_id, current_user, db)
     is_owner = current_user and current_user.id == user_id
-    is_admin = current_user and current_user.role == "admin"
+    is_admin = current_user and current_user.is_admin
 
     # --- Stats ---
     watched_q = await db.execute(
@@ -1060,6 +1085,7 @@ _TOP_RATED_PAGE_SIZE = 24
 
 
 @router.get("/{user_id}/top-rated-movies")
+@reader
 async def get_top_rated_movies(
     user_id: int,
     page: int = Query(1, ge=1),
@@ -1105,6 +1131,7 @@ async def get_top_rated_movies(
 
 
 @router.get("/{user_id}/top-rated-shows")
+@reader
 async def get_top_rated_shows(
     user_id: int,
     page: int = Query(1, ge=1),
@@ -1154,6 +1181,7 @@ _RECENTLY_WATCHED_PAGE_SIZE = 24
 
 
 @router.get("/{user_id}/recently-watched-movies")
+@reader
 async def get_recently_watched_movies(
     user_id: int,
     page: int = Query(1, ge=1),
@@ -1199,6 +1227,7 @@ async def get_recently_watched_movies(
 
 
 @router.get("/{user_id}/recently-watched-shows")
+@reader
 async def get_recently_watched_shows(
     user_id: int,
     page: int = Query(1, ge=1),
@@ -1246,6 +1275,7 @@ async def get_recently_watched_shows(
 
 
 @router.get("/{user_id}/stats")
+@reader
 async def get_user_stats(
     user_id: int,
     since: Optional[DateType] = None,

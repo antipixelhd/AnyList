@@ -14,6 +14,8 @@ import ipaddress
 import socket
 from urllib.parse import urlparse
 
+import httpx
+
 from fastapi import HTTPException
 
 # Link-local range — used by AWS IMDSv1, Azure IMDS, GCP metadata, etc.
@@ -37,6 +39,97 @@ _BLOCKED_HOSTNAMES = {
     "metadata.google.internal",
     "metadata.goog",
 }
+
+
+class SafeServiceTransport(httpx.AsyncBaseTransport):
+    """Resolve service hosts immediately before each request and pin the IP.
+
+    The original hostname is retained in the Host header and TLS SNI while the
+    socket connects to the address that was just checked. This closes the DNS
+    check/use gap without changing connection pooling for stable addresses.
+    """
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("trust_env", False)
+        self._inner = httpx.AsyncHTTPTransport(**kwargs)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        original_url = request.url
+        hostname = original_url.host
+        if not hostname:
+            return await self._inner.handle_async_request(request)
+
+        try:
+            infos = await asyncio.to_thread(
+                socket.getaddrinfo,
+                hostname,
+                original_url.port or (443 if original_url.scheme == "https" else 80),
+                socket.AF_UNSPEC,
+                socket.SOCK_STREAM,
+            )
+        except OSError as exc:
+            raise httpx.ConnectError(f"Could not resolve service host {hostname}", request=request) from exc
+
+        addresses = []
+        for info in infos:
+            ip = info[4][0]
+            if _is_blocked_ip(ip):
+                raise httpx.ConnectError("Service URL resolved to a blocked address", request=request)
+            if ip not in addresses:
+                addresses.append(ip)
+        if not addresses:
+            raise httpx.ConnectError("Service URL has no usable address", request=request)
+
+        host_header = hostname
+        if ":" in hostname and not hostname.startswith("["):
+            host_header = f"[{hostname}]"
+        if original_url.port is not None:
+            host_header = f"{host_header}:{original_url.port}"
+        last_error = None
+        for pinned in addresses:
+            request.url = original_url.copy_with(host=pinned)
+            request.headers["Host"] = host_header
+            if original_url.scheme == "https":
+                request.extensions["sni_hostname"] = hostname
+            try:
+                return await self._inner.handle_async_request(request)
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                last_error = exc
+                if pinned == addresses[-1]:
+                    raise
+        raise last_error or httpx.ConnectError("Could not connect to service host", request=request)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+
+
+def service_async_client(*args, **kwargs):
+    """Create a service client while preserving test MockTransport patches."""
+    if httpx.AsyncClient is _REAL_ASYNC_CLIENT:
+        if "transport" not in kwargs:
+            transport_options = {
+                name: kwargs[name]
+                for name in (
+                    "verify",
+                    "cert",
+                    "trust_env",
+                    "http1",
+                    "http2",
+                    "limits",
+                    "proxy",
+                    "uds",
+                    "local_address",
+                    "retries",
+                    "socket_options",
+                )
+                if name in kwargs
+            }
+            transport_options.setdefault("trust_env", False)
+            kwargs["transport"] = SafeServiceTransport(**transport_options)
+    return httpx.AsyncClient(*args, **kwargs)
 
 
 def _is_blocked_ip(ip_str: str) -> bool:

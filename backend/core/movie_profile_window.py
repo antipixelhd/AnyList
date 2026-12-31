@@ -42,13 +42,13 @@ members AS ({members}), filtered AS (
                  ELSE '{}' END AS entry,
         jsonb_build_object('id',m.id,'title',m.title,'original_title',m.original_title,'tagline',m.tagline,
             'poster_path',m.poster_path,'backdrop_path',m.backdrop_path,'imdb_id',m.imdb_id,'release_date',m.release_date,
-            'tmdb_data',jsonb_build_object('genres',w.genres,'tagline',m.tmdb_data->'tagline',
-                '_anylist_images',jsonb_build_object('version',m.tmdb_data#>'{_anylist_images,version}',
-                    'primary_poster',m.tmdb_data#>'{_anylist_images,primary_poster}', 'artwork',m.tmdb_data#>'{_anylist_images,artwork}'),
-                '_anylist_artwork_preview',m.tmdb_data->'_anylist_artwork_preview','_anylist_backdrop',m.tmdb_data->'_anylist_backdrop',
-                'external_ids',m.tmdb_data->'external_ids','imdb_id',m.tmdb_data->'imdb_id',
-                'release_date',m.tmdb_data->'release_date','first_air_date',m.tmdb_data->'first_air_date',
-                'last_air_date',m.tmdb_data->'last_air_date')) AS media,
+            'tmdb_data',jsonb_build_object('genres',w.genres,'tagline',to_jsonb(md.tagline),
+                '_anylist_images',jsonb_build_object('version',md."_anylist_images"->'version',
+                    'primary_poster',md."_anylist_images"->'primary_poster', 'artwork',md."_anylist_images"->'artwork'),
+                '_anylist_artwork_preview',md."_anylist_artwork_preview",'_anylist_backdrop',md."_anylist_backdrop",
+                'external_ids',md.external_ids,'imdb_id',to_jsonb(md.imdb_id),
+                'release_date',to_jsonb(md.release_date),'first_air_date',to_jsonb(md.first_air_date),
+                'last_air_date',to_jsonb(md.last_air_date))) AS media,
         e.progress<>0 OR e.status='completed' OR EXISTS (SELECT FROM watch_events v WHERE
             v.user_id=a.id AND v.media_id=w.id AND v.completed) AS watched,
         CASE WHEN l.available THEN coalesce((SELECT i.desired FROM streaming_library_intents i
@@ -56,6 +56,11 @@ members AS ({members}), filtered AS (
             JOIN collection_files f ON f.collection_id=c.id WHERE c.user_id=a.id AND c.media_id=w.id
             AND f.source IN ('stremio','nuvio') AND f.connection_id IS NOT NULL)) ELSE false END AS desired
     FROM page w CROSS JOIN allowed a CROSS JOIN library l JOIN media m ON m.id=w.id
+    LEFT JOIN LATERAL jsonb_to_record(m.tmdb_data) AS md(
+        tagline text, "_anylist_images" jsonb, "_anylist_artwork_preview" jsonb,
+        "_anylist_backdrop" jsonb, external_ids jsonb, imdb_id text,
+        release_date text, first_air_date text, last_air_date text
+    ) ON TRUE
     JOIN tracked_entries e ON e.user_id=a.id AND e.media_id=w.id
 )
 SELECT t.*, (SELECT available FROM library) AS available,(SELECT categories FROM prefs) AS categories,

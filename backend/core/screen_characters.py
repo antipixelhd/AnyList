@@ -218,19 +218,67 @@ def role_image_candidates(credit, candidates):
         + [i['url'] for i in candidates if i['work_id'] != credit.work_id]))[:4]
 
 
+async def character_details_batch(db, character_ids: list[int]) -> list[dict]:
+    """Batch-load ScreenCharacter details in 3 narrow queries instead of 3*N."""
+    if not character_ids:
+        return []
+    rows = {
+        row.id: row
+        for row in await db.scalars(
+            select(ScreenCharacter).where(ScreenCharacter.id.in_(character_ids))
+        )
+    }
+    if not rows:
+        return []
+    actor_ids = {row.actor_id for row in rows.values() if row.actor_id is not None}
+    actors = {
+        actor_id: name
+        for actor_id, name in (
+            await db.execute(
+                select(CatalogueEntity.id, CatalogueEntity.name).where(
+                    CatalogueEntity.id.in_(actor_ids)
+                )
+            )
+        ).all()
+    } if actor_ids else {}
+    credit_rows = (
+        await db.execute(
+            select(
+                CatalogueCredit.screen_character_id,
+                CatalogueCredit.provider,
+                CatalogueCredit.character_image_url,
+                CatalogueEntity.id,
+                CatalogueEntity.name,
+                CatalogueEntity.kind,
+            )
+            .join(CatalogueEntity, CatalogueEntity.id == CatalogueCredit.work_id)
+            .where(CatalogueCredit.screen_character_id.in_(list(rows)))
+            .order_by(CatalogueCredit.screen_character_id, CatalogueCredit.work_id, CatalogueCredit.id)
+        )
+    ).all()
+    works_by_char: dict[int, dict[int, dict]] = {}
+    for char_id, provider, img_url, work_id, work_name, work_kind in credit_rows:
+        works = works_by_char.setdefault(char_id, {})
+        target = works.setdefault(work_id, {'id': work_id, 'name': work_name, 'kind': work_kind, 'images': []})
+        url = image(img_url)
+        if url and all(i['url'] != url for i in target['images']):
+            target['images'].append({'url': url, 'provider': provider})
+    out = []
+    for char_id in character_ids:
+        row = rows.get(char_id)
+        if not row:
+            continue
+        out.append({
+            'id': row.id,
+            'name': row.name,
+            'actor_id': row.actor_id,
+            'actor_name': actors.get(row.actor_id, ''),
+            'aliases': row.aliases or [],
+            'media': list(works_by_char.get(char_id, {}).values()),
+        })
+    return out
+
+
 async def character_detail(db, character_id):
-    row = await db.get(ScreenCharacter, character_id)
-    if not row:
-        return None
-    actor = await db.get(CatalogueEntity, row.actor_id)
-    credits = (await db.execute(select(CatalogueCredit, CatalogueEntity).join(CatalogueEntity,
-        CatalogueEntity.id == CatalogueCredit.work_id).where(CatalogueCredit.screen_character_id == row.id)
-        .order_by(CatalogueCredit.work_id, CatalogueCredit.id))).all()
-    works = {}
-    for credit, work in credits:
-        target = works.setdefault(work.id, {'id': work.id, 'name': work.name, 'kind': work.kind, 'images': []})
-        url = image(credit.character_image_url)
-        if url and url not in [i['url'] for i in target['images']]:
-            target['images'].append({'url': url, 'provider': credit.provider})
-    return {'id': row.id, 'name': row.name, 'actor_id': actor.id, 'actor_name': actor.name,
-            'aliases': row.aliases or [], 'media': list(works.values())}
+    results = await character_details_batch(db, [character_id])
+    return results[0] if results else None

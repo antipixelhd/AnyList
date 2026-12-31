@@ -15,10 +15,28 @@ export function mountPressFeedback(doc: Document, view: Window) {
     if (!element.matches(navigation) && (element.closest('[data-motion-static]') || element.hasAttribute('aria-expanded'))) return;
     return element;
   }
+  const observer = new MutationObserver(() => {
+    for (const element of active.keys()) {
+      if (usable(element)) continue;
+      cancel(element);
+      if (held?.element === element) held = undefined;
+    }
+  });
+  let observing = false;
+  const syncObserver = () => {
+    if (active.size > 0 && !observing) {
+      observing = true;
+      observer.observe(doc, {subtree:true,childList:true,attributes:true,attributeFilter:['class','hidden','open','disabled','aria-disabled','inert']});
+    } else if (active.size === 0 && observing) {
+      observing = false;
+      observer.disconnect();
+    }
+  };
   function cancel(element: HTMLElement) {
     active.get(element)?.cancel();
     active.delete(element);
     element.style.removeProperty('scale');
+    syncObserver();
   }
   function play(element: HTMLElement, scale: number) {
     if (reduced.matches || !usable(element)) { cancel(element); return; }
@@ -34,6 +52,7 @@ export function mountPressFeedback(doc: Document, view: Window) {
       animation.startTime = startTime;
     }
     active.set(element, animation);
+    syncObserver();
     if (scale === 1) {
       void animation.finished.then(() => {
         if (active.get(element) === animation) cancel(element);
@@ -89,12 +108,4 @@ export function mountPressFeedback(doc: Document, view: Window) {
   view.addEventListener('pagehide', clear);
   doc.addEventListener('visibilitychange', () => { if (doc.hidden) clear(); });
   reduced.addEventListener('change', () => { if (reduced.matches) clear(); });
-  const observer = new MutationObserver(() => {
-    for (const element of active.keys()) {
-      if (usable(element)) continue;
-      cancel(element);
-      if (held?.element === element) held = undefined;
-    }
-  });
-  observer.observe(doc, {subtree:true,childList:true,attributes:true,attributeFilter:['class','hidden','open','disabled','aria-disabled','inert']});
 }

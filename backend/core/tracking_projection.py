@@ -37,6 +37,35 @@ def is_anime_data(data) -> bool:
     )
 
 
+def notification_media_data(media):
+    """Compact media summary for notification feeds & SSR page-context payloads.
+
+    Omits bulky overview prose, raw TMDB studio/network/creator arrays,
+    backdrops, taglines, financials, and external scores that notification cards
+    never render (~10-15x smaller per item).
+    """
+    data = media.tmdb_data or {}
+    from core.media_images import IMAGE_POLICY_VERSION
+    gallery = data.get('_anylist_images') or {}
+    poster = gallery.get('primary_poster') if gallery.get('version') == IMAGE_POLICY_VERSION else None
+    regular_seasons = [
+        season
+        for season in data.get("seasons", [])
+        if isinstance(season, dict) and (season.get("season_number") or 0) > 0
+    ]
+    return {
+        "id": media.id,
+        "title": media.title,
+        "type": media.media_type.value,
+        "poster": poster or media.poster_path,
+        "year": (media.release_date or "")[:4],
+        "runtime": media.runtime or data.get("runtime"),
+        "season_count": data.get("number_of_seasons") or len(regular_seasons) or None,
+        "episode_count": data.get("number_of_episodes"),
+        "tmdb_id": media.tmdb_id,
+    }
+
+
 def media_data(media):
     data = media.tmdb_data or {}
     from core.media_images import screen_backdrop, IMAGE_POLICY_VERSION

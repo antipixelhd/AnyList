@@ -353,6 +353,9 @@ function mountInbox(
     const visible = (name: string, show: boolean) =>
       setHidden(action(name), !show);
     visible("resolve", event.kind === "connection_failure" || event.kind === "import_ready");
+    visible("game-ignore", ['game_release_date','game_release','game_dlc_release_date','game_dlc_release'].includes(event.kind));
+    const gameIgnore = action('game-ignore');
+    if (gameIgnore) gameIgnore.dataset.gameIgnore = String(event.payload?.work_id || '');
     const resolve = action("resolve") as HTMLAnchorElement | null;
     if (resolve) { resolve.href = event.payload?.resolve_url || "#"; resolve.textContent = event.kind === 'import_ready' ? 'Resume import' : 'Resolve'; }
     visible('cancel-import', event.kind === 'import_ready');
@@ -757,7 +760,7 @@ function mountInbox(
     "click",
     async (event) => {
       const target = (event.target as HTMLElement).closest<HTMLElement>(
-        "[data-event], [data-match-search], [data-match-result-event], [data-dismiss], [data-unignore], [data-cancel-import]",
+        "[data-event], [data-match-search], [data-match-result-event], [data-dismiss], [data-unignore], [data-cancel-import], [data-game-ignore]",
       );
       if (!target) return;
       if (target.dataset.cancelImport) {
@@ -768,6 +771,21 @@ function mountInbox(
         try { await cancelImportNotification(button.dataset.cancelImport!, button.dataset.connectionImport === 'true', listeners.signal); button.blur(); flushDeferred(); }
         catch (exception) { fail(exception); }
         finally { button.disabled = false; }
+        return;
+      }
+      if (target.dataset.gameIgnore != null) {
+        event.preventDefault();
+        const button = target as HTMLButtonElement;
+        if (button.disabled || !button.dataset.gameIgnore) return;
+        button.disabled = true;
+        try {
+          await request(`game-release-notifications/${button.dataset.gameIgnore}/ignore`);
+          button.blur();
+          flushDeferred();
+        } catch (exception) {
+          fail(exception);
+          button.disabled = false;
+        }
         return;
       }
       if (target.dataset.matchSearch != null) {

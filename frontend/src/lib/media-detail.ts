@@ -454,9 +454,11 @@ export function mountMediaDetail() {
     if(editing.game_class==='expansion'){
       document.dispatchEvent(new CustomEvent('anylist:open-editor',{detail:{subject:editing.subject,opener:event.currentTarget,title:editing}}));return;
     }
+    const hasExistingEntry = !!editing.entry?.status;
     (window as any).anyListQuickRate?.({title:editing.title,poster:editing.poster,score:editing.entry?.score,
-      ratingMode:'manual',onScore:async(score:number|null)=>{
-        const saved=await editorStore.write(editing,{score});
+      releaseDate:editing.release_date,completionEnabled:!hasExistingEntry,
+      ratingMode:'manual',onScore:async(score:number|null,completionDate?:string)=>{
+        const saved=await editorStore.write(editing,hasExistingEntry ? {score} : {score,status:'completed',finish_date:completionDate});
         document.dispatchEvent(new CustomEvent('anylist:entry-saved',{detail:saved}));
       }});
   },{signal});

@@ -22,7 +22,7 @@ _slots=asyncio.Semaphore(2)
 _character_slots=asyncio.Semaphore(2)
 IDENTITY_JOB='game_steam_identity'
 PRIMARY_OBSERVATION = 'igdb_primary'
-PRIMARY_POLICY_KEYS = ('primary_only', 'release_precision_version', 'edition_source_version',
+PRIMARY_POLICY_KEYS = ('primary_only', 'release_precision_version', 'edition_source_version', 'bundle_source_version',
                        'works_bundle_version', 'release_bundle_version', 'artwork_policy_version')
 
 
@@ -86,7 +86,7 @@ def publish_primary_observation(work, row):
 
 
 def policy_refresh_needed(work, coverage):
-    from core.game_edition_sources import ATTRIBUTE, EDITION_CLASSES, VERSION, WORKS_BUNDLE_VERSION, works_bundle_candidate
+    from core.game_edition_sources import ATTRIBUTE, BUNDLE_SOURCE_VERSION, EDITION_CLASSES, VERSION, WORKS_BUNDLE_VERSION, works_bundle_candidate
     from core.game_release_bundles import VERSION as RELEASE_BUNDLE_VERSION
 
     attrs = work.attributes or {}
@@ -95,6 +95,8 @@ def policy_refresh_needed(work, coverage):
             or coverage.get('artwork_policy_version') != GAME_ARTWORK_VERSION
             or bool(coverage.get('primary_only'))
             or game_class in EDITION_CLASSES and coverage.get('edition_source_version') != VERSION
+            or game_class in {'game', 'standalone_expansion', 'remake', 'remaster', 'expanded_game', 'port'}
+                and coverage.get('bundle_source_version') != BUNDLE_SOURCE_VERSION
             or works_bundle_candidate(game_class, attrs.get(ATTRIBUTE)) and coverage.get('works_bundle_version') != WORKS_BUNDLE_VERSION
             or game_class == 'bundle' and coverage.get('release_bundle_version') != RELEASE_BUNDLE_VERSION)
 
@@ -346,13 +348,14 @@ class GameMetadata:
         from core.local_authority import is_local
         if is_local('igdb'):
             return False
-        from core.game_work import eligible_jobs, job_order
+        from core.game_work import active_search_targets, eligible_jobs, job_order
         async with self.factory() as db:
+            demanded = await active_search_targets(db, 'job:igdb:game:')
             jobs=(await db.execute(select(MetadataSnapshot.external_id,MetadataSnapshot.entity_id,MetadataSnapshot.coverage['priority'].astext,
                 MetadataSnapshot.coverage['requested_at'].astext,MetadataSnapshot.error_code,MetadataSnapshot.coverage['primary_only'].as_boolean()).where(
                 MetadataSnapshot.provider=='igdb',MetadataSnapshot.kind=='game',MetadataSnapshot.entity_id.is_not(None),eligible_jobs(),
                 MetadataSnapshot.next_attempt_at<=now(),or_(MetadataSnapshot.lease_until.is_(None),MetadataSnapshot.lease_until<=now()))
-                .order_by(job_order(),case((MetadataSnapshot.coverage['priority'].astext=='background',1),else_=0),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(2))).all()
+                .order_by(job_order(demanded),case((MetadataSnapshot.coverage['priority'].astext=='background',1),else_=0),MetadataSnapshot.next_attempt_at,MetadataSnapshot.id).limit(2))).all()
         # One background primary at a time reserves capacity for a page click.
         background_started=False
         for native,expected,background_job,requested,error,primary_only in jobs:

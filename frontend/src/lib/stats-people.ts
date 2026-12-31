@@ -1,5 +1,5 @@
 import type { ActorGroup, ActorTitle, StaffGroup, StaffTitle, Overview } from './stats-overview-data';
-import { displayNumber } from './stats-overview-data';
+import { displayNumber, statsCardSignature } from './stats-overview-data';
 import { genreSort, genreTime } from './stats-genres-data';
 import { actorArtwork, actorTitleImages, hasCharacterImages, rankedActors } from './stats-actors-data';
 import { setPanelUrl } from './profile-panel';
@@ -19,9 +19,9 @@ export function mountPeople(root: HTMLElement, section: 'actors' | 'staff', sett
   const updateCards = createStatsCardMotion(grid, reduced, events.signal, settleScroll);
   let overview: Overview | null = null;
   const query = <T extends HTMLElement = HTMLElement>(card: HTMLElement, selector: string) => card.querySelector<T>(selector)!;
-  function createCard(row: ActorGroup | StaffGroup) {
+  function createCard(row: ActorGroup | StaffGroup, sig: string) {
     const card = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
-    card.dataset[`${prefix}Key`] = row.key; card.dataset[`${prefix}Signature`] = JSON.stringify(row); card.setAttribute('aria-label', row.label);
+    card.dataset[`${prefix}Key`] = row.key; card.dataset[`${prefix}Signature`] = sig; card.setAttribute('aria-label', row.label);
     const link = query<HTMLAnchorElement>(card, `[data-${prefix}-link]`); link.textContent = row.label; link.href = row.href; link.title = row.label;
     const portrait = query<HTMLAnchorElement>(card, `[data-${prefix}-portrait]`); portrait.href = row.href; portrait.setAttribute('aria-label', row.label);
     query(card, `[data-${prefix}-count]`).textContent = displayNumber(row.titles);
@@ -46,7 +46,8 @@ export function mountPeople(root: HTMLElement, section: 'actors' | 'staff', sett
     const mode = actorArtwork(root.dataset[`${prefix}Artwork`]);
     const cards = rows.map((row, index) => {
       let card = existing.get(row.key);
-      if (!card || card.dataset[`${prefix}Signature`] !== JSON.stringify(row)) card = createCard(row);
+      const sig = statsCardSignature(row);
+      if (!card || card.dataset[`${prefix}Signature`] !== sig) card = createCard(row, sig);
       setArtwork(query(card, `[data-${prefix}-portrait]`), row.image, row.label, 'portrait');
       const rank = query(card, `[data-${prefix}-rank]`); rank.textContent = String(index+1+Number(root.dataset.statsRankOffset||0)); rank.setAttribute('aria-label', `Rank ${index + 1}`);
       const posters = query(card, '[data-genre-track]').children;

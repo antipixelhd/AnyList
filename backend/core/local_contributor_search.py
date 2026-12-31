@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from sqlalchemy import text
 from core.discovery_policy import DEFAULT_MIN_POPULARITY
 from core.result_categories import default_excluded_categories
+from core.catalog_search import search_normalize
 from core.game_search import matches_partial, normalized
 from core.contributor_evidence import verification_policy
 from core.studio_groups import matching_studio_members, studio_root, studio_members, studio_display_name
@@ -85,42 +86,79 @@ def name_query(kind, domain, size, mode, branded, preview, multiword=False):
     """)
 
 
+_INDEXED_NAME_FIELDS = (
+    'entity_id', 'kind', 'name', 'image_url', 'work_count', 'actor_count',
+    'staff_count', 'roles', 'game_work_count', 'game_actor_count',
+    'game_staff_count', 'game_roles', 'department', 'tmdb_id', 'search_text',
+    'typo_similarity',
+)
+
+
 async def indexed_names(db, term, kind, domain, *, preview=False):
+    from core import local_search_ram
     from core.contributor_search import _local_search_slots
-    members = matching_studio_members(term) if kind in ('all','studio') and domain != 'game' else ()
-    async def lookup(value, mode):
-        branded = mode == 'literal' and bool(members)
-        value, upper = prefix_bounds(value)
-        pattern = value.replace('!', '!!').replace('%', '!%').replace('_', '!_')
-        sql = name_query(kind, domain, min(5, len(value)), mode, branded, preview, ' ' in value)
-        return (await db.execute(sql, dict(term=value, bucket=value[:4], upper=upper,
-            pattern='%'+pattern+'%', members=[str(i) for i in members]))).all()
 
-    def retain(batch):
-        query = normalized(term)
-        return [SimpleNamespace(**row._mapping,
-                    typo_similarity=SequenceMatcher(None,query,normalized(row.name)).ratio())
-                for row in batch if matches_partial(term,row.search_text)]
+    cache_key = local_search_ram.make_key(
+        db, 'contrib_names', (term or '').strip().casefold(), kind, domain, bool(preview),
+    )
 
-    async with _local_search_slots:
-        rows = await lookup(term, 'literal')
-        if not rows:
-            trimmed = term.rstrip('.')
-            if trimmed != term and len(trimmed) >= 2:
-                rows = await lookup(trimmed, 'literal')
-        if rows or len(term) < 3:
-            return rows
-        fuzzy = len(term) >= 5 and normalized(term)
-        if fuzzy:
-            rows = retain(await lookup(term[:max(3,min(len(term)//2,6))], 'stem'))
-            if rows:
-                return rows
-        if preview:
-            return []
-        rows = await lookup(term, 'contains')
-        if rows or not fuzzy:
-            return rows
-        return retain(await lookup(term, 'similar'))
+    def _serialize(result_rows):
+        serialized = []
+        for r in result_rows:
+            item = {}
+            for field in _INDEXED_NAME_FIELDS:
+                if hasattr(r, field):
+                    item[field] = getattr(r, field)
+            serialized.append(item)
+        return serialized
+
+    async def _build_serialized():
+        members = matching_studio_members(term) if kind in ('all','studio') and domain != 'game' else ()
+        async def lookup(value, mode):
+            branded = mode == 'literal' and bool(members)
+            value, upper = prefix_bounds(value)
+            pattern = value.replace('!', '!!').replace('%', '!%').replace('_', '!_')
+            sql = name_query(kind, domain, min(5, len(value)), mode, branded, preview, ' ' in value)
+            return (await db.execute(sql, dict(term=value, bucket=value[:4], upper=upper,
+                pattern='%'+pattern+'%', members=[str(i) for i in members]))).all()
+
+        def retain(batch):
+            return [SimpleNamespace(**row._mapping,
+                        typo_similarity=SequenceMatcher(None, search_normalize(term), search_normalize(row.name)).ratio())
+                    for row in batch if matches_partial(term,row.search_text)]
+
+        async with _local_search_slots:
+            rows = await lookup(term, 'literal')
+            if not rows:
+                trimmed = term.rstrip('.')
+                if trimmed != term and len(trimmed) >= 2:
+                    rows = await lookup(trimmed, 'literal')
+            # A common first name alone can fill the entire stem window.
+            # Include the surname prefix even when another person matches literally.
+            given, _, surname = term.rpartition(' ')
+            if (given and len(surname) >= 5 and kind != 'studio'
+                    and (not rows or any(row.kind == 'person' for row in rows))):
+                seen = {row.entity_id for row in rows}
+                nearby = await lookup(given + ' ' + surname[:3], 'stem')
+                rows.extend(row for row in retain(nearby)
+                            if row.entity_id not in seen and row.kind == 'person'
+                            and matches_partial(term, row.name))
+            if rows or len(term) < 3:
+                return _serialize(rows)
+            fuzzy = len(term) >= 5 and normalized(term)
+            if fuzzy:
+                rows = retain(await lookup(term[:max(3,min(len(term)//2,6))], 'stem'))
+                if rows:
+                    return _serialize(rows)
+            if preview:
+                return []
+            rows = await lookup(term, 'contains')
+            if rows or not fuzzy:
+                return _serialize(rows)
+            return _serialize(retain(await lookup(term, 'similar')))
+
+    serialized = await local_search_ram.get_or_build(cache_key, _build_serialized)
+    return [SimpleNamespace(**row) for row in serialized]
 
 
 # The name index bounds the roots before any work reads. Resolve aliases at
@@ -195,6 +233,8 @@ def recognition(facts):
 
 
 def group_studios(rows):
+    from core.studio_groups import GROUPS
+
     groups = {}
     for row in rows:
         native = row.get('_native')
@@ -205,28 +245,75 @@ def group_studios(rows):
         key = f'tmdb:{root}'
         old = groups.get(key)
         if old is None or old['_recognition'] < row['_recognition']:
+            aliases = GROUPS.get(root, {}).get('search_names', ())
             groups[key] = {**row, 'key': key, 'name': studio_display_name(root, row['name']),
-                           'url': f'/studio/{key}', '_native': root}
+                           'url': f'/studio/{key}', '_native': root,
+                           **({'_search_aliases': aliases} if aliases else {})}
     return list(groups.values())
 
 
-async def local_results(db, viewer, term, kind, domain, group_people, *, preview=False):
+async def local_results(db, viewer, term, kind, domain, group_people, *, preview=False, policy=None):
+    from core import local_search_ram
     from core.contributor_search import KINDS, game_groups, screen_groups, merge_game_matches, ranked_results
+
+    if domain != 'game':
+        if policy is None:
+            policy = await verification_policy(db, viewer)
+        elif 'studio_filters' not in policy:
+            # ``quick_local.visibility`` already loaded the viewer policy. Add
+            # the fixed studio floor without repeating that request-owned read.
+            policy = {
+                **policy,
+                'studio_filters': {
+                    **policy['filters'],
+                    'min_popularity': DEFAULT_MIN_POPULARITY,
+                },
+            }
+    else:
+        policy = None
+    policy_key = (
+        (
+            bool(policy['show_anime']),
+            int(policy['filters']['min_runtime'] or 0),
+            tuple(sorted(policy['filters']['excluded_genres'])),
+            float(policy['studio_filters']['min_popularity']),
+        )
+        if policy is not None
+        else None
+    )
+    res_cache_key = local_search_ram.make_key(
+        db,
+        'contrib_local_results',
+        (term or '').strip().casefold(),
+        kind,
+        domain,
+        bool(group_people),
+        bool(preview),
+        policy_key,
+        date.today().isoformat(),
+    )
+    if res_cache_key is not None:
+        cached_res = local_search_ram.get(res_cache_key)
+        if cached_res is not None:
+            return cached_res or None
+
     candidates = await indexed_names(db, term, kind, domain, preview=preview)
     groups = {section: [] for section in KINDS}
     if domain != 'game':
         groups = screen_groups((row for row in candidates if row.work_count), kind)
         ids = {int(row['key'].split(':')[1]) for rows in groups.values() for row in rows}
         if ids:
-            facts = await witnesses(db, ids, await verification_policy(db, viewer))
+            facts = await witnesses(db, ids, policy)
             for section, rows in groups.items():
                 eligible = []
                 for row in rows:
                     evidence = facts.get((int(row['key'].split(':')[1]), section))
                     if evidence is None:
                         continue
-                    eligible.append({**row, '_works': evidence.works, '_role_works': evidence.works,
-                                     '_latest': evidence.latest, '_popularity': evidence.popularity,
+                    eligible.append({**row, '_works': evidence.works, '_screen_works': evidence.works,
+                                     '_role_works': evidence.works, '_latest': evidence.latest,
+                                     '_reach': evidence.reach, '_votes': evidence.votes,
+                                     '_popularity': evidence.popularity,
                                      '_recognition': recognition(evidence)})
                 groups[section] = eligible
             groups['studio'] = group_studios(groups['studio'])
@@ -234,15 +321,23 @@ async def local_results(db, viewer, term, kind, domain, group_people, *, preview
         games = game_groups((row for row in candidates if row.game_work_count), kind)
         for rows in games.values():
             for row in rows:
+                row['_game_works'] = row['_works']
                 row['_recognition'] = math.log1p(row['_works'])
         groups = merge_game_matches(groups, games)
     if not any(groups.values()):
+        if res_cache_key is not None:
+            local_search_ram.set_result(res_cache_key, {}, is_empty=True)
         return None
     results = ranked_results(groups, term, people=group_people)
     if group_people and kind == 'all':
         results['studio'] = ranked_results(groups, term)['studio']
     if not any(results.values()):
+        if res_cache_key is not None:
+            local_search_ram.set_result(res_cache_key, {}, is_empty=True)
         return None
-    return {'results': results, 'partial': False, 'unavailable': False,
-            'verification_pending': False, 'section_pending': {section: False for section in results},
-            **({'game_coverage': 'saved_credits'} if domain != 'movies_series' else {})}
+    payload = {'results': results, 'partial': False, 'unavailable': False,
+               'verification_pending': False, 'section_pending': {section: False for section in results},
+               **({'game_coverage': 'saved_credits'} if domain != 'movies_series' else {})}
+    if res_cache_key is not None:
+        local_search_ram.set_result(res_cache_key, payload, is_empty=False)
+    return payload

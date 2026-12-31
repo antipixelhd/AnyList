@@ -14,8 +14,30 @@ class Settings(BaseSettings):
     postgres_port: int = 5432
     database_pool_size: int = Field(default=20, ge=1)
     database_pool_overflow: int = Field(default=10, ge=0)
+    database_reader_pool_size: Optional[int] = Field(default=None, ge=1)
+    database_reader_pool_overflow: Optional[int] = Field(default=None, ge=0)
+
+    def effective_database_pool(self, *, role: str = "primary", reader_count: int | None = None) -> tuple[int, int]:
+        """Return ``(pool_size, max_overflow)`` sized safely across primary and read workers."""
+        if role == "reader":
+            workers = max(1, reader_count if reader_count is not None else (self.api_read_workers or 1))
+            size = (
+                self.database_reader_pool_size
+                if self.database_reader_pool_size is not None
+                else max(4, min(8, self.database_pool_size // workers))
+            )
+            overflow = (
+                self.database_reader_pool_overflow
+                if self.database_reader_pool_overflow is not None
+                else max(2, min(4, self.database_pool_overflow // workers))
+            )
+            return size, overflow
+        return self.database_pool_size, self.database_pool_overflow
 
     secret_key: str
+    # Required only for the unauthenticated first-run backup restore flow.
+    # Keep unset to disable bootstrap restore entirely.
+    bootstrap_restore_token: Optional[str] = Field(default=None, repr=False)
 
     server_url: str = "http://localhost:7330"
 
@@ -63,6 +85,15 @@ class Settings(BaseSettings):
     game_background_mapper_enabled: bool = True
     catalogue_worker_mode: Literal["embedded", "external"] = "embedded"
     api_read_workers: int = Field(default=0, ge=0, le=8)
+    # Shared soft RAM budget (MiB) across in-process compressed caches, RAM-resident
+    # read models, local search caching, and low-churn priority warming.
+    # 0 = legacy conservative defaults (optional RAM tiers stay disabled).
+    anylist_ram_budget_mb: int = Field(default=0, ge=0, le=32768)
+    anylist_ram_wiggle_ratio: float = Field(default=1.20, ge=1.0, le=2.0)
+    anylist_ram_warn_ratio: float = Field(default=0.85, ge=0.5, le=1.0)
+    anylist_ram_warmer_enabled: Optional[bool] = None
+    anylist_rebuild_debounce_seconds: Optional[float] = Field(default=None, ge=0.0, le=30.0)
+    postgres_ram_budget_mb: int = Field(default=0, ge=0, le=65536)
     local_igdb_available: bool = False
     local_screen_search_enabled: bool = False
     local_contributor_search_enabled: bool = False

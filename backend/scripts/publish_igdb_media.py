@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from core import catalogue
 from core.game_edition_publication import edition_links, publish_editions
+from core.game_edition_sources import local_bundle_links, publish_bundle_sources
 from core.game_types import EDITION_FIELDS
 from core.igdb_publication import Evidence, index_capture, publication
 from db import AsyncSessionLocal
@@ -180,11 +181,13 @@ async def run(state, capture, inbox, args):
             ).fetchone()
             inputs[str(gid)] = evidence.project(gid, json.loads(row[0]) if row else {})
         links = edition_links(capture, inbox, ids)
+        bundle_links = local_bundle_links(capture, inbox, ids)
         for attempt in range(3):
             try:
                 async with AsyncSessionLocal() as db, db.begin():
                     stats.update(await publish(db, inputs, args.apply))
                     stats.update(await publish_editions(db, links, args.apply))
+                    stats.update(await publish_bundle_sources(db, bundle_links, args.apply))
                 break
             except DBAPIError as exc:
                 if (

@@ -47,6 +47,11 @@ REVIEW_KIND = 'identity_relink_review'
 
 _IMDB_TITLE_RE = re.compile(r'tt[0-9]{1,12}\Z')
 
+_MEDIA_CATALOGUE_NAMESPACES = {
+    'movie': frozenset({'tmdb.movie', 'tvdb.movie', 'imdb.title'}),
+    'series': frozenset({'tmdb.series', 'tvdb.series', 'imdb.title'}),
+}
+
 _ENTRY_CONFLICT_FIELDS = (
     'status',
     'rating_mode',
@@ -316,6 +321,11 @@ async def evaluate_relink(db, duplicate_media_id: int, canonical_media_id: int) 
                     )
                 )
             ).all()
+            allowed_namespaces = _MEDIA_CATALOGUE_NAMESPACES.get(dup.media_type.value)
+            if allowed_namespaces is not None:
+                for ns, _ext_id in linked_ids:
+                    if ns not in allowed_namespaces:
+                        reasons.append(f'conflicting_catalogue_namespace:{ns}')
             expected_ns = {
                 f'tmdb.{dup.media_type.value}': (
                     _valid_provider_id('tmdb_id', canon.tmdb_id) or _valid_provider_id('tmdb_id', dup.tmdb_id)

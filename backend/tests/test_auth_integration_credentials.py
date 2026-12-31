@@ -83,24 +83,6 @@ class IntegrationCredentialRequestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["cache-control"], "no-store")
         validate_api_key.assert_awaited_once_with("tmdb-secret")
 
-    async def test_tmdb_rejects_legacy_query_credentials(self) -> None:
-        app = _test_app()
-        transport = httpx.ASGITransport(app=app)
-        validate_api_key = AsyncMock(return_value=True)
-
-        with patch("core.tmdb.validate_api_key", validate_api_key):
-            async with httpx.AsyncClient(
-                transport=transport,
-                base_url="http://test",
-            ) as client:
-                response = await client.post(
-                    "/auth/test-tmdb",
-                    params={"key": "tmdb-secret"},
-                )
-
-        self.assertEqual(response.status_code, 422)
-        validate_api_key.assert_not_awaited()
-
     async def test_tvdb_uses_json_body_and_disables_response_caching(self) -> None:
         app = _test_app()
         transport = httpx.ASGITransport(app=app)

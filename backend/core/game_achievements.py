@@ -20,6 +20,7 @@ from models.steam import SteamConnection
 JOB='game_achievement_job'
 PREFIX='game_achievement_'
 SUMMARY_TTL = timedelta(days=7)
+GLOBALS_TTL = timedelta(days=1)
 
 
 def summary_is_fresh(previous, total):
@@ -130,7 +131,7 @@ class GameAchievements(GameRatings):
         super().__init__(factory,source)
         self.parts=type(self).parts if self.source.key else ('globals',)
 
-    def retention(self,part):return timedelta(hours=6) if part=='globals' else SUMMARY_TTL
+    def retention(self,part):return GLOBALS_TTL if part=='globals' else SUMMARY_TTL
 
     async def publish_component(self, db, work, app, part, value, *, expires_at=None):
         if not capabilities(work.attributes).independent:raise catalogue.IdentityConflict('Achievements require an independent game')

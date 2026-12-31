@@ -29,7 +29,7 @@ PROVIDER_SLOTS = 4
 VERSION = 3
 log = logging.getLogger(__name__)
 _wake = asyncio.Event()
-_summary_cache = tmdb._TTLCache(maxsize=512)
+_summary_cache = tmdb._TTLCache(maxsize=512, budget_name="contributor_evidence")
 PERSON_PROFILE_FIELDS = ('id', 'name', 'imdb_id', 'profile_path', 'biography', 'birthday',
                          'deathday', 'place_of_birth', 'known_for_department',
                          'also_known_as', 'origin_country', 'country', 'homepage')

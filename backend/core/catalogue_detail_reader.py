@@ -15,19 +15,37 @@ async def authorize_entity(db, entity, viewer):
         return
     if entity.kind in ('game', 'release', 'game_collection'):
         require_games(viewer)
+    if entity.kind in ('person', 'organization'):
+        from models.catalogue import ContributorSearch
+        search_row = (await db.execute(
+            select(ContributorSearch.screen_count, ContributorSearch.game_work_count)
+            .where(ContributorSearch.entity_id == entity.id)
+        )).one_or_none()
+        if search_row is not None:
+            screen_count, game_work_count = search_row
+            if game_work_count > 0 and screen_count == 0:
+                has_public_id = await db.scalar(select(CatalogueIdentity.id).where(
+                    CatalogueIdentity.entity_id == entity.id,
+                    CatalogueIdentity.namespace.in_(('tmdb.person', 'tmdb.company', 'tmdb.network')),
+                ).limit(1))
+                if not has_public_id:
+                    require_games(viewer)
+            return
     if entity.kind in ('person', 'organization', 'character'):
-        games = select(CatalogueEntity.id).where(CatalogueEntity.kind == 'game')
-        others = select(CatalogueEntity.id).where(CatalogueEntity.kind != 'game')
-        credit = CatalogueCredit.contributor_id == entity.id
-        character = CharacterAppearance.character_id == entity.id
+        work = CatalogueEntity
+        credit_game = select(CatalogueCredit.id).join(work, work.id == CatalogueCredit.work_id).where(
+            CatalogueCredit.contributor_id == entity.id, work.kind == 'game').exists()
+        credit_other = select(CatalogueCredit.id).join(work, work.id == CatalogueCredit.work_id).where(
+            CatalogueCredit.contributor_id == entity.id, work.kind != 'game').exists()
+        char_game = select(CharacterAppearance.id).join(work, work.id == CharacterAppearance.work_id).where(
+            CharacterAppearance.character_id == entity.id, work.kind == 'game').exists()
+        char_other = select(CharacterAppearance.id).join(work, work.id == CharacterAppearance.work_id).where(
+            CharacterAppearance.character_id == entity.id, work.kind != 'game').exists()
         restricted, public = (await db.execute(select(
+            or_(credit_game, char_game),
             or_(
-                select(CatalogueCredit.id).where(credit, CatalogueCredit.work_id.in_(games)).exists(),
-                select(CharacterAppearance.id).where(character, CharacterAppearance.work_id.in_(games)).exists(),
-            ),
-            or_(
-                select(CatalogueCredit.id).where(credit, CatalogueCredit.work_id.in_(others)).exists(),
-                select(CharacterAppearance.id).where(character, CharacterAppearance.work_id.in_(others)).exists(),
+                credit_other,
+                char_other,
                 select(CatalogueIdentity.id).where(
                     CatalogueIdentity.entity_id == entity.id,
                     CatalogueIdentity.namespace.in_(('tmdb.person', 'tmdb.company', 'tmdb.network')),

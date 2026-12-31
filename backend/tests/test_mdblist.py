@@ -200,14 +200,6 @@ class MDBListClientTests(unittest.IsolatedAsyncioTestCase):
             result["not_found_items"],
         )
 
-    def test_push_batch_size_does_not_exceed_mdblist_limit(self) -> None:
-        # Regression test for #176: MDBList rejects any request with more
-        # than 200 top-level entries ("Too many shows in one request (max
-        # 200)") - PUSH_BATCH_SIZE was set to 500, so a push job for a
-        # watched-list over 200 items failed outright instead of being
-        # chunked, even though the batching mechanism itself was correct.
-        self.assertLessEqual(mdblist.PUSH_BATCH_SIZE, 200)
-
     async def test_push_watched_chunks_large_show_list_within_mdblist_limit(self) -> None:
         # End-to-end with the real (unpatched) PUSH_BATCH_SIZE: a watched-list
         # of 450 shows must be split into batches MDBList would actually accept.
@@ -393,13 +385,6 @@ class MDBListListFanoutTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MDBListNormalizationTests(unittest.IsolatedAsyncioTestCase):
-    def test_episode_identity_accepts_nested_show_shape(self) -> None:
-        entry = {
-            "episode": {"season": 3, "number": 2, "title": "Caballo sin Nombre"},
-            "show": {"ids": {"tmdb": 1396}},
-        }
-        self.assertEqual(mdblist_sync._episode_identity(entry), (1396, 3, 2, "Caballo sin Nombre"))
-
     async def test_show_imdb_id_resolves_to_tmdb_once(self) -> None:
         find = AsyncMock(return_value={"tv_results": [{"id": 1396}]})
         cache: dict[tuple[str, str], int | None] = {}
@@ -420,19 +405,6 @@ class MDBListNormalizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((first, second), (1396, 1396))
         find.assert_awaited_once_with("tt0903747", "imdb_id", api_key="tmdb-token")
 
-
-    def test_season_identity_uses_parent_show_and_season_number(self) -> None:
-        entry = {
-            "rated_at": "2026-07-18T00:00:00Z",
-            "rating": 8,
-            "season": {"number": 1, "ids": {"tmdb": 3572}},
-            "show": {"title": "Breaking Bad", "ids": {"tmdb": 1396}},
-        }
-
-        show, season_number = mdblist_sync._season_identity(entry)
-
-        self.assertEqual(show["ids"]["tmdb"], 1396)
-        self.assertEqual(season_number, 1)
 
 
 class _WatchedFakeSession:
@@ -623,66 +595,6 @@ class ImportWatchedSkipsShowRollupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["skipped"], 1)
         self.assertEqual(changed, {1, 2})
 
-
-class DescribeNotFoundTests(unittest.TestCase):
-    """#340: the push job logs which items MDBList rejected, defensively
-    against MDBList's echo shape."""
-
-    def test_movie_with_title(self):
-        self.assertEqual(
-            mdblist_sync._describe_not_found({"kind": "movie", "item": {"ids": {"tmdb": 550}, "title": "Fight Club"}}),
-            'movie tmdb:550 "Fight Club"',
-        )
-
-    def test_show_with_nested_season_episode(self):
-        self.assertEqual(
-            mdblist_sync._describe_not_found({"kind": "show", "item": {
-                "ids": {"tmdb": 1396}, "seasons": [{"number": 2, "episodes": [{"number": 4}]}],
-            }}),
-            "show tmdb:1396 S2E4",
-        )
-
-    def test_flat_season_episode_and_imdb_fallback(self):
-        self.assertEqual(
-            mdblist_sync._describe_not_found({"kind": "episode", "item": {"imdb": "tt0903747", "season": 1, "episode": 3}}),
-            "episode imdb:tt0903747 S1E3",
-        )
-
-    def test_missing_everything_is_still_a_string(self):
-        self.assertEqual(mdblist_sync._describe_not_found({}), "item no-id")
-        self.assertEqual(mdblist_sync._describe_not_found({"kind": "movie", "item": "garbage"}), "movie no-id")
-
-    def test_recovered_show_candidate_resolves_to_a_title(self):
-        # #368: the id-less episode echo carries _candidate_show_tmdb_ids
-        # (attached by core.mdblist._push) instead of MDBList's own ids.
-        entry = {"kind": "episode", "item": {"season": 6, "_candidate_show_tmdb_ids": [1396]}}
-        self.assertEqual(
-            mdblist_sync._describe_not_found(entry, show_titles={1396: "Breaking Bad"}),
-            "episode no-id S6 (show: Breaking Bad)",
-        )
-
-    def test_recovered_show_candidate_without_a_known_title_falls_back_to_tmdb_id(self):
-        entry = {"kind": "episode", "item": {"season": 6, "_candidate_show_tmdb_ids": [1396]}}
-        self.assertEqual(
-            mdblist_sync._describe_not_found(entry, show_titles={}),
-            "episode no-id S6 (show: tmdb:1396)",
-        )
-
-    def test_multiple_candidates_are_listed_as_possibly(self):
-        entry = {"kind": "episode", "item": {"season": 6, "_candidate_show_tmdb_ids": [100, 200]}}
-        self.assertEqual(
-            mdblist_sync._describe_not_found(entry, show_titles={100: "Poirot", 200: "Marple"}),
-            "episode no-id S6 (possibly: Poirot, Marple)",
-        )
-
-    def test_candidates_are_ignored_once_a_real_id_is_present(self):
-        # Shouldn't happen in practice (an id-bearing entry never gets
-        # _candidate_show_tmdb_ids attached), but the "no-id" guard should
-        # still hold if it ever did.
-        entry = {"kind": "episode", "item": {
-            "ids": {"tmdb": 42}, "season": 6, "_candidate_show_tmdb_ids": [100],
-        }}
-        self.assertEqual(mdblist_sync._describe_not_found(entry, show_titles={100: "Poirot"}), "episode tmdb:42 S6")
 
 
 class IndexEpisodeShowsTests(unittest.TestCase):

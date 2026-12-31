@@ -1,4 +1,5 @@
-import {browseElement,browsePanelActive,setBrowsePanelUrl} from './browse-tabs';
+import {browseElement,browsePanelActive,consumeBrowseInteractionPosition,saveBrowseReturnView,setBrowsePanelUrl} from './browse-tabs';
+import {createPrediction,paginationPosition} from './predictive-loading';
 import {editorStore,type EditorTitle} from './editor-store';
 import {bindBrowseCardActions,bindBrowseCardTouch,paintBrowseCardState,restoreBrowseItemState,type BrowseItem} from './browse-card-actions';
 import {browseCardKey,browseCardHref} from './browse-card-data';
@@ -17,6 +18,8 @@ import {formatDate} from './date-time';
 import {gameBrowseValues,gameBrowseIsCategories,gameBrowseHasFilters,gameBrowseCategory,gameBrowseSnapshot,gameBrowseRequest,gameBrowseHref,gameBrowseStatus,gamePlatformSelection,gameSourceContext,type GamePlatformGroup} from './game-browse-data';
 import {createBrowseFacetLoader} from './browse-facet-loading';
 import {writeReturnSeed} from './return-view-cache';
+
+const MAX_AUTOMATIC_PAGES = 8;
 
 type Payload=GameVerificationPage&{results:BrowseItem[];has_more:boolean;cursor?:string|null;source?:string;source_at?:number|null;fetched_at?:string|null;partial?:boolean;stale?:boolean;coverage_limited?:boolean};
 type Shelf={key:string;title:string;payload:Payload|null};
@@ -48,6 +51,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   const curated=find<HTMLButtonElement>('[data-browse-curated]');
   const shelves=new Map<string,Shelf>((initial.sections as Shelf[]).map(s=>[s.key,s]));
   const cache=createBrowseCache<Payload>(),items=new Map<HTMLElement,BrowseItem>(),readyPosters=new Set<string>();
+  const prediction=createPrediction<Payload>(async(path,requestSignal)=>json(path,requestSignal),signal);
   const seen=new Set<string>();
   const edits=new Map<number,{version:number;status:string|null;score:number|null}>();
   let writeVersion=0,generation=0,request:AbortController|undefined;
@@ -120,7 +124,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   };
   const json=async(path:string,requestSignal:AbortSignal,preview=false)=>{
     const cached=cache.get(path);if(cached)return reconcile(cached,-1);
-    const started=writeVersion,response=await fetch(`/api/proxy/tracking/${path}`,{signal:requestSignal});
+    const started=writeVersion,response=await fetch(`/api/proxy/tracking/${path}`,{signal:requestSignal,credentials:'include'});
     const body=await response.json().catch(()=>null);
     if(!response.ok)throw new BrowseReadError(typeof body?.detail==='string'?body.detail:'Unable to load games. Try again.',response.status);
     if(!Array.isArray(body?.results))throw new Error('Unable to load games. Try again.');
@@ -151,7 +155,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     find('[data-browse-sentinel]').hidden=presentedCategories;
     more.hidden=!payload.has_more;more.disabled=loading;
     end.hidden=loading||!error.hidden||!!payload.verification_pending||payload.has_more||!grid.querySelector('[data-browse-card]');
-    end.textContent=payload.partial?'End of verified results':"You're all caught up";
+    end.textContent=payload.partial?'End of page':"You're all caught up";
     empty.hidden=presentedCategories||loading||!!payload.verification_pending||payload.has_more||!!grid.querySelector('[data-browse-card]')||!error.hidden;
     empty.querySelector('h2')!.textContent=payload.coverage_limited?'No verified games in this search window':'No matching games';
   };
@@ -230,7 +234,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     menu.inert=pending||!facetsReady;menu.setAttribute('aria-busy',String(pending));
   });
   const facetLoader=createBrowseFacetLoader(async(requestSignal)=>{
-    const response=await fetch('/api/proxy/tracking/games/browse/facets',{signal:requestSignal});
+    const response=await fetch('/api/proxy/tracking/games/browse/facets',{signal:requestSignal,credentials:'include'});
     if(!response.ok||response.redirected)throw new Error('Filters unavailable');
     const data=await response.json();
     if(!Array.isArray(data.genres)||!Array.isArray(data.platform_groups)||data.platform_groups.some((group:any)=>!Array.isArray(group.devices)))throw new Error('Invalid filters');
@@ -260,6 +264,17 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     if(picker.open)renderDevices();find('[data-game-platform-options]').scrollTop=0;
   },{signal});
   deviceMore.addEventListener('click',()=>{deviceLimit+=40;renderDevices();},{signal});
+  function applyShelfPage(key:string,page:Payload,timing?:ReturnType<typeof trackBrowseSkeleton>){
+    const shelf=shelves.get(key)!,host=find(`[data-game-shelf="${key}"]`),cards=host.querySelector<HTMLElement>('[data-game-shelf-cards]')!;
+    const placeholders = [...cards.children];
+    shelf.payload=page;
+    const rendered = render(page.results,cards);
+    handoffBrowseSkeletons(cards,rendered.map(card => card.querySelector<HTMLElement>('.browse-card-body')!),{painted:timing?.painted??false});
+    placeholders.forEach(slot => slot.remove());
+    paintSource(shelf);
+    if(!page.results.length){const text=document.createElement('p');text.className='browse-category-empty';text.textContent=page.has_more?'No verified matches in this source segment. Use View all to continue.':'No games available from this source.';cards.append(text);}
+    host.setAttribute('aria-busy','false');
+  }
   async function shelfLoad(key:string,epoch:number,requestSignal:AbortSignal){
     const shelf=shelves.get(key)!,host=find(`[data-game-shelf="${key}"]`),cards=host.querySelector<HTMLElement>('[data-game-shelf-cards]')!;
     if(shelf.payload)return;
@@ -270,13 +285,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       const wait = timing.settle(requestSignal);
       if (wait) await wait;
       if(signal.aborted||requestSignal.aborted||epoch!==generation)return;
-      const placeholders = [...cards.children];
-      shelf.payload=page;
-      const rendered = render(page.results,cards);
-      handoffBrowseSkeletons(cards,rendered.map(card => card.querySelector<HTMLElement>('.browse-card-body')!),{painted:timing.painted});
-      placeholders.forEach(slot => slot.remove());
-      paintSource(shelf);
-      if(!page.results.length){const text=document.createElement('p');text.className='browse-category-empty';text.textContent=page.has_more?'No verified matches in this source segment. Use View all to continue.':'No games available from this source.';cards.append(text);}
+      applyShelfPage(key,page,timing);
     }catch(cause){
       const wait = timing.settle(requestSignal);
       if (wait) await wait;
@@ -285,24 +294,61 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     finally{timing.stop();if(!signal.aborted&&epoch===generation)host.setAttribute('aria-busy','false');}
   }
   async function loadShelves(epoch:number,requestSignal:AbortSignal){
+    const missing=[...shelves.keys()].filter(key=>!shelves.get(key)!.payload);
+    if(!missing.length)return;
+    // Load all prepared shelves in one read first; fall back per shelf only for unready categories.
+    const timings=new Map(missing.map(key=>[key,trackBrowseSkeleton(find(`[data-game-shelf="${key}"]`).querySelector<HTMLElement>('[data-game-shelf-cards]')!)]));
+    try{
+      const started=writeVersion;
+      const response=await fetch('/api/proxy/tracking/games/browse/sections',{signal:requestSignal,credentials:'include'});
+      if(response.ok){
+        const body=await response.json().catch(()=>null) as {sections?:{key:string;payload:Payload|null}[]}|null;
+        if(!signal.aborted&&!requestSignal.aborted&&epoch===generation&&Array.isArray(body?.sections)){
+          for(const item of body.sections){
+            if(!item?.payload||!shelves.has(item.key)||shelves.get(item.key)!.payload)continue;
+            const timing=timings.get(item.key);
+            const wait=timing?.settle(requestSignal);
+            if(wait)await wait;
+            if(signal.aborted||requestSignal.aborted||epoch!==generation)return;
+            const page=reconcile(item.payload,started);
+            if(gameBrowseCacheable(page))cache.set(gameBrowseRequest(new URLSearchParams({sort:item.key}),6),page);
+            applyShelfPage(item.key,page,timing);
+          }
+        }
+      }
+    }catch{/* Fall back to per-shelf reads below if the combined sections read is unavailable. */}
+    finally{
+      for(const [key,timing] of timings){timing.stop();if(signal.aborted||requestSignal.aborted||epoch!==generation){
+        const host=find(`[data-game-shelf="${key}"]`);host.setAttribute('aria-busy','false');
+      }}
+    }
     const queue=[...shelves.keys()].filter(key=>!shelves.get(key)!.payload);
+    if(!queue.length)return;
     await Promise.all([0,1].map(async()=>{while(queue.length&&!requestSignal.aborted&&!signal.aborted&&epoch===generation)await shelfLoad(queue.shift()!,epoch,requestSignal);}));
   }
   const demand=createBrowsePaginationDemand(scrollY);
-  async function load(append=false,delay=0,typing=false){
+  let recheckSentinel: (() => void) | undefined;
+  let automaticPages = 0;
+  async function load(append=false,delay=0,typing=false,historyMode:'replace'|'push'='replace'){
+    const outgoingPosition=consumeBrowseInteractionPosition()??{x:scrollX,y:scrollY};
     if(signal.aborted||append&&(loading||presentedCategories||!payload.has_more))return;
+    if(!append)automaticPages=0;
     const config=updateControls(),current=config.current,path=gameBrowseRequest(current,24,append?payload.cursor:null);
     const cached=!!cache.get(path);
+    const predictedReady=!!prediction.peek(path);
     const cachedSearch=typing&&current.has('q')&&cached;
     if(append&&activeValues!==current.toString())return;
+    if(!append&&!prediction.has(path))prediction.cancel();
     request?.abort();request=new AbortController();const currentRequest=request,epoch=++generation;
     loading=true;retryAppend=append;error.hidden=true;empty.hidden=true;demand.reset(scrollY);
     if(!append){
-      setBrowsePanelUrl(root,gameBrowseHref(current));
+      setBrowsePanelUrl(root,gameBrowseHref(current),historyMode,outgoingPosition);
       grid.hidden=!(payload.verification_pending&&activeValues===current.toString());sections.hidden=true;
       if(config.category){sections.hidden=false;loadingView.finish();}
-      else if(cached) loadingView.finish();
+      else if(cached||predictedReady) loadingView.finish();
       else if(grid.hidden) loadingView.show("replace",false,config.timeline);
+    }else if(!cached&&!predictedReady){
+      loadingView.show("append",false,config.timeline);
     }
     region.setAttribute('aria-busy',String(!config.category));footer();
     let previewed=false;
@@ -324,13 +370,15 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       }else if(delay&&!cachedSearch)await waitForBrowseRequest(delay,currentRequest.signal);
       if(signal.aborted||currentRequest.signal.aborted||epoch!==generation)return;
       if(config.category){
+        const reenter=!presentedCategories;
         presentedCategories=true;activeValues=current.toString();notice.textContent='';
         loading=false;region.setAttribute('aria-busy','false');footer();
+        if(reenter)root.dispatchEvent(new Event('anylist:browse-replay'));
         await loadShelves(epoch,currentRequest.signal);return;
       }
       let painted=false;
       await readVerifiedGamePage(async()=>{
-        const result = await json(path,currentRequest.signal);
+        const result = (await prediction.consume(path,currentRequest.signal)) ?? await json(path,currentRequest.signal);
         if (result.results.length || !result.verification_pending) {
           const wait = loadingView.settle(currentRequest.signal);
           if (wait) await wait;
@@ -364,10 +412,11 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
       error.querySelector('span')!.textContent=cause instanceof Error?cause.message:'Unable to load games. Try again.';error.hidden=false;
       if(cause instanceof BrowseReadError&&cause.status===409)retryAppend=false;
       find('[data-browse-retry]').textContent=cause instanceof BrowseReadError&&cause.status===409?'Refresh results':'Try again';
-    }finally{if(!signal.aborted&&epoch===generation){loading=false;region.setAttribute('aria-busy','false');footer();}}
+    }finally{if(!signal.aborted&&epoch===generation){loading=false;region.setAttribute('aria-busy','false');footer();queueMicrotask(()=>recheckSentinel?.());}}
   }
-  function changed(delay=0){void load(false,delay);}
+  function changed(delay=0,historyMode:'replace'|'push'='push'){void load(false,delay,false,historyMode);}
   function reset(){
+    saveBrowseReturnView();
     deviceSearch.value='';deviceLimit=40;picker.open=false;deviceList.replaceChildren();
     for(const key of ['q','genres','platforms','start','end','status','unfiltered'])field(key).value='';field('sort').value='all';field('min_metacritic').value='0';field('min_igdb_score').value='0';field('view').value='grid';
     selectedPlatforms.clear();form.querySelectorAll<HTMLInputElement>('[type=checkbox]').forEach(input=>input.checked=false);syncGenres();syncPlatforms();paintRanges();refreshSelect(field('sort'));changed();
@@ -399,7 +448,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   root.addEventListener('click',event=>{
     const target=event.target as Element,resetButton=target.closest('[data-reset],[data-browse-clear]');if(resetButton){reset();return;}
     const link=target.closest<HTMLAnchorElement>('[data-game-layout],[data-game-view-all]');
-    if(link){if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();if(link.dataset.gameLayout)field('view').value=link.dataset.gameLayout;else{field('view').value='grid';field('sort').value=link.dataset.gameViewAll!;}if(field('view').value==='timeline'){field('sort').value='newest';field('min_metacritic').value='0';}refreshSelect(field('sort'));changed();return;}
+    if(link){if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();saveBrowseReturnView();if(link.dataset.gameLayout)field('view').value=link.dataset.gameLayout;else{field('view').value='grid';field('sort').value=link.dataset.gameViewAll!;}if(field('view').value==='timeline'){field('sort').value='newest';field('min_metacritic').value='0';}refreshSelect(field('sort'));changed();return;}
     const retry=target.closest<HTMLElement>('[data-game-shelf-retry]');if(retry){request??=new AbortController();void shelfLoad(retry.dataset.gameShelfRetry!,generation,request.signal);return;}
     const chip=target.closest<HTMLElement>('[data-game-chip]');if(!chip)return;
     const key=chip.dataset.gameChip!;
@@ -408,11 +457,21 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     else field(key).value=key==='min_metacritic'?'0':'';
     paintRanges();changed();
   },{signal});
-  more.addEventListener('click',()=>void load(true),{signal});find('[data-browse-retry]').addEventListener('click',()=>void load(retryAppend),{signal});
-  let near=false,frame=0;
-  const observer=new IntersectionObserver(entries=>{near=entries.some(entry=>entry.isIntersecting);},{rootMargin:'400px'});observer.observe(find('[data-browse-sentinel]'));
-  window.addEventListener('scroll',()=>{if(!browsePanelActive(root))return;demand.advance(scrollY,!loading&&!presentedCategories);if(frame)return;frame=requestAnimationFrame(()=>{frame=0;if(browsePanelActive(root)&&near&&!loading&&!presentedCategories&&payload.has_more&&demand.consume())void load(true);});},{passive:true,signal});
-  document.addEventListener('anylist:cache-invalidated',()=>cache.clear(),{signal});
+  more.addEventListener('click',()=>{automaticPages=0;void load(true);},{signal});find('[data-browse-retry]').addEventListener('click',()=>{automaticPages=0;void load(retryAppend);},{signal});
+  let near=false,frame=0,predictionScrollY=scrollY;
+  // Keep the observer as the source of truth, and explicitly re-check after a
+  // page appends. IntersectionObserver does not emit another entry when the
+  // sentinel remains inside the root margin after the DOM grows.
+  const autoLoadMore=(force=false)=>{
+    if(!near||!browsePanelActive(root)||signal.aborted||loading||presentedCategories||!payload.has_more||!error.hidden)return;
+    if(force){if(automaticPages>=MAX_AUTOMATIC_PAGES)return;}else if(!demand.consume())return;
+    automaticPages+=1;void load(true);
+  };
+  recheckSentinel=()=>autoLoadMore(true);
+  const observer=new IntersectionObserver(entries=>{near=entries.some(entry=>entry.isIntersecting);autoLoadMore(true);},{rootMargin:'1200px 0px'});
+  observer.observe(find('[data-browse-sentinel]'));
+  window.addEventListener('scroll',()=>{if(!browsePanelActive(root))return;const down=scrollY>predictionScrollY;predictionScrollY=scrollY;if(down)automaticPages=0;demand.advance(scrollY,!loading&&!presentedCategories);if(frame)return;frame=requestAnimationFrame(()=>{frame=0;if(!browsePanelActive(root))return;if(down&&!loading&&!presentedCategories&&payload.has_more&&payload.cursor&&error.hidden&&paginationPosition(region.getBoundingClientRect(),innerHeight).predict){const nextPath=gameBrowseRequest(values(),24,payload.cursor);if(!cache.get(nextPath))prediction.prefetch(nextPath);}if(near&&!loading&&!presentedCategories&&payload.has_more)autoLoadMore();});},{passive:true,signal});
+  document.addEventListener('anylist:cache-invalidated',()=>{prediction.cancel();cache.clear();},{signal});
   document.addEventListener('anylist:before-snapshot',()=>{
     const snapshot=gameBrowseSnapshot({loading,failed:!error.hidden,activeValues,categories:presentedCategories,values:values().toString(),sections:[...shelves.values()],payload,
       rows:[...grid.querySelectorAll<HTMLElement>('[data-browse-card]')].map(card=>items.get(card)).filter(Boolean)});
@@ -428,22 +487,41 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   signal.addEventListener('abort',()=>{request?.abort();observer.disconnect();cancelAnimationFrame(frame);},{once:true});
   if(facetsReady)syncGenres();syncPlatforms();updateControls();footer();
   if(!facetsReady)void facetLoader.load();
-  if(initial.categories&&!initial.restored){request=new AbortController();void loadShelves(generation,request.signal);}
+  if(initial.categories&&[...shelves.values()].some(shelf=>!shelf.payload)){request=new AbortController();void loadShelves(generation,request.signal);}
   else if(initial.pending||payload.verification_pending)void load(false);
-  const applyContext = (values: URLSearchParams) => {
-    const q = values.get('q') || '', view = values.get('view')==='timeline' ? 'timeline' : 'grid';
-    const nextStatus = gameBrowseStatus(values.get('status'), view === 'timeline');
-    if (field('q').value===q && field('view').value===view && status.value===nextStatus) return;
-    field('q').value=q;
-    field('view').value=view;
-    status.value=nextStatus;
-    if (q) field('unfiltered').value='';
-    changed();
+  const applyContext = (incoming: URLSearchParams, _moreOpen?: boolean, replaceAll = true) => {
+    const before = values().toString();
+    const view = incoming.get('view') === 'timeline' ? 'timeline' : 'grid';
+    const shared = ['q', 'view', 'status'];
+    const all = ['q', 'sort', 'genres', 'platforms', 'start', 'end', 'min_metacritic', 'min_igdb_score', 'unfiltered'];
+    for (const name of (replaceAll ? all : shared)) {
+      const control = field(name); if (!control) continue;
+      const fallback = name === 'sort' ? 'all' : (name === 'min_metacritic' || name === 'min_igdb_score') ? '0' : '';
+      control.value = incoming.get(name) || fallback;
+    }
+    field('view').value = view;
+    status.value = gameBrowseStatus(incoming.get('status'), view === 'timeline');
+    if (replaceAll) {
+      const genres = new Set((field('genres').value || '').split(',').filter(Boolean));
+      form.querySelectorAll<HTMLInputElement>('[name=genre]').forEach(input => { input.checked = genres.has(input.value); });
+      selectedPlatforms.clear();
+      for (const id of (field('platforms').value || '').split(',').filter(Boolean)) selectedPlatforms.add(id);
+      form.querySelectorAll<HTMLInputElement>('[name=platform]').forEach(input => { input.checked = selectedPlatforms.has(input.value); });
+      syncGenres(); syncPlatforms();
+      paintRanges(); refreshSelect(field('sort'));
+    }
+    updateControls();
+    if (replaceAll && gameBrowseIsCategories(values()) && [...shelves.values()].some(shelf=>!shelf.payload) && !loading) {
+      request?.abort(); request = new AbortController(); void loadShelves(generation, request.signal);
+    }
+    if (before !== values().toString()) changed(0, 'replace');
   };
   return {applyContext,capture(target:HTMLElement){
     const loadedShelves=[...shelves.values()];
     if(!facetsReady||presentedCategories&&loadedShelves.some(shelf=>!shelf.payload))return false;
-    const snapshot=gameBrowseSnapshot({loading,failed:!error.hidden,activeValues,categories:presentedCategories,
+    // Allow return-view capture during an in-flight infinite-scroll append:
+    // the already-rendered cards and current continuation cursor are complete.
+    const snapshot=gameBrowseSnapshot({loading:loading&&!retryAppend,failed:!error.hidden,activeValues,categories:presentedCategories,
       values:values().toString(),sections:loadedShelves,payload,
       rows:[...grid.querySelectorAll<HTMLElement>('[data-browse-card]')].map(card=>items.get(card)).filter(Boolean)});
     if(!snapshot)return false;

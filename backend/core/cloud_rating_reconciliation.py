@@ -67,9 +67,13 @@ async def reconcile_cloud_rating(
     from core.sync_reconciliation import collect_rating
     if await collect_rating(db, user_id, provider, media.id, season_number, remote_score, remote_rated_at):
         return "skipped"
-    remote_score = float(remote_score)
-    if not 0 < remote_score <= 10:
-        raise ValueError("Rating must be between 0.5 and 10")
+    from core.tracking_rules import normalize_score
+    try:
+        remote_score = normalize_score(float(remote_score), 0.1)
+    except (TypeError, ValueError):
+        raise ValueError("Rating must be a tenth-step from 0.1 to 10") from None
+    if remote_score is None:
+        raise ValueError("Rating must be a tenth-step from 0.1 to 10")
     remote_rated_at = _naive_utc(remote_rated_at)
     key = (media.id, season_number)
     current = existing.get(key)

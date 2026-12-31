@@ -13,7 +13,7 @@ from core.browse_programming import exclude_wrestling_programs, wrestling_progra
 from core.browse_series_seasons import attach_ranked_seasons, shows_seasons
 from core.catalog_search import matches_result_filters, apply_result_filters, exact_title_match, has_release, release_clause, enrich_release_evidence
 from core.cinema_releases import theatrical_dates, theatrical_country_dates, has_cinema_release
-from core.discovery_policy import DiscoveryPolicy, screen_thresholds
+from core.discovery_policy import DiscoveryPolicy, numeric, screen_thresholds
 from core.result_categories import AWARDS_SHOW, CATEGORY_ALIASES
 from models import Media
 from models.base import MediaType
@@ -347,8 +347,9 @@ def local_query(
     ids_only=False, fuzzy=True, use_facts=None,
 ):
     use_facts = (
-        bool(term) and not provider and not cinema and not mdblist_key
+        bool(term) and not provider and not cinema
         and status not in ('airing', 'returning')
+        and not (sort in IMDB_SORTS and mdblist_discovery.cached_rows(media_type, sort, mdblist_key))
         if use_facts is None else bool(use_facts)
     )
     facts = MEDIA_SEARCH_FACTS.alias('msf') if use_facts else None
@@ -550,8 +551,10 @@ def local_query(
 async def fetch_local_rows(db, media_type, *, term, show_anime, mdblist_key=None, offset=0, limit=PAGE_SIZE + 1, **filters):
     """Rank compact search facts first so PostgreSQL never joins or sorts wide Media rows."""
     dialect = getattr(getattr(db, 'bind', None), 'dialect', None)
+    sort = filters.get('sort', 'popular')
     use_facts = (bool(term) and not filters.get('provider') and not filters.get('cinema')
-                 and not mdblist_key and filters.get('status', '') not in ('airing', 'returning')
+                 and filters.get('status', '') not in ('airing', 'returning')
+                 and not (sort in IMDB_SORTS and mdblist_discovery.cached_rows(media_type, sort, mdblist_key))
                  and (dialect is None or dialect.name == 'postgresql'))
     if not use_facts:
         query = local_query(media_type, term=term, show_anime=show_anime, mdblist_key=mdblist_key,
@@ -621,7 +624,7 @@ def matches(item, *, media_type, genres, start, end, status, provider, region, m
         return False
     if cinema and media_type=='movie' and not (any(value > date.today().isoformat() for value in theatrical_dates(item, cinema_country)) if status == 'upcoming' else has_cinema_release(item,cinema_country)):
         return False
-    if float(item.get("vote_average") or 0) < min_score:
+    if (numeric(item.get("vote_average")) or 0) < min_score:
         return False
     if not matches_result_filters(item, media_type, min_runtime=min_runtime, excluded_genres=excluded_genres):
         return False
@@ -970,13 +973,53 @@ async def _unified_local_screen_search(
 ):
     """Single-session, zero-write, deduplicated CatalogueEntity + legacy Media search
     with live authoritative visibility checks and HMAC-signed keyset pagination."""
+    from core import local_search_ram
     from core.browse_cursor import encode_keyset_cursor
     from core.catalog_search import known_result_visible, media_search_rank
+    from core.quick_search_intent import score_screen_item
     from core.screen_local_search import (
         FIXED_CANDIDATE_WINDOW,
         authoritative_catalogue_visibility,
         local_screen_candidates,
     )
+
+    public_page_key = None
+    if not preview and context_media is None and local_search_ram.enabled(db):
+        public_page_key = local_search_ram.make_key(
+            db, 'browse_local_page', media_type, (term or '').strip().casefold(),
+            int(page), keyset_bound, bool(show_anime), bool(show_season),
+            int(season_context_size or 0), filters,
+        )
+        cached_page = local_search_ram.get(public_page_key)
+        if cached_page is not None:
+            # The cache contains only the viewer-neutral candidate projection.
+            # Re-sign the cursor for this viewer and apply the small editor
+            # overlay from the current request without repeating catalogue joins.
+            cached_results = [dict(row) for row in cached_page.get('results', ())]
+            cursor_key = cached_page.get('_cursor_key')
+            cursor = (
+                encode_keyset_cursor(scope_digest or '', tuple(cursor_key))
+                if cursor_key and cached_page.get('has_more') else None
+            )
+            response_page = {
+                key: value for key, value in cached_page.items()
+                if not key.startswith('_')
+            }
+            response_page['cursor'] = cursor
+            for row in cached_results:
+                row.update(list_status=None, score=None, rating_mode='manual')
+            membership_reused = False
+            if viewer is not None and attach_context and cached_results:
+                media_ids = {row['id'] for row in cached_results if row.get('id')}
+                media_rows = list(await db.scalars(select(Media).where(Media.id.in_(media_ids)))) if media_ids else []
+                membership_reused = await attach_browse_editor(
+                    db, viewer, cached_results, media_rows,
+                    membership_current=membership_current,
+                )
+            response_page['results'] = cached_results
+            if membership_reused:
+                response_page['membership_reused'] = True
+            return response_page
 
     predicate = {k: v for k, v in filters.items() if k != 'sort'}
     exact_filters = {**predicate, 'min_votes': 0, 'min_popularity': 0}
@@ -1026,7 +1069,7 @@ async def _unified_local_screen_search(
     legacy_all = []
     if not preview:
         legacy_all = await fetch_local_rows(db, media_type, term=term, show_anime=show_anime,
-                                            mdblist_key=mdblist_key, limit=FIXED_CANDIDATE_WINDOW + 1, **filters)
+                                            mdblist_key=None, limit=FIXED_CANDIDATE_WINDOW + 1, **filters)
     legacy_partial = len(legacy_all) > FIXED_CANDIDATE_WINDOW
     legacy_rows = legacy_all[:FIXED_CANDIDATE_WINDOW]
 
@@ -1101,9 +1144,10 @@ async def _unified_local_screen_search(
             poster_path=row.get('poster'),
         )
         rank = media_search_rank(term, metadata, media_type)
-        pop = float(metadata.get('popularity') or 0.0)
-        votes = int(metadata.get('vote_count') or 0)
+        pop = numeric(metadata.get('popularity')) or 0.0
+        votes = int(numeric(metadata.get('vote_count')) or 0)
         row['search_rank'] = rank
+        row['intent_score'] = score_screen_item(term, metadata)
         row['_k'] = (int(round(rank * 1000)), int(round(pop * 1000)), votes, int(tid))
         unified[('tmdb', tid)] = (row, media, item)
 
@@ -1129,10 +1173,11 @@ async def _unified_local_screen_search(
             poster_path=row.get('poster'),
         )
         rank = media_search_rank(term, metadata, media_type)
-        pop = float(metadata.get('popularity') or 0.0)
-        votes = int(metadata.get('vote_count') or 0)
+        pop = numeric(metadata.get('popularity')) or 0.0
+        votes = int(numeric(metadata.get('vote_count')) or 0)
         tie = int(tid) if tid else -int(media.id)
         row['search_rank'] = rank
+        row['intent_score'] = score_screen_item(term, metadata)
         row['_k'] = (int(round(rank * 1000)), int(round(pop * 1000)), votes, tie)
         unified[ident] = (row, media, None)
 
@@ -1166,8 +1211,9 @@ async def _unified_local_screen_search(
 
     has_more = len(entries) > PAGE_SIZE
     page_entries = entries[:PAGE_SIZE]
+    next_key = page_entries[-1][0]['_k'] if has_more and page_entries else None
     next_cursor = (
-        encode_keyset_cursor(scope_digest, page_entries[-1][0]['_k'])
+        encode_keyset_cursor(scope_digest or '', next_key)
         if has_more and page_entries
         else None
     )
@@ -1178,7 +1224,6 @@ async def _unified_local_screen_search(
     remote_by_id = {}
     for row, media, item in page_entries:
         row.pop('_k', None)
-        row.update(list_status=None, score=None, rating_mode="manual")
         results.append(row)
         if media is not None and media.id not in media_by_id:
             media_by_id[media.id] = media
@@ -1188,10 +1233,19 @@ async def _unified_local_screen_search(
 
     if context_media is not None:
         context_media.update((media.id, media) for media in context_rows)
+    if show_season:
+        # Season context is public metadata, so include it in the shared page
+        # before any viewer-specific editor state is attached.
+        await attach_ranked_seasons(db, results[:season_context_size], media_by_id, remote_by_id, None)
+
+    public_results = [dict(row) for row in results]
+    response_results = [dict(row) for row in public_results]
+    for row in response_results:
+        row.update(list_status=None, score=None, rating_mode="manual")
     if preview:
         from core.tracking_rules import effective_score
         membership_reused = bool(viewer and membership_current)
-        for row in results:
+        for row in response_results:
             saved = media_by_id.get(row['id'])
             if saved is not None:
                 row['poster'] = row['poster'] or saved.poster_path
@@ -1202,13 +1256,11 @@ async def _unified_local_screen_search(
                     score=effective_score(entry.rating_mode, entry.manual_score, entry.season_scores))
     else:
         membership_reused = attach_context and await attach_browse_editor(
-            db, viewer, results, context_rows, membership_current=membership_current
+            db, viewer, response_results, context_rows, membership_current=membership_current
         )
-    if show_season:
-        await attach_ranked_seasons(db, results[:season_context_size], media_by_id, remote_by_id, None)
 
-    return {
-        "results": results,
+    response_page = {
+        "results": response_results,
         "page": page,
         "cursor": next_cursor,
         "has_more": has_more,
@@ -1217,6 +1269,18 @@ async def _unified_local_screen_search(
         "partial": bool(cat_partial or legacy_partial),
         **({'membership_reused': True} if membership_reused else {}),
     }
+    if public_page_key is not None:
+        local_search_ram.set_result(
+            public_page_key,
+            {
+                **{key: value for key, value in response_page.items()
+                   if key not in {'results', 'membership_reused'}},
+                'results': public_results,
+                '_cursor_key': next_key,
+            },
+            is_empty=not public_results,
+        )
+    return response_page
 
 
 async def browse_page(
@@ -1351,7 +1415,12 @@ async def browse_page(
             )
             if unified_response is not None:
                 return unified_response
-    remote_position, local_position, feed_position = cursor or (page, (page-1)*PAGE_SIZE, 0 if page == 1 else -1)
+    screen_deep_cursor = cursor[1] if isinstance(cursor, tuple) and len(cursor) == 2 and cursor[0] == 'screen_deep' else None
+    remote_position, local_position, feed_position = (
+        (page, (page - 1) * PAGE_SIZE, 0 if page == 1 else -1)
+        if screen_deep_cursor is not None or cursor is None
+        else cursor
+    )
     can_local_browse = (
         not term
         and source != "remote"
@@ -1363,20 +1432,31 @@ async def browse_page(
         and not filters.get('cinema')
         and not filters.get('status')
     )
-    if can_local_browse:
+    if screen_deep_cursor is not None and not term:
+        from core.screen_local_search import local_screen_keyset_browse
+        local_items, next_deep, local_has_more = await local_screen_keyset_browse(
+            db, media_type, sort=filters['sort'], filters=filters, show_anime=show_anime,
+            cursor=screen_deep_cursor, limit=PAGE_SIZE,
+        )
+        remote = {
+            '_local_catalogue': True,
+            'has_more': local_has_more,
+            'deep_cursor': next_deep,
+        }
+        items = local_items
+    elif can_local_browse:
         from core.config import settings as app_settings
         if app_settings.local_screen_search_enabled:
-            from core.screen_local_search import local_screen_browse_candidates
-            local_offset = max(cursor[1], 0) if cursor else (page - 1) * PAGE_SIZE
-            local_items, next_offset, local_has_more = await local_screen_browse_candidates(
+            from core.screen_local_search import local_screen_keyset_browse
+            local_items, next_deep, local_has_more = await local_screen_keyset_browse(
                 db, media_type, sort=filters['sort'], filters=filters, show_anime=show_anime,
-                offset=local_offset, limit=PAGE_SIZE,
+                cursor=None, limit=PAGE_SIZE,
             )
             if local_items or page > 1 or cursor is not None:
                 remote = {
                     '_local_catalogue': True,
                     'has_more': local_has_more,
-                    'local_browse_next': next_offset,
+                    'deep_cursor': next_deep,
                 }
                 items = local_items
     if remote is None and source != "local" and available:
@@ -1540,6 +1620,7 @@ async def browse_page(
     remote_by_id = {item['id']: item for item in items} if remote is not None and (term or show_season) else {}
     if term:
         from core.catalog_search import media_search_rank
+        from core.quick_search_intent import score_screen_item
         for row in results:
             media = media_by_id.get(row.get('id'))
             metadata = {**(media.tmdb_data or {})} if media else {}
@@ -1547,21 +1628,48 @@ async def browse_page(
             metadata.update(title=row.get('title'), original_title=(media.original_title or metadata.get('original_title')) if media else metadata.get('original_title'),
                             poster_path=row.get('poster'))
             row['search_rank'] = media_search_rank(term, metadata, media_type)
+            row['intent_score'] = score_screen_item(term, metadata)
         results.sort(key=lambda row: row['search_rank'], reverse=True)
     if show_season:
         await attach_ranked_seasons(db, results[:season_context_size], media_by_id, remote_by_id,
                                     key if remote is not None else None)
+    deep_cursor = remote.get('deep_cursor') if remote is not None else None
+    # Seamless spillover from remote TMDB/MDBList feeds into local keyset SQL
+    # when the remote provider hits its page/list ceiling and local search is enabled.
+    if (
+        not has_more
+        and not term
+        and remote is not None
+        and not remote.get('_local_catalogue')
+        and items
+        and filters.get('sort') in ('popular', 'newest', 'score', 'trending')
+        and not filters.get('provider')
+        and not filters.get('cinema')
+        and not filters.get('status')
+        and not named_genre
+    ):
+        from core.config import settings as app_settings
+        if app_settings.local_screen_search_enabled:
+            from core.screen_local_search import screen_deep_cursor_from_item
+            handoff = screen_deep_cursor_from_item(
+                media_type, filters['sort'], filters, show_anime, PAGE_SIZE, items[-1], 0,
+            )
+            if handoff:
+                has_more = True
+                deep_cursor = handoff
     return {
         "results": results,
         "page": page,
-        "cursor": encode_search_cursor(
-            remote.get('page',remote_position)+1 if remote.get('provider_more',False) else 501,
-            local_position+PAGE_SIZE if local_more else -1,remote.get('feed_next',-1)
-        ) if term and remote is not None and has_more else (
-            encode_search_cursor(501, remote['local_browse_next'], -1)
-            if remote is not None and 'local_browse_next' in remote and has_more else (
-                encode_search_cursor(1, -1, remote['scan_next'])
-                if remote is not None and 'scan_next' in remote and has_more else None
+        "cursor": deep_cursor if deep_cursor and has_more else (
+            encode_search_cursor(
+                remote.get('page',remote_position)+1 if remote.get('provider_more',False) else 501,
+                local_position+PAGE_SIZE if local_more else -1,remote.get('feed_next',-1)
+            ) if term and remote is not None and has_more else (
+                encode_search_cursor(501, remote['local_browse_next'], -1)
+                if remote is not None and 'local_browse_next' in remote and has_more else (
+                    encode_search_cursor(1, -1, remote['scan_next'])
+                    if remote is not None and 'scan_next' in remote and has_more else None
+                )
             )
         ),
         "has_more": has_more,
@@ -1649,14 +1757,17 @@ async def local_providers(db, region):
         rows = await db.execute(
             text("""
             SELECT DISTINCT (provider->>'provider_id')::integer AS id, provider->>'provider_name' AS name
-            FROM media, LATERAL jsonb_path_query(tmdb_data, CAST(:path AS jsonpath)) AS provider
-            WHERE provider->>'provider_id' ~ '^[0-9]+$' AND provider->>'provider_name' IS NOT NULL
+            FROM media, LATERAL jsonb_path_query(tmdb_data->'watch_providers', CAST(:path AS jsonpath)) AS provider
+            WHERE media_type IN ('movie', 'series')
+              AND tmdb_data ? 'watch_providers'
+              AND provider->>'provider_id' ~ '^[0-9]+$'
+              AND provider->>'provider_name' IS NOT NULL
             ORDER BY name
         """),
-            {"path": f"$.watch_providers.{region}.** ? (@.provider_id != null && @.provider_name != null)"},
+            {"path": f"$.{region}.** ? (@.provider_id != null && @.provider_name != null)"},
         )
         result = [dict(row) for row in rows.mappings()]
-        _LOCAL_PROVIDER_CACHE[region] = (now + 60, result)
+        _LOCAL_PROVIDER_CACHE[region] = (now + 1800, result)
         return [dict(row) for row in result]
 
 
