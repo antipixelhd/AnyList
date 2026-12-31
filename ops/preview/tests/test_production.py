@@ -1,6 +1,8 @@
 import importlib.util
+import io
 import json
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,6 +28,7 @@ class DeploymentTests(unittest.TestCase):
         patch.object(production, 'CONTROL', self.state).start()
         patch.object(production, 'atomic', side_effect=lambda path, value, *args: path.write_text(value)).start()
         patch.object(production, 'output', side_effect=self.output).start()
+        patch.object(production, 'retain_assets').start()
         patch.object(production, 'run', side_effect=lambda args, **kwargs: self.events.append(args)).start()
         patch.object(production, 'start', side_effect=lambda image: self.events.append(['start', image])).start()
         patch.object(production, 'cleanup', side_effect=lambda: self.events.append(['cleanup'])).start()
@@ -138,6 +141,17 @@ class DeploymentTests(unittest.TestCase):
                     ['retire', old], ['cleanup'], ['discard', OLD]])
                 self.assertEqual((self.state / 'active').read_text(), new)
                 self.assertFalse((self.state / 'handover').exists())
+                self.assertEqual([call.args[0] for call in production.retain_assets.call_args_list], [old, new])
+                production.retain_assets.reset_mock()
+
+    def test_failed_asset_retention_preserves_serving_slot(self):
+        self.slots()
+        production.retain_assets.side_effect = production.DeploymentError('archive unavailable')
+        with self.assertRaises(production.DeploymentError):
+            production.deploy(SHA)
+        production.start.assert_not_called()
+        production.route.assert_not_called()
+        self.assertFalse((self.state / 'transaction.json').exists())
 
     def test_standby_failure_leaves_old_owner_and_gateway_untouched(self):
         self.slots()
@@ -290,6 +304,32 @@ class AvailabilityTests(unittest.TestCase):
                             sleep=lambda _: None, fetch=fetch)
         self.assertEqual(fetch.call_args.args[0].get_header('User-agent'), 'AnyList-Deploy-Check/1.0')
         self.assertIn('estimated outage 1.50s, longest 1.00s (still down', report.call_args.args[0])
+
+
+class AssetTests(unittest.TestCase):
+    def test_repack_only_regular_hashed_public_files(self):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode='w') as archive:
+            for name in ['_astro/Auth.Ab-c_123.css', '_astro/page.Ab-c_123.js', '_astro/site.js',
+                         '_astro/../../config.Ab-c_123.js', '_astro/private.Ab-c_123.json', 'server/app.Ab-c_123.js']:
+                entry = tarfile.TarInfo(name)
+                entry.size = 3
+                archive.addfile(entry, io.BytesIO(b'abc'))
+            link = tarfile.TarInfo('_astro/link.Ab-c_123.js')
+            link.type = tarfile.SYMTYPE
+            link.linkname = '/etc/passwd'
+            archive.addfile(link)
+        data.seek(0)
+        with tarfile.open(fileobj=io.BytesIO(production.public_bundle(data))) as archive:
+            self.assertEqual(archive.getnames(), ['_astro/Auth.Ab-c_123.css', '_astro/page.Ab-c_123.js'])
+            self.assertEqual(archive.extractfile(archive.getnames()[0]).read(), b'abc')
+
+    def test_fallback_is_limited_to_missing_built_assets(self):
+        route = production.gateway_route('blue')
+        self.assertIn('reverse_proxy /_astro/* anylist-app-1:7330 {', route)
+        self.assertIn('@missing status 404', route)
+        self.assertIn('root /config/anylist-public', route)
+        self.assertTrue(route.endswith('reverse_proxy anylist-app-1:7330\n'))
 
 
 class HealthTests(unittest.TestCase):

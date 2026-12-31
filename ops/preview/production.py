@@ -5,12 +5,14 @@ try:
 except ImportError:  # Windows syntax/test environments
     fcntl = None
 from contextlib import contextmanager
+import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.parse
@@ -296,9 +298,67 @@ def start(image, slot=None, standby=False):
                 wait_owner(slot)
 
 
+def public_bundle(source):
+    """Rebuild the archive from regular, fingerprinted public scripts/styles only."""
+    bundle = io.BytesIO()
+    limit = 32 * 1024 * 1024
+    with tarfile.open(fileobj=source, mode='r|') as files, tarfile.open(fileobj=bundle, mode='w') as dest:
+        for item in files:
+            if not item.isfile() or not re.fullmatch(
+                    r'_astro/[a-zA-Z0-9._-]+\.[a-zA-Z0-9_-]{8}\.(?:js|css)', item.name):
+                continue
+            limit -= item.size
+            if item.size < 0 or limit < 0:
+                raise DeploymentError('Public build assets exceed the retention budget')
+            # Never extract an application-supplied tar header into the gateway.
+            clean = tarfile.TarInfo(item.name)
+            clean.size = item.size
+            dest.addfile(clean, files.extractfile(item))
+        if not dest.members:
+            raise DeploymentError('No fingerprinted public build assets found')
+    return bundle.getvalue()
+
+
+def publish_bundle(bundle):
+    # Stage on the same filesystem so readers never see a partially written file.
+    run(['docker', 'exec', '-i', 'public-gateway', 'sh', '-ec',
+         'mkdir -p /config/anylist-public/_astro; cd /config/anylist-public; '
+         'tmp=$(mktemp -d /config/anylist-stage.XXXXXX); '
+         'trap \'rm -rf "$tmp"\' EXIT; '
+         'tar -xmo -C "$tmp" -f -; mv -f "$tmp"/_astro/* _astro/; '
+         'find _astro -type f -mtime +7 -delete'], input=bundle)
+
+
+def retain_assets(slot):
+    with subprocess.Popen(['docker', 'cp', container(slot) + ':/app/frontend/dist/client/_astro', '-'],
+                          stdout=subprocess.PIPE) as copy:
+        bundle = public_bundle(copy.stdout)
+        # Consume any remaining end-of-archive padding before waiting for docker.
+        while copy.stdout.read(65536):
+            pass
+        if copy.wait():
+            raise DeploymentError('Could not retain previous public build assets')
+    publish_bundle(bundle)
+
+
+def gateway_route(slot):
+    # Keep the active app's compression, ETags and cache policy on every hit.
+    upstream = container(slot) + ':7330'
+    return f"""reverse_proxy /_astro/* {upstream} {{
+    @missing status 404
+    handle_response @missing {{
+        file_server {{
+            root /config/anylist-public
+        }}
+    }}
+}}
+reverse_proxy {upstream}
+"""
+
+
 def route(slot):
     # Imported separately from the file-mounted Caddyfile and beta gate.
-    upstream = 'reverse_proxy ' + container(slot) + ':7330\n'
+    upstream = gateway_route(slot)
     run(['docker', 'exec', '-i', 'public-gateway', 'sh', '-ec',
          'cat > /config/anylist-production.tmp && '
          'mv /config/anylist-production.tmp /config/anylist-production.caddy && '
@@ -337,6 +397,8 @@ def promote(transaction, digest):
     if transaction.get('online_migration'):
         atomic(CONTROL / 'online-migration', new, 0o644)
     start(digest, new, standby=True)
+    # A rollback can also strand a tab that already loaded candidate HTML.
+    retain_assets(new)
     transaction['switching'] = True
     atomic(STATE / 'transaction.json', json.dumps(transaction))
     with phase('cutover'):
@@ -456,6 +518,9 @@ def _deploy(sha):
         select(digest, slot)
         print('Requested image is already healthy', flush=True)
         return True
+    if slot:
+        with phase('retain_assets'):
+            retain_assets(slot)
     run(['docker', 'image', 'tag', old, 'anylist-rollback:previous'])
     transaction = {'previous': old, 'restore_database': False, 'sha': sha, 'slot': slot}
     with phase('revision_check'):
