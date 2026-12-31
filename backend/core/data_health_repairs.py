@@ -12,7 +12,7 @@ from core.country_backfill import backfill_catalogue_countries, backfill_legacy_
 from core.data_health import COHORT, HAS_GENRES, JOB_TYPE, LOCK_KEY, NAMED_ROLE
 from core.runtime_backfill import backfill_history_runtimes
 from core.screen_metadata_policy import metadata_gaps, screen_sources
-from core.series_metadata_gaps import complete_series_gaps
+from core.series_metadata_gaps import GapRetry, complete_series_gaps
 from db import AsyncSessionLocal, engine
 from models.catalogue import CatalogueCredit, CatalogueEntity, MetadataSnapshot
 from models.media import Media
@@ -39,16 +39,21 @@ async def fill_screen_metadata(db, providers, *, limit=10):
        OR NOT EXISTS (SELECT 1 FROM tracked_credits c JOIN catalogue_entities p ON p.id=c.contributor_id AND p.kind='organization' WHERE c.work_id=t.entity_id AND c.role='producer')
        OR NOT {HAS_GENRES}
        OR (nullif(image_url,'') IS NULL AND nullif(poster_path,'') IS NULL))
-      AND (attrs->>'health_metadata_attempted_at' IS NULL OR attrs->>'health_metadata_attempted_at'<:cutoff)
+      AND CASE WHEN attrs->>'health_metadata_retry_at' IS NOT NULL
+          THEN attrs->>'health_metadata_retry_at' <= :retry_now
+          ELSE attrs->>'health_metadata_attempted_at' IS NULL OR attrs->>'health_metadata_attempted_at'<:cutoff END
       ORDER BY attrs->>'health_metadata_attempted_at' NULLS FIRST,id LIMIT :limit
     """), {'cutoff': (statistics_snapshots.utcnow() - timedelta(days=7)).isoformat(), 'limit': limit,
-           'now': statistics_snapshots.utcnow(), 'tmdb_enabled':bool(providers.tmdb_key),
+           'now': statistics_snapshots.utcnow(), 'retry_now': statistics_snapshots.utcnow().isoformat(),
+           'tmdb_enabled':bool(providers.tmdb_key),
            'tvdb_enabled':bool(providers.tvdb_key)})).mappings().all()
     result = {'examined': len(rows), 'updated': 0, 'failed': 0, 'deferred': 0}
     for row in rows:
-        succeeded = False
+        published_id = None
+        failed = False
         media = await db.get(Media, row['id'])
         if media is None:
+            result['deferred'] += 1
             continue
         for index, (provider, external_id) in enumerate(await screen_sources(db, media)):
             groups = None
@@ -67,7 +72,6 @@ async def fill_screen_metadata(db, providers, *, limit=10):
                 now = statistics_snapshots.utcnow()
                 if snapshot and ((snapshot.next_attempt_at and snapshot.next_attempt_at > now) or
                     (snapshot.lease_token and snapshot.lease_until and snapshot.lease_until > now)):
-                    result['deferred'] += 1
                     break
                 if snapshot and snapshot.payload and not snapshot.error_code:
                     doc = catalogue_normalize.normalize_tmdb(snapshot.payload, kind) if provider == 'tmdb' else catalogue_normalize.normalize_tvdb(snapshot.payload, kind)
@@ -75,15 +79,11 @@ async def fill_screen_metadata(db, providers, *, limit=10):
                     receipt = await catalogue.refresh_metadata(db, providers, provider, kind, str(external_id),
                         additive=True, expected_entity_id=row['entity_id'], credit_groups=groups)
                     if receipt['status'] != 'updated':
-                        result['failed' if receipt.get('error_code') else 'deferred'] += 1
+                        failed |= bool(receipt.get('error_code'))
                         continue
-                    work = await db.get(CatalogueEntity, receipt['entity_id'])
-                    work.attributes = {**work.attributes, 'health_metadata_attempted_at': now.isoformat()}
-                    await db.commit()
-                    succeeded = True
+                    published_id = receipt['entity_id']
                     continue
                 else:
-                    result['deferred'] += 1
                     continue
                 # Never accept a wrong provider reply, even if its name matches.
                 if not any(i['namespace'] == f'{provider}.{kind}' and i['external_id'] == str(external_id) for i in doc['work']['identities']):
@@ -92,20 +92,43 @@ async def fill_screen_metadata(db, providers, *, limit=10):
                     work = await fill_document(db, doc, provider, credit_groups=groups)
                     if row['entity_id'] and work.id != row['entity_id']:
                         raise catalogue.IdentityConflict('Existing title bridge requires review')
-                    work.attributes = {**work.attributes, 'health_metadata_attempted_at': now.isoformat()}
+                    work_id = work.id
                 await db.commit()
-                succeeded = True
+                published_id = work_id
             except Exception:
                 await db.rollback()
-                result['failed'] += 1
-        if succeeded:
-            try:
-                media = await db.get(Media, row['id'])
-                await complete_series_gaps(db, media, providers)
-            except Exception:
-                await db.rollback()
-                result['failed'] += 1
-            result['updated'] += 1
+                failed = True
+                break
+        if not published_id or failed:
+            result['failed' if failed else 'deferred'] += 1
+            continue
+        retry_at = None
+        try:
+            media = await db.get(Media, row['id'], populate_existing=True)
+            if media is None:
+                result['deferred'] += 1
+                continue
+            await complete_series_gaps(db, media, providers)
+        except GapRetry as retry:
+            retry_at = retry.until
+            failed = retry.failed
+        except Exception:
+            await db.rollback()
+            result['failed'] += 1
+            continue
+        work = await db.get(CatalogueEntity, published_id, populate_existing=True, with_for_update=True)
+        if work is None:
+            result['deferred'] += 1
+            continue
+        attrs = dict(work.attributes or {})
+        if retry_at:
+            attrs['health_metadata_retry_at'] = retry_at.isoformat()
+        else:
+            attrs.pop('health_metadata_retry_at', None)
+            attrs['health_metadata_attempted_at'] = statistics_snapshots.utcnow().isoformat()
+        work.attributes = attrs
+        await db.commit()
+        result['failed' if failed else 'deferred' if retry_at else 'updated'] += 1
     return result
 
 
