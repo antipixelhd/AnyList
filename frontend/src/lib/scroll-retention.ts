@@ -45,6 +45,10 @@ export function installScrollRetention(target: Window = window) {
     return key;
   };
   const pageY = () => pageScrollPosition(target.scrollY, (document.body as HTMLElement | undefined)?.style || ({position:'', top:''} as CSSStyleDeclaration));
+  const saveMemory = () => {
+    if (restoring || traversalPaused || !activeKey) return;
+    entries.set(activeKey, { x: target.scrollX, y: pageY() });
+  };
   const save = () => {
     if (restoring || traversalPaused) return;
     const key = ensureKey(), point = { x: target.scrollX, y: pageY() };
@@ -143,14 +147,19 @@ export function installScrollRetention(target: Window = window) {
   };
   activeKey = ensureKey();
   target.addEventListener('scrollend', save, { passive: true });
-  target.addEventListener('scroll', () => { if (!restoring && !traversalPaused) { if (saveFrame) target.cancelAnimationFrame(saveFrame); saveFrame = target.requestAnimationFrame(() => { saveFrame = 0; save(); }); } }, { passive: true });
+  target.addEventListener('scroll', () => {
+    if (!restoring && !traversalPaused) {
+      if (saveFrame) target.cancelAnimationFrame(saveFrame);
+      saveFrame = target.requestAnimationFrame(() => { saveFrame = 0; saveMemory(); });
+    }
+  }, { passive: true });
   target.addEventListener('popstate', onTraverse, { capture: true });
   document.addEventListener('astro:before-preparation', onNavigation);
   document.addEventListener('astro:before-swap', onNavigation);
   document.addEventListener('astro:after-swap', onAfterSwap);
   document.addEventListener('astro:page-load', () => { activeKey = ensureKey(); onAfterSwap(); });
   target.addEventListener('anylist:history-entry', () => { activeKey = ensureKey(); });
-  for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown']) target.addEventListener(event, onUserInput, { passive: true, capture: true });
+  for (const event of ['wheel', 'touchstart', 'pointerdown', 'mousedown', 'keydown']) target.addEventListener(event, onUserInput, { passive: true, capture: true });
   const api = { save, restore, cancel: stop, destroy: () => { stop(); entries.clear(); } };
   (target as RetentionWindow).__anyListScrollRetention = api;
   return api;
