@@ -338,7 +338,6 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
     const predictedReady=!!prediction.peek(path);
     const cachedSearch=typing&&current.has('q')&&cached;
     if(append&&activeValues!==current.toString())return;
-    if(!append&&historyMode==='push')saveBrowseReturnView();
     if(!append&&!prediction.has(path))prediction.cancel();
     request?.abort();request=new AbortController();const currentRequest=request,epoch=++generation;
     loading=true;retryAppend=append;error.hidden=true;empty.hidden=true;demand.reset(scrollY);
@@ -417,6 +416,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   }
   function changed(delay=0,historyMode:'replace'|'push'='push'){void load(false,delay,false,historyMode);}
   function reset(){
+    saveBrowseReturnView();
     deviceSearch.value='';deviceLimit=40;picker.open=false;deviceList.replaceChildren();
     for(const key of ['q','genres','platforms','start','end','status','unfiltered'])field(key).value='';field('sort').value='all';field('min_metacritic').value='0';field('min_igdb_score').value='0';field('view').value='grid';
     selectedPlatforms.clear();form.querySelectorAll<HTMLInputElement>('[type=checkbox]').forEach(input=>input.checked=false);syncGenres();syncPlatforms();paintRanges();refreshSelect(field('sort'));changed();
@@ -448,7 +448,7 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   root.addEventListener('click',event=>{
     const target=event.target as Element,resetButton=target.closest('[data-reset],[data-browse-clear]');if(resetButton){reset();return;}
     const link=target.closest<HTMLAnchorElement>('[data-game-layout],[data-game-view-all]');
-    if(link){if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();if(link.dataset.gameLayout)field('view').value=link.dataset.gameLayout;else{field('view').value='grid';field('sort').value=link.dataset.gameViewAll!;}if(field('view').value==='timeline'){field('sort').value='newest';field('min_metacritic').value='0';}refreshSelect(field('sort'));changed();return;}
+    if(link){if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();saveBrowseReturnView();if(link.dataset.gameLayout)field('view').value=link.dataset.gameLayout;else{field('view').value='grid';field('sort').value=link.dataset.gameViewAll!;}if(field('view').value==='timeline'){field('sort').value='newest';field('min_metacritic').value='0';}refreshSelect(field('sort'));changed();return;}
     const retry=target.closest<HTMLElement>('[data-game-shelf-retry]');if(retry){request??=new AbortController();void shelfLoad(retry.dataset.gameShelfRetry!,generation,request.signal);return;}
     const chip=target.closest<HTMLElement>('[data-game-chip]');if(!chip)return;
     const key=chip.dataset.gameChip!;
@@ -519,7 +519,9 @@ export function initializeGameBrowse(root:HTMLElement,signal:AbortSignal){
   return {applyContext,capture(target:HTMLElement){
     const loadedShelves=[...shelves.values()];
     if(!facetsReady||presentedCategories&&loadedShelves.some(shelf=>!shelf.payload))return false;
-    const snapshot=gameBrowseSnapshot({loading,failed:!error.hidden,activeValues,categories:presentedCategories,
+    // Allow return-view capture during an in-flight infinite-scroll append:
+    // the already-rendered cards and current continuation cursor are complete.
+    const snapshot=gameBrowseSnapshot({loading:loading&&!retryAppend,failed:!error.hidden,activeValues,categories:presentedCategories,
       values:values().toString(),sections:loadedShelves,payload,
       rows:[...grid.querySelectorAll<HTMLElement>('[data-browse-card]')].map(card=>items.get(card)).filter(Boolean)});
     if(!snapshot)return false;

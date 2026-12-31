@@ -122,6 +122,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   let request: AbortController | undefined,
     facetRequest: AbortController | undefined;
   let loading = false,
+    appendLoading = false,
     suspended = false;
   let generation = 0;
   const paginationDemand = createBrowsePaginationDemand(scrollY);
@@ -464,13 +465,13 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     const path = requestPath(values);
     if(!append&&!prediction.has(path))prediction.cancel();
     if (loading && currentPath === path) return;
-    if (!append && historyMode === 'push') saveBrowseReturnView();
     request?.abort();
     const current = new AbortController();
     request = current;
     currentPath = path;
     const epoch = ++generation;
     loading = true;
+    appendLoading = append;
     paginationDemand.reset(scrollY);
     suspended = false;
     error.hidden = true;
@@ -682,6 +683,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
       if (request === current && epoch === generation && !signal.aborted) {
         currentPath = undefined;
         loading = false;
+        appendLoading = false;
         paginationDemand.reset(scrollY);
         loadingView.finish();
         grid.hidden = displayedCategories;
@@ -837,6 +839,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
     event.preventDefault();
     const view=link.dataset.browseLayout!;
     if(field('view').value===view)return;
+    saveBrowseReturnView();
     field('view').value=view;
     changed();
   },{signal}));
@@ -967,7 +970,7 @@ export function initializeBrowse(root: HTMLElement, signal: AbortSignal) {
   };
   return {applyContext, capture(target:HTMLElement) {
     const values=params();values.set('page','1');
-    if(loading||!error.hidden||requestPath(values)!==completedPath)return false;
+    if((loading&&!appendLoading)||!error.hidden||requestPath(values)!==completedPath)return false;
     const rows=Array.from(grid.querySelectorAll<HTMLElement>('[data-browse-card]'),card=>items.get(card));
     if(rows.some(row=>!row))return false;
     writeReturnSeed(target,'[data-browse-id="browse-data"]',{
