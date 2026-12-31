@@ -745,6 +745,120 @@ class SteamDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await db.scalar(select(GameEntry).where(GameEntry.user_id == self.user.id, GameEntry.work_id == self.base)))
             self.assertIsNone(await db.scalar(select(CatalogueIdentity).where(CatalogueIdentity.namespace == 'steam.app', CatalogueIdentity.external_id == '30')))
 
+    async def test_skipped_game_manually_listed_links_cached_progress_without_auto_add(self):
+        await self.imported({'1245620': False})
+        async with self.Session() as db:
+            state = await db.get(SteamConnection, self.id)
+            self.assertIn('1245620', state.known_apps)
+            self.assertNotIn('1245620', state.selection)
+            state.auto_add_games = False
+            db.add(GameEntry(user_id=self.user.id, work_id=self.base, status='paused', score=8,
+                             notes='keep', total_seconds=600))
+            await db.commit()
+        self.source.library.reset_mock()
+        self.source.achievements.reset_mock()
+        stats = await self.sync()
+        self.assertEqual((stats['added'], stats['reconciled']), (0, 1))
+        self.source.library.assert_awaited_once()
+        self.source.achievements.assert_not_awaited()
+        async with self.Session() as db:
+            state = await db.get(SteamConnection, self.id)
+            self.assertIn('1245620', state.selection)
+            self.assertNotIn('30', state.selection)
+            entry = await db.get(GameEntry, state.checkpoints['1245620']['entry_id'])
+            self.assertEqual((entry.total_seconds, entry.achievement_count), (3600, 0))
+            self.assertEqual((entry.status, entry.score, entry.notes), ('paused', 8, 'keep'))
+        self.assertEqual((await self.sync())['reconciled'], 0)
+        self.source.library.return_value[0]['playtime_minutes'] = 90
+        self.source.achievements.side_effect = None
+        self.source.achievements.return_value = {'achievement_count': 2, 'achievement_total': 3}
+        await self.sync()
+        async with self.Session() as db:
+            updated = await db.get(GameEntry, entry.id)
+            self.assertEqual((updated.total_seconds, updated.achievement_count), (5400, 2))
+
+    async def test_readded_entry_gets_fresh_baseline_with_or_without_intervening_poll(self):
+        await self.imported()
+        for poll in (False, True):
+            async with self.Session() as db:
+                await db.execute(delete(GameEntry).where(GameEntry.user_id == self.user.id,
+                                                         GameEntry.work_id == self.base))
+                await db.commit()
+            if poll:
+                await self.sync()
+            async with self.Session() as db:
+                entry = GameEntry(user_id=self.user.id, work_id=self.base, status='planning')
+                db.add(entry)
+                await db.commit()
+            await self.sync()
+            async with self.Session() as db:
+                row = await db.get(GameEntry, entry.id)
+                self.assertEqual((row.total_seconds, row.achievement_count, row.status), (3600, 0, 'planning'))
+                self.assertIn('1245620', (await db.get(SteamConnection, self.id)).selection)
+
+    async def test_manual_link_cannot_restore_an_entry_deleted_during_achievement_fetch(self):
+        await self.imported({'1245620': False})
+        async with self.Session() as db:
+            db.add(GameEntry(user_id=self.user.id, work_id=self.base, status='playing'))
+            await db.commit()
+        self.source.library.return_value[0]['playtime_minutes'] = 90
+
+        async def remove_during_fetch(native, app):
+            async with self.Session() as db:
+                await db.execute(delete(GameEntry).where(GameEntry.user_id == self.user.id,
+                                                         GameEntry.work_id == self.base))
+                await db.commit()
+            return {'achievement_count': 1, 'achievement_total': 3}
+
+        self.source.achievements.side_effect = remove_during_fetch
+        self.assertEqual((await self.sync())['achievement_requests'], 1)
+        async with self.Session() as db:
+            self.assertNotIn('1245620', (await db.get(SteamConnection, self.id)).selection)
+            self.assertIsNone(await db.scalar(select(GameEntry).where(GameEntry.user_id == self.user.id,
+                                                                      GameEntry.work_id == self.base)))
+
+    async def test_manual_link_applies_cached_unlocks_with_playtime_disabled(self):
+        from core.steam import achievement_data
+        from models.games import GameAchievement, GameAchievementUnlock
+        self.source.achievements.side_effect = lambda *_: achievement_data({'playerstats': {
+            'success': True, 'achievements': [{'apiname': 'SECRET', 'achieved': 1}]}})
+        await self.imported({'1245620': False})
+        async with self.Session() as db:
+            state = await db.get(SteamConnection, self.id)
+            state.sync_playtime = False
+            db.add(GameEntry(user_id=self.user.id, work_id=self.base, status='playing', total_seconds=600))
+            db.add(GameAchievement(work_id=self.base, app_id='1245620', api_name='SECRET', name='Secret'))
+            await db.commit()
+        self.assertEqual((await self.sync())['achievement_requests'], 0)
+        async with self.Session() as db:
+            entry = await db.scalar(select(GameEntry).where(GameEntry.user_id == self.user.id,
+                                                            GameEntry.work_id == self.base))
+            self.assertEqual((entry.total_seconds, entry.achievement_count), (600, 1))
+            self.assertEqual(await db.scalar(select(GameAchievementUnlock.source).where(
+                GameAchievementUnlock.user_id == self.user.id, GameAchievementUnlock.work_id == self.base)), 'steam')
+
+    @patch('core.steam_targets.classify', new_callable=AsyncMock)
+    async def test_manual_igdb_match_respects_playtime_only_and_preserves_higher_total(self, _classify):
+        await self.imported()
+        async with self.Session() as db:
+            state = await db.get(SteamConnection, self.id)
+            state.sync_achievements = False
+            work = CatalogueEntity(kind='game', name='Manual', attributes={'game_class':'game'})
+            db.add(work)
+            await db.flush()
+            db.add(CatalogueIdentity(namespace='igdb.game', external_id='900030', entity_id=work.id, source='igdb'))
+            entry = GameEntry(user_id=self.user.id, work_id=work.id, status='played', total_seconds=7200)
+            db.add(entry)
+            await db.commit()
+        self.source.library.return_value[2]['playtime_minutes'] = 60
+        self.assertEqual((await self.sync())['achievement_requests'], 0)
+        async with self.Session() as db:
+            row = await db.get(GameEntry, entry.id)
+            self.assertEqual((row.total_seconds, row.achievement_count), (7200, None))
+            state = await db.get(SteamConnection, self.id)
+            self.assertEqual(state.checkpoints['30']['work_id'], work.id)
+            self.assertIn('30', state.selection)
+
     async def test_unchanged_poll_skips_entry_reconciliation_and_one_changed_app_isolated(self):
         await self.imported()
         self.source.achievements.reset_mock()
