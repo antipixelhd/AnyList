@@ -32,6 +32,7 @@ export function installScrollRetention(target: Window = window) {
   let saveFrame = 0;
   let restoreFrame = 0;
   let activeKey = '';
+  let currentHref = target.location?.href || '';
 
   const state = () => (target.history.state && typeof target.history.state === 'object' ? target.history.state : {});
   const keyFor = (value = state()) => {
@@ -99,17 +100,29 @@ export function installScrollRetention(target: Window = window) {
     // position. Save that position under the outgoing entry before reading the
     // destination state.
     if (activeKey) entries.set(activeKey, { x: target.scrollX, y: pageY() });
+    const nextHref = target.location?.href || '';
+    let routeChanged = false;
+    try {
+      const prev = new URL(currentHref || nextHref);
+      const next = new URL(nextHref || currentHref);
+      routeChanged = prev.pathname !== next.pathname || prev.search !== next.search;
+    } catch {
+      routeChanged = nextHref !== currentHref;
+    }
+    currentHref = nextHref;
     const current = state(), key = keyFor(current), point = (key && entries.get(key)) || finitePoint(current[POINT]) || finitePoint({ x: current.scrollX, y: current.scrollY });
     activeKey = key || ensureKey();
     if (!point) return;
     pendingTraversal = {key: activeKey, point};
     traversalPaused = true;
-    traversalSwap = false;
-    queueMicrotask(() => {
-      if (pendingTraversal && !traversalSwap) {
-        const pending = pendingTraversal; pendingTraversal = undefined; traversalPaused = false; restore(pending.point);
-      }
-    });
+    traversalSwap = routeChanged;
+    if (!routeChanged) {
+      queueMicrotask(() => {
+        if (pendingTraversal && !traversalSwap) {
+          const pending = pendingTraversal; pendingTraversal = undefined; traversalPaused = false; restore(pending.point);
+        }
+      });
+    }
   };
   const onNavigation = (event: Event) => {
     // A traversal has already selected its destination point in popstate.
@@ -157,8 +170,8 @@ export function installScrollRetention(target: Window = window) {
   document.addEventListener('astro:before-preparation', onNavigation);
   document.addEventListener('astro:before-swap', onNavigation);
   document.addEventListener('astro:after-swap', onAfterSwap);
-  document.addEventListener('astro:page-load', () => { activeKey = ensureKey(); onAfterSwap(); });
-  target.addEventListener('anylist:history-entry', () => { activeKey = ensureKey(); });
+  document.addEventListener('astro:page-load', () => { currentHref = target.location?.href || currentHref; activeKey = ensureKey(); onAfterSwap(); });
+  target.addEventListener('anylist:history-entry', () => { currentHref = target.location?.href || currentHref; activeKey = ensureKey(); });
   for (const event of ['wheel', 'touchstart', 'pointerdown', 'mousedown', 'keydown']) target.addEventListener(event, onUserInput, { passive: true, capture: true });
   const api = { save, restore, cancel: stop, destroy: () => { stop(); entries.clear(); } };
   (target as RetentionWindow).__anyListScrollRetention = api;
