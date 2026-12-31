@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core import tmdb
 from core import tvdb as tvdb_client
 from core.identity import external_ids_from_tmdb, link_media_ids
+from core.show_metadata import series_poster
 from models.media import Media, MediaType
 from models.show import Show
 
@@ -30,7 +31,7 @@ def enrich_series_from_show(media: Media, show: Show) -> None:
     media.title = show.title or media.title
     media.original_title = show.original_title
     media.overview = show.overview
-    media.poster_path = show.poster_path
+    media.poster_path = series_poster(show.poster_path, media.poster_path)
     media.backdrop_path = show.backdrop_path
     media.release_date = show.first_air_date
     media.tmdb_rating = show.tmdb_rating
@@ -267,7 +268,7 @@ async def enrich_media(
             media.title = data.get("name") or media.title
             media.original_title = data.get("original_name")
             media.overview = data.get("overview")
-            media.poster_path = tmdb.poster_url(tmdb.preferred_poster_path(data))
+            media.poster_path = series_poster(tmdb.poster_url(tmdb.preferred_poster_path(data)), media.poster_path)
             media.backdrop_path = tmdb.poster_url(data.get("backdrop_path"), size="w1280")
             media.release_date = data.get("first_air_date")
             media.tmdb_rating = data.get("vote_average")
