@@ -161,7 +161,7 @@ def group_outbound_delivery(stream_actions, cloud_actions, review_rows, markers,
             action.state,action.attempts,action.last_error)
     for delivery,media,connection in library_actions:
         add(media.id,media.title,media.poster_path,f'library:{connection.id}',
-            f'{connection.name} Â· Library',delivery.state,delivery.attempts,delivery.last_error)
+            f'{connection.name} · Library',delivery.state,delivery.attempts,delivery.last_error)
     for intent,media,connection in watch_intents:
         add(media.id,media.title,media.poster_path,f'connection:{connection.id}',connection.name,
             intent.state,intent.attempts,intent.last_error)
