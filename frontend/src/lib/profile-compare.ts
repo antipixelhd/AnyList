@@ -1,5 +1,4 @@
 import {
-  extractViewerCompareData,
   publishViewerCompareIndex,
   readViewerCompareData,
   selectCompareGroups,
@@ -11,7 +10,7 @@ import {
   type CompareSort,
   type ViewerCompareData,
 } from './profile-compare-data';
-import type {ListIndexResponse, ListState} from './profile-list-index';
+import {entryId, type ListIndexResponse, type ListState} from './profile-list-index';
 import {panelActive, profileRefreshAge} from './profile-panel';
 import {responsiveArtwork} from './responsive-artwork';
 import {scoreLabel} from './tracker';
@@ -74,7 +73,6 @@ type CapturedState = {
 
 const COMPARE_DURATION = 280;
 const REVEAL_DURATION = 220;
-const PRELOAD_TIMEOUT_MS = 200;
 const ROW_BATCH_LIMIT = 100;
 const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
@@ -282,7 +280,13 @@ export function mountProfileCompare(host: CompareHost) {
   let sort: CompareSort = 'target';
   let viewerColor = document.body.dataset.themeViewerColor || '#3db4f2';
   let serverFallback = false;
-  let viewerData: ViewerCompareData | null = null;
+  const viewerUserId = document.body.dataset.cacheUser;
+  const viewerUsername = document.body.dataset.cacheUsername || '';
+  const viewerEndpoint = domain === 'game'
+    ? `/api/proxy/tracking/games/users/${encodeURIComponent(viewerUsername)}`
+    : `/api/proxy/tracking/profile/${encodeURIComponent(viewerUsername)}/${scope}`;
+  const viewerStates = new Map<number, Pick<ListState, 'id' | 'title' | 'poster' | 'image_url'>>();
+  let viewerOnlyIds = new Set<number>();
   let selection: CompareSelection | null = null;
   let serverRowsById = new Map<number, ServerCompareRow>();
 
@@ -309,7 +313,7 @@ export function mountProfileCompare(host: CompareHost) {
   `;
   toolbar.insertBefore(scopeSwitch, button);
 
-  // Build viewport-fixed mobile compare FAB (above nav) + bottom-right red X cancel button (replaces nav while comparing).
+  // Both mobile controls share the slot above navigation.
   const compareIconMarkup = button.querySelector<HTMLElement>('[data-compare-icon="enter"]')?.outerHTML || '';
   const closeIconMarkup = button.querySelector<HTMLElement>('[data-compare-icon="exit"]')?.outerHTML || '';
   const mobilePortal = document.createElement('div');
@@ -345,7 +349,6 @@ export function mountProfileCompare(host: CompareHost) {
     mobileExitBtn.hidden = !active;
     const portalVisible = panelActive(panel);
     mobilePortal.hidden = !portalVisible;
-    document.body.dataset.profileCompareActive = active && portalVisible ? 'true' : 'false';
     if (active) {
       listContent.style.setProperty('--compare-target', getTargetColor());
       listContent.style.setProperty('--compare-viewer', getViewerDisplayColor());
@@ -404,15 +407,17 @@ export function mountProfileCompare(host: CompareHost) {
     groups.toggleAttribute('aria-busy', loading);
   };
 
+  const rowState = (id: number) => viewerOnlyIds.has(id) ? viewerStates.get(id) : host.getState(id);
+
   const resolveRowVisual = (entry: CompareEntry) => {
-    const state = host.getState(entry.id);
+    const state = rowState(entry.id);
     const fallback = serverRowsById.get(entry.id);
     const id = state?.id ?? fallback?.id ?? entry.id;
     const title = state?.title ?? fallback?.title ?? entry.title;
     const rawArt = domain === 'game'
       ? (state?.image_url ?? fallback?.image_url ?? '')
       : (state?.poster ?? fallback?.poster ?? '');
-    const favorite = Boolean(state?.favorite ?? fallback?.favorite ?? entry.favorite);
+    const favorite = entry.favorite;
     const compareFavorite = Boolean(fallback?.compare_favorite ?? entry.compareFavorite);
     return {id, title, rawArt, favorite, compareFavorite, hydrated: Boolean(state || fallback)};
   };
@@ -487,7 +492,12 @@ export function mountProfileCompare(host: CompareHost) {
   };
 
   const ensureCompareSections = () => {
-    const statuses = host.getStatuses();
+    const statuses = [...host.getStatuses()];
+    for (const [status, rows] of selection?.groups ?? []) {
+      if (rows.length && !statuses.some(([key]) => key === status)) {
+        statuses.push([status, status.replaceAll('_', ' ')]);
+      }
+    }
     const wantedStatuses = new Set(statuses.map(([status]) => status));
     for (const [status, entry] of compareSections) {
       if (!wantedStatuses.has(status)) {
@@ -547,65 +557,47 @@ export function mountProfileCompare(host: CompareHost) {
   };
 
   const fetchMissingRows = async (ids: number[], readSignal: AbortSignal) => {
-    const missing = ids.filter(id => !host.getState(id) && !serverRowsById.has(id) && !rowFlights.has(id));
-    if (!missing.length) return;
-    const chunks: number[][] = [];
-    for (let i = 0; i < missing.length; i += ROW_BATCH_LIMIT) {
-      chunks.push(missing.slice(i, i + ROW_BATCH_LIMIT));
-    }
-    missing.forEach(id => rowFlights.add(id));
+    let loaded = 0;
+    ids.forEach(id => rowFlights.add(id));
     try {
-      await Promise.all(chunks.map(async chunk => {
+      await Promise.all([false, true].map(async viewerOnly => {
+        const chunk = ids.filter(id => viewerOnlyIds.has(id) === viewerOnly);
+        if (!chunk.length) return;
         const params = new URLSearchParams();
         chunk.forEach(id => params.append('ids', String(id)));
-        const response = await fetch(`${endpoint}/rows?${params}`, {
-          cache: 'no-store',
-          signal: AbortSignal.any([readSignal, AbortSignal.timeout(15_000)]),
-        });
-        if (!response.ok) return;
-        const incoming = await response.json() as ListState[];
-        if (readSignal.aborted) return;
-        for (const state of incoming) host.rememberState(state);
+        const source = viewerOnly ? viewerEndpoint : endpoint;
+        try {
+          const response = await fetch(`${source}/rows?${params}`, {
+            cache: 'no-store',
+            signal: AbortSignal.any([readSignal, AbortSignal.timeout(15_000)]),
+          });
+          if (!response.ok) return;
+          const incoming = await response.json() as ListState[];
+          if (readSignal.aborted) return;
+          for (const state of incoming) {
+            if (viewerOnly) {
+              const {id, title, poster, image_url} = state;
+              viewerStates.set(entryId(state), {id, title, poster, image_url});
+            } else host.rememberState(state);
+            loaded++;
+          }
+        } catch {
+          // Keep the index titles and scores usable if artwork is unavailable.
+        }
       }));
-    } catch {
-      /* Hydration failure leaves titles & scores intact and retries on next scroll. */
     } finally {
-      missing.forEach(id => rowFlights.delete(id));
+      if (!readSignal.aborted) ids.forEach(id => rowFlights.delete(id));
     }
-  };
-
-  const preloadVisibleCovers = async (entries: CompareEntry[], readSignal: AbortSignal) => {
-    const decoders: Promise<unknown>[] = [];
-    for (const entry of entries.slice(0, 16)) {
-      const {rawArt} = resolveRowVisual(entry);
-      if (!rawArt) continue;
-      const artwork = artworkFor(rawArt, domain);
-      if (!artwork?.src) continue;
-      const img = new Image();
-      if (artwork.srcset) img.srcset = artwork.srcset;
-      if (artwork.sizes) img.sizes = artwork.sizes;
-      img.src = artwork.src;
-      if (img.complete && img.naturalWidth > 0) continue;
-      decoders.push(img.decode().catch(() => {}));
-    }
-    if (!decoders.length || readSignal.aborted) return;
-    await Promise.race([
-      Promise.allSettled(decoders),
-      new Promise<void>(resolve => {
-        const timer = setTimeout(resolve, PRELOAD_TIMEOUT_MS);
-        readSignal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, {once: true});
-      }),
-    ]);
+    return loaded;
   };
 
   const demandVisibleRows = (neededIds: number[]) => {
-    const missing = neededIds.filter(id => !host.getState(id) && !serverRowsById.has(id) && !rowFlights.has(id));
+    const missing = neededIds.filter(id => !rowState(id) && !serverRowsById.has(id) && !rowFlights.has(id));
     if (!missing.length || !active || signal.aborted) return;
-    rowFetchController?.abort();
-    rowFetchController = new AbortController();
+    rowFetchController ??= new AbortController();
     const readSignal = AbortSignal.any([signal, rowFetchController.signal]);
-    void fetchMissingRows(missing.slice(0, ROW_BATCH_LIMIT), readSignal).then(() => {
-      if (readSignal.aborted || !active) return;
+    void fetchMissingRows(missing.slice(0, ROW_BATCH_LIMIT), readSignal).then(loaded => {
+      if (!loaded || readSignal.aborted || !active) return;
       // Avoid replacing row DOM nodes while a transition animation is still in flight.
       if (activeMotionAnimations.length > 0) {
         pendingHydrationPaint = true;
@@ -651,7 +643,7 @@ export function mountProfileCompare(host: CompareHost) {
       const chunks: string[] = [];
       for (let i = start; i < end; i++) {
         const entry = bucket[i];
-        if (!host.getState(entry.id) && !serverRowsById.has(entry.id)) missingVisible.push(entry.id);
+        if (!rowState(entry.id) && !serverRowsById.has(entry.id)) missingVisible.push(entry.id);
         const eager = rect.top + i * rowHeight < innerHeight + rowHeight * 2;
         chunks.push(buildRowHtml(entry, i, rowHeight, eager));
       }
@@ -907,11 +899,9 @@ export function mountProfileCompare(host: CompareHost) {
     });
   };
 
-  const ensureLocalIndexes = async (readSignal: AbortSignal): Promise<{target: ListIndexResponse; viewer: ViewerCompareData} | null> => {
-    const viewerUserId = document.body.dataset.cacheUser;
-    const viewerUsername = document.body.dataset.cacheUsername;
+  let indexFlight: Promise<{target: ListIndexResponse; viewer: ViewerCompareData} | null> | undefined;
+  const loadIndexes = async () => {
     if (!viewerUserId || viewerUserId === 'anonymous' || !viewerUsername) return null;
-
     let targetSnap = host.getIndexSnapshot();
     const targetHasScores = Boolean(
       targetSnap?.complete && (
@@ -919,43 +909,48 @@ export function mountProfileCompare(host: CompareHost) {
         targetSnap.results.every(row => host.getState(row[0]) !== undefined)
       ),
     );
-    let cachedViewer = viewerData || readViewerCompareData(viewerUserId, domain, scope, profileRefreshAge);
+    let cachedViewer = readViewerCompareData(viewerUserId, domain, scope, profileRefreshAge, Date.now(), true);
 
     const tasks: Promise<void>[] = [];
     if (!targetHasScores) {
       tasks.push((async () => {
         const res = await fetch(`${endpoint}/index`, {
           cache: 'no-store',
-          signal: AbortSignal.any([readSignal, AbortSignal.timeout(15_000)]),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
         });
         if (!res.ok) throw new Error('Target index unavailable');
         const incoming = await res.json() as ListIndexResponse;
+        if (signal.aborted) return;
         if (!incoming.complete) { serverFallback = true; return; }
         host.publishTargetIndex(incoming);
         targetSnap = incoming;
       })());
     }
     if (!cachedViewer) {
-      const viewerEndpoint = domain === 'game'
-        ? `/api/proxy/tracking/games/users/${encodeURIComponent(viewerUsername)}/index`
-        : `/api/proxy/tracking/profile/${encodeURIComponent(viewerUsername)}/${scope}/index`;
       tasks.push((async () => {
-        const res = await fetch(viewerEndpoint, {
+        const res = await fetch(`${viewerEndpoint}/index`, {
           cache: 'no-store',
-          signal: AbortSignal.any([readSignal, AbortSignal.timeout(15_000)]),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
         });
         if (!res.ok) throw new Error('Viewer index unavailable');
         const incoming = await res.json() as ListIndexResponse;
+        if (signal.aborted) return;
         if (!incoming.complete) { serverFallback = true; return; }
         publishViewerCompareIndex(viewerUserId, domain, scope, incoming);
-        cachedViewer = extractViewerCompareData(incoming.results);
+        cachedViewer = readViewerCompareData(viewerUserId, domain, scope, profileRefreshAge, Date.now(), true);
       })());
     }
 
     if (tasks.length) await Promise.all(tasks);
-    if (readSignal.aborted || serverFallback || !targetSnap?.complete || !cachedViewer) return null;
-    viewerData = cachedViewer;
+    if (signal.aborted || serverFallback || !targetSnap?.complete || !cachedViewer) return null;
     return {target: targetSnap, viewer: cachedViewer};
+  };
+
+  const ensureLocalIndexes = () => indexFlight ??= loadIndexes().finally(() => { indexFlight = undefined; });
+  const warmCompare = () => {
+    const connection = (navigator as Navigator & {connection?: {saveData?: boolean; effectiveType?: string}}).connection;
+    if (serverFallback || !panelActive(panel) || connection?.saveData || /^(slow-)?2g$/.test(connection?.effectiveType || '')) return;
+    void ensureLocalIndexes().catch(() => { /* Retry on explicit demand. */ });
   };
 
   const fetchServerCompare = async (readSignal: AbortSignal): Promise<CompareSelection> => {
@@ -1027,10 +1022,13 @@ export function mountProfileCompare(host: CompareHost) {
   const refreshCompare = async (mode: 'enter' | 'update') => {
     fetchController?.abort();
     rowFetchController?.abort();
+    rowFetchController = null;
+    rowFlights.clear();
     const currentFetch = new AbortController();
     fetchController = currentFetch;
     const readSignal = AbortSignal.any([signal, currentFetch.signal]);
 
+    if (!selection) mode = 'enter';
     setLoading(true);
     try {
       const filters = readActiveFilters();
@@ -1038,7 +1036,7 @@ export function mountProfileCompare(host: CompareHost) {
       let nextSelection: CompareSelection | null = null;
 
       if (!needsServer) {
-        const localData = await ensureLocalIndexes(readSignal);
+        const localData = await ensureLocalIndexes().catch(() => null);
         if (readSignal.aborted || !active) return;
         if (localData) {
           serverRowsById.clear();
@@ -1049,6 +1047,7 @@ export function mountProfileCompare(host: CompareHost) {
             {...filters, showAll, sort},
             localData.target.title_filters_only ? (id => host.getState(id)?.score ?? null) : undefined,
             localData.viewer.favorites,
+            localData.viewer.rows,
           );
         }
       }
@@ -1057,21 +1056,12 @@ export function mountProfileCompare(host: CompareHost) {
         if (readSignal.aborted || !active) return;
       }
 
-      // Hydrate the first viewport's missing rows and pre-decode covers BEFORE swapping the DOM.
-      const initialIds = nextSelection.orderedIds.slice(0, 32);
-      if (initialIds.length) {
-        await fetchMissingRows(initialIds, readSignal);
-        if (readSignal.aborted || !active) return;
-        const firstEntries: CompareEntry[] = [];
+      // Paint index titles and scores immediately. Only visible rows need artwork.
+      viewerOnlyIds = new Set<number>();
+      if (showAll) {
         for (const bucket of nextSelection.groups.values()) {
-          for (const item of bucket) {
-            firstEntries.push(item);
-            if (firstEntries.length >= 16) break;
-          }
-          if (firstEntries.length >= 16) break;
+          for (const entry of bucket) if (entry.viewerOnly) viewerOnlyIds.add(entry.id);
         }
-        await preloadVisibleCovers(firstEntries, readSignal);
-        if (readSignal.aborted || !active) return;
       }
 
       const rowHeight = readRowHeight(root);
@@ -1158,6 +1148,8 @@ export function mountProfileCompare(host: CompareHost) {
     active = false;
     fetchController?.abort();
     rowFetchController?.abort();
+    rowFetchController = null;
+    rowFlights.clear();
     setLoading(false);
 
     cleanupMotionLayer();
@@ -1170,6 +1162,8 @@ export function mountProfileCompare(host: CompareHost) {
     if (compareEmptyEl) compareEmptyEl.hidden = true;
     delete root.dataset.compareEmpty;
     selection = null;
+    viewerStates.clear();
+    viewerOnlyIds.clear();
     serverRowsById.clear();
 
     host.setStatusCounts(null);
@@ -1213,23 +1207,25 @@ export function mountProfileCompare(host: CompareHost) {
     if (active) void refreshCompare('update');
   }, {signal});
 
+  warmCompare();
   panel.addEventListener('anylist:panel-active', () => {
+    warmCompare();
     syncControlStates();
   }, {signal});
 
   panel.addEventListener('anylist:panel-inactive', () => {
     if (active) close(false);
     mobilePortal.hidden = true;
-    document.body.dataset.profileCompareActive = 'false';
   }, {signal});
 
   signal.addEventListener('abort', () => {
     fetchController?.abort();
     rowFetchController?.abort();
+    rowFetchController = null;
+    rowFlights.clear();
     cancelAnimationFrame(renderFrame);
     cleanupMotionLayer();
     mobilePortal.remove();
-    if (active) document.body.dataset.profileCompareActive = 'false';
   }, {once: true});
 
   syncControlStates();

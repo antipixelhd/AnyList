@@ -62,19 +62,18 @@ test('shared mode mirrors watched user statuses even when viewer status differs'
 });
 
 test('sorting by viewer reorders within each mirrored status section with nulls last', () => {
-  const viewerScores = extractViewerScores(viewerRows);
-  const result = selectCompareGroups(targetRows, statuses, viewerScores, {
+  const viewer = extractViewerCompareData(viewerRows);
+  const result = selectCompareGroups(targetRows, statuses, viewer.scores, {
     showAll: true,
     sort: 'viewer',
-  });
+  }, undefined, viewer.favorites, viewer.rows);
 
-  // All mode includes all 5 target entries (none of viewer-only id 99)
-  assert.equal(result.total, 5);
-  assert.deepEqual(result.statusCounts, { completed: 2, watching: 2, planning: 1 });
-  // In completed: id 1 (viewer 8) before id 5 (viewer null)
-  assert.deepEqual(result.groups.get('completed').map(e => [e.id, e.compareScore]), [
-    [1, 8],
-    [5, null],
+  assert.equal(result.total, 6);
+  assert.deepEqual(result.statusCounts, { completed: 3, watching: 2, planning: 1 });
+  assert.deepEqual(result.groups.get('completed').map(e => [e.id, e.score, e.compareScore]), [
+    [99, null, 9],
+    [1, 10, 8],
+    [5, 7, null],
   ]);
   // In watching: id 2 (viewer 10) before id 3 (viewer 9.5)
   assert.deepEqual(result.groups.get('watching').map(e => [e.id, e.compareScore]), [
@@ -176,5 +175,22 @@ test('compare data extracts and updates viewer favorites alongside scores', () =
   assert.equal(readViewerCompareData('user-1', 'screen', 'all', 60_000, 2500)?.favorites.has(1), true);
   updateViewerCompareScore('user-1', 'screen', 2, 10, true, false);
   assert.equal(readViewerCompareData('user-1', 'screen', 'all', 60_000, 2600)?.favorites.has(2), false);
+  clearViewerCompareCache();
+});
+
+test('All includes unrated viewer-only favorites once and respects scope and filters', () => {
+  const rows = [...viewerRows, [100, 'new title', 'planning', null, 0, null, '2025', ['Drama'], true, null, 6]];
+  const viewer = extractViewerCompareData(rows);
+  const result = selectCompareGroups(targetRows, statuses, viewer.scores, {
+    showAll: true, sort: 'target', favorites: true, genre: 'Drama', year: '2025',
+  }, undefined, viewer.favorites, viewer.rows);
+  assert.deepEqual(result.orderedIds, [100]);
+  const [only] = result.groups.get('planning');
+  assert.deepEqual([only.score, only.compareScore, only.favorite, only.compareFavorite], [null, null, false, true]);
+  clearViewerCompareCache();
+  publishViewerCompareIndex('me', 'screen', 'all', {complete: true, results: rows}, 1000);
+  assert.equal(readViewerCompareData('me', 'screen', 'movie', 60000, 2000, true), undefined);
+  updateViewerCompareScore('me', 'screen', 100, null, false);
+  assert.equal(readViewerCompareData('me', 'screen', 'all', 60000, 2000).rows.has(100), false);
   clearViewerCompareCache();
 });
