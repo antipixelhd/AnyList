@@ -700,6 +700,9 @@ export function mountProfileCompare(host: CompareHost) {
     }
 
     groups.dataset.compareMotion = 'true';
+    // Mobile scores are right-aligned. The username header can be much wider
+    // than the original score heading, so its left edge is not a stable anchor.
+    const columnEdge = matchMedia('(max-width: 650px)').matches ? 'right' : 'left';
     const colEnterDx = mode === 'exit' ? -6 : 6;
     const visibleSections = [...groups.querySelectorAll<HTMLElement>(sectionSelector)];
 
@@ -819,7 +822,7 @@ export function mountProfileCompare(host: CompareHost) {
         for (const [colKey, nextCol] of target.headCols) {
           const prevCol = prevSection.headCols.get(colKey);
           if (prevCol) {
-            const dx = prevCol.rect.left - nextCol.rect.left;
+            const dx = prevCol.rect[columnEdge] - nextCol.rect[columnEdge];
             if (Math.abs(dx) > 1 && Math.abs(dx) < 420) {
               sectionColDx.set(colKey, dx);
               activeMotionAnimations.push(nextCol.el.animate(
@@ -859,7 +862,7 @@ export function mountProfileCompare(host: CompareHost) {
           for (const [colKey, nextCol] of row.cols) {
             const prevCol = prevRow.cols.get(colKey);
             if (prevCol) {
-              const dx = prevCol.rect.left - nextCol.rect.left;
+              const dx = prevCol.rect[columnEdge] - nextCol.rect[columnEdge];
               if (Math.abs(dx) > 1 && Math.abs(dx) < 420) {
                 activeMotionAnimations.push(nextCol.el.animate(
                   [{translate: `${dx}px 0px`}, {translate: '0px 0px'}],

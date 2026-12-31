@@ -316,6 +316,10 @@
   display:none
 }
 @media (max-width:1040px) {
+  /* Keep moving columns inside the list without creating a scroll container. */
+  #entry-groups[data-compare-motion] {
+    overflow-x:clip
+  }
   .compare-profile-button {
     display:none
   }
