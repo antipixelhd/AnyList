@@ -16,6 +16,7 @@ request reads a feed. The production database and its legacy copier have
 | igdb.editions | editions | Resolve explicit remake, remaster and expanded edition parents locally |
 | igdb.admissions | admissions | Admit new native roots, playable DLC and expansions from eligible observations outside the original capture. Require a verified root cover or eligible local parent |
 | igdb.bundles | bundles | Merge unambiguous store evidence on a member. Never assign the bundle's Steam identity to a member |
+| tmdb.films | films | Admit missing verified movies with local contributor, credit and character projection. Hold identity disputes and older local receipts for review |
 | tmdb.titles | tmdb | Fill blank, unsourced names or descriptions from verified unexpired details |
 | tvdb.titles | tvdb | Fill blank, unsourced names or descriptions from captured title facts |
 
@@ -52,7 +53,7 @@ independent code releases. Install the runtime code before subscribing.
 set -euo pipefail
 ops=ops/vps-mirrors/delivery
 sudo bash "$ops/install-publisher.sh" "$RELEASE"
-sources=(igdb.media igdb.editions igdb.admissions igdb.bundles tmdb.titles tvdb.titles)
+sources=(igdb.media igdb.editions igdb.admissions igdb.bundles tmdb.titles tmdb.films tvdb.titles)
 for source in "${sources[@]}"; do
     sudo bash "$ops/authorize-beta.sh" "$source"
 done
@@ -85,7 +86,7 @@ defaults to comparison and prints only counts. Do not supply `--apply`.
 
 ```bash
 base=/srv/anylist-preview/beta
-for stream in admissions gallery steam index editions bundles tmdb tvdb; do
+for stream in admissions gallery steam index editions bundles tmdb tvdb films; do
     sudo systemd-run --pipe --collect --wait --quiet \
         -p User=anylist-beta -p WorkingDirectory="$base/checkout/backend" \
         -p EnvironmentFile=/etc/anylist-preview/beta.env \
@@ -103,6 +104,7 @@ changes, losses, holds and every unaccounted row. Compare both directions of
 the original index's links and apps on the VPS for a new index format.
 
 ```bash
+sudo bash "$ops/install-impact.sh"
 sudo bash "$ops/install-beta.sh"
 sudo bash "$ops/install-audit.sh"
 sudo cat /var/lib/anylist-delivery-audit/status.json

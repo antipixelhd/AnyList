@@ -184,6 +184,25 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
         with snapshot(self.root, "tmdb.films") as (meta, feed):
             rows = feed.execute("SELECT key,seq,body FROM records ORDER BY seq").fetchall()
             self.assertEqual(len(rows), 2)
+            import runpy
+            audit = runpy.run_path(str(Path(__file__).resolve().parents[2] /
+                                       "ops/vps-mirrors/delivery/film_coverage.py"))
+            with self.assertRaises(ValueError):
+                list(audit["inventory"](iter([["tmdb.movie", "81", "movie", "0"]]), "main_keys"))
+            for alias in (0, 1):
+                inventory = sqlite3.connect(":memory:")
+                self.addCleanup(inventory.close)
+                inventory.executescript("""
+                    CREATE TABLE main_keys(ns,native,kind,alias);
+                    CREATE TABLE beta_keys(ns,native,kind,alias);
+                    INSERT INTO main_keys VALUES('imdb.title','tt42','movie',0);
+                    INSERT INTO beta_keys VALUES('tmdb.movie','81','movie',0);
+                """)
+                inventory.execute("INSERT INTO main_keys VALUES('tmdb.person','25','person',?)", (alias,))
+                report = audit["coverage"](inventory, feed)
+                self.assertEqual(report["occupied_imdb"], 1)
+                self.assertEqual(report["contributor_review"], alias)
+                self.assertEqual(report["tmdb.movie"]["candidate"], 1 - alias)
             body = json.loads(rows[0][2])
             self.assertNotIn("excluded", json.dumps(read_film(feed, "81", body)))
             with self.assertRaises(ValueError):

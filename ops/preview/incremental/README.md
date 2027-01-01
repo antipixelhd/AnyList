@@ -71,3 +71,10 @@ then run the health and generation services. Verify active subscription
 counts, successful checkpoint reuse and declining impact backlog. Keep
 review holds separate from queued work. The generation worker needs only
 its own state directory writable. Never read a live WAL database as immutable.
+
+The current [delivery installer](../../vps-mirrors/delivery/README.md) upgrades
+the patched impact worker by verified hash. Do not reapply the historical
+patch over it. Use `impact_publish.py --review --pg-limit 128` under the beta
+worker account to inspect held receipts. Review counts before adding
+`--apply`. The review retains decisions in `impact_review_history` and leaves
+unrelated pending receipts to the ordinary timer.

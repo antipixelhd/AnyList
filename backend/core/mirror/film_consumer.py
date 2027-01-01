@@ -20,14 +20,10 @@ async def receipts(db, records):
     return {r.external_id: r for r in rows}
 
 
-async def preflight(db, doc):
-    # No lookup by title. Any existing cross-reference must be reviewed before
-    # adding a missing movie. Contributor keys have one native per record.
-    for ref in doc["work"]["identities"]:
-        key = catalogue.validate_identity(ref["namespace"], ref["external_id"], "movie")
-        if await catalogue.resolve_identity(db, ref["namespace"], key):
-            return "occupied_identity"
-    kinds = {}
+def film_keys(doc, kinds):
+    """Validate the same graph for a live import and an offline key inventory."""
+    if not doc["coverage"].get("credits_complete"):
+        return "incomplete_credits"
     credits = {}
     for credit in doc["credits"]:
         person = credit["contributor"]
@@ -46,6 +42,19 @@ async def preflight(db, doc):
         signature = (ns, native, credit["role"], credit.get("character_label"))
         if credits.setdefault(key, signature) != signature:
             return "conflicting_credit"
+    return None
+
+
+async def preflight(db, doc):
+    # No lookup by title. Any existing cross-reference must be reviewed before
+    # adding a missing movie. Contributor keys have one native per record.
+    for ref in doc["work"]["identities"]:
+        key = catalogue.validate_identity(ref["namespace"], ref["external_id"], "movie")
+        if await catalogue.resolve_identity(db, ref["namespace"], key):
+            return "occupied_identity"
+    kinds = {}
+    if reason := film_keys(doc, kinds):
+        return reason
     keys = list(kinds)
     for start in range(0, len(keys), 192):
         rows = await db.execute(select(I.namespace, I.external_id, E.kind, E.canonical_person_id,
