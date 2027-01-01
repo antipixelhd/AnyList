@@ -1,4 +1,5 @@
 """Partial, typed IGDB observations. No publishing or mapper dispatch."""
+import json
 import re
 from core.game_types import game_platforms, mobile_only, igdb_game_class, INDEPENDENT
 from core.game_content import erotic_game
@@ -112,6 +113,11 @@ def evaluate(key,old,prior,events):
             reasons.add('incomplete_fields')
             continue
         if checksum and digest!=checksum and (not when or when==stamp):
+            # A provider checksum may change without any change in the
+            # approved cover projection. Keep the prior ordering and clocks.
+            if (endpoint=='covers' and operation==2 and json.dumps(patch,sort_keys=True)==json.dumps(merged,sort_keys=True)
+                    and valid_id(patch.get('game')) and patch.get('image_id')):
+                continue
             if game and when and compatible(merged,patch):
                 # External references are IDs only, never verified store bindings.
                 if 'external_games' in patch and set(patch['external_games'])-set(merged.get('external_games',[])):

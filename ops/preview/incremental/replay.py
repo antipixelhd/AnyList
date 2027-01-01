@@ -39,6 +39,16 @@ sys.path.pop(0)
 
 
 class InboxLifetime(unittest.IsolatedAsyncioTestCase):
+    async def test_checksum_only_cover_update_preserves_clock_and_real_conflicts(self):
+        from projection import evaluate
+        pic = {"game": 19, "image_id": "abc"}
+        prior = (pic, 90, "old", False)
+        for patch, held in ((pic, False), (dict(pic, game=20), True),
+                            (dict(pic, image_id="def"), True), ({"game":19}, True)):
+            result = evaluate(("covers", 4), {}, prior, [(2, dict(patch, checksum="new"))])
+            self.assertEqual("ambiguous_order" in result["reasons"], held)
+            self.assertEqual((result["data"], result["stamp"], result["checksum"]), (pic,90,"old"))
+
     async def test_retention_counts_callbacks_across_sparse_revisions(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "inbox.db"

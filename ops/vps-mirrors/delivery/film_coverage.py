@@ -40,8 +40,10 @@ def coverage(db, feed):
             result[reason] += 1
             continue
         imdb = dict(keys).get("imdb.title")
-        if imdb and db.execute("SELECT 1 FROM main_keys WHERE ns='imdb.title' AND native=?", (imdb,)).fetchone():
+        owner = imdb and db.execute("SELECT kind FROM main_keys WHERE ns='imdb.title' AND native=?", (imdb,)).fetchone()
+        if owner:
             result["occupied_imdb"] += 1
+            result["occupied_imdb_" + (owner[0] if owner[0] in ("movie", "series") else "other")] += 1
             continue
         if imdb and db.execute("SELECT 1 FROM supplied WHERE ns='imdb.title' AND native=?", (imdb,)).fetchone():
             result["duplicate_imdb"] += 1
@@ -58,6 +60,14 @@ def coverage(db, feed):
         LEFT JOIN main_keys m USING(ns,native) LEFT JOIN supplied s USING(ns,native)
         WHERE m.native IS NULL GROUP BY b.ns"""):
         result[ns] = {"missing": missing, "candidate": supplied, "uncovered": missing - supplied}
+    # Separate absent evidence from a present graph rejected by identity checks.
+    for native, in db.execute("""SELECT b.native FROM beta_keys b LEFT JOIN main_keys m USING(ns,native)
+            WHERE b.ns='tmdb.movie' AND m.native IS NULL"""):
+        row = feed.execute("SELECT body FROM records WHERE key=?", ("tmdb.movie:" + native,)).fetchone()
+        if not row:
+            result["missing_movie_no_feed_record"] += 1
+        elif json.loads(row[0])["op"] == "suspend":
+            result["missing_movie_suspended"] += 1
     return result
 
 

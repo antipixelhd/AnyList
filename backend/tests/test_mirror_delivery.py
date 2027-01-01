@@ -52,6 +52,27 @@ class ContractTests(Feed, unittest.TestCase):
         self.assertTrue(callable(worker.LocalReferenceIndex))
         self.assertTrue(callable(worker._evaluate_game))
 
+    def test_historical_cover_requires_exact_current_evidence(self):
+        from core.mirror.admissions import admission_cover
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE observation(endpoint,native,revision,checksum,blocked,data);
+            CREATE TABLE unresolved(endpoint,native,revision,reason,evidence);
+            CREATE TABLE work(endpoint,native);
+            CREATE TABLE source_change(endpoint,native);
+            INSERT INTO observation VALUES('covers',4,7,'old',0,'{"game":19,"image_id":"abc"}');
+        """)
+        update = dict(game=19, image_id="abc", checksum="new")
+        for rev, events, expected in ((7, [[2, update]], "abc"), (6, [[2, update]], None),
+                                      (7, [[2, dict(update, game=20)]], None),
+                                      (7, [[2, dict(update, image_id="def")]], None),
+                                      (7, [[4, update]], None), (7, [[2, update]] * 2, None)):
+            db.execute("DELETE FROM unresolved")
+            db.execute("INSERT INTO unresolved VALUES('covers',4,?,'ambiguous_order',?)", (rev, json.dumps(events)))
+            self.assertEqual(admission_cover(db, 19, 4), expected)
+        self.assertEqual(db.execute("SELECT count(*) FROM unresolved").fetchone(), (1,))
+
     def test_strict_scope_and_expiry(self):
         for key, body in [("igdb.game:0", fact()), ("igdb.game:1", dict(fact(), entity_id=8)),
                           ("igdb.game:2", fact("https://bad")), ("tmdb.movie:2", fact())]:
@@ -210,12 +231,15 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
                 inventory.executescript("""
                     CREATE TABLE main_keys(ns,native,kind,alias);
                     CREATE TABLE beta_keys(ns,native,kind,alias);
-                    INSERT INTO main_keys VALUES('imdb.title','tt42','movie',0);
+                    INSERT INTO main_keys VALUES('imdb.title','tt42','series',0);
+                    INSERT INTO beta_keys VALUES('tmdb.movie','83','movie',0);
                     INSERT INTO beta_keys VALUES('tmdb.movie','81','movie',0);
                 """)
                 inventory.execute("INSERT INTO main_keys VALUES('tmdb.person','25','person',?)", (alias,))
                 report = audit["coverage"](inventory, feed)
                 self.assertEqual(report["occupied_imdb"], 1)
+                self.assertEqual(report["occupied_imdb_series"], 1)
+                self.assertEqual(report["missing_movie_no_feed_record"], 1)
                 self.assertEqual(report["contributor_review"], alias)
                 self.assertEqual(report["tmdb.movie"]["candidate"], 1 - alias)
             body = json.loads(rows[0][2])

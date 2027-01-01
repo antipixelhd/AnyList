@@ -85,6 +85,34 @@ def pending(db, endpoint, native):
                           (endpoint, native)).fetchone() for table in ("work", "source_change"))
 
 
+def admission_cover(inbox, gid, cover):
+    if not positive(cover) or pending(inbox, "covers", cover):
+        return None
+    row = inbox.execute("""SELECT data,revision,checksum FROM observation
+        WHERE endpoint='covers' AND native=? AND NOT blocked""", (cover,)).fetchone()
+    if not row:
+        return None
+    pic = json.loads(row[0])
+    if not positive(pic.get("game")) or pic["game"] != gid:
+        return None
+    for reason, revision, evidence in inbox.execute("""SELECT reason,revision,evidence FROM unresolved
+            WHERE endpoint='covers' AND native=?""", (cover,)):
+        # Old workers held checksum-only updates. Require a single exact
+        # replay of this revision. Do not clear the shared review history.
+        if reason != "ambiguous_order" or revision != row[1] or not row[2]:
+            return None
+        events = json.loads(evidence)
+        if not isinstance(events, list) or len(events) != 1 or not isinstance(events[0], list) or len(events[0]) != 2:
+            return None
+        op, update = events[0]
+        if op != 2 or not isinstance(update, dict) or not update.get("checksum"):
+            return None
+        patch = {k: v for k, v in update.items() if k not in ("checksum", "updated_at")}
+        if json.dumps(patch, sort_keys=True) != json.dumps(pic, sort_keys=True):
+            return None
+    return pic.get("image_id")
+
+
 def candidates(games, inbox, emit):
     # All eligible observations outside the original capture, including those
     # already admitted on a different deployment. Never consume a global queue.
@@ -108,16 +136,7 @@ def candidates(games, inbox, emit):
             if pending(inbox, "games", parent) or (row and (row[0] or row[1] != "eligible"
                                                            or igdb_game_class(json.loads(row[2])) != "game")):
                 continue
-        image = None
-        cover = data.get("cover")
-        if cover and not pending(inbox, "covers", cover):
-            row = inbox.execute("""SELECT data FROM observation WHERE endpoint='covers' AND native=?
-                AND NOT blocked AND NOT EXISTS (SELECT 1 FROM unresolved WHERE endpoint='covers' AND native=?)""",
-                (cover, cover)).fetchone()
-            if row:
-                pic = json.loads(row[0])
-                if pic.get("game") == gid:
-                    image = pic.get("image_id")
+        image = admission_cover(inbox, gid, data.get("cover"))
         fields = {k: v for k, v in data.items() if k in FIELDS}
         body = dict(op="admit", revision=revision, observed=stamp, fields=fields, image=image)
         if parent and row_parent:
