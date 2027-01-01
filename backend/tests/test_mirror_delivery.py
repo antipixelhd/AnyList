@@ -79,6 +79,12 @@ class ContractTests(Feed, unittest.TestCase):
         with self.assertRaises(ValueError), snapshot(self.root, SCOPE):
             self.fail()
 
+    def test_missing_manifest_does_not_restart_sequence(self):
+        self.send({1: fact()})
+        (self.root / "current.json").unlink()
+        with self.assertRaises(ValueError):
+            self.send({1: fact("new")})
+
     def test_compacted_inventory_and_recovery(self):
         self.send({i: fact() for i in range(1, 11)})
         self.send({i: fact() for i in range(2, 12)})

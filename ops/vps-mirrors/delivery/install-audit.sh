@@ -1,0 +1,26 @@
+#!/bin/bash
+# Compare against the reviewed archive, never accept installed changes as the baseline.
+set -euo pipefail
+cd "$(dirname "$0")"
+install -m 644 verify.py /opt/anylist-delivery/verify.py
+install -m 644 anylist-delivery-audit.{service,timer} /etc/systemd/system/
+python3 -IB - <<'PY'
+import hashlib,json
+from pathlib import Path
+units=Path('/etc/systemd/system')
+files={units/p.name:p for pattern in ('*.timer','*.service') for p in Path.cwd().glob(pattern)}
+files.update({
+    units/'anylist-igdb-inbox.service.d/release.conf':Path('receiver.conf'),
+    units/'anylist-igdb-local.service.d/release.conf':Path('overlay.conf'),
+    Path('/etc/anylist-delivery/beta.conf'):Path('beta.conf'),
+    Path('/opt/anylist-preview/public_beta.py'):Path('../../preview/public_beta.py'),
+    Path('/opt/anylist-delivery/verify.py'):Path('verify.py'),
+    Path('/opt/anylist-mirror-tvmaze-v1/guard.py'):Path('../tvmaze/guard.py'),
+    Path('/opt/anylist-mirror-tvmaze-v1/callers.sha256'):Path('../tvmaze/callers.sha256'),
+})
+expected={str(dest):hashlib.sha256(src.read_bytes()).hexdigest() for dest,src in files.items()}
+Path('/opt/anylist-delivery/installed.json').write_text(json.dumps(expected,sort_keys=True))
+PY
+systemctl daemon-reload
+systemctl enable --now anylist-delivery-audit.timer
+systemctl start anylist-delivery-audit.service

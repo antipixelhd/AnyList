@@ -1,0 +1,7 @@
+[Unit]
+Description=Check AnyList mirror delivery every five minutes
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=5min
+[Install]
+WantedBy=timers.target

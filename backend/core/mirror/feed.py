@@ -94,6 +94,8 @@ def publish(root: Path, scope, owner, source, project, *, force=False):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         current = root / "current.json"
         previous = manifest(root, scope, fresh=False) if current.exists() else None
+        if not previous and any(root.glob("*.sqlite3")):
+            raise ValueError("Missing manifest for an existing feed")
         fence = root / "owner"
         if fence.exists() and owner < int(fence.read_text()):
             raise ValueError("Retired publisher")

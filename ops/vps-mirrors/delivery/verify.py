@@ -1,0 +1,63 @@
+"""Read-only delivery checks. Report labels only, never provider data or unit environments."""
+import hashlib
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+BASE = Path("/opt/anylist-delivery")
+RECEIVER = Path("/opt/anylist-receipts")
+SYSTEM = Path("/etc/systemd/system")
+SOURCES = ("igdb.media", "igdb.editions", "tmdb.titles", "tvdb.titles")
+STREAMS = ("gallery", "steam", "editions", "index", "tmdb", "tvdb")
+
+
+def check():
+    failures = []
+    def require(ok, label):
+        if not ok:
+            failures.append(label)
+    def service(name, expected):
+        value = subprocess.check_output(["systemctl", "show", "-p", expected[0],
+                                         "--value", name], text=True, timeout=5).strip()
+        require(value == expected[1], name)
+    for release, sub in ((BASE, "backend"), (RECEIVER, "receiver")):
+        result = subprocess.run(["sha256sum", "--quiet", "-c", "../SHA256SUMS"],
+                                cwd=release / "current" / sub, capture_output=True, timeout=15, check=False)
+        require(not result.returncode, release.name)
+    files = json.loads((BASE / "installed.json").read_text())
+    for path, digest in files.items():
+        p = Path(path)
+        require(p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == digest, p.name)
+    managed = Path("/opt/public-gateway/Caddyfile").read_text().split("# BEGIN ANYLIST PUBLIC BETA\n")
+    require(len(managed) == 2, "beta-gateway")
+    if len(managed) == 2:
+        block = managed[1].split("# END ANYLIST PUBLIC BETA")[0]
+        require('X-AnyList-Public-Beta "ON"' in block and "unix//config/anylist-igdb.sock" in block,
+                "igdb-route")
+    service("anylist-igdb-inbox.service", ("ActiveState", "active"))
+    for unit in ["anylist-feed@" + x for x in SOURCES] + ["anylist-import-beta@" + x for x in STREAMS]:
+        service(unit + ".timer", ("ActiveState", "active"))
+        service(unit + ".service", ("Result", "success"))
+    for unit in ("anylist-igdb-health", "anylist-igdb-media", "anylist-mirror-imdb-generation",
+                 "anylist-mirror-tvmaze-pilot"):
+        service(unit + ".service", ("Result", "success"))
+    return failures
+
+
+def report():
+    try:
+        problems = check()
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        problems = [type(exc).__name__]
+    status = Path("/var/lib/anylist-delivery-audit/status.json")
+    tmp = status.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"checked": int(time.time()), "failures": problems}))
+    tmp.replace(status)
+    print("delivery audit", problems or "ok")
+    return int(bool(problems))
+
+
+if __name__ == "__main__":
+    sys.exit(report())

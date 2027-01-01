@@ -1,7 +1,7 @@
 """Refresh least-privilege ACLs when the receiver reopens its SQLite WAL."""
-from pathlib import Path
 import subprocess
 import time
+from pathlib import Path
 
 root = Path("/var/lib/anylist-igdb-inbox")
 # StateDirectoryMode=0700 resets the directory ACL mask on every start.

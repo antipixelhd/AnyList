@@ -17,6 +17,12 @@ async def delivery_health(db):
     details = {}
     try:
         root = Path(os.environ["MIRROR_ROOT"])
+        if audit_path := os.getenv("MIRROR_AUDIT"):
+            audit = json.loads(Path(audit_path).read_text())
+            age = int(time.time()) - audit["checked"]
+            details["audit"] = {"checked_seconds_ago": age, "failures": audit["failures"][:16]}
+            if audit["failures"] or not -60 <= age <= 900:
+                status = "critical"
         for stream in streams.split(","):
             scope = STREAMS.get(stream, "igdb.media" if stream == "index" else None)
             meta = manifest(root / scope, scope)

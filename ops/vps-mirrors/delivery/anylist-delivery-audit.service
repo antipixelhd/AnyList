@@ -1,0 +1,15 @@
+[Unit]
+Description=Check AnyList mirror release hashes, beta webhook routing and timers
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /opt/anylist-delivery/verify.py
+StateDirectory=anylist-delivery-audit
+StateDirectoryMode=0755
+UMask=0022
+PrivateNetwork=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+InaccessiblePaths=/etc/anylist-preview /var/lib/anylist-igdb-inbox /var/lib/anylist-mirror
+TimeoutStartSec=90
