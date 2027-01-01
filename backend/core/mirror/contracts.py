@@ -4,10 +4,11 @@ import re
 import time
 from datetime import date
 
+from core.mirror.admissions import valid
 from core.game_types import EDITION_FIELDS
 from core.igdb_assets import GAME_ARTWORK_VERSION
 
-STREAMS = {"editions": "igdb.editions", "gallery": "igdb.media", "steam": "igdb.media",
+STREAMS = {"admissions": "igdb.admissions", "editions": "igdb.editions", "gallery": "igdb.media", "steam": "igdb.media",
            "tmdb": "tmdb.titles", "tvdb": "tvdb.titles"}
 
 
@@ -22,6 +23,10 @@ def decode(scope, key, encoded):
         raise ValueError("Invalid mirror identity")
     body = json.loads(encoded)
     if body == {"op": "suspend"}:
+        return kind, native, body
+    if scope == "igdb.admissions":
+        if not valid(native, body):
+            raise ValueError("Invalid game admission")
         return kind, native, body
     if scope == "igdb.editions":
         if (set(body) != {"op", "parent", "edition", "dates"} or body["op"] != "project"

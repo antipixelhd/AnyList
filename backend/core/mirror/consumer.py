@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from core import catalogue
 from core.igdb_publication import publication
 from core.game_types import mobile_only
+from core.mirror.admit import admit
 from core.mirror.contracts import STREAMS, decode
 from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I, CatalogueRelationship as R
 
@@ -48,6 +49,9 @@ async def project(db, stream, rows, apply):
     required = set(records)
     if stream == "editions":
         required.update(("igdb.game", b["parent"]) for _, _, _, b in records.values())
+    if stream == "admissions":
+        required.update(("igdb.game", str(b["fields"]["parent_game"])) for _, _, _, b in records.values()
+                        if "parent_game" in b["fields"])
     query = select(I.namespace, I.external_id, E).join(E, I.entity_id == E.id).where(
         tuple_(I.namespace, I.external_id).in_(sorted(required))).order_by(E.id)
     if apply:
@@ -69,18 +73,26 @@ async def project(db, stream, rows, apply):
     for (ns, native), (key, seq, kind, body) in records.items():
         work = works.get((ns, native))
         reason = None
-        if not work:
+        if not work and stream == "admissions":
+            reason = await admit(db, native, body, works, apply)
+            if reason == "changed":
+                stats[reason] += 1
+                continue
+        elif not work:
             # This subscription enriches admitted works only. A second cursor
             # revisits identities admitted after the initial inventory.
             stats["outside_local_catalogue"] += 1
             continue
-        if work.kind != kind:
+        elif work.kind != kind:
             reason = "wrong_kind"
         elif str(work.attributes.get(ns.split(".")[0] + "_id") or native) != native:
             reason = "alias"
         elif work.attributes.get("source_active") is False or work.attributes.get("igdb_deleted"):
             stats["inactive"] += 1
             continue
+        elif stream == "admissions":
+            # The impact stream owns subsequent updates to an admitted game.
+            stats["unchanged"] += 1
         elif stream == "editions":
             target = works.get((ns, body["parent"]))
             attrs = work.attributes
@@ -185,7 +197,7 @@ async def batch(db, stream, meta, feed):
     cursor = state["cursor"]
     local = state["identity_cursor"]
     rows = feed.execute("SELECT key,seq,body FROM records WHERE seq>? ORDER BY seq LIMIT ?",
-                        (cursor, SIZE)).fetchall()
+                        (cursor, 16 if stream == "admissions" else SIZE)).fetchall()
     if not state["generation"]:
         await catalogue.write_lock(db)
         local = await db.scalar(select(func.max(I.id))) or 0

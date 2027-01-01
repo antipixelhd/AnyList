@@ -9,6 +9,7 @@ import time
 from core.igdb_editions import edition_links
 from core.game_types import EDITION_FIELDS, igdb_game_class
 from core.igdb_publication import Evidence, index_capture
+from core.mirror.admissions import candidates
 from core.mirror.feed import SCOPES, publish
 from scripts.publish_igdb_links import build, readonly
 
@@ -43,7 +44,9 @@ def igdb(out, emit, capture, inbox, cache):
         build(out, games, state, receipts)
         evidence = Evidence(state, receipts)
         pending = set()
-        for table in ("work", "source_change", "unresolved"):
+        pending.update(gid for gid, in receipts.execute(
+            "SELECT native FROM unresolved WHERE endpoint='games' AND reason<>'new_game_hold'"))
+        for table in ("work", "source_change"):
             pending.update(gid for gid, in receipts.execute(
                 f"SELECT native FROM {table} WHERE endpoint='games'"))
         receipts.execute("CREATE TEMP TABLE candidates(id INTEGER PRIMARY KEY)")
@@ -143,7 +146,18 @@ def main():
     root = args.root / args.scope
     source = fingerprint(paths)
     def project(out, emit):
-        if args.scope == "igdb.media":
+        if args.scope == "igdb.admissions":
+            with closing(readonly(args.capture)) as games, closing(readonly(args.inbox)) as receipts:
+                games.execute("BEGIN")
+                receipts.execute("BEGIN")
+                epoch, = receipts.execute("SELECT epoch FROM generation").fetchone()
+                out.execute("CREATE TABLE waterline(epoch INTEGER)")
+                out.execute("INSERT INTO waterline VALUES(?)", (epoch,))
+                if any(name == "prior" for _, name, _ in out.execute("PRAGMA database_list")):
+                    if epoch < out.execute("SELECT epoch FROM prior.waterline").fetchone()[0]:
+                        raise ValueError("Restored IGDB inbox requires reconciliation")
+                candidates(games, receipts, emit)
+        elif args.scope == "igdb.media":
             igdb(out, emit, args.capture, args.inbox, args.root / "bindings.db")
         elif args.scope == "igdb.editions":
             editions(out, emit, args.capture, args.inbox)

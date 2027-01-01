@@ -19,9 +19,9 @@ from core.mirror.contracts import decode
 from core.mirror.consumer import batch, project
 from core.mirror.feed import artifact, manifest, publish, snapshot
 from migrations.versions import mt172_mirror_delivery
-from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I, CatalogueRelationship as R
+from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I, CatalogueRelationship as R, MetadataSnapshot as S
 
-URL = os.getenv("STATISTICS_TEST_DATABASE_URL")
+URL = os.getenv("STATISTICS_TEST_DATABASE_URL") or os.getenv("TRACKING_TEST_DATABASE_URL")
 SCOPE = "igdb.media"
 
 
@@ -113,6 +113,7 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
             E.__table__.create(conn)
             I.__table__.create(conn)
             R.__table__.create(conn)
+            S.__table__.create(conn)
             with Operations.context(MigrationContext.configure(conn)):
                 mt172_mirror_delivery.upgrade()
         async with engine.begin() as conn:
@@ -130,6 +131,77 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
                 db.add(I(entity_id=owner, namespace="igdb.game", external_id=str(native), source="igdb"))
             db.add(I(entity_id=4, namespace="steam.app", external_id="103", source="reviewed"))
         return session
+
+    async def test_native_admission_and_delayed_child_are_local_and_repeatable(self):
+        session = await self.deployment(URL, 1)
+        async with session.begin() as db:
+            await db.execute(text("ALTER SEQUENCE catalogue_entities_id_seq RESTART WITH 40"))
+        body = dict(op="admit", observed=int(time.time()), revision=7, image="img",
+                    fields=dict(name="New", slug="new", game_type=0, platforms=[6], themes=[]))
+        child = dict(body, fields=dict(body["fields"], game_type=2, parent_game=80))
+        def generate(db, emit):
+            emit("igdb.game:81", child)
+            emit("igdb.game:80", body)
+            emit("igdb.game:2", body)
+        publish(self.root, "igdb.admissions", 1, "test", generate)
+        with snapshot(self.root, "igdb.admissions") as (meta, feed):
+            async with session.begin() as db:
+                stats, _ = await batch(db, "admissions", meta, feed)
+                self.assertEqual(stats, {"changed": 1, "wrong_kind": 1, "missing_parent": 1})
+                await db.execute(text("UPDATE mirror_holds SET retried=now()-interval '1 hour'"))
+            async with session.begin() as db:
+                await batch(db, "admissions", meta, feed)
+                stats, _ = await batch(db, "admissions", meta, feed)
+                self.assertEqual(stats["changed"], 1)
+                edge = (await db.scalars(select(R))).one()
+                self.assertEqual((edge.source_id, edge.target_id, edge.relation), (41, 40, "expansion"))
+                self.assertEqual((await db.get(E, 40)).attributes["igdb_id"], "80")
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM catalogue_metadata_snapshots")), 2)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM mirror_holds")), 1)
+        for override in (dict(platforms=[34]), dict(themes=[42]), dict(game_type=3), dict(entity_id=7)):
+            with self.assertRaises(ValueError):
+                decode("igdb.admissions", "igdb.game:80", json.dumps(dict(body, fields=body["fields"] | override)))
+
+    async def test_health_reports_holds_and_release_drift_and_is_opt_in(self):
+        from core.mirror.health import delivery_health
+        session = await self.deployment(URL, 1)
+        self.root = self.root / SCOPE
+        self.send({2: fact()})
+        with snapshot(self.root, SCOPE) as (meta, feed):
+            async with session.begin() as db:
+                await batch(db, "gallery", meta, feed)
+        audit = self.root.parent / "audit.json"
+        with patch.dict(os.environ, {"MIRROR_ROOT": str(self.root.parent), "MIRROR_STREAMS": "",
+                                     "MIRROR_AUDIT": str(audit)}):
+            async with session.begin() as db:
+                self.assertIsNone(await delivery_health(db))
+                os.environ["MIRROR_STREAMS"] = "gallery"
+                audit.write_text(json.dumps({"checked": int(time.time()), "failures": []}))
+                check = await delivery_health(db)
+                self.assertEqual(check["status"], "degraded")
+                self.assertEqual(check["details"]["gallery"]["holds"], 1)
+                self.assertEqual(check["details"]["gallery"]["sequence_lag"], 0)
+                audit.write_text(json.dumps({"checked": int(time.time()), "failures": ["igdb-route"]}))
+                self.assertEqual((await delivery_health(db))["status"], "critical")
+
+    async def test_screen_gaps_do_not_overwrite_curated_metadata(self):
+        session = await self.deployment(URL, 1)
+        async with session.begin() as db:
+            row = await db.get(E, 2)
+            row.protected_fields = ["name"]
+            db.add(I(entity_id=2, namespace="tmdb.movie", external_id="22", source="tmdb"))
+        body = dict(op="project", expires=int(time.time()) + 86400, observed=int(time.time()),
+                    fields={"name": "Other title", "description": "A first synopsis"})
+        for value in ("A first synopsis", "A later synopsis"):
+            body["fields"]["description"] = value
+            publish(self.root, "tmdb.titles", 1, "test",
+                    lambda db, emit: emit("tmdb.movie:22", body), force=True)
+            with snapshot(self.root, "tmdb.titles") as (meta, feed):
+                async with session.begin() as db:
+                    await batch(db, "tmdb", meta, feed)
+                    work = await db.get(E, 2)
+                    self.assertEqual((work.name, work.description), ("Local 2", "A first synopsis"))
+                    self.assertEqual(work.field_sources["description"], "tmdb")
 
     async def test_lock_timeout_rolls_back_before_retry(self):
         from scripts import import_mirror
