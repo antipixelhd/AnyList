@@ -180,6 +180,17 @@ def record_touch(kind: str, key: str) -> None:
     _touches.record(kind, key)
 
 
+def is_hot_read_model(namespace: str, identity: str, variant: str, schema_version: int) -> bool:
+    """Return True if this read-model document was recently touched by live reads."""
+    key = f"{namespace}:{identity}:{variant}:{int(schema_version)}"
+    return ("read_model", key) in _touches._counts
+
+
+def hot_read_model_keys(limit: int = 256) -> set[str]:
+    """Return the hottest recently touched read-model keys (zero DB writes)."""
+    return set(_touches.top("read_model", limit))
+
+
 def status() -> dict[str, Any]:
     return {
         **_last_run_status,
@@ -561,7 +572,11 @@ async def scheduler() -> None:
         try:
             cfg = budget_manager.warmer_config()
             if cfg.enabled:
-                await warm_once()
+                from core.headroom import headroom_gate
+                if headroom_gate.allows("warmer"):
+                    await warm_once()
+                else:
+                    headroom_gate.note_deferred("warmer")
         except asyncio.CancelledError:
             raise
         except Exception:

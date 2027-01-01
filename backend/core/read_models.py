@@ -243,6 +243,13 @@ def current_document(key: DocumentKey, *, include_dependencies: bool = False):
     return select(*columns).where(document.c.stale.is_(False))
 
 
+def stale_or_current_document(key: DocumentKey):
+    """Non-deleted document selectable for SWR readers that serve stale payloads while rebuilding."""
+    types = dict(payload=JSONB, revision=BigInteger, stale=Boolean)
+    document = _READ.bindparams(**asdict(key)).unique_params().columns(**types).subquery()
+    return select(document.c.payload, document.c.revision, document.c.stale)
+
+
 def current_profile_document(namespace: str, variant: str, schema_version: int, *,
                              identity_sql: str = 'CAST(users.id AS text)'):
     """Join a revision-checked document to a query whose owner is identified by identity_sql."""

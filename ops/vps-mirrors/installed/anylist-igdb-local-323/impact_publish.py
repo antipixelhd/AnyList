@@ -5,14 +5,19 @@ Rebuilds only already-materialized read_model_documents within per-pass CPU/coun
 over-budget documents remain stale for coalesced next-demand rebuild while retaining safe content.
 Privacy restrictions and confirmed removals take effect immediately at delivery.
 """
-import asyncio,fcntl,json,sqlite3,sys,time
+import asyncio,json,sqlite3,sys,time
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows test environments
+    fcntl = None
 from collections import Counter
 from contextlib import closing
 from datetime import timezone
 from core.game_release_dates import game_release, KEYS as RELEASE_KEYS
 from sqlalchemy import select,text
 from sqlalchemy.exc import DBAPIError
-from core import catalogue,game_public_detail,game_read_model,related_read_model
+from core import catalogue,game_public_detail,game_read_model,ram_warmer,related_read_model
+from core.headroom import headroom_gate
 from core.game_content import erotic_game
 from core.game_types import capabilities,igdb_game_class,mobile_only,playable_child
 from core.read_models import read_document
@@ -30,6 +35,7 @@ CHILD_CLASSES={'dlc','expansion'}
 _MAT_CHECK=text("""SELECT namespace, identity, variant, schema_version
     FROM read_model_documents
     WHERE namespace IN ('game_detail', 'game_related') AND identity = ANY(:ids)
+      AND stale IS TRUE AND NOT deleted
     ORDER BY namespace, identity, variant""")
 _DELETE_PUBLIC=text("""DELETE FROM read_model_documents
     WHERE namespace='game_detail' AND variant='public' AND identity = ANY(:ids)""")
@@ -135,7 +141,94 @@ async def verified_alias(db, entity, ident, info):
     return primary is not None and primary.entity_id == entity.id
 
 
-async def apply_one(factory,c,gid,snap,write):
+async def prefilter_batch(factory, native_ids):
+    """Resolve candidate IGDB IDs, live leases, and impact receipts in one read-only PG round-trip."""
+    if not native_ids:
+        return {}, {}, {}
+    async with factory() as db:
+        await headroom_gate.sample_pg_active(db)
+        ident_rows = (await db.execute(
+            select(
+                I.external_id, E.id, E.kind, E.attributes, E.image_url,
+                E.field_sources, E.protected_fields,
+            )
+            .join(E, E.id == I.entity_id)
+            .where(I.namespace == 'igdb.game', I.external_id.in_(native_ids))
+        )).all()
+        ident_map = {}
+        for ext_id, eid, ekind, attrs, img, sources, protected in ident_rows:
+            # If duplicate bindings ever exist for one external_id, fall back to apply_one.
+            if ext_id in ident_map:
+                ident_map[ext_id] = None
+            else:
+                ident_map[ext_id] = (eid, ekind, attrs or {}, img, sources or {}, protected or [])
+        live_rows = (await db.execute(
+            select(S.external_id, S.entity_id, S.lease_token, S.fetched_at)
+            .where(S.provider == 'igdb', S.kind == 'game', S.external_id.in_(native_ids))
+        )).all()
+        live_map = {ext_id: (eid, lease, fetched) for ext_id, eid, lease, fetched in live_rows}
+        receipt_rows = (await db.execute(
+            select(S.external_id, S.entity_id, S.coverage)
+            .where(S.provider == 'igdb', S.kind == IMPACT_KIND, S.external_id.in_(native_ids))
+        )).all()
+        receipt_map = {ext_id: (eid, cov or {}) for ext_id, eid, cov in receipt_rows}
+    return ident_map, live_map, receipt_map
+
+
+def is_definitely_unchanged(gid, snap, ent_attrs, ent_image_url, ent_sources, ent_protected, live_fetched, prev_cov, now_ts):
+    """Return True only when an observation is provably a no-op with zero DB writes needed."""
+    kind, _epoch, _rev, info = snap
+    protected = set(ent_protected or ())
+    sources = ent_sources or {}
+    prev_clocks = prev_cov.get('webhook_fields') or {}
+    if kind == 'cover_only':
+        url, cstamp = info['cover_url'], info['cover_stamp']
+        return not (
+            url and cstamp > max(prev_cov.get('cover_stamp', 0), live_fetched)
+            and 'image_url' not in protected and sources.get('image_url') in ('igdb', None)
+            and ent_image_url != url
+        )
+    if kind != 'ready':
+        return False
+    if info['blocked'] or info['blocking']:
+        return False
+    d = info['data']
+    clocks = info['clocks']
+    game_cls = igdb_game_class(d)
+    attrs_check = {
+        'game_class': game_cls,
+        'platforms': [{'id': i} for i in d.get('platforms') or []],
+        'themes': d.get('themes') or [],
+    }
+    if info['scope'] == 'excluded' or erotic_game(d) or (d.get('platforms') and mobile_only(attrs_check)):
+        return False
+    if game_cls in CHILD_CLASSES and not playable_child(attrs_check, d.get('name', '')):
+        return False
+    if info['former']:
+        return False
+    for key in SCALARS:
+        if key in d and min(int(clocks.get(key, 0)), now_ts) > max(prev_clocks.get(key, 0), live_fetched):
+            return False
+    if 'first_release_date' in d and min(int(clocks.get('first_release_date', 0)), now_ts) > max(prev_clocks.get('first_release_date', 0), live_fetched):
+        return False
+    if info['cover_url'] and min(int(info['cover_stamp']), now_ts) > max(prev_cov.get('cover_stamp', 0), live_fetched):
+        return False
+    if game_cls != 'unknown' and 'game_type' in d and min(int(clocks.get('game_type', 0)), now_ts) > max(prev_clocks.get('game_type', 0), live_fetched):
+        return False
+    effective_cls = ent_attrs.get('game_class') or game_cls
+    if effective_cls in CHILD_CLASSES:
+        if d.get('parent_game') and min(int(clocks.get('parent_game', info['stamp'])), now_ts) > max(prev_clocks.get('parent_game', 0), live_fetched):
+            return False
+    elif prev_cov.get('parent') is not None:
+        return False
+    if isinstance(d.get('similar_games'), list) and min(int(clocks.get('similar_games', 0)), now_ts) > max(prev_clocks.get('similar_games', 0), live_fetched):
+        return False
+    if isinstance(d.get('collections'), list) and min(int(clocks.get('collections', 0)), now_ts) > max(prev_clocks.get('collections', 0), live_fetched):
+        return False
+    return True
+
+
+async def apply_one(factory,c,gid,snap,write,*,allow_relation_fanout=True):
     kind,epoch,rev,info=snap
     native=str(gid)
     affected=set()
@@ -426,12 +519,15 @@ async def apply_one(factory,c,gid,snap,write):
                         if col_changed:
                             changed=True
                             affected.add(entity.id)
-                            # Include sibling members of touched collections so materialized related cards can refresh!
-                            if touched_groups:
+                            # Include sibling members of touched collections when headroom is HIGH;
+                            # under load, siblings refresh cleanly via SWR / off-peak passes.
+                            if touched_groups and allow_relation_fanout:
                                 siblings=await db.scalars(select(R.source_id).where(
                                     R.target_id.in_(touched_groups),R.relation=='series_member',
                                     R.attributes['source_active'].astext.is_distinct_from('false')))
                                 affected.update(siblings)
+                            elif touched_groups:
+                                headroom_gate.note_deferred('relations')
                         prev_clocks['collections']=col_stamp
 
         if not write:
@@ -452,45 +548,52 @@ async def apply_one(factory,c,gid,snap,write):
         return ('updated' if changed else 'unchanged'),affected,purge_public
 
 
-async def rebuild_materialized(factory,eng,work_ids,*,doc_budget=16,cpu_budget_s=1.0):
-    """Proactively rebuild stale materialized documents within per-pass count and CPU budgets."""
+async def rebuild_materialized(factory,eng,work_ids,*,doc_budget=16,cpu_budget_s=1.0,wall_budget_s=2.5):
+    """Proactively rebuild stale materialized documents within headroom-aware count, CPU, and wall budgets."""
     rebuilt=Counter()
     if not work_ids:
         return rebuilt
+    eff_docs, eff_cpu, eff_wall, hot_only = headroom_gate.proactive_budget(
+        doc_budget=doc_budget, cpu_budget_s=cpu_budget_s, wall_budget_s=wall_budget_s,
+    )
+    if eff_docs <= 0:
+        rebuilt['headroom_deferred'] = len(work_ids)
+        return rebuilt
     cpu0=time.process_time()
+    wall0=time.monotonic()
     async with factory() as db:
         rows=(await db.execute(_MAT_CHECK,{'ids':[str(w) for w in sorted(work_ids)]})).all()
+    # Prioritize hot recently-touched documents and primary game_detail ahead of cold game_related.
+    def _priority(row):
+        ns, ident, variant, version = row
+        hot = ram_warmer.is_hot_read_model(ns, ident, variant, version)
+        return (0 if hot else 1, 0 if ns == 'game_detail' else 1, int(ident))
+    rows = sorted(rows, key=_priority)
     done_count=0
     for ns,ident,variant,version in rows:
         wid=int(ident)
-        if done_count>=doc_budget or (time.process_time()-cpu0)>=cpu_budget_s:
+        if hot_only and not ram_warmer.is_hot_read_model(ns, ident, variant, version):
+            rebuilt['headroom_deferred']+=1
+            continue
+        if done_count>=eff_docs or (time.process_time()-cpu0)>=eff_cpu or (time.monotonic()-wall0)>=eff_wall:
             rebuilt['budget_deferred']+=1
             continue
         if ns=='game_detail' and variant=='original' and version==2:
-            async with factory() as db:
-                current=await read_document(db,game_read_model.key(wid),allow_stale=False)
-            if current is None:
-                if await game_read_model.build(eng,wid):
-                    rebuilt['rebuilt_original']+=1
-                    done_count+=1
+            if await game_read_model.build(eng,wid):
+                rebuilt['rebuilt_original']+=1
+                done_count+=1
         elif ns=='game_detail' and variant=='public' and version==4:
-            async with factory() as db:
-                current=await read_document(db,game_public_detail.key(wid),allow_stale=False)
-            if current is None:
-                async with factory() as db,db.begin():
-                    await db.connection(execution_options={'isolation_level':'REPEATABLE READ'})
-                    work=await db.get(E,wid)
-                    if work and capabilities(work.attributes).searchable and not erotic_game(work.attributes or {}):
-                        await game_public_detail._facts(db,work,prepare=True)
-                        rebuilt['rebuilt_public']+=1
-                        done_count+=1
-        elif ns=='game_related' and variant=='detail' and version==2:
-            async with factory() as db:
-                current=await read_document(db,related_read_model.document_key(True,wid),allow_stale=False)
-            if current is None:
-                if await related_read_model.build(eng,wid,game=True):
-                    rebuilt['rebuilt_related']+=1
+            async with factory() as db,db.begin():
+                await db.connection(execution_options={'isolation_level':'REPEATABLE READ'})
+                work=await db.get(E,wid)
+                if work and capabilities(work.attributes).searchable and not erotic_game(work.attributes or {}):
+                    await game_public_detail._facts(db,work,prepare=True)
+                    rebuilt['rebuilt_public']+=1
                     done_count+=1
+        elif ns=='game_related' and variant=='detail' and version==2:
+            if await related_read_model.build(eng,wid,game=True):
+                rebuilt['rebuilt_related']+=1
+                done_count+=1
     rebuilt['rebuild_cpu_ms']=int(round((time.process_time()-cpu0)*1000))
     return rebuilt
 
@@ -525,12 +628,12 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
     pg_checked=0
     timed_out=[]
     deadline=time.monotonic()+105
+
+    # Phase 1: Collect SQLite snapshots and resolve local waiting/noop rows immediately.
+    candidates=[]
     for index,(gid,epoch) in enumerate(rows):
-        if pg_checked>=pg_limit:
+        if len(candidates)>=pg_limit:
             stats['deferred']+=len(rows)-index
-            break
-        if time.monotonic() >= deadline:
-            stats['budget_exhausted']+=1
             break
         snap=snapshot_local(c,gid)
         if snap is None:
@@ -546,9 +649,59 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
             stats['noop']+=1
             settled.append((gid,obs_epoch,0))
             continue
+        candidates.append((gid,epoch,snap))
+
+    # Phase 2: One read-only Postgres pre-filter for all candidates (skips write_lock &
+    # per-row transactions for not_in_catalogue, active_foreground, and provably unchanged rows).
+    ident_map, live_map, receipt_map = ({}, {}, {})
+    if candidates and not review:
+        ident_map, live_map, receipt_map = await prefilter_batch(factory, [str(g) for g, _, _ in candidates])
+    allow_relation_fanout = headroom_gate.allows('relation_fanout')
+    now_ts = int(time.time())
+
+    for index,(gid,epoch,snap) in enumerate(candidates):
+        if time.monotonic() >= deadline:
+            stats['budget_exhausted']+=1
+            stats['deferred']+=len(candidates)-index
+            break
+        kind,obs_epoch,rev,_=snap
+        native = str(gid)
+
+        if not review:
+            ent_info = ident_map.get(native, False)
+            if ent_info is False:
+                stats['not_in_catalogue']+=1
+                settled.append((gid,obs_epoch,rev))
+                cleared_holds.append((gid,obs_epoch))
+                continue
+            if ent_info is not None:
+                eid, ekind, ent_attrs, ent_img, ent_sources, ent_protected = ent_info
+                if ekind != 'game':
+                    stats['not_in_catalogue']+=1
+                    settled.append((gid,obs_epoch,rev))
+                    cleared_holds.append((gid,obs_epoch))
+                    continue
+                if str(ent_attrs.get('igdb_id') or native) == native:
+                    live_info = live_map.get(native)
+                    if live_info is not None:
+                        live_eid, live_lease, live_fetched_dt = live_info
+                        if live_lease or (live_eid and live_eid != eid):
+                            stats['active_foreground']+=1
+                            continue
+                        live_fetched = live_fetched_dt.replace(tzinfo=timezone.utc).timestamp() if live_fetched_dt else 0
+                    else:
+                        live_fetched = 0
+                    rec_info = receipt_map.get(native)
+                    if rec_info is not None and rec_info[0] == eid:
+                        if is_definitely_unchanged(gid, snap, ent_attrs, ent_img, ent_sources, ent_protected, live_fetched, rec_info[1], now_ts):
+                            stats['unchanged']+=1
+                            settled.append((gid,obs_epoch,rev))
+                            cleared_holds.append((gid,obs_epoch))
+                            continue
+
         pg_checked+=1
         try:
-            outcome,affected,_=await apply_one(factory,c,gid,snap,write)
+            outcome,affected,_=await apply_one(factory,c,gid,snap,write,allow_relation_fanout=allow_relation_fanout)
         except Superseded:
             outcome,affected='superseded',set()
         except catalogue.IdentityConflict:
@@ -574,7 +727,11 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
         elif outcome in ('identity_review','parent_review'):
             settled.append((gid,obs_epoch,rev))
             held.append((gid,obs_epoch,outcome))
-        await asyncio.sleep(.01)
+        mode = headroom_gate.snapshot().mode
+        if mode.value == 'constrained':
+            await asyncio.sleep(.02)
+        elif mode.value == 'moderate':
+            await asyncio.sleep(.002)
     if write and (settled or held or cleared_holds or timed_out):
         now_ts=int(time.time())
         with c:

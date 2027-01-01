@@ -23,6 +23,7 @@ from core.api_roles import ApiRole, ReaderRoutes
 from core.config import settings
 from core.fast_json import FastJSONResponse
 from core.http_cache import ConditionalETagMiddleware
+from core.headroom import HeadroomMiddleware
 from core.game_work import GameWorkMiddleware
 from core.observability import configure as configure_observability
 from core.observability import install_middleware as install_observability_middleware
@@ -263,6 +264,7 @@ def create_app(*, role: ApiRole | str = ApiRole.PRIMARY) -> FastAPI:
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
     if app.state.role == ApiRole.PRIMARY:
         app.add_middleware(GlobalRateLimitMiddleware)
+    app.add_middleware(HeadroomMiddleware)
     app.add_middleware(GameWorkMiddleware)
     app.add_middleware(ConditionalETagMiddleware)
     if app.state.role == ApiRole.PRIMARY:

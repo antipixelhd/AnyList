@@ -14,6 +14,7 @@ import logging
 from typing import Any
 
 from core.config import settings
+from core.headroom import HeadroomMode, headroom_gate
 from core.ram_budget import budget_manager
 
 log = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ class RebuildCoalescer:
             "coalesced": 0,
             "executed": 0,
             "trailing_reruns": 0,
+            "deferred_for_headroom": 0,
         }
 
     def schedule(
@@ -49,7 +51,8 @@ class RebuildCoalescer:
         delay: float | None = None,
     ) -> bool:
         """Schedule a coalesced async rebuild. Returns True if newly scheduled."""
-        delay_s = debounce_seconds() if delay is None else max(0.0, float(delay))
+        base_delay = debounce_seconds() if delay is None else max(0.0, float(delay))
+        delay_s = base_delay * headroom_gate.debounce_multiplier() if base_delay > 0 else 0.0
         slot = (bucket, key)
         if slot in self._running:
             self._rerun[slot] = runner
@@ -67,6 +70,15 @@ class RebuildCoalescer:
             try:
                 if delay_s > 0:
                     await asyncio.sleep(delay_s)
+                # Under CONSTRAINED load (e.g. traffic/CPU spike), yield back to
+                # foreground readers briefly before executing background rebuilds.
+                if base_delay > 0:
+                    waited = 0
+                    while headroom_gate.snapshot().mode == HeadroomMode.CONSTRAINED and waited < 3:
+                        self._stats["deferred_for_headroom"] += 1
+                        headroom_gate.note_deferred("rebuilds")
+                        await asyncio.sleep(min(10.0, max(1.0, base_delay * 2.0)))
+                        waited += 1
                 self._timers.pop(slot, None)
                 self._running.add(slot)
                 try:
