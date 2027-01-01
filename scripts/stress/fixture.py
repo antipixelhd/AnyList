@@ -126,7 +126,7 @@ async def seed(destination, user_count):
         configured = [u for i, u in enumerate(users) if i % 4 == 0]
         connection_ids = await db.scalars(insert(MediaServerConnection).returning(MediaServerConnection.id, sort_by_parameter_order=True), [
             dict(user_id=u.id, type='jellyfin', name='Synthetic Jellyfin', url='http://127.0.0.1:57642',
-                 token='synthetic-token', server_user_id=u.username, push_watched=True, push_ratings=True)
+                 token=f'synthetic-token-{u.username}', server_user_id=u.username, push_watched=True, push_ratings=True)
             for u in configured
         ])
         connected = dict(zip((u.id for u in configured), connection_ids, strict=True))
@@ -158,13 +158,21 @@ async def refresh_tokens(destination):
     from core.security import create_session_token
     from db import AsyncSessionLocal, engine
     from models import User
-    from sqlalchemy import select
+    from models.connections import MediaServerConnection
+    from sqlalchemy import select, update
 
     payload = json.loads(destination.read_text(encoding='utf-8'))
     async with AsyncSessionLocal() as db:
+        # Older replay dumps shared one token across every Jellyfin account.
+        await db.execute(update(MediaServerConnection).where(
+            MediaServerConnection.type == 'jellyfin',
+            MediaServerConnection.url == 'http://127.0.0.1:57642',
+            MediaServerConnection.token == 'synthetic-token',
+            MediaServerConnection.server_user_id.startswith('stress-'),
+        ).values(token='synthetic-token-' + MediaServerConnection.server_user_id))
         if os.getenv('STRESS_RANKINGS') == '1':
             await _populate_rankings(db)
-            await db.commit()
+        await db.commit()
         tokens = {u.username: create_session_token(u) for u in await db.scalars(select(User))}
     for user in payload['users']:
         user['token'] = tokens[user['username']]

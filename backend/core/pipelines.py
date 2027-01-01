@@ -6,7 +6,7 @@ provider.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -23,6 +23,7 @@ SCHEMA_VERSION = 1
 MAX_JOBS = 100
 MAX_MIRRORS = 32
 MAX_SNAPSHOT_BYTES = 128 * 1024
+FAILED_JOB_WINDOW = timedelta(hours=24)
 # A queue drained between vacuum cycles can be 100% dead with a few rows.
 # Keep small samples visible, but require a material backlog for ratio alerts.
 MIN_DEAD_TUPLES = 1000
@@ -128,17 +129,25 @@ async def _sync_jobs(db: AsyncSession) -> list[dict[str, Any]]:
         job_type = str(row["job_type"] or "sync")
         latest.setdefault(job_type, row)
     result: list[dict[str, Any]] = []
+    cutoff = datetime.now(timezone.utc) - FAILED_JOB_WINDOW
     for job_type, row in latest.items():
         status = _sync_status(row["status"])
+        updated = row["updated_at"]
+        if updated is not None and updated.tzinfo is None:
+            updated = updated.replace(tzinfo=timezone.utc)
+        # A disabled pull may never run again. Preserve its last outcome without
+        # raising a permanent incident for a failure outside the health window.
+        historical = status == "failed" and updated is not None and updated < cutoff
         result.append(_job(
             f"sync:{job_type}",
             f"Latest {job_type.replace('_', ' ')} job across configured accounts",
             "Per-account interval, checked every 5 minutes",
-            status=status,
+            status="idle" if historical else status,
             last_run_at=_iso(row["updated_at"]),
             duration_ms=_duration_ms(row["created_at"], row["updated_at"]),
             category="sync",
-            details={"job_type": job_type, "job_count": int(row["job_count"] or 0), "error": row["error_message"]},
+            details={"job_type": job_type, "job_count": int(row["job_count"] or 0),
+                     "last_status": row["status"], "error": row["error_message"]},
         ))
     return result
 

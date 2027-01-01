@@ -500,8 +500,8 @@ class RamBudgetManager:
     def _emit_warning(self, scope: str, level: str, *, used_bytes: int, soft_bytes: int, hard_bytes: int) -> None:
         now = time.monotonic()
         key = (scope, level)
-        last = self._last_warn_at.get(key, 0.0)
-        if now - last < _WARNING_COOLDOWN_SECONDS:
+        last = self._last_warn_at.get(key)
+        if last is not None and now - last < _WARNING_COOLDOWN_SECONDS:
             return
         self._last_warn_at[key] = now
         self._warning_counts[scope] = self._warning_counts.get(scope, 0) + 1

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("SECRET_KEY", "test-secret-key")
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost:5432/test")
@@ -103,6 +104,15 @@ class TestRamBudget(unittest.TestCase):
             self.assertLessEqual(huge[name].allocated_mb, policy.efficient_max_mb + 0.01)
         # Oversized 16 GiB budget leaves unused headroom instead of bloating caches.
         self.assertGreater(headroom, 10000.0)
+
+    def test_first_warning_at_clock_zero_starts_the_cooldown(self):
+        manager = ram_budget.RamBudgetManager()
+        cooldown = ram_budget._WARNING_COOLDOWN_SECONDS
+        with patch.object(ram_budget, "time", wraps=ram_budget.time) as clock:
+            for now, expected in ((0.0, 1), (cooldown - 1, 1), (cooldown, 2)):
+                clock.monotonic.return_value = now
+                manager.observe_usage("tmdb_http", 100, 100, 120)
+                self.assertEqual(len(manager.snapshot()["recent_warnings"]), expected)
 
     def test_soft_limit_warnings_and_wiggle_room_eviction(self):
         ram_budget.budget_manager.reconfigure(budget_mb=1024, wiggle_ratio=1.25, warn_ratio=0.80)
