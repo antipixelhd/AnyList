@@ -6,6 +6,7 @@ from contextlib import closing
 from pathlib import Path
 import time
 
+from core.igdb_bundles import local_bundle_evidence
 from core.igdb_editions import edition_links
 from core.game_types import EDITION_FIELDS, igdb_game_class
 from core.igdb_publication import Evidence, index_capture
@@ -107,6 +108,21 @@ def editions(out, emit, capture, inbox):
                 emit("igdb.game:" + child, dict(op="project", parent=parent, edition=kind, dates=dates))
 
 
+def bundles(games, inbox, emit):
+    blocked = {gid for table in ("work", "source_change") for gid, in inbox.execute(
+        f"SELECT native FROM {table} WHERE endpoint='games'")}
+    blocked.update(gid for gid, in inbox.execute("""SELECT native FROM unresolved WHERE endpoint='games'
+        AND reason NOT IN ('verify_cover','omitted_fields','new_game_hold')"""))
+    keys = {gid for gid, in games.execute("""SELECT id FROM games WHERE instr(facts,'"bundles"')>0""")}
+    keys.update(gid for gid, in inbox.execute("""SELECT native FROM observation
+        WHERE endpoint='games' AND NOT blocked AND instr(data,'"bundles"')>0"""))
+    keys = sorted(keys - blocked)
+    for start in range(0, len(keys), 256):
+        for native, (source, _) in local_bundle_evidence(games, inbox, keys[start:start + 256]).items():
+            if int(source["steam_bundle_id"]) not in blocked:
+                emit("igdb.game:" + native, dict(op="project", **source))
+
+
 def screen(scope, out, emit, capture):
     # Only current, verified title facts. Never export credentials, user tables,
     # unverified cross-references, provider responses or internal catalogue IDs.
@@ -146,7 +162,7 @@ def main():
     root = args.root / args.scope
     source = fingerprint(paths)
     def project(out, emit):
-        if args.scope == "igdb.admissions":
+        if args.scope in ("igdb.admissions", "igdb.bundles"):
             with closing(readonly(args.capture)) as games, closing(readonly(args.inbox)) as receipts:
                 games.execute("BEGIN")
                 receipts.execute("BEGIN")
@@ -156,7 +172,8 @@ def main():
                 if any(name == "prior" for _, name, _ in out.execute("PRAGMA database_list")):
                     if epoch < out.execute("SELECT epoch FROM prior.waterline").fetchone()[0]:
                         raise ValueError("Restored IGDB inbox requires reconciliation")
-                candidates(games, receipts, emit)
+                project_games = candidates if args.scope == "igdb.admissions" else bundles
+                project_games(games, receipts, emit)
         elif args.scope == "igdb.media":
             igdb(out, emit, args.capture, args.inbox, args.root / "bindings.db")
         elif args.scope == "igdb.editions":

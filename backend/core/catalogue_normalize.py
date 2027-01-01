@@ -3,6 +3,7 @@
 import re
 import math
 from datetime import datetime, timezone
+from core.igdb_bundles import igdb_steam_identities as igdb_steam_identities
 from core.igdb_assets import GAME_ARTWORK_VERSION as GAME_ARTWORK_VERSION, game_artwork, image, steam_app
 from core.countries import country_codes, game_countries, numeric_country, screen_countries
 from core.studio_names import studio_name, studio_attributes
@@ -411,13 +412,6 @@ def normalize_tvdb(raw, kind="series"):
     doc["coverage"] = {"characters": "title_performer_associations_only"}
     from core.principal_credits import project_selection
     return project_selection(doc)
-
-
-def igdb_steam_identities(raw):
-    return [identity('steam.app', x['uid']) for x in raw.get('external_games') or []
-            if isinstance(x, dict)
-            and (x.get('external_game_source') or {}).get('name') == 'Steam'
-            and steam_app(x.get('url')) == str(x.get('uid'))]
 
 
 def igdb_version_release(version):

@@ -6,6 +6,7 @@ from sqlalchemy import func, select, text, tuple_
 from sqlalchemy.exc import IntegrityError
 
 from core import catalogue
+from core.igdb_bundles import LOCAL_BUNDLE_MEMBER_CLASSES
 from core.igdb_publication import publication
 from core.game_types import mobile_only
 from core.mirror.admit import admit
@@ -70,6 +71,9 @@ async def project(db, stream, rows, apply):
                 I.namespace == "steam.app", (I.external_id.in_(candidates) | I.entity_id.in_(ids)))):
             apps[app] = owner
             installed.add(owner)
+    if stream == "bundles" and works:
+        installed.update(await db.scalars(select(I.entity_id).where(
+            I.namespace == "steam.app", I.entity_id.in_({w.id for w in works.values()}))))
     for (ns, native), (key, seq, kind, body) in records.items():
         work = works.get((ns, native))
         reason = None
@@ -90,6 +94,23 @@ async def project(db, stream, rows, apply):
         elif work.attributes.get("source_active") is False or work.attributes.get("igdb_deleted"):
             stats["inactive"] += 1
             continue
+        elif stream == "bundles":
+            field = "attributes.igdb_edition_sources"
+            source = {k: v for k, v in body.items() if k != "op"}
+            previous = work.attributes.get("igdb_edition_sources") or {}
+            if (work.id in installed or work.attributes.get("version_parent")
+                    or work.attributes.get("game_class") not in LOCAL_BUNDLE_MEMBER_CLASSES
+                    or field in work.protected_fields or work.field_sources.get(field) not in (None, "igdb")):
+                stats["protected"] += 1
+            elif any(k in previous and previous[k] != v for k, v in source.items()):
+                reason = "conflicting_bundle"
+            elif previous.items() >= source.items():
+                stats["unchanged"] += 1
+            else:
+                if apply:
+                    work.attributes = {**work.attributes, "igdb_edition_sources": {**previous, **source}}
+                    work.field_sources = {**work.field_sources, field: "igdb"}
+                stats["changed"] += 1
         elif stream == "admissions":
             # The impact stream owns subsequent updates to an admitted game.
             stats["unchanged"] += 1

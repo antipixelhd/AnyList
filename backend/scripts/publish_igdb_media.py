@@ -162,6 +162,10 @@ async def run(state, capture, inbox, args):
         print(dict(stats), flush=True)
         return
     index_capture(state, capture, str(CAPTURE.stat().st_mtime_ns))
+    if args.apply and {"gallery", "steam", "editions", "bundles"} <= set(os.getenv("MIRROR_STREAMS", "").split(",")):
+        # Keep the capture binding index for the separate legacy link job.
+        # Leave impact and identity cursors untouched while all writes are delegated.
+        return
     if args.apply and not cursor(state, "started"):
         save(
             state,
@@ -187,7 +191,7 @@ async def run(state, capture, inbox, args):
             inputs[str(gid)] = ({} if "gallery" in delegated else attrs,
                                 set() if "steam" in delegated else apps)
         links = {} if "editions" in delegated else edition_links(capture, inbox, ids)
-        bundle_links = local_bundle_links(capture, inbox, ids)
+        bundle_links = {} if "bundles" in delegated else local_bundle_links(capture, inbox, ids)
         for attempt in range(3):
             try:
                 async with AsyncSessionLocal() as db, db.begin():

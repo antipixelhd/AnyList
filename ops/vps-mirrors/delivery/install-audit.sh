@@ -10,6 +10,7 @@ from pathlib import Path
 units=Path('/etc/systemd/system')
 files={units/p.name:p for pattern in ('*.timer','*.service') for p in Path.cwd().glob(pattern)}
 files.update({
+    units/'anylist-mirrors.slice':Path('../systemd/anylist-mirrors.slice'),
     units/'anylist-igdb-media.service.d/delivery.conf':Path('delivery.conf'),
     units/'anylist-preview-beta-backend.service.d/delivery.conf':Path('delivery.conf'),
     units/'anylist-igdb-inbox.service.d/release.conf':Path('receiver.conf'),

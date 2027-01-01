@@ -132,6 +132,23 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
             db.add(I(entity_id=4, namespace="steam.app", external_id="103", source="reviewed"))
         return session
 
+    async def test_bundle_is_evidence_only_and_keeps_other_edition_fields(self):
+        session = await self.deployment(URL, 1)
+        async with session.begin() as db:
+            row = await db.get(E, 1)
+            row.attributes = {**row.attributes, "igdb_edition_sources": {"parent_igdb_id": "51"}}
+        for app, status in (("100", "changed"), ("101", "conflicting_bundle")):
+            body = dict(op="project", version=1, steam_bundle_id="600", steam_app_id=app,
+                        steam_bundle_erotic=False)
+            publish(self.root, "igdb.bundles", 1, app, lambda db, emit: emit("igdb.game:1", body))
+            with snapshot(self.root, "igdb.bundles") as (meta, feed):
+                async with session.begin() as db:
+                    stats, _ = await batch(db, "bundles", meta, feed)
+                    self.assertEqual(stats, {status: 1})
+                    sources = (await db.get(E, 1)).attributes["igdb_edition_sources"]
+                    self.assertEqual((sources["steam_app_id"], sources["parent_igdb_id"]), ("100", "51"))
+                    self.assertIsNone(await db.scalar(select(I.id).where(I.entity_id == 1, I.namespace == "steam.app")))
+
     async def test_native_admission_and_delayed_child_are_local_and_repeatable(self):
         session = await self.deployment(URL, 1)
         async with session.begin() as db:
