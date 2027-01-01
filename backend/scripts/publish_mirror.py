@@ -10,9 +10,10 @@ from core.igdb_bundles import local_bundle_evidence
 from core.igdb_editions import edition_links
 from core.game_types import EDITION_FIELDS, igdb_game_class
 from core.igdb_publication import Evidence, index_capture
-from core.mirror.admissions import candidates, parent_policy, pending
+from core.mirror.admissions import candidates, mobile_restrictions, parent_policy, pending
 from core.mirror.films import publish_films
-from core.mirror.feed import SCOPES, publish
+from core.mirror.feed import SCOPES, atomic, publish
+from core.mirror.store_platforms import REQUESTS, RESULTS, reference
 from scripts.publish_igdb_links import build, readonly
 
 
@@ -149,7 +150,7 @@ def igdb(out, emit, capture, inbox, cache):
             emit(f"igdb.game:{gid}", body)
 
 
-def editions(out, emit, capture, inbox):
+def editions(out, emit, capture, inbox, reviews=None):
     """Emit one explicit, unambiguous original per child. Never infer by title."""
     with closing(readonly(capture)) as games, closing(readonly(inbox)) as receipts:
         games.execute("BEGIN")
@@ -180,11 +181,19 @@ def editions(out, emit, capture, inbox):
                 if int(child) in pending or int(parent) in pending:
                     continue
                 links.setdefault(child, {})[parent, kind] = dates
+        requests = {}
         for child, matches in sorted(links.items()):
             if len(matches) == 1:
                 ((parent, kind), dates), = matches.items()
+                policy = parent_policy(games, receipts, int(parent), reviews)
+                if policy == "awaiting_platform":
+                    row = games.execute("SELECT facts FROM games WHERE id=?", (int(parent),)).fetchone()
+                    if row and (ref := reference(json.loads(row[0]))):
+                        requests[parent] = ref
                 emit("igdb.game:" + child, dict(op="project", parent=parent, edition=kind, dates=dates,
-                     parent_policy=parent_policy(games, receipts, int(parent))))
+                     parent_policy=policy))
+        if REQUESTS.is_dir():
+            atomic(REQUESTS / "parents.json", requests)
 
 
 def bundles(games, inbox, emit):
@@ -239,7 +248,18 @@ def main():
             parser.error("IGDB requires the ordered receipts inbox")
         paths.append(args.inbox)
     root = args.root / args.scope
+    reviews, proofs = {}, {}
+    if args.scope in ("igdb.editions", "igdb.admissions"):
+        review = args.root / "content-review.json"
+        if review.is_file():
+            paths.append(review)
+            reviews = json.loads(review.read_text())
+        if args.scope == "igdb.admissions" and RESULTS.is_file():
+            paths.append(RESULTS)
+            proofs = json.loads(RESULTS.read_text())
     source = fingerprint(paths)
+    if proofs:
+        source += "-" + str(int(time.time()) // 3600)
     def project(out, emit):
         if args.scope in ("igdb.admissions", "igdb.bundles"):
             with closing(readonly(args.capture)) as games, closing(readonly(args.inbox)) as receipts:
@@ -251,8 +271,14 @@ def main():
                 if any(name == "prior" for _, name, _ in out.execute("PRAGMA database_list")):
                     if epoch < out.execute("SELECT epoch FROM prior.waterline").fetchone()[0]:
                         raise ValueError("Restored IGDB inbox requires reconciliation")
-                project_games = candidates if args.scope == "igdb.admissions" else bundles
-                project_games(games, receipts, emit)
+                if args.scope == "igdb.admissions":
+                    requests = {}
+                    candidates(games, receipts, emit, proofs, reviews, requests)
+                    mobile_restrictions(receipts, emit, out)
+                    if REQUESTS.is_dir():
+                        atomic(REQUESTS / "announcements.json", requests)
+                else:
+                    bundles(games, receipts, emit)
         elif args.scope == "tmdb.films":
             with closing(readonly(args.capture)) as source_db:
                 source_db.execute("BEGIN")
@@ -260,7 +286,7 @@ def main():
         elif args.scope == "igdb.media":
             igdb(out, emit, args.capture, args.inbox, args.root / "bindings.db")
         elif args.scope == "igdb.editions":
-            editions(out, emit, args.capture, args.inbox)
+            editions(out, emit, args.capture, args.inbox, reviews)
         else:
             screen(args.scope, out, emit, args.capture)
     count = publish(root, args.scope, args.owner, source, project, force=args.force)

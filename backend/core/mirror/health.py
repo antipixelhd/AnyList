@@ -46,13 +46,18 @@ async def delivery_health(db):
             row = (await db.execute(text("""SELECT cursor, generation, checksum,
                 extract(epoch FROM now()-checked)::int AS age,
                 extract(epoch FROM now()-progressed)::int AS idle,
-                (SELECT count(*) FROM mirror_holds WHERE stream=:stream) AS held
+                (SELECT count(*) FROM mirror_holds WHERE stream=:stream AND
+                    NOT (stream='editions' AND reason='waiting_platform')) AS held,
+                (SELECT count(*) FROM mirror_holds WHERE stream=:stream AND
+                    stream='editions' AND reason='waiting_platform') AS waiting
                 FROM mirror_delivery WHERE stream=:stream"""), {"stream": stream})).mappings().one_or_none()
             if not row or row["age"] is None:
                 status = "critical"
                 continue
             lag = meta["high"] - row["cursor"]
             info.update(sequence_lag=lag, holds=row["held"], checked_seconds_ago=row["age"])
+            if stream == "editions":
+                info["waiting_platform"] = row["waiting"]
             info["installed_generation"] = row["generation"]
             if (row["age"] > 1800 or lag < 0 or row["generation"] > meta["generation"]
                     or (row["generation"] == meta["generation"] and row["checksum"] != meta["sha256"])

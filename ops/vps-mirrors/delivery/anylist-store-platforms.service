@@ -1,0 +1,21 @@
+[Unit]
+Description=Verify public platform listings for pending IGDB games
+After=network-online.target
+[Service]
+Type=oneshot
+User=anylist-store
+WorkingDirectory=/opt/anylist-delivery/current/backend
+ExecStartPre=/usr/bin/sha256sum --quiet -c ../SHA256SUMS
+ExecStart=/usr/bin/python3 -Bs -m core.mirror.store_platforms
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+InaccessiblePaths=/srv/anylist-preview /etc/anylist-preview /var/lib/anylist-igdb-inbox /var/lib/anylist-mirror
+ReadWritePaths=/var/lib/anylist-store-platforms
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0027
+Slice=anylist-mirrors.slice
+MemoryMax=128M
+TimeoutStartSec=10min

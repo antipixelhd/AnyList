@@ -52,6 +52,79 @@ class ContractTests(Feed, unittest.TestCase):
         self.assertTrue(callable(worker.LocalReferenceIndex))
         self.assertTrue(callable(worker._evaluate_game))
 
+    def test_store_evidence_matches_exact_product_and_provider(self):
+        from core.mirror.store_platforms import platforms, address
+        ref = dict(source="steam", uid="100", name="Original")
+        data = dict(type="game", steam_appid=100, name="Original", platforms=dict(windows=True))
+        for change, expected in (({}, [6]), ({"type": "dlc"}, []), ({"steam_appid": 101}, []),
+                                 ({"name": "Original Director's Cut"}, [])):
+            page = json.dumps({"100": dict(success=True, data=data | change)})
+            self.assertEqual(platforms(ref, page), expected)
+        ms = dict(source="microsoft", uid="123456789ABC", name="Original")
+        page = "<title>Original - Download and play on Windows | Microsoft Store</title>/detail/123456789abc"
+        self.assertEqual(platforms(ms, page), [6])
+        self.assertFalse(platforms(ms, page.replace("Original", "Remake")))
+        itch = dict(source="itch", uid="100", name="Original", url="https://studio.itch.io/game")
+        self.assertEqual(address(itch), itch["url"])
+        with self.assertRaises(ValueError):
+            address(dict(itch, url="https://studio.itch.io.evil.example/game"))
+        page = ('<title>Original by studio</title><div data-game_id="100"></div>'
+                '<td>Platforms</td><td><a href="https://itch.io/games/platform-linux">Linux</a></td>')
+        self.assertEqual(platforms(itch, page), [3])
+        self.assertFalse(platforms(itch, page.replace("100", "300")))
+
+    def test_store_proof_fails_closed_on_missing_review_or_new_evidence(self):
+        from core.mirror.admissions import store_candidate
+        from core.mirror.store_platforms import reference
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE games(id,facts);
+            CREATE TABLE observation(endpoint,native);
+            CREATE TABLE unresolved(endpoint,native);
+            CREATE TABLE work(endpoint,native);
+            CREATE TABLE source_change(endpoint,native);
+        """)
+        raw = dict(name="Original", slug="original", id=7, game_type=0, updated_at=9, checksum="x",
+                   cover=dict(id=4, image_id="img"), external_games=[
+                       dict(id=19, uid="123", external_game_source=dict(id=1))])
+        db.execute("INSERT INTO games VALUES(7,?)", (json.dumps(raw),))
+        proof = dict(ref=reference(raw), checked=int(time.time()), platforms=[6])
+        review = dict(clear=True, capture="x", cover="img", slug="original", updated=9, checked=10, ref=19)
+        self.assertIsNone(store_candidate(db, db, 7, proof, {}))
+        self.assertIsNone(store_candidate(db, db, 7, dict(proof, checked=1), review))
+        body = store_candidate(db, db, 7, proof, review)
+        self.assertEqual(body["basis"], "steam")
+        self.assertNotIn("themes", body["fields"])
+        db.execute("INSERT INTO work VALUES('external_games',19)")
+        self.assertIsNone(store_candidate(db, db, 7, proof, review))
+
+    def test_announcements_need_current_developer_and_no_mobile_or_conflict(self):
+        from core.mirror.admissions import announcement
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE observation(endpoint,native,blocked,checksum,data);
+            CREATE TABLE field_time(endpoint,native,field,stamp);
+            CREATE TABLE unresolved(endpoint,native);
+            CREATE TABLE work(endpoint,native);
+            CREATE TABLE source_change(endpoint,native);
+            INSERT INTO observation VALUES('involved_companies',2,0,'a','{"game":1,"company":9,"developer":true}');
+            INSERT INTO observation VALUES('external_games',3,0,'b','{"game":1,"external_game_source":13}');
+        """)
+        data = dict(game_type=0, name="New", slug="new", cover=7, themes=[], summary="Hello",
+                    involved_companies=[2], websites=[4])
+        db.executemany("INSERT INTO field_time VALUES('games',1,?,100)", [(k,) for k in data])
+        reasons = {"new_game_hold", "unknown_eligibility"}
+        self.assertTrue(announcement(db, 1, data, 100, reasons))
+        self.assertTrue(announcement(db, 1, dict(data, first_release_date=1861833600), 100, reasons))
+        for change in ({"external_games": [3]}, {"game_status": 6}, {"ports": [8]}, {"first_release_date": 50}):
+            self.assertFalse(announcement(db, 1, data | change, 100, reasons))
+        self.assertFalse(announcement(db, 1, data, 100, reasons | {"verify_membership"}))
+        self.assertFalse(announcement(db, 1, data, 101, reasons))
+        db.execute("UPDATE observation SET blocked=1")
+        self.assertFalse(announcement(db, 1, data, 100, reasons))
+
     def test_platformless_capture_needs_complete_newer_evidence(self):
         from core.mirror.admissions import newly_platformed
         db = sqlite3.connect(":memory:")
@@ -402,6 +475,49 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await import_mirror.apply_batch("steam", {}, None), ({}, True))
         self.assertEqual(len(attempts), 6)
         self.assertIsNot(attempts[0], attempts[1])
+
+    async def test_waiting_parent_is_visible_and_wakes_on_local_admission(self):
+        from core.mirror.health import delivery_health
+        session = await self.deployment(URL, 1)
+        async with session.begin() as db:
+            (await db.get(E, 1)).attributes = {"game_class": "remaster"}
+        root = self.root / "igdb.editions"
+        body = dict(op="project", parent="7", edition="remaster", dates={}, parent_policy="awaiting_platform")
+        publish(root, "igdb.editions", 1, "test", lambda db, emit: emit("igdb.game:1", body))
+        with snapshot(root, "igdb.editions") as (meta, feed), patch.dict(
+                os.environ, {"MIRROR_ROOT": str(self.root), "MIRROR_STREAMS": "editions", "MIRROR_AUDIT": ""}):
+            async with session.begin() as db:
+                self.assertEqual((await batch(db, "editions", meta, feed))[0], {"waiting_platform": 1})
+                report = await delivery_health(db)
+                self.assertEqual(report["status"], "healthy")
+                self.assertEqual(report["details"]["editions"]["waiting_platform"], 1)
+                db.add(I(entity_id=3, namespace="igdb.game", external_id="7", source="igdb"))
+            async with session.begin() as db:
+                stats, _ = await batch(db, "editions", meta, feed)
+                self.assertEqual(stats["changed"], 1)
+                self.assertIsNone(await db.scalar(text("select key from mirror_holds")))
+                self.assertEqual(await db.scalar(select(R.target_id)), 3)
+
+    async def test_announcement_platform_followup_and_mobile_exclusion(self):
+        session = await self.deployment(URL, 1)
+        body = dict(op="admit", basis="announcement", observed=int(time.time()), revision=7, image="img",
+                    fields=dict(name="New", slug="new", game_type=0, platforms=[], themes=[], summary="Reveal"))
+        def row(value):
+            return [("igdb.game:80", 1, json.dumps(value))]
+        async with session.begin() as db:
+            await db.execute(text("ALTER SEQUENCE catalogue_entities_id_seq RESTART WITH 40"))
+            self.assertEqual(await project(db, "admissions", row(body), True), {"changed": 1})
+            work = await db.get(E, 40)
+            self.assertFalse(work.attributes.get("platforms"))
+            self.assertIsNone(work.attributes.get("release_date"))
+            store = dict(body, basis="steam", fields=dict(body["fields"], platforms=[6]))
+            await project(db, "admissions", row(store), True)
+            self.assertEqual(work.attributes["platforms"][0]["id"], "6")
+            mobile = dict(op="mobile_only", observed=body["observed"], fields=dict(platforms=[39]))
+            await project(db, "admissions", row(mobile), True)
+            self.assertTrue(work.attributes["mobile_only"])
+            with self.assertRaises(ValueError):
+                decode("igdb.admissions", "igdb.game:80", json.dumps(dict(mobile, fields=dict(platforms=[6]))))
 
     async def test_out_of_order_dependency_and_suspended_retry(self):
         session = await self.deployment(URL, 1)

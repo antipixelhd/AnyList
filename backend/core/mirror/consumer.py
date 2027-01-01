@@ -9,7 +9,7 @@ from core import catalogue
 from core.igdb_bundles import LOCAL_BUNDLE_MEMBER_CLASSES
 from core.igdb_publication import publication
 from core.game_types import mobile_only
-from core.mirror.admit import admit
+from core.mirror.admit import admit, update_platforms
 from core.mirror.film_consumer import film, receipts
 from core.mirror.contracts import STREAMS, decode
 from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I, CatalogueRelationship as R
@@ -94,6 +94,9 @@ async def project(db, stream, rows, apply, feed=None):
                 stats[outcome] += 1
                 continue
             reason = outcome
+        elif not work and body["op"] == "mobile_only":
+            stats["outside_local_catalogue"] += 1
+            continue
         elif not work and stream == "admissions":
             reason = await admit(db, native, body, works, apply)
             if reason == "changed":
@@ -134,17 +137,19 @@ async def project(db, stream, rows, apply, feed=None):
                     work.field_sources = {**work.field_sources, field: "igdb"}
                 stats["changed"] += 1
         elif stream == "admissions":
-            # The impact stream owns subsequent updates to an admitted game.
-            stats["unchanged"] += 1
+            stats[update_platforms(work, body, apply)] += 1
         elif stream == "editions":
             target = works.get((ns, body["parent"]))
             attrs = work.attributes
             proof = attrs.get("igdb_parent_game") or (attrs.get("igdb_edition_sources") or {}).get("parent_igdb_id")
             existing = parents.get(work.id, set())
-            if not target and body.get("parent_policy") in {"excluded", "dependency"}:
+            if (not target and (attrs.get("version_parent") or attrs.get("game_class") != body["edition"]
+                                or mobile_only(attrs) or (proof and str(proof) != body["parent"]) or existing)):
+                reason = "conflicting_parent"
+            elif not target and body.get("parent_policy") in {"excluded", "dependency"}:
                 stats["outside_parent_scope"] += 1
             elif not target:
-                reason = "missing_parent"
+                reason = "waiting_platform" if body.get("parent_policy") == "awaiting_platform" else "missing_parent"
             elif (target.kind != "game" or target.id == work.id
                   or str(target.attributes.get("igdb_id") or body["parent"]) != body["parent"]
                   or target.attributes.get("igdb_deleted") or target.attributes.get("source_active") is False
@@ -269,6 +274,14 @@ async def batch(db, stream, meta, feed):
             I.id > local, I.namespace.in_(namespaces)).order_by(I.id).limit(SIZE))).all()
         if identities:
             rows = lookup(feed, [ns + ":" + native for _, ns, native in identities])
+            if stream == "editions":
+                # A newly admitted original wakes its waiting children even if
+                # their own feed sequences have not changed.
+                parents = [native for _, _, native in identities]
+                waiting = await db.scalars(text("""SELECT key FROM mirror_holds WHERE stream='editions'
+                    AND evidence->>'parent'=ANY(CAST(:parents AS text[])) ORDER BY key LIMIT 192"""),
+                    {"parents": parents})
+                rows = lookup(feed, sorted({r[0] for r in rows} | set(waiting)))
             local = identities[-1][0]
         else:
             keys = list(await db.scalars(text("""SELECT key FROM mirror_holds WHERE stream=:stream

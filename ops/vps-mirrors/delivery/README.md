@@ -25,7 +25,36 @@ legacy beta queue. It never removes a shared hold. Availability of a title in
 the original capture alone does not grant admission. A captured root with no platforms,
 ports or release dates requires a newer complete observation with matching native ID,
 name and slug, current field clocks, explicit themes, eligible platforms and a verified
-cover. Membership disputes, versions and conflicting historical restrictions stay held. A locally absent work
+cover. Membership disputes, versions and conflicting historical restrictions stay held.
+Omitted optional fields are dropped when reopening a captured original.
+
+### Platform evidence
+
+Deploy the consumer before the publisher. On a host opting in to storefront
+checks, run `sudo bash ops/vps-mirrors/delivery/install-store-platforms.sh`
+after installing the publisher. Publish editions and admissions, start
+`anylist-store-platforms.service`, then republish admissions. The separate
+account reads only compact requests for missing edition roots and new
+announcements. It has no provider secrets or database access. It checks up to
+64 direct references per run, twice daily. Do not follow redirects, infer
+ownership from search results, or bind store IDs through this channel.
+The importer still requires the current original and cover. Desktop evidence
+expires after seven days. The local content-review.json file is optional and
+private. Only write a review after a targeted provider check of the game,
+restriction, reference and cover against the capture. Missing themes never
+become an empty list. A new capture invalidates an old review.
+
+New IGDB roots with unknown platforms need a current identity, summary,
+website reference, explicit themes, verified cover and a developer record
+pointing back to the same game. No popularity or exact date is required.
+Disputed memberships, ports, versions, mobile store evidence and incomplete
+references block this route. Subsequent platform evidence can fill the gap
+or hide a confirmed mobile-only provisional game without deleting user data.
+
+An otherwise valid edition waiting for platform evidence remains recorded
+as waiting_platform. Health exposes this count separately. New local original
+identities wake the corresponding children, with a timed retry as a fallback.
+Conflicting references and missing eligible originals still degrade health. A locally absent work
 is outside the enrichment subscription. The identity cursor revisits new
 bindings. A suspended record cancels stale retries and preserves the local
 catalogue. A suspension is **not** evidence of removal by the provider.

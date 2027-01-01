@@ -51,7 +51,7 @@ def decode(scope, key, encoded):
     if scope == "igdb.editions":
         if (set(body) - {"parent_policy"} != {"op", "parent", "edition", "dates"} or body["op"] != "project"
                 or not re.fullmatch("[1-9][0-9]{0,17}", body["parent"]) or body["parent"] == native
-                or body.get("parent_policy", "unverified") not in {"eligible", "excluded", "dependency", "unverified"}
+                or body.get("parent_policy", "unverified") not in {"eligible", "excluded", "dependency", "unverified", "awaiting_platform"}
                 or body["edition"] not in EDITION_FIELDS.values() or not isinstance(body["dates"], dict)
                 or set(body["dates"]) - {"original_day", "edition_day"}
                 or any(date.fromisoformat(v).isoformat() != v for v in body["dates"].values())):
