@@ -16,8 +16,11 @@ def sample(db, previous, now):
     last = previous.get("revision", 0)
     # A quiet feed is a warning. A decreasing revision is a restore that
     # requires reconciliation, even when the owner has not changed.
-    changed = now if revision > last else previous.get("last_progress", now)
-    data = {"checked": now, "revision": max(last, revision), "last_progress": changed,
+    # Recovery observations share the ordering clock, never webhook arrivals.
+    latest, = db.execute("SELECT max(revision) FROM arrival").fetchone()
+    arrival = latest or 0
+    changed = now if arrival > previous.get("arrival", last) else previous.get("last_progress", now)
+    data = {"checked": now, "revision": max(last, revision), "arrival": arrival, "last_progress": changed,
             "restored": revision < last, "quiet_seconds": max(0, now - changed)}
     for table in ("work", "source_change"):
         count, oldest = db.execute(f"SELECT count(*),min(first_at) FROM {table}").fetchone()

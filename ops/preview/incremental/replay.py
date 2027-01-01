@@ -39,6 +39,44 @@ sys.path.pop(0)
 
 
 class InboxLifetime(unittest.IsolatedAsyncioTestCase):
+    async def test_gap_observations_never_forge_callbacks_or_replace_later_events(self):
+        sys.path.insert(0, str(workers.parent / "delivery"))
+        sys.path.insert(0, str(workers / "anylist-igdb-local-323"))
+        try:
+            import gap_replay
+            import gap_capture
+        finally:
+            del sys.path[:2]
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""
+                CREATE TABLE facts(endpoint,native,body);
+                CREATE TABLE work(endpoint,native);
+                CREATE TABLE source_change(endpoint,native,revision,first_at,latest_at,operations,receipts,facts);
+                CREATE TABLE observation(endpoint,native,data,stamp,checksum,blocked,revision);
+                CREATE TABLE evidence(endpoint,native,revision,op,fields);
+                CREATE TABLE gap_recovery(endpoint,native,revision,observed,checksum);
+                CREATE TABLE clock(seq,revision);
+                INSERT INTO clock VALUES(1,324200);
+                CREATE TABLE arrival(revision);
+                ATTACH ':memory:' AS baseline;
+                CREATE TABLE baseline.games(id,facts);
+            """)
+            row = dict(id=19,name="Recovered",game_type=0,platforms=[6],checksum="ok",updated_at=gap_capture.START)
+            with self.assertRaises(ValueError):
+                gap_capture.save(db,"games",[dict(row,updated_at=gap_capture.END+1)],0)
+            with self.assertRaises(ValueError):
+                gap_capture.save(db,"covers",[dict(id=4,game=10,checksum="test")],0,{4:{19}})
+            self.assertEqual(gap_capture.save(db,"games",[row],0),19)
+            self.assertEqual(gap_replay.decide(db,"games",19,row),"queue")
+            with db:
+                gap_replay.enqueue(db,"games",19,row)
+            self.assertEqual(db.execute("SELECT count(*) FROM arrival").fetchone(),(0,))
+            self.assertEqual(db.execute("SELECT revision FROM gap_recovery").fetchone(),(324201,))
+            self.assertEqual(gap_replay.decide(db,"games",19,row),"live_pending")
+            db.execute("DELETE FROM source_change")
+            db.execute("INSERT INTO observation VALUES('games',19,'{}',0,'new',0,324202)")
+            self.assertEqual(gap_replay.decide(db,"games",19,row),"newer_or_blocked")
+
     async def test_timeout_keeps_only_the_failed_epoch_pending(self):
         from unittest.mock import AsyncMock, patch
         from sqlalchemy.exc import DBAPIError
