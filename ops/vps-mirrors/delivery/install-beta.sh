@@ -23,7 +23,7 @@ for unit in anylist-igdb-media anylist-preview-beta-backend; do
     printf '[Service]\nEnvironmentFile=%s\n' "$conf" > "$dir/delivery.conf"
 done
 systemctl daemon-reload
-systemctl enable --now anylist-feed@{igdb.media,tmdb.titles,tvdb.titles}.timer
-systemctl enable --now anylist-import-beta@{gallery,steam,index,tmdb,tvdb}.timer
-systemctl start --no-block anylist-import-beta@{gallery,steam,tmdb,tvdb}.service
+systemctl enable --now anylist-feed@{igdb.media,igdb.editions,tmdb.titles,tvdb.titles}.timer
+systemctl enable --now anylist-import-beta@{gallery,steam,index,tmdb,tvdb,editions}.timer
+systemctl start --no-block anylist-import-beta@{gallery,steam,tmdb,tvdb,editions}.service
 # The API reads its drop-in on its next ordinary beta deployment.

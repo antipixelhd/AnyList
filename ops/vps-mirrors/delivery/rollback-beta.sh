@@ -1,8 +1,8 @@
 #!/bin/bash
 # Keep the last published catalogue, checkpoints, review queue and all evidence.
 set -euo pipefail
-systemctl disable --now anylist-import-beta@{gallery,steam,index,tmdb,tvdb}.timer
-systemctl stop anylist-import-beta@{gallery,steam,index,tmdb,tvdb}.service
+systemctl disable --now anylist-import-beta@{gallery,steam,index,tmdb,tvdb,editions}.timer
+systemctl stop anylist-import-beta@{gallery,steam,index,tmdb,tvdb,editions}.service
 systemctl stop anylist-igdb-media.timer
 trap 'systemctl start anylist-igdb-media.timer' EXIT
 while systemctl is-active --quiet anylist-igdb-media.service; do sleep 1; done

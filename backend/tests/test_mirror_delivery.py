@@ -6,10 +6,12 @@ import tempfile
 import time
 import unittest
 import uuid
+from unittest.mock import patch, AsyncMock
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -122,6 +124,25 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
                 db.add(I(entity_id=owner, namespace="igdb.game", external_id=str(native), source="igdb"))
             db.add(I(entity_id=4, namespace="steam.app", external_id="103", source="reviewed"))
         return session
+
+    async def test_lock_timeout_rolls_back_before_retry(self):
+        from scripts import import_mirror
+        session = await self.deployment(URL, 1)
+        error = Exception("busy")
+        error.sqlstate = "55P03"
+        attempts = []
+        async def locked(db, *_):
+            attempts.append(db)
+            self.assertEqual(await db.scalar(text("select count(*) from private_data")), 1)
+            if len(attempts) == 1:
+                await db.execute(text("insert into private_data values(2,'must roll back')"))
+                raise DBAPIError(None, None, error)
+            return {}, True
+        with patch.object(import_mirror, "AsyncSessionLocal", session), patch.object(
+                import_mirror, "batch", locked), patch.object(import_mirror.asyncio, "sleep", AsyncMock()):
+            self.assertEqual(await import_mirror.apply_batch("steam", {}, None), ({}, True))
+        self.assertEqual(len(attempts), 2)
+        self.assertIsNot(attempts[0], attempts[1])
 
     async def test_out_of_order_dependency_and_suspended_retry(self):
         session = await self.deployment(URL, 1)

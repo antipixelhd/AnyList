@@ -1,4 +1,4 @@
-﻿"""Refuse unattended reservations if the known TVmaze paths change."""
+"""Refuse unattended reservations if the known TVmaze paths change."""
 from pathlib import Path
 import hashlib
 import subprocess
@@ -14,7 +14,7 @@ def inventory():
     hashes = []
     for env in ("beta", "development-1", "development-2", "main"):
         base = Path("/srv/anylist-preview") / env / "checkout/backend"
-        files = FILES + (["core/game_work.py"] if env in ("beta", "development-1") else [])
+        files = FILES + (["core/game_work.py"] if env in ("beta", "development-1", "main") else [])
         if env == "main":
             cmd = ["docker", "exec", "-w", "/app/backend", resolve_production_container()]
             cwd = None

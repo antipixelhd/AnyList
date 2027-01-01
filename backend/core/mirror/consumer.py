@@ -186,8 +186,8 @@ async def batch(db, stream, meta, feed):
     local = state["identity_cursor"]
     rows = feed.execute("SELECT key,seq,body FROM records WHERE seq>? ORDER BY seq LIMIT ?",
                         (cursor, SIZE)).fetchall()
-    await catalogue.write_lock(db)
     if not state["generation"]:
+        await catalogue.write_lock(db)
         local = await db.scalar(select(func.max(I.id))) or 0
     done = False
     if rows:
@@ -207,6 +207,8 @@ async def batch(db, stream, meta, feed):
                 AND retried < now()-interval '30 minutes' ORDER BY retried LIMIT 64"""), args))
             rows = lookup(feed, keys)
             done = True
+    if rows:
+        await catalogue.write_lock(db)
     stats = await project(db, stream, rows, True)
     await db.execute(text("""UPDATE mirror_delivery SET owner=:owner, generation=:generation,
         checksum=:checksum, cursor=:cursor, high=:high, identity_cursor=:local, checked=now(),

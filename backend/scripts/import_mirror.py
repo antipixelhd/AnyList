@@ -10,6 +10,7 @@ import sqlite3
 import time
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from core.mirror.contracts import STREAMS
 from core.mirror.consumer import batch, project, SIZE
@@ -37,6 +38,19 @@ def install_index(feed, target, meta):
     atomic(receipt, {k: meta[k] for k in ("owner", "generation", "sha256")} | {"checked": int(time.time())})
 
 
+async def apply_batch(stream, meta, feed):
+    # Re-open the entire transaction so a wait never holds the catalogue lane.
+    for attempt in range(4):
+        try:
+            async with AsyncSessionLocal() as db, db.begin():
+                return await batch(db, stream, meta, feed)
+        except DBAPIError as exc:
+            code = getattr(exc.orig, "sqlstate", None)
+            if code not in {"55P03", "40001", "40P01"} or attempt == 3:
+                raise
+            await asyncio.sleep(.5 * 2**attempt)
+
+
 async def run(stream, root, apply, seconds):
     scope = STREAMS[stream]
     stats = Counter()
@@ -58,8 +72,7 @@ async def run(stream, root, apply, seconds):
                 raise ValueError("Incomplete shadow comparison")
         else:
             while True:
-                async with AsyncSessionLocal() as db, db.begin():
-                    result, done = await batch(db, stream, meta, feed)
+                result, done = await apply_batch(stream, meta, feed)
                 stats.update(result)
                 if done or time.monotonic() >= end:
                     break
