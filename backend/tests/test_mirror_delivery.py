@@ -52,6 +52,25 @@ class ContractTests(Feed, unittest.TestCase):
         self.assertTrue(callable(worker.LocalReferenceIndex))
         self.assertTrue(callable(worker._evaluate_game))
 
+    def test_platformless_capture_needs_complete_newer_evidence(self):
+        from core.mirror.admissions import newly_platformed
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("CREATE TABLE games(id,facts); CREATE TABLE field_time(endpoint,native,field,stamp);")
+        old = dict(id=19, name="Game", slug="game", game_type=0, updated_at=9)
+        data = dict(old, platforms=[6], themes=[], cover=4)
+        db.executemany("INSERT INTO field_time VALUES('games',19,?,10)", [(k,) for k in data])
+        for change, expected in (({}, True), ({"slug": "other"}, False), ({"platforms": [6]}, False),
+                                ({"themes": [42]}, False), ({"updated_at": 10}, False),
+                                ({"ports": [1]}, False), ({"version_parent": 1}, False)):
+            db.execute("DELETE FROM games")
+            db.execute("INSERT INTO games VALUES(19,?)", (json.dumps({**old, **change}),))
+            self.assertEqual(newly_platformed(db, db, 19, data, 10, {"verify_cover"}), expected)
+        db.execute("UPDATE games SET facts=?", (json.dumps(old),))
+        self.assertFalse(newly_platformed(db, db, 19, data, 10, {"verify_membership"}))
+        db.execute("UPDATE field_time SET stamp=9 WHERE field='themes'")
+        self.assertFalse(newly_platformed(db, db, 19, data, 10, set()))
+
     def test_historical_cover_requires_exact_current_evidence(self):
         from core.mirror.admissions import admission_cover
         db = sqlite3.connect(":memory:")

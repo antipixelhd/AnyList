@@ -14,7 +14,7 @@ request reads a feed. The production database and its legacy copier have
 | igdb.media | steam | Bind a unique verified direct app only when both sides are free |
 | igdb.media | index | Atomically replace the private Backloggd lookup with the links table |
 | igdb.editions | editions | Resolve explicit remake, remaster and expanded edition parents locally |
-| igdb.admissions | admissions | Admit new native roots, playable DLC and expansions from eligible observations outside the original capture. Require a verified root cover or eligible local parent |
+| igdb.admissions | admissions | Admit new native roots, playable DLC and expansions from eligible observations, including verified platform additions to previously platformless roots. Require a verified root cover or eligible local parent |
 | igdb.bundles | bundles | Merge unambiguous store evidence on a member. Never assign the bundle's Steam identity to a member |
 | tmdb.films | films | Admit missing verified movies with local contributor, credit and character projection. Hold identity disputes and older local receipts for review |
 | tmdb.titles | tmdb | Fill blank, unsourced names or descriptions from verified unexpired details |
@@ -22,7 +22,10 @@ request reads a feed. The production database and its legacy copier have
 
 The admission exporter revisits retained observations independently of the
 legacy beta queue. It never removes a shared hold. Availability of a title in
-the original capture alone does not grant admission. A locally absent work
+the original capture alone does not grant admission. A captured root with no platforms,
+ports or release dates requires a newer complete observation with matching native ID,
+name and slug, current field clocks, explicit themes, eligible platforms and a verified
+cover. Membership disputes, versions and conflicting historical restrictions stay held. A locally absent work
 is outside the enrichment subscription. The identity cursor revisits new
 bindings. A suspended record cancels stale retries and preserves the local
 catalogue. A suspension is **not** evidence of removal by the provider.

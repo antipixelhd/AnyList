@@ -113,20 +113,38 @@ def admission_cover(inbox, gid, cover):
     return pic.get("image_id")
 
 
+def newly_platformed(games, inbox, gid, data, stamp, reasons):
+    """Only reopen an undated, platformless root after a complete newer observation."""
+    if (reasons - {"verify_cover"} or igdb_game_class(data) != "game"
+            or not data.get("platforms") or not positive(data.get("cover")) or not positive(stamp)):
+        return False
+    old = json.loads(games.execute("SELECT facts FROM games WHERE id=?", (gid,)).fetchone()[0])
+    if (old.get("id") != gid or igdb_game_class(old) != "game" or erotic_game(old)
+            or not positive(old.get("updated_at")) or stamp <= old["updated_at"]
+            or old.get("platforms") or old.get("release_dates")
+            or any(old.get(k) != data.get(k) for k in ("name", "slug"))
+            or any(row.get(k) for row in (old, data)
+                   for k in ("ports", "parent_game", "version_parent", "version_title", "versions"))):
+        return False
+    current = {key for key, in inbox.execute("""SELECT field FROM field_time
+        WHERE endpoint='games' AND native=? AND stamp=?""", (gid, stamp))}
+    return {"name", "slug", "game_type", "platforms", "themes", "cover"} | (FIELDS & data.keys()) <= current
+
+
 def candidates(games, inbox, emit):
-    # All eligible observations outside the original capture, including those
-    # already admitted on a different deployment. Never consume a global queue.
+    # Revisit shared observations independently on every deployment.
     baseline = {gid for gid, in games.execute("SELECT id FROM games")}
     for gid, raw, scope, revision, stamp in inbox.execute("""SELECT native,data,scope,revision,stamp
             FROM observation WHERE endpoint='games' AND NOT blocked AND checksum IS NOT NULL
             AND checksum<>'' AND scope<>'excluded' ORDER BY native"""):
-        if gid in baseline or pending(inbox, "games", gid):
+        if pending(inbox, "games", gid):
             continue
         data = json.loads(raw)
         if data.get("version_parent") or (igdb_game_class(data) == "game" and scope != "eligible"):
             continue
-        if any(reason not in ALLOW for reason, in inbox.execute(
-                "SELECT reason FROM unresolved WHERE endpoint='games' AND native=?", (gid,))):
+        reasons = {reason for reason, in inbox.execute(
+            "SELECT reason FROM unresolved WHERE endpoint='games' AND native=?", (gid,))}
+        if reasons - ALLOW or (gid in baseline and not newly_platformed(games, inbox, gid, data, stamp, reasons)):
             continue
         parent = data.get("parent_game")
         if parent:
