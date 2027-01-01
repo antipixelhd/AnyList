@@ -1197,7 +1197,10 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
             WatchEvent(user_id=self.owner.id, media_id=episode.id, completed=True,
                        watched_at=None, play_count=1),
         ])
-        await self.db.commit()
+        # The insert hook infers an undated completion from the UTC clock.
+        with patch("models.events.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 6, 15, tzinfo=timezone.utc)
+            await self.db.commit()
 
         result = (await self.client.get(f'/tracking/profile/{self.owner.username}/stats/summary')).json()
         self.assertEqual(result['current']['statuses']['completed'], 1)
@@ -1209,7 +1212,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['viewing']['estimated_watch_minutes'], 290)
         self.assertEqual(result['scores']['average'], 7.8)
         self.assertEqual([item['genre'] for item in result['genres']], ['Drama', 'Mystery'])
-        self.assertEqual([item['month'] for item in result['activity']], ['2025-05', '2026-01', datetime.now().strftime('%Y-%m')])
+        self.assertEqual([item['month'] for item in result['activity']], ['2025-05', '2026-01', '2026-06'])
         self.assertEqual(result['activity'][0]['movies'], 2)
         self.assertEqual(result['activity'][1]['episodes'], 1)
 
@@ -1218,7 +1221,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(year['viewing']['unique_titles'], 1)
         self.assertEqual(year['viewing']['estimated_watch_minutes'], 90)
         self.assertEqual(year['activity'], [{'month': '2026-01', 'movies': 0, 'episodes': 1},
-                                            {'month': datetime.now().strftime('%Y-%m'), 'movies': 0, 'episodes': 1}])
+                                            {'month': '2026-06', 'movies': 0, 'episodes': 1}])
 
     async def test_planning_excludes_existing_movie_and_episode_history_from_summary(self):
         self.movie.runtime = 100
