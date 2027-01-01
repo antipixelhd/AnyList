@@ -157,15 +157,17 @@ async def _database_maintenance(db: AsyncSession) -> tuple[dict[str, Any], dict[
     except Exception as error:
         return _job("database_maintenance", "PostgreSQL autovacuum and autoanalyze health", "Managed by PostgreSQL", status="unknown", category="database", details={"error": type(error).__name__}), {"status": "unknown", "tables": []}
     tables = []
+    worst = 0.0
     for row in rows:
         live = int(row["n_live_tup"] or 0)
         dead = int(row["n_dead_tup"] or 0)
         ratio = dead / max(1, live + dead)
+        if dead >= MIN_DEAD_TUPLES:
+            worst = max(worst, ratio)
         tables.append({"table": row["table_name"], "live_tuples": live, "dead_tuples": dead, "dead_ratio": round(ratio, 4), "last_autovacuum": _iso(row["last_autovacuum"]), "last_autoanalyze": _iso(row["last_autoanalyze"])})
-    worst = max((item["dead_ratio"] for item in tables
-                 if item["dead_tuples"] >= MIN_DEAD_TUPLES), default=0.0)
-    status = "critical" if worst >= 0.25 else "degraded" if worst >= 0.10 else "healthy"
-    details = {"tables": tables, "worst_dead_ratio": worst, "minimum_dead_tuples": MIN_DEAD_TUPLES}
+    # Compare before rounding so a near-threshold estimate cannot trigger an early alert.
+    status = "critical" if worst >= 0.25 else "degraded" if worst >= 0.15 else "healthy"
+    details = {"tables": tables, "worst_dead_ratio": round(worst, 4), "minimum_dead_tuples": MIN_DEAD_TUPLES}
     item = _job("database_maintenance", "PostgreSQL autovacuum and autoanalyze health", "Managed by PostgreSQL", status=status, category="database", details=details)
     return item, {"status": status, **details}
 
