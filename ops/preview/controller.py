@@ -28,7 +28,7 @@ OPERATIONS = {"status", "restart", "redeploy", "reset-db-from-beta", "recreate-p
 READ_SIDECAR_OPERATIONS = {"install-read-sidecar"}
 DEPENDENCIES = {"backend": ["backend/pyproject.toml", "backend/uv.lock"],
                 "frontend": ["frontend/package.json", "frontend/package-lock.json"]}
-BACKUP_KEEP = 2
+MIGRATION_DUMP = re.compile(r"beta-[0-9]{8}T[0-9]{6}Z-[a-z0-9_]{8}\.dump")
 
 
 class Refused(RuntimeError):
@@ -351,8 +351,8 @@ class Preview:
         # heads handles valid parallel heads and diamonds; no automatic merge/downgrade.
         self.app([self.home / ".venv/bin/python", "-m", "alembic", "upgrade", "heads"])
 
-    def snapshot(self, permanent=False):
-        folder = STATE / ("backups" if permanent else "snapshots")
+    def snapshot(self, migration=False):
+        folder = STATE / ("backups" if migration else "snapshots")
         folder.mkdir(mode=0o700, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix="beta-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-"),
                                     suffix=".dump", dir=folder)
@@ -363,13 +363,6 @@ class Preview:
                                 "--no-owner", "--no-acl", self.slots["beta"]["database"]],
                                stdout=stream, check=True)
             print(f"Beta snapshot: {path}", flush=True)
-            if permanent:
-                # Only completed, controller-owned snapshots in the private folder.
-                backups = sorted(folder.glob("beta-*.dump"),
-                                 key=lambda item: item.stat().st_mtime_ns, reverse=True)
-                for old in backups[BACKUP_KEEP:]:
-                    if old != path and old.is_file() and not old.is_symlink():
-                        old.unlink()
             return path
         except BaseException:
             path.unlink(missing_ok=True)
@@ -426,7 +419,7 @@ class Preview:
                 if not state["compatible"]:
                     raise Refused("Beta migration state incompatible; database preserved, no recovery attempted")
                 if changed_migrations or state["pending"]:
-                    self.snapshot(permanent=True)
+                    self.snapshot(migration=True)
                 self.migrate()
         else:
             state = self.migration_state()
@@ -438,6 +431,12 @@ class Preview:
         self.configure_services()
         self.restart()
         marker.write_text(sha + "\n")
+        if self.branch == "beta":
+            # The branch lock covers deployment, including retries where the
+            # migration already completed but the previous restart failed.
+            for path in (STATE / "backups").glob("beta-*.dump"):
+                if MIGRATION_DUMP.fullmatch(path.name) and not path.is_symlink() and path.is_file():
+                    path.unlink()
         print(f"DEPLOYED {self.branch} {sha}; forced={forced}; non-fast-forward={non_ff}", flush=True)
         return "deployed"
 
