@@ -1,6 +1,7 @@
 """Publish gallery and store evidence from the local IGDB capture plus ordered receipts."""
 
 import json
+import os
 import re
 import sqlite3
 from collections import defaultdict
@@ -16,7 +17,7 @@ IMAGE = re.compile(r"[A-Za-z0-9]{1,40}")
 APP = re.compile(r"[1-9][0-9]{0,19}")
 
 
-INDEX = Path('/run/anylist/igdb-links.sqlite3')
+INDEX = Path(os.environ.get('MIRROR_INDEX', '/run/anylist/igdb-links.sqlite3'))
 
 
 def local_links(natives):

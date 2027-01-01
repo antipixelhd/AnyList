@@ -25,7 +25,9 @@ def digest(path):
 
 
 def sync(path):
-    fd = os.open(path, os.O_RDONLY)
+    if os.name == "nt" and path.is_dir():
+        return  # Windows cannot open directories for fsync. VPS publishers use Linux.
+    fd = os.open(path, os.O_RDWR if os.name == "nt" else os.O_RDONLY)
     try:
         os.fsync(fd)
     finally:
@@ -79,13 +81,17 @@ def snapshot(root, scope, *, fresh=True):
 
 def publish(root: Path, scope, owner, source, project, *, force=False):
     """Single-host writer fence. Build under the lock, recheck before visibility."""
-    import fcntl
-
     if scope not in SCOPES or owner <= 0:
         raise ValueError("Invalid publisher scope")
     root.mkdir(exist_ok=True, parents=True)
     with (root / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         current = root / "current.json"
         previous = manifest(root, scope, fresh=False) if current.exists() else None
         fence = root / "owner"

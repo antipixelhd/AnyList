@@ -1,0 +1,180 @@
+"""One local transaction per bounded group. No remote database or provider reads."""
+from collections import Counter
+import json
+
+from sqlalchemy import func, select, text, tuple_
+from sqlalchemy.exc import IntegrityError
+
+from core import catalogue
+from core.igdb_publication import publication
+from core.mirror.contracts import STREAMS, decode
+from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I
+
+SIZE = 192
+
+
+def ensure_forward(state, meta):
+    if (meta["owner"] < state["owner"] or meta["generation"] < state["generation"]
+            or meta["high"] < state["high"] or
+            (meta["generation"] == state["generation"] and state["checksum"] != meta["sha256"])):
+        raise ValueError("Restored or forked snapshot")
+
+
+def gallery(work, fields):
+    attrs = dict(fields)
+    for k in ("artwork", "scene_artwork"):
+        attrs[k] = [f"https://images.igdb.com/igdb/image/upload/t_thumb/{image}.jpg"
+                    for image in fields[k]]
+    patch, _ = publication(work, attrs, set())
+    # publication may also derive a partial flag from surviving local artwork.
+    return {k: v for k, v in patch.items()
+            if "attributes." + k not in work.protected_fields
+            and work.field_sources.get("attributes." + k) in (None, "igdb")}
+
+
+async def project(db, stream, rows, apply):
+    records = {}
+    stats = Counter()
+    held = []
+    for key, seq, encoded in rows:
+        kind, native, body = decode(STREAMS[stream], key, encoded)
+        namespace = key.split(":")[0]
+        catalogue.validate_identity(namespace, native, kind)
+        if body["op"] == "suspend" or (stream == "steam" and not body["steam"]):
+            stats["suspended"] += 1
+            continue
+        records[namespace, native] = (key, seq, kind, body)
+    query = select(I.namespace, I.external_id, E).join(E, I.entity_id == E.id).where(
+        tuple_(I.namespace, I.external_id).in_(list(records))).order_by(E.id)
+    if apply:
+        query = query.with_for_update(of=E)
+    works = {(ns, native): work for ns, native, work in await db.execute(query)} if records else {}
+    apps, installed = {}, set()
+    if stream == "steam" and records:
+        candidates = [b["steam"] for _, _, _, b in records.values()]
+        ids = {w.id for w in works.values()}
+        for app, owner in await db.execute(select(I.external_id, I.entity_id).where(
+                I.namespace == "steam.app", (I.external_id.in_(candidates) | I.entity_id.in_(ids)))):
+            apps[app] = owner
+            installed.add(owner)
+    for (ns, native), (key, seq, kind, body) in records.items():
+        work = works.get((ns, native))
+        reason = None
+        if not work:
+            # This subscription enriches admitted works only. A second cursor
+            # revisits identities admitted after the initial inventory.
+            stats["outside_local_catalogue"] += 1
+            continue
+        if work.kind != kind:
+            reason = "wrong_kind"
+        elif str(work.attributes.get(ns.split(".")[0] + "_id") or native) != native:
+            reason = "alias"
+        elif work.attributes.get("source_active") is False or work.attributes.get("igdb_deleted"):
+            stats["inactive"] += 1
+            continue
+        elif stream == "steam":
+            app = catalogue.validate_identity("steam.app", body["steam"], "game")
+            _, allowed = publication(work, {}, {app})
+            if apps.get(app) == work.id:
+                stats["unchanged"] += 1
+            elif app in apps or work.id in installed:
+                reason = "conflicting_binding"
+            elif not allowed:
+                stats["protected"] += 1
+            else:
+                if apply:
+                    try:
+                        async with db.begin_nested():
+                            await catalogue.bind_identity(db, work.id, "steam.app", app, "igdb",
+                                {"cross_reference": {"namespace": ns, "external_id": native}})
+                    except (catalogue.IdentityConflict, IntegrityError) as exc:
+                        if isinstance(exc, IntegrityError) and exc.orig.sqlstate != "23505":
+                            raise
+                        reason = "conflicting_binding"
+                if not reason:
+                    installed.add(work.id)
+                    apps[app] = work.id
+                    stats["changed"] += 1
+        elif stream == "gallery":
+            patch = gallery(work, body["fields"])
+            if apply and patch:
+                work.attributes = {**work.attributes, **patch}
+                work.field_sources = {**work.field_sources, **{"attributes." + k: "igdb" for k in patch}}
+            stats["changed" if patch else "unchanged"] += 1
+        else:
+            # Screen caches have historically been partial. Fill missing fields
+            # only, never roll back a newer or reviewed title on either deployment.
+            patch = {k: v for k, v in body["fields"].items() if not getattr(work, k)
+                     and k not in work.protected_fields and not work.field_sources.get(k)}
+            if apply and patch:
+                catalogue.merge_fields(work, patch, stream)
+            stats["changed" if patch else "unchanged"] += 1
+        if reason:
+            stats[reason] += 1
+            held.append(dict(key=key, seq=seq, reason=reason,
+                             evidence=json.dumps(body if kind == "game" else {"observed": body["observed"]})))
+    if sum(stats.values()) != len(rows):
+        raise ValueError("Incomplete mirror accounting")
+    if apply and rows:
+        await db.flush()
+        await db.execute(text("""DELETE FROM mirror_holds WHERE stream=:stream
+            AND key=ANY(CAST(:keys AS text[])) AND NOT key=ANY(CAST(:held AS text[]))"""),
+            dict(stream=stream, keys=[r[0] for r in rows], held=[h["key"] for h in held]))
+        if held:
+            await db.execute(text("""INSERT INTO mirror_holds(stream,key,seq,reason,evidence)
+                VALUES(:stream,:key,:seq,:reason,CAST(:evidence AS jsonb))
+                ON CONFLICT(stream,key) DO UPDATE SET seq=excluded.seq, reason=excluded.reason,
+                evidence=excluded.evidence,retried=now()"""), [dict(stream=stream, **h) for h in held])
+    return stats
+
+
+def lookup(feed, keys):
+    if not keys:
+        return []
+    marks = ",".join("?" for _ in keys)
+    return feed.execute(f"SELECT key,seq,body FROM records WHERE key IN ({marks}) ORDER BY seq", keys).fetchall()
+
+
+async def batch(db, stream, meta, feed):
+    """Caller owns the transaction. Never advance on a failed or partial write."""
+    if STREAMS[stream] != meta["scope"]:
+        raise ValueError("Wrong subscription")
+    args = {"stream": stream}
+    await db.execute(text("SET LOCAL lock_timeout='1500ms'"))
+    await db.execute(text("SET LOCAL statement_timeout='15s'"))
+    await db.execute(text("INSERT INTO mirror_delivery(stream) VALUES(:stream) ON CONFLICT DO NOTHING"), args)
+    state = (await db.execute(text("SELECT * FROM mirror_delivery WHERE stream=:stream FOR UPDATE"), args)).mappings().one()
+    ensure_forward(state, meta)
+    cursor = state["cursor"]
+    local = state["identity_cursor"]
+    rows = feed.execute("SELECT key,seq,body FROM records WHERE seq>? ORDER BY seq LIMIT ?",
+                        (cursor, SIZE)).fetchall()
+    await catalogue.write_lock(db)
+    if not state["generation"]:
+        local = await db.scalar(select(func.max(I.id))) or 0
+    done = False
+    if rows:
+        cursor = rows[-1][1]
+    elif cursor != meta["high"]:
+        raise ValueError("Missing mirror records")
+    else:
+        provider = meta["scope"].split(".")[0]
+        namespaces = ["igdb.game"] if provider == "igdb" else [provider + ".movie", provider + ".series"]
+        identities = (await db.execute(select(I.id, I.namespace, I.external_id).where(
+            I.id > local, I.namespace.in_(namespaces)).order_by(I.id).limit(SIZE))).all()
+        if identities:
+            rows = lookup(feed, [ns + ":" + native for _, ns, native in identities])
+            local = identities[-1][0]
+        else:
+            keys = list(await db.scalars(text("""SELECT key FROM mirror_holds WHERE stream=:stream
+                AND retried < now()-interval '30 minutes' ORDER BY retried LIMIT 64"""), args))
+            rows = lookup(feed, keys)
+            done = True
+    stats = await project(db, stream, rows, True)
+    await db.execute(text("""UPDATE mirror_delivery SET owner=:owner, generation=:generation,
+        checksum=:checksum, cursor=:cursor, high=:high, identity_cursor=:local, checked=now(),
+        progressed=CASE WHEN cursor<>:cursor OR identity_cursor<>:local THEN now() ELSE progressed END,
+        stats=CASE WHEN :has_rows THEN CAST(:stats AS jsonb) ELSE stats END WHERE stream=:stream"""),
+        dict(stream=stream, owner=meta["owner"], generation=meta["generation"], checksum=meta["sha256"],
+             cursor=cursor, high=meta["high"], local=local, has_rows=bool(rows), stats=json.dumps(stats)))
+    return stats, done

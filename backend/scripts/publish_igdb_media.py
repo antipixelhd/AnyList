@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 import sqlite3
 import time
 from collections import Counter
@@ -179,7 +180,10 @@ async def run(state, capture, inbox, args):
             row = capture.execute(
                 "SELECT facts FROM games WHERE id=?", (gid,)
             ).fetchone()
-            inputs[str(gid)] = evidence.project(gid, json.loads(row[0]) if row else {})
+            attrs, apps = evidence.project(gid, json.loads(row[0]) if row else {})
+            delegated = os.getenv("MIRROR_STREAMS", "").split(",")
+            inputs[str(gid)] = ({} if "gallery" in delegated else attrs,
+                                set() if "steam" in delegated else apps)
         links = edition_links(capture, inbox, ids)
         bundle_links = local_bundle_links(capture, inbox, ids)
         for attempt in range(3):

@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from check_migrations import migration_heads
 from core import data_health
+from core.mirror.health import delivery_health
 from core.pipelines import build_pipeline_snapshot
 from core.config import settings
 from models.sync import SyncJob, SyncStatus
@@ -166,6 +167,8 @@ async def build_health_snapshot(db: AsyncSession, request: Any | None = None, *,
         checks.append(_check("runtime", "unknown", summary="Runtime diagnostics could not be read", details={"error": type(error).__name__}))
 
     checks.append(await _sync_jobs_check(db))
+    if mirror := await delivery_health(db):
+        checks.append(mirror)
     configured = bool((settings.steamgriddb_api_key or '').strip())
     checks.append(_check(
         "providers",

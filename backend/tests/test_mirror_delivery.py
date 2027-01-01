@@ -1,0 +1,165 @@
+"""Only synthetic provider facts, isolated databases and disposable schemas."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+import uuid
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from core.mirror.contracts import decode
+from core.mirror.consumer import batch, project
+from core.mirror.feed import artifact, manifest, publish, snapshot
+from migrations.versions import mt172_mirror_delivery
+from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I
+
+URL = os.getenv("STATISTICS_TEST_DATABASE_URL")
+SCOPE = "igdb.media"
+
+
+def fact(image="a", steam="101"):
+    return {"op": "project", "steam": steam, "fields": {"artwork": [image],
+            "scene_artwork": [], "igdb_artwork_state": "available", "artwork_policy_version": 7}}
+
+
+class Feed:
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def send(self, records, owner=1):
+        def generate(db, emit):
+            for native, body in records.items():
+                emit(f"igdb.game:{native}", body)
+        publish(self.root, SCOPE, owner, "test", generate, force=True)
+
+
+class ContractTests(Feed, unittest.TestCase):
+    def test_strict_scope_and_expiry(self):
+        for key, body in [("igdb.game:0", fact()), ("igdb.game:1", dict(fact(), entity_id=8)),
+                          ("igdb.game:2", fact("https://bad")), ("tmdb.movie:2", fact())]:
+            with self.assertRaises(ValueError):
+                decode(SCOPE, key, json.dumps(body))
+        with self.assertRaises(ValueError):
+            decode("tmdb.titles", "tmdb.movie:2", json.dumps(dict(
+                op="project", fields={"name": "Name"}, observed=1, expires=int(time.time()) - 1)))
+
+    def test_corruption_stale_publisher_and_crash(self):
+        self.send({1: fact()}, 2)
+        old = manifest(self.root, SCOPE)
+        with self.assertRaises(ValueError):
+            self.send({2: fact()}, 1)
+        with self.assertRaises(ZeroDivisionError):
+            publish(self.root, SCOPE, 2, "changed", lambda *_: 1 / 0)
+        self.assertEqual(manifest(self.root, SCOPE), old)
+        with self.assertRaises(ValueError):
+            manifest(self.root, "tvdb.titles")
+        path = self.root / "current.json"
+        path.write_text(json.dumps({**old, "contract": 2}))
+        with self.assertRaises(ValueError):
+            manifest(self.root, SCOPE)
+        path.write_text(json.dumps(old))
+        with artifact(self.root, old).open("r+b") as out:
+            out.write(b"BAD")
+        with self.assertRaises(ValueError), snapshot(self.root, SCOPE):
+            self.fail()
+
+    def test_compacted_inventory_and_recovery(self):
+        self.send({i: fact() for i in range(1, 11)})
+        self.send({i: fact() for i in range(2, 12)})
+        with snapshot(self.root, SCOPE) as (meta, db):
+            self.assertEqual(meta["high"], 12)
+            self.assertEqual(db.execute("SELECT count(*) FROM records WHERE seq>10").fetchone()[0], 2)
+            self.assertEqual(json.loads(db.execute("SELECT body FROM records WHERE key='igdb.game:1'").fetchone()[0]),
+                             {"op": "suspend"})
+        with self.assertRaises(ValueError):
+            self.send({1: fact()})
+
+
+@unittest.skipUnless(URL, "Requires disposable PostgreSQL")
+class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
+    async def deployment(self, url, target):
+        if not make_url(url).database.startswith("anylist_test"):
+            raise ValueError("Refusing non-test database")
+        schema = "mirror_" + uuid.uuid4().hex
+        engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
+        async def cleanup():
+            async with engine.begin() as conn:
+                await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+            await engine.dispose()
+        self.addAsyncCleanup(cleanup)
+        def migrate(conn):
+            E.__table__.create(conn)
+            I.__table__.create(conn)
+            with Operations.context(MigrationContext.configure(conn)):
+                mt172_mirror_delivery.upgrade()
+        async with engine.begin() as conn:
+            await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+            await conn.run_sync(migrate)
+            await conn.execute(text("CREATE TABLE private_data(id int, note text)"))
+            await conn.execute(text("INSERT INTO private_data VALUES(1,'private')"))
+        session = async_sessionmaker(engine)
+        async with session.begin() as db:
+            db.add_all([E(id=i, kind="movie" if i == 2 else "game", name=f"Local {i}",
+                          attributes={"game_class": "game", "artwork": ["curated"]},
+                          protected_fields=["attributes.artwork"]) for i in (1, 2, 3, 4)])
+            await db.flush()
+            for native, owner in ((1, target), (2, 2), (3, 4)):
+                db.add(I(entity_id=owner, namespace="igdb.game", external_id=str(native), source="igdb"))
+            db.add(I(entity_id=4, namespace="steam.app", external_id="103", source="reviewed"))
+        return session
+
+    async def test_independent_replay_conflicts_and_outage(self):
+        a = await self.deployment(URL, 1)
+        b = await self.deployment(os.getenv("MIRROR_SECOND_TEST_DATABASE_URL", URL), 3)
+        self.send({1: fact(), 2: fact(steam="102"), 3: fact(steam="104"), 5: fact(steam="105")})
+        with snapshot(self.root, SCOPE) as (meta, feed):
+            async with a.begin() as db:
+                rows = feed.execute("SELECT key,seq,body FROM records").fetchall()
+                result = await project(db, "steam", rows, False)
+                self.assertEqual(result, {"changed": 1, "wrong_kind": 1, "conflicting_binding": 1,
+                                          "outside_local_catalogue": 1})
+            with self.assertRaises(RuntimeError):
+                async with a.begin() as db:
+                    await batch(db, "steam", meta, feed)
+                    raise RuntimeError("interrupted commit")
+            async with a.begin() as db:
+                self.assertIsNone(await db.scalar(text("SELECT cursor FROM mirror_delivery")))
+                self.assertIsNone(await db.scalar(select(I.entity_id).where(I.external_id == "101")))
+            async with b.begin() as db:
+                await batch(db, "steam", meta, feed)
+            old = meta
+        for i in range(3):
+            self.send({1: fact(str(i)), 2: fact(steam="102"), 3: {"op": "suspend"}, 5: fact(steam="105")})
+            with snapshot(self.root, SCOPE) as (meta, feed), self.subTest(i=i):
+                async with b.begin() as db:
+                    await batch(db, "steam", meta, feed)
+        self.assertFalse(artifact(self.root, old).exists())
+        with snapshot(self.root, SCOPE) as (meta, feed):
+            for session, target in ((a, 1), (b, 3)):
+                for stream in ("gallery", "steam"):
+                    async with session.begin() as db:
+                        await batch(db, stream, meta, feed)
+                    async with session.begin() as db:
+                        self.assertEqual(await batch(db, stream, meta, feed), ({}, True))
+                async with session.begin() as db:
+                    self.assertEqual(await db.scalar(select(I.entity_id).where(I.external_id == "101")), target)
+                    self.assertIsNone(await db.scalar(select(I.entity_id).where(I.external_id == "104")))
+                    self.assertEqual(await db.scalar(text("SELECT count(*) FROM mirror_holds WHERE stream='steam'")), 1)
+                    self.assertEqual((await db.get(E, target)).attributes["artwork"], ["curated"])
+                    self.assertEqual(await db.scalar(text("SELECT note FROM private_data")), "private")
+                    db.add(I(entity_id=4 if target == 1 else 1, namespace="igdb.game", external_id="5", source="igdb"))
+                with self.assertRaises(ValueError):
+                    async with session.begin() as db:
+                        await batch(db, "steam", old, feed)
+                async with session.begin() as db:
+                    stats, done = await batch(db, "steam", meta, feed)
+                    self.assertFalse(done)
+                    self.assertEqual(stats, {"conflicting_binding": 1} if target == 1 else {"changed": 1})
