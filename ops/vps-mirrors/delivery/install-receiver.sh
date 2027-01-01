@@ -33,6 +33,7 @@ rollback() {
     fi
     systemctl daemon-reload
     systemctl restart anylist-igdb-inbox.service
+    runuser -u anylist-beta -- /usr/bin/python3 -Bs "$target/receiver/sidecars.py"
 }
 set_release "$target"
 trap rollback ERR
