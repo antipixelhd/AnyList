@@ -149,6 +149,40 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((sources["steam_app_id"], sources["parent_igdb_id"]), ("100", "51"))
                     self.assertIsNone(await db.scalar(select(I.id).where(I.entity_id == 1, I.namespace == "steam.app")))
 
+    async def test_verified_alias_never_replaces_primary_gallery(self):
+        session = await self.deployment(URL, 1)
+        async with session.begin() as db:
+            row = await db.get(E, 1)
+            row.attributes = {**row.attributes, "igdb_id": "51"}
+            db.add(I(entity_id=1, namespace="igdb.game", external_id="51", source="igdb"))
+        for parent, status in (("52", "alias"), ("51", "verified_version_alias")):
+            self.send({1: dict(fact(steam=None), version_parent=parent)})
+            with snapshot(self.root, SCOPE) as (meta, feed):
+                async with session.begin() as db:
+                    stats, _ = await batch(db, "gallery", meta, feed)
+                    self.assertEqual(stats, {status: 1})
+                    self.assertNotIn("scene_artwork", (await db.get(E, 1)).attributes)
+                    self.assertEqual(await db.scalar(text("select count(*) from mirror_holds")), int(parent == "52"))
+
+    async def test_missing_parent_needs_verified_native_and_slug(self):
+        session = await self.deployment(URL, 1)
+        body = dict(op="admit", observed=int(time.time()), revision=7, image=None,
+                    fields=dict(name="Child", slug="child", game_type=2, platforms=[6], themes=[], parent_game=1))
+        async with session.begin() as db:
+            await db.execute(text("ALTER SEQUENCE catalogue_entities_id_seq RESTART WITH 40"))
+            row = await db.get(E, 1)
+            row.attributes = {**row.attributes, "igdb_slug": "parent"}
+            ident = await db.scalar(select(I).where(I.entity_id == 1))
+            ident.evidence = {"cross_reference": {"namespace": "igdb.game", "external_id": "1"}}
+        for slug, outcome in (("wrong", "conflicting_parent"), ("parent", "changed")):
+            publish(self.root, "igdb.admissions", 1, slug,
+                    lambda db, emit: emit("igdb.game:70", dict(body, parent_slug=slug)))
+            with snapshot(self.root, "igdb.admissions") as (meta, feed):
+                async with session.begin() as db:
+                    stats, _ = await batch(db, "admissions", meta, feed)
+                    self.assertEqual(stats, {outcome: 1})
+                    self.assertEqual(await db.scalar(select(R.target_id)), 1 if slug == "parent" else None)
+
     async def test_native_admission_and_delayed_child_are_local_and_repeatable(self):
         session = await self.deployment(URL, 1)
         async with session.begin() as db:
@@ -253,6 +287,16 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
             async with session.begin() as db:
                 stats, _ = await batch(db, "editions", meta, feed)
                 self.assertEqual(stats, {"missing_parent": 1})
+        send(dict(record, parent_policy="dependency"))
+        with snapshot(self.root, "igdb.editions") as (meta, feed):
+            async with session.begin() as db:
+                stats, _ = await batch(db, "editions", meta, feed)
+                self.assertEqual(stats, {"outside_parent_scope": 1})
+                self.assertIsNone(await db.scalar(text("select key from mirror_holds")))
+        send(record)
+        with snapshot(self.root, "igdb.editions") as (meta, feed):
+            async with session.begin() as db:
+                await batch(db, "editions", meta, feed)
         send({"op": "suspend"})
         async with session.begin() as db:
             db.add(I(entity_id=3, namespace="igdb.game", external_id="7", source="igdb"))

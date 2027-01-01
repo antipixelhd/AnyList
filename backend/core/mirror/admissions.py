@@ -4,7 +4,7 @@ import re
 import time
 
 from core.game_content import erotic_game
-from core.game_types import igdb_game_class, mobile_only, playable_child
+from core.game_types import INDEPENDENT, igdb_game_class, mobile_only, playable_child
 
 TEXT = {"name": 500, "slug": 500, "summary": 32768}
 COUNTS = {"rating_count", "hypes"}
@@ -17,10 +17,38 @@ def positive(value):
     return type(value) is int and 0 < value < 10**18
 
 
+def parent_policy(games, inbox, native):
+    """Classify missing endpoints without granting admission or guessing identity."""
+    row = games.execute("SELECT facts FROM games WHERE id=?", (native,)).fetchone()
+    raw = json.loads(row[0]) if row else {}
+    obs = inbox.execute("SELECT blocked,scope,data FROM observation WHERE endpoint='games' AND native=?",
+                        (native,)).fetchone()
+    if obs:
+        if obs[0]:
+            return "unverified"
+        raw.update(json.loads(obs[2]))
+    if not raw or raw.get("id", native) != native:
+        return "unverified"
+    platforms = [p if isinstance(p, dict) else {"id": p} for p in raw.get("platforms") or []]
+    kind = igdb_game_class(raw)
+    if erotic_game(raw) or mobile_only({**raw, "platforms": platforms}):
+        return "excluded"
+    if kind == "unknown":
+        return "unverified"
+    if kind not in INDEPENDENT - {"port", "bundle"} or raw.get("version_parent"):
+        return "dependency"
+    if not platforms:
+        return "unverified"
+    return "eligible"
+
+
 def valid(native, body):
-    if (set(body) != {"op", "revision", "observed", "fields", "image"} or body["op"] != "admit"
+    if (set(body) - {"parent_slug"} != {"op", "revision", "observed", "fields", "image"} or body["op"] != "admit"
             or not positive(body["revision"]) or not positive(body["observed"])
             or body["observed"] > time.time() + 60):
+        return False
+    if "parent_slug" in body and (not isinstance(body["parent_slug"], str)
+                                  or not re.fullmatch(r"[a-z0-9-]{1,500}", body["parent_slug"])):
         return False
     data = body["fields"]
     if (not isinstance(data, dict) or set(data) - FIELDS
@@ -46,7 +74,7 @@ def valid(native, body):
         return False
     kind = igdb_game_class(data)
     if kind == "game":
-        return bool(image) and "parent_game" not in data
+        return bool(image) and "parent_game" not in data and "parent_slug" not in body
     parent = data.get("parent_game")
     return (positive(parent) and str(parent) != native
             and playable_child({"game_class": kind, "platforms": platforms}, data["name"]))
@@ -76,6 +104,7 @@ def candidates(games, inbox, emit):
         if parent:
             row = inbox.execute("SELECT blocked,scope,data FROM observation WHERE endpoint='games' AND native=?",
                                 (parent,)).fetchone()
+            row_parent = row
             if pending(inbox, "games", parent) or (row and (row[0] or row[1] != "eligible"
                                                            or igdb_game_class(json.loads(row[2])) != "game")):
                 continue
@@ -91,5 +120,9 @@ def candidates(games, inbox, emit):
                     image = pic.get("image_id")
         fields = {k: v for k, v in data.items() if k in FIELDS}
         body = dict(op="admit", revision=revision, observed=stamp, fields=fields, image=image)
+        if parent and row_parent:
+            slug = json.loads(row_parent[2]).get("slug")
+            if isinstance(slug, str) and re.fullmatch(r"[a-z0-9-]{1,500}", slug):
+                body["parent_slug"] = slug
         if valid(str(gid), body):
             emit(f"igdb.game:{gid}", body)

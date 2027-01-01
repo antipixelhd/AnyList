@@ -10,7 +10,7 @@ from core.igdb_bundles import local_bundle_evidence
 from core.igdb_editions import edition_links
 from core.game_types import EDITION_FIELDS, igdb_game_class
 from core.igdb_publication import Evidence, index_capture
-from core.mirror.admissions import candidates
+from core.mirror.admissions import candidates, parent_policy
 from core.mirror.feed import SCOPES, publish
 from scripts.publish_igdb_links import build, readonly
 
@@ -58,7 +58,8 @@ def igdb(out, emit, capture, inbox, cache):
             if gid in pending:
                 continue
             row = games.execute("SELECT facts FROM games WHERE id=?", (gid,)).fetchone()
-            attrs, apps = evidence.project(gid, json.loads(row[0]) if row else {})
+            raw = json.loads(row[0]) if row else {}
+            attrs, apps = evidence.project(gid, raw)
             if not attrs:
                 continue
             # Wire format carries image identifiers, never arbitrary URLs or raw responses.
@@ -67,8 +68,14 @@ def igdb(out, emit, capture, inbox, cache):
             fields["igdb_artwork_state"] = attrs["igdb_artwork_state"]
             fields["artwork_policy_version"] = attrs["artwork_policy_version"]
             app = out.execute("SELECT app FROM apps WHERE id=?", (gid,)).fetchone()
-            emit(f"igdb.game:{gid}", {"op": "project", "fields": fields,
-                 "steam": app[0] if app and apps == {app[0]} else None})
+            body = {"op": "project", "fields": fields, "steam": app[0] if app and apps == {app[0]} else None}
+            parent = raw.get("version_parent")
+            if type(parent) is int and parent > 0 and parent != gid and not body["steam"]:
+                observation = receipts.execute(
+                    "SELECT data FROM observation WHERE endpoint='games' AND native=?", (gid,)).fetchone()
+                if not observation or json.loads(observation[0]).get("version_parent", parent) == parent:
+                    body["version_parent"] = str(parent)
+            emit(f"igdb.game:{gid}", body)
 
 
 def editions(out, emit, capture, inbox):
@@ -105,7 +112,8 @@ def editions(out, emit, capture, inbox):
         for child, matches in sorted(links.items()):
             if len(matches) == 1:
                 ((parent, kind), dates), = matches.items()
-                emit("igdb.game:" + child, dict(op="project", parent=parent, edition=kind, dates=dates))
+                emit("igdb.game:" + child, dict(op="project", parent=parent, edition=kind, dates=dates,
+                     parent_policy=parent_policy(games, receipts, int(parent))))
 
 
 def bundles(games, inbox, emit):

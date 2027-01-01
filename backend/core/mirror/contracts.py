@@ -38,8 +38,9 @@ def decode(scope, key, encoded):
             raise ValueError("Invalid game admission")
         return kind, native, body
     if scope == "igdb.editions":
-        if (set(body) != {"op", "parent", "edition", "dates"} or body["op"] != "project"
+        if (set(body) - {"parent_policy"} != {"op", "parent", "edition", "dates"} or body["op"] != "project"
                 or not re.fullmatch("[1-9][0-9]{0,17}", body["parent"]) or body["parent"] == native
+                or body.get("parent_policy", "unverified") not in {"eligible", "excluded", "dependency", "unverified"}
                 or body["edition"] not in EDITION_FIELDS.values() or not isinstance(body["dates"], dict)
                 or set(body["dates"]) - {"original_day", "edition_day"}
                 or any(date.fromisoformat(v).isoformat() != v for v in body["dates"].values())):
@@ -49,7 +50,9 @@ def decode(scope, key, encoded):
     if body["op"] != "project" or not isinstance(fields, dict) or not fields:
         raise ValueError("Invalid projection")
     if provider == "igdb":
-        if (set(body) != {"op", "fields", "steam"} or
+        if (set(body) - {"version_parent"} != {"op", "fields", "steam"} or
+                ("version_parent" in body and (not re.fullmatch("[1-9][0-9]{0,17}", body["version_parent"])
+                                               or body["version_parent"] == native or body["steam"] is not None)) or
                 set(fields) != {"artwork", "scene_artwork", "artwork_policy_version", "igdb_artwork_state"}
                 or fields["artwork_policy_version"] != GAME_ARTWORK_VERSION
                 or fields["igdb_artwork_state"] not in ("available", "empty", "partial")

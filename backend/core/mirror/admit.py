@@ -6,7 +6,26 @@ from core import catalogue
 from core.catalogue_normalize import normalize_igdb
 from core.game_content import erotic_game
 from core.game_types import igdb_game_class, mobile_only
-from models.catalogue import CatalogueRelationship as R, MetadataSnapshot as S
+from models.catalogue import CatalogueIdentity as I, CatalogueRelationship as R, MetadataSnapshot as S
+
+
+async def parent_matches(db, target, parent, body):
+    # Older catalogue rows can have a native binding but no duplicated igdb_id.
+    # Require a single provider-authored native, its self-reference and matching
+    # observed slug. Never infer a parent from a title or a slug alone.
+    native = target.attributes.get("igdb_id")
+    if native is not None:
+        return str(native) == str(parent)
+    slug = body.get("parent_slug")
+    if not slug or slug != target.attributes.get("igdb_slug"):
+        return False
+    bindings = list(await db.scalars(select(I).where(I.entity_id == target.id, I.namespace == "igdb.game")))
+    if len(bindings) != 1:
+        return False
+    binding = bindings[0]
+    ref = (binding.evidence or {}).get("cross_reference") or {}
+    return (binding.source == "igdb" and binding.external_id == str(parent)
+            and ref.get("namespace") == "igdb.game" and str(ref.get("external_id")) == str(parent))
 
 
 async def admit(db, native, body, works, apply):
@@ -18,7 +37,7 @@ async def admit(db, native, body, works, apply):
         if not target:
             return "missing_parent"
         attrs = target.attributes
-        if (target.kind != "game" or str(attrs.get("igdb_id")) != str(parent)
+        if (target.kind != "game" or not await parent_matches(db, target, parent, body)
                 or attrs.get("game_class") != "game" or attrs.get("source_active") is False
                 or any(attrs.get(k) for k in ("igdb_deleted", "is_erotic", "adult", "version_parent"))
                 or erotic_game(attrs) or mobile_only(attrs)

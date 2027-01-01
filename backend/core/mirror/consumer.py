@@ -48,6 +48,9 @@ async def project(db, stream, rows, apply):
             continue
         records[namespace, native] = (key, seq, kind, body)
     required = set(records)
+    if stream == "gallery":
+        required.update(("igdb.game", b["version_parent"]) for _, _, _, b in records.values()
+                        if "version_parent" in b)
     if stream == "editions":
         required.update(("igdb.game", b["parent"]) for _, _, _, b in records.values())
     if stream == "admissions":
@@ -90,7 +93,12 @@ async def project(db, stream, rows, apply):
         elif work.kind != kind:
             reason = "wrong_kind"
         elif str(work.attributes.get(ns.split(".")[0] + "_id") or native) != native:
-            reason = "alias"
+            parent = body.get("version_parent")
+            if (stream == "gallery" and parent and parent == str(work.attributes.get("igdb_id"))
+                    and works.get((ns, parent)) is work):
+                stats["verified_version_alias"] += 1
+            else:
+                reason = "alias"
         elif work.attributes.get("source_active") is False or work.attributes.get("igdb_deleted"):
             stats["inactive"] += 1
             continue
@@ -119,7 +127,9 @@ async def project(db, stream, rows, apply):
             attrs = work.attributes
             proof = attrs.get("igdb_parent_game") or (attrs.get("igdb_edition_sources") or {}).get("parent_igdb_id")
             existing = parents.get(work.id, set())
-            if not target:
+            if not target and body.get("parent_policy") in {"excluded", "dependency"}:
+                stats["outside_parent_scope"] += 1
+            elif not target:
                 reason = "missing_parent"
             elif (target.kind != "game" or target.id == work.id
                   or str(target.attributes.get("igdb_id") or body["parent"]) != body["parent"]
