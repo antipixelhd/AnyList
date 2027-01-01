@@ -8,7 +8,10 @@ old=1b0a07a2af094f5b00a71be8c41ef56a2ffcf625eaf336361b864b782f495b7f
 if cmp -s "$src" "$target"; then exit 0; fi
 if ! echo "$old  $target" | sha256sum --status -c -; then
     old=ec699d8745629066b4f548dbef47b9368dbd6d9a9731626e5318f3f8f73f75a4
-    echo "$old  $target" | sha256sum --quiet -c -
+    if ! echo "$old  $target" | sha256sum --status -c -; then
+        old=c9fc8b2dab4017b158c4c66c86187320264260bbdaaaaf1aca45e70a2d07c1d4
+        echo "$old  $target" | sha256sum --quiet -c -
+    fi
 fi
 systemctl stop anylist-igdb-impact.timer
 trap 'systemctl start anylist-igdb-impact.timer' EXIT

@@ -1,6 +1,6 @@
 # Independent delivery of mirror updates
 
-Status on 2027-01-01. Beta runs eight subscriptions from six private
+Status on 2027-01-01. Beta runs nine subscriptions from seven private
 snapshots. The [operator runbook](../../ops/vps-mirrors/delivery/README.md)
 defines the implemented scope, installation, verification and rollback.
 The full production cutover remains gated. The design below describes the
@@ -35,10 +35,30 @@ target, including requirements beyond the installed scopes.
   26 aliases and three Steam bindings). The earlier impact worker separately
   reported 12 identity and 79 parent holds. These are counts of decisions,
   not distinct games. Keep both review queues and their underlying evidence.
-- The old beta impact job and some other full-catalogue workflows remain
-  separate. The feed ownership generation fences the single-host publisher.
-  It does not hand over every provider poller. Production has no subscription
-  installed by this rollout.
+- The next review verified all three disputed admission parents and all
+  26 gallery aliases. Another 150 missing edition parents were outside the
+  supported scope. The remaining 35 decisions were 28 missing parents, four
+  edition disagreements and three Steam bindings. Recheck these counts after
+  gap replay. The impact worker separately archived 91 decisions. Beta reads
+  shared evidence through a read-only mount and owns a private receipt ledger.
+- The 89,230-film subscription preserved every existing beta movie. Generation
+  one matched 27,585 projection receipts and deferred to 61,645 newer local
+  observations. An isolated read-only main inventory found 82,543 existing
+  movies, 6,668 candidate new movies with 224,541 normalized credits, and 19
+  occupied IMDb identities. This is a preflight, not a production write test.
+- The independent comparison found 89,933 beta-only keys and 4,480 main-only
+  keys. Of the shared keys, 4,235 used different local IDs. Some owners map
+  to multiple owners on the other side (612 on beta and 3,004 on main).
+  Never merge them automatically. The candidate movie graphs account for
+  70,390 of 71,624 missing TMDB people and 3,090 of 3,151 missing companies.
+  The January 1 game comparison found 508 root candidates and 61 children
+  with existing main parents. Three game keys lacked admission evidence.
+  Only 75 of 280 absent Steam bindings had matching direct evidence in that
+  generation. Refresh the inventories after gap replay.
+- With operator authorization the production copier timer was stopped and
+  disabled on January 1. Its December 22 checkpoint was preserved. No new
+  production subscription was enabled. The feed generation fences the
+  single-host publisher. Provider acquisition still needs independent review.
 
 ## What broke
 

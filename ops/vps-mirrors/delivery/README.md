@@ -133,7 +133,9 @@ import completion before declaring a handover successful.
   a generation change is normal on an idle source. Confirm webhook revisions
   actually advance over time. The five-minute audit reports only queue counts
   and ages. A restored clock or a queue stalled for 30 minutes is critical.
-  Six hours without revision progress is a warning. A hold is distinct from
+  Six hours without a real webhook arrival is a warning. A recovery revision
+  does not count as a webhook. Three statement timeouts on one unresolved
+  impact epoch trigger the audit even if other records keep advancing. A hold is distinct from
   queued work, and both sets of holds can refer to the same underlying game.
 * The audit compares the tracked delivery units, beta config and drop-ins,
   gateway helper, TVmaze guard, aggregate slice, installed code checksums,
@@ -145,7 +147,7 @@ import completion before declaring a handover successful.
   minutes after completion. Two content-addressed snapshots per feed are
   retained after publication, with a 1 GiB limit per snapshot. Allow room
   for a build, indexes and SQLite journals too. Original evidence has its
-  own retention rules. The delivery directory used about 712 MiB on Jan 1.
+  own retention rules. The delivery directory used about 1.1 GiB on Jan 1 including the first movie generation.
 * Check `mirror_delivery` for stream, generation, cursor, high, checked and
   progressed. Group `mirror_holds` by stream and reason. Keep evidence private.
   Correct verified local bindings through catalogue review. A bounded retry
@@ -169,6 +171,39 @@ import completion before declaring a handover successful.
   report the intentional shutdown. Check replay progress and leave the
   last usable index in place. Stopping writers cannot undo committed data.
   Repair affected fields only from verified evidence or a recovery backup.
+
+## Gap recovery and comparison
+
+The three `gap_*.py` programs are single-incident tools for the UTC interval
+between receipts 324194 and 324195. Do not schedule them. Only run with
+authorization for this interval and a verified inbox and baseline. Keep the
+private recovery directory, database, review records and logs on the host.
+
+1. Run `gap_capture.py` as a transient beta maintenance job using the
+   provider budget and the health worker's maintenance environment. Use a
+   0700 state directory named `anylist-gap-324195`, a 0077 umask and the
+   receiver and backend Python paths. Each completed page commits separately.
+2. After acquisition stops, run `gap_dependencies.py` once without network
+   access and with the installed overlay on the Python path. This selects
+   missing references from changed games against the immutable reverse index
+   and live observations. Resume capture to retrieve those exact references.
+   Compare checked and returned IDs. Absent IDs are not removal instructions.
+3. After capture stops, use `gap_replay.py` without network, provider keys or
+   app DB credentials. Use the independent receiver, overlay and its core
+   package. Inspect the dry run first. The printed counters are cumulative.
+   Only `--apply` needs inbox write access. It rechecks each key in the write
+   transaction, records provenance in `gap_recovery`, and uses the ordinary
+   overlay lock and durable source queue. A crash leaves pending work for
+   the regular worker. Check blocked observations, pending work, impact lag,
+   timeouts, admission holds and subscription lag separately. Retain the
+   recovery evidence with the mirror. Never infer missed deletions from a
+   current-state response or a missing callback.
+4. For film comparison, pipe `film_inventory.py` directly to
+   `film_coverage.py` with pipefail, a private temporary directory and a
+   bounded transient unit. Only the exporter needs local database access.
+   Run the consumer as the unprivileged beta user with the backend Python
+   path and offline dummy database settings. Never persist or print the
+   intermediate key stream. An incomplete export fails the comparison.
 
 ## Production gate
 

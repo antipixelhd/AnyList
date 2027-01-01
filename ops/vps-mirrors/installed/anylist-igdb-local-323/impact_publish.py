@@ -66,14 +66,20 @@ def snapshot_local(c,gid):
     if waiting(c,'games',gid):
         return ('waiting',epoch,0,None)
     obs=c.execute("select revision,stamp,checksum,blocked,scope,data from observation where endpoint='games' and native=?",(gid,)).fetchone()
-    base=c.execute('select facts from baseline.games where id=?',(gid,)).fetchone()
-    old=json.loads(base[0]) if base else {}
     if not obs:
-        cover_id=(old.get('cover') or {}).get('id') if isinstance(old.get('cover'),dict) else old.get('cover')
+        # Only unobserved games need a baseline lookup. The private worker
+        # materializes the immutable reverse index once, including all covers.
+        if c.execute("SELECT 1 FROM sqlite_temp_master WHERE name='impact_covers'").fetchone():
+            covers=c.execute("SELECT cover FROM temp.impact_covers WHERE game=?",(gid,)).fetchall()
+            cover_id=covers[0][0] if len(covers)==1 else None
+        else:
+            base=c.execute('select facts from baseline.games where id=?',(gid,)).fetchone()
+            old=json.loads(base[0]) if base else {}
+            cover_id=(old.get('cover') or {}).get('id') if isinstance(old.get('cover'),dict) else old.get('cover')
         cover_url,cover_stamp=verified_cover(c,gid,cover_id)
         if not cover_url:
             return ('noop',epoch,0,None)
-        return ('cover_only',epoch,0,dict(cover_url=cover_url,cover_stamp=cover_stamp,old=old))
+        return ('cover_only',epoch,0,dict(cover_url=cover_url,cover_stamp=cover_stamp))
     rev,stamp,checksum,blocked,scope,raw_data=obs
     data=json.loads(raw_data)
     reasons={r[0] for r in c.execute("select reason from unresolved where endpoint='games' and native=?",(gid,))}
@@ -83,7 +89,7 @@ def snapshot_local(c,gid):
     cover_url,cover_stamp=verified_cover(c,gid,data.get('cover'))
     return ('ready',epoch,rev,dict(
         stamp=int(stamp or 0),checksum=checksum,blocked=bool(blocked),scope=scope,
-        data=data,old=old,reasons=sorted(reasons),blocking=sorted(blocking),clocks=clocks,former=former,
+        data=data,reasons=sorted(reasons),blocking=sorted(blocking),clocks=clocks,former=former,
         cover_url=cover_url,cover_stamp=cover_stamp,
     ))
 
@@ -516,7 +522,10 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
     pg_checked=0
     timed_out=[]
     deadline=time.monotonic()+105
-    for gid,epoch in rows:
+    for index,(gid,epoch) in enumerate(rows):
+        if pg_checked>=pg_limit:
+            stats['deferred']+=len(rows)-index
+            break
         if time.monotonic() >= deadline:
             stats['budget_exhausted']+=1
             break
@@ -533,9 +542,6 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
         if kind=='noop':
             stats['noop']+=1
             settled.append((gid,obs_epoch,0))
-            continue
-        if pg_checked>=pg_limit:
-            stats['deferred']+=1
             continue
         pg_checked+=1
         try:

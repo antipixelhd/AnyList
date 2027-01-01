@@ -44,6 +44,16 @@ def verify(db, database):
     return epoch
 
 
+def index_covers(db):
+    from edges import TYPES
+
+    db.execute("PRAGMA temp_store=MEMORY")
+    db.execute("CREATE TEMP TABLE impact_covers(game INTEGER PRIMARY KEY,cover INTEGER)")
+    # The baseline has at most one cover per game. Fail closed on ambiguity.
+    with db:
+        db.execute("INSERT INTO impact_covers SELECT g,k FROM rev.edge WHERE t=?", (TYPES.index("covers"),))
+
+
 async def deliver(db, args):
     from db import AsyncSessionLocal, engine
     from edges import INDEX, MIRROR, signature
@@ -58,7 +68,8 @@ async def deliver(db, args):
         async with engine.connect() as conn:
             if await conn.scalar(text("select current_database()")) != args.database:
                 raise ValueError("Unexpected deployment database")
-        stats = await process_batch(AsyncSessionLocal, engine, db, limit=4096, pg_limit=256,
+        index_covers(db)
+        stats = await process_batch(AsyncSessionLocal, engine, db, limit=4096, pg_limit=768,
                                     write=args.apply, review=args.review)
         print(json.dumps(dict(stats)))
     finally:

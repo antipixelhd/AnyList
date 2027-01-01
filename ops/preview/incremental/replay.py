@@ -77,6 +77,34 @@ class InboxLifetime(unittest.IsolatedAsyncioTestCase):
             db.execute("INSERT INTO observation VALUES('games',19,'{}',0,'new',0,324202)")
             self.assertEqual(gap_replay.decide(db,"games",19,row),"newer_or_blocked")
 
+    async def test_cover_index_matches_fallback_and_rechecks_live_block(self):
+        import runpy
+        sub = runpy.run_path(str(workers.parent / "delivery/impact_subscriber.py"))
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""
+                ATTACH ':memory:' AS rev;
+                ATTACH ':memory:' AS baseline;
+                CREATE TABLE baseline.games(id,facts);
+                CREATE TABLE rev.edge(t,k,g);
+                CREATE TABLE impact(game,epoch);
+                CREATE TABLE work(endpoint,native);
+                CREATE TABLE source_change(endpoint,native);
+                CREATE TABLE observation(endpoint,native,revision,stamp,checksum,blocked,scope,data);
+                CREATE TABLE unresolved(endpoint,native);
+                INSERT INTO impact VALUES(1,3);
+                INSERT INTO baseline.games VALUES(1,'{"cover":{"id":17}}');
+                INSERT INTO observation VALUES('covers',17,2,100,'c',0,'dependency','{"game":1,"image_id":"abc"}');
+            """)
+            db.execute("INSERT INTO rev.edge VALUES(?,17,1)",(edges.TYPES.index("covers"),))
+            db.commit()
+            expected = impact_publish.snapshot_local(db,1)
+            self.assertEqual(expected[0],"cover_only")
+            sub["index_covers"](db)
+            db.execute("DETACH baseline")
+            self.assertEqual(impact_publish.snapshot_local(db,1), expected)
+            db.execute("UPDATE observation SET blocked=1")
+            self.assertEqual(impact_publish.snapshot_local(db,1)[0],"noop")
+
     async def test_timeout_keeps_only_the_failed_epoch_pending(self):
         from unittest.mock import AsyncMock, patch
         from sqlalchemy.exc import DBAPIError
