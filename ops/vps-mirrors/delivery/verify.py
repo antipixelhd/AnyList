@@ -9,8 +9,8 @@ from pathlib import Path
 BASE = Path("/opt/anylist-delivery")
 RECEIVER = Path("/opt/anylist-receipts")
 SYSTEM = Path("/etc/systemd/system")
-SOURCES = ("igdb.bundles", "igdb.admissions", "igdb.media", "igdb.editions", "tmdb.titles", "tvdb.titles")
-STREAMS = ("bundles", "admissions", "gallery", "steam", "editions", "index", "tmdb", "tvdb")
+SOURCES = ("tmdb.films", "igdb.bundles", "igdb.admissions", "igdb.media", "igdb.editions", "tmdb.titles", "tvdb.titles")
+STREAMS = ("films", "bundles", "admissions", "gallery", "steam", "editions", "index", "tmdb", "tvdb")
 
 
 def check():

@@ -39,6 +39,49 @@ sys.path.pop(0)
 
 
 class InboxLifetime(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_parent_and_alias_do_not_authorize_moves(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        child = SimpleNamespace(id=1)
+        parent = SimpleNamespace(id=2, kind="game", attributes={"igdb_id": "74", "game_class": "remake"})
+        edge = SimpleNamespace(target_id=2, relation="dlc", attributes={"source_active": True})
+        self.assertTrue(impact_publish.same_parent(parent, 74, child, "dlc", [edge]))
+        self.assertFalse(impact_publish.same_parent(parent, 75, child, "dlc", [edge]))
+        self.assertFalse(impact_publish.same_parent(parent, 74, child, "dlc", [edge, edge]))
+        edge.attributes["source_active"] = False
+        self.assertFalse(impact_publish.same_parent(parent, 74, child, "dlc", [edge]))
+        alias = SimpleNamespace(source="igdb", evidence={"cross_reference": {
+            "namespace": "igdb.game", "external_id": "74"}})
+        info = {"data": {"version_parent": 74}}
+        primary = SimpleNamespace(entity_id=2)
+        with patch.object(impact_publish.catalogue, "resolve_identity", AsyncMock(return_value=primary)):
+            self.assertTrue(await impact_publish.verified_alias(None, parent, alias, info))
+            primary.entity_id = 1
+            self.assertFalse(await impact_publish.verified_alias(None, parent, alias, info))
+
+    async def test_review_preserves_history_and_never_acks_a_newer_epoch(self):
+        from unittest.mock import AsyncMock, patch
+
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""
+                CREATE TABLE impact(game PRIMARY KEY,epoch,first_at);
+                CREATE TABLE impact_receipt(game PRIMARY KEY,epoch,obs_rev,checked);
+                CREATE TABLE observation(endpoint,native,revision);
+                CREATE TABLE impact_hold(game PRIMARY KEY,epoch,reason,checked);
+                INSERT INTO impact VALUES(1,2,1),(2,5,1);
+                INSERT INTO impact_receipt VALUES(1,2,4,0),(2,4,3,0);
+                INSERT INTO observation VALUES('games',1,4),('games',2,3);
+                INSERT INTO impact_hold VALUES(1,2,'identity_review',0),(2,4,'parent_review',0);
+            """)
+            with (patch.object(impact_publish, "snapshot_local", return_value=("ready", 2, 4, {"scope":"eligible"})),
+                  patch.object(impact_publish, "apply_one", AsyncMock(return_value=("version_alias", set(), set())))):
+                stats = await impact_publish.process_batch(None, None, db, review=True)
+                self.assertEqual(stats["version_alias"], 1)
+                self.assertEqual(db.execute("SELECT game,epoch FROM impact_hold").fetchall(), [(2,4)])
+                self.assertEqual(db.execute("SELECT game,epoch FROM impact_review_history").fetchall(), [(1,2)])
+                self.assertEqual(db.execute("SELECT epoch FROM impact_receipt WHERE game=2").fetchone(), (4,))
+
     async def test_wal_survives_last_transient_writer(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp).resolve() / 'receipts.db'

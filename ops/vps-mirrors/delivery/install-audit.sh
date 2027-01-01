@@ -12,6 +12,7 @@ from pathlib import Path
 units=Path('/etc/systemd/system')
 files={units/p.name:p for pattern in ('*.timer','*.service') for p in Path.cwd().glob(pattern)}
 files.update({
+    Path('/opt/anylist-igdb-local-323/impact_publish.py'):Path('../installed/anylist-igdb-local-323/impact_publish.py'),
     Path('/opt/anylist-delivery/receipts.py'):Path('receipts.py'),
     units/'anylist-mirrors.slice':Path('../systemd/anylist-mirrors.slice'),
     units/'anylist-igdb-media.service.d/delivery.conf':Path('delivery.conf'),

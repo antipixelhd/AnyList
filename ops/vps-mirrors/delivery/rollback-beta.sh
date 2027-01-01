@@ -3,8 +3,8 @@
 set -euo pipefail
 exec 9>/run/anylist-delivery-beta.lock
 flock -n 9
-systemctl disable --now anylist-import-beta@{gallery,steam,index,tmdb,tvdb,editions,admissions,bundles}.timer
-systemctl stop anylist-import-beta@{gallery,steam,index,tmdb,tvdb,editions,admissions,bundles}.service
+systemctl disable --now anylist-import-beta@{gallery,steam,index,tmdb,tvdb,editions,admissions,bundles,films}.timer
+systemctl stop anylist-import-beta@{gallery,steam,index,tmdb,tvdb,editions,admissions,bundles,films}.service
 systemctl stop anylist-igdb-media.timer
 trap 'systemctl start anylist-igdb-media.timer' EXIT
 while [[ $(systemctl show -p ActiveState --value anylist-igdb-media.service) =~ ^(active|activating|deactivating)$ ]]; do sleep 1; done

@@ -97,6 +97,30 @@ def iso_release_date(ts):
         return None
 
 
+def same_parent(parent, parent_gid, child, kind, edges):
+    """Only acknowledge a non-root when the exact, sole active edge already exists."""
+    active = [(rel.target_id, rel.relation) for rel in edges
+              if (rel.attributes or {}).get("source_active") is not False]
+    return (parent is not None and parent.kind == "game" and parent.id != child.id
+            and str(parent.attributes.get("igdb_id")) == str(parent_gid)
+            and not parent.attributes.get("igdb_deleted") and parent.attributes.get("source_active") is not False
+            and not parent.attributes.get("is_erotic") and not erotic_game(parent.attributes)
+            and not mobile_only(parent.attributes) and active == [(parent.id, kind)])
+
+
+async def verified_alias(db, entity, ident, info):
+    if not info or info.get("blocked") or info.get("blocking"):
+        return False
+    parent = (info.get("data") or {}).get("version_parent")
+    ref = (ident.evidence or {}).get("cross_reference") or {}
+    if (type(parent) is not int or parent <= 0 or str(parent) != str(entity.attributes.get("igdb_id"))
+            or ident.source != "igdb" or ref.get("namespace") != "igdb.game"
+            or str(ref.get("external_id")) != str(parent)):
+        return False
+    primary = await catalogue.resolve_identity(db, "igdb.game", str(parent))
+    return primary is not None and primary.entity_id == entity.id
+
+
 async def apply_one(factory,c,gid,snap,write):
     kind,epoch,rev,info=snap
     native=str(gid)
@@ -116,6 +140,8 @@ async def apply_one(factory,c,gid,snap,write):
         if not entity or entity.kind!='game':
             return 'not_in_catalogue',set(),set()
         if str((entity.attributes or {}).get('igdb_id') or native)!=native:
+            if await verified_alias(db, entity, ident, info):
+                return 'version_alias',set(),set()
             return 'identity_review',set(),set()
         live=await db.scalar(select(S).where(S.provider=='igdb',S.kind=='game',S.external_id==native))
         if live and (live.lease_token or (live.entity_id and live.entity_id!=entity.id)):
@@ -266,10 +292,17 @@ async def apply_one(factory,c,gid,snap,write):
                     if p_stamp>max(prev_clocks.get('parent_game',0),live_fetched):
                         pi=await catalogue.resolve_identity(db,'igdb.game',str(parent_gid))
                         new_parent=await db.get(E,pi.entity_id) if pi else None
-                        if (not new_parent or new_parent.kind!='game' or new_parent.id==entity.id
-                                or (new_parent.attributes or {}).get('game_class')!='game'
-                                or erotic_game(new_parent.attributes or {})
-                                or mobile_only(new_parent.attributes or {})):
+                        existing = same_parent(new_parent, parent_gid, entity, effective_cls, active_rels)
+                        if not existing and (not new_parent or new_parent.kind!='game' or new_parent.id==entity.id
+                                or str(new_parent.attributes.get('igdb_id') or parent_gid)!=str(parent_gid)
+                                or new_parent.attributes.get('game_class')!='game'
+                                or new_parent.attributes.get('igdb_deleted') or new_parent.attributes.get('is_erotic')
+                                or new_parent.attributes.get('source_active') is False
+                                or erotic_game(new_parent.attributes) or mobile_only(new_parent.attributes)
+                                or {'relationships', 'relationships.' + effective_cls} & protected):
+                            # Scalar patches made before discovering the disputed
+                            # parent must not commit on the review return path.
+                            await db.rollback()
                             return 'parent_review',set(),set()
                         matched_rel=None
                         for rel in active_rels:
@@ -453,7 +486,7 @@ async def rebuild_materialized(factory,eng,work_ids,*,doc_budget=16,cpu_budget_s
     return rebuilt
 
 
-async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budget=16,cpu_budget_s=1.0):
+async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budget=16,cpu_budget_s=1.0,review=False):
     stats=Counter()
     rows=c.execute("""select i.game,i.epoch from impact i
         left join impact_receipt r on r.game=i.game
@@ -468,6 +501,14 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
         order by o.revision desc limit ?""",(min(limit,pg_limit//4),)).fetchall()
     rows=list(dict.fromkeys(fresh+rows))[:limit]
     c.execute('CREATE TABLE IF NOT EXISTS impact_hold(game INTEGER PRIMARY KEY,epoch INTEGER,reason TEXT,checked INTEGER)')
+    if review:
+        # Only retry a hold for the same observation and impact epoch. Later
+        # input stays on the ordinary path. Preserve the adjudication history.
+        rows = c.execute("""SELECT h.game,h.epoch FROM impact_hold h
+            JOIN impact i USING(game,epoch) JOIN impact_receipt r USING(game,epoch)
+            JOIN observation o ON o.endpoint='games' AND o.native=h.game AND o.revision=r.obs_rev
+            WHERE h.reason IN ('identity_review','parent_review')
+            ORDER BY h.checked,h.game LIMIT ?""",(min(pg_limit,256),)).fetchall()
     settled=[]
     held=[]
     cleared_holds=[]
@@ -478,6 +519,9 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
         if snap is None:
             continue
         kind,obs_epoch,rev,_=snap
+        if review and (kind!='ready' or info_pending(snap[3]) or obs_epoch!=epoch):
+            stats['unverified']+=1
+            continue
         if kind=='waiting':
             stats['waiting']+=1
             continue
@@ -501,9 +545,11 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
             outcome,affected='busy',set()
         stats[outcome]+=1
         affected_all.update(affected)
-        if outcome in ('updated','unchanged','not_in_catalogue'):
+        if review and outcome == 'not_in_catalogue':
+            continue
+        if outcome in ('updated','unchanged','not_in_catalogue','version_alias'):
             settled.append((gid,obs_epoch,rev))
-            cleared_holds.append((gid,))
+            cleared_holds.append((gid,obs_epoch))
         elif outcome in ('identity_review','parent_review'):
             settled.append((gid,obs_epoch,rev))
             held.append((gid,obs_epoch,outcome))
@@ -512,6 +558,16 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
         now_ts=int(time.time())
         with c:
             c.execute('BEGIN IMMEDIATE')
+            if review and cleared_holds:
+                c.execute("""CREATE TABLE IF NOT EXISTS impact_review_history(
+                    game INTEGER,epoch INTEGER,reason TEXT,checked INTEGER,resolved INTEGER,
+                    PRIMARY KEY(game,epoch))""")
+                c.executemany("""INSERT OR IGNORE INTO impact_review_history
+                    SELECT h.game,h.epoch,h.reason,h.checked,? FROM impact_hold h
+                    JOIN impact i USING(game,epoch) WHERE h.game=? AND h.epoch=?""",
+                    [(now_ts,g,ep) for g,ep in cleared_holds])
+                cleared_holds = [(g,ep) for g,ep in cleared_holds if c.execute(
+                    "SELECT 1 FROM impact_review_history WHERE game=? AND epoch=?",(g,ep)).fetchone()]
             if settled:
                 c.executemany("""INSERT OR REPLACE INTO impact_receipt(game,epoch,obs_rev,checked)
                     SELECT game,epoch,?,? FROM impact WHERE game=? AND epoch=?""",
@@ -521,14 +577,18 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
                     SELECT game,epoch,?,? FROM impact WHERE game=? AND epoch=?""",
                     [(reason,now_ts,gid,ep) for gid,ep,reason in held])
             if cleared_holds:
-                c.executemany('DELETE FROM impact_hold WHERE game=?', cleared_holds)
+                c.executemany('DELETE FROM impact_hold WHERE game=? AND epoch<=?', cleared_holds)
     if write and affected_all:
         rebuilt=await rebuild_materialized(factory,eng,affected_all,doc_budget=doc_budget,cpu_budget_s=cpu_budget_s)
         stats.update(rebuilt)
     return stats
 
 
-async def run(write,limit=2048,pg_limit=64,doc_budget=16,cpu_budget_s=1.0):
+def info_pending(info):
+    return not info or info.get("blocking") or info.get("blocked") or info.get("scope") == "excluded"
+
+
+async def run(write,limit=2048,pg_limit=64,doc_budget=16,cpu_budget_s=1.0,review=False):
     t=time.monotonic()
     async with engine.connect() as conn:
         if await conn.scalar(text('select current_database()'))!='anylist_preview_beta':
@@ -537,7 +597,7 @@ async def run(write,limit=2048,pg_limit=64,doc_budget=16,cpu_budget_s=1.0):
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         setup_local(c,MIRROR,INDEX)
         stats=await process_batch(AsyncSessionLocal,engine,c,limit=limit,pg_limit=pg_limit,
-                                  write=write,doc_budget=doc_budget,cpu_budget_s=cpu_budget_s)
+                                  write=write,doc_budget=doc_budget,cpu_budget_s=cpu_budget_s,review=review)
         remaining=c.execute("""select count(*) from impact i
             left join impact_receipt r on r.game=i.game
             where r.epoch is null or r.epoch<i.epoch""").fetchone()[0]
@@ -549,4 +609,4 @@ if __name__=='__main__':
     write='--apply' in sys.argv
     limit=int(sys.argv[sys.argv.index('--limit')+1]) if '--limit' in sys.argv else 2048
     pg_limit=int(sys.argv[sys.argv.index('--pg-limit')+1]) if '--pg-limit' in sys.argv else 64
-    asyncio.run(run(write,limit=limit,pg_limit=pg_limit))
+    asyncio.run(run(write,limit=limit,pg_limit=pg_limit,review='--review' in sys.argv))
