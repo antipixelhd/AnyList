@@ -42,6 +42,12 @@ class Feed:
 
 
 class ContractTests(Feed, unittest.TestCase):
+    def test_reconciliation_worker_imports_before_annotations_are_deferred(self):
+        from core import game_imdb_local_mirror as worker
+        self.assertTrue(callable(worker.LocalIGDBMirror))
+        self.assertTrue(callable(worker.LocalReferenceIndex))
+        self.assertTrue(callable(worker._evaluate_game))
+
     def test_strict_scope_and_expiry(self):
         for key, body in [("igdb.game:0", fact()), ("igdb.game:1", dict(fact(), entity_id=8)),
                           ("igdb.game:2", fact("https://bad")), ("tmdb.movie:2", fact())]:

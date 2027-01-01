@@ -37,6 +37,16 @@ class PublicBetaTests(unittest.TestCase):
         self.config.write_text(enabled)
         self.assertEqual(gate.configured_mode(), 'ON')
 
+    def test_webhook_route_survives_refresh_and_obeys_public_gate(self):
+        for enabled in (0, 1):
+            (gate.ENVIRONMENT / 'beta.env').write_text(f'RUST_READ_SIDECAR={enabled}\n')
+            rendered = gate.replace_block(self.config.read_text(), True)
+            self.assertIn('@igdb_hooks path /hooks/igdb/*', rendered)
+            self.assertEqual(rendered.count('reverse_proxy unix//config/anylist-igdb.sock'), 1)
+            self.assertEqual(gate.replace_block(rendered, True), rendered)
+            self.assertNotIn('igdb.sock', gate.replace_block(rendered, False))
+            self.assertTrue(rendered.startswith(self.production))
+
     def test_sidecar_disabled_keeps_original_beta_route(self):
         self.assertIn('reverse_proxy unix//config/anylist-beta.sock', gate.block(True))
         self.assertNotIn('api/proxy', gate.block(True))

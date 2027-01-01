@@ -1,5 +1,6 @@
 # ruff: noqa: F401,F403,F405,F722,F811
 from ._shared import *
+from .datasets_index import LocalIGDBMirror, LocalReferenceIndex
 
 def _contenders(proof):
     """Only queue games still in contention, never all historical namesakes."""

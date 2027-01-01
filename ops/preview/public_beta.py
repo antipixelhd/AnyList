@@ -60,6 +60,13 @@ def block(enabled):
                  '    reverse_proxy unix//config/anylist-beta.sock')
     else:
         route = 'reverse_proxy unix//config/anylist-beta.sock'
+    if enabled:
+        # Keep the authenticated, socket-backed receiver independent of app
+        # restarts. A closed public beta gate must close callbacks too.
+        route = ('@igdb_hooks path /hooks/igdb/*\n'
+                 '    handle @igdb_hooks {\n'
+                 '        reverse_proxy unix//config/anylist-igdb.sock\n'
+                 '    }\n    ' + route)
     return (BEGIN + template.replace('@MODE@', mode).replace('@READ_SIDECAR_ROUTE@', '')
             .replace('@ROUTE@', route).rstrip() + '\n' + END)
 
