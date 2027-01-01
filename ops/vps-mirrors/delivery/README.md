@@ -29,7 +29,12 @@ catalogue. A suspension is **not** evidence of removal by the provider.
 
 The existing impact worker still handles changed scalar fields, child moves,
 recommendations, collections, restrictions and document rebuilds on beta.
-Its impact receipts belong to beta. The separate beta media timer maintains
+Its impact receipts live in /var/lib/anylist-impact-beta/subscriber.db.
+The service mounts the shared inbox read-only. Only the first beta migration
+copies legacy acknowledgements, review history and holds. Other destinations
+must use a fresh local ledger (`--initialize empty`), their own database name
+and lock directory. Never copy a ledger across deployments. A restored source
+epoch or missing ledger requires investigation before resuming the service. The separate beta media timer maintains
 the binding cache used by the legacy production index job. With all four
 media writes delegated it leaves its publication cursors alone. Keep the
 receiver, collectors, old binding cache and original mirror in place.
@@ -105,6 +110,7 @@ the original index's links and apps on the VPS for a new index format.
 
 ```bash
 sudo bash "$ops/install-impact.sh"
+sudo bash "$ops/install-subscriber.sh"
 sudo bash "$ops/install-beta.sh"
 sudo bash "$ops/install-audit.sh"
 sudo cat /var/lib/anylist-delivery-audit/status.json

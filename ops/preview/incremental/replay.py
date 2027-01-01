@@ -39,6 +39,46 @@ sys.path.pop(0)
 
 
 class InboxLifetime(unittest.IsolatedAsyncioTestCase):
+    async def test_private_receipts_do_not_advance_another_deployment(self):
+        import runpy
+        sub = runpy.run_path(str(workers.parent / "delivery/impact_subscriber.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            inbox = Path(tmp) / "inbox.db"
+            with closing(sqlite3.connect(inbox)) as db:
+                db.executescript("""
+                    CREATE TABLE generation(epoch);
+                    INSERT INTO generation VALUES(4);
+                    CREATE TABLE impact(game,epoch,first_at);
+                    INSERT INTO impact VALUES(1,4,0);
+                    CREATE TABLE observation(endpoint,native,revision);
+                    CREATE TABLE impact_receipt(game,epoch,obs_rev,checked);
+                    INSERT INTO impact_receipt VALUES(1,4,0,1);
+                    CREATE TABLE impact_hold(game,epoch,reason,checked);
+                    CREATE TABLE impact_review_history(game,epoch,reason,checked,resolved);
+                    INSERT INTO impact_review_history VALUES(1,3,'parent_review',1,2);
+                """)
+            for name in (sub["BETA"], "anylist_test_second", "anylist_test_third"):
+                with closing(sqlite3.connect(":memory:", uri=True)) as db:
+                    beta = name == sub["BETA"]
+                    sub["initialize"](db, inbox, name, migrate=beta)
+                    self.assertEqual(sub["verify"](db, name), 4)
+                    with self.assertRaises(ValueError):
+                        sub["verify"](db, "wrong")
+                    with self.assertRaises(sqlite3.OperationalError):
+                        db.execute("DELETE FROM incoming.impact")
+                    db.rollback()
+                    self.assertEqual(db.execute("SELECT count(*) FROM impact_review_history").fetchone(), (int(beta),))
+                    with unittest.mock.patch.object(impact_publish, "snapshot_local", return_value=("noop",4,0,None)):
+                        self.assertEqual((await impact_publish.process_batch(None, None, db))["noop"], int(not beta))
+                        self.assertFalse(await impact_publish.process_batch(None, None, db))
+                    self.assertEqual(db.execute("SELECT checked FROM incoming.impact_receipt").fetchone(), (1,))
+                    db.execute("UPDATE subscriber SET epoch=5")
+                    with self.assertRaises(ValueError):
+                        sub["verify"](db, name)
+                    db.execute("DROP TABLE main.impact_hold")
+                    with self.assertRaises(ValueError):
+                        sub["verify"](db, name)
+
     async def test_exact_parent_and_alias_do_not_authorize_moves(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, patch

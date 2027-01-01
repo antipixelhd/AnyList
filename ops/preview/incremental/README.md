@@ -74,7 +74,8 @@ its own state directory writable. Never read a live WAL database as immutable.
 
 The current [delivery installer](../../vps-mirrors/delivery/README.md) upgrades
 the patched impact worker by verified hash. Do not reapply the historical
-patch over it. Use `impact_publish.py --review --pg-limit 128` under the beta
-worker account to inspect held receipts. Review counts before adding
+patch over it. Use `impact_subscriber.py --review --database anylist_preview_beta
+--ledger /var/lib/anylist-impact-beta/subscriber.db` under the beta worker
+account with the deployed service environment to inspect held receipts. Review counts before adding
 `--apply`. The review retains decisions in `impact_review_history` and leaves
 unrelated pending receipts to the ordinary timer.

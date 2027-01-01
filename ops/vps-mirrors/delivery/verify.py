@@ -39,6 +39,7 @@ def check():
     service("anylist-receipt-audit.service", ("Result", "success"))
     service("anylist-igdb-inbox.socket", ("ActiveState", "active"))
     service("anylist-igdb-impact.timer", ("ActiveState", "active"))
+    service("anylist-igdb-impact.service", ("Result", "success"))
     service("anylist-igdb-health.timer", ("ActiveState", "active"))
     service("anylist-igdb-inbox.service", ("ActiveState", "active"))
     service("anylist-igdb-admission.timer", ("UnitFileState", "disabled"))

@@ -38,7 +38,15 @@ def sample(db, previous, now):
 if __name__ == "__main__":
     path = ROOT / "status.json"
     previous = json.loads(path.read_text()) if path.exists() else {}
-    with closing(sqlite3.connect(INBOX.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+    ledger = Path("/var/lib/anylist-impact-beta/subscriber.db")
+    with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+        db.execute("ATTACH ? AS incoming", (INBOX.as_uri() + "?mode=ro",))
+        if (db.execute("SELECT database_name FROM main.subscriber").fetchall() != [("anylist_preview_beta",)]
+                or db.execute("SELECT count(*) FROM main.sqlite_master WHERE type='table' AND name IN "
+                              "('impact_receipt','impact_hold','impact_review_history')").fetchone() != (3,)
+                or db.execute("SELECT epoch FROM main.subscriber").fetchone() >
+                   db.execute("SELECT epoch FROM incoming.generation").fetchone()):
+            raise ValueError("Invalid impact ledger")
         data = sample(db, previous, int(time.time()))
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data))
