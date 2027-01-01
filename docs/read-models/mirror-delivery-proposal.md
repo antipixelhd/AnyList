@@ -18,8 +18,11 @@ target, including requirements beyond the installed scopes.
   recovered 51,526 current observations, including 29,903 games, plus five
   reference checksum inventories. Replay queued 51,435 observations, matched
   73, preserved 13 newer or blocked records and deferred five live keys.
-  All 51,435 queued observations reached the overlay. This does not establish
-  catalogue catch-up. Two referenced screenshots were absent from the source
+  All 51,435 queued observations reached the overlay. Of 29,818 recovered
+  games, 245 did not cause an impact because the effective projection was
+  unchanged. A targeted recheck of those same unblocked revisions brought
+  the beta acknowledgement count to 29,818. The impact queue drained to zero.
+  The source scan, replay and temporary catch-up job have stopped. Two referenced screenshots were absent from the source
   response. The inbox previously trimmed its short arrival log by revision
   distance, which aged out older callback timestamps during this replay.
   The original gap boundaries were saved separately. Retention now counts
@@ -60,10 +63,15 @@ target, including requirements beyond the installed scopes.
   to multiple owners on the other side (612 on beta and 3,004 on main).
   Never merge them automatically. The candidate movie graphs account for
   70,390 of 71,624 missing TMDB people and 3,090 of 3,151 missing companies.
-  The January 1 game comparison found 508 root candidates and 61 children
-  with existing main parents. Three game keys lacked admission evidence.
-  Only 75 of 280 absent Steam bindings had matching direct evidence in that
-  generation. Refresh the inventories after gap replay.
+  After gap replay the January 1 game comparison found 763 root candidates
+  and 72 children with existing main parents. Three game keys lacked
+  admission evidence. Of 290 missing Steam bindings, 68 had matching
+  evidence after potential admission and two had existing main owners.
+  The other 220 need source verification. These counts describe the
+  sampled generation, not an instruction to copy bindings.
+- At catch-up beta had 29 missing edition parents (28 without platform
+  evidence), three disputed game classes and three contested Steam bindings.
+  Leave these decisions quarantined. No automatic remapping is authorized.
 - With operator authorization the production copier timer was stopped and
   disabled on January 1. Its December 22 checkpoint was preserved. No new
   production subscription was enabled. The feed generation fences the
