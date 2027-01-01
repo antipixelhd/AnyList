@@ -74,12 +74,23 @@ if os.getenv('STRESS_CATALOGUE_POOL_SIZE'):
 print(json.dumps(config))
 PY
 
+started_pg=0
 shutdown() {
+    local status=$?
     for pid in ${load_pid:-} ${frontend_pid:-} ${app_pid:-} ${fixture_pid:-} ${catalogue_pid:-}; do
         kill -TERM "$pid" 2>/dev/null || true
     done
     wait || true
-    "$pg/pg_ctl" -D "$state/postgres" stop -m fast >/dev/null 2>&1 || true
+    if (( started_pg )); then
+        if ! "$pg/pg_ctl" -D "$state/postgres" -w stop -m fast; then
+            echo "Could not confirm PostgreSQL shutdown. Retaining $state/postgres" >&2
+            return 1
+        fi
+        # Only a fresh state directory created by this invocation is disposable.
+        if (( status == 0 )) && [[ ${STRESS_REUSE:-0} != 1 && ${STRESS_KEEP_DB:-0} != 1 ]]; then
+            rm -rf -- "$state/postgres"
+        fi
+    fi
 }
 trap shutdown EXIT
 trap 'exit 143' TERM INT
@@ -89,6 +100,7 @@ if [[ ${STRESS_REUSE:-0} != 1 ]]; then
 fi
 "$pg/pg_ctl" -D "$state/postgres" -l "$state/postgres.log" -w start \
     -o "-h 127.0.0.1 -p $PGPORT -k $state -c shared_buffers=128MB -c max_connections=100 -c effective_cache_size=4GB -c shared_preload_libraries=pg_stat_statements -c log_lock_waits=on -c track_io_timing=on"
+started_pg=1
 if [[ ${STRESS_REUSE:-0} == 1 ]]; then
     if [[ ${STRESS_MIGRATE:-0} == 1 ]]; then
         (cd "$root/backend" && "$python" -m alembic upgrade head) >"$state/migrations.log" 2>&1

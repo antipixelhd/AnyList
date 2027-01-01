@@ -101,6 +101,10 @@ For signed-in beta browser checks, use `ANYLIST_BETA_TEST_EMAIL` and
 Keep the credentials out of Git and logs.
 
 Tests and DB benchmarks use a separate disposable PostgreSQL database (`anylist_test...`).
+Remove disposable databases and their data directories after testing, including
+failed runs once diagnostics are complete. Keep results and replay inputs separately.
+You may retain a test database for repeated use across multiple runs. Remove it
+after the last planned use.
 If `STATISTICS_TEST_DATABASE_URL` is unset, spin up an ephemeral local Docker `postgres:16`
 container (and remove it afterward) rather than skipping PostgreSQL tests or benchmarks.
 Never point tests or benchmarks at preview, `beta`, or production data.
