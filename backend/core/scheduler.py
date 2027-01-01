@@ -515,6 +515,10 @@ async def _person_identity_refresher():
     while True:
         delay = 15 * 60
         try:
+            from core.headroom import headroom_gate
+            if not headroom_gate.allows("fast_lane"):
+                await asyncio.sleep(120)
+                continue
             async with AsyncSessionLocal() as db:
                 key = await _tvdb_key(db, await settings_store.get_global_settings(db))
                 if key:
@@ -603,6 +607,10 @@ async def _show_metadata_refresher():
     delay = STARTUP_DELAY
     while True:
         await asyncio.sleep(delay)
+        from core.headroom import headroom_gate
+        if not headroom_gate.allows("fast_lane"):
+            delay = 120
+            continue
         delay = SWEEP_INTERVAL
         try:
             async with AsyncSessionLocal() as db:

@@ -127,7 +127,7 @@ def _populate_title_docs_ram(db, media_id: int, title_docs: dict | None) -> None
         if isinstance(entry, dict) and entry.get('payload') is not None and entry.get('revision') is not None:
             read_model_ram.put_document(
                 db, doc_key.namespace, doc_key.identity, doc_key.variant, doc_key.schema_version,
-                payload=entry['payload'], revision=int(entry['revision']), stale=False,
+                payload=entry['payload'], revision=int(entry['revision']), stale=bool(entry.get('stale')),
             )
 
 
@@ -201,11 +201,11 @@ def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool, in
     params.update(sd_ns=skey.namespace, sd_var=skey.variant, sd_ver=skey.schema_version)
     if clauses:
         docs_sub = sql_text(f"""
-            SELECT jsonb_object_agg(d.namespace, jsonb_build_object('payload', d.payload, 'revision', d.revision)) AS docs
+            SELECT jsonb_object_agg(d.namespace, jsonb_build_object('payload', d.payload, 'revision', d.revision, 'stale', d.stale)) AS docs
             FROM read_model_documents d
             WHERE media.id IS NOT NULL
               AND d.identity = :title_doc_identity
-              AND NOT d.deleted AND NOT d.stale
+              AND NOT d.deleted
               AND ({' OR '.join(clauses)})
         """).bindparams(*bind_specs, **params).columns(column('docs', JSONB)).scalar_subquery()
         query = query.add_columns(docs_sub.label('title_docs'))
@@ -395,13 +395,18 @@ async def _read_title_uncached(
         release_entry = title_docs.get('series_release')
         if release_entry is not None:
             release_rows = series_release_index.PreparedReleaseRows(media, release_entry['payload'])
+            if release_entry.get('stale'):
+                series_release_index.schedule(background_tasks, db.bind, media.id)
         else:
             series_release_index.schedule(background_tasks, db.bind, media.id)
     if model.read is not model._DEFAULT_READ:
         document = await model.read(db, media.id, lambda: catalog_access(db, viewer))
     else:
         doc_entry = title_docs.get('movie_detail' if model is movie_read_model else 'series_detail')
-        document = Document(doc_entry['payload'], doc_entry['revision'], False) if doc_entry is not None else None
+        document = (
+            Document(doc_entry['payload'], doc_entry['revision'], bool(doc_entry.get('stale')))
+            if doc_entry is not None else None
+        )
     artwork = {}
     if document:
         credit_readiness = document.payload['credit_readiness']
@@ -435,6 +440,8 @@ async def _read_title_uncached(
         cards = await screen_related_candidates(db, media, graph)
         if use_related:
             related_read_model.schedule(background_tasks, db.bind, media_id)
+    elif use_related and related_entry.get('stale'):
+        related_read_model.schedule(background_tasks, db.bind, media_id)
     details = await deliver_screen_related(db, media, details, cards, show_anime=show_anime, **result_policy)
     from core.media_images import screen_images
 
@@ -457,7 +464,7 @@ async def _read_title_uncached(
     from core.tracking_editor import progress_context
 
     progress = await progress_context(db, media, editor_entry, release_rows=release_rows) if not episodes else {}
-    if not document:
+    if not document or document.stale:
         movie_read_model.schedule(background_tasks, db.bind, media.id, media.media_type)
     if viewer and model is series_read_model:
         from core.series_metadata_gaps import schedule
