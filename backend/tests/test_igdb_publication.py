@@ -25,7 +25,7 @@ class EvidenceTests(unittest.TestCase):
 
     def observe(self, endpoint, key, data):
         self.db.execute(
-            "INSERT INTO observation VALUES(?,?,0,?,?)",
+            "INSERT INTO observation(endpoint,native,blocked,scope,data) VALUES(?,?,0,?,?)",
             (endpoint, key, "eligible", json.dumps(data)),
         )
 
@@ -102,6 +102,21 @@ class EvidenceTests(unittest.TestCase):
                 self.db.execute("ROLLBACK TO change")
                 self.db.execute("RELEASE change")
         self.assertEqual(app(), "123")
+
+        other = {"game": 1, "external_game_source": 14, "uid": "abc"}
+        self.observe("external_games", 12, other)
+        self.db.execute("UPDATE observation SET data=json_set(data,'$.external_games[1]',12) WHERE endpoint='games'")
+        self.db.execute("ALTER TABLE unresolved ADD COLUMN evidence TEXT")
+        self.db.execute("INSERT INTO unresolved VALUES('external_games',12,'missing_checksum',NULL)")
+        for events, expected in (([[1, other], [2, other]], "123"), ([[4, other]], None),
+                                 ([[1, dict(other, external_game_source=1)]], None),
+                                 ([[1, dict(other, game=2)]], None), ([[2, dict(other, uid="xyz")]], None),
+                                 ([], None)):
+            self.db.execute("UPDATE unresolved SET evidence=? WHERE native=12", (json.dumps(events),))
+            self.assertEqual(app(), expected)
+        self.db.execute("UPDATE unresolved SET evidence=? WHERE native=12", (json.dumps([[2, other]]),))
+        self.db.execute("INSERT INTO work VALUES('external_games',12)")
+        self.assertIsNone(app())
 
     def test_move_requires_parent_and_no_competing_owner(self):
         self.db.execute("INSERT INTO binding VALUES(11468,6880,'286690')")

@@ -10,7 +10,7 @@ from core.igdb_bundles import local_bundle_evidence
 from core.igdb_editions import edition_links
 from core.game_types import EDITION_FIELDS, igdb_game_class
 from core.igdb_publication import Evidence, index_capture
-from core.mirror.admissions import candidates, parent_policy
+from core.mirror.admissions import candidates, parent_policy, pending
 from core.mirror.films import publish_films
 from core.mirror.feed import SCOPES, publish
 from scripts.publish_igdb_links import build, readonly
@@ -28,6 +28,34 @@ def fingerprint(paths):
                     raise
                 stats.append(None)
     return hashlib.sha256(json.dumps(stats).encode()).hexdigest()
+
+
+def unrelated_store_replay(evidence, gid, ref):
+    """A missing checksum on an unchanged non-Steam identity proves nothing about Steam."""
+    db = evidence.inbox
+    item = evidence.changes.get(("external_games", ref)) or {}
+    source = item.get("external_game_source")
+    if (type(source) is not int or source <= 1 or item.get("game") != gid or not item.get("uid")
+            or pending(db, "external_games", ref)
+            or evidence.state.execute("SELECT 1 FROM binding WHERE ref=?", (ref,)).fetchone()):
+        return False
+    rows = db.execute("""SELECT u.reason,u.evidence FROM unresolved u JOIN observation o USING(endpoint,native)
+        WHERE u.endpoint='external_games' AND u.native=? AND o.stamp>0 AND o.checksum<>'' AND NOT o.blocked""",
+                      (ref,)).fetchall()
+    if len(rows) != 1 or rows[0][0] != "missing_checksum":
+        return False
+    events = json.loads(rows[0][1])
+    if not isinstance(events, list) or not events:
+        return False
+    for event in events:
+        if (not isinstance(event, list) or len(event) != 2 or event[0] not in (1, 2)
+                or not isinstance(event[1], dict)):
+            return False
+        for key in ("game", "external_game_source", "uid"):
+            value = event[1].get(key)
+            if type(value) is not type(item[key]) or value != item[key]:
+                return False
+    return True
 
 
 def reviewed_steam(evidence, gid):
@@ -48,7 +76,9 @@ def reviewed_steam(evidence, gid):
     # A partial membership merge does not advance the external_games clock.
     # Require exactly one current direct reference, not a bundle or cached URL.
     refs = game.get("external_games") or []
-    if any(type(ref) is not int or ref <= 0 or ("external_games", ref) in evidence.pending for ref in refs):
+    if any(type(ref) is not int or ref <= 0 or (
+            ("external_games", ref) in evidence.pending and not unrelated_store_replay(evidence, gid, ref))
+           for ref in refs):
         return None
     direct = [(ref, child) for ref in refs if (child := evidence.changes.get(("external_games", ref)))
               and child.get("game") == gid and child.get("external_game_source") == 1]
