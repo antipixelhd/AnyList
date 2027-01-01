@@ -33,7 +33,10 @@ def default_heartbeat_path() -> Path | None:
     if raw:
         return Path(raw)
     if os.name == "posix":
-        return Path("/run/anylist/headroom.json")
+        run_dir = Path("/run/anylist")
+        if run_dir.exists() and os.access(run_dir, os.W_OK):
+            return run_dir / "headroom.json"
+        return Path("/tmp/anylist-headroom.json")
     return None
 
 
