@@ -25,6 +25,12 @@ def decode(scope, key, encoded):
     body = json.loads(encoded)
     if body == {"op": "suspend"}:
         return kind, native, body
+    if scope == "igdb.media" and body.get("op") == "steam_only":
+        app = body.get("steam")
+        if (set(body) != {"op", "steam"} or not isinstance(app, str)
+                or not re.fullmatch("[1-9][0-9]{0,9}", app) or int(app) > 4294967295):
+            raise ValueError("Invalid direct Steam reference")
+        return kind, native, body
     if scope == "tmdb.films":
         if kind != "movie" or not valid_header(body):
             raise ValueError("Invalid film reference")

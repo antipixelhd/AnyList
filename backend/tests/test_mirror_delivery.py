@@ -137,6 +137,21 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
             db.add(I(entity_id=4, namespace="steam.app", external_id="103", source="reviewed"))
         return session
 
+    async def test_steam_only_never_publishes_art_or_overrides_an_existing_app(self):
+        for bad in ("0", "4294967296", "0123", 123):
+            with self.assertRaises(ValueError):
+                decode(SCOPE, "igdb.game:1", json.dumps({"op": "steam_only", "steam": bad}))
+        session = await self.deployment(URL, 1)
+        self.send({1: {"op": "steam_only", "steam": "101"}, 3: {"op": "steam_only", "steam": "333"}})
+        with snapshot(self.root, SCOPE) as (meta, feed):
+            async with session.begin() as db:
+                self.assertEqual((await batch(db, "gallery", meta, feed))[0], {"suspended": 2})
+                self.assertEqual((await batch(db, "steam", meta, feed))[0],
+                                 {"changed": 1, "conflicting_binding": 1})
+                self.assertEqual((await db.get(E, 1)).attributes["artwork"], ["curated"])
+                self.assertEqual(set((await db.execute(select(I.entity_id, I.external_id).where(
+                    I.namespace == "steam.app"))).all()), {(1,"101"), (4,"103")})
+
     async def test_bundle_is_evidence_only_and_keeps_other_edition_fields(self):
         session = await self.deployment(URL, 1)
         async with session.begin() as db:

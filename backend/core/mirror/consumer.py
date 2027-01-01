@@ -44,7 +44,8 @@ async def project(db, stream, rows, apply, feed=None):
         kind, native, body = decode(STREAMS[stream], key, encoded)
         namespace = key.split(":")[0]
         catalogue.validate_identity(namespace, native, kind)
-        if body["op"] == "suspend" or (stream == "steam" and not body["steam"]):
+        if (body["op"] == "suspend" or (stream == "steam" and not body["steam"])
+                or (stream == "gallery" and body["op"] == "steam_only")):
             stats["suspended"] += 1
             continue
         records[namespace, native] = (key, seq, kind, body)
@@ -168,7 +169,10 @@ async def project(db, stream, rows, apply, feed=None):
         elif stream == "steam":
             app = catalogue.validate_identity("steam.app", body["steam"], "game")
             _, allowed = publication(work, {}, {app})
-            if apps.get(app) == work.id:
+            if body["op"] == "steam_only" and (work.attributes.get("game_class") != "game"
+                                                 or work.attributes.get("version_parent")):
+                reason = "conflicting_class"
+            elif apps.get(app) == work.id:
                 stats["unchanged"] += 1
             elif app in apps or work.id in installed:
                 reason = "conflicting_binding"

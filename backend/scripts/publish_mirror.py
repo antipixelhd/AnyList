@@ -30,12 +30,49 @@ def fingerprint(paths):
     return hashlib.sha256(json.dumps(stats).encode()).hexdigest()
 
 
+def reviewed_steam(evidence, gid):
+    """Only direct Steam evidence from an otherwise held overlay-only root."""
+    db = evidence.inbox
+    reasons = {r for r, in db.execute(
+        "SELECT reason FROM unresolved WHERE endpoint='games' AND native=?", (gid,))}
+    if not reasons or reasons - {"verify_cover", "verify_membership", "omitted_fields", "new_game_hold"}:
+        return None
+    row = db.execute("""SELECT o.data FROM observation o JOIN field_time f USING(endpoint,native,stamp)
+        WHERE o.endpoint='games' AND o.native=? AND f.field='external_games' AND o.stamp>0
+        AND o.scope='eligible' AND NOT o.blocked AND o.checksum<>''""", (gid,)).fetchone()
+    if not row:
+        return None
+    game = json.loads(row[0])
+    if igdb_game_class(game) != "game" or game.get("version_parent") or game.get("parent_game"):
+        return None
+    # A partial membership merge does not advance the external_games clock.
+    # Require exactly one current direct reference, not a bundle or cached URL.
+    refs = game.get("external_games") or []
+    if any(type(ref) is not int or ref <= 0 or ("external_games", ref) in evidence.pending for ref in refs):
+        return None
+    direct = [(ref, child) for ref in refs if (child := evidence.changes.get(("external_games", ref)))
+              and child.get("game") == gid and child.get("external_game_source") == 1]
+    if len(direct) != 1:
+        return None
+    ref, child = direct[0]
+    app = str(child.get("uid"))
+    if not db.execute("""SELECT 1 FROM observation WHERE endpoint='external_games' AND native=?
+                       AND stamp>0 AND checksum<>'' AND NOT blocked""", (ref,)).fetchone():
+        return None
+    if evidence.state.execute("SELECT 1 FROM binding WHERE app=? OR ref=? LIMIT 1", (app, ref)).fetchone():
+        return None
+    if evidence.bindings(gid, game, {}) == {app} and len(app) <= 10 and int(app) <= 4294967295:
+        return app
+    return None
+
+
 def igdb(out, emit, capture, inbox, cache):
     import sqlite3
     with closing(readonly(capture)) as games, closing(readonly(inbox)) as receipts, \
             closing(sqlite3.connect(cache)) as state:
         games.execute("BEGIN")
         index_capture(state, games, str(capture.stat().st_mtime_ns))
+        state.execute("CREATE INDEX IF NOT EXISTS by_ref ON binding(ref)")
         receipts.execute("BEGIN")
         epoch, = receipts.execute("SELECT epoch FROM generation").fetchone()
         out.execute("CREATE TABLE waterline(epoch INTEGER)")
@@ -48,17 +85,20 @@ def igdb(out, emit, capture, inbox, cache):
         pending = set()
         pending.update(gid for gid, in receipts.execute(
             "SELECT native FROM unresolved WHERE endpoint='games' AND reason<>'new_game_hold'"))
-        for table in ("work", "source_change"):
-            pending.update(gid for gid, in receipts.execute(
-                f"SELECT native FROM {table} WHERE endpoint='games'"))
+        in_flight = {gid for table in ("work", "source_change") for gid, in receipts.execute(
+            f"SELECT native FROM {table} WHERE endpoint='games'")}
         receipts.execute("CREATE TEMP TABLE candidates(id INTEGER PRIMARY KEY)")
         receipts.executemany("INSERT INTO candidates VALUES(?)", games.execute("SELECT id FROM games"))
         receipts.execute("""INSERT OR IGNORE INTO candidates
             SELECT native FROM observation WHERE endpoint='games' AND scope='eligible' AND NOT blocked""")
         for gid, in receipts.execute("SELECT id FROM candidates ORDER BY id"):
-            if gid in pending:
+            if gid in in_flight:
                 continue
             row = games.execute("SELECT facts FROM games WHERE id=?", (gid,)).fetchone()
+            if gid in pending:
+                if not row and (app_id := reviewed_steam(evidence, gid)):
+                    emit(f"igdb.game:{gid}", {"op": "steam_only", "steam": app_id})
+                continue
             raw = json.loads(row[0]) if row else {}
             attrs, apps = evidence.project(gid, raw)
             if not attrs:
