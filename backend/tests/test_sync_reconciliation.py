@@ -332,6 +332,30 @@ class CombinedDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(review.kind, "watch_conflict")
             self.assertFalse(cycle.removed_watch_exclusions)
 
+    async def test_unchanged_watch_during_second_provider_import_is_not_a_removal(self):
+        from core.sync_reconciliation import _watches, source_key
+        from models import WatchEvent
+        from models.tracking import SyncReview, TrackedEntry
+        from sqlalchemy import select
+
+        movie = self.media[0]
+        state, cycle = Reconciliation(self.user.id), PullCycleState(self.user.id)
+        async with self.factory() as db:
+            db.add(TrackedEntry(user_id=self.user.id, media_id=movie.id, status="completed", progress=1))
+            db.add(WatchEvent(user_id=self.user.id, media_id=movie.id, completed=True, watched_at=self.now))
+            await db.commit()
+            await initialize(db, state)
+            source = source_key("jellyfin", self.connections[0].id)
+            watched_at = self.now.replace(microsecond=413000)
+            state.watch_previous[source] = {str(movie.id): watched_at.isoformat()}
+            state.watch_evidence[movie.id] = {source: watched_at}
+            state.snapshots = [dict(connection_id=self.connections[1].id, sync_watched=True,
+                                    complete=True, fresh_import=True, watched=[], tmdb_ids={})]
+            await _watches(db, state, cycle)
+            self.assertFalse(state.watch_decisions[movie.id].conflict)
+            self.assertIsNone(await db.scalar(select(SyncReview).where(SyncReview.user_id == self.user.id)))
+            self.assertFalse(cycle.removed_watch_exclusions)
+
     async def test_only_complete_snapshot_removals_clear_unlisted_watches(self):
         from core.sync_reconciliation import _watches
         from models import WatchEvent

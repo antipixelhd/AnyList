@@ -1197,7 +1197,10 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
             WatchEvent(user_id=self.owner.id, media_id=episode.id, completed=True,
                        watched_at=None, play_count=1),
         ])
-        await self.db.commit()
+        # The insert hook infers an undated completion from the UTC clock.
+        with patch("models.events.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 6, 15, tzinfo=timezone.utc)
+            await self.db.commit()
 
         result = (await self.client.get(f'/tracking/profile/{self.owner.username}/stats/summary')).json()
         self.assertEqual(result['current']['statuses']['completed'], 1)
@@ -1209,7 +1212,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['viewing']['estimated_watch_minutes'], 290)
         self.assertEqual(result['scores']['average'], 7.8)
         self.assertEqual([item['genre'] for item in result['genres']], ['Drama', 'Mystery'])
-        self.assertEqual([item['month'] for item in result['activity']], ['2025-05', '2026-01', datetime.now().strftime('%Y-%m')])
+        self.assertEqual([item['month'] for item in result['activity']], ['2025-05', '2026-01', '2026-06'])
         self.assertEqual(result['activity'][0]['movies'], 2)
         self.assertEqual(result['activity'][1]['episodes'], 1)
 
@@ -1218,7 +1221,7 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(year['viewing']['unique_titles'], 1)
         self.assertEqual(year['viewing']['estimated_watch_minutes'], 90)
         self.assertEqual(year['activity'], [{'month': '2026-01', 'movies': 0, 'episodes': 1},
-                                            {'month': datetime.now().strftime('%Y-%m'), 'movies': 0, 'episodes': 1}])
+                                            {'month': '2026-06', 'movies': 0, 'episodes': 1}])
 
     async def test_planning_excludes_existing_movie_and_episode_history_from_summary(self):
         self.movie.runtime = 100
@@ -5471,6 +5474,23 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(delivered_media_ids[0], fresh_media.id)
         await self.db.refresh(fresh_intent)
         self.assertEqual((fresh_intent.state, fresh_intent.attempts), ('applied', 1))
+
+    async def test_keep_empty_watch_conflict_closes_without_delivery(self):
+        review = SyncReview(user_id=self.owner.id, media_id=self.movie.id, provider='combined',
+                            kind='watch_conflict', message='fixture',
+                            payload={'category': 'watched state', 'observations': []})
+        watch = WatchEvent(user_id=self.owner.id, media_id=self.movie.id, completed=True)
+        self.db.add_all([review, watch])
+        await self.db.commit()
+        url = f'/tracking/recent-events/{review.id}'
+        with patch('core.sync_reconciliation.deliver_category_review', new_callable=AsyncMock) as deliver:
+            self.assertEqual((await self.client.post(url, json={'action': 'confirm'})).status_code, 409)
+            response = await self.client.post(url, json={'action': 'keep'})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['state'], 'corrected')
+            deliver.assert_not_awaited()
+        await self.db.refresh(watch)
+        self.assertTrue(watch.completed)
 
     async def test_nuvio_unwatch_requires_review_for_tracked_series(self):
         from core.tracking_snapshot import observe_stream_snapshot, changed_watch_rows_from_source
