@@ -1,0 +1,8 @@
+[Unit]
+Description=Consume verified %i mirror facts on beta
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=15s
+[Install]
+WantedBy=timers.target
