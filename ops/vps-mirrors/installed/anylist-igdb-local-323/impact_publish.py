@@ -8,7 +8,8 @@ Privacy restrictions and confirmed removals take effect immediately at delivery.
 import asyncio,fcntl,json,sqlite3,sys,time
 from collections import Counter
 from contextlib import closing
-from datetime import datetime,timezone
+from datetime import timezone
+from core.game_release_dates import game_release, KEYS as RELEASE_KEYS
 from sqlalchemy import select,text
 from sqlalchemy.exc import DBAPIError
 from core import catalogue,game_public_detail,game_read_model,related_read_model
@@ -94,13 +95,20 @@ def snapshot_local(c,gid):
     ))
 
 
-def iso_release_date(ts):
-    if type(ts) is not int or abs(ts)>=2**62:
-        return None
-    try:
-        return datetime.fromtimestamp(ts,timezone.utc).strftime('%Y-%m-%d')
-    except (OSError,OverflowError,ValueError):
-        return None
+def release_patch(attrs, sources, protected, stamp):
+    """A game timestamp alone establishes at most a year, never a launch day."""
+    if type(stamp) is not int or abs(stamp) >= 2**62:
+        return {}
+    incoming = game_release({'first_release_date': stamp})
+    year = incoming['release_date']
+    if (not year or attrs.get('release_date_evidence') == 'release_dates'
+            or any('attributes.' + k in protected or sources.get('attributes.' + k) not in (None, 'igdb')
+                   for k in RELEASE_KEYS)):
+        return {}
+    # Preserve a more specific legacy date in the same year, too.
+    if str(attrs.get('release_date') or '')[:4] == year:
+        return {}
+    return incoming
 
 
 def same_parent(parent, parent_gid, child, kind, edges):
@@ -250,13 +258,8 @@ async def apply_one(factory,c,gid,snap,write):
                 # 2. Release date from first_release_date
                 if 'first_release_date' in d:
                     rd_stamp=min(int(clocks.get('first_release_date',0)),now_ts)
-                    iso=iso_release_date(d['first_release_date'])
-                    if (iso and rd_stamp>max(prev_clocks.get('first_release_date',0),live_fetched)
-                            and 'attributes.release_date' not in protected
-                            and sources.get('attributes.release_date') in ('igdb',None)):
-                        if (entity.attributes or {}).get('release_date')!=iso:
-                            values['attributes']['release_date']=iso
-                            values['attributes']['release_date_precision']='day'
+                    if rd_stamp>max(prev_clocks.get('first_release_date',0),live_fetched):
+                        values['attributes'].update(release_patch(entity.attributes or {},sources,protected,d['first_release_date']))
                         prev_clocks['first_release_date']=rd_stamp
 
                 # 3. Verified cover URL

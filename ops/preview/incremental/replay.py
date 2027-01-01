@@ -256,6 +256,17 @@ class IncrementalReplay(unittest.IsolatedAsyncioTestCase):
     cleanup = fixture.EditionSourceTests.cleanup
     install_read_model = fixture.EditionSourceTests.install_read_model
 
+    def test_release_stamp_never_invents_a_day(self):
+        stamp = 1861833600  # 2028-12-31 UTC
+        patch = impact_publish.release_patch
+        self.assertEqual(patch({}, {}, set(), stamp)['release_date'], '2028')
+        self.assertEqual(patch({}, {}, set(), stamp)['release_date_precision'], 'year')
+        self.assertFalse(patch({}, {}, set(), None))
+        self.assertFalse(patch({'release_date': '2028-02-13'}, {}, set(), stamp))
+        self.assertFalse(patch({'release_date_evidence': 'release_dates'}, {}, set(), stamp))
+        self.assertFalse(patch({}, {'attributes.release_date': 'steam'}, set(), stamp))
+        self.assertFalse(patch({}, {}, {'attributes.release_quarter'}, stamp))
+
     async def test_delivery_to_prepared_pages(self):
         await self.install_read_model()
 
@@ -311,7 +322,7 @@ class IncrementalReplay(unittest.IsolatedAsyncioTestCase):
                 edges.build(source, index)
             headers = {'x-secret': 'x'*48, 'x-endpoint': 'games', 'x-operation': 'update', 'user-agent': 'IGDB-Webhook-Bot'}
             with TestClient(receive.build(inbox, b'x'*48)) as client:
-                event = dict(base, name=new, updated_at=now-1, checksum='new')
+                event = dict(base, name=new, updated_at=now-1, checksum='new', first_release_date=1861833600)
                 for _ in range(2):
                     self.assertEqual(client.post('/hooks/igdb/games/update', json=event, headers=headers).status_code, 200)
                 self.assertEqual(staging.drain(inbox), 1)
@@ -326,6 +337,9 @@ class IncrementalReplay(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(stats['updated'], 1)
                     self.assertEqual((await impact_publish.process_batch(self.Session, self.engine, db))['noop'], 7)
                     self.assertFalse(await impact_publish.process_batch(self.Session, self.engine, db))
+                async with self.Session() as session:
+                    attrs = (await session.get(CatalogueEntity, self.base)).attributes
+                    self.assertEqual((attrs['release_date'], attrs['release_date_precision']), ('2028', 'year'))
                 after = await verify(new)
                 self.assertTrue(all(b > a for a, b in zip(before, after)))
                 for query in (new, old):

@@ -247,3 +247,33 @@ not establish which should be admitted independently.
 All eight beta cursors caught up. Delivery remained degraded on the 35 holds.
 The production copier stayed paused with its checkpoint intact. Feed coverage
 alone does not establish a safe production replay or recover missed deletions.
+
+### Follow-up on the seven disputed holds
+
+On January 1 a bounded maintenance lookup checked both sides of each IGDB
+edition and store reference against the current provider. Steam store titles
+independently confirmed the app mappings. A beta transaction replayed the
+matching edition and Steam feed records under the catalogue lock. The four
+version edges and three binding disputes resolved. No private records moved.
+
+For a new deployment, recheck current ownership and dependent prices and
+achievements before changing a binding. Never apply beta entity IDs or use
+the historical result as permission to replace a different local owner.
+Use the IGDB native pairs below to repeat the checks. The two missing roots
+were admitted from direct detail reviews on beta, outside the admissions feed.
+Check their presence separately before cutover.
+
+| Reviewed fact | Beta action |
+| --- | --- |
+| IGDB 363215 → 344753 | Verified the parent from a full detail lookup and a separate restriction query. Added root 344753 and its Steam app 667030. Kept absent themes unknown. |
+| IGDB 145082 → 25664, 282260 → 185345, 50443 → 7086 | Repaired provider-owned game classes after confirming expanded editions on both sides. |
+| Steam 3188090 → IGDB 378890 | Removed the stale association with 319051, which retained 3943450. |
+| Steam 926860 → IGDB 139211 | Corrected the former association with 107842. Preserved the former entity. |
+| Steam 336250 → IGDB 53379, 7990 → 5015 | Admitted the missing separate root 53379 before correcting both bindings. |
+
+Of the remaining 28 missing parents, 27 had neither platforms nor release
+records in the direct lookup. IGDB 235117 currently lists iOS alone. Keep it
+out of the catalogue while awaiting the corresponding mirror evidence.
+Search supports unknown platforms and undated titles once present. Automated
+root admission still requires a verified platform, content evidence and cover.
+A bare first-release timestamp supplies year precision only.
