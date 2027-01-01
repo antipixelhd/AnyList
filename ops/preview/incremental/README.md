@@ -1,6 +1,12 @@
 # Incremental provider worker handoff
 
-## IGDB galleries and Steam references
+The [independent delivery runbook](../../vps-mirrors/delivery/README.md)
+supersedes the patch-based installation below. Use the reviewed worker
+sources under [installed](../../vps-mirrors/installed/) for replay. Do not
+apply these historical patches to the active receiver or re-enable competing
+beta writers. The replay instructions still apply to disposable databases.
+
+## Historical IGDB galleries and Steam references
 
 After applying the original worker changes below, apply `media.patch` with
 `patch --fuzz=0 -p1 -d /` and restart the socket-backed IGDB inbox. This

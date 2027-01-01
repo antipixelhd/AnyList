@@ -2,6 +2,14 @@
 
 This folder is the tracked source for the recurring mirror jobs installed on the production VPS. It contains code, tests, systemd templates, and sanitized operating notes only. Credentials, provider responses, SQLite/PostgreSQL data, logs, caches, and generated state stay on the VPS.
 
+## Independent delivery
+
+See the [beta delivery runbook](delivery/README.md) for active subscriptions,
+gateway and receiver verification, drift checks and rollback. The
+[installed sources](installed/) record reviewed VPS worker versions and units.
+Keep the legacy copier in `installed/legacy/sync.py.disabled` offline. Its
+numeric identity assumptions are unsafe across deployments.
+
 ## Active services
 
 | Service | Schedule | Installed code and data | Purpose |

@@ -1,0 +1,174 @@
+# Independent delivery of mirror updates
+
+Status on 2027-01-01. Beta runs eight subscriptions from six private
+snapshots. The [operator runbook](../../ops/vps-mirrors/delivery/README.md)
+defines the implemented scope, installation, verification and rollback.
+The full production cutover remains gated. The design below describes the
+target, including requirements beyond the installed scopes.
+
+## Beta evidence
+
+- The socket-backed receiver and local processor now run separately from
+  beta's checkout and virtual environment. The missing public callback route
+  was restored. Forty inactive owned subscriptions were reactivated, reaching
+  69 of 69 active. Three real callbacks arrived during a beta backend deploy
+  outage and the queue subsequently drained. The interval between the last
+  December 29 receipt at 21:13 UTC and January 1 resumption at 14:39 UTC
+  remains unverified. Keep the original mirror and inbox for investigation.
+- The initial IGDB link index matched both directions of the existing links
+  and apps tables. The initial gallery import changed 13 games. Direct Steam
+  conflicts stayed on hold. The edition importer retained uncertain parents.
+  The initial 198,117 TMDB facts produced no changes. Of 535,848 TVDB records,
+  150 filled missing descriptions. No existing descriptions were replaced.
+- Independent admission selected the same 1,328 candidate keys as the old
+  worker. The first run preserved 1,325 games and held three conflicting
+  parents. Seven subsequent new games had matching local identities and
+  active title search rows. The 1,246 bundle records produced 1,220 matches,
+  two protected records and 24 outside the local catalogue.
+- Snapshot compaction keeps the last sequence per provider key. Gaps between
+  surviving sequences are expected. Every generation contains a complete
+  inventory including suspension markers. The consumer checks the manifest,
+  checksum, header, inventory count, high-water mark and rollback fence.
+  New grants still need source-specific acquisition and retention review.
+- The January 1 comparison left 215 importer holds (179 missing edition
+  parents, four disputed edition parents, three disputed admission parents,
+  26 aliases and three Steam bindings). The earlier impact worker separately
+  reported 12 identity and 79 parent holds. These are counts of decisions,
+  not distinct games. Keep both review queues and their underlying evidence.
+- The old beta impact job and some other full-catalogue workflows remain
+  separate. The feed ownership generation fences the single-host publisher.
+  It does not hand over every provider poller. Production has no subscription
+  installed by this rollout.
+
+## What broke
+
+The [handoff plan](3.1-ingestion.md#environment-policy-and-updater-handover)
+already calls for independent consumers. Its earlier storage section kept even
+implementation code outside Git. [VPS mirrors](../../ops/vps-mirrors/README.md)
+now tracks selected collectors, tests and units, while [production operations](../../ops/production/README.md#catalogue-sync-on-the-vps)
+ships patches to an independently installed sync script. The application deploy
+does not install those patches. Track executable code in Git going forward.
+Keep provider material, credentials and runtime state private on the VPS.
+
+On January 1 both app processes had LOCAL_IGDB_AVAILABLE enabled. The installed
+15-minute production sync still joined identities on beta entity IDs. It lacked
+the tracked identity preflight and failed with an identity namespace/kind
+mismatch. The saved checkpoint was last written December 22. These observations
+show deployment drift, without establishing how the divergence happened.
+
+A read-only comparison of the next 25,000 beta identity rows found 19,697
+without a matching numeric entity ID on main, 66 with a different kind, and
+41 with the same kind but the provider key already bound to another main ID.
+Counts are per input row at inspection time. Missing IDs may be normal lag.
+The comparison does not establish that any particular row was corrupted.
+Filtering kinds and advancing the cursor still risks wrong same-kind updates
+and losing unresolved rows. Earlier entity batches can commit before the
+identity stage fails. Audit already applied fields, links and references too.
+
+## Decision
+
+Use one collector per authorized source scope and one optional importer per
+deployment. Keep each app serving its own database. A shared writable catalogue
+couples releases, private state and schema changes. Independent upstream crawls
+duplicate quotas and create divergent evidence. A live mirror API on the page
+read path would add an availability dependency. Start with a private immutable
+file feed on this host. A later authenticated transport can serve the same
+contract to authorized remote deployments.
+
+Keep three settings independent, outside cloned databases.
+
+- Acquisition ownership controls which worker may poll or accept webhooks.
+  Fence dispatch (including queued work) and journal commits with a lease and
+  increasing ownership generation. Transfer pending work and source cursors.
+  Persist incoming changes before acknowledging them. Overlap webhook receivers
+  with deduplication during handover and rollback. Test stale workers, restored
+  deployments and missed deliveries, with only one active poller.
+- Feed subscription controls which sources a deployment imports. Default off.
+  Restrict the importer to read-only access to its approved feed and write
+  access to its own database. Enforce source licenses and scope at publication
+  and delivery. Never include account data, provider secrets or local overrides.
+- Read policy controls local-only or remote-capable requests. [Local authority](../../backend/core/local_authority.py)
+  currently guards IGDB with a scoped import exception. Preserve that behavior.
+  An outage must not silently enable remote calls. Exclude subscribed sources
+  from duplicate scheduled acquisition without suppressing authorized on-demand reads.
+
+## Delivery contract
+
+1. Publish a consistent bootstrap snapshot with a high-water mark, then bounded
+   immutable batches. Include source, scope, contract version, generation,
+   contiguous sequence, checksum and counts. Write and sync data before atomically
+   exposing the manifest. Retain the previous manifest on failure. Only the
+   fenced publisher may update the feed. Keep provider cursors separate from
+   delivery sequences. Advance capture only after durable publication, with
+   deterministic deduplication on retry.
+2. Carry typed provider keys, operation, provenance, source revision, observation
+   time, field coverage and typed dependency references. Never export local
+   primary keys as identities. Include only verified cross-references. Handle
+   partial updates field by field. Absence from a partial response never deletes
+   data. A verified withdrawal retires only that source's contribution.
+3. Each consumer verifies schema, checksum, ordering and scope before applying.
+   Stop that stream on gaps, unsupported schema or corrupt batches. In one local
+   transaction lock the stream checkpoint, recheck its predecessor, resolve
+   dependencies locally, write accepted records or durable holds, and advance
+   the checkpoint. Bound batch sizes and retry transient failures without
+   acknowledging them. Commit invalidation work durably with writes.
+4. Reuse [catalogue validation and merge rules](../../backend/core/catalogue.py)
+   under the catalogue write lock. Preflight all keys without mutations before
+   calling any reconciliation helper. In particular, person and organization
+   upserts can merge aliases before detecting disagreement. Roll back the
+   record's savepoint before writing a hold if any later check fails.
+   Resolve by namespace and external ID
+   with kind validation. Allocate new local IDs only for unambiguous records.
+   Preserve protected fields, reviewed mappings and private state. Translate
+   every edge including credits and character links. Rebuild derived search
+   rows locally. A conflicting identity must not modify either candidate.
+5. Hold conflicts or missing dependencies with reason, typed keys, source
+   version and enough permitted evidence to retry independently of feed expiry.
+   Retry on new evidence or operator resolution. Recheck current mappings and
+   per-field versions so stale retries cannot undo newer writes or withdrawals.
+   Retain deduplication and withdrawal markers across replay. Report holds
+   separately from delivered progress. Expire restricted evidence on schedule
+   and require reacquisition where permitted.
+6. Cap history by age and disk budget. Keep a recoverable baseline, recent
+   changes, compact inventories for deletion detection and outstanding holds.
+   Rebootstrap a lagging deployment from a verified snapshot and its cursor
+   when history expires. Stage and reconcile it without replacing the private
+   database. An offline beta never blocks main.
+
+## Rollout and acceptance
+
+- First, with production authorization, pause the unsafe copier while preserving
+  acquisition and evidence. Save its checkpoint and a recoverable backup.
+  Reconcile each table by provider identities and provenance, including
+  same-kind conflicts, skipped updates and dependencies. A journal beginning
+  today cannot reconstruct earlier gaps. Inventory beta-only public data and
+  backfill missing eligible facts through the same importer. Keep ambiguous
+  cases for review. Do not fast-forward or resume ID-based copying.
+- Track the full installed workers, schema, config examples, service and timer
+  definitions, tests, installation, health checks and rollback under
+  [ops/vps-mirrors](../../ops/vps-mirrors/README.md). Keep reusable importer
+  logic and migrations in the app. Replace patch chains with reviewed source.
+  Publish versioned artifacts, compare installed hashes with the release
+  manifest and alert on drift. Monitor successful checkpoint progress, gaps,
+  backlog age, conflicts, holds, disk use and failed runs in operator health.
+  Distinguish an idle healthy feed from repeated skipped runs.
+- Inventory the separate [IGDB links service](../../ops/production/anylist-igdb-links.service).
+  It builds an edition index using beta's runtime and publishes Steam bindings
+  to production. Move the build to the independent publisher and version the
+  index alongside its source generation. Preserve the local SQLite contract
+  for Backloggd and resolve Steam bindings locally. Verify both with beta
+  unavailable before retiring that service.
+- Pilot one narrow IGDB field group using the existing inbox. Prove the same
+  feed against two disposable databases with deliberately different ID layouts.
+  Include equal-number wrong-kind and same-kind collisions, conflicting keys,
+  out-of-order dependencies, duplicate delivery, interrupted commits, stale
+  retries after withdrawal, schema skew, offline catch-up and expired history.
+  Require unchanged private state and protected fields, zero wrong links,
+  repeatable replay and accounting for every input as applied, stale or held.
+- Compare without writes on beta, then enable only the pilot's local writer
+  after disabling competing writers for that scope. Shadow main separately
+  with authorization. Verify coverage, lag, provider calls, resource budgets,
+  and rollback before enabling each source. Roll back by stopping that consumer,
+  keeping the last usable catalogue and replaying from a known good boundary
+  with a compatible release. Repair committed errors from verified evidence
+  or backup. Retire old workers and redundant data only after reconciliation.

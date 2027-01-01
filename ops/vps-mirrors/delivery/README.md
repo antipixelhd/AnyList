@@ -1,0 +1,182 @@
+# Mirror delivery on beta
+
+This release keeps the captures, webhook inbox and evidence on the VPS. It
+runs a local publisher separately from the preview checkout. Each deployment
+can subscribe with its own PostgreSQL database and index directory. No page
+request reads a feed. The production database and its legacy copier have
+**not** been cut over. See the [design and incident evidence](../../../docs/read-models/mirror-delivery-proposal.md).
+
+## Scope
+
+| Feed | Subscription | Local write policy |
+| --- | --- | --- |
+| igdb.media | gallery | Merge verified art on an admitted game, retain usable images and protected fields |
+| igdb.media | steam | Bind a unique verified direct app only when both sides are free |
+| igdb.media | index | Atomically replace the private Backloggd lookup with the links table |
+| igdb.editions | editions | Resolve explicit remake, remaster and expanded edition parents locally |
+| igdb.admissions | admissions | Admit new native roots, playable DLC and expansions from eligible observations outside the original capture. Require a verified root cover or eligible local parent |
+| igdb.bundles | bundles | Merge unambiguous store evidence on a member. Never assign the bundle's Steam identity to a member |
+| tmdb.titles | tmdb | Fill blank, unsourced names or descriptions from verified unexpired details |
+| tvdb.titles | tvdb | Fill blank, unsourced names or descriptions from captured title facts |
+
+The admission exporter revisits retained observations independently of the
+legacy beta queue. It never removes a shared hold. Availability of a title in
+the original capture alone does not grant admission. A locally absent work
+is outside the enrichment subscription. The identity cursor revisits new
+bindings. A suspended record cancels stale retries and preserves the local
+catalogue. A suspension is **not** evidence of removal by the provider.
+
+The existing impact worker still handles changed scalar fields, child moves,
+recommendations, collections, restrictions and document rebuilds on beta.
+Its impact receipts belong to beta. The separate beta media timer maintains
+the binding cache used by the legacy production index job. With all four
+media writes delegated it leaves its publication cursors alone. Keep the
+receiver, collectors, old binding cache and original mirror in place.
+
+## Install or upgrade on this host
+
+Use a reviewed Linux archive with LF line endings. On Windows export with
+`git -c core.autocrlf=false archive --format=tar.gz -o release.tar.gz HEAD backend/core backend/scripts ops/vps-mirrors ops/preview/public_beta.py`.
+Use the commit's first 16 hexadecimal characters for RELEASE. Extract in a
+private staging directory and run the following from the extracted root.
+Never put provider files, keys, payloads, database dumps or inbox rows in Git.
+
+Prerequisites include the existing collector paths in `authorize-beta.sh`,
+the live IGDB socket and gateway, `anylist-beta`, Linux Python 3.12 with
+SQLite, `uv`, `acl`, the beta deployment with migration
+`mt172_mirror_delivery`, and the reviewed TVmaze and public beta gateway
+files. The application deployment does **not** update systemd or the
+independent code releases. Install the runtime code before subscribing.
+
+```bash
+set -euo pipefail
+ops=ops/vps-mirrors/delivery
+sudo bash "$ops/install-publisher.sh" "$RELEASE"
+sources=(igdb.media igdb.editions igdb.admissions igdb.bundles tmdb.titles tvdb.titles)
+for source in "${sources[@]}"; do
+    sudo bash "$ops/authorize-beta.sh" "$source"
+done
+# Only on first installation or when receiver code or pins change.
+sudo bash "$ops/install-receiver.sh" "$RELEASE"
+for source in "${sources[@]}"; do
+    sudo systemctl start "anylist-feed@$source.service"
+done
+```
+
+The receiver installer keeps the socket open, checks unsigned requests
+return 401, and tests publisher read access to the inbox. It restores the
+previous program on failed activation. Verify that the beta gateway actually
+routes `/hooks/igdb/*` to that socket after every gateway change. A successful
+health request to the app alone does not prove delivery. The acquisition
+health job should report every owned callback active. Do not register a
+second independent set of subscriptions.
+
+The publisher uses a dedicated user with no API secrets or preview environment
+and no network. ACLs allow traversal and read access to specified SQLite
+files and live WAL sidecars. Repeat authorization after a capture replacement
+if ACLs changed. The receiver reestablishes sidecar permissions on startup.
+The release symlink and systemd configuration are root-owned. The beta importer
+has read-only feed access, localhost-only networking and a database name guard.
+`MIRROR_STREAMS` defaults off. Keep subscription and acquisition settings out
+of cloned databases and independent of `LOCAL_IGDB_AVAILABLE`.
+
+Run a complete read-only comparison for each subscription. The importer
+defaults to comparison and prints only counts. Do not supply `--apply`.
+
+```bash
+base=/srv/anylist-preview/beta
+for stream in admissions gallery steam index editions bundles tmdb tvdb; do
+    sudo systemd-run --pipe --collect --wait --quiet \
+        -p User=anylist-beta -p WorkingDirectory="$base/checkout/backend" \
+        -p EnvironmentFile=/etc/anylist-preview/beta.env \
+        -p ProtectSystem=strict -p IPAddressDeny=any -p IPAddressAllow=localhost \
+        -p Nice=15 -p CPUQuota=55% -p MemoryMax=512M -p RuntimeMaxSec=25min \
+        --setenv=MIRROR_DATABASE=anylist_preview_beta \
+        --setenv=MIRROR_ROOT=/var/lib/anylist-delivery \
+        "$base/.venv/bin/python" -B -m scripts.import_mirror "$stream"
+done
+```
+
+Keep publishers ticking during long comparisons. If a manifest is older than
+one hour, refresh its publisher and compare again. Investigate unexpected
+changes, losses, holds and every unaccounted row. Compare both directions of
+the original index's links and apps on the VPS for a new index format.
+
+```bash
+sudo bash "$ops/install-beta.sh"
+sudo bash "$ops/install-audit.sh"
+sudo cat /var/lib/anylist-delivery-audit/status.json
+sudo systemctl list-timers 'anylist-feed@*' 'anylist-import-beta@*'
+sudo systemctl --failed
+```
+
+Installation fences the old timers, drains in-flight writes, disables the
+beta admission timer and enables the consumer timers. On failure check the
+timers immediately, fix the failure and rerun or use the rollback procedure.
+The backend reads the environment drop-in on its next ordinary beta deploy.
+Check the deployed SHA, actual app subscription, admin health and initial
+import completion before declaring a handover successful.
+
+## Verify and recover
+
+* Inspect the admin `/admin/health` check `mirror_delivery`. Expect recent
+  publisher and consumer timestamps, zero sequence lag after catch-up,
+  matching generations and no audit failures. A heartbeat refresh without
+  a generation change is normal on an idle source. Confirm webhook revisions
+  actually advance over time. The five-minute audit reports only queue counts
+  and ages. A restored clock or a queue stalled for 30 minutes is critical.
+  Six hours without revision progress is a warning. A hold is distinct from
+  queued work, and both sets of holds can refer to the same underlying game.
+* The audit compares the tracked delivery units, beta config and drop-ins,
+  gateway helper, TVmaze guard, aggregate slice, installed code checksums,
+  active timers and service results. It does not attest every historical
+  collector. A failed audit or a report older than 15 minutes is critical.
+  Fix drift from the reviewed archive. Never generate a new approved hash
+  from an unexplained installed change.
+* The publisher runs ten minutes after completion and the importer five
+  minutes after completion. Two content-addressed snapshots per feed are
+  retained after publication, with a 1 GiB limit per snapshot. Allow room
+  for a build, indexes and SQLite journals too. Original evidence has its
+  own retention rules. The delivery directory used about 712 MiB on Jan 1.
+* Check `mirror_delivery` for stream, generation, cursor, high, checked and
+  progressed. Group `mirror_holds` by stream and reason. Keep evidence private.
+  Correct verified local bindings through catalogue review. A bounded retry
+  reads the current projection after 30 minutes. Never merge by name or by
+  a different deployment's numeric ID. Never edit a cursor past an error.
+* Use `systemctl start anylist-import-beta@STREAM.service` to retry. Each
+  batch commits its writes, holds and cursor together. A late subscriber
+  can consume the latest complete inventory after missing many generations.
+  A checksum, schema, watermark or coverage failure requires investigation.
+  Restore the matching manifest and artifact together from verified evidence.
+  A publisher ownership change requires stopping the old publisher and
+  raising OWNER in its root-owned source config. This fences publication
+  on this host only. It is not a cross-host provider acquisition lease.
+* For a compatible code rollback reinstall the previous reviewed release
+  using its own revision and installer. Keep the current database, feed
+  and receiver state. For a full subscription rollback run
+  `sudo bash "$ops/rollback-beta.sh"` while the compatible beta code is
+  still deployed. It stops imports, saves the old identity bookmark, restarts
+  the legacy identity scan from zero and reenables beta admissions. Deploy
+  beta to reload the API environment. Expect the subscription audit to
+  report the intentional shutdown. Check replay progress and leave the
+  last usable index in place. Stopping writers cannot undo committed data.
+  Repair affected fields only from verified evidence or a recovery backup.
+
+## Production gate
+
+Do not deploy the archived numeric-ID copier, skip its bad identities or
+advance its checkpoint. The production timer remains outside this beta
+installation. Before switching it over, obtain production authorization,
+quiesce that writer, retain a recovery point and reconcile historical data
+by provider keys and provenance, including same-kind conflicts and earlier
+partially committed batches. Independently validate the December 29 to
+January 1 webhook gap. A callback restart cannot recover missed deletions.
+
+Require independent coverage or an explicit replacement policy for baseline
+admissions, full metadata changes and withdrawals, people, studios, credits,
+characters and appearances, provider-specific editions, prices, achievements,
+and source generations. Rebuild derived rows locally. Do not transport raw
+snapshots, leases or private state. Rehearse main read-only with its own
+identities and filesystem permissions, then verify the approved writer scopes,
+rollback, and production link lookup with beta offline. Retain the mirror and
+review evidence after cutover.
