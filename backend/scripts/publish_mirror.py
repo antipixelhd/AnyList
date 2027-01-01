@@ -1,0 +1,116 @@
+"""One local, credential-free publisher. No application database or HTTP dependencies."""
+import argparse
+import hashlib
+import json
+from contextlib import closing
+from pathlib import Path
+import time
+
+from core.igdb_publication import Evidence, index_capture
+from core.mirror.feed import SCOPES, publish
+from scripts.publish_igdb_links import build, readonly
+
+
+def fingerprint(paths):
+    stats = []
+    for path in paths:
+        for file in (path, Path(str(path) + "-wal")):
+            try:
+                s = file.stat()
+                stats.append((s.st_ino, s.st_size, s.st_mtime_ns))
+            except FileNotFoundError:
+                if file == path:
+                    raise
+                stats.append(None)
+    return hashlib.sha256(json.dumps(stats).encode()).hexdigest()
+
+
+def igdb(out, emit, capture, inbox, cache):
+    import sqlite3
+    with closing(readonly(capture)) as games, closing(readonly(inbox)) as receipts, \
+            closing(sqlite3.connect(cache)) as state:
+        games.execute("BEGIN")
+        index_capture(state, games, str(capture.stat().st_mtime_ns))
+        receipts.execute("BEGIN")
+        epoch, = receipts.execute("SELECT epoch FROM generation").fetchone()
+        out.execute("CREATE TABLE waterline(epoch INTEGER)")
+        out.execute("INSERT INTO waterline VALUES(?)", (epoch,))
+        if any(name == "prior" for _, name, _ in out.execute("PRAGMA database_list")):
+            if epoch < out.execute("SELECT epoch FROM prior.waterline").fetchone()[0]:
+                raise ValueError("Restored IGDB inbox requires reconciliation")
+        build(out, games, state, receipts)
+        evidence = Evidence(state, receipts)
+        pending = set()
+        for table in ("work", "source_change", "unresolved"):
+            pending.update(gid for gid, in receipts.execute(
+                f"SELECT native FROM {table} WHERE endpoint='games'"))
+        receipts.execute("CREATE TEMP TABLE candidates(id INTEGER PRIMARY KEY)")
+        receipts.executemany("INSERT INTO candidates VALUES(?)", games.execute("SELECT id FROM games"))
+        receipts.execute("""INSERT OR IGNORE INTO candidates
+            SELECT native FROM observation WHERE endpoint='games' AND scope='eligible' AND NOT blocked""")
+        for gid, in receipts.execute("SELECT id FROM candidates ORDER BY id"):
+            if gid in pending:
+                continue
+            row = games.execute("SELECT facts FROM games WHERE id=?", (gid,)).fetchone()
+            attrs, apps = evidence.project(gid, json.loads(row[0]) if row else {})
+            if not attrs:
+                continue
+            # Wire format carries image identifiers, never arbitrary URLs or raw responses.
+            fields = {k: [url.rsplit("/", 1)[1][:-4] for url in attrs[k]]
+                      for k in ("artwork", "scene_artwork")}
+            fields["igdb_artwork_state"] = attrs["igdb_artwork_state"]
+            fields["artwork_policy_version"] = attrs["artwork_policy_version"]
+            app = out.execute("SELECT app FROM apps WHERE id=?", (gid,)).fetchone()
+            emit(f"igdb.game:{gid}", {"op": "project", "fields": fields,
+                 "steam": app[0] if app and apps == {app[0]} else None})
+
+
+def screen(scope, out, emit, capture):
+    # Only current, verified title facts. Never export credentials, user tables,
+    # unverified cross-references, provider responses or internal catalogue IDs.
+    tmdb = scope == "tmdb.titles"
+    with closing(readonly(capture)) as db:
+        db.execute("BEGIN")
+        rows = db.execute("""SELECT d.kind,d.native,d.facts,d.observed,d.expires
+            FROM detail d NOT INDEXED JOIN verified_projection v USING(kind,native,observed,digest)
+            WHERE d.expires > ?""", (int(time.time()) + 86400,)) if tmdb else db.execute(
+            "SELECT kind,id,facts,NULL,NULL FROM title_facts")
+        for kind, native, facts, observed, expires in rows:
+            kind = "movie" if kind == "movies" else kind
+            raw = json.loads(facts)
+            if kind not in ("series", "movie") or raw.get("id") != native:
+                raise ValueError("Wrong screen identity")
+            fields = {"name": raw.get("title") or raw.get("name"), "description": raw.get("overview")}
+            fields = {k: v for k, v in fields.items() if isinstance(v, str) and v.strip() and len(v) <= 8192}
+            if fields:
+                emit(f"{scope.split('.')[0]}.{kind}:{native}", dict(op="project", fields=fields,
+                     observed=observed if tmdb else raw.get("lastUpdated"), expires=expires))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scope", choices=sorted(SCOPES))
+    parser.add_argument("--owner", required=True, type=int)
+    parser.add_argument("--capture", type=Path, required=True)
+    parser.add_argument("--inbox", type=Path)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--force", action="store_true")
+    args = parser.parse_args()
+    paths = [args.capture]
+    if args.scope == "igdb.media":
+        if not args.inbox:
+            parser.error("IGDB requires the ordered receipts inbox")
+        paths.append(args.inbox)
+    root = args.root / args.scope
+    source = fingerprint(paths)
+    def project(out, emit):
+        if args.scope == "igdb.media":
+            igdb(out, emit, args.capture, args.inbox, args.root / "bindings.db")
+        else:
+            screen(args.scope, out, emit, args.capture)
+    count = publish(root, args.scope, args.owner, source, project, force=args.force)
+    print(args.scope, "records", count)
+
+
+if __name__ == "__main__":
+    main()

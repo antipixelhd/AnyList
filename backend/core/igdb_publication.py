@@ -7,7 +7,7 @@ from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from core.catalogue_normalize import game_artwork, steam_app
+from core.igdb_assets import game_artwork, steam_app
 from core.game_types import INDEPENDENT, mobile_only
 
 ART = ("artworks", "screenshots")

@@ -1,0 +1,23 @@
+[Unit]
+Description=Publish independent AnyList mirror snapshot for %i
+After=local-fs.target
+[Service]
+Type=oneshot
+User=anylist-feed
+WorkingDirectory=/opt/anylist-delivery/current/backend
+EnvironmentFile=/etc/anylist-delivery/%i.conf
+ExecStartPre=/usr/bin/sha256sum --quiet -c ../SHA256SUMS
+ExecStart=/usr/bin/python3 -Bs -m scripts.publish_mirror %i --root /var/lib/anylist-delivery --owner ${OWNER} --capture ${CAPTURE} $INBOX
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/anylist-delivery
+InaccessiblePaths=/srv/anylist-preview /etc/anylist-preview /var/lib/anylist-igdb-inbox/secret
+RestrictAddressFamilies=AF_UNIX
+UMask=0027
+Nice=15
+CPUQuota=65%
+MemoryMax=600M
+TimeoutStartSec=20min

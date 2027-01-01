@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh AnyList %i mirror snapshot
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=30s
+[Install]
+WantedBy=timers.target
