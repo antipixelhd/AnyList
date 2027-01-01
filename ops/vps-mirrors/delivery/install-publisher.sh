@@ -14,7 +14,7 @@ install -d -m 755 "$prefix" "$conf"
 install -d -m 711 -o anylist-feed -g anylist-feed "$data"
 if [[ ! -e $target ]]; then
     mkdir "$target"
-    for file in core/{__init__,game_types,igdb_assets,igdb_publication,mirror/{__init__,feed}}.py scripts/{publish_mirror,publish_igdb_links}.py; do
+    for file in core/{__init__,game_types,game_release_dates,igdb_editions,igdb_assets,igdb_publication,mirror/{__init__,feed}}.py scripts/{publish_mirror,publish_igdb_links}.py; do
         install -D -m 644 "backend/$file" "$target/backend/$file"
     done
     (cd "$target/backend"; find . -name '*.py' -type f -print0 | sort -z | xargs -0 sha256sum > ../SHA256SUMS)

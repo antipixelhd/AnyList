@@ -7,8 +7,9 @@ from sqlalchemy.exc import IntegrityError
 
 from core import catalogue
 from core.igdb_publication import publication
+from core.game_types import mobile_only
 from core.mirror.contracts import STREAMS, decode
-from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I
+from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I, CatalogueRelationship as R
 
 SIZE = 192
 
@@ -44,11 +45,19 @@ async def project(db, stream, rows, apply):
             stats["suspended"] += 1
             continue
         records[namespace, native] = (key, seq, kind, body)
+    required = set(records)
+    if stream == "editions":
+        required.update(("igdb.game", b["parent"]) for _, _, _, b in records.values())
     query = select(I.namespace, I.external_id, E).join(E, I.entity_id == E.id).where(
-        tuple_(I.namespace, I.external_id).in_(list(records))).order_by(E.id)
+        tuple_(I.namespace, I.external_id).in_(sorted(required))).order_by(E.id)
     if apply:
         query = query.with_for_update(of=E)
     works = {(ns, native): work for ns, native, work in await db.execute(query)} if records else {}
+    parents = {}
+    if stream == "editions" and works:
+        for edge in await db.scalars(select(R).where(R.source_id.in_({w.id for w in works.values()}),
+                                                     R.relation == "version")):
+            parents.setdefault(edge.source_id, set()).add(edge.target_id)
     apps, installed = {}, set()
     if stream == "steam" and records:
         candidates = [b["steam"] for _, _, _, b in records.values()]
@@ -72,6 +81,34 @@ async def project(db, stream, rows, apply):
         elif work.attributes.get("source_active") is False or work.attributes.get("igdb_deleted"):
             stats["inactive"] += 1
             continue
+        elif stream == "editions":
+            target = works.get((ns, body["parent"]))
+            attrs = work.attributes
+            proof = attrs.get("igdb_parent_game") or (attrs.get("igdb_edition_sources") or {}).get("parent_igdb_id")
+            existing = parents.get(work.id, set())
+            if not target:
+                reason = "missing_parent"
+            elif (target.kind != "game" or target.id == work.id
+                  or str(target.attributes.get("igdb_id") or body["parent"]) != body["parent"]
+                  or target.attributes.get("igdb_deleted") or target.attributes.get("source_active") is False
+                  or target.attributes.get("version_parent") or attrs.get("version_parent")
+                  or attrs.get("game_class") != body["edition"] or mobile_only(attrs)
+                  or (proof and str(proof) != body["parent"]) or existing - {target.id}):
+                reason = "conflicting_parent"
+            elif existing:
+                stats["unchanged"] += 1
+            elif any({"version", "relationships", "relationships.version"} & set(w.protected_fields)
+                     for w in (work, target)):
+                stats["protected"] += 1
+            else:
+                if apply:
+                    async with db.begin_nested():
+                        db.add(R(source_id=work.id, target_id=target.id, relation="version", provider="igdb",
+                                 attributes={"edition_type": body["edition"], "mirror_edition": True,
+                                             "source_active": True, **body["dates"]}))
+                        await db.flush()
+                parents[work.id] = {target.id}
+                stats["changed"] += 1
         elif stream == "steam":
             app = catalogue.validate_identity("steam.app", body["steam"], "game")
             _, allowed = publication(work, {}, {app})

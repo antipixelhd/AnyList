@@ -6,7 +6,7 @@ scope=${1:?choose one source}
 base=/home/ubuntu/.local/share/anylist-mirror
 inbox=
 case "$scope" in
-    igdb.media)
+    igdb.media|igdb.editions)
         capture=/var/lib/anylist-mirror/shared/igdb-capture.sqlite3
         inbox=/var/lib/anylist-igdb-inbox/receipts.db ;;
     tmdb.titles) capture=$base/3.1.2-tmdb-inventory-v1/authorized-details.sqlite3 ;;

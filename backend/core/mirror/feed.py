@@ -15,7 +15,7 @@ from pathlib import Path
 
 VERSION = 1
 LIMIT = 1024**3
-SCOPES = {"igdb.media", "tmdb.titles", "tvdb.titles"}
+SCOPES = {"igdb.editions", "igdb.media", "tmdb.titles", "tvdb.titles"}
 MAX_AGE = 3600
 
 

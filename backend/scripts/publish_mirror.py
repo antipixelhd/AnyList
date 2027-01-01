@@ -6,6 +6,8 @@ from contextlib import closing
 from pathlib import Path
 import time
 
+from core.igdb_editions import edition_links
+from core.game_types import EDITION_FIELDS, igdb_game_class
 from core.igdb_publication import Evidence, index_capture
 from core.mirror.feed import SCOPES, publish
 from scripts.publish_igdb_links import build, readonly
@@ -65,6 +67,43 @@ def igdb(out, emit, capture, inbox, cache):
                  "steam": app[0] if app and apps == {app[0]} else None})
 
 
+def editions(out, emit, capture, inbox):
+    """Emit one explicit, unambiguous original per child. Never infer by title."""
+    with closing(readonly(capture)) as games, closing(readonly(inbox)) as receipts:
+        games.execute("BEGIN")
+        receipts.execute("BEGIN")
+        epoch, = receipts.execute("SELECT epoch FROM generation").fetchone()
+        out.execute("CREATE TABLE waterline(epoch INTEGER)")
+        out.execute("INSERT INTO waterline VALUES(?)", (epoch,))
+        if any(name == "prior" for _, name, _ in out.execute("PRAGMA database_list")):
+            if epoch < out.execute("SELECT epoch FROM prior.waterline").fetchone()[0]:
+                raise ValueError("Restored IGDB inbox requires reconciliation")
+        pending = set()
+        for table in ("work", "source_change"):
+            pending.update(gid for gid, in receipts.execute(
+                f"SELECT native FROM {table} WHERE endpoint='games'"))
+        pending.update(gid for gid, in receipts.execute(
+            "SELECT native FROM unresolved WHERE endpoint='games' AND reason NOT IN ('verify_cover','omitted_fields')"))
+        candidates = set()
+        for rows in (games.execute("SELECT id,facts FROM games"),
+                     receipts.execute("SELECT native,data FROM observation WHERE endpoint='games' AND NOT blocked")):
+            for gid, raw in rows:
+                game = json.loads(raw)
+                if igdb_game_class(game) in EDITION_FIELDS.values() or any(game.get(k) for k in EDITION_FIELDS):
+                    candidates.add(gid)
+        keys = sorted(candidates - pending)
+        links = {}
+        for start in range(0, len(keys), 256):
+            for (child, parent, kind), dates in edition_links(games, receipts, keys[start:start + 256]).items():
+                if int(child) in pending or int(parent) in pending:
+                    continue
+                links.setdefault(child, {})[parent, kind] = dates
+        for child, matches in sorted(links.items()):
+            if len(matches) == 1:
+                ((parent, kind), dates), = matches.items()
+                emit("igdb.game:" + child, dict(op="project", parent=parent, edition=kind, dates=dates))
+
+
 def screen(scope, out, emit, capture):
     # Only current, verified title facts. Never export credentials, user tables,
     # unverified cross-references, provider responses or internal catalogue IDs.
@@ -97,7 +136,7 @@ def main():
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
     paths = [args.capture]
-    if args.scope == "igdb.media":
+    if args.scope.startswith("igdb."):
         if not args.inbox:
             parser.error("IGDB requires the ordered receipts inbox")
         paths.append(args.inbox)
@@ -106,6 +145,8 @@ def main():
     def project(out, emit):
         if args.scope == "igdb.media":
             igdb(out, emit, args.capture, args.inbox, args.root / "bindings.db")
+        elif args.scope == "igdb.editions":
+            editions(out, emit, args.capture, args.inbox)
         else:
             screen(args.scope, out, emit, args.capture)
     count = publish(root, args.scope, args.owner, source, project, force=args.force)

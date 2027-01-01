@@ -17,7 +17,7 @@ from core.mirror.contracts import decode
 from core.mirror.consumer import batch, project
 from core.mirror.feed import artifact, manifest, publish, snapshot
 from migrations.versions import mt172_mirror_delivery
-from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I
+from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I, CatalogueRelationship as R
 
 URL = os.getenv("STATISTICS_TEST_DATABASE_URL")
 SCOPE = "igdb.media"
@@ -104,6 +104,7 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
         def migrate(conn):
             E.__table__.create(conn)
             I.__table__.create(conn)
+            R.__table__.create(conn)
             with Operations.context(MigrationContext.configure(conn)):
                 mt172_mirror_delivery.upgrade()
         async with engine.begin() as conn:
@@ -121,6 +122,35 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
                 db.add(I(entity_id=owner, namespace="igdb.game", external_id=str(native), source="igdb"))
             db.add(I(entity_id=4, namespace="steam.app", external_id="103", source="reviewed"))
         return session
+
+    async def test_out_of_order_dependency_and_suspended_retry(self):
+        session = await self.deployment(URL, 1)
+        async with session.begin() as db:
+            child = await db.get(E, 1)
+            child.attributes = {"game_class": "remaster"}
+        def send(body):
+            publish(self.root, "igdb.editions", 1, "test",
+                    lambda db, emit: emit("igdb.game:1", body), force=True)
+        record = dict(op="project", parent="7", edition="remaster", dates={})
+        send(record)
+        with snapshot(self.root, "igdb.editions") as (meta, feed):
+            async with session.begin() as db:
+                stats, _ = await batch(db, "editions", meta, feed)
+                self.assertEqual(stats, {"missing_parent": 1})
+        send({"op": "suspend"})
+        async with session.begin() as db:
+            db.add(I(entity_id=3, namespace="igdb.game", external_id="7", source="igdb"))
+        with snapshot(self.root, "igdb.editions") as (meta, feed):
+            async with session.begin() as db:
+                await batch(db, "editions", meta, feed)
+                self.assertIsNone(await db.scalar(text("select key from mirror_holds")))
+                self.assertIsNone(await db.scalar(select(R.id)))
+        send(record)
+        with snapshot(self.root, "igdb.editions") as (meta, feed):
+            async with session.begin() as db:
+                stats, _ = await batch(db, "editions", meta, feed)
+                self.assertEqual(stats, {"changed": 1})
+                self.assertEqual((await db.execute(select(R.source_id, R.target_id))).one(), (1, 3))
 
     async def test_independent_replay_conflicts_and_outage(self):
         a = await self.deployment(URL, 1)
