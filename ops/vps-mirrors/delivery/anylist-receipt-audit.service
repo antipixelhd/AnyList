@@ -1,0 +1,19 @@
+[Unit]
+Description=Measure IGDB webhook and impact backlog with read-only access
+[Service]
+Type=oneshot
+User=anylist-feed
+ExecStart=/usr/bin/python3 -IB /opt/anylist-delivery/receipts.py
+StateDirectory=anylist-receipt-audit
+StateDirectoryMode=0700
+UMask=0077
+PrivateNetwork=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+InaccessiblePaths=/etc/anylist-preview /var/lib/anylist-igdb-inbox/secret /var/lib/anylist-mirror
+Nice=15
+CPUQuota=40%
+MemoryMax=128M
+TimeoutStartSec=45

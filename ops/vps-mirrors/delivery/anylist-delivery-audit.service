@@ -1,5 +1,7 @@
 [Unit]
 Description=Check AnyList mirror release hashes, beta webhook routing and timers
+Wants=anylist-receipt-audit.service
+After=anylist-receipt-audit.service
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 -IB /opt/anylist-delivery/verify.py

@@ -36,6 +36,10 @@ def check():
         block = managed[1].split("# END ANYLIST PUBLIC BETA")[0]
         require('X-AnyList-Public-Beta "ON"' in block and "unix//config/anylist-igdb.sock" in block,
                 "igdb-route")
+    service("anylist-receipt-audit.service", ("Result", "success"))
+    service("anylist-igdb-inbox.socket", ("ActiveState", "active"))
+    service("anylist-igdb-impact.timer", ("ActiveState", "active"))
+    service("anylist-igdb-health.timer", ("ActiveState", "active"))
     service("anylist-igdb-inbox.service", ("ActiveState", "active"))
     service("anylist-igdb-admission.timer", ("UnitFileState", "disabled"))
     service("anylist-igdb-admission.timer", ("ActiveState", "inactive"))
@@ -51,13 +55,27 @@ def check():
 
 
 def report():
+    metrics = {}
     try:
         problems = check()
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        source = Path("/var/lib/anylist-receipt-audit/status.json")
+        if source.stat().st_size > 2048:
+            raise ValueError("Invalid queue report")
+        raw = json.loads(source.read_text())
+        for key in ("checked", "quiet_seconds", "work", "work_age", "source_change",
+                    "source_change_age", "impact", "impact_stalled", "impact_holds"):
+            if type(raw[key]) is not int or raw[key] < 0:
+                raise ValueError("Invalid queue counter")
+            metrics[key] = raw[key]
+        if raw["restored"] is not False or not -60 <= time.time() - metrics["checked"] <= 300:
+            problems.append("receipt-watermark")
+        if max(metrics["work_age"], metrics["source_change_age"], metrics["impact_stalled"]) > 1800:
+            problems.append("receipt-backlog")
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         problems = [type(exc).__name__]
     status = Path("/var/lib/anylist-delivery-audit/status.json")
     tmp = status.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"checked": int(time.time()), "failures": problems}))
+    tmp.write_text(json.dumps({"checked": int(time.time()), "failures": problems, "receipts": metrics}))
     tmp.replace(status)
     print("delivery audit", problems or "ok")
     return int(bool(problems))

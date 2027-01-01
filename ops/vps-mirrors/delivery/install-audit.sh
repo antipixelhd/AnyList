@@ -2,6 +2,8 @@
 # Compare against the reviewed archive, never accept installed changes as the baseline.
 set -euo pipefail
 cd "$(dirname "$0")"
+install -m 644 receipts.py /opt/anylist-delivery/receipts.py
+install -m 644 anylist-receipt-audit.service /etc/systemd/system/
 install -m 644 verify.py /opt/anylist-delivery/verify.py
 install -m 644 anylist-delivery-audit.{service,timer} /etc/systemd/system/
 python3 -IB - <<'PY'
@@ -10,6 +12,7 @@ from pathlib import Path
 units=Path('/etc/systemd/system')
 files={units/p.name:p for pattern in ('*.timer','*.service') for p in Path.cwd().glob(pattern)}
 files.update({
+    Path('/opt/anylist-delivery/receipts.py'):Path('receipts.py'),
     units/'anylist-mirrors.slice':Path('../systemd/anylist-mirrors.slice'),
     units/'anylist-igdb-media.service.d/delivery.conf':Path('delivery.conf'),
     units/'anylist-preview-beta-backend.service.d/delivery.conf':Path('delivery.conf'),

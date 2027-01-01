@@ -21,6 +21,10 @@ async def delivery_health(db):
             audit = json.loads(Path(audit_path).read_text())
             age = int(time.time()) - audit["checked"]
             details["audit"] = {"checked_seconds_ago": age, "failures": audit["failures"][:16]}
+            if receipts := audit.get("receipts"):
+                details["receipts"] = receipts
+                if receipts["quiet_seconds"] >= 21600 or receipts["impact_holds"]:
+                    status = "degraded"
             if audit["failures"] or not -60 <= age <= 900:
                 status = "critical"
         for stream in streams.split(","):
