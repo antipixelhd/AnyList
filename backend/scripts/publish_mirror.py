@@ -120,7 +120,7 @@ def screen(scope, out, emit, capture):
             if kind not in ("series", "movie") or raw.get("id") != native:
                 raise ValueError("Wrong screen identity")
             fields = {"name": raw.get("title") or raw.get("name"), "description": raw.get("overview")}
-            fields = {k: v for k, v in fields.items() if isinstance(v, str) and v.strip() and len(v) <= 8192}
+            fields = {k: v for k, v in fields.items() if isinstance(v, str) and v.strip() and len(v) <= (500 if k == "name" else 8192)}
             if fields:
                 emit(f"{scope.split('.')[0]}.{kind}:{native}", dict(op="project", fields=fields,
                      observed=observed if tmdb else raw.get("lastUpdated"), expires=expires))

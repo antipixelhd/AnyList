@@ -48,6 +48,7 @@ def decode(scope, key, encoded):
     else:
         if (set(body) != {"op", "fields", "observed", "expires"}
                 or set(fields) - {"name", "description"}
+                or len(fields.get("name", "")) > 500
                 or any(not isinstance(v, str) or not 0 < len(v) <= 8192 or "\0" in v for v in fields.values())):
             raise ValueError("Invalid title projection")
         if provider == "tmdb" and (type(body["expires"]) is not int or body["expires"] <= time.time()):

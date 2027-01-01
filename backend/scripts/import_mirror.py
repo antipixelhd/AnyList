@@ -13,12 +13,18 @@ from sqlalchemy import text
 
 from core.mirror.contracts import STREAMS
 from core.mirror.consumer import batch, project, SIZE
-from core.mirror.feed import snapshot, sync
+from core.mirror.feed import atomic, snapshot, sync
 from db import AsyncSessionLocal
 
 
-def install_index(feed, target):
+def install_index(feed, target, meta):
     """Retain the Backloggd lookup contract without exposing the whole feed."""
+    receipt = target.with_suffix(".json")
+    if receipt.exists():
+        previous = json.loads(receipt.read_text())
+        if (previous["generation"] > meta["generation"] or previous["owner"] > meta["owner"]
+                or (previous["generation"] == meta["generation"] and previous["sha256"] != meta["sha256"])):
+            raise ValueError("Restored or forked link index")
     tmp = target.with_suffix(".building")
     tmp.unlink(missing_ok=True)
     with closing(sqlite3.connect(tmp)) as db:
@@ -28,6 +34,7 @@ def install_index(feed, target):
     sync(tmp)
     tmp.replace(target)
     sync(target.parent)
+    atomic(receipt, {k: meta[k] for k in ("owner", "generation", "sha256")} | {"checked": int(time.time())})
 
 
 async def run(stream, root, apply, seconds):
@@ -74,6 +81,10 @@ if __name__ == "__main__":
             if args.apply:
                 if "index" not in os.environ["MIRROR_STREAMS"].split(","):
                     raise ValueError("Index subscription disabled")
-                install_index(db, Path(os.environ["MIRROR_INDEX"]))
+                import fcntl
+                path = Path(os.environ["MIRROR_INDEX"])
+                with path.with_suffix(".lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    install_index(db, path, meta)
     else:
         asyncio.run(run(args.stream, root, args.apply, args.seconds))

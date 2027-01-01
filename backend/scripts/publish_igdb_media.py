@@ -142,6 +142,8 @@ async def run(state, capture, inbox, args):
         if await db.scalar(text("select current_database()")) != "anylist_preview_beta":
             raise ValueError("Wrong database")
     if args.editions:
+        if args.apply and "editions" in os.getenv("MIRROR_STREAMS", "").split(","):
+            raise ValueError("Edition writes delegated to mirror importer")
         # Revisit existing independent works without advancing gallery/identity cursors.
         async with AsyncSessionLocal() as db:
             ids = list(await db.scalars(select(I.external_id).join(E, E.id == I.entity_id).where(
@@ -176,15 +178,15 @@ async def run(state, capture, inbox, args):
 
     async def batch(ids):
         inputs = {}
+        delegated = os.getenv("MIRROR_STREAMS", "").split(",")
         for gid in ids:
             row = capture.execute(
                 "SELECT facts FROM games WHERE id=?", (gid,)
             ).fetchone()
             attrs, apps = evidence.project(gid, json.loads(row[0]) if row else {})
-            delegated = os.getenv("MIRROR_STREAMS", "").split(",")
             inputs[str(gid)] = ({} if "gallery" in delegated else attrs,
                                 set() if "steam" in delegated else apps)
-        links = edition_links(capture, inbox, ids)
+        links = {} if "editions" in delegated else edition_links(capture, inbox, ids)
         bundle_links = local_bundle_links(capture, inbox, ids)
         for attempt in range(3):
             try:
