@@ -159,7 +159,16 @@ class GameContributorSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.summary()).work_count,1)
 
     async def test_verified_parent_changes_reclassify_expansion_and_port_credits(self):
+        from migrations.versions import mt173_game_credit_lookup as lookup
+
         games, _, _ = await self.seed(1)
+        async with self.engine.begin() as conn:
+            def migrate(sync):
+                with Operations.context(MigrationContext.configure(sync)):
+                    lookup.upgrade()
+                    lookup.downgrade()
+                    lookup.upgrade()
+            await conn.run_sync(migrate)
         async with self.Session() as db:
             expansion=CatalogueEntity(kind='game',name='Expansion',attributes={'game_class':'expansion'})
             port=CatalogueEntity(kind='game',name='Platform port',attributes={'game_class':'port'})
