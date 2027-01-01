@@ -959,6 +959,7 @@ async def _background_jobs():
     from core import activity_cards, ram_warmer, read_model_ram, worker_signals
     from core.catalogue_worker import run_catalogue_worker
     from core.config import settings
+    from core.headroom import headroom_gate
     from core.season_completion import scheduler as season_completion
     from core.statistics_snapshots import scheduler as statistics_scheduler
     from core.screen_highlights import scheduler as screen_highlights
@@ -970,6 +971,7 @@ async def _background_jobs():
         *catalogue,
         *activity,
         read_model_ram.listen_loop,
+        headroom_gate.heartbeat_loop,
         ram_warmer.scheduler,
         season_completion,
         statistics_scheduler,

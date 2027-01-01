@@ -78,6 +78,31 @@ class HeadroomGateTests(unittest.TestCase):
             ram_warmer._touches.clear()
             budget_manager.reconfigure(budget_mb=orig_budget)
 
+    def test_cross_process_heartbeat_visibility_and_expiry(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            hb = Path(td) / "headroom.json"
+            api_gate = HeadroomGate(moderate_inflight=5, high_inflight=15)
+            api_gate._heartbeat_path = hb
+            for _ in range(16):
+                api_gate.begin_request()
+            self.assertTrue(api_gate.write_heartbeat())
+
+            worker_gate = HeadroomGate(sample_ttl_s=0.05, moderate_inflight=5, high_inflight=15)
+            worker_gate._heartbeat_path = hb
+            snap = worker_gate.snapshot()
+            self.assertEqual(snap.inflight_requests, 16)
+            self.assertEqual(snap.mode, HeadroomMode.CONSTRAINED)
+
+            # Stale heartbeat (>10s old) is ignored so a crashed API never freezes workers
+            hb.write_text(json.dumps({"ts": time.time() - 30.0, "inflight": 50}), encoding="ascii")
+            worker_gate._last_sys_sample_at = 0.0
+            snap2 = worker_gate.snapshot()
+            self.assertEqual(snap2.inflight_requests, 0)
+            self.assertEqual(snap2.mode, HeadroomMode.HIGH)
+
 
 class HeadroomAsyncTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):

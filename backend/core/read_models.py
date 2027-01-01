@@ -326,3 +326,11 @@ def current_variants_lateral(namespace: str, identity_sql: str, schema_version: 
     return text(query + ' AND NOT document.stale AND document.variant IN :variants').bindparams(
         bindparam('variants', expanding=True, value=tuple(variants)), namespace=namespace, schema_version=schema_version,
     ).unique_params().columns(payload=JSONB, revision=BigInteger, stale=Boolean, variant=String).lateral()
+
+
+def swr_variants_lateral(namespace: str, identity_sql: str, schema_version: int, variants: Iterable[str]):
+    """Co-load non-deleted variants (including stale) for SWR readers that rebuild in the background."""
+    query = _READ_QUERY.format(identity=identity_sql, extra='')
+    return text(query + ' AND document.variant IN :variants').bindparams(
+        bindparam('variants', expanding=True, value=tuple(variants)), namespace=namespace, schema_version=schema_version,
+    ).unique_params().columns(payload=JSONB, revision=BigInteger, stale=Boolean, variant=String).lateral()

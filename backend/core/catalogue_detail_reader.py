@@ -185,6 +185,7 @@ async def read_media_detail(
             }
         if not settled:
             background.add_task(observe_work, work.id, db.bind, viewer_id)
+        doc_was_stale = bool(game_document is not None and game_document.stale)
         if game_document is not None:
             from core.local_authority import is_local
 
@@ -198,9 +199,9 @@ async def read_media_detail(
             game_document = game_document.payload if current else None
             if game_document is not None and work.id == loaded_id and pending_admissions is not None:
                 prefetched_jobs = inputs.job_headers or {}
-        if prepared and game_document is None:
+        if prepared and (game_document is None or doc_was_stale):
             game_read_model.schedule(background, db.bind, work.id)
-        if use_related and prepared and related_cards is None:
+        if use_related and prepared and (related_cards is None or inputs.related_stale):
             related_read_model.schedule(background, db.bind, work.id, game=True)
         if identities is None:
             identities = list(await db.scalars(select(CatalogueIdentity).where(CatalogueIdentity.entity_id == work.id)))

@@ -13,6 +13,7 @@ import time
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from core.headroom import HeadroomMode, headroom_gate
 from core.mirror.contracts import STREAMS
 from core.mirror.consumer import batch, project, SIZE
 from core.mirror.feed import atomic, snapshot, sync
@@ -75,14 +76,23 @@ async def run(stream, root, apply, seconds):
             if sum(stats.values()) != meta["count"]:
                 raise ValueError("Incomplete shadow comparison")
         else:
+            deferred_for_headroom = False
             while True:
+                async with AsyncSessionLocal() as db:
+                    await headroom_gate.sample_pg_active(db)
+                mode = headroom_gate.snapshot().mode
+                if mode == HeadroomMode.CONSTRAINED:
+                    headroom_gate.note_deferred("mirror_imports")
+                    deferred_for_headroom = True
+                    break
                 result, done = await apply_batch(stream, meta, feed)
                 stats.update(result)
                 if done or time.monotonic() >= end:
                     break
-                await asyncio.sleep(.025)
+                await asyncio.sleep(.15 if mode == HeadroomMode.MODERATE else .025)
         print(json.dumps(dict(stream=stream, apply=apply, generation=meta["generation"],
-              total=sum(stats.values()), stats=stats)), flush=True)
+              total=sum(stats.values()), stats=stats,
+              **({"deferred_for_headroom": True} if apply and deferred_for_headroom else {}))), flush=True)
 
 
 if __name__ == "__main__":

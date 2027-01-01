@@ -14,13 +14,27 @@ from background read-model rebuilds, RAM warming, and provider-impact fan-out:
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict, dataclass
 from enum import Enum
+import json
 import os
+from pathlib import Path
 import time
 from typing import Any
 
 from sqlalchemy import text
+
+_HEARTBEAT_MAX_AGE_S = 10.0
+
+
+def default_heartbeat_path() -> Path | None:
+    raw = os.environ.get("ANYLIST_HEADROOM_FILE")
+    if raw:
+        return Path(raw)
+    if os.name == "posix":
+        return Path("/run/anylist/headroom.json")
+    return None
 
 
 class HeadroomMode(str, Enum):
@@ -78,12 +92,15 @@ class HeadroomGate:
         self._prev_proc_stat: tuple[int, int] | None = None
         self._last_cpu_util: float | None = None
         self._last_load_per_cpu: float | None = None
+        self._last_external_inflight: int = 0
         self._last_sys_sample_at: float = 0.0
+        self._heartbeat_path: Path | None = default_heartbeat_path()
         self._override_mode: HeadroomMode | None = None
         self._stats = {
             "deferred_rebuilds": 0,
             "deferred_relations": 0,
             "deferred_warmer": 0,
+            "deferred_mirror_imports": 0,
         }
 
     def begin_request(self) -> None:
@@ -155,6 +172,41 @@ class HeadroomGate:
         except OSError:
             return None
 
+    def _read_external_inflight(self) -> int:
+        path = self._heartbeat_path
+        if path is None:
+            return 0
+        try:
+            raw = path.read_text(encoding="ascii")
+            data = json.loads(raw)
+            ts = float(data.get("ts", 0.0))
+            if (time.time() - ts) > _HEARTBEAT_MAX_AGE_S:
+                return 0
+            return max(0, int(data.get("inflight", 0)))
+        except (OSError, ValueError, TypeError):
+            return 0
+
+    def write_heartbeat(self, path: Path | None = None) -> bool:
+        """Atomically publish API foreground concurrency for external systemd workers."""
+        target = self._heartbeat_path if path is None else path
+        if target is None:
+            return False
+        try:
+            if not target.parent.exists():
+                return False
+            payload = json.dumps({"ts": round(time.time(), 2), "inflight": self._inflight, "pid": os.getpid()})
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(payload, encoding="ascii")
+            tmp.replace(target)
+            return True
+        except OSError:
+            return False
+
+    async def heartbeat_loop(self, interval_s: float = 2.0) -> None:
+        while True:
+            self.write_heartbeat()
+            await asyncio.sleep(max(0.5, float(interval_s)))
+
     def _refresh_system_metrics(self, now: float) -> None:
         if (now - self._last_sys_sample_at) < self._sample_ttl_s:
             return
@@ -163,18 +215,20 @@ class HeadroomGate:
         if cpu is not None:
             self._last_cpu_util = round(cpu, 3)
         self._last_load_per_cpu = self._read_load_per_cpu()
+        self._last_external_inflight = self._read_external_inflight() if self._inflight == 0 else 0
 
     def snapshot(self) -> HeadroomSnapshot:
         now = time.monotonic()
         self._refresh_system_metrics(now)
+        effective_inflight = max(self._inflight, self._last_external_inflight)
         pg_active = self._pg_active if (now - self._pg_sampled_at) <= max(10.0, self._sample_ttl_s * 5) else None
         if self._override_mode is not None:
             mode = self._override_mode
         else:
-            mode = self._classify(self._inflight, self._last_cpu_util, self._last_load_per_cpu, pg_active)
+            mode = self._classify(effective_inflight, self._last_cpu_util, self._last_load_per_cpu, pg_active)
         return HeadroomSnapshot(
             mode=mode,
-            inflight_requests=self._inflight,
+            inflight_requests=effective_inflight,
             peak_inflight_requests=self._peak_inflight,
             cpu_utilization=self._last_cpu_util,
             load_per_cpu=self._last_load_per_cpu,
@@ -252,8 +306,10 @@ class HeadroomGate:
     def reset(self) -> None:
         self._inflight = 0
         self._peak_inflight = 0
+        self._last_external_inflight = 0
         self._pg_active = None
         self._pg_sampled_at = 0.0
+        self._last_sys_sample_at = 0.0
         self._override_mode = None
         for k in self._stats:
             self._stats[k] = 0
