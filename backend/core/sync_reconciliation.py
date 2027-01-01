@@ -1075,11 +1075,12 @@ async def _watches(db, state, cycle):
         protected = state.protected_fields.get(root_id, set()) & {"status", "progress"}
         if protected:
             decision = Decision(local, stale=True)
-        elif local and (decision.value is False or all(o.value is False for o in observations)):
+        # A repeated watch can have evidence but no changes since the last pull.
+        elif local and observations and (decision.value is False or all(o.value is False for o in observations)):
             from core.watch_removal_reviews import watch_is_listed
             if entry or await watch_is_listed(db, state.user_id, media_id, root_id):
                 decision = Decision(True, conflict=True)
-        elif decision.stale and local is True and all(o.value is True for o in observations):
+        elif decision.stale and local is True and observations and all(o.value is True for o in observations):
             # Older distinct plays enrich history without competing with the
             # owner's newer current status or becoming a fresh outbound edit.
             decision = Decision(True)

@@ -353,6 +353,14 @@ async def resolve_event(event_id:int,body:ReviewResolution,background_tasks:Back
         background_tasks.add_task(dispatch_queued_tracking_actions, viewer.id)
         return {'state': event.state}
     if event.provider == 'combined':
+        # Older syncs could create a watch conflict from unchanged history.
+        # Keeping it only closes the review. There is no provider edit to send.
+        payload = event.payload or {}
+        if (body.action == 'keep' and event.kind == 'watch_conflict'
+                and payload.get('category') == 'watched state' and payload.get('observations') == []):
+            event.state = 'corrected'
+            await db.commit()
+            return {'state': 'corrected'}
         from core.sync_reconciliation import resolve_category_review, deliver_category_review
         if await resolve_category_review(db, event, body.action):
             from core.watch_removal_reviews import watch_removal_sources
