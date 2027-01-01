@@ -22,7 +22,7 @@ from core.game_tracking import base_work_id
 from core.game_types import capabilities
 from core.media_details import game_releases, game_source_links, primary_details
 from core.media_related import catalogue_related, deliver_game_related
-from core.read_models import DocumentKey, Source, observe_sources, publish, read_document
+from core.read_models import DocumentKey, Source, is_current, observe_sources, publish, read_document
 from core.tracking_access import require_catalog_access
 from models.catalogue import CatalogueEntity, CatalogueIdentity
 from models.global_settings import GlobalSettings
@@ -116,7 +116,7 @@ async def _rebuild_public(engine, work_id: int) -> None:
         async with asyncio.timeout(5):
             async with session_factory(engine).begin() as db:
                 await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
-                if await read_document(db, key(work_id), allow_stale=False) is not None:
+                if await is_current(db, key(work_id)):
                     return
                 work = await db.get(CatalogueEntity, work_id)
                 if work is None or not capabilities(work.attributes).searchable or erotic_game(work.attributes or {}):

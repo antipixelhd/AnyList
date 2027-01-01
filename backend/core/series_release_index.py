@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from core.episode_release import EpisodeRelease
 from core.game_source_cache import session_factory
-from core.read_models import DocumentKey, Source, observe_sources, publish, read_document
+from core.read_models import DocumentKey, Source, is_current, observe_sources, publish
 from core.season_releases import parse_release_day
 from core.tracking_metadata import SeriesReleaseRows, catalogue_episode_query, native_show_query
 from models import Media, MediaType
@@ -80,6 +80,15 @@ class PreparedReleaseRows(SeriesReleaseRows):
 
 
 def schedule(background, engine, media_id):
+    from core.rebuild_coalescer import coalescer, debounce_seconds
+
+    if debounce_seconds() > 0:
+        coalescer.schedule(
+            'series_release',
+            (id(engine), media_id),
+            lambda: _run_build(engine, media_id),
+        )
+        return
     task = (engine, media_id)
     if task in _scheduled or len(_scheduled) >= _LIMIT:
         return
@@ -108,7 +117,7 @@ async def build(engine, media_id):
         else:
             return False
         identity = key(media_id)
-        if await read_document(db, identity, allow_stale=False):
+        if await is_current(db, identity):
             return True
         media = await db.get(Media, media_id)
         if not media or media.media_type != MediaType.series or not (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at'):
@@ -127,4 +136,5 @@ async def build(engine, media_id):
                 Media.release_date, imported).limit(_MAX_EPISODES + 1))).all()
         payload = projection(show_id, rows, EpisodeRelease(media.tvdb_air_schedule)) if len(rows) <= _MAX_EPISODES else {'show': show_id}
         observed = await observe_sources(db, sources)
+        await db.execute(text("SET LOCAL lock_timeout = '100ms'"))
         return await publish(db, identity, observed, payload)

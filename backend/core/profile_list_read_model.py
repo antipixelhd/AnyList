@@ -188,7 +188,7 @@ async def build_membership(engine, owner_id, scope, progress):
         if not await db.scalar(select(User.id).where(User.id == owner_id)):
             return False
         key = screen_key(owner_id, scope, progress)
-        if await read_models.read_document(db, key, allow_stale=False) is not None:
+        if await read_models.is_current(db, key):
             return True
         if scope == 'movie':
             payload, sources = await movie_payload(db, owner_id)

@@ -194,6 +194,12 @@ async def available_document(
     return await read_document(db, key, allow_stale=allow_stale)
 
 
+async def is_current(db: AsyncSession, key: DocumentKey) -> bool:
+    """Zero-TOAST PK check for builders verifying whether a fresh document already exists."""
+    row = (await db.execute(_READ_META, asdict(key))).one_or_none()
+    return row is not None and not row.stale
+
+
 async def read_document(db: AsyncSession, key: DocumentKey, *, allow_stale: bool = True) -> Document | None:
     """Read shared data after access is checked, or from a local builder."""
     from core import read_model_ram, ram_warmer

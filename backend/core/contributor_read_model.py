@@ -40,7 +40,7 @@ async def _rebuild_studio(engine, entity_id, native, studio_identity: str) -> No
     try:
         key = read_models.DocumentKey('screen_studio', studio_identity, 'credits', 1)
         async with asyncio.timeout(5), session_factory(engine)() as db:
-            if await read_models.read_document(db, key, allow_stale=False) is not None:
+            if await read_models.is_current(db, key):
                 return
             member_ids = list(await db.scalars(studio_entity_ids(native, entity_id)))
             if not member_ids:
@@ -79,7 +79,7 @@ async def _rebuild_person(engine, person_id: int) -> None:
     try:
         key = read_models.DocumentKey('screen_contributor', str(person_id), 'credits', 1)
         async with asyncio.timeout(5), session_factory(engine)() as db:
-            if await read_models.read_document(db, key, allow_stale=False) is not None:
+            if await read_models.is_current(db, key):
                 return
             if not await db.scalar(select(func.pg_try_advisory_xact_lock(724165, person_id))):
                 return

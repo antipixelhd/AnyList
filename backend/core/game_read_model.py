@@ -16,7 +16,7 @@ from core.game_children import has_children
 from core.game_source_cache import session_factory, utcnow
 from core.media_details import game_releases, primary_details, work_details
 from core.media_related import relationship_edges
-from core.read_models import (Document, DocumentKey, Source, current_document, observe_sources,
+from core.read_models import (Document, DocumentKey, Source, current_document, is_current, observe_sources,
                               publish, read_document, stale_or_current_document, swr_variants_lateral)
 from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueRelationship
 
@@ -521,7 +521,7 @@ async def build(engine, work_id):
         else:
             return False
         document_key = key(work_id)
-        if await read_document(db, document_key, allow_stale=False):
+        if await is_current(db, document_key):
             return True
         work = await db.get(CatalogueEntity, work_id)
         if not work or work.kind != 'game':
@@ -533,4 +533,5 @@ async def build(engine, work_id):
         payload = {'details': details, 'primary': primary, 'has_game_children': await has_children(db, work),
                    'releases': await game_releases(db, work, projection_sources=sources)}
         revisions = await observe_sources(db, sources)
+        await db.execute(text("SET LOCAL lock_timeout = '100ms'"))
         return await publish(db, document_key, revisions, payload)

@@ -9,7 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from core.game_source_cache import session_factory
 from core.media_details import screen_work
 from core.media_related import catalogue_related, screen_related_candidates
-from core.read_models import DocumentKey, Source, current_document, observe_sources, publish
+from core.read_models import DocumentKey, Source, current_document, is_current, observe_sources, publish
 from models import Media, MediaType
 from models.catalogue import CatalogueEntity
 
@@ -78,7 +78,7 @@ async def build(engine, identity, *, game=False):
                 break
         else:
             return False
-        if await db.scalar(current(game, identity)):
+        if await is_current(db, document_key(game, identity)):
             return True
 
         if game:
@@ -104,4 +104,5 @@ async def build(engine, identity, *, game=False):
             cards = await screen_related_candidates(db, media, graph, projection_sources=sources)
 
         revisions = await observe_sources(db, sources)
+        await db.execute(text("SET LOCAL lock_timeout = '100ms'"))
         return await publish(db, document_key(game, identity), revisions, cards)
