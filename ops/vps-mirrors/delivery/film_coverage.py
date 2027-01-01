@@ -10,8 +10,8 @@ from pathlib import Path
 
 from core import catalogue
 from core.catalogue_normalize import normalize_tmdb
-from core.mirror.film_consumer import film_keys
 from core.mirror.feed import snapshot
+from core.mirror.film_consumer import film_keys
 from core.mirror.films import read_film
 
 

@@ -6,6 +6,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import random
 import sqlite3
 import time
 
@@ -40,15 +41,18 @@ def install_index(feed, target, meta):
 
 async def apply_batch(stream, meta, feed):
     # Re-open the entire transaction so a wait never holds the catalogue lane.
-    for attempt in range(4):
+    for attempt in range(8):
         try:
             async with AsyncSessionLocal() as db, db.begin():
                 return await batch(db, stream, meta, feed)
         except DBAPIError as exc:
             code = getattr(exc.orig, "sqlstate", None)
-            if code not in {"55P03", "40001", "40P01"} or attempt == 3:
-                raise
-            await asyncio.sleep(.5 * 2**attempt)
+            if code not in {"55P03", "40001", "40P01"} or attempt == 7:
+                raise RuntimeError(f"Mirror transaction failed ({code or 'unknown'})") from None
+            # Several timers may start together after a deploy. Spread their
+            # retries without keeping a session or advisory lock open.
+            delay = min(8, .5 * 2**attempt)
+            await asyncio.sleep(random.uniform(delay / 2, delay))
 
 
 async def run(stream, root, apply, seconds):

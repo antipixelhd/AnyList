@@ -335,14 +335,14 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
         async def locked(db, *_):
             attempts.append(db)
             self.assertEqual(await db.scalar(text("select count(*) from private_data")), 1)
-            if len(attempts) == 1:
+            if len(attempts) <= 5:
                 await db.execute(text("insert into private_data values(2,'must roll back')"))
                 raise DBAPIError(None, None, error)
             return {}, True
         with patch.object(import_mirror, "AsyncSessionLocal", session), patch.object(
                 import_mirror, "batch", locked), patch.object(import_mirror.asyncio, "sleep", AsyncMock()):
             self.assertEqual(await import_mirror.apply_batch("steam", {}, None), ({}, True))
-        self.assertEqual(len(attempts), 2)
+        self.assertEqual(len(attempts), 6)
         self.assertIsNot(attempts[0], attempts[1])
 
     async def test_out_of_order_dependency_and_suspended_retry(self):
