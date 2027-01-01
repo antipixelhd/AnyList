@@ -1,0 +1,8 @@
+[Unit]
+Description=Apply screen feed journal changes after capture
+[Timer]
+OnCalendar=*-*-* *:03,18,33,48:00
+RandomizedDelaySec=15
+Persistent=true
+[Install]
+WantedBy=timers.target

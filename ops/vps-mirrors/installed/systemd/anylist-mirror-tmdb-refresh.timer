@@ -1,0 +1,8 @@
+[Unit]
+Description=Continue beta TMDB change and renewal batches
+[Timer]
+OnCalendar=*-*-* *:01/2:15
+AccuracySec=3
+Persistent=true
+[Install]
+WantedBy=timers.target

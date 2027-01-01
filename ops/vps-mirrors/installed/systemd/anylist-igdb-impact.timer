@@ -1,0 +1,11 @@
+[Unit]
+Description=Run bounded IGDB local impact publisher every 15 minutes on beta
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+RandomizedDelaySec=45s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply the TMDB mirror retention deadline hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=anylist-mirror-tmdb-detail-expiry.service
+
+[Install]
+WantedBy=timers.target

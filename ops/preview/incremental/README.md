@@ -36,13 +36,10 @@ public and related documents, and a drained receipt.
 
 Use the project Python environment with the backend test dependencies. Set
 `GAMES_TEST_DATABASE_URL` to a disposable PostgreSQL database named
-`anylist_test`. Add `backend`, `backend/tests` and an isolated copy of the
-following private modules to `PYTHONPATH`, then run
-`python ops/preview/incremental/replay.py` from the repository root.
-
-- Use `receive.py` and `staging.py` from `/opt/anylist-local-igdb-v1`.
-- Use `edges.py`, `projection.py`, `local.py`, `publish.py` and
-  `impact_publish.py` from `/opt/anylist-igdb-local-323`.
+`anylist_test`. Add `backend` and `backend/tests` to `PYTHONPATH` and run
+`python ../ops/preview/incremental/replay.py` from `backend/`. The replay loads
+the tracked receiver and impact modules from `ops/vps-mirrors/installed`.
+The two releases have different staging and projection modules.
 
 The replay creates its own SQLite files and schema. On Windows it skips the
 Linux-only file sync on a read-only test index descriptor. The runtime lock

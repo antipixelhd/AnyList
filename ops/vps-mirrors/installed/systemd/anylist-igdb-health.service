@@ -1,0 +1,19 @@
+[Unit]
+Description=Audit beta IGDB webhook coverage
+After=network-online.target postgresql.service
+[Service]
+Type=oneshot
+User=anylist-beta
+Group=anylist-beta
+WorkingDirectory=/srv/anylist-preview/beta/checkout/backend
+EnvironmentFile=/etc/anylist-preview/providers.env
+EnvironmentFile=/etc/anylist-preview/beta.env
+Environment=PYTHONPATH=/srv/anylist-preview/beta/checkout/backend DATABASE_POOL_SIZE=3 DATABASE_POOL_OVERFLOW=0
+ExecStart=/srv/anylist-preview/beta/.venv/bin/python -B /opt/anylist-igdb-inbox-v2/health_worker.py
+Nice=15
+TimeoutStartSec=90
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

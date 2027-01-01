@@ -1,0 +1,12 @@
+[Unit]
+Description=Recheck materialized beta screen credits from local observations
+After=anylist-mirror-tvdb-refresh.service anylist-mirror-tmdb-refresh.service
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/.local/share/anylist-mirror/3.2.1-screen-credits-v1
+ExecStart=/usr/bin/python3 -B -u check.py timer
+Nice=15
+UMask=0077
+TimeoutStartSec=90
+PrivateTmp=true

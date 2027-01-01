@@ -1,0 +1,11 @@
+[Unit]
+Description=Capture recently updated TMDB metadata from beta
+
+[Timer]
+OnCalendar=*-*-* *:04,19,34,49:00
+RandomizedDelaySec=15s
+Persistent=true
+Unit=anylist-mirror-tmdb-detail-follower.service
+
+[Install]
+WantedBy=timers.target

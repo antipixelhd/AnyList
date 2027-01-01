@@ -24,11 +24,18 @@ if sys.platform == 'win32':
     # The replay calls process_batch directly. Only the Linux CLI wrapper uses flock.
     from types import ModuleType
     sys.modules.setdefault('fcntl', ModuleType('fcntl'))
-import edges
-import local
+# Load the receiver and its staging module from the live receiver release.
+# Impact projection has a separate, newer local.py and projection.py.
+workers = Path(__file__).resolve().parents[2] / "vps-mirrors" / "installed"
+sys.path.insert(0, str(workers / "anylist-local-igdb-v1"))
 import receive
 import staging
+sys.path.pop(0)
+sys.path.insert(0, str(workers / "anylist-igdb-local-323"))
+import edges
+import local
 import impact_publish
+sys.path.pop(0)
 
 
 class InboxLifetime(unittest.IsolatedAsyncioTestCase):

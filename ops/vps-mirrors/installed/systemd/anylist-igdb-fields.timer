@@ -1,0 +1,8 @@
+[Unit]
+Description=Publish eligible game field observations from the local queue
+[Timer]
+OnCalendar=*-*-* *:00/3:47
+Persistent=true
+AccuracySec=5
+[Install]
+WantedBy=timers.target

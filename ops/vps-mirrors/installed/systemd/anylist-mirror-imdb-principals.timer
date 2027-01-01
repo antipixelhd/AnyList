@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily local IMDb principal credits sync after dataset generation
+
+[Timer]
+OnCalendar=*-*-* 04:10:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

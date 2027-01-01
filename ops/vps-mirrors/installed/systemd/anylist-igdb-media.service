@@ -1,0 +1,17 @@
+[Unit]
+Description=Publish local IGDB galleries and verified Steam identities on beta
+After=postgresql.service anylist-igdb-local.service
+
+[Service]
+Type=oneshot
+User=anylist-beta
+EnvironmentFile=/etc/anylist-preview/beta.env
+WorkingDirectory=/srv/anylist-preview/beta/checkout/backend
+ExecStart=/srv/anylist-preview/beta/.venv/bin/python -B -m scripts.publish_igdb_media --apply
+Nice=15
+CPUQuota=55%
+MemoryMax=512M
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+TimeoutStartSec=180

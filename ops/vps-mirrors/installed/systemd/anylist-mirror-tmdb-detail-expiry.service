@@ -1,0 +1,16 @@
+[Unit]
+Description=Remove TMDB mirror facts approaching their retention deadline
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1
+ExecStart=/usr/bin/flock -w 30 /home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1/details-stage.lock /usr/bin/python3 -B /home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1/stage_details.py --expire-only
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1
+UMask=0077
+TimeoutStartSec=45s

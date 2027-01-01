@@ -1,0 +1,12 @@
+[Unit]
+Description=Stage recent TMDB observations from the normal beta updater
+After=anylist-preview-beta-backend.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1
+ExecStart=/bin/bash /home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1/capture-beta-details.sh
+PrivateTmp=true
+UMask=0077
+TimeoutStartSec=70s

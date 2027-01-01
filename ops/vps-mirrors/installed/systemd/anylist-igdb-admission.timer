@@ -1,0 +1,7 @@
+[Unit]
+Description=Evaluate local IGDB admissions on beta
+[Timer]
+OnCalendar=*-*-* *:04,19,34,49:15
+Persistent=true
+[Install]
+WantedBy=timers.target

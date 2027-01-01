@@ -1,0 +1,20 @@
+[Unit]
+Description=AnyList beta IGDB source change receipts
+Requires=anylist-igdb-inbox.socket
+After=anylist-igdb-inbox.socket
+[Service]
+User=anylist-beta
+Group=anylist-beta
+WorkingDirectory=/opt/anylist-local-igdb-v1
+StateDirectory=anylist-igdb-inbox
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateNetwork=true
+ProtectHome=true
+ProtectSystem=strict
+MemoryMax=192M
+ExecStart=/srv/anylist-preview/beta/.venv/bin/python -B -m uvicorn receive:factory --factory --fd 3 --no-access-log --limit-concurrency 48
+Restart=on-failure
+RestartSec=3

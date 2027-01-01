@@ -1,0 +1,346 @@
+#!/usr/bin/python3
+"""Bounded incremental mirror sync: anylist_preview_beta -> anylist-database-1.
+
+Promotes only new/updated shared public catalogue rows (zero upstream API calls,
+zero private user tables touched, FK-safe for live production game_entries).
+"""
+import fcntl
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+STATE_PATH = Path("/var/lib/anylist-production/catalogue-sync-state.json")
+LOCK_PATH = Path("/var/lib/anylist-production/catalogue-sync.lock")
+BETA_DB = "anylist_preview_beta"
+PROD_CONTAINER = "anylist-database-1"
+BATCH_LIMIT = 25000
+
+
+def beta_scalar(sql: str) -> str:
+    proc = subprocess.run(
+        ["sudo", "-u", "postgres", "psql", "-d", BETA_DB, "-tAc", sql],
+        check=True, stdout=subprocess.PIPE, text=True,
+    )
+    return proc.stdout.strip()
+
+
+def prod_scalar(sql: str) -> str:
+    proc = subprocess.run(
+        ["docker", "exec", "-i", PROD_CONTAINER, "sh", "-ec",
+         'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -tAc "$1"', "--", sql],
+        check=True, stdout=subprocess.PIPE, text=True,
+    )
+    return proc.stdout.strip()
+
+
+def prod_exec(sql: str) -> None:
+    subprocess.run(
+        ["docker", "exec", "-i", PROD_CONTAINER, "sh", "-ec",
+         'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -q'],
+        input=sql, check=True, text=True,
+    )
+
+
+def table_columns(table: str) -> list[str]:
+    out = beta_scalar(
+        f"SELECT string_agg(column_name, ',' ORDER BY ordinal_position) "
+        f"FROM information_schema.columns WHERE table_schema='public' AND table_name='{table}';"
+    )
+    return [c for c in out.split(",") if c]
+
+
+def stream_stage(table: str, select_sql: str, merge_sql: str, cols: list[str] | None = None) -> int:
+    cols = cols or table_columns(table)
+    col_list = ", ".join(cols)
+    dump = subprocess.Popen(
+        ["sudo", "-u", "postgres", "psql", "-d", BETA_DB, "-v", "ON_ERROR_STOP=1", "-c",
+         f"COPY ({select_sql}) TO STDOUT"],
+        stdout=subprocess.PIPE,
+    )
+    # Finish COPY before publication. Keep the temporary stage across short
+    # entity transactions. A failed stage replays from the unchanged cursor.
+    entities = table == "catalogue_entities"
+    lifetime = "PRESERVE ROWS" if entities else "DROP"
+    with dump, dump.stdout, subprocess.Popen(
+        ["docker", "exec", "-i", PROD_CONTAINER, "sh", "-ec",
+         'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -q'],
+        stdin=subprocess.PIPE,
+    ) as load:
+        with load.stdin as pipe:
+            pipe.write((
+                f"BEGIN;\n"
+                f"CREATE TEMP TABLE _stage (LIKE {table}) ON COMMIT {lifetime};\n"
+                f"COPY _stage ({col_list}) FROM STDIN;\n"
+            ).encode())
+            row_count = 0
+            while block := dump.stdout.read(65536):
+                pipe.write(block)
+                row_count += block.count(b"\n")
+            if dump.wait():
+                raise RuntimeError(f"beta COPY failed for {table}")
+            pipe.write(b"\\.\n")
+            if row_count:
+                # The shared IDs and their allocator must become visible together.
+                # Snapshots omit id and already use the production default.
+                explicit = "id" in cols and table != "catalogue_metadata_snapshots"
+                if entities:
+                    pipe.write(b"ALTER TABLE _stage ADD COLUMN _ordinal bigserial PRIMARY KEY; COMMIT; BEGIN;\n")
+                size = 128 if entities else row_count
+                for start in range(0, row_count, size):
+                    statement = merge_sql
+                    if entities:
+                        if start:
+                            pipe.write(b"COMMIT; BEGIN;\n")
+                        statement = merge_sql.replace("FROM _stage ", (
+                            f"FROM _stage WHERE _ordinal BETWEEN {start + 1} AND {start + size} "
+                        ))
+                    if explicit:
+                        pipe.write(f"LOCK TABLE public.{table} IN SHARE ROW EXCLUSIVE MODE;\n".encode())
+                    pipe.write(f"{statement}\n".encode())
+                    if explicit:
+                        pipe.write(f"""
+                            DO $$
+                            DECLARE
+                                seq regclass := pg_get_serial_sequence('public.{table}', 'id');
+                                high bigint;
+                                allocated bigint;
+                                called boolean;
+                            BEGIN
+                                IF seq IS NOT NULL THEN
+                                    SELECT max(id) INTO high FROM public.{table};
+                                    EXECUTE format('SELECT last_value, is_called FROM %s', seq)
+                                        INTO allocated, called;
+                                    IF high > allocated OR (high = allocated AND NOT called) THEN
+                                        EXECUTE format('ALTER SEQUENCE %s RESTART WITH %s', seq, high + 1);
+                                    END IF;
+                                END IF;
+                            END $$;
+                        """.encode())
+            pipe.write(b"COMMIT;\n")
+        if load.wait():
+            raise RuntimeError(f"production merge failed for {table}")
+    return row_count
+
+
+def load_state() -> dict:
+    if STATE_PATH.exists():
+        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    now_iso = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    state = {
+        "entities_updated_at": now_iso,
+        "entities_max_id": int(prod_scalar("SELECT COALESCE(MAX(id), 0) FROM catalogue_entities;") or 0),
+        "identities_max_id": int(prod_scalar("SELECT COALESCE(MAX(id), 0) FROM catalogue_identities;") or 0),
+        "snapshots_fetched_at": now_iso,
+        "snapshots_max_id": int(prod_scalar("SELECT COALESCE(MAX(id), 0) FROM catalogue_metadata_snapshots;") or 0),
+        "credits_max_id": int(prod_scalar("SELECT COALESCE(MAX(id), 0) FROM catalogue_credits;") or 0),
+        "relationships_max_id": int(prod_scalar("SELECT COALESCE(MAX(id), 0) FROM catalogue_relationships;") or 0),
+        "characters_max_id": int(prod_scalar("SELECT COALESCE(MAX(id), 0) FROM catalogue_screen_characters;") or 0),
+        "appearances_max_id": int(prod_scalar("SELECT COALESCE(MAX(id), 0) FROM catalogue_character_appearances;") or 0),
+        "performances_max_id": int(prod_scalar("SELECT COALESCE(MAX(id), 0) FROM catalogue_character_performances;") or 0),
+        "prices_max_id": int(prod_scalar("SELECT COALESCE(MAX(id), 0) FROM catalogue_steam_prices;") or 0),
+        "achievements_max_id": int(prod_scalar("SELECT COALESCE(MAX(id), 0) FROM game_achievements;") or 0),
+        "actor_appearances_max_id": int(prod_scalar("SELECT COALESCE(MAX(id), 0) FROM screen_actor_appearances;") or 0),
+    }
+    save_state(state)
+    return state
+
+
+def save_state(state: dict) -> None:
+    tmp = STATE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(STATE_PATH)
+
+
+def sync_once() -> None:
+    state = load_state()
+    totals = {}
+
+    # 1. catalogue_entities (new or updated)
+    cols = table_columns("catalogue_entities")
+    upd = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols if c != "id")
+    n_ent = stream_stage(
+        "catalogue_entities",
+        f"SELECT {', '.join(cols)} FROM catalogue_entities "
+        f"WHERE updated_at > '{state['entities_updated_at']}'::timestamp OR id > {state['entities_max_id']} "
+        f"ORDER BY updated_at ASC, id ASC LIMIT {BATCH_LIMIT}",
+        f"INSERT INTO catalogue_entities ({', '.join(cols)}) SELECT {', '.join(cols)} FROM _stage "
+        f"ON CONFLICT (id) DO UPDATE SET {upd} "
+        f"WHERE catalogue_entities.kind = EXCLUDED.kind "
+        f"AND catalogue_entities.updated_at < EXCLUDED.updated_at;",
+        cols,
+    )
+    totals["catalogue_entities"] = n_ent
+    if n_ent:
+        state["entities_updated_at"] = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        state["entities_max_id"] = int(prod_scalar("SELECT MAX(id) FROM catalogue_entities;"))
+
+    # 2. catalogue_identities (new)
+    cols = table_columns("catalogue_identities")
+    n_id = stream_stage(
+        "catalogue_identities",
+        f"SELECT {', '.join(cols)} FROM catalogue_identities WHERE id > {state['identities_max_id']} ORDER BY id ASC LIMIT {BATCH_LIMIT}",
+        f"INSERT INTO catalogue_identities ({', '.join(cols)}) "
+        f"SELECT {', '.join(f's.{c}' for c in cols)} FROM _stage s "
+        f"JOIN catalogue_entities e ON e.id = s.entity_id "
+        f"ON CONFLICT DO NOTHING;",
+        cols,
+    )
+    totals["catalogue_identities"] = n_id
+    if n_id:
+        state["identities_max_id"] = int(beta_scalar(
+            f"SELECT COALESCE(MAX(id), {state['identities_max_id']}) FROM "
+            f"(SELECT id FROM catalogue_identities WHERE id > {state['identities_max_id']} ORDER BY id ASC LIMIT {BATCH_LIMIT}) t;"
+        ))
+
+    # 3. catalogue_metadata_snapshots (new or refreshed; omit id so prod sequence never collides)
+    cols = table_columns("catalogue_metadata_snapshots")
+    ins_cols = [c for c in cols if c != "id"]
+    snap_upd = (
+        "entity_id = EXCLUDED.entity_id, payload = EXCLUDED.payload, coverage = EXCLUDED.coverage, "
+        "fetched_at = EXCLUDED.fetched_at, expires_at = EXCLUDED.expires_at, "
+        "error_code = EXCLUDED.error_code, next_attempt_at = EXCLUDED.next_attempt_at, attempts = EXCLUDED.attempts"
+    )
+    n_snap = stream_stage(
+        "catalogue_metadata_snapshots",
+        f"SELECT {', '.join(cols)} FROM catalogue_metadata_snapshots "
+        f"WHERE fetched_at > '{state['snapshots_fetched_at']}'::timestamp OR id > {state['snapshots_max_id']} "
+        f"ORDER BY fetched_at ASC NULLS LAST, id ASC LIMIT {BATCH_LIMIT}",
+        f"INSERT INTO catalogue_metadata_snapshots ({', '.join(ins_cols)}) "
+        f"SELECT {', '.join(f's.{c}' for c in ins_cols)} FROM _stage s "
+        f"WHERE s.entity_id IS NULL OR EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.entity_id) "
+        f"ON CONFLICT (provider, kind, external_id) DO UPDATE SET {snap_upd} "
+        f"WHERE catalogue_metadata_snapshots.fetched_at IS DISTINCT FROM EXCLUDED.fetched_at;",
+        cols,
+    )
+    totals["catalogue_metadata_snapshots"] = n_snap
+    if n_snap:
+        state["snapshots_fetched_at"] = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        state["snapshots_max_id"] = int(beta_scalar("SELECT COALESCE(MAX(id), 0) FROM catalogue_metadata_snapshots;"))
+
+    # 4. Append-by-id shared tables (FK-filtered so partial batches never fail)
+    append_tables = [
+        ("catalogue_screen_characters", "characters_max_id", "TRUE"),
+        ("catalogue_credits", "credits_max_id",
+         "EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.work_id) AND EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.contributor_id)"),
+        ("catalogue_relationships", "relationships_max_id",
+         "EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.source_id) AND EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.target_id)"),
+        ("catalogue_character_appearances", "appearances_max_id",
+         "EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.work_id) AND EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.character_id)"),
+        ("catalogue_character_performances", "performances_max_id",
+         "EXISTS (SELECT 1 FROM catalogue_credits c WHERE c.id = s.credit_id) AND EXISTS (SELECT 1 FROM catalogue_character_appearances a WHERE a.id = s.appearance_id)"),
+        ("catalogue_steam_prices", "prices_max_id",
+         "EXISTS (SELECT 1 FROM catalogue_identities i WHERE i.entity_id = s.work_id AND i.namespace = s.identity_namespace AND i.external_id = s.steam_app_id)"),
+        ("game_achievements", "achievements_max_id",
+         "EXISTS (SELECT 1 FROM catalogue_identities i WHERE i.entity_id = s.work_id AND i.namespace = s.namespace AND i.external_id = s.app_id)"),
+        ("screen_actor_appearances", "actor_appearances_max_id",
+         "EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.person_id) AND EXISTS (SELECT 1 FROM catalogue_entities e WHERE e.id = s.series_id)"),
+    ]
+    for tbl, key, guard in append_tables:
+        cols = table_columns(tbl)
+        cur = state[key]
+        n = stream_stage(
+            tbl,
+            f"SELECT {', '.join(cols)} FROM {tbl} WHERE id > {cur} ORDER BY id ASC LIMIT {BATCH_LIMIT}",
+            f"INSERT INTO {tbl} ({', '.join(cols)}) SELECT {', '.join(f's.{c}' for c in cols)} FROM _stage s WHERE {guard} ON CONFLICT DO NOTHING;",
+            cols,
+        )
+        totals[tbl] = n
+        if n:
+            state[key] = int(beta_scalar(
+                f"SELECT COALESCE(MAX(id), {cur}) FROM (SELECT id FROM {tbl} WHERE id > {cur} ORDER BY id ASC LIMIT {BATCH_LIMIT}) t;"
+            ))
+
+    # 5. Derived tables keyed by recently updated catalogue_entities (single ID fetch, PK lookups)
+    if n_ent > 0:
+        changed_ids_csv = beta_scalar(
+            f"SELECT COALESCE(string_agg(id::text, ','), '') FROM "
+            f"(SELECT id FROM catalogue_entities WHERE updated_at >= '{state['entities_updated_at']}'::timestamp - interval '30 minutes' "
+            f"ORDER BY id LIMIT {BATCH_LIMIT}) t;"
+        )
+        if changed_ids_csv:
+            for tbl, pk in [
+                ("catalogue_game_releases", "entity_id"),
+                ("catalogue_book_editions", "entity_id"),
+                ("catalogue_contributor_search", "entity_id"),
+                ("game_list_facts", "id"),
+                ("contributor_search_work", "work_id"),
+                ("contributor_tab_index", "entity_id"),
+                ("contributor_rank", "entity_id"),
+            ]:
+                cols = table_columns(tbl)
+                upd = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols if c != pk)
+                n = stream_stage(
+                    tbl,
+                    f"SELECT {', '.join(cols)} FROM {tbl} WHERE {pk} IN ({changed_ids_csv})",
+                    f"INSERT INTO {tbl} ({', '.join(cols)}) SELECT {', '.join(f's.{c}' for c in cols)} FROM _stage s "
+                    f"JOIN catalogue_entities e ON e.id = s.{pk} "
+                    f"ON CONFLICT ({pk}) DO UPDATE SET {upd};",
+                    cols,
+                )
+                totals[tbl] = n
+
+    # 5b. Sync tiny game_mapping_generations (text PK, ~4 rows)
+    cols = table_columns("game_mapping_generations")
+    upd = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols if c != "id")
+    totals["game_mapping_generations"] = stream_stage(
+        "game_mapping_generations",
+        f"SELECT {', '.join(cols)} FROM game_mapping_generations",
+        f"INSERT INTO game_mapping_generations ({', '.join(cols)}) SELECT {', '.join(cols)} FROM _stage "
+        f"ON CONFLICT (id) DO UPDATE SET {upd};",
+        cols,
+    )
+
+    # 6. Link any newly added production media/shows to promoted catalogue identities
+    prod_exec("""
+        INSERT INTO catalogue_legacy_links (media_id, entity_id)
+        SELECT DISTINCT ON (m.id) m.id, ci.entity_id
+        FROM media m
+        LEFT JOIN catalogue_legacy_links existing ON existing.media_id = m.id
+        JOIN catalogue_identities ci ON (
+          (m.media_type = 'movie' AND m.tmdb_id IS NOT NULL AND ci.namespace = 'tmdb.movie' AND ci.external_id = m.tmdb_id::text)
+          OR (m.media_type = 'series' AND m.tmdb_id IS NOT NULL AND ci.namespace = 'tmdb.series' AND ci.external_id = m.tmdb_id::text)
+          OR (m.media_type = 'series' AND m.tvdb_id IS NOT NULL AND ci.namespace = 'tvdb.series' AND ci.external_id = m.tvdb_id::text)
+          OR (m.imdb_id IS NOT NULL AND ci.namespace = 'imdb.title' AND ci.external_id = m.imdb_id)
+        )
+        JOIN catalogue_entities e ON e.id = ci.entity_id AND e.kind = m.media_type::text
+        WHERE existing.media_id IS NULL AND m.media_type IN ('movie', 'series')
+        ORDER BY m.id, CASE ci.namespace WHEN 'tmdb.movie' THEN 1 WHEN 'tmdb.series' THEN 1 WHEN 'tvdb.series' THEN 2 ELSE 3 END, ci.id
+        ON CONFLICT (media_id) DO NOTHING;
+
+        INSERT INTO catalogue_show_links (show_id, entity_id)
+        SELECT DISTINCT ON (s.id) s.id, ci.entity_id
+        FROM shows s
+        LEFT JOIN catalogue_show_links existing ON existing.show_id = s.id
+        JOIN catalogue_identities ci ON (
+          (s.tmdb_id IS NOT NULL AND ci.namespace = 'tmdb.series' AND ci.external_id = s.tmdb_id::text)
+          OR (s.tvdb_id IS NOT NULL AND ci.namespace = 'tvdb.series' AND ci.external_id = s.tvdb_id::text)
+        )
+        JOIN catalogue_entities e ON e.id = ci.entity_id AND e.kind = 'series'
+        WHERE existing.show_id IS NULL
+        ORDER BY s.id, CASE ci.namespace WHEN 'tmdb.series' THEN 1 ELSE 2 END, ci.id
+        ON CONFLICT (show_id) DO NOTHING;
+    """)
+
+    save_state(state)
+    changed = {k: v for k, v in totals.items() if v}
+    print(f"Sync OK: {json.dumps(changed or {'delta': 0})}", flush=True)
+
+
+def main() -> int:
+    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with LOCK_PATH.open("w") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Sync skipped: previous run still active", flush=True)
+            return 0
+        sync_once()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

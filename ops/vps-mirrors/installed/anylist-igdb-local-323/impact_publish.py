@@ -1,0 +1,552 @@
+"""Materialized IGDB impact publisher with 3.2.5 rebuild budgets and 3.2.6 recommendation/collection reconciliation.
+
+No provider HTTP calls, no game creation (admit.py owns creation), no IMDb dispatch.
+Rebuilds only already-materialized read_model_documents within per-pass CPU/count budgets;
+over-budget documents remain stale for coalesced next-demand rebuild while retaining safe content.
+Privacy restrictions and confirmed removals take effect immediately at delivery.
+"""
+import asyncio,fcntl,json,sqlite3,sys,time
+from collections import Counter
+from contextlib import closing
+from datetime import datetime,timezone
+from sqlalchemy import select,text
+from sqlalchemy.exc import DBAPIError
+from core import catalogue,game_public_detail,game_read_model,related_read_model
+from core.game_content import erotic_game
+from core.game_types import capabilities,igdb_game_class,mobile_only,playable_child
+from core.read_models import read_document
+from db import AsyncSessionLocal,engine
+from edges import HOME,INDEX,MIRROR,signature
+from local import dump,setup as setup_local
+from models.catalogue import (CatalogueEntity as E,CatalogueIdentity as I,
+                              CatalogueRelationship as R,MetadataSnapshot as S)
+from projection import ranked,value_ok
+from publish import SCALARS
+
+IMPACT_KIND='igdb_local_impact'
+NON_BLOCKING={'new_game_hold','verify_cover','verify_membership','omitted_fields','unknown_eligibility'}
+CHILD_CLASSES={'dlc','expansion'}
+_MAT_CHECK=text("""SELECT namespace, identity, variant, schema_version
+    FROM read_model_documents
+    WHERE namespace IN ('game_detail', 'game_related') AND identity = ANY(:ids)
+    ORDER BY namespace, identity, variant""")
+_DELETE_PUBLIC=text("""DELETE FROM read_model_documents
+    WHERE namespace='game_detail' AND variant='public' AND identity = ANY(:ids)""")
+
+
+class Superseded(Exception):
+    pass
+
+
+def waiting(c,kind,n):
+    return any(c.execute('select 1 from '+t+' where endpoint=? and native=?',(kind,n)).fetchone()
+               for t in ('work','source_change'))
+
+
+def verified_cover(c,gid,cover_id):
+    if not isinstance(cover_id,int) or cover_id<=0:
+        return None,0
+    row=c.execute("select data,blocked,stamp from observation where endpoint='covers' and native=?",(cover_id,)).fetchone()
+    if not row or row[1] or waiting(c,'covers',cover_id):
+        return None,0
+    if c.execute("select 1 from unresolved where endpoint='covers' and native=?",(cover_id,)).fetchone():
+        return None,0
+    pic=json.loads(row[0])
+    image_id=pic.get('image_id')
+    if pic.get('game')==gid and value_ok('image_id',image_id):
+        return f'https://images.igdb.com/igdb/image/upload/t_cover_big/{image_id}.jpg',int(row[2] or 0)
+    return None,0
+
+
+def snapshot_local(c,gid):
+    imp=c.execute('select epoch from impact where game=?',(gid,)).fetchone()
+    if not imp:
+        return None
+    epoch=imp[0]
+    if waiting(c,'games',gid):
+        return ('waiting',epoch,0,None)
+    obs=c.execute("select revision,stamp,checksum,blocked,scope,data from observation where endpoint='games' and native=?",(gid,)).fetchone()
+    base=c.execute('select facts from baseline.games where id=?',(gid,)).fetchone()
+    old=json.loads(base[0]) if base else {}
+    if not obs:
+        cover_id=(old.get('cover') or {}).get('id') if isinstance(old.get('cover'),dict) else old.get('cover')
+        cover_url,cover_stamp=verified_cover(c,gid,cover_id)
+        if not cover_url:
+            return ('noop',epoch,0,None)
+        return ('cover_only',epoch,0,dict(cover_url=cover_url,cover_stamp=cover_stamp,old=old))
+    rev,stamp,checksum,blocked,scope,raw_data=obs
+    data=json.loads(raw_data)
+    reasons={r[0] for r in c.execute("select reason from unresolved where endpoint='games' and native=?",(gid,))}
+    blocking=reasons - NON_BLOCKING - ({'pending_removal'} if blocked else set())
+    clocks=dict(c.execute("select field,stamp from field_time where endpoint='games' and native=?",(gid,)))
+    former=[r[0] for r in c.execute('select name from former_name where native=? order by stamp,name',(gid,))]
+    cover_url,cover_stamp=verified_cover(c,gid,data.get('cover'))
+    return ('ready',epoch,rev,dict(
+        stamp=int(stamp or 0),checksum=checksum,blocked=bool(blocked),scope=scope,
+        data=data,old=old,reasons=sorted(reasons),blocking=sorted(blocking),clocks=clocks,former=former,
+        cover_url=cover_url,cover_stamp=cover_stamp,
+    ))
+
+
+def iso_release_date(ts):
+    if type(ts) is not int or abs(ts)>=2**62:
+        return None
+    try:
+        return datetime.fromtimestamp(ts,timezone.utc).strftime('%Y-%m-%d')
+    except (OSError,OverflowError,ValueError):
+        return None
+
+
+async def apply_one(factory,c,gid,snap,write):
+    kind,epoch,rev,info=snap
+    native=str(gid)
+    affected=set()
+    purge_public=set()
+    async with factory() as db,db.begin():
+        await db.execute(text("SET LOCAL lock_timeout='900ms'"))
+        await db.execute(text("SET LOCAL statement_timeout='10s'"))
+        if write:
+            await catalogue.write_lock(db)
+        if snapshot_local(c,gid)!=snap:
+            return 'superseded',set(),set()
+        ident=await catalogue.resolve_identity(db,'igdb.game',native)
+        if not ident:
+            return 'not_in_catalogue',set(),set()
+        entity=await db.scalar(select(E).where(E.id==ident.entity_id).with_for_update())
+        if not entity or entity.kind!='game':
+            return 'not_in_catalogue',set(),set()
+        if str((entity.attributes or {}).get('igdb_id') or native)!=native:
+            return 'identity_review',set(),set()
+        live=await db.scalar(select(S).where(S.provider=='igdb',S.kind=='game',S.external_id==native))
+        if live and (live.lease_token or (live.entity_id and live.entity_id!=entity.id)):
+            return 'active_foreground',set(),set()
+        live_fetched=live.fetched_at.replace(tzinfo=timezone.utc).timestamp() if live and live.fetched_at else 0
+        receipt=await db.scalar(select(S).where(S.provider=='igdb',S.kind==IMPACT_KIND,S.external_id==native).with_for_update())
+        if receipt and receipt.entity_id!=entity.id:
+            return 'identity_review',set(),set()
+        prev_cov=dict((receipt.coverage or {}) if receipt else {})
+        prev_clocks=dict(prev_cov.get('webhook_fields') or {})
+        protected=set(entity.protected_fields or [])
+        sources=dict(entity.field_sources or {})
+        changed=False
+        now_ts=int(time.time())
+
+        if kind=='cover_only':
+            url,cstamp=info['cover_url'],info['cover_stamp']
+            if (url and cstamp>max(prev_cov.get('cover_stamp',0),live_fetched)
+                    and 'image_url' not in protected and sources.get('image_url') in ('igdb',None)
+                    and entity.image_url!=url):
+                if not write:
+                    return 'would_update',set(),set()
+                catalogue.merge_fields(entity,{'image_url':url},'igdb')
+                prev_cov['cover_stamp']=cstamp
+                changed=True
+                affected.add(entity.id)
+        else:
+            d=info['data']
+            clocks=info['clocks']
+            blocked=info['blocked']
+            reasons=set(info['reasons'])
+            blocking=set(info['blocking'])
+            game_cls=igdb_game_class(d)
+            attrs_check={'game_class':game_cls,'platforms':[{'id':i} for i in d.get('platforms') or []],
+                         'themes':d.get('themes') or []}
+            is_excluded=bool(info['scope']=='excluded' or erotic_game(d) or (d.get('platforms') and mobile_only(attrs_check)))
+            nonplayable_child=bool(game_cls in CHILD_CLASSES and not playable_child(attrs_check,d.get('name','')))
+
+            active_rels=list(await db.scalars(select(R).where(
+                R.source_id==entity.id,R.provider=='igdb',R.relation.in_(CHILD_CLASSES)).with_for_update()))
+
+            # Explicit deletion or confirmed exclusion / nonplayable child -> immediate delivery enforcement.
+            if blocked or is_excluded or nonplayable_child:
+                for rel in active_rels:
+                    if (rel.attributes or {}).get('source_active') is not False:
+                        if not write:
+                            return 'would_remove_child',set(),set()
+                        rel.attributes={**(rel.attributes or {}),'source_active':False}
+                        changed=True
+                        affected.add(rel.target_id)
+                        affected.add(entity.id)
+                if erotic_game(d) and not blocked and 'attributes.themes' not in protected and sources.get('attributes.themes') in ('igdb',None):
+                    t_stamp=clocks.get('themes',info['stamp'])
+                    if t_stamp>max(prev_clocks.get('themes',0),live_fetched):
+                        if not write:
+                            return 'would_exclude',set(),set()
+                        catalogue.merge_fields(entity,{'attributes':{'themes':d.get('themes') or [],'is_erotic':True}},'igdb')
+                        prev_clocks['themes']=t_stamp
+                        changed=True
+                        affected.add(entity.id)
+                        purge_public.add(entity.id)
+                if blocked:
+                    purge_public.add(entity.id)
+            elif not blocking:
+                values={'attributes':{}}
+                # 1. Scalar fields (name, summary, slug, rating_count, hypes, total_rating)
+                for key,dest in SCALARS.items():
+                    if key not in d:
+                        continue
+                    stamp=min(int(clocks.get(key,0)),now_ts)
+                    if stamp<=max(prev_clocks.get(key,0),live_fetched):
+                        continue
+                    if dest in protected or sources.get(dest) not in ('igdb',None):
+                        continue
+                    val=d[key]
+                    if key in ('name','summary','slug') and (not isinstance(val,str) or not val.strip()):
+                        continue
+                    attr=dest.startswith('attributes.')
+                    col=dest.split('.')[-1]
+                    prev_val=(entity.attributes or {}).get(col) if attr else getattr(entity,col)
+                    if prev_val!=val:
+                        if key=='name' and isinstance(prev_val,str) and prev_val.strip():
+                            existing_former=list((entity.attributes or {}).get('former_names') or [])
+                            merged_former=list(dict.fromkeys([*existing_former,prev_val.strip(),*info['former']]))
+                            merged_former=[n for n in merged_former if n.casefold()!=val.strip().casefold()][:20]
+                            values['attributes']['former_names']=merged_former
+                        if attr:
+                            values['attributes'][col]=val
+                        else:
+                            values[col]=val
+                    prev_clocks[key]=stamp
+                if info['former'] and 'former_names' not in values['attributes']:
+                    curr_title=(values.get('name') or entity.name or '').strip().casefold()
+                    existing_former=list((entity.attributes or {}).get('former_names') or [])
+                    merged_former=list(dict.fromkeys([*existing_former,*info['former']]))
+                    merged_former=[n for n in merged_former if n.casefold()!=curr_title][:20]
+                    if merged_former!=existing_former:
+                        values['attributes']['former_names']=merged_former
+
+                # 2. Release date from first_release_date
+                if 'first_release_date' in d:
+                    rd_stamp=min(int(clocks.get('first_release_date',0)),now_ts)
+                    iso=iso_release_date(d['first_release_date'])
+                    if (iso and rd_stamp>max(prev_clocks.get('first_release_date',0),live_fetched)
+                            and 'attributes.release_date' not in protected
+                            and sources.get('attributes.release_date') in ('igdb',None)):
+                        if (entity.attributes or {}).get('release_date')!=iso:
+                            values['attributes']['release_date']=iso
+                            values['attributes']['release_date_precision']='day'
+                        prev_clocks['first_release_date']=rd_stamp
+
+                # 3. Verified cover URL
+                if info['cover_url']:
+                    cstamp=min(int(info['cover_stamp']),now_ts)
+                    if (cstamp>max(prev_cov.get('cover_stamp',0),live_fetched)
+                            and 'image_url' not in protected and sources.get('image_url') in ('igdb',None)):
+                        if entity.image_url!=info['cover_url']:
+                            values['image_url']=info['cover_url']
+                        prev_cov['cover_stamp']=cstamp
+
+                # 4. game_class update
+                if game_cls!='unknown' and 'game_type' in d:
+                    gt_stamp=min(int(clocks.get('game_type',0)),now_ts)
+                    if (gt_stamp>max(prev_clocks.get('game_type',0),live_fetched)
+                            and 'attributes.game_class' not in protected
+                            and sources.get('attributes.game_class') in ('igdb',None)):
+                        if (entity.attributes or {}).get('game_class')!=game_cls:
+                            values['attributes']['game_class']=game_cls
+                        prev_clocks['game_type']=gt_stamp
+
+                if values['attributes'] or len(values)>1:
+                    if not write:
+                        return 'would_update',set(),set()
+                    if not values['attributes']:
+                        values.pop('attributes')
+                    catalogue.merge_fields(entity,values,'igdb')
+                    changed=True
+                    affected.add(entity.id)
+                    for rel in active_rels:
+                        if (rel.attributes or {}).get('source_active') is not False:
+                            affected.add(rel.target_id)
+
+                # 5. Child parent move / relationship sync
+                effective_cls=(entity.attributes or {}).get('game_class') or game_cls
+                if effective_cls in CHILD_CLASSES and d.get('parent_game'):
+                    parent_gid=d['parent_game']
+                    p_stamp=min(int(clocks.get('parent_game',info['stamp'])),now_ts)
+                    if p_stamp>max(prev_clocks.get('parent_game',0),live_fetched):
+                        pi=await catalogue.resolve_identity(db,'igdb.game',str(parent_gid))
+                        new_parent=await db.get(E,pi.entity_id) if pi else None
+                        if (not new_parent or new_parent.kind!='game' or new_parent.id==entity.id
+                                or (new_parent.attributes or {}).get('game_class')!='game'
+                                or erotic_game(new_parent.attributes or {})
+                                or mobile_only(new_parent.attributes or {})):
+                            return 'parent_review',set(),set()
+                        matched_rel=None
+                        for rel in active_rels:
+                            if rel.target_id==new_parent.id and rel.relation==effective_cls:
+                                matched_rel=rel
+                            elif (rel.attributes or {}).get('source_active') is not False:
+                                if not write:
+                                    return 'would_move_child',set(),set()
+                                rel.attributes={**(rel.attributes or {}),'source_active':False}
+                                changed=True
+                                affected.add(rel.target_id)
+                        if matched_rel is None:
+                            if not write:
+                                return 'would_move_child',set(),set()
+                            db.add(R(source_id=entity.id,target_id=new_parent.id,provider='igdb',
+                                     relation=effective_cls,attributes={'source_active':True}))
+                            changed=True
+                            affected.add(new_parent.id)
+                            affected.add(entity.id)
+                        elif (matched_rel.attributes or {}).get('source_active') is False:
+                            if not write:
+                                return 'would_move_child',set(),set()
+                            matched_rel.attributes={**(matched_rel.attributes or {}),'source_active':True}
+                            changed=True
+                            affected.add(new_parent.id)
+                            affected.add(entity.id)
+                        prev_clocks['parent_game']=p_stamp
+                        prev_cov['parent']=parent_gid
+                elif effective_cls not in CHILD_CLASSES and active_rels:
+                    for rel in active_rels:
+                        if (rel.attributes or {}).get('source_active') is not False:
+                            if not write:
+                                return 'would_remove_child',set(),set()
+                            rel.attributes={**(rel.attributes or {}),'source_active':False}
+                            changed=True
+                            affected.add(rel.target_id)
+                            affected.add(entity.id)
+
+                # 6. 3.2.6 Recommendation reconciliation (withdraw ONLY on complete authoritative 10-item ranked list!)
+                if isinstance(d.get('similar_games'),list):
+                    sim_ids=[x for x in d['similar_games'] if isinstance(x,int) and x>0 and x!=gid]
+                    sim_stamp=min(int(clocks.get('similar_games',0)),now_ts)
+                    if sim_stamp>max(prev_clocks.get('similar_games',0),live_fetched):
+                        complete_ranked=ranked(d['similar_games'],gid) and 'verify_membership' not in reasons
+                        resolved_targets=dict((await db.execute(
+                            select(I.external_id,I.entity_id).where(
+                                I.namespace=='igdb.game',I.external_id.in_([str(x) for x in sim_ids]))
+                        )).all()) if sim_ids else {}
+                        desired_ids={resolved_targets[str(x)] for x in sim_ids if str(x) in resolved_targets and resolved_targets[str(x)]!=entity.id}
+                        existing_recs=list(await db.scalars(select(R).where(
+                            R.source_id==entity.id,R.provider=='igdb',R.relation=='recommendation').with_for_update()))
+                        by_target={r.target_id:r for r in existing_recs}
+                        rec_changed=False
+                        for tid in desired_ids:
+                            rel=by_target.get(tid)
+                            if rel is None:
+                                if not write:return 'would_update_rec',set(),set()
+                                db.add(R(source_id=entity.id,target_id=tid,provider='igdb',
+                                         relation='recommendation',attributes={'source_active':True}))
+                                rec_changed=True
+                            elif (rel.attributes or {}).get('source_active') is False:
+                                if not write:return 'would_update_rec',set(),set()
+                                rel.attributes={**(rel.attributes or {}),'source_active':True}
+                                rec_changed=True
+                        if complete_ranked:
+                            for tid,rel in by_target.items():
+                                if tid not in desired_ids and (rel.attributes or {}).get('source_active') is not False:
+                                    if not write:return 'would_update_rec',set(),set()
+                                    rel.attributes={**(rel.attributes or {}),'source_active':False}
+                                    rec_changed=True
+                        if rec_changed:
+                            changed=True
+                            affected.add(entity.id)
+                        prev_clocks['similar_games']=sim_stamp
+
+                # 7. 3.2.6 Collection membership reconciliation (withdraw ONLY when observation is complete, not verify_membership)
+                if isinstance(d.get('collections'),list):
+                    col_ids=[x for x in d['collections'] if isinstance(x,int) and x>0]
+                    col_stamp=min(int(clocks.get('collections',0)),now_ts)
+                    if col_stamp>max(prev_clocks.get('collections',0),live_fetched):
+                        complete_cols='verify_membership' not in reasons
+                        resolved_cols=dict((await db.execute(
+                            select(I.external_id,I.entity_id).where(
+                                I.namespace=='igdb.collection',I.external_id.in_([str(x) for x in col_ids]))
+                        )).all()) if col_ids else {}
+                        desired_cols={resolved_cols[str(x)] for x in col_ids if str(x) in resolved_cols}
+                        existing_cols=list(await db.scalars(select(R).where(
+                            R.source_id==entity.id,R.provider=='igdb',R.relation=='series_member').with_for_update()))
+                        by_col={r.target_id:r for r in existing_cols}
+                        col_changed=False
+                        touched_groups=set()
+                        for cid in desired_cols:
+                            rel=by_col.get(cid)
+                            if rel is None:
+                                if not write:return 'would_update_col',set(),set()
+                                db.add(R(source_id=entity.id,target_id=cid,provider='igdb',
+                                         relation='series_member',attributes={'source_active':True}))
+                                col_changed=True
+                                touched_groups.add(cid)
+                            elif (rel.attributes or {}).get('source_active') is False:
+                                if not write:return 'would_update_col',set(),set()
+                                rel.attributes={**(rel.attributes or {}),'source_active':True}
+                                col_changed=True
+                                touched_groups.add(cid)
+                        if complete_cols:
+                            for cid,rel in by_col.items():
+                                if cid not in desired_cols and (rel.attributes or {}).get('source_active') is not False:
+                                    if not write:return 'would_update_col',set(),set()
+                                    rel.attributes={**(rel.attributes or {}),'source_active':False}
+                                    col_changed=True
+                                    touched_groups.add(cid)
+                        if col_changed:
+                            changed=True
+                            affected.add(entity.id)
+                            # Include sibling members of touched collections so materialized related cards can refresh!
+                            if touched_groups:
+                                siblings=await db.scalars(select(R.source_id).where(
+                                    R.target_id.in_(touched_groups),R.relation=='series_member',
+                                    R.attributes['source_active'].astext.is_distinct_from('false')))
+                                affected.update(siblings)
+                        prev_clocks['collections']=col_stamp
+
+        if not write:
+            return ('unchanged',set(),set())
+        prev_cov['webhook_fields']=prev_clocks
+        if receipt is None:
+            receipt=S(provider='igdb',kind=IMPACT_KIND,external_id=native,entity_id=entity.id,
+                      payload={'epoch':epoch,'revision':rev},coverage=prev_cov)
+            db.add(receipt)
+        else:
+            receipt.payload={'epoch':epoch,'revision':rev}
+            receipt.coverage=prev_cov
+        if purge_public:
+            await db.execute(_DELETE_PUBLIC,{'ids':[str(w) for w in sorted(purge_public)]})
+        await db.flush()
+        if snapshot_local(c,gid)!=snap:
+            raise Superseded('receipt arrived in flight')
+        return ('updated' if changed else 'unchanged'),affected,purge_public
+
+
+async def rebuild_materialized(factory,eng,work_ids,*,doc_budget=16,cpu_budget_s=1.0):
+    """Proactively rebuild stale materialized documents within per-pass count and CPU budgets."""
+    rebuilt=Counter()
+    if not work_ids:
+        return rebuilt
+    cpu0=time.process_time()
+    async with factory() as db:
+        rows=(await db.execute(_MAT_CHECK,{'ids':[str(w) for w in sorted(work_ids)]})).all()
+    done_count=0
+    for ns,ident,variant,version in rows:
+        wid=int(ident)
+        if done_count>=doc_budget or (time.process_time()-cpu0)>=cpu_budget_s:
+            rebuilt['budget_deferred']+=1
+            continue
+        if ns=='game_detail' and variant=='original' and version==2:
+            async with factory() as db:
+                current=await read_document(db,game_read_model.key(wid),allow_stale=False)
+            if current is None:
+                if await game_read_model.build(eng,wid):
+                    rebuilt['rebuilt_original']+=1
+                    done_count+=1
+        elif ns=='game_detail' and variant=='public' and version==4:
+            async with factory() as db:
+                current=await read_document(db,game_public_detail.key(wid),allow_stale=False)
+            if current is None:
+                async with factory() as db,db.begin():
+                    await db.connection(execution_options={'isolation_level':'REPEATABLE READ'})
+                    work=await db.get(E,wid)
+                    if work and capabilities(work.attributes).searchable and not erotic_game(work.attributes or {}):
+                        await game_public_detail._facts(db,work,prepare=True)
+                        rebuilt['rebuilt_public']+=1
+                        done_count+=1
+        elif ns=='game_related' and variant=='detail' and version==2:
+            async with factory() as db:
+                current=await read_document(db,related_read_model.document_key(True,wid),allow_stale=False)
+            if current is None:
+                if await related_read_model.build(eng,wid,game=True):
+                    rebuilt['rebuilt_related']+=1
+                    done_count+=1
+    rebuilt['rebuild_cpu_ms']=int(round((time.process_time()-cpu0)*1000))
+    return rebuilt
+
+
+async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budget=16,cpu_budget_s=1.0):
+    stats=Counter()
+    rows=c.execute("""select i.game,i.epoch from impact i
+        left join impact_receipt r on r.game=i.game
+        where r.epoch is null or r.epoch<i.epoch
+        order by i.first_at,i.game limit ?""",(limit,)).fetchall()
+    # Reserve part of each batch for fresh direct changes even during a large fan-out.
+    # The rest still drains oldest-first. Receipts are checked again at publication.
+    fresh=c.execute("""select i.game,i.epoch from impact i
+        join observation o on o.endpoint='games' and o.native=i.game
+        left join impact_receipt r on r.game=i.game
+        where (r.epoch is null or r.epoch<i.epoch) and o.revision>coalesce(r.obs_rev,0)
+        order by o.revision desc limit ?""",(min(limit,pg_limit//4),)).fetchall()
+    rows=list(dict.fromkeys(fresh+rows))[:limit]
+    c.execute('CREATE TABLE IF NOT EXISTS impact_hold(game INTEGER PRIMARY KEY,epoch INTEGER,reason TEXT,checked INTEGER)')
+    settled=[]
+    held=[]
+    cleared_holds=[]
+    affected_all=set()
+    pg_checked=0
+    for gid,epoch in rows:
+        snap=snapshot_local(c,gid)
+        if snap is None:
+            continue
+        kind,obs_epoch,rev,_=snap
+        if kind=='waiting':
+            stats['waiting']+=1
+            continue
+        if kind=='noop':
+            stats['noop']+=1
+            settled.append((gid,obs_epoch,0))
+            continue
+        if pg_checked>=pg_limit:
+            stats['deferred']+=1
+            continue
+        pg_checked+=1
+        try:
+            outcome,affected,_=await apply_one(factory,c,gid,snap,write)
+        except Superseded:
+            outcome,affected='superseded',set()
+        except catalogue.IdentityConflict:
+            outcome,affected='identity_review',set()
+        except DBAPIError as ex:
+            if getattr(ex.orig,'sqlstate',None)!='55P03':
+                raise
+            outcome,affected='busy',set()
+        stats[outcome]+=1
+        affected_all.update(affected)
+        if outcome in ('updated','unchanged','not_in_catalogue'):
+            settled.append((gid,obs_epoch,rev))
+            cleared_holds.append((gid,))
+        elif outcome in ('identity_review','parent_review'):
+            settled.append((gid,obs_epoch,rev))
+            held.append((gid,obs_epoch,outcome))
+        await asyncio.sleep(.01)
+    if write and (settled or held or cleared_holds):
+        now_ts=int(time.time())
+        with c:
+            c.execute('BEGIN IMMEDIATE')
+            if settled:
+                c.executemany("""INSERT OR REPLACE INTO impact_receipt(game,epoch,obs_rev,checked)
+                    SELECT game,epoch,?,? FROM impact WHERE game=? AND epoch=?""",
+                    [(rev,now_ts,gid,ep) for gid,ep,rev in settled])
+            if held:
+                c.executemany("""INSERT OR REPLACE INTO impact_hold(game,epoch,reason,checked)
+                    SELECT game,epoch,?,? FROM impact WHERE game=? AND epoch=?""",
+                    [(reason,now_ts,gid,ep) for gid,ep,reason in held])
+            if cleared_holds:
+                c.executemany('DELETE FROM impact_hold WHERE game=?', cleared_holds)
+    if write and affected_all:
+        rebuilt=await rebuild_materialized(factory,eng,affected_all,doc_budget=doc_budget,cpu_budget_s=cpu_budget_s)
+        stats.update(rebuilt)
+    return stats
+
+
+async def run(write,limit=2048,pg_limit=64,doc_budget=16,cpu_budget_s=1.0):
+    t=time.monotonic()
+    async with engine.connect() as conn:
+        if await conn.scalar(text('select current_database()'))!='anylist_preview_beta':
+            raise ValueError('wrong database')
+    with (HOME/'impact.lock').open('a') as lock,closing(sqlite3.connect((HOME/'receipts.db').as_uri()+'?mode=rw',uri=True,timeout=5)) as c:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        setup_local(c,MIRROR,INDEX)
+        stats=await process_batch(AsyncSessionLocal,engine,c,limit=limit,pg_limit=pg_limit,
+                                  write=write,doc_budget=doc_budget,cpu_budget_s=cpu_budget_s)
+        remaining=c.execute("""select count(*) from impact i
+            left join impact_receipt r on r.game=i.game
+            where r.epoch is null or r.epoch<i.epoch""").fetchone()[0]
+        print(dump(dict(stats=dict(stats),remaining=remaining,seconds=round(time.monotonic()-t,3))))
+    await engine.dispose()
+
+
+if __name__=='__main__':
+    write='--apply' in sys.argv
+    limit=int(sys.argv[sys.argv.index('--limit')+1]) if '--limit' in sys.argv else 2048
+    pg_limit=int(sys.argv[sys.argv.index('--pg-limit')+1]) if '--pg-limit' in sys.argv else 64
+    asyncio.run(run(write,limit=limit,pg_limit=pg_limit))

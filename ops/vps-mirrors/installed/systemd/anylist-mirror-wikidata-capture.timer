@@ -1,0 +1,10 @@
+[Unit]
+Description=Follow scoped AnyList Wikidata cache
+
+[Timer]
+OnCalendar=*-*-* *:00,15,30,45:00
+RandomizedDelaySec=15s
+Unit=anylist-mirror-wikidata-capture.service
+
+[Install]
+WantedBy=timers.target
