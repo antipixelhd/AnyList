@@ -9,7 +9,7 @@ case "$scope" in
     igdb.media|igdb.bundles|igdb.editions|igdb.admissions)
         capture=/var/lib/anylist-mirror/shared/igdb-capture.sqlite3
         inbox=/var/lib/anylist-igdb-inbox/receipts.db ;;
-    tmdb.titles) capture=$base/3.1.2-tmdb-inventory-v1/authorized-details.sqlite3 ;;
+    tmdb.titles|tmdb.films) capture=$base/3.1.2-tmdb-inventory-v1/authorized-details.sqlite3 ;;
     tvdb.titles) capture=$base/3.1.2-tvdb-capture-v1/capture.sqlite3 ;;
     *) exit 2 ;;
 esac

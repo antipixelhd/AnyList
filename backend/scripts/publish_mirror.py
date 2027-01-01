@@ -11,6 +11,7 @@ from core.igdb_editions import edition_links
 from core.game_types import EDITION_FIELDS, igdb_game_class
 from core.igdb_publication import Evidence, index_capture
 from core.mirror.admissions import candidates, parent_policy
+from core.mirror.films import publish_films
 from core.mirror.feed import SCOPES, publish
 from scripts.publish_igdb_links import build, readonly
 
@@ -182,6 +183,10 @@ def main():
                         raise ValueError("Restored IGDB inbox requires reconciliation")
                 project_games = candidates if args.scope == "igdb.admissions" else bundles
                 project_games(games, receipts, emit)
+        elif args.scope == "tmdb.films":
+            with closing(readonly(args.capture)) as source_db:
+                source_db.execute("BEGIN")
+                publish_films(source_db, out, emit)
         elif args.scope == "igdb.media":
             igdb(out, emit, args.capture, args.inbox, args.root / "bindings.db")
         elif args.scope == "igdb.editions":
