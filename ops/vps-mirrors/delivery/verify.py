@@ -49,6 +49,9 @@ def check():
     for unit in ["anylist-feed@" + x for x in SOURCES] + ["anylist-import-beta@" + x for x in STREAMS]:
         service(unit + ".timer", ("ActiveState", "active"))
         service(unit + ".service", ("Result", "success"))
+    for collector in ("tvdb-capture", "tvdb-refresh", "tvdb-local", "tmdb-refresh", "tmdb-detail-follower"):
+        service("anylist-mirror-" + collector + ".timer", ("ActiveState", "active"))
+        service("anylist-mirror-" + collector + ".service", ("Result", "success"))
     for unit in ("anylist-igdb-health", "anylist-igdb-media", "anylist-mirror-imdb-generation",
                  "anylist-mirror-tvmaze-pilot"):
         service(unit + ".service", ("Result", "success"))

@@ -109,6 +109,7 @@ changes, losses, holds and every unaccounted row. Compare both directions of
 the original index's links and apps on the VPS for a new index format.
 
 ```bash
+sudo bash "$ops/install-tvdb-lock.sh"
 sudo bash "$ops/install-impact.sh"
 sudo bash "$ops/install-subscriber.sh"
 sudo bash "$ops/install-beta.sh"
@@ -143,6 +144,11 @@ import completion before declaring a handover successful.
   collector. A failed audit or a report older than 15 minutes is critical.
   Fix drift from the reviewed archive. Never generate a new approved hash
   from an unexplained installed change.
+* The TVDB capture uses rollback journaling. Its collector and title publisher
+  take the same exclusive directory lock before opening the database. Keep
+  both delivery drop-ins together. Updating only one leaves the writer exposed
+  to a long reader. The audit checks both files, the acquisition timers and
+  recent service results.
 * The publisher runs ten minutes after completion and the importer five
   minutes after completion. Two content-addressed snapshots per feed are
   retained after publication, with a 1 GiB limit per snapshot. Allow room
