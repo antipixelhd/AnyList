@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -22,6 +22,24 @@ class _Result:
 
 
 class AdminPipelinesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_old_pull_failure_is_history_but_recent_failures_still_alert(self):
+        now = datetime.now(timezone.utc)
+        for updated, expected in [(now - timedelta(hours=1), "failed"),
+                                  ((now - timedelta(days=2)).replace(tzinfo=None), "idle")]:
+            with self.subTest(updated=updated):
+                db = SimpleNamespace(execute=AsyncMock(side_effect=[
+                    _Result([{"job_type": "pull", "status": "failed", "created_at": updated,
+                              "updated_at": updated, "error_message": "Refresh failed", "job_count": 1}]),
+                    _Result([]),
+                ]))
+                with patch("core.pipelines._mirror_names", return_value=[]):
+                    report = await build_pipeline_snapshot(db)
+                pull = next(job for job in report["jobs"] if job["id"] == "sync:pull")
+                self.assertEqual(pull["status"], expected)
+                self.assertEqual(pull["details"]["last_status"], "failed")
+                self.assertEqual(pull["details"]["error"], "Refresh failed")
+                self.assertEqual(report["summary"]["failed"], int(expected == "failed"))
+
     def test_sync_status_maps_persisted_states_to_dashboard_states(self):
         self.assertEqual(_sync_status("completed"), "healthy")
         self.assertEqual(_sync_status("failed"), "failed")

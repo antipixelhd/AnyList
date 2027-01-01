@@ -133,12 +133,36 @@ jellyfin = FastAPI()
 @jellyfin.api_route('/{path:path}', methods=['GET', 'POST', 'DELETE'])
 async def jellyfin_request(path: str, request: Request):
     await asyncio.sleep(media_server_delay)
+    auth = re.fullmatch(r'MediaBrowser Token="synthetic-token-(stress-\d+)"',
+                        request.headers.get('authorization', ''))
+    if not auth:
+        return Response(status_code=401)
+    user = auth[1]
+    if path == 'Users/Me':
+        return {'Id': user, 'Name': user}
+    if path.startswith('Users/') and path.split('/')[1] != user:
+        return Response(status_code=403)
+    # Each account starts with a private, unshared, empty Library playlist.
+    playlist = f'library-{user}'
+    if path == 'Items' and request.query_params.get('IncludeItemTypes') == 'Playlist':
+        if request.query_params.get('UserId') != user:
+            return Response(status_code=403)
+        return {'Items': [{'Id': playlist, 'Name': 'Library'}], 'TotalRecordCount': 1}
+    if path.startswith('Playlists/'):
+        if path.split('/')[1] != playlist:
+            return Response(status_code=403)
+        if request.method != 'GET':
+            return Response(status_code=405)
+        if path == f'Playlists/{playlist}/Users':
+            return []
+        if path == f'Playlists/{playlist}/Items':
+            return {'Items': [], 'TotalRecordCount': 0}
+        return {'Id': playlist, 'OpenAccess': False}
     if request.method != 'GET':
         return Response(status_code=204)
     if path.endswith('/Views'):
         return {'Items': [{'Id': 'fixture-movies', 'Name': 'Movies', 'CollectionType': 'movies'}]}
     if path.endswith('/Items'):
-        user = path.split('/')[1] if path.startswith('Users/') else 'stress-0000'
         account = search_number(user)
         items = []
         for i in range(48):

@@ -17,14 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from check_migrations import migration_heads
 from core import data_health
-from core.pipelines import build_pipeline_snapshot
+from core.pipelines import FAILED_JOB_WINDOW, build_pipeline_snapshot
 from core.config import settings
 from models.sync import SyncJob, SyncStatus
 
 
 SCHEMA_VERSION = 1
 STALE_JOB_AFTER = timedelta(minutes=15)
-FAILED_JOB_WINDOW = timedelta(hours=24)
 
 
 def _check(name: str, status: str, *, summary: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
