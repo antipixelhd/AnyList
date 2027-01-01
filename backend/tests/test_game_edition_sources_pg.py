@@ -169,7 +169,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
     async def test_prepared_overview_reuses_complete_credits_until_access_or_binding_changes(self):
         from sqlalchemy.orm.attributes import set_committed_value
 
-        from core import game_read_model, related_read_model
+        from core import game_read_model, related_read_model, game_imdb_enrichment
         from core.config import settings
         from core.game_artwork import ANIMATED_HERO, VERSION
         from core.game_info import GameInfo, view as info_view
@@ -181,10 +181,40 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         from models import GlobalSettings, UserProfileData
         from models.game_mapping import GameMappingGeneration
         from test_game_imdb_enrichment_pg import page
-        from test_game_info_pg import info
-        from test_game_metadata_pg import Provider
-        from test_game_offers_pg import source_price
-        from test_game_ratings_pg import component
+        from core.catalogue_normalize import GAME_ARTWORK_VERSION, normalize_igdb
+        from core.game_release_dates import VERSION as RELEASE_VERSION
+        from core.game_edition_sources import BUNDLE_SOURCE_VERSION
+
+        class Provider:
+            def validate(self, *args):
+                pass
+
+            async def detail(self, provider, kind, native, **kwargs):
+                raw = dict(id=int(native), name="Hydrated game", slug="hydrated-game",
+                           summary="Full primary synopsis", game_type={"id": 0, "type": "Main Game"},
+                           cover={"url": "https://images.igdb.com/igdb/image/upload/t_thumb/source.jpg"},
+                           genres=[{"id": 5, "name": "Adventure"}],
+                           platforms=[{"id": 6, "name": "PC (Microsoft Windows)"}],
+                           _characters=[{"id": 7001, "name": "Unvoiced Knight"}],
+                           _coverage=dict(primary_complete=True, source_game_id=native, characters_complete=True,
+                                          release_precision_version=RELEASE_VERSION, release_dates="provider_projection",
+                                          bundle_source_version=BUNDLE_SOURCE_VERSION,
+                                          artwork_policy_version=GAME_ARTWORK_VERSION, children_complete=True))
+                return normalize_igdb(raw), {"game": raw}
+
+        def info():return {'age_ratings':[{'board':'USK','region':'Germany','rating':'16','descriptors':[],'source':'steam'}],
+            'requirements':{'minimum':[{'label':'Memory','value':'12 GB RAM'}],'recommended':[],'platform':'PC','source':'steam'}}
+
+        def source_price(current=True):
+            return {'itad_id':'018d937f-1212-7232-b23f-a046f6fd4a57','current':{'currency':'EUR','amountInt':549} if current else None,
+                'historical_low':{'currency':'EUR','amountInt':199},'historical_low_at':'2024-06-27',
+                'url':'https://store.steampowered.com/app/1245620/','payload':{'provider':'SOURCE_SENTINEL '*1000}}
+
+        def component(part):
+            if part=='critic':return {'score':94,'url':'https://www.metacritic.com/game/pc/fixture/','platform':'PC','source':'steam_store'}
+            return {'positive':90 if part=='all_time' else 70,'negative':10 if part=='all_time' else 30,'total':100,
+                'percentage':90 if part=='all_time' else 70,'description':'Positive','language':'english','purchase_type':'steam',
+                'offtopic_filtered':True,'window_start':None if part=='all_time' else 1790120000,'window_end':None if part=='all_time' else 1792712000}
 
         await self.install_read_model()
         async with self.Session.begin() as db:
@@ -196,7 +226,6 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             await request(db, self.base)
 
         provider = Provider()
-        provider.release.set()
         async with self.Session() as db:
             result = await catalogue.refresh_metadata(db, provider, 'igdb', 'game', '10', expected_entity_id=self.base)
             self.assertEqual(result['status'], 'updated')
@@ -241,7 +270,9 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
 
         def capture(conn, cursor, statement, params, context, many):
             all_sql.append(statement)
-            if JOB in params:
+            # The overview includes job headers in the same statement. Count
+            # only additional job reads when checking a stale observation.
+            if JOB in params and 'read_model_documents' not in statement:
                 statements.append(statement)
             if 'read_model_documents' in statement:
                 documents.append(statement)
@@ -282,9 +313,11 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             show = await overview()
             self.assertEqual(show['similar'], [{'id': 42, 'type': 'series', 'url': '/title/42'}])
             self.assertEqual(len(all_sql), 1)
-            with patch.object(settings, 'imdb_title_credit_access_revision', settings.imdb_title_credit_access_revision + 1):
+            with (patch.object(settings, 'imdb_title_credit_access_revision', settings.imdb_title_credit_access_revision + 1),
+                  patch.object(game_imdb_enrichment, 'defer_or_status', wraps=game_imdb_enrichment.defer_or_status) as check):
                 self.assertEqual((await overview())['game_credit_status'], settled)
-                self.assertEqual(len(statements), 1)
+                check.assert_called_once()
+                self.assertFalse(statements)
             async with self.Session.begin() as db:
                 binding = await db.scalar(select(CatalogueIdentity).where(CatalogueIdentity.namespace == 'imdb.title'))
                 binding.evidence = {**binding.evidence, 'mapping_state': 'stale', 'evidence_revision': 'v2'}
@@ -322,9 +355,11 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             async with self.Session.begin() as db:
                 generation = await db.get(GameMappingGeneration, 'fixture-imdb-generation')
                 generation.active = False
-            self.assertEqual((await overview())['game_credit_status'], empty)
-            self.assertGreater(len(all_sql), 1)
-            mapper.assert_awaited_once()
+            with patch.object(game_imdb_enrichment, 'defer_or_status', wraps=game_imdb_enrichment.defer_or_status) as check:
+                self.assertEqual((await overview())['game_credit_status'], empty)
+                check.assert_called_once()
+            self.assertEqual(len(all_sql), 1)
+            mapper.assert_not_awaited()
         source.credits.assert_awaited_once()
 
     async def test_prepared_detail_preserves_viewer_state_and_invalidates_changed_artwork(self):
@@ -411,13 +446,18 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(achievements['status']['pending'])
             self.maxDiff = None
             counts = {False: [], True: []}
+            read_inputs = game_read_model.read_inputs
+
+            async def read_without_document(*args, **kwargs):
+                return (await read_inputs(*args, **kwargs))._replace(document=None)
+
             for enabled in counts:
                 def capture(conn, cursor, statement, params, context, executemany):
                     counts[enabled].append(statement)
 
                 event.listen(self.engine.sync_engine, 'before_cursor_execute', capture)
                 try:
-                    with patch.object(settings, 'game_detail_read_model', enabled):
+                    with patch.object(game_read_model, 'read_inputs', read_inputs if enabled else read_without_document):
                         self.assertEqual((await self.client.get(path)).raise_for_status().json(), before)
                 finally:
                     event.remove(self.engine.sync_engine, 'before_cursor_execute', capture)
@@ -549,6 +589,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
             return work.id
 
     async def test_public_bundle_url_uses_edition_completion_estimates(self):
+        await self.install_read_model()
         from unittest.mock import patch
         from core import steam_sync
         from core.game_edition_sources import BUNDLE_ALIAS
@@ -657,6 +698,7 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(bundle_count)
 
     async def test_store_sections_share_the_bundle_app_and_preserve_import_routing(self):
+        await self.install_read_model()
         work_id = await self.publish_edition()
         async with self.Session() as db:
             work = await db.get(CatalogueEntity, work_id)
@@ -684,10 +726,8 @@ class EditionSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await self.detail_read(work_id, 'achievement-catalogue'))['catalogue']['total'])
         self.assertEqual((await self.detail_read(work_id, 'achievements'))['results'], [])
         self.assertEqual((await self.detail_read(work_id, 'achievement-catalogue', include_store='true'))['catalogue']['total'], 1)
-        from core.config import settings
         from core.game_metadata import GameMetadata
         with (
-            patch.object(settings, 'game_detail_read_model', False),
             patch.object(GameMetadata, 'ensure', AsyncMock(return_value=({'primary_ready':True}, False))),
             patch('core.game_background.observe_work', AsyncMock()),
         ):

@@ -8,7 +8,7 @@ conf=/etc/anylist-delivery/beta.conf
 app=/srv/anylist-preview/beta/checkout/backend
 test -f "$app/scripts/import_mirror.py"
 grep -q MIRROR_STREAMS "$app/scripts/publish_igdb_media.py"
-grep -q igdb.admissions "$app/core/mirror/contracts.py"
+grep -q igdb.bundles "$app/core/mirror/contracts.py"
 runuser -u postgres -- psql anylist_preview_beta -XAtc "select to_regclass('mirror_delivery')" | grep -qx mirror_delivery
 install -d -m 700 -o anylist-beta -g anylist-beta /var/lib/anylist-beta-index
 # Verify every complete inventory with the deployed reader before changing writers.
@@ -24,8 +24,8 @@ for unit in anylist-import-beta@.{timer,service}; do
     install -m 644 "$unit" "/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
-systemctl enable --now anylist-feed@{igdb.media,igdb.editions,igdb.admissions,tmdb.titles,tvdb.titles}.timer
-streams=(anylist-import-beta@{gallery,steam,index,tmdb,tvdb,editions,admissions})
+systemctl enable --now anylist-feed@{igdb.media,igdb.editions,igdb.admissions,igdb.bundles,tmdb.titles,tvdb.titles}.timer
+streams=(anylist-import-beta@{gallery,steam,index,tmdb,tvdb,editions,admissions,bundles})
 # Both an upgrade and the first install must fence old jobs before swapping config.
 systemctl stop "${streams[@]/%/.timer}"
 systemctl stop anylist-igdb-media.timer anylist-igdb-admission.timer
