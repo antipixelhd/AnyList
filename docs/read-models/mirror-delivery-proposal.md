@@ -209,3 +209,41 @@ Keep three settings independent, outside cloned databases.
   keeping the last usable catalogue and replaying from a known good boundary
   with a compatible release. Repair committed errors from verified evidence
   or backup. Retire old workers and redundant data only after reconciliation.
+
+## Beta hold investigation, 2027-01-01
+
+These are separate populations. A subscription hold means a deployment could
+not apply a record. A difference between catalogues can also be expected when
+an entry is outside policy or a deployment has never received a feed.
+Recheck identities at cutover. Counts below describe the observed generations.
+
+| Beta review queue | Count | Evidence needed before release |
+| --- | ---: | --- |
+| Missing edition parent | 28 | Capture has no platforms, ports or release dates. Thirteen have covers. Keep as unknown until eligibility is documented. |
+| Missing edition parent | 1 | New platform and cover evidence exists, but themes are absent. An omitted restriction field cannot be interpreted as an empty list. |
+| Conflicting parent | 3 | Local game class differs from the captured expanded edition. No version edge exists. Verify current class and field provenance before adding an edge. |
+| Conflicting Steam binding | 3 | Two apps already have another owner. A third game has another app. Require a verified move or withdrawal before reassignment. |
+
+The media publisher now treats verified direct Steam evidence independently
+of artwork. An unchanged reference to another store with a missing checksum
+cannot certify a Steam identity and no longer vetoes a separately verified one.
+At media generation 32 the feed covered 416 beta-only Steam apps. The remaining
+two were bundle versions. Keep them out of standalone Steam ownership.
+
+Admission generation 40 covered all 865 beta-only IGDB identities. Exact
+checksum-only cover replays accounted for three earlier gaps. Of 40 absent
+captured roots with current required fields and a verified cover, 15 also
+passed the stricter history checks. Keep the others under review for
+membership, omitted fields or versions. Do not clear the shared inbox.
+
+At film generation 1, 6,668 of 6,689 beta-only TMDB movies had candidate graphs.
+Nineteen IMDb keys belonged to series on both deployments. Never merge across
+kinds. The two remaining titles had no verified details or pending detail
+requests. The December 31 inventory marked one as a video, outside film
+policy. The other needs a verified detail refresh. The graph comparison also
+left 1,234 people, 61 companies and 115 IMDb keys uncovered. These counts do
+not establish which should be admitted independently.
+
+All eight beta cursors caught up. Delivery remained degraded on the 35 holds.
+The production copier stayed paused with its checkpoint intact. Feed coverage
+alone does not establish a safe production replay or recover missed deletions.
