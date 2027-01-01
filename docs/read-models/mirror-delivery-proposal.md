@@ -277,3 +277,28 @@ out of the catalogue while awaiting the corresponding mirror evidence.
 Search supports unknown platforms and undated titles once present. Automated
 root admission still requires a verified platform, content evidence and cover.
 A bare first-release timestamp supplies year precision only.
+
+### Upstream platform evidence, announcements and pending links, 2027-01-02
+
+Release `4327f8730f9be087` was installed on beta alongside the opt-in
+`anylist-store-platforms.{service,timer}` worker:
+
+- **Storefront platform verification:** `igdb.editions` (gen 46) and
+  `igdb.admissions` (gen 47) emitted 25 compact storefront requests (7 missing
+  edition parents and 18 announcements). `anylist-store-platforms` verified 20
+  without following redirects (2 itch.io links—including *Beer & Plunder*
+  `320868`—returned HTTP 302 and remained unverified by design).
+- **Admissions and automatic edition wake-up:** Beta admitted 39 games in
+  generation 47 (`18` corroborated platformless announcements, `16` Steam,
+  `3` Microsoft Store, `1` itch.io, `1` standard IGDB). Five missing edition
+  parents (*StickType* `118685`, *Dark Romance: Sleepy Hollow* `181647`,
+  *Sable Maze: Sinister Knowledge* `187921`, *Vermillion Watch: Fleshbound*
+  `187949`, and *The Death Night Show* `320324`) were admitted and
+  automatically woke and linked their 5 waiting edition children on the next
+  `editions` pass. *Pigeon: A Love Story* (`235117`) moved to
+  `outside_parent_scope` via its confirmed iOS-only review.
+- **Health separation:** `mirror_delivery` is now `healthy` across all
+  subscriptions (`sequence_lag=0`, `holds=0`, audit `failures=[]`), while the
+  remaining `22` platformless edition parents are tracked separately under
+  `editions.waiting_platform`. Main remains untouched and its legacy copier
+  timer remains inactive.
