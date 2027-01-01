@@ -9,7 +9,7 @@ branch_labels = None
 depends_on = None
 
 
-def upgrade() -> None:
+def install_title_search() -> None:
     op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
 
     # ------------------------------------------------------------------
@@ -485,6 +485,9 @@ def upgrade() -> None:
     op.execute("CREATE INDEX IF NOT EXISTS ix_cts_game_platforms ON catalogue_title_search USING gin (platform_ids) WHERE kind = 'game'")
     op.execute("CREATE INDEX IF NOT EXISTS ix_cts_game_genres ON catalogue_title_search USING gin (genre_ids) WHERE kind = 'game'")
 
+
+def upgrade() -> None:
+    install_title_search()
     # ------------------------------------------------------------------
     # 2. Missing operational, queue-poller, activity, unlock & JSONB indexes
     # ------------------------------------------------------------------

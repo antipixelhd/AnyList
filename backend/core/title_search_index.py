@@ -390,7 +390,7 @@ async def fetch_quick_titles_cts(
     size = min(5, len(value))
     weight_col = "quick_weight" if extended else "rank_weight"
     cols = (
-        "entity_id, kind, name, image_url, tmdb_id, igdb_id, rank_weight, "
+        "entity_id, kind, name, image_url, tmdb_id, tvdb_id, igdb_id, rank_weight, "
         "hypes, vote_count, vote_average, release_date, runtime, game_class, "
         "adult, source_active, igdb_deleted, mobile_only, card"
     )

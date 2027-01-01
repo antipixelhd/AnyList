@@ -156,7 +156,9 @@ async def main(args):
                     for version in ('mt141_contributor_discovery', 'mt142_contributor_ranks', 'mt143_contributor_names'):
                         importlib.import_module('migrations.versions.' + version).upgrade()
                     if preview:
+                        importlib.import_module('migrations.versions.mt140_short_title_search').upgrade()
                         importlib.import_module('migrations.versions.mt144_quick_title_prefixes').upgrade()
+                        importlib.import_module('migrations.versions.mt162_beta_performance_pass').install_title_search()
             await conn.run_sync(contributor_setup)
         async with fixture.Session() as db:
             if preview:
@@ -561,7 +563,8 @@ async def main(args):
 
         def sql_start(conn, cursor, statement, parameters, context, many):
             context.benchmark_started = time.perf_counter()
-            counters['db_reads' if statement.lstrip().upper().startswith(('SELECT', 'WITH')) else 'db_writes'] += 1
+            # Compact title lookups use parenthesized SELECT branches with UNION ALL.
+            counters['db_reads' if statement.lstrip(' \r\n\t(').upper().startswith(('SELECT', 'WITH')) else 'db_writes'] += 1
             normalized = re.sub(r'\s+', ' ', statement).strip()
             identity = hashlib.sha256(normalized.encode()).hexdigest()[:12]
             context.benchmark_identity = identity
