@@ -5472,6 +5472,23 @@ class TrackingApiTests(unittest.IsolatedAsyncioTestCase):
         await self.db.refresh(fresh_intent)
         self.assertEqual((fresh_intent.state, fresh_intent.attempts), ('applied', 1))
 
+    async def test_keep_empty_watch_conflict_closes_without_delivery(self):
+        review = SyncReview(user_id=self.owner.id, media_id=self.movie.id, provider='combined',
+                            kind='watch_conflict', message='fixture',
+                            payload={'category': 'watched state', 'observations': []})
+        watch = WatchEvent(user_id=self.owner.id, media_id=self.movie.id, completed=True)
+        self.db.add_all([review, watch])
+        await self.db.commit()
+        url = f'/tracking/recent-events/{review.id}'
+        with patch('core.sync_reconciliation.deliver_category_review', new_callable=AsyncMock) as deliver:
+            self.assertEqual((await self.client.post(url, json={'action': 'confirm'})).status_code, 409)
+            response = await self.client.post(url, json={'action': 'keep'})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['state'], 'corrected')
+            deliver.assert_not_awaited()
+        await self.db.refresh(watch)
+        self.assertTrue(watch.completed)
+
     async def test_nuvio_unwatch_requires_review_for_tracked_series(self):
         from core.tracking_snapshot import observe_stream_snapshot, changed_watch_rows_from_source
 
