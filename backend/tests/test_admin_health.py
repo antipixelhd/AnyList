@@ -63,7 +63,11 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
             patch("core.admin_health._sync_jobs_check", return_value={"status": "healthy"}),
             patch("core.admin_health.build_pipeline_snapshot", side_effect=RuntimeError),
         ):
-            await build_health_snapshot(AsyncMock(), include_data=False)
+            with patch("core.admin_health.settings.steamgriddb_api_key", "test-provider-secret"):
+                quick = await build_health_snapshot(AsyncMock(), include_data=False)
+            provider = next(check for check in quick["checks"] if check.get("name") == "providers")
+            self.assertEqual(provider["details"], {"steamgriddb_configured": True})
+            self.assertNotIn("test-provider-secret", str(quick))
             scan.assert_not_awaited()
             scan.return_value = {"name": "data_health", "status": "critical"}
             report = await build_health_snapshot(AsyncMock())
