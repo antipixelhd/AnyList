@@ -92,7 +92,10 @@ def drain(path):
         db.executemany(
             'UPDATE arrival SET staged=? WHERE endpoint=? AND native=? AND revision<=? AND staged IS NULL',
             [(stamp,*r[:3]) for r in rows])
-        db.execute('DELETE FROM arrival WHERE revision<=(SELECT max(revision)-50000 FROM arrival)')
+        # Recovery shares the revision clock but creates no webhook rows.
+        # Count actual arrivals so a large replay cannot evict recent evidence.
+        db.execute('DELETE FROM arrival WHERE revision <= (SELECT revision FROM arrival '
+                   'ORDER BY revision DESC LIMIT 1 OFFSET 50000)')
         db.execute('DELETE FROM arrival WHERE revision IN (SELECT revision FROM arrival WHERE stamp<? LIMIT 1000)',
                    (stamp-7*86400000,))
     print(json.dumps(dict(batch=len(rows),receipts=sum(r[6] for r in rows),

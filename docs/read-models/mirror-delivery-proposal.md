@@ -14,7 +14,16 @@ target, including requirements beyond the installed scopes.
   69 of 69 active. Three real callbacks arrived during a beta backend deploy
   outage and the queue subsequently drained. The interval between the last
   December 29 receipt at 21:13 UTC and January 1 resumption at 14:39 UTC
-  remains unverified. Keep the original mirror and inbox for investigation.
+  remains unverified for deletions and intermediate edits. A one-time scan
+  recovered 51,526 current observations, including 29,903 games, plus five
+  reference checksum inventories. Replay queued 51,435 observations, matched
+  73, preserved 13 newer or blocked records and deferred five live keys.
+  All 51,435 queued observations reached the overlay. This does not establish
+  catalogue catch-up. Two referenced screenshots were absent from the source
+  response. The inbox previously trimmed its short arrival log by revision
+  distance, which aged out older callback timestamps during this replay.
+  The original gap boundaries were saved separately. Retention now counts
+  actual callbacks. Keep the original mirror and inbox for investigation.
 - The initial IGDB link index matched both directions of the existing links
   and apps tables. The initial gallery import changed 13 games. Direct Steam
   conflicts stayed on hold. The edition importer retained uncertain parents.

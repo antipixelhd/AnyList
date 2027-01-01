@@ -39,6 +39,22 @@ sys.path.pop(0)
 
 
 class InboxLifetime(unittest.IsolatedAsyncioTestCase):
+    async def test_retention_counts_callbacks_across_sparse_revisions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "inbox.db"
+            receive.initialize(path)
+            with closing(sqlite3.connect(path)) as db:
+                staging.prepare(db)
+                now = time.time_ns() // 1000000
+                with db:
+                    db.executemany("INSERT INTO arrival VALUES(?,?,'games',1,'update',0,?)",
+                                   ((i, now, now) for i in range(1,50001)))
+                    db.execute("UPDATE clock SET revision=120000")
+                receive.accept(path,"games","update",2,set(),{"id":2,"name":"Next"})
+                self.assertEqual(staging.drain(path),1)
+                self.assertEqual(db.execute("SELECT count(*),min(revision),max(revision) FROM arrival").fetchone(),
+                                 (50000,2,120001))
+
     async def test_gap_observations_never_forge_callbacks_or_replace_later_events(self):
         sys.path.insert(0, str(workers.parent / "delivery"))
         sys.path.insert(0, str(workers / "anylist-igdb-local-323"))
