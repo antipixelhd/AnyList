@@ -34,7 +34,7 @@ def publish_films(source, out, emit):
     for native, stored, digest, observed, expires in source.execute("""
             SELECT d.native,d.facts,d.digest,d.observed,d.expires FROM detail d NOT INDEXED
             JOIN verified_projection v USING(kind,native,observed,digest)
-            WHERE d.kind='movie' AND d.expires>? ORDER BY d.native""", (now + 86400,)):
+            WHERE d.kind='movie' AND d.expires>?""", (now + 86400,)):
         if hashlib.sha256(stored.encode()).hexdigest() != digest or not 0 < observed <= now + 60:
             raise ValueError("Unverified movie source")
         raw = json.loads(stored)

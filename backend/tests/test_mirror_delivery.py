@@ -1,5 +1,7 @@
 """Only synthetic provider facts, isolated databases and disposable schemas."""
+import hashlib
 import json
+import sqlite3
 import os
 from pathlib import Path
 import tempfile
@@ -19,7 +21,7 @@ from core.mirror.contracts import decode
 from core.mirror.consumer import batch, project
 from core.mirror.feed import artifact, manifest, publish, snapshot
 from migrations.versions import mt172_mirror_delivery
-from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I, CatalogueRelationship as R, MetadataSnapshot as S
+from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I, CatalogueRelationship as R, MetadataSnapshot as S, CatalogueCredit, ScreenCharacter, BookEdition
 
 URL = os.getenv("STATISTICS_TEST_DATABASE_URL") or os.getenv("TRACKING_TEST_DATABASE_URL")
 SCOPE = "igdb.media"
@@ -114,6 +116,9 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
             I.__table__.create(conn)
             R.__table__.create(conn)
             S.__table__.create(conn)
+            BookEdition.__table__.create(conn)
+            ScreenCharacter.__table__.create(conn)
+            CatalogueCredit.__table__.create(conn)
             with Operations.context(MigrationContext.configure(conn)):
                 mt172_mirror_delivery.upgrade()
         async with engine.begin() as conn:
@@ -148,6 +153,54 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
                     sources = (await db.get(E, 1)).attributes["igdb_edition_sources"]
                     self.assertEqual((sources["steam_app_id"], sources["parent_igdb_id"]), ("100", "51"))
                     self.assertIsNone(await db.scalar(select(I.id).where(I.entity_id == 1, I.namespace == "steam.app")))
+
+    async def test_verified_movie_replay_and_cross_reference_conflict(self):
+        from core.mirror.films import publish_films, read_film
+
+        session = await self.deployment(URL, 1)
+        async with session.begin() as db:
+            await db.execute(text("ALTER SEQUENCE catalogue_entities_id_seq RESTART WITH 40"))
+            db.add(I(entity_id=2, namespace="imdb.title", external_id="tt42", source="reviewed"))
+        source = sqlite3.connect(":memory:")
+        self.addCleanup(source.close)
+        source.executescript("""
+            CREATE TABLE detail(kind,native,observed,expires,digest,facts);
+            CREATE TABLE verified_projection(kind,native,observed,digest);
+        """)
+        now = int(time.time())
+        for native in (81, 82, 83):
+            raw = dict(id=native, title="Movie", adult=False, secret="excluded",
+                       external_ids={"imdb_id": "tt42" if native == 82 else "tt11"},
+                       production_companies=[{"id": 32, "name": "Studio"}],
+                       credits={"cast": [{"id": 25, "name": "Actor", "credit_id": "abc",
+                                          "character": "Role", "unknown": "excluded"}], "crew": []})
+            facts = json.dumps(raw)
+            digest = hashlib.sha256(facts.encode()).hexdigest()
+            source.execute("INSERT INTO detail VALUES('movie',?,?,?,?,?)",
+                           (native, now, now + 90000, digest, facts))
+            if native != 83:
+                source.execute("INSERT INTO verified_projection VALUES('movie',?,?,?)", (native, now, digest))
+        publish(self.root, "tmdb.films", 1, "test", lambda out, emit: publish_films(source, out, emit))
+        with snapshot(self.root, "tmdb.films") as (meta, feed):
+            rows = feed.execute("SELECT key,seq,body FROM records ORDER BY seq").fetchall()
+            self.assertEqual(len(rows), 2)
+            body = json.loads(rows[0][2])
+            self.assertNotIn("excluded", json.dumps(read_film(feed, "81", body)))
+            with self.assertRaises(ValueError):
+                read_film(feed, "82", body)
+            async with session.begin() as db:
+                stats = await project(db, "films", rows, False, feed)
+                self.assertEqual(stats, {"changed": 1, "occupied_identity": 1})
+                self.assertIsNone(await db.scalar(select(CatalogueCredit.id)))
+            async with session.begin() as db:
+                self.assertEqual((await batch(db, "films", meta, feed))[0], {"changed": 1})
+                self.assertEqual((await batch(db, "films", meta, feed))[0], {"occupied_identity": 1})
+                self.assertEqual((await batch(db, "films", meta, feed))[0], {"unchanged": 1})
+                self.assertEqual(await db.scalar(text("select count(*) from catalogue_credits")), 2)
+                self.assertEqual(await db.scalar(text("select count(*) from catalogue_screen_characters")), 1)
+                self.assertEqual(await db.scalar(text("select count(*) from mirror_holds")), 1)
+                self.assertIsNone(await db.scalar(select(I.id).where(I.external_id == "82")))
+                self.assertEqual((await db.get(E, 2)).name, "Local 2")
 
     async def test_verified_alias_never_replaces_primary_gallery(self):
         session = await self.deployment(URL, 1)

@@ -66,7 +66,7 @@ async def run(stream, root, apply, seconds):
             while rows := cursor.fetchmany(SIZE):
                 async with AsyncSessionLocal() as db, db.begin():
                     await db.execute(text("SET TRANSACTION READ ONLY"))
-                    stats.update(await project(db, stream, rows, False))
+                    stats.update(await project(db, stream, rows, False, feed))
                 await asyncio.sleep(.01)
             if sum(stats.values()) != meta["count"]:
                 raise ValueError("Incomplete shadow comparison")

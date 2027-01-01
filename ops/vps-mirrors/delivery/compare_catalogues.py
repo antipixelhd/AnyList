@@ -23,10 +23,10 @@ PUBLIC = ["docker", "exec", "-i", "anylist-database-1", "sh", "-ec",
           'exec psql -Xq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
 
 
-def rows(command):
+def rows(command, query=QUERY):
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True, encoding="utf-8") as proc:
-        proc.stdin.write(QUERY)
+        proc.stdin.write(query)
         proc.stdin.close()
         try:
             yield from csv.reader(proc.stdout, strict=True)

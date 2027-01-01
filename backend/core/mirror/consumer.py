@@ -10,6 +10,7 @@ from core.igdb_bundles import LOCAL_BUNDLE_MEMBER_CLASSES
 from core.igdb_publication import publication
 from core.game_types import mobile_only
 from core.mirror.admit import admit
+from core.mirror.film_consumer import film, receipts
 from core.mirror.contracts import STREAMS, decode
 from models.catalogue import CatalogueEntity as E, CatalogueIdentity as I, CatalogueRelationship as R
 
@@ -35,7 +36,7 @@ def gallery(work, fields):
             and work.field_sources.get("attributes." + k) in (None, "igdb")}
 
 
-async def project(db, stream, rows, apply):
+async def project(db, stream, rows, apply, feed=None):
     records = {}
     stats = Counter()
     held = []
@@ -61,6 +62,7 @@ async def project(db, stream, rows, apply):
     if apply:
         query = query.with_for_update(of=E)
     works = {(ns, native): work for ns, native, work in await db.execute(query)} if records else {}
+    observed = await receipts(db, records) if stream == "films" and records else {}
     parents = {}
     if stream == "editions" and works:
         for edge in await db.scalars(select(R).where(R.source_id.in_({w.id for w in works.values()}),
@@ -80,7 +82,18 @@ async def project(db, stream, rows, apply):
     for (ns, native), (key, seq, kind, body) in records.items():
         work = works.get((ns, native))
         reason = None
-        if not work and stream == "admissions":
+        if stream == "films" and work and work.kind != "movie":
+            reason = "wrong_kind"
+        elif stream == "films" and work and (work.attributes.get("source_active") is False
+                                               or str(work.attributes.get("tmdb_id") or native) != native):
+            reason = "inactive_or_alias"
+        elif stream == "films":
+            outcome = await film(db, feed, native, body, work, observed.get(native), apply)
+            if outcome in {"changed", "unchanged", "newer_local"}:
+                stats[outcome] += 1
+                continue
+            reason = outcome
+        elif not work and stream == "admissions":
             reason = await admit(db, native, body, works, apply)
             if reason == "changed":
                 stats[reason] += 1
@@ -229,6 +242,14 @@ async def batch(db, stream, meta, feed):
     local = state["identity_cursor"]
     rows = feed.execute("SELECT key,seq,body FROM records WHERE seq>? ORDER BY seq LIMIT ?",
                         (cursor, 16 if stream == "admissions" else SIZE)).fetchall()
+    if stream == "films" and rows:
+        # Keep new movie graph publication within one work per transaction.
+        known = set(await db.scalars(select(I.external_id).where(
+            I.namespace == "tmdb.movie", I.external_id.in_([r[0].split(":")[1] for r in rows]))))
+        for index, row in enumerate(rows):
+            if row[0].split(":")[1] not in known:
+                rows = rows[:index + 1]
+                break
     if not state["generation"]:
         await catalogue.write_lock(db)
         local = await db.scalar(select(func.max(I.id))) or 0
@@ -248,11 +269,11 @@ async def batch(db, stream, meta, feed):
         else:
             keys = list(await db.scalars(text("""SELECT key FROM mirror_holds WHERE stream=:stream
                 AND retried < now()-interval '30 minutes' ORDER BY retried LIMIT 64"""), args))
-            rows = lookup(feed, keys)
+            rows = lookup(feed, keys[:1] if stream == "films" else keys)
             done = True
     if rows:
         await catalogue.write_lock(db)
-    stats = await project(db, stream, rows, True)
+    stats = await project(db, stream, rows, True, feed)
     await db.execute(text("""UPDATE mirror_delivery SET owner=:owner, generation=:generation,
         checksum=:checksum, cursor=:cursor, high=:high, identity_cursor=:local, checked=now(),
         progressed=CASE WHEN cursor<>:cursor OR identity_cursor<>:local THEN now() ELSE progressed END,

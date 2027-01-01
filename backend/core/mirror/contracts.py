@@ -5,10 +5,11 @@ import time
 from datetime import date
 
 from core.mirror.admissions import valid
+from core.mirror.films import valid_header
 from core.game_types import EDITION_FIELDS
 from core.igdb_assets import GAME_ARTWORK_VERSION
 
-STREAMS = {"bundles": "igdb.bundles", "admissions": "igdb.admissions", "editions": "igdb.editions", "gallery": "igdb.media", "steam": "igdb.media",
+STREAMS = {"films": "tmdb.films", "bundles": "igdb.bundles", "admissions": "igdb.admissions", "editions": "igdb.editions", "gallery": "igdb.media", "steam": "igdb.media",
            "tmdb": "tmdb.titles", "tvdb": "tvdb.titles"}
 
 
@@ -23,6 +24,10 @@ def decode(scope, key, encoded):
         raise ValueError("Invalid mirror identity")
     body = json.loads(encoded)
     if body == {"op": "suspend"}:
+        return kind, native, body
+    if scope == "tmdb.films":
+        if kind != "movie" or not valid_header(body):
+            raise ValueError("Invalid film reference")
         return kind, native, body
     if scope == "igdb.bundles":
         if (set(body) != {"op", "version", "steam_bundle_id", "steam_app_id", "steam_bundle_erotic"}
