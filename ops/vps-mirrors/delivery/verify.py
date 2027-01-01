@@ -64,7 +64,7 @@ def report():
             raise ValueError("Invalid queue report")
         raw = json.loads(source.read_text())
         for key in ("checked", "quiet_seconds", "work", "work_age", "source_change",
-                    "source_change_age", "impact", "impact_stalled", "impact_holds"):
+                    "source_change_age", "impact", "impact_stalled", "impact_holds", "impact_timeouts"):
             if type(raw[key]) is not int or raw[key] < 0:
                 raise ValueError("Invalid queue counter")
             metrics[key] = raw[key]
@@ -72,6 +72,8 @@ def report():
             problems.append("receipt-watermark")
         if max(metrics["work_age"], metrics["source_change_age"], metrics["impact_stalled"]) > 1800:
             problems.append("receipt-backlog")
+        if metrics["impact_timeouts"]:
+            problems.append("repeated-impact-timeout")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         problems = [type(exc).__name__]
     status = Path("/var/lib/anylist-delivery-audit/status.json")

@@ -514,7 +514,12 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
     cleared_holds=[]
     affected_all=set()
     pg_checked=0
+    timed_out=[]
+    deadline=time.monotonic()+105
     for gid,epoch in rows:
+        if time.monotonic() >= deadline:
+            stats['budget_exhausted']+=1
+            break
         snap=snapshot_local(c,gid)
         if snap is None:
             continue
@@ -540,9 +545,16 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
         except catalogue.IdentityConflict:
             outcome,affected='identity_review',set()
         except DBAPIError as ex:
-            if getattr(ex.orig,'sqlstate',None)!='55P03':
-                raise
-            outcome,affected='busy',set()
+            code=getattr(ex.orig,'sqlstate',None)
+            if code=='57014' and 'statement timeout' in str(ex.orig):
+                # apply_one has left its transaction. Do not acknowledge this
+                # epoch. A different game can still make forward progress.
+                timed_out.append((gid,obs_epoch))
+                outcome,affected='statement_timeout',set()
+            elif code in ('55P03','40P01','40001'):
+                outcome,affected='busy',set()
+            else:
+                raise RuntimeError(f'Impact transaction failed ({code or "unknown"})') from None
         stats[outcome]+=1
         affected_all.update(affected)
         if review and outcome == 'not_in_catalogue':
@@ -554,10 +566,18 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
             settled.append((gid,obs_epoch,rev))
             held.append((gid,obs_epoch,outcome))
         await asyncio.sleep(.01)
-    if write and (settled or held or cleared_holds):
+    if write and (settled or held or cleared_holds or timed_out):
         now_ts=int(time.time())
         with c:
             c.execute('BEGIN IMMEDIATE')
+            c.execute("""CREATE TABLE IF NOT EXISTS impact_timeout(
+                game INTEGER PRIMARY KEY,epoch INTEGER,attempts INTEGER,checked INTEGER)""")
+            c.executemany("""INSERT INTO impact_timeout VALUES(?,?,1,?)
+                ON CONFLICT(game) DO UPDATE SET epoch=excluded.epoch,checked=excluded.checked,
+                attempts=CASE WHEN impact_timeout.epoch=excluded.epoch THEN impact_timeout.attempts+1 ELSE 1 END""",
+                [(g,ep,now_ts) for g,ep in timed_out])
+            c.executemany('DELETE FROM impact_timeout WHERE game=? AND epoch<=?',
+                          [(g,ep) for g,ep,_ in settled])
             if review and cleared_holds:
                 c.execute("""CREATE TABLE IF NOT EXISTS impact_review_history(
                     game INTEGER,epoch INTEGER,reason TEXT,checked INTEGER,resolved INTEGER,

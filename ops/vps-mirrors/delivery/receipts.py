@@ -26,6 +26,10 @@ def sample(db, previous, now):
     data["impact"], = db.execute("""SELECT count(*) FROM impact i
         LEFT JOIN impact_receipt r ON r.game=i.game WHERE r.epoch IS NULL OR r.epoch<i.epoch""").fetchone()
     data["impact_holds"], = db.execute("SELECT count(*) FROM impact_hold").fetchone()
+    data["impact_timeouts"] = 0
+    if db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='impact_timeout'").fetchone():
+        data["impact_timeouts"], = db.execute("""SELECT count(*) FROM main.impact_timeout
+            JOIN impact USING(game,epoch) WHERE attempts>=3""").fetchone()
     # first_at on impact can predate a later change to the same game.
     # Measure progress by the latest committed acknowledgement instead.
     last_ack, = db.execute("SELECT max(checked) FROM impact_receipt").fetchone()

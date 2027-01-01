@@ -39,6 +39,30 @@ sys.path.pop(0)
 
 
 class InboxLifetime(unittest.IsolatedAsyncioTestCase):
+    async def test_timeout_keeps_only_the_failed_epoch_pending(self):
+        from unittest.mock import AsyncMock, patch
+        from sqlalchemy.exc import DBAPIError
+        timeout = Exception("canceling statement due to statement timeout")
+        timeout.sqlstate = "57014"
+        failure = DBAPIError(None, None, timeout)
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""
+                CREATE TABLE impact(game,epoch,first_at);
+                INSERT INTO impact VALUES(1,4,0),(2,5,0);
+                CREATE TABLE observation(endpoint,native,revision);
+                CREATE TABLE impact_receipt(game PRIMARY KEY,epoch,obs_rev,checked);
+            """)
+            ok = ("unchanged", set(), set())
+            with (patch.object(impact_publish, "snapshot_local", side_effect=lambda _,g: ("ready",g+3,1,{})),
+                  patch.object(impact_publish, "apply_one", AsyncMock(side_effect=[failure,ok,failure,failure,ok]))):
+                for _ in range(3):
+                    self.assertEqual((await impact_publish.process_batch(None,None,db))["statement_timeout"],1)
+                    self.assertEqual(db.execute("SELECT game FROM impact_receipt").fetchall(), [(2,)])
+                self.assertEqual(db.execute("SELECT attempts FROM impact_timeout").fetchone(), (3,))
+                await impact_publish.process_batch(None,None,db)
+                self.assertFalse(db.execute("SELECT game FROM impact_timeout").fetchall())
+                self.assertEqual(db.execute("SELECT count(*) FROM impact_receipt").fetchone(), (2,))
+
     async def test_private_receipts_do_not_advance_another_deployment(self):
         import runpy
         sub = runpy.run_path(str(workers.parent / "delivery/impact_subscriber.py"))
