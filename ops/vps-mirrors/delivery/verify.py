@@ -9,8 +9,8 @@ from pathlib import Path
 BASE = Path("/opt/anylist-delivery")
 RECEIVER = Path("/opt/anylist-receipts")
 SYSTEM = Path("/etc/systemd/system")
-SOURCES = ("igdb.media", "igdb.editions", "tmdb.titles", "tvdb.titles")
-STREAMS = ("gallery", "steam", "editions", "index", "tmdb", "tvdb")
+SOURCES = ("igdb.admissions", "igdb.media", "igdb.editions", "tmdb.titles", "tvdb.titles")
+STREAMS = ("admissions", "gallery", "steam", "editions", "index", "tmdb", "tvdb")
 
 
 def check():
@@ -37,6 +37,10 @@ def check():
         require('X-AnyList-Public-Beta "ON"' in block and "unix//config/anylist-igdb.sock" in block,
                 "igdb-route")
     service("anylist-igdb-inbox.service", ("ActiveState", "active"))
+    service("anylist-igdb-admission.timer", ("UnitFileState", "disabled"))
+    service("anylist-igdb-admission.timer", ("ActiveState", "inactive"))
+    service("anylist-igdb-media.timer", ("ActiveState", "active"))
+    service("anylist-igdb-local.timer", ("ActiveState", "active"))
     for unit in ["anylist-feed@" + x for x in SOURCES] + ["anylist-import-beta@" + x for x in STREAMS]:
         service(unit + ".timer", ("ActiveState", "active"))
         service(unit + ".service", ("Result", "success"))
