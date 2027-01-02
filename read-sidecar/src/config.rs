@@ -5,6 +5,7 @@ pub struct Config {
     pub host: String,
     pub port: u16,
     pub ram_budget_mb: usize,
+    pub db_pool_max: u32,
     pub database_url: Option<String>,
     pub secret_key: Option<String>,
     pub preview_slot: Option<String>,
@@ -20,8 +21,12 @@ impl Config {
             .unwrap_or_else(|_| "7332".into())
             .parse()?;
         let ram_budget_mb = env::var("RUST_READ_RAM_BUDGET_MB")
-            .unwrap_or_else(|_| "64".into())
+            .unwrap_or_else(|_| "256".into())
             .parse()?;
+        let db_pool_max = env::var("RUST_READ_DB_POOL_MAX")
+            .unwrap_or_else(|_| "24".into())
+            .parse()
+            .unwrap_or(24);
         let frontend_default = if env::var("PREVIEW_SLOT").ok().as_deref() == Some("beta") {
             "http://127.0.0.1:8001"
         } else {
@@ -43,6 +48,7 @@ impl Config {
             host: env::var("RUST_READ_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
             port,
             ram_budget_mb,
+            db_pool_max,
             database_url: env::var("DATABASE_URL").ok().map(normalize_database_url),
             secret_key: env::var("SECRET_KEY").ok(),
             preview_slot: env::var("PREVIEW_SLOT").ok(),

@@ -4,7 +4,17 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures_util::TryStreamExt;
+use serde_json::Value;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+
+use crate::{
+    app::AppState,
+    auth::{self, AuthKind},
+    cache::CacheKey,
+    config::Config,
+};
 
 const SECURITY_HEADERS: [(&str, &str); 5] = [
     ("x-frame-options", "DENY"),
@@ -38,15 +48,6 @@ fn safe_redirect(location: &str) -> bool {
     })
 }
 
-use crate::{
-    app::AppState,
-    auth::{self, AuthKind},
-    config::Config,
-};
-
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-
 const MAX_CACHEABLE_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn jittered_ttl(key: &str) -> std::time::Duration {
@@ -55,9 +56,16 @@ pub fn jittered_ttl(key: &str) -> std::time::Duration {
     if key.contains("/api/proxy/tracking/profile/")
         || key.contains("/api/proxy/tracking/games/users/")
         || key.contains("/api/proxy/tracking/people/")
+        || key.contains("/api/proxy/tracking/home/")
+        || key.contains("/api/proxy/tracking/notifications")
+        || key.ends_with("/social?")
     {
         let jitter_secs = hasher.finish() % 30;
         return std::time::Duration::from_secs(60 + jitter_secs);
+    }
+    if key.contains("/scores?") || key.contains("/ratings?") || key.contains("/info?") {
+        let jitter_secs = hasher.finish() % 60;
+        return std::time::Duration::from_secs(300 + jitter_secs);
     }
     let jitter_secs = hasher.finish() % 300;
     std::time::Duration::from_secs(900 + jitter_secs)
@@ -77,6 +85,137 @@ fn is_hop_by_hop(name: &str) -> bool {
     )
 }
 
+fn is_numeric_id(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Shared catalog/detail endpoints whose settled responses can be served directly
+/// from a single shared RAM entry to all eligible authenticated users with zero SQL.
+pub fn is_zero_sql_shared_route(path: &str) -> bool {
+    if matches!(
+        path,
+        "/api/proxy/tracking/browse/facets" | "/api/proxy/tracking/games/browse/facets"
+    ) {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix("/api/proxy/tracking/title/") {
+        if let Some((id, sub)) = rest.split_once('/') {
+            return is_numeric_id(id) && matches!(sub, "people" | "related" | "scores");
+        }
+    }
+    if let Some(rest) = path.strip_prefix("/api/proxy/tracking/games/works/") {
+        if let Some((id, sub)) = rest.split_once('/') {
+            return is_numeric_id(id) && matches!(sub, "info" | "ratings");
+        }
+    }
+    false
+}
+
+/// Routes that can populate a `shared_auth|{route_key}` entry from an authenticated
+/// response when the payload is settled and carries no private viewer state.
+pub fn is_shared_auth_fillable(path: &str) -> bool {
+    if is_zero_sql_shared_route(path) {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix("/api/proxy/catalogue/entities/") {
+        if let Some(id) = rest.strip_suffix("/details") {
+            return is_numeric_id(id);
+        }
+    }
+    false
+}
+
+/// Routes whose public (anonymous) snapshot is also used as a pre-parsed base for overlays.
+pub fn is_public_overlay_base(path: &str) -> bool {
+    if matches!(
+        path,
+        "/api/proxy/tracking/browse"
+            | "/api/proxy/tracking/browse/sections"
+            | "/api/proxy/tracking/games/browse"
+            | "/api/proxy/tracking/games/browse/sections"
+    ) {
+        return true;
+    }
+    if let Some(id) = path.strip_prefix("/api/proxy/tracking/title/") {
+        return is_numeric_id(id);
+    }
+    path.starts_with("/api/proxy/tracking/contributors/")
+}
+
+/// Validate that an authenticated upstream JSON response is settled and contains zero
+/// private per-user state before storing it in the shared `shared_auth|` cache.
+pub fn should_fill_shared_auth(path: &str, bytes: &[u8]) -> bool {
+    let Ok(doc) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    if path == "/api/proxy/tracking/browse/facets"
+        || path == "/api/proxy/tracking/games/browse/facets"
+    {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix("/api/proxy/tracking/title/") {
+        if rest.ends_with("/people") {
+            let credits_ok = doc.get("credits_status").and_then(|v| v.as_str()) == Some("cached");
+            let primary_ok = doc
+                .get("primary_status")
+                .and_then(|v| v.get("pending"))
+                .and_then(|v| v.as_bool())
+                == Some(false);
+            return credits_ok && primary_ok;
+        }
+        if rest.ends_with("/related") {
+            return doc.get("related_pending").and_then(|v| v.as_bool()) == Some(false);
+        }
+        if rest.ends_with("/scores") {
+            return doc
+                .get("score_status")
+                .and_then(|v| v.get("state"))
+                .and_then(|v| v.as_str())
+                .map(|s| s != "pending")
+                .unwrap_or(false);
+        }
+    }
+    if let Some(rest) = path.strip_prefix("/api/proxy/tracking/games/works/") {
+        if rest.ends_with("/info") {
+            let pending = doc
+                .get("status")
+                .and_then(|v| v.get("pending"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let country_src = doc
+                .get("country_source")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            return !pending && (country_src == "fallback" || country_src == "explicit");
+        }
+        if rest.ends_with("/ratings") {
+            let pending = doc
+                .get("status")
+                .and_then(|v| v.get("pending"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            return !pending;
+        }
+    }
+    if path.starts_with("/api/proxy/catalogue/entities/") && path.ends_with("/details") {
+        let untracked = doc.get("entry").map(|v| v.is_null()).unwrap_or(false);
+        let not_fav = doc.get("favorite").and_then(|v| v.as_bool()) == Some(false);
+        let no_banner = doc.get("game_banner").map(|v| v.is_null()).unwrap_or(true);
+        let no_friends = doc
+            .get("friends")
+            .and_then(|v| v.as_array())
+            .map(|a| a.is_empty())
+            .unwrap_or(false);
+        let meta_ready = doc
+            .get("game_metadata_status")
+            .and_then(|v| v.get("pending"))
+            .and_then(|v| v.as_bool())
+            != Some(true);
+        return untracked && not_fav && no_banner && no_friends && meta_ready;
+    }
+    false
+}
+
 pub fn supported_cache_key(request: &Request<Body>) -> Option<String> {
     if request.method() != Method::GET {
         return None;
@@ -84,7 +223,16 @@ pub fn supported_cache_key(request: &Request<Body>) -> Option<String> {
     let path = request.uri().path();
     let is_title = path
         .strip_prefix("/api/proxy/tracking/title/")
-        .map(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .map(|rest| {
+            is_numeric_id(rest)
+                || rest
+                    .split_once('/')
+                    .map(|(id, sub)| {
+                        is_numeric_id(id)
+                            && matches!(sub, "people" | "related" | "scores" | "social")
+                    })
+                    .unwrap_or(false)
+        })
         .unwrap_or(false);
     let is_contrib = path
         .strip_prefix("/api/proxy/tracking/contributors/")
@@ -109,28 +257,55 @@ pub fn supported_cache_key(request: &Request<Body>) -> Option<String> {
                     && matches!(parts[2], "overview" | "summary"))
         })
         .unwrap_or(false);
-    let is_games_user_list = path
+    let is_games_user_route = path
         .strip_prefix("/api/proxy/tracking/games/users/")
         .map(|rest| {
             let parts: Vec<&str> = rest.split('/').collect();
-            parts.len() == 2 && !parts[0].is_empty() && parts[1] == "list"
+            parts.len() == 2
+                && !parts[0].is_empty()
+                && matches!(parts[1], "list" | "favorites" | "statistics")
         })
         .unwrap_or(false);
-    let is_people_overview = path
+    let is_games_work_route = path
+        .strip_prefix("/api/proxy/tracking/games/works/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(id, sub)| is_numeric_id(id) && matches!(sub, "info" | "ratings"))
+        .unwrap_or(false);
+    let is_catalogue_detail = path
+        .strip_prefix("/api/proxy/catalogue/entities/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(id, sub)| is_numeric_id(id) && matches!(sub, "details" | "public-details"))
+        .unwrap_or(false);
+    let is_people_route = path
         .strip_prefix("/api/proxy/tracking/people/")
         .map(|rest| {
             let parts: Vec<&str> = rest.split('/').collect();
-            parts.len() == 2 && !parts[0].is_empty() && parts[1] == "overview"
+            parts.len() == 2
+                && !parts[0].is_empty()
+                && matches!(parts[1], "overview" | "header" | "favorites" | "social")
         })
         .unwrap_or(false);
+    let is_home_or_notif = matches!(
+        path,
+        "/api/proxy/tracking/home/panels"
+            | "/api/proxy/tracking/home/activity"
+            | "/api/proxy/tracking/home/progress"
+            | "/api/proxy/tracking/notifications"
+    );
     let supported = is_title
         || is_contrib
         || is_profile_route
-        || is_games_user_list
-        || is_people_overview
+        || is_games_user_route
+        || is_games_work_route
+        || is_catalogue_detail
+        || is_people_route
+        || is_home_or_notif
         || path == "/api/proxy/tracking/games/browse"
+        || path == "/api/proxy/tracking/games/browse/sections"
+        || path == "/api/proxy/tracking/games/browse/facets"
         || path == "/api/proxy/tracking/browse"
-        || path == "/api/proxy/tracking/browse/sections";
+        || path == "/api/proxy/tracking/browse/sections"
+        || path == "/api/proxy/tracking/browse/facets";
     if !supported {
         return None;
     }
@@ -183,18 +358,20 @@ pub async fn forward(
     state: Arc<AppState>,
     request: Request<Body>,
     cache_fill_key: Option<String>,
+    shared_auth_fill_key: Option<String>,
     miss_label: &'static str,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    let base = if parts.uri.path().starts_with("/api/proxy/") {
+    let req_path = parts.uri.path().to_string();
+    let base = if req_path.starts_with("/api/proxy/") {
         &state.config.upstream_backend_url
     } else {
         &state.config.upstream_frontend_url
     };
-    let suffix = if parts.uri.path().starts_with("/api/proxy/") {
-        parts.uri.path().trim_start_matches("/api/proxy")
+    let suffix = if req_path.starts_with("/api/proxy/") {
+        req_path.trim_start_matches("/api/proxy")
     } else {
-        parts.uri.path()
+        req_path.as_str()
     };
     let target = format!(
         "{}{}{}",
@@ -207,19 +384,18 @@ pub async fn forward(
             .unwrap_or_default()
     );
     let mut builder = state.client.request(parts.method.clone(), &target);
+    let want_cache = cache_fill_key.is_some() || shared_auth_fill_key.is_some();
     for (name, value) in &parts.headers {
         let lower = name.as_str();
         if lower == "host" || is_hop_by_hop(lower) {
             continue;
         }
-        if cache_fill_key.is_some() && lower == "accept-encoding" {
+        if want_cache && lower == "accept-encoding" {
             continue;
         }
-        // W3C trace context is intentionally forwarded unchanged.  It carries
-        // no credentials and lets the backend correlate sidecar and API logs.
         builder = builder.header(name, value);
     }
-    if cache_fill_key.is_some() {
+    if want_cache {
         builder = builder.header("accept-encoding", "identity");
     }
     let host = parts
@@ -300,37 +476,47 @@ pub async fn forward(
         .map(|v| v.to_ascii_lowercase().contains("application/json"))
         .unwrap_or(false);
     let is_encoded = headers.contains_key("content-encoding");
-    if let Some(key) = cache_fill_key {
-        if status == StatusCode::OK && is_json && !is_encoded {
-            if let Ok(bytes) = upstream.bytes().await {
-                if !bytes.is_empty() && bytes.len() <= MAX_CACHEABLE_BODY_BYTES {
+    if want_cache && status == StatusCode::OK && is_json && !is_encoded {
+        if let Ok(bytes) = upstream.bytes().await {
+            if !bytes.is_empty() && bytes.len() <= MAX_CACHEABLE_BODY_BYTES {
+                if let Some(key) = cache_fill_key {
                     let ttl = jittered_ttl(&key);
-                    let _ = state.cache.lock().await.put_raw_json(
-                        crate::cache::CacheKey(key),
-                        &bytes,
-                        ttl,
-                    );
-                }
-                let mut response = Response::new(Body::from(bytes));
-                *response.status_mut() = status;
-                for (name, value) in &headers {
-                    if !is_hop_by_hop(name.as_str()) {
-                        response.headers_mut().append(name, value.clone());
+                    if !key.starts_with("user:") && is_public_overlay_base(&req_path) {
+                        let _ = state.cache.put_shared_raw_json(CacheKey(key), &bytes, ttl);
+                    } else {
+                        let _ = state.cache.put_raw_json(CacheKey(key), &bytes, ttl);
                     }
                 }
-                response
-                    .headers_mut()
-                    .insert("x-anylist-sidecar", HeaderValue::from_static(miss_label));
-                apply_security_headers(&mut response);
-                return response;
+                if let Some(skey) = shared_auth_fill_key {
+                    if should_fill_shared_auth(&req_path, &bytes) {
+                        let ttl = jittered_ttl(&skey);
+                        if req_path.ends_with("/details") {
+                            let _ = state.cache.put_shared_raw_json(CacheKey(skey), &bytes, ttl);
+                        } else {
+                            let _ = state.cache.put_raw_json(CacheKey(skey), &bytes, ttl);
+                        }
+                    }
+                }
             }
-            return (
-                StatusCode::BAD_GATEWAY,
-                [("x-anylist-sidecar", "fallback")],
-                "Upstream read error",
-            )
-                .into_response();
+            let mut response = Response::new(Body::from(bytes));
+            *response.status_mut() = status;
+            for (name, value) in &headers {
+                if !is_hop_by_hop(name.as_str()) {
+                    response.headers_mut().append(name, value.clone());
+                }
+            }
+            response
+                .headers_mut()
+                .insert("x-anylist-sidecar", HeaderValue::from_static(miss_label));
+            apply_security_headers(&mut response);
+            return response;
         }
+        return (
+            StatusCode::BAD_GATEWAY,
+            [("x-anylist-sidecar", "fallback")],
+            "Upstream read error",
+        )
+            .into_response();
     }
     let mut response = Response::new(Body::from_stream(
         upstream.bytes_stream().map_err(std::io::Error::other),
@@ -370,7 +556,8 @@ mod tests {
         let cfg = Config {
             host: "127.0.0.1".into(),
             port: 1,
-            ram_budget_mb: 1,
+            ram_budget_mb: 4,
+            db_pool_max: 4,
             database_url: None,
             secret_key: None,
             preview_slot: None,
@@ -384,7 +571,7 @@ mod tests {
             .uri("/other")
             .body(Body::empty())
             .unwrap();
-        let res = forward(state, req, None, "miss").await;
+        let res = forward(state, req, None, None, "miss").await;
         assert_eq!(res.status(), StatusCode::CREATED);
         assert_eq!(res.headers()["x-anylist-sidecar"], "fallback");
     }

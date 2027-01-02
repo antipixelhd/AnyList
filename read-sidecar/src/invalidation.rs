@@ -1,7 +1,6 @@
 use crate::auth::AuthCache;
 use crate::cache::{CacheKey, RamCache};
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Invalidation {
@@ -45,7 +44,8 @@ pub fn parse_payload(payload: &str) -> Vec<Invalidation> {
         })
         .collect()
 }
-pub async fn apply(cache: &Arc<Mutex<RamCache>>, auth_cache: &AuthCache, payload: &str) -> usize {
+
+pub async fn apply(cache: &Arc<RamCache>, auth_cache: &AuthCache, payload: &str) -> usize {
     let items = parse_payload(payload);
     let mut removed = 0;
     for item in &items {
@@ -59,20 +59,19 @@ pub async fn apply(cache: &Arc<Mutex<RamCache>>, auth_cache: &AuthCache, payload
             _ => {}
         }
     }
-    let mut c = cache.lock().await;
     for item in items {
         match item {
             Invalidation::All => {
-                removed += c.entries();
-                c.clear();
+                removed += cache.entries();
+                cache.clear();
             }
             Invalidation::Auth(id) => {
-                removed += c.remove(&CacheKey::auth(id)) as usize;
-                removed += c.remove_prefix(&format!("user:{id}|"));
+                removed += cache.remove(&CacheKey::auth(id)) as usize;
+                removed += cache.remove_prefix(&format!("user:{id}|"));
             }
-            Invalidation::Grant(id) => removed += c.remove(&CacheKey::grant(id)) as usize,
+            Invalidation::Grant(id) => removed += cache.remove(&CacheKey::grant(id)) as usize,
             Invalidation::User(id) => {
-                removed += c.remove_prefix(&format!("user:{id}|"));
+                removed += cache.remove_prefix(&format!("user:{id}|"));
             }
             Invalidation::Document {
                 namespace,
@@ -80,7 +79,7 @@ pub async fn apply(cache: &Arc<Mutex<RamCache>>, auth_cache: &AuthCache, payload
                 variant,
                 schema_version,
             } => {
-                removed += c.remove(&CacheKey::document(
+                removed += cache.remove(&CacheKey::document(
                     &namespace,
                     &identity,
                     &variant,
@@ -88,19 +87,39 @@ pub async fn apply(cache: &Arc<Mutex<RamCache>>, auth_cache: &AuthCache, payload
                 )) as usize;
                 match namespace.as_str() {
                     "title_detail" | "movie_detail" | "series_detail" | "series_season" => {
-                        let needle = format!("/api/proxy/tracking/title/{identity}?");
-                        removed += c.remove_matching(|k| k.contains(&needle));
+                        let base = format!("/api/proxy/tracking/title/{identity}");
+                        removed += cache.remove_matching(|k| {
+                            k.contains(&format!("{base}?")) || k.contains(&format!("{base}/"))
+                        });
+                    }
+                    "screen_related" => {
+                        let needle = format!("/api/proxy/tracking/title/{identity}/related");
+                        removed += cache.remove_matching(|k| k.contains(&needle));
+                    }
+                    "game_detail" | "game_related" => {
+                        let cat_needle = format!("/api/proxy/catalogue/entities/{identity}/");
+                        let work_needle = format!("/api/proxy/tracking/games/works/{identity}/");
+                        removed += cache.remove_matching(|k| {
+                            k.contains(&cat_needle) || k.contains(&work_needle)
+                        });
                     }
                     "game_browse" | "game_browse_feed" => {
-                        removed +=
-                            c.remove_matching(|k| k.contains("/api/proxy/tracking/games/browse?"));
+                        removed += cache
+                            .remove_matching(|k| k.contains("/api/proxy/tracking/games/browse"));
                     }
                     "browse_sections" | "browse_snapshot" => {
-                        removed += c.remove_matching(|k| k.contains("/api/proxy/tracking/browse"));
+                        removed +=
+                            cache.remove_matching(|k| k.contains("/api/proxy/tracking/browse"));
                     }
                     "contributor_details" => {
-                        removed +=
-                            c.remove_matching(|k| k.contains("/api/proxy/tracking/contributors/"));
+                        removed += cache
+                            .remove_matching(|k| k.contains("/api/proxy/tracking/contributors/"));
+                    }
+                    "profile_overview" | "profile_favorites" | "profile_social"
+                    | "profile_list" => {
+                        if let Ok(uid) = identity.parse::<i64>() {
+                            removed += cache.remove_prefix(&format!("user:{uid}|"));
+                        }
                     }
                     _ => {}
                 }

@@ -76,17 +76,17 @@ async def prepare_search(factory):
         logging.getLogger(__name__).warning('Local search will initialize on first use', exc_info=True)
 
 
-async def visibility(db, viewer, rows):
+async def visibility(db, viewer_id, games_ok, rows):
     ids = {kind: [int(r.native) for r in rows if r.kind == kind] for kind in ('movie', 'series')}
-    evidence = (await db.execute(_VISIBILITY, {'viewer':viewer.id, 'movies':ids['movie'],
-                                               'series':ids['series']})).all()
+    evidence = (await db.execute(_VISIBILITY, {'viewer': viewer_id, 'movies': ids['movie'],
+                                               'series': ids['series']})).all()
     prefs = evidence[0]
-    policy = {'show_anime':prefs.show_anime is not False,
-              'filters':result_filter_values(prefs.minimum_movie_runtime, prefs.excluded_categories)}
+    policy = {'show_anime': prefs.show_anime is not False,
+              'filters': result_filter_values(prefs.minimum_movie_runtime, prefs.excluded_categories)}
     saved = {(r.media_type, r.tmdb_id): SimpleNamespace(
         id=r.id, media_type=MediaType(r.media_type), adult=r.adult, runtime=r.runtime,
         release_date=r.release_date, tmdb_data=r.tmdb_data) for r in evidence if r.id is not None}
-    return policy, saved, not allowed(viewer) or prefs.hide_erotic is not False
+    return policy, saved, not games_ok or prefs.hide_erotic is not False
 
 
 def screen_cards(term, kind, rows, policy, saved):
@@ -225,6 +225,10 @@ async def suggestions(db, viewer, term, screen, games, area):
     if len(term) < 2 or not (screen or games):
         return {}
 
+    # Snapshot viewer scalars before title_candidates() can trigger a rollback
+    # fallback on the shared AsyncSession, which expires ORM attributes.
+    viewer_id = viewer.id
+    games_ok = allowed(viewer)
     results = {}
     loaded_policy = None
 
@@ -235,7 +239,7 @@ async def suggestions(db, viewer, term, screen, games, area):
         if kinds:
             rows = await title_candidates(db, term, kinds)
             if rows:
-                loaded_policy, saved, hide = await visibility(db, viewer, rows)
+                loaded_policy, saved, hide = await visibility(db, viewer_id, games_ok, rows)
                 for kind in kinds:
                     candidates = [r for r in rows if r.kind == kind]
                     if kind == 'game':
@@ -244,7 +248,7 @@ async def suggestions(db, viewer, term, screen, games, area):
                         results[kind] = screen_cards(term, kind, candidates, loaded_policy, saved)
 
     if area in ('contributors', 'all'):
-        credits = games and allowed(viewer)
+        credits = games and games_ok
         if settings.local_contributor_search_enabled and (screen or credits):
             domain = 'all' if screen and credits else 'movies_series' if screen else 'game'
             names = await local_results(db, viewer, term, 'all', domain, True,

@@ -18,7 +18,7 @@ struct TrackedOverlay {
     notes: Option<String>,
 }
 
-fn effective_score(
+pub fn effective_score(
     rating_mode: &str,
     manual_score: Option<f64>,
     season_scores: &Value,
@@ -78,12 +78,53 @@ fn apply_editor_context(
     );
 }
 
-async fn overlay_games_browse(pool: &PgPool, user_id: i64, mut doc: Value) -> Option<Vec<u8>> {
-    let results = doc.get_mut("results")?.as_array_mut()?;
-    let work_ids: Vec<i64> = results
-        .iter()
-        .filter_map(|item| item.get("id").and_then(|v| v.as_i64()))
-        .collect();
+fn collect_game_work_ids(items: &[Value], out: &mut Vec<i64>) {
+    for item in items {
+        if let Some(id) = item.get("id").and_then(|v| v.as_i64()) {
+            out.push(id);
+        }
+    }
+}
+
+fn apply_game_cards_overlay(
+    items: &mut [Value],
+    by_work: &HashMap<i64, (Option<String>, Option<f64>)>,
+) {
+    for item in items.iter_mut() {
+        if let Some(obj) = item.as_object_mut() {
+            let wid = obj.get("id").and_then(|v| v.as_i64());
+            let (status, score) = wid
+                .and_then(|id| by_work.get(&id).cloned())
+                .unwrap_or((None, None));
+            obj.insert(
+                "list_status".into(),
+                status.map(Value::String).unwrap_or(Value::Null),
+            );
+            obj.insert(
+                "score".into(),
+                score.map(Value::from).unwrap_or(Value::Null),
+            );
+        }
+    }
+}
+
+async fn overlay_games_browse_or_sections(
+    pool: &PgPool,
+    user_id: i64,
+    mut doc: Value,
+) -> Option<Vec<u8>> {
+    let mut work_ids: Vec<i64> = Vec::new();
+    if let Some(sections) = doc.get("sections").and_then(|v| v.as_array()) {
+        for shelf in sections {
+            if let Some(results) = shelf.get("results").and_then(|v| v.as_array()) {
+                collect_game_work_ids(results, &mut work_ids);
+            }
+        }
+    } else {
+        let results = doc.get("results").and_then(|v| v.as_array())?;
+        collect_game_work_ids(results, &mut work_ids);
+    }
+
     let mut by_work: HashMap<i64, (Option<String>, Option<f64>)> = HashMap::new();
     if !work_ids.is_empty() {
         let rows = sqlx::query(
@@ -121,21 +162,15 @@ async fn overlay_games_browse(pool: &PgPool, user_id: i64, mut doc: Value) -> Op
             by_work.insert(wid, (list_status, score));
         }
     }
-    for item in results.iter_mut() {
-        if let Some(obj) = item.as_object_mut() {
-            let wid = obj.get("id").and_then(|v| v.as_i64());
-            let (status, score) = wid
-                .and_then(|id| by_work.get(&id).cloned())
-                .unwrap_or((None, None));
-            obj.insert(
-                "list_status".into(),
-                status.map(Value::String).unwrap_or(Value::Null),
-            );
-            obj.insert(
-                "score".into(),
-                score.map(Value::from).unwrap_or(Value::Null),
-            );
+
+    if let Some(sections) = doc.get_mut("sections").and_then(|v| v.as_array_mut()) {
+        for shelf in sections.iter_mut() {
+            if let Some(results) = shelf.get_mut("results").and_then(|v| v.as_array_mut()) {
+                apply_game_cards_overlay(results, &by_work);
+            }
         }
+    } else if let Some(results) = doc.get_mut("results").and_then(|v| v.as_array_mut()) {
+        apply_game_cards_overlay(results, &by_work);
     }
     serde_json::to_vec(&doc).ok()
 }
@@ -297,12 +332,12 @@ async fn overlay_browse_or_sections(
     serde_json::to_vec(&doc).ok()
 }
 
-async fn overlay_contributor(
+pub async fn overlay_contributor_value(
     pool: &PgPool,
     user_id: i64,
     available: bool,
     mut doc: Value,
-) -> Option<Vec<u8>> {
+) -> Option<Value> {
     let mut media_ids = Vec::new();
     let mut tmdb_ids = Vec::new();
     let works = doc.get("works").and_then(|v| v.as_array())?;
@@ -316,7 +351,17 @@ async fn overlay_contributor(
     if let Some(obj) = doc.as_object_mut() {
         obj.insert("list_count".into(), Value::from(tracked as u64));
     }
-    serde_json::to_vec(&doc).ok()
+    Some(doc)
+}
+
+async fn overlay_contributor(
+    pool: &PgPool,
+    user_id: i64,
+    available: bool,
+    doc: Value,
+) -> Option<Vec<u8>> {
+    let out = overlay_contributor_value(pool, user_id, available, doc).await?;
+    serde_json::to_vec(&out).ok()
 }
 
 const TITLE_ENTRY_MEDIA_KEYS: [&str; 32] = [
@@ -354,22 +399,48 @@ const TITLE_ENTRY_MEDIA_KEYS: [&str; 32] = [
     "year",
 ];
 
-async fn overlay_title_detail(
+fn project_friends_json(raw_friends: Option<Value>) -> Value {
+    let Some(Value::Array(items)) = raw_friends else {
+        return Value::Array(Vec::new());
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let rating_mode = obj
+            .get("rating_mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("manual");
+        let manual_score = obj.get("manual_score").and_then(|v| v.as_f64());
+        let season_scores = obj
+            .get("season_scores")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let eff = effective_score(rating_mode, manual_score, &season_scores);
+        out.push(json!({
+            "id": obj.get("id").cloned().unwrap_or(Value::Null),
+            "username": obj.get("username").cloned().unwrap_or(Value::Null),
+            "display_name": obj.get("display_name").cloned().unwrap_or(Value::Null),
+            "has_avatar": obj.get("has_avatar").and_then(|v| v.as_bool()).unwrap_or(false),
+            "status": obj.get("status").cloned().unwrap_or(Value::Null),
+            "score": eff.map(Value::from).unwrap_or(Value::Null),
+        }));
+    }
+    Value::Array(out)
+}
+
+pub async fn overlay_title_detail_value(
     pool: &PgPool,
     user_id: i64,
     media_id: i64,
     mut doc: Value,
-) -> Option<Vec<u8>> {
+) -> Option<Value> {
     let row = sqlx::query(
         r#"
         SELECT (
             EXISTS(SELECT 1 FROM collections WHERE user_id = $1 AND media_id = $2)
             OR EXISTS(SELECT 1 FROM streaming_library_intents WHERE user_id = $1 AND media_id = $2)
-            OR EXISTS(
-                SELECT 1 FROM tracked_entries te
-                JOIN follows f ON f.following_id = te.user_id
-                WHERE f.follower_id = $1 AND te.media_id = $2
-            )
         ) AS has_complex_state,
         EXISTS(SELECT 1 FROM media_favorites WHERE user_id = $1 AND media_id = $2) AS is_fav,
         te.status AS te_status,
@@ -382,7 +453,26 @@ async fn overlay_title_detail(
         te.finish_date::text AS te_finish_date,
         te.rewatch_count AS te_rewatch_count,
         te.notes AS te_notes,
-        to_char(te.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') AS te_updated_at
+        to_char(te.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') AS te_updated_at,
+        (
+            SELECT jsonb_agg(jsonb_build_object(
+                'id', fu.id,
+                'username', fu.username,
+                'display_name', fp.display_name,
+                'has_avatar', (fp.avatar_path IS NOT NULL),
+                'status', fte.status,
+                'rating_mode', fte.rating_mode,
+                'manual_score', fte.manual_score::double precision,
+                'season_scores', fte.season_scores
+            ))
+            FROM tracked_entries fte
+            JOIN users fu ON fu.id = fte.user_id
+            JOIN user_profiles fp ON fp.user_id = fu.id
+            JOIN follows fl ON fl.following_id = fu.id
+            WHERE fl.follower_id = $1
+              AND fp.privacy_level = 'public'
+              AND fte.media_id = $2
+        ) AS raw_friends
         FROM (SELECT 1) AS _one
         LEFT JOIN tracked_entries te ON te.user_id = $1 AND te.media_id = $2
         "#,
@@ -398,7 +488,11 @@ async fn overlay_title_detail(
     }
     let is_fav_table: bool = row.try_get("is_fav").unwrap_or(false);
     let te_status: Option<String> = row.try_get("te_status").ok().flatten();
+    let raw_friends: Option<Value> = row.try_get("raw_friends").ok().flatten();
+    let friends = project_friends_json(raw_friends);
+
     if let Some(obj) = doc.as_object_mut() {
+        obj.insert("friends".into(), friends);
         if let Some(status) = te_status {
             let rating_mode = row
                 .try_get::<Option<String>, _>("te_rating_mode")
@@ -478,40 +572,154 @@ async fn overlay_title_detail(
             obj.insert("scores_pending".into(), Value::Bool(true));
         }
     }
-    serde_json::to_vec(&doc).ok()
+    Some(doc)
 }
 
-/// Attempt to synthesize an exact signed-in response from a warm public snapshot
-/// plus a single indexed SQL overlay query, avoiding Python on distinct-account cold misses.
+async fn overlay_title_detail(
+    pool: &PgPool,
+    user_id: i64,
+    media_id: i64,
+    doc: Value,
+) -> Option<Vec<u8>> {
+    let out = overlay_title_detail_value(pool, user_id, media_id, doc).await?;
+    serde_json::to_vec(&out).ok()
+}
+
+/// Overlay viewer game tracking / favorite / friends state onto a warm untracked
+/// approved `/catalogue/entities/{id}/details` snapshot. Falls back to Python when
+/// the viewer has tracked this game or pinned a custom banner.
+pub async fn overlay_game_details_value(
+    pool: &PgPool,
+    user_id: i64,
+    work_id: i64,
+    mut doc: Value,
+) -> Option<Value> {
+    let row = sqlx::query(
+        r#"
+        SELECT (
+            EXISTS(SELECT 1 FROM game_entries WHERE user_id = $1 AND work_id = $2)
+            OR EXISTS(SELECT 1 FROM game_child_states WHERE user_id = $1 AND work_id = $2)
+            OR EXISTS(
+                SELECT 1 FROM user_profiles
+                WHERE user_id = $1 AND game_banners ? ($2::text)
+            )
+        ) AS has_viewer_state,
+        EXISTS(SELECT 1 FROM game_favorites WHERE user_id = $1 AND work_id = $2) AS is_fav,
+        (
+            SELECT jsonb_agg(jsonb_build_object(
+                'id', fu.id,
+                'username', fu.username,
+                'display_name', COALESCE(fp.display_name, fu.username),
+                'has_avatar', (fp.avatar_path IS NOT NULL),
+                'status', fge.status,
+                'score', fge.score::double precision
+            ) ORDER BY fge.score DESC NULLS LAST, fu.username)
+            FROM game_entries fge
+            JOIN users fu ON fu.id = fge.user_id
+            JOIN user_profiles fp ON fp.user_id = fu.id
+            JOIN follows fl ON fl.following_id = fu.id
+            WHERE fl.follower_id = $1
+              AND fp.privacy_level = 'public'
+              AND fge.work_id = $2
+        ) AS friends
+        "#,
+    )
+    .bind(user_id)
+    .bind(work_id)
+    .fetch_one(pool)
+    .await
+    .ok()?;
+    let has_viewer_state: bool = row.try_get("has_viewer_state").ok()?;
+    if has_viewer_state {
+        return None;
+    }
+    let is_fav: bool = row.try_get("is_fav").unwrap_or(false);
+    let friends: Value = row
+        .try_get::<Option<Value>, _>("friends")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    let friends_avg = if let Value::Array(ref arr) = friends {
+        let scores: Vec<f64> = arr
+            .iter()
+            .filter_map(|f| f.get("score").and_then(|s| s.as_f64()))
+            .collect();
+        if scores.is_empty() {
+            Value::Null
+        } else {
+            let avg = scores.iter().sum::<f64>() / (scores.len() as f64);
+            Value::from((avg * 10.0).round() / 10.0)
+        }
+    } else {
+        Value::Null
+    };
+    if let Some(obj) = doc.as_object_mut() {
+        obj.insert("favorite".into(), Value::Bool(is_fav));
+        if let Some(gs) = obj.get_mut("game_state").and_then(|v| v.as_object_mut()) {
+            gs.insert("favorite".into(), Value::Bool(is_fav));
+        }
+        obj.insert("friends".into(), friends);
+        obj.insert("friends_average".into(), friends_avg);
+    }
+    Some(doc)
+}
+
+/// Attempt to synthesize an exact signed-in response from a warm pre-parsed public/shared
+/// snapshot plus a single indexed SQL overlay query (or zero SQL for pure catalog routes).
 pub async fn try_overlay_from_public(
     pool: &PgPool,
     path: &str,
     user_id: i64,
     meta: &SessionMeta,
-    public_bytes: &[u8],
+    public_doc: &Value,
 ) -> Option<Vec<u8>> {
-    let doc: Value = serde_json::from_slice(public_bytes).ok()?;
-    if path == "/api/proxy/tracking/games/browse" {
+    if path == "/api/proxy/tracking/games/browse"
+        || path == "/api/proxy/tracking/games/browse/sections"
+    {
         if !meta.can_access_games || !meta.default_discovery_prefs {
             return None;
         }
-        return overlay_games_browse(pool, user_id, doc).await;
+        return overlay_games_browse_or_sections(pool, user_id, public_doc.clone()).await;
     }
     if path == "/api/proxy/tracking/browse" || path == "/api/proxy/tracking/browse/sections" {
         if !meta.default_discovery_prefs {
             return None;
         }
-        return overlay_browse_or_sections(pool, user_id, meta.has_streaming_library, doc).await;
+        return overlay_browse_or_sections(
+            pool,
+            user_id,
+            meta.has_streaming_library,
+            public_doc.clone(),
+        )
+        .await;
     }
     if path.starts_with("/api/proxy/tracking/contributors/") {
         if !meta.default_discovery_prefs {
             return None;
         }
-        return overlay_contributor(pool, user_id, meta.has_streaming_library, doc).await;
+        return overlay_contributor(
+            pool,
+            user_id,
+            meta.has_streaming_library,
+            public_doc.clone(),
+        )
+        .await;
     }
     if let Some(id_str) = path.strip_prefix("/api/proxy/tracking/title/") {
         if let Ok(media_id) = id_str.parse::<i64>() {
-            return overlay_title_detail(pool, user_id, media_id, doc).await;
+            return overlay_title_detail(pool, user_id, media_id, public_doc.clone()).await;
+        }
+    }
+    if let Some(rest) = path.strip_prefix("/api/proxy/catalogue/entities/") {
+        if let Some(id_str) = rest.strip_suffix("/details") {
+            if !meta.can_access_games {
+                return None;
+            }
+            if let Ok(work_id) = id_str.parse::<i64>() {
+                let out =
+                    overlay_game_details_value(pool, user_id, work_id, public_doc.clone()).await?;
+                return serde_json::to_vec(&out).ok();
+            }
         }
     }
     None
@@ -543,51 +751,13 @@ fn filter_overview_section(overview: Option<Value>, section: Option<&str>) -> Va
     obj_val
 }
 
-/// Serve `GET /api/proxy/tracking/profile/{username}/stats/overview` directly from PostgreSQL
-/// without touching Python when the profile is accessible and the snapshot contract is current.
-pub async fn try_direct_profile_stats_overview(
+pub async fn direct_profile_stats_overview_value(
     pool: &PgPool,
-    path: &str,
-    query: Option<&str>,
+    username: &str,
+    media_type: &str,
+    section: Option<&str>,
     viewer_id: Option<i64>,
-) -> Option<Vec<u8>> {
-    let rest = path.strip_prefix("/api/proxy/tracking/profile/")?;
-    let raw_username = rest.strip_suffix("/stats/overview")?;
-    if raw_username.is_empty() || raw_username.contains('/') {
-        return None;
-    }
-    let username = percent_encoding::percent_decode_str(raw_username)
-        .decode_utf8()
-        .ok()?
-        .into_owned();
-
-    let mut media_type = "all".to_string();
-    let mut section: Option<String> = None;
-    if let Some(q) = query {
-        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
-            match k.as_ref() {
-                "media_type" => {
-                    if !matches!(v.as_ref(), "all" | "movie" | "series") {
-                        return None;
-                    }
-                    media_type = v.into_owned();
-                }
-                "section" => {
-                    if !v.is_empty() {
-                        if !matches!(
-                            v.as_ref(),
-                            "overview" | "genres" | "actors" | "studios" | "staff"
-                        ) {
-                            return None;
-                        }
-                        section = Some(v.into_owned());
-                    }
-                }
-                _ => return None,
-            }
-        }
-    }
-
+) -> Option<Value> {
     let vid = viewer_id.unwrap_or(-1);
     let row = sqlx::query(
         r#"
@@ -621,9 +791,9 @@ pub async fn try_direct_profile_stats_overview(
         WHERE u.username = $1
         "#,
     )
-    .bind(&username)
+    .bind(username)
     .bind(vid)
-    .bind(&media_type)
+    .bind(media_type)
     .fetch_optional(pool)
     .await
     .ok()??;
@@ -696,9 +866,9 @@ pub async fn try_direct_profile_stats_overview(
     } else {
         "pending"
     };
-    let overview_val = filter_overview_section(raw_overview, section.as_deref());
+    let overview_val = filter_overview_section(raw_overview, section);
 
-    let payload = json!({
+    Some(json!({
         "owner": owner,
         "following": following,
         "follows_you": follows_you,
@@ -719,6 +889,61 @@ pub async fn try_direct_profile_stats_overview(
         "next_update_at": next_update_at,
         "refreshing": lease_active,
         "overview": overview_val,
-    });
-    serde_json::to_vec(&payload).ok()
+    }))
+}
+
+/// Serve `GET /api/proxy/tracking/profile/{username}/stats/overview` directly from PostgreSQL
+/// without touching Python when the profile is accessible and the snapshot contract is current.
+pub async fn try_direct_profile_stats_overview(
+    pool: &PgPool,
+    path: &str,
+    query: Option<&str>,
+    viewer_id: Option<i64>,
+) -> Option<Vec<u8>> {
+    let rest = path.strip_prefix("/api/proxy/tracking/profile/")?;
+    let raw_username = rest.strip_suffix("/stats/overview")?;
+    if raw_username.is_empty() || raw_username.contains('/') {
+        return None;
+    }
+    let username = percent_encoding::percent_decode_str(raw_username)
+        .decode_utf8()
+        .ok()?
+        .into_owned();
+
+    let mut media_type = "all".to_string();
+    let mut section: Option<String> = None;
+    if let Some(q) = query {
+        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+            match k.as_ref() {
+                "media_type" => {
+                    if !matches!(v.as_ref(), "all" | "movie" | "series") {
+                        return None;
+                    }
+                    media_type = v.into_owned();
+                }
+                "section" => {
+                    if !v.is_empty() {
+                        if !matches!(
+                            v.as_ref(),
+                            "overview" | "genres" | "actors" | "studios" | "staff"
+                        ) {
+                            return None;
+                        }
+                        section = Some(v.into_owned());
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    let val = direct_profile_stats_overview_value(
+        pool,
+        &username,
+        &media_type,
+        section.as_deref(),
+        viewer_id,
+    )
+    .await?;
+    serde_json::to_vec(&val).ok()
 }

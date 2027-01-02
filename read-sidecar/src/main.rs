@@ -7,12 +7,23 @@ mod app;
 mod auth;
 mod cache;
 mod config;
+mod direct;
 mod invalidation;
 mod overlay;
 mod proxy;
 
 use app::AppState;
 use config::Config;
+
+async fn bind_listener(addr: SocketAddr) -> anyhow::Result<tokio::net::TcpListener> {
+    let socket = match addr {
+        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+    };
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    Ok(socket.listen(2048)?)
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -27,8 +38,8 @@ async fn main() -> anyhow::Result<()> {
         .fallback(any(app::handle))
         .with_state(state);
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
-    info!(%addr, "anylist read sidecar listening");
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    info!(%addr, ram_budget_mb = config.ram_budget_mb, db_pool_max = config.db_pool_max, "anylist read sidecar listening");
+    let listener = bind_listener(addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
 }

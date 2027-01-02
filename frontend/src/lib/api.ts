@@ -4,6 +4,25 @@ import type { DataHealth } from './data-health';
 const BACKEND_PORT = (process.env.BACKEND_PORT as string | undefined) ?? "7331";
 const BASE = `http://127.0.0.1:${BACKEND_PORT}`;
 
+function sidecarBaseForRead(method: string, path: string): string | null {
+  if (method !== "GET") return null;
+  if (
+    !path.startsWith("/auth/page-context") &&
+    !path.startsWith("/catalogue/entities/")
+  ) {
+    return null;
+  }
+  const explicit = process.env.READ_SIDECAR_URL;
+  if (explicit) return explicit.replace(/\/+$/, "");
+  if (process.env.RUST_READ_SIDECAR === "1") {
+    const port =
+      process.env.RUST_READ_PORT ||
+      (process.env.PREVIEW_SLOT === "beta" ? "8201" : "8200");
+    return `http://127.0.0.1:${port}`;
+  }
+  return null;
+}
+
 type ParamValue = string | number | boolean | undefined;
 
 async function request<T>(
@@ -14,17 +33,22 @@ async function request<T>(
   token?: string,
   clientIp?: string
 ): Promise<T> {
-  const url = new URL(path.startsWith("/") ? path.slice(1) : path, BASE.endsWith("/") ? BASE : BASE + "/");
-  if (params) {
-    Object.entries(params).forEach(([k, v]) => {
-      if (v === undefined) return;
-      if (Array.isArray(v)) {
-        v.forEach((item) => { if (item !== undefined) url.searchParams.append(k, String(item)); });
-      } else {
-        url.searchParams.set(k, String(v));
-      }
-    });
-  }
+  const cleanPath = path.startsWith("/") ? path.slice(1) : path;
+  const sidecar = sidecarBaseForRead(method, path);
+  const buildUrl = (base: string, prefix = "") => {
+    const u = new URL(`${prefix}${cleanPath}`, base.endsWith("/") ? base : base + "/");
+    if (params) {
+      Object.entries(params).forEach(([k, v]) => {
+        if (v === undefined) return;
+        if (Array.isArray(v)) {
+          v.forEach((item) => { if (item !== undefined) u.searchParams.append(k, String(item)); });
+        } else {
+          u.searchParams.set(k, String(v));
+        }
+      });
+    }
+    return u.toString();
+  };
 
   const headers: Record<string, string> = {};
   if (token) {
@@ -40,11 +64,28 @@ async function request<T>(
     finalBody = JSON.stringify(body);
   }
 
-  const res = await fetch(url.toString(), {
-    method,
-    headers,
-    body: finalBody,
-  });
+  let res: Response;
+  if (sidecar) {
+    try {
+      res = await fetch(buildUrl(sidecar, "api/proxy/"), {
+        method,
+        headers,
+        body: finalBody,
+      });
+    } catch {
+      res = await fetch(buildUrl(BASE), {
+        method,
+        headers,
+        body: finalBody,
+      });
+    }
+  } else {
+    res = await fetch(buildUrl(BASE), {
+      method,
+      headers,
+      body: finalBody,
+    });
+  }
 
   if (!res.ok) {
     let errorDetail = "";

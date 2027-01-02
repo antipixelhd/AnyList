@@ -15,11 +15,29 @@ export function trackerFailure(cause:unknown) {
     status:cause instanceof TrackerRequestError&&[401,403,404].includes(cause.status)?cause.status:503};
 }
 
+function readSidecarBase(): string | null {
+  if (process.env.READ_SIDECAR_URL) return process.env.READ_SIDECAR_URL.replace(/\/+$/, '');
+  if (process.env.RUST_READ_SIDECAR === '1') {
+    const port = process.env.RUST_READ_PORT || (process.env.PREVIEW_SLOT === 'beta' ? '8201' : '8200');
+    return `http://127.0.0.1:${port}`;
+  }
+  return null;
+}
+
 export async function tracker(path: string, token?: string, deferCold = false) {
   const port = process.env.BACKEND_PORT ?? '7331';
-  const response = await fetch(`http://127.0.0.1:${port}/tracking/${path}`, {
-    headers: token ? {Authorization: `Bearer ${token}`} : {},
-  });
+  const headers = token ? {Authorization: `Bearer ${token}`} : {};
+  const sidecar = readSidecarBase();
+  let response: Response;
+  if (sidecar) {
+    try {
+      response = await fetch(`${sidecar}/api/proxy/tracking/${path}`, { headers });
+    } catch {
+      response = await fetch(`http://127.0.0.1:${port}/tracking/${path}`, { headers });
+    }
+  } else {
+    response = await fetch(`http://127.0.0.1:${port}/tracking/${path}`, { headers });
+  }
   if (!response.ok || (deferCold && response.status === 202)) throw new TrackerRequestError(response.status);
   return response.json();
 }
