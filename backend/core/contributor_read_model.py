@@ -215,6 +215,8 @@ async def _studio_inputs_uncached(db, entity_id, native, viewer, *, refresh):
     saved, doc_rev, doc_stale, member_ids, *profile_row = (
         await db.execute(statement, {'studio_identity': studio_identity})
     ).one()
+    if doc_stale and not use_ram:
+        saved = None
     if cached_doc is not None and doc_rev is not None:
         if int(cached_doc['revision']) == int(doc_rev):
             saved = cached_doc['payload'].get('works')
@@ -254,7 +256,7 @@ async def local_credit_facts(db, contributor_ids, *, studio=False, person_id=Non
     if person_id is not None and enabled():
         key = read_models.DocumentKey('screen_contributor', str(person_id), 'credits', 1)
         if not document_checked:
-            document = await read_models.read_document(db, key, allow_stale=True)
+            document = await read_models.read_document(db, key, allow_stale=read_model_ram.enabled())
             if document is not None:
                 if document.stale:
                     _schedule_person_rebuild(db.bind, person_id)
@@ -372,6 +374,8 @@ async def _person_inputs_uncached(db, entity_id, native, kind, viewer, *, refres
     canonical = row['canonical']
     doc_rev = row['canonical_rev']
     doc_stale = bool(row['canonical_stale'])
+    if doc_stale and not use_ram:
+        canonical = None
     if cached_doc is not None and doc_rev is not None:
         if int(cached_doc['revision']) == int(doc_rev):
             canonical = cached_doc['payload'].get('works')

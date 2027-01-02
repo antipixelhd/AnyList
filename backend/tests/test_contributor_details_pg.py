@@ -594,8 +594,14 @@ class ContributorDetailsTests(unittest.IsolatedAsyncioTestCase):
                 mt132_screen_contributor_credits.upgrade()
                 mt145_contributor_tabs.upgrade()
                 mt148_read_model_push_all.upgrade()
-                from migrations.versions import mt159_person_tabs
+                from migrations.versions import (
+                    mt150_read_model_field_scopes,
+                    mt159_person_tabs,
+                    mt174_contributor_work_scope,
+                )
+                mt150_read_model_field_scopes.upgrade()
                 mt159_person_tabs.upgrade()
+                mt174_contributor_work_scope.upgrade()
 
         await fixture.StatisticsDatabaseTests.asyncSetUp(
             self, template_key='stats_contrib_details', post_migrate=migrate

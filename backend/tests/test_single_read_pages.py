@@ -298,8 +298,8 @@ class InlineActivityRatingsAndLocalGameStatusTests(unittest.IsolatedAsyncioTestC
             ('game_local', (False, False, True, False), ('game', True, True, True), True),
             ('game_remote', (False, False, True, False), ('game', True, True, False), True),
             ('profile', (False, False, True, False), ('profile', (True, True, True)), True),
-            ('person', (False, False, True, False), ('contributor', 'person', 'catalogue', None, False, True, True, False), True),
-            ('studio_slice', (False, False, True, False), ('contributor', 'studio', 'catalogue', None, True, True, True, True), True),
+            ('person', (False, False, True, False), ('contributor', 'person', 'catalogue', None, False, True, True, False, False, False), True),
+            ('studio_slice', (False, False, True, False), ('contributor', 'studio', 'catalogue', None, True, True, True, True, False, False), True),
         ]
         for label, bkey, akey, notif in cases:
             with warnings.catch_warnings(record=True) as caught:
