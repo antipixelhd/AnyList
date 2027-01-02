@@ -169,7 +169,8 @@ async def screen_work_links(db, work_ids):
     return rows
 
 
-async def known_works(db, entity, native, kind, viewer, *, canonical_facts=None, captured_media=None):
+async def known_works(db, entity, native, kind, viewer, *, canonical_facts=None, captured_media=None,
+                      captured_identities=None, captured_links=None):
     rows = []
     credits = []
     media_candidates = defaultdict(list)
@@ -187,8 +188,12 @@ async def known_works(db, entity, native, kind, viewer, *, canonical_facts=None,
             for work_id, namespace, external_id, media in await screen_work_links(db, ids):
                 if namespace and (native_id := positive_id(external_id)):
                     work_identities[work_id][namespace.split('.', 1)[0]] = native_id
+                    if captured_identities is not None:
+                        captured_identities.add((namespace, native_id))
                 if media:
                     media_candidates[work_id].append(media)
+                    if captured_links is not None and namespace is None:
+                        captured_links.add(media.id)
     local = []
     if native:
         natives = studio_members(native) if kind == 'studio' else (native,)
@@ -711,6 +716,7 @@ async def _contributor_page_uncached(db, viewer, *, kind, key, media_type="all",
         raise ContributorCold
     career, prepared_filters, prepared_anime = None, None, None
     prepared_game_counts = {}
+    prepared_game_counts_indexed = False
     initial_key = None
     checked_key = False
     if use_career and (entity or native):
@@ -746,6 +752,9 @@ async def _contributor_page_uncached(db, viewer, *, kind, key, media_type="all",
                 prepared_filters = result_filter_values(runtime, categories)
                 if allowed(viewer):
                     prepared_game_counts = {'actor': game_actor or 0, 'staff': game_staff or 0}
+                    prepared_game_counts_indexed = (game_actor is not None or game_staff is not None)
+                if data.get('doc_stale'):
+                    contributor_career.schedule(db.bind, kind, entity.id if entity else None, native)
                 if prepared_profile and native and not scheduled and (expires is None or expires <= now):
                     if kind == 'studio':
                         await contributor_read_model.company_profile(db, native, viewer,
@@ -1205,7 +1214,8 @@ async def _contributor_page_uncached(db, viewer, *, kind, key, media_type="all",
             include_games=include_games,game_roles=game_roles,first_screen=first_screen,
             prepared_tabs=(career['tabs'] or {}) if career is not None and 'tabs' in career else None,
             prepared_screen=prepared_screen,screen_current=bool(prepared_screen),
-            game_evidence=game_evidence)
+            game_evidence=game_evidence,
+            game_counts_indexed=prepared_game_counts_indexed)
     response_payload = {"kind": kind, "key": resolved_key, "name": name, **tabs, **client_categories, **reused_membership,
         **({'role_options': role_options, 'primary_label': primary_label} if unified else {}),
         "banner": banner,

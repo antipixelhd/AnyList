@@ -195,6 +195,8 @@ async def _studio_inputs_uncached(db, entity_id, native, viewer, *, refresh):
         read_model_ram.get_document_entry(db, key.namespace, key.identity, key.variant, key.schema_version)
         if use_ram else None
     )
+    if cached_doc is not None and 'works' not in (cached_doc.get('payload') or {}):
+        cached_doc = None
     document = _studio_doc_subquery()
     # A newly bound company can already have credits without touching any
     # contributor revision the old document knew about. Check the current IDs.
@@ -358,6 +360,8 @@ async def _person_inputs_uncached(db, entity_id, native, kind, viewer, *, refres
         read_model_ram.get_document_entry(db, doc_key.namespace, doc_key.identity, doc_key.variant, doc_key.schema_version)
         if (use_ram and entity_id is not None) else None
     )
+    if cached_doc is not None and 'works' not in (cached_doc.get('payload') or {}):
+        cached_doc = None
     statement = _person_inputs_query(kind, cached_doc is not None)
     row = (await db.execute(statement, {
         'person_identity': person_ident,

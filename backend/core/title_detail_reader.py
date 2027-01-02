@@ -72,11 +72,12 @@ def ram_cached_title_docs(db, media_id: int, *, episodes: bool = False) -> dict 
 
     if not read_model_ram.enabled():
         return None
+    swr_ok = _title_swr_enabled()
     rel_key = related_read_model.document_key(False, media_id)
     rel_hit = read_model_ram.get_push_fresh_document(
         db, rel_key.namespace, rel_key.identity, rel_key.variant, rel_key.schema_version,
     )
-    if rel_hit is None:
+    if rel_hit is None or (rel_hit[2] and not swr_ok):
         return None
 
     mkey = movie_read_model.screen_key(media_id, MediaType.movie)
@@ -84,29 +85,31 @@ def ram_cached_title_docs(db, media_id: int, *, episodes: bool = False) -> dict 
         db, mkey.namespace, mkey.identity, mkey.variant, mkey.schema_version,
     )
     if movie_hit is not None:
+        if movie_hit[2] and not swr_ok:
+            return None
         return {
-            'movie_detail': {'payload': movie_hit[0], 'revision': movie_hit[1]},
-            'screen_related': {'payload': rel_hit[0], 'revision': rel_hit[1]},
+            'movie_detail': {'payload': movie_hit[0], 'revision': movie_hit[1], 'stale': bool(movie_hit[2])},
+            'screen_related': {'payload': rel_hit[0], 'revision': rel_hit[1], 'stale': bool(rel_hit[2])},
         }
 
     skey = movie_read_model.screen_key(media_id, MediaType.series)
     series_hit = read_model_ram.get_push_fresh_document(
         db, skey.namespace, skey.identity, skey.variant, skey.schema_version,
     )
-    if series_hit is None:
+    if series_hit is None or (series_hit[2] and not swr_ok):
         return None
     docs = {
-        'series_detail': {'payload': series_hit[0], 'revision': series_hit[1]},
-        'screen_related': {'payload': rel_hit[0], 'revision': rel_hit[1]},
+        'series_detail': {'payload': series_hit[0], 'revision': series_hit[1], 'stale': bool(series_hit[2])},
+        'screen_related': {'payload': rel_hit[0], 'revision': rel_hit[1], 'stale': bool(rel_hit[2])},
     }
     if not episodes:
         rkey = series_release_index.key(media_id)
         rel_idx_hit = read_model_ram.get_push_fresh_document(
             db, rkey.namespace, rkey.identity, rkey.variant, rkey.schema_version,
         )
-        if rel_idx_hit is None:
+        if rel_idx_hit is None or (rel_idx_hit[2] and not swr_ok):
             return None
-        docs['series_release'] = {'payload': rel_idx_hit[0], 'revision': rel_idx_hit[1]}
+        docs['series_release'] = {'payload': rel_idx_hit[0], 'revision': rel_idx_hit[1], 'stale': bool(rel_idx_hit[2])}
     return docs
 
 
@@ -133,9 +136,8 @@ def _populate_title_docs_ram(db, media_id: int, title_docs: dict | None) -> None
 
 def _title_swr_enabled() -> bool:
     from core import read_model_ram
-    from core.headroom import HeadroomMode, headroom_gate
 
-    return read_model_ram.enabled() and headroom_gate.snapshot().mode != HeadroomMode.HIGH
+    return read_model_ram.enabled()
 
 
 def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool, include_docs: bool = True):

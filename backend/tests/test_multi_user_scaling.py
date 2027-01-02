@@ -344,6 +344,87 @@ class TestSignedInPublicRamOverlay(unittest.TestCase):
         self.assertNotIn("payload AS game_doc_payload", str(q_meta))
         self.assertNotIn("payload AS overview_related", str(q_meta))
 
+    def test_title_swr_enabled_when_ram_cache_active_even_in_high_headroom(self):
+        from core.headroom import HeadroomMode, headroom_gate
+
+        orig_override = headroom_gate._override_mode
+        try:
+            headroom_gate.set_override(HeadroomMode.HIGH)
+            ram_budget.budget_manager.reconfigure(budget_mb=512)
+            self.assertTrue(title_detail_reader._title_swr_enabled())
+            ram_budget.budget_manager.reconfigure(budget_mb=0)
+            self.assertFalse(title_detail_reader._title_swr_enabled())
+        finally:
+            headroom_gate.set_override(orig_override)
+            ram_budget.budget_manager.reconfigure(budget_mb=512)
+
+    def test_contributor_career_swr_and_ram_zero_toast_statement(self):
+        from sqlalchemy.dialects import postgresql
+        from core import contributor_career
+
+        stmt_strict = contributor_career.read_statement(
+            'person', 'catalogue', role=None, include_studio_pages=False,
+            include_tab_snapshot=True, signed_in=True, include_games=True,
+            include_viewer_overlay=True, allow_stale=False, skip_career_doc=False,
+        )
+        stmt_swr = contributor_career.read_statement(
+            'person', 'catalogue', role=None, include_studio_pages=False,
+            include_tab_snapshot=True, signed_in=True, include_games=True,
+            include_viewer_overlay=True, allow_stale=True, skip_career_doc=False,
+        )
+        stmt_ram = contributor_career.read_statement(
+            'person', 'catalogue', role=None, include_studio_pages=False,
+            include_tab_snapshot=True, signed_in=True, include_games=True,
+            include_viewer_overlay=True, allow_stale=True, skip_career_doc=True,
+        )
+        sql_strict = str(stmt_strict.compile(dialect=postgresql.dialect()))
+        sql_swr = str(stmt_swr.compile(dialect=postgresql.dialect()))
+        sql_ram = str(stmt_ram.compile(dialect=postgresql.dialect()))
+
+        self.assertIn("AND NOT document.stale", sql_strict)
+        self.assertNotIn("AND NOT document.stale", sql_swr)
+        self.assertIn("read_model_documents", sql_swr)
+        self.assertNotIn("read_model_documents", sql_ram)
+        self.assertNotIn("jsonb_array_elements", sql_ram)
+        self.assertIn("overlay_media_ids", sql_ram)
+
+    def test_contributor_career_ram_round_trip_and_overlay_id_extraction(self):
+        from types import SimpleNamespace
+        from core import contributor_career
+
+        db = SimpleNamespace(bind=SimpleNamespace(url=SimpleNamespace(
+            drivername="postgresql+asyncpg", host="localhost", port=5432, database="anylist_test_career",
+        )))
+        scope = read_model_ram.db_scope(db)
+        read_model_ram.mark_listener_connected(scope)
+        career_doc = {
+            'views': {
+                'actor': {'works': [
+                    {'id': 10, 'tmdb_id': 1001, 'type': 'movie'},
+                    {'id': None, 'tmdb_id': 2002, 'type': 'series'},
+                ]},
+                'staff': {'works': [{'id': 20, 'tmdb_id': 3003, 'type': 'movie'}]},
+            },
+            'counts': {'actor': 2, 'staff': 1},
+            'profile': {'name': 'Test Actor'},
+            'legacy': None,
+            'local_tabs': {},
+            'membership_unbound': {},
+            'membership_empty': {},
+            'show_anime': True,
+            'person_native': 555,
+        }
+        contributor_career._populate_career_ram(db, 'person', '42', 42, career_doc, 7, True)
+        hit = contributor_career.ram_cached_career(db, 'person', 'catalogue', 42, None)
+        self.assertIsNotNone(hit)
+        doc_ident, payload, stale = hit
+        self.assertEqual(doc_ident, '42')
+        self.assertTrue(stale)
+        m_ids, mv_tmdbs, sr_tmdbs = contributor_career.extract_overlay_ids(payload['career'], None)
+        self.assertEqual(m_ids, [10, 20])
+        self.assertEqual(mv_tmdbs, [1001, 3003])
+        self.assertEqual(sr_tmdbs, [2002])
+
 
 class TestBrowseSectionsAndGlobalSettingsCache(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
