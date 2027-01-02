@@ -1,5 +1,7 @@
 ---
 import Icon from './Icon.astro';
+import 'air-datepicker/air-datepicker.css';
+import '../styles/calendar-date-input.css';
 ---
 <dialog id="quick-rating" class="quick-rating-dialog" aria-labelledby="quick-rating-title" aria-describedby="quick-rating-scope quick-rating-metadata">
   <div class="quick-rating-head">
@@ -12,48 +14,35 @@ import Icon from './Icon.astro';
   <div class="quick-rating-body">
     <div class="quick-rating-top" id="quick-rating-top">
       <output id="quick-rating-value" aria-live="polite">Unrated</output>
-      <div id="quick-rating-completion" class="quick-rating-completion" hidden>
-        <div class="quick-rating-date-switch" role="radiogroup" aria-label="Completion date" data-active-mode="today">
-          <span class="quick-rating-date-thumb" id="quick-rating-date-thumb" aria-hidden="true"></span>
-          <button type="button" class="quick-rating-date-option" id="quick-rating-release-tab" role="radio" aria-checked="false" data-date-mode="release">Release</button>
-          <button type="button" class="quick-rating-date-option" id="quick-rating-today-tab" role="radio" aria-checked="true" data-date-mode="today">Today</button>
-          <button type="button" class="quick-rating-date-option quick-rating-date-custom" id="quick-rating-custom-tab" role="radio" aria-checked="false" aria-expanded="false" aria-controls="quick-rating-calendar-panel" data-date-mode="custom" aria-label="Choose custom completion date" title="Choose date">
-            <Icon name="calendar" />
-            <span id="quick-rating-custom-label" hidden></span>
-          </button>
-        </div>
-      </div>
     </div>
     <div id="quick-rating-stars" class="quick-rating-stars" aria-label="Choose a score from 0.5 to 10"></div>
-    <div id="quick-rating-calendar-panel" class="quick-rating-calendar-shell" data-open="false" hidden>
-      <div class="quick-rating-calendar-inner">
-        <div class="quick-rating-calendar" role="region" aria-label="Choose completion date">
-          <div class="quick-rating-calendar-bar">
-            <button type="button" class="quick-rating-cal-nav" id="quick-rating-cal-prev" aria-label="Previous month"><Icon name="chevron-left" /></button>
-            <div class="quick-rating-cal-jump">
-              <select id="quick-rating-cal-month" data-native-select aria-label="Month"></select>
-              <select id="quick-rating-cal-year" data-native-select aria-label="Year"></select>
-            </div>
-            <button type="button" class="quick-rating-cal-nav" id="quick-rating-cal-next" aria-label="Next month"><Icon name="chevron-right" /></button>
-          </div>
-          <div class="quick-rating-cal-weekdays" id="quick-rating-cal-weekdays" aria-hidden="true"></div>
-          <div class="quick-rating-cal-grid" id="quick-rating-cal-grid" role="grid" aria-label="Calendar days"></div>
-          <div class="quick-rating-cal-foot">
-            <input id="quick-rating-date-text" type="text" inputmode="numeric" autocomplete="off" aria-label="Type completion date" />
-            <div class="quick-rating-cal-shortcuts">
-              <button type="button" class="quick-rating-cal-chip" id="quick-rating-cal-release" hidden>Release</button>
-              <button type="button" class="quick-rating-cal-chip" id="quick-rating-cal-today">Today</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
     <div class="quick-rating-confirm" id="quick-rating-confirm" hidden>
       <p>This show currently uses the average of your rated seasons. Setting this score will use a separate show rating instead.</p>
       <div><button type="button" class="button-primary" id="quick-rating-override">Use show rating</button><button type="button" class="button-quiet" id="quick-rating-cancel">Cancel</button></div>
     </div>
     <button type="button" class="button-quiet" id="quick-rating-remove">Remove rating</button>
     <p id="quick-rating-error" class="error-message" role="alert" hidden></p>
+  </div>
+  <div id="quick-rating-completion" class="quick-rating-completion-footer" hidden>
+    <div class="quick-rating-completion-row">
+      <div class="quick-rating-completion-summary">
+        <span class="quick-rating-completion-label">Completed</span>
+        <span class="quick-rating-completion-date" id="quick-rating-date-readout"></span>
+      </div>
+      <div class="quick-rating-date-switch" role="radiogroup" aria-label="Completion date" data-active-mode="today">
+        <span class="quick-rating-date-thumb" id="quick-rating-date-thumb" aria-hidden="true"></span>
+        <button type="button" class="quick-rating-date-option" id="quick-rating-release-tab" role="radio" aria-checked="false" data-date-mode="release">Release</button>
+        <button type="button" class="quick-rating-date-option" id="quick-rating-today-tab" role="radio" aria-checked="true" data-date-mode="today">Today</button>
+        <button type="button" class="quick-rating-date-option quick-rating-date-custom" id="quick-rating-custom-tab" role="radio" aria-checked="false" aria-expanded="false" aria-controls="quick-rating-calendar-panel" data-date-mode="custom" aria-label="Choose custom completion date" title="Choose date">
+          <Icon name="calendar" />
+        </button>
+      </div>
+    </div>
+    <div id="quick-rating-calendar-panel" class="quick-rating-calendar-shell" data-open="false" hidden>
+      <div class="quick-rating-calendar-inner">
+        <div class="calendar-inline" id="quick-rating-calendar" role="region" aria-label="Choose completion date"></div>
+      </div>
+    </div>
   </div>
 </dialog>
 
@@ -63,7 +52,8 @@ import { showDialog, closeDialog } from '../lib/ui-motion';
 import {editorStore} from '../lib/editor-store';
 import {showActionFailure} from '../lib/action-failure';
 import {markFailureHandled} from '../lib/handled-failures';
-import {calendarDate, dateInputPlaceholder, formatDate, localToday, parseDateInput} from '../lib/date-time';
+import {calendarDate, formatDate, localToday} from '../lib/date-time';
+import {createSharedCalendar, type SharedCalendarHandle} from '../lib/calendar-date-input';
 let pageListeners: AbortController;
 document.addEventListener('astro:page-load', () => {
   pageListeners?.abort();
@@ -87,30 +77,21 @@ document.addEventListener('astro:page-load', () => {
   const error = document.querySelector<HTMLElement>('#quick-rating-error')!;
   const topRow = document.querySelector<HTMLElement>('#quick-rating-top')!;
   const completion = document.querySelector<HTMLElement>('#quick-rating-completion')!;
+  const dateReadout = document.querySelector<HTMLElement>('#quick-rating-date-readout')!;
   const dateSwitch = completion.querySelector<HTMLElement>('.quick-rating-date-switch')!;
   const dateThumb = document.querySelector<HTMLElement>('#quick-rating-date-thumb')!;
   const releaseTab = document.querySelector<HTMLButtonElement>('#quick-rating-release-tab')!;
   const todayTab = document.querySelector<HTMLButtonElement>('#quick-rating-today-tab')!;
   const customTab = document.querySelector<HTMLButtonElement>('#quick-rating-custom-tab')!;
-  const customLabel = document.querySelector<HTMLElement>('#quick-rating-custom-label')!;
   const calendarShell = document.querySelector<HTMLElement>('#quick-rating-calendar-panel')!;
-  const calPrev = document.querySelector<HTMLButtonElement>('#quick-rating-cal-prev')!;
-  const calNext = document.querySelector<HTMLButtonElement>('#quick-rating-cal-next')!;
-  const calMonth = document.querySelector<HTMLSelectElement>('#quick-rating-cal-month')!;
-  const calYear = document.querySelector<HTMLSelectElement>('#quick-rating-cal-year')!;
-  const calWeekdays = document.querySelector<HTMLElement>('#quick-rating-cal-weekdays')!;
-  const calGrid = document.querySelector<HTMLElement>('#quick-rating-cal-grid')!;
-  const calTextInput = document.querySelector<HTMLInputElement>('#quick-rating-date-text')!;
-  const calReleaseBtn = document.querySelector<HTMLButtonElement>('#quick-rating-cal-release')!;
-  const calTodayBtn = document.querySelector<HTMLButtonElement>('#quick-rating-cal-today')!;
+  const calendarHost = document.querySelector<HTMLElement>('#quick-rating-calendar')!;
   const completionTabStorageKey = 'anylist.quick-rate.completion-tab';
 
   let dateMode: DateMode = 'today';
   let todayIso = localToday();
   let releaseIso: string | null = null;
   let customIso: string | null = null;
-  let viewYear = new Date().getFullYear();
-  let viewMonth = new Date().getMonth();
+  let sharedCalendar: SharedCalendarHandle | null = null;
   let calendarOpen = false;
   let calendarCloseTimer: number | undefined;
   let active: QuickRateDetail | null = null;
@@ -120,33 +101,8 @@ document.addEventListener('astro:page-load', () => {
   let suppressTouchClick = false;
 
   const validDate = (raw: string | null | undefined) => !!calendarDate(raw);
-  const pad2 = (n: number) => String(n).padStart(2, '0');
-  const toIso = (y: number, m: number, d: number) => `${y}-${pad2(m + 1)}-${pad2(d)}`;
-  const parseIsoParts = (iso: string) => {
-    const [y, m, d] = iso.split('-').map(Number);
-    return { y, m: m - 1, d };
-  };
   const storedCompletionTab = (): 'release' | 'today' => {
     try { return sessionStorage.getItem(completionTabStorageKey) === 'release' ? 'release' : 'today'; } catch { return 'today'; }
-  };
-
-  // Populate localized month names & weekday initials once.
-  const monthFmt = new Intl.DateTimeFormat(undefined, { month: 'long', timeZone: 'UTC' });
-  const weekdayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', timeZone: 'UTC' });
-  calMonth.replaceChildren(...Array.from({ length: 12 }, (_, m) =>
-    new Option(monthFmt.format(new Date(Date.UTC(2024, m, 1))), String(m))
-  ));
-  // Monday-first ISO week header (2024-01-01 is a Monday).
-  calWeekdays.replaceChildren(...Array.from({ length: 7 }, (_, i) => {
-    const span = document.createElement('span');
-    span.textContent = weekdayFmt.format(new Date(Date.UTC(2024, 0, 1 + i))).slice(0, 2);
-    return span;
-  }));
-  const populateYears = (maxYear: number, minYear = 1950) => {
-    const start = Math.min(minYear, viewYear);
-    const options: HTMLOptionElement[] = [];
-    for (let y = maxYear; y >= start; y--) options.push(new Option(String(y), String(y)));
-    calYear.replaceChildren(...options);
   };
 
   const selectedCompletionDate = () => {
@@ -175,16 +131,29 @@ document.addEventListener('astro:page-load', () => {
     }
   };
 
+  const ensureCalendar = () => {
+    if (sharedCalendar) return sharedCalendar;
+    sharedCalendar = createSharedCalendar(calendarHost, {
+      signal,
+      value: selectedCompletionDate(),
+      releaseDate: releaseIso,
+      maxDate: todayIso,
+      onSelect: iso => chooseCalendarDate(iso),
+    });
+    return sharedCalendar;
+  };
+
   const setCalendarOpen = (open: boolean) => {
     window.clearTimeout(calendarCloseTimer);
     calendarOpen = open;
     customTab.setAttribute('aria-expanded', String(open));
     if (open) {
       const current = selectedCompletionDate();
-      const parts = parseIsoParts(validDate(current) ? current : todayIso);
-      viewYear = parts.y;
-      viewMonth = parts.m;
-      renderCalendar();
+      const cal = ensureCalendar();
+      cal.setMaxDate(todayIso);
+      cal.setReleaseDate(releaseIso);
+      cal.setValue(validDate(current) ? current : todayIso);
+      cal.openView(validDate(current) ? current : todayIso);
       calendarShell.hidden = false;
       requestAnimationFrame(() => {
         if (calendarOpen) calendarShell.dataset.open = 'true';
@@ -218,54 +187,9 @@ document.addEventListener('astro:page-load', () => {
     releaseTab.tabIndex = isRelease ? 0 : -1;
     todayTab.tabIndex = isToday ? 0 : -1;
     customTab.tabIndex = isCustom ? 0 : -1;
-    const showCustomText = isCustom && !!customIso;
-    customLabel.textContent = showCustomText ? formatDate(customIso!) : '';
-    customLabel.hidden = !showCustomText;
-    calTextInput.value = formatDate(selectedCompletionDate());
+    dateReadout.textContent = formatDate(selectedCompletionDate());
     error.hidden = true;
     requestAnimationFrame(() => positionThumb(animate));
-  };
-
-  const renderCalendar = () => {
-    const maxYear = parseIsoParts(todayIso).y;
-    const minYear = Math.min(1950, releaseIso ? parseIsoParts(releaseIso).y - 5 : 1950, viewYear);
-    populateYears(maxYear, minYear);
-    calMonth.value = String(viewMonth);
-    calYear.value = String(viewYear);
-    const activeIso = selectedCompletionDate();
-    calTextInput.placeholder = dateInputPlaceholder();
-    calTextInput.value = formatDate(activeIso);
-    calReleaseBtn.hidden = !releaseIso;
-    if (releaseIso) calReleaseBtn.title = formatDate(releaseIso);
-
-    const firstDay = new Date(Date.UTC(viewYear, viewMonth, 1));
-    const startOffset = (firstDay.getUTCDay() + 6) % 7; // Monday = 0
-    const daysInMonth = new Date(Date.UTC(viewYear, viewMonth + 1, 0)).getUTCDate();
-    const fragment = document.createDocumentFragment();
-
-    for (let i = 0; i < startOffset; i++) {
-      const spacer = document.createElement('span');
-      spacer.className = 'quick-rating-cal-pad';
-      spacer.setAttribute('aria-hidden', 'true');
-      fragment.append(spacer);
-    }
-    for (let day = 1; day <= daysInMonth; day++) {
-      const iso = toIso(viewYear, viewMonth, day);
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'quick-rating-cal-day';
-      btn.textContent = String(day);
-      btn.dataset.iso = iso;
-      if (iso === activeIso) btn.setAttribute('aria-pressed', 'true');
-      if (iso === todayIso) btn.dataset.today = 'true';
-      if (releaseIso && iso === releaseIso) btn.dataset.release = 'true';
-      if (iso > todayIso) btn.disabled = true;
-      btn.setAttribute('aria-label', formatDate(iso));
-      fragment.append(btn);
-    }
-    calGrid.replaceChildren(fragment);
-    const atMaxMonth = viewYear > maxYear || (viewYear === maxYear && viewMonth >= parseIsoParts(todayIso).m);
-    calNext.disabled = atMaxMonth;
   };
 
   const chooseCalendarDate = (iso: string) => {
@@ -504,48 +428,6 @@ document.addEventListener('astro:page-load', () => {
   });
   customTab.addEventListener('click', () => {
     setCalendarOpen(!calendarOpen);
-  });
-  calPrev.addEventListener('click', () => {
-    viewMonth -= 1;
-    if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; }
-    renderCalendar();
-  });
-  calNext.addEventListener('click', () => {
-    const todayParts = parseIsoParts(todayIso);
-    if (viewYear > todayParts.y || (viewYear === todayParts.y && viewMonth >= todayParts.m)) return;
-    viewMonth += 1;
-    if (viewMonth > 11) { viewMonth = 0; viewYear += 1; }
-    renderCalendar();
-  });
-  calMonth.addEventListener('change', () => {
-    viewMonth = Number(calMonth.value);
-    renderCalendar();
-  });
-  calYear.addEventListener('change', () => {
-    viewYear = Number(calYear.value);
-    renderCalendar();
-  });
-  calGrid.addEventListener('click', event => {
-    const btn = (event.target as Element).closest<HTMLButtonElement>('.quick-rating-cal-day');
-    if (!btn || btn.disabled || !btn.dataset.iso) return;
-    chooseCalendarDate(btn.dataset.iso);
-  });
-  calTodayBtn.addEventListener('click', () => chooseCalendarDate(todayIso));
-  calReleaseBtn.addEventListener('click', () => { if (releaseIso) chooseCalendarDate(releaseIso); });
-  calTextInput.addEventListener('change', () => {
-    const parsed = parseDateInput(calTextInput.value);
-    if (!parsed || parsed > todayIso) {
-      error.textContent = parsed && parsed > todayIso ? 'Completion date cannot be in the future.' : `Enter a date like ${dateInputPlaceholder()}.`;
-      error.hidden = false;
-      return;
-    }
-    chooseCalendarDate(parsed);
-  });
-  calTextInput.addEventListener('keydown', event => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      calTextInput.dispatchEvent(new Event('change'));
-    }
   });
   dateSwitch.addEventListener('keydown', event => {
     if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;

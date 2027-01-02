@@ -9,7 +9,7 @@ import {createGameEditor} from '../lib/game-editor';
 import {setupEditorSelect} from '../lib/editor-select';
 import {gameDatePatch} from '../lib/game-editor-data';
 import {gameCategoryChoices,showCategoryInfo} from '../lib/game-category-store.ts';
-import {localToday} from '../lib/date-time';
+import {calendarDate,localToday} from '../lib/date-time';
 import {dismissPosterControls} from '../lib/poster-controls';
 import {seasonArtworkHint,seasonPosterSource} from '../lib/season-editor-artwork';
 import {predictionAllowed} from '../lib/predictive-loading';
@@ -124,6 +124,7 @@ export function ensureTrackingEditor() {
     const game=title.type==='game',child=game&&['expansion','dlc'].includes(title.game_class||'');
     dialog.dataset.editorDomain=game?'game':'movies-series';
     dialog.dataset.editorType=title.type;
+    dialog.dataset.calendarReleaseDate=calendarDate(title.release_date)||'';
     dialog.toggleAttribute('data-motion-fade',game);
     currentTitle = title;
     current = {id:title.id, type:title.type, status:'planning', ...(game?title.game_state||entry:entry)||{progress:0,rating_mode:'manual',manual_score:null}};
