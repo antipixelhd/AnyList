@@ -91,6 +91,8 @@ change or verifying a deployment. The human view is `/admin/health`.
 
 ## VPS mirror code
 - Tracked VPS mirror implementations, systemd templates, tests, and deployment notes live in [ops/vps-mirrors/](ops/vps-mirrors/). Keep secrets, provider data, databases, and runtime artifacts on the VPS only.
+- **Shared mirror, isolated consumers:** A single VPS mirror, IGDB webhook inbox, and feed publisher (`/opt/anylist-delivery/current`, `/var/lib/anylist-delivery`) serves both `beta` and `main` read-only, while each deployment maintains its own consumer timers, PostgreSQL cursors/holds (`mirror_delivery`, `mirror_holds`), link index, and IGDB impact ledger.
+- **Cross-deployment compatibility:** Because `beta` and `main` read the same published feeds, any change to feed contracts, record formats, publisher output, or mirror delivery migrations can break whichever deployment has not been updated yet. Keep feed changes backward-compatible or deploy the updated consumer to **every active subscribing deployment (`beta` and `main`)** before switching the shared publisher to emit new fields/formats—and never copy or share per-deployment cursors, holds, impact ledgers, or numeric entity IDs across deployments. App deploys do not update `/opt/anylist-delivery/current` or systemd units automatically.
 
 ## VPS access
 - Can be found in the local .env variable if needed

@@ -1,0 +1,12 @@
+[Unit]
+Description=Apply verified %i mirror facts to production (main)
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -ec 'case "$(cat /opt/anylist/slots/active)" in blue) app=anylist-app-1 ;; green) app=anylist-green-1 ;; *) exit 1 ;; esac; exec docker exec -w /app/backend "$app" .venv/bin/python -B -m scripts.import_mirror %i --apply --seconds 240'
+Slice=anylist-mirrors.slice
+IOSchedulingClass=idle
+Nice=15
+CPUQuota=50%
+MemoryMax=512M
+TimeoutStartSec=6min
