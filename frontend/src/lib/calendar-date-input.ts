@@ -30,6 +30,10 @@ export type SharedCalendarHandle = {
 };
 
 const monthKey = (year: number, month: number) => year * 12 + month;
+const validIso = (raw: string | null | undefined): string => {
+  const trimmed = raw?.trim().slice(0, 10) || '';
+  return trimmed && calendarDate(trimmed) ? trimmed : '';
+};
 const isoYearMonth = (iso: string) => {
   const [y, m] = iso.split('-').map(Number);
   return { year: y, month: m - 1 };
@@ -37,9 +41,9 @@ const isoYearMonth = (iso: string) => {
 
 export function createSharedCalendar(container: HTMLElement, options: SharedCalendarOptions): SharedCalendarHandle {
   const { signal, onSelect, onViewChange } = options;
-  let selectedIso = calendarDate(options.value) || '';
-  let releaseIso = calendarDate(options.releaseDate) || '';
-  let maxIso = calendarDate(options.maxDate) || '';
+  let selectedIso = validIso(options.value);
+  let releaseIso = validIso(options.releaseDate);
+  let maxIso = validIso(options.maxDate);
 
   const header = document.createElement('div');
   header.className = 'calendar-navigation';
@@ -248,18 +252,18 @@ export function createSharedCalendar(container: HTMLElement, options: SharedCale
 
   return {
     setValue(iso) {
-      selectedIso = calendarDate(iso) || '';
+      selectedIso = validIso(iso);
       syncSelection();
     },
     setReleaseDate(iso) {
-      const next = calendarDate(iso) || '';
+      const next = validIso(iso);
       if (next === releaseIso) return;
       releaseIso = next;
       picker.update({});
       updateHeader();
     },
     setMaxDate(iso) {
-      const next = calendarDate(iso) || '';
+      const next = validIso(iso);
       if (next === maxIso) return;
       maxIso = next;
       picker.update({ maxDate: maxIso ? pickerDate(maxIso) : false });
@@ -267,7 +271,7 @@ export function createSharedCalendar(container: HTMLElement, options: SharedCale
     },
     openView(iso) {
       picker.setCurrentView('days');
-      const target = calendarDate(iso) || selectedIso || localToday();
+      const target = validIso(iso) || selectedIso || localToday();
       picker.setViewDate(pickerDate(target));
       updateHeader();
     },

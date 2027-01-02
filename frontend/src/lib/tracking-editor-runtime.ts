@@ -124,7 +124,8 @@ export function ensureTrackingEditor() {
     const game=title.type==='game',child=game&&['expansion','dlc'].includes(title.game_class||'');
     dialog.dataset.editorDomain=game?'game':'movies-series';
     dialog.dataset.editorType=title.type;
-    dialog.dataset.calendarReleaseDate=calendarDate(title.release_date)||'';
+    const releaseIso=title.release_date?.trim().slice(0,10)||'';
+    dialog.dataset.calendarReleaseDate=releaseIso&&calendarDate(releaseIso)?releaseIso:'';
     dialog.toggleAttribute('data-motion-fade',game);
     currentTitle = title;
     current = {id:title.id, type:title.type, status:'planning', ...(game?title.game_state||entry:entry)||{progress:0,rating_mode:'manual',manual_score:null}};
