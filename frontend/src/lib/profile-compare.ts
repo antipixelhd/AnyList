@@ -303,7 +303,6 @@ export function mountProfileCompare(host: CompareHost) {
   let compareEmptyEl: HTMLElement | null = null;
   let motionToken = 0;
   let activeMotionAnimations: Animation[] = [];
-  let animatedContainers: HTMLElement[] = [];
   let pendingHydrationPaint = false;
   let fetchController: AbortController | null = null;
   let rowFetchController: AbortController | null = null;
@@ -402,11 +401,6 @@ export function mountProfileCompare(host: CompareHost) {
       try { anim.cancel(); } catch { /* ignore */ }
     }
     activeMotionAnimations = [];
-    for (const container of animatedContainers) {
-      container.style.overflow = '';
-      container.style.height = '';
-    }
-    animatedContainers = [];
     delete groups.dataset.compareMotion;
   };
 
@@ -762,67 +756,34 @@ export function mountProfileCompare(host: CompareHost) {
       targets.push({status, section, table, rect, tableRect, headCols, rows});
     }
 
-    // Phase 2: Simultaneously animate table heights, residual section anchors, rows, and columns.
-    // Track cumulative layout height shift already produced by animated sections/tables above so
-    // lower sections never double-count the vertical shift with an extra FLIP translate.
-    let cumulativeShiftAbove = 0;
+    // Phase 2: Animate surviving sections, newly revealed sections, rows, and columns
+    // purely with GPU-composited translate + opacity (no layout-thrashing height or blur).
+    let revealedSections = 0;
 
     for (const target of targets) {
       const prevSection = before.sections.get(target.status);
-      const shiftAboveThisSection = cumulativeShiftAbove;
-      let residualSectionDy = 0;
+      let sectionDy = 0;
 
       if (prevSection) {
         const rawDy = prevSection.rect.top - target.rect.top;
-        const residual = rawDy - shiftAboveThisSection;
         const eitherInView = inViewport(prevSection.rect) || inViewport(target.rect);
-        if (eitherInView && Math.abs(residual) > 1 && Math.abs(residual) < innerHeight * 1.5) {
-          residualSectionDy = residual;
+        if (eitherInView && Math.abs(rawDy) > 1 && Math.abs(rawDy) < innerHeight * 1.5) {
+          sectionDy = rawDy;
           activeMotionAnimations.push(target.section.animate(
-            [{translate: `0px ${residualSectionDy}px`}, {translate: '0px 0px'}],
+            [{translate: `0px ${sectionDy}px`}, {translate: '0px 0px'}],
             {duration: COMPARE_DURATION, easing: EASE_OUT},
           ));
-        }
-
-        // Smoothly expand/contract the table container so lower sections ride in lockstep via document flow.
-        if (target.table && target.tableRect) {
-          const prevH = prevSection.tableRect.height;
-          const nextH = target.tableRect.height;
-          const bottomNearViewport =
-            prevSection.tableRect.bottom < innerHeight + 260 ||
-            target.tableRect.bottom < innerHeight + 260;
-          if (bottomNearViewport && Math.abs(prevH - nextH) > 1 && Math.abs(prevH - nextH) < innerHeight * 1.5) {
-            target.table.style.overflow = 'hidden';
-            animatedContainers.push(target.table);
-            activeMotionAnimations.push(target.table.animate(
-              [{height: `${prevH}px`}, {height: `${nextH}px`}],
-              {duration: COMPARE_DURATION, easing: EASE_OUT},
-            ));
-            cumulativeShiftAbove += prevH - nextH;
-          }
         }
       } else if (inViewport(target.rect)) {
-        // Newly revealed section smoothly unfolds in sync with neighboring anchors.
-        if (target.rect.height < innerHeight * 1.5) {
-          target.section.style.overflow = 'hidden';
-          animatedContainers.push(target.section);
-          activeMotionAnimations.push(target.section.animate(
-            [
-              {height: '0px', opacity: 0, filter: 'blur(1.5px)'},
-              {height: `${target.rect.height}px`, opacity: 1, filter: 'blur(0px)'},
-            ],
-            {duration: COMPARE_DURATION, easing: EASE_OUT},
-          ));
-          cumulativeShiftAbove -= target.rect.height;
-        } else {
-          activeMotionAnimations.push(target.section.animate(
-            [
-              {opacity: 0, filter: 'blur(1.5px)', translate: '0px -6px'},
-              {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
-            ],
-            {duration: REVEAL_DURATION, easing: EASE_OUT, fill: 'backwards'},
-          ));
-        }
+        const delay = Math.min(revealedSections * 24, 72);
+        revealedSections++;
+        activeMotionAnimations.push(target.section.animate(
+          [
+            {opacity: 0, translate: '0px 6px'},
+            {opacity: 1, translate: '0px 0px'},
+          ],
+          {duration: REVEAL_DURATION, delay, easing: EASE_OUT, fill: 'backwards'},
+        ));
       }
 
       // Header column transitions: diff generically by column key so unchanged columns (e.g. "You" on Shared<->All) stay static.
@@ -842,8 +803,8 @@ export function mountProfileCompare(host: CompareHost) {
           } else {
             activeMotionAnimations.push(nextCol.el.animate(
               [
-                {opacity: 0, filter: 'blur(1.5px)', translate: `${colEnterDx}px 0px`},
-                {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
+                {opacity: 0, translate: `${colEnterDx}px 0px`},
+                {opacity: 1, translate: '0px 0px'},
               ],
               {duration: REVEAL_DURATION, easing: EASE_OUT, fill: 'backwards'},
             ));
@@ -859,7 +820,7 @@ export function mountProfileCompare(host: CompareHost) {
         if (prevRow) {
           const rowDy = prevSection && prevRow.sectionKey === target.status
             ? (prevRow.rect.top - prevSection.rect.top) - (row.rect.top - target.rect.top)
-            : (prevRow.rect.top - row.rect.top) - (shiftAboveThisSection + residualSectionDy);
+            : (prevRow.rect.top - row.rect.top) - sectionDy;
           if (Math.abs(rowDy) > 1 && Math.abs(rowDy) < innerHeight * 1.2) {
             activeMotionAnimations.push(row.node.animate(
               [{translate: `0px ${rowDy}px`}, {translate: '0px 0px'}],
@@ -881,21 +842,21 @@ export function mountProfileCompare(host: CompareHost) {
             } else {
               activeMotionAnimations.push(nextCol.el.animate(
                 [
-                  {opacity: 0, filter: 'blur(1.5px)', translate: `${colEnterDx}px 0px`},
-                  {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
+                  {opacity: 0, translate: `${colEnterDx}px 0px`},
+                  {opacity: 1, translate: '0px 0px'},
                 ],
                 {duration: REVEAL_DURATION, easing: EASE_OUT, fill: 'backwards'},
               ));
             }
           }
         } else if (prevSection) {
-          // Newly entering row inside an existing section: clean subtle settle synced with table expansion.
+          // Newly entering row inside an existing section: clean subtle settle.
           const stagger = Math.min(newlyEntered * 8, 48);
           newlyEntered++;
           activeMotionAnimations.push(row.node.animate(
             [
-              {opacity: 0, filter: 'blur(1.5px)', translate: '0px -4px'},
-              {opacity: 1, filter: 'blur(0px)', translate: '0px 0px'},
+              {opacity: 0, translate: '0px -4px'},
+              {opacity: 1, translate: '0px 0px'},
             ],
             {duration: REVEAL_DURATION, delay: stagger, easing: EASE_OUT, fill: 'backwards'},
           ));
