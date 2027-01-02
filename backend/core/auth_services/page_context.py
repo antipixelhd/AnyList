@@ -156,12 +156,13 @@ def _page_context_cached_statement(
         elif tag == 'contributor':
             from core import contributor_career
             (_, kind, key_namespace, role, include_studio_pages, include_tab_snapshot,
-             check_screen_pref, slice_studio_page1) = attach_key
+             check_screen_pref, slice_studio_page1, allow_stale, skip_career_doc) = attach_key
             query, extra_names = contributor_career.attach_contributor_read(
                 query, kind, None, user_id_param, role=role, studio_pages=None,
                 include_tab_snapshot=include_tab_snapshot, check_screen_pref=check_screen_pref,
                 key_namespace=key_namespace, include_studio_pages=include_studio_pages,
-                slice_studio_page1=slice_studio_page1,
+                slice_studio_page1=slice_studio_page1, allow_stale=allow_stale,
+                skip_career_doc=skip_career_doc,
             )
         else:
             raise ValueError(f'Unknown page-context attach key: {tag}')
@@ -300,6 +301,7 @@ async def contributor_page_context(
     valid_id = int(contributor_key.split(':', 1)[1]) <= 2147483647
     can_attach = valid_id and media_type != 'game'
     attach_spec = None
+    ram_career_hit = None
     if can_attach:
         effective_scope = media_type or 'all'
         provider_timeline = kind == 'studio' and source != 'local' and list_scope != 'in'
@@ -310,8 +312,13 @@ async def contributor_page_context(
         else:
             key_namespace, raw_id, route_native = contributor_route_key(kind, contributor_key)
             include_studio_pages = bool(studio_pages)
+            allow_stale = contributor_career._career_swr_enabled()
+            ram_career_hit = contributor_career.ram_cached_career(
+                db, kind, key_namespace, raw_id, route_native, include_studio_pages=include_studio_pages,
+            )
+            skip_career_doc = ram_career_hit is not None
             slice_studio_page1 = bool(
-                kind == 'studio' and include_studio_pages and cursor is None
+                not skip_career_doc and kind == 'studio' and include_studio_pages and cursor is None
                 and list_scope == 'all' and source != 'local'
                 and effective_scope in ('all', 'movie', 'series')
             )
@@ -320,13 +327,30 @@ async def contributor_page_context(
                 'contrib_route_native': route_native,
                 'contrib_now': evidence.now(),
             }
-            if include_studio_pages:
-                contrib_params['contrib_timeline_slots'] = list(studio_pages)
-            if slice_studio_page1:
-                contrib_params['contrib_media_type'] = effective_scope
+            if skip_career_doc:
+                doc_identity, cached_payload, _cached_stale = ram_career_hit
+                cached_career = cached_payload['career']
+                contrib_params['cached_doc_identity'] = doc_identity
+                contrib_params['cached_show_anime'] = bool(cached_career.get('show_anime', True))
+                if kind != 'studio':
+                    pn = cached_career.get('person_native')
+                    contrib_params['cached_person_native'] = str(pn) if pn is not None else None
+                if not include_studio_pages:
+                    contrib_params['ram_need_lib'] = contributor_career._ram_needs_lib(cached_career, kind, role)
+                m_ids, mv_tmdbs, sr_tmdbs = contributor_career.extract_overlay_ids(
+                    cached_career, role if kind == 'person' else None,
+                )
+                contrib_params['overlay_media_ids'] = m_ids
+                contrib_params['overlay_movie_tmdbs'] = mv_tmdbs
+                contrib_params['overlay_series_tmdbs'] = sr_tmdbs
+            else:
+                if include_studio_pages:
+                    contrib_params['contrib_timeline_slots'] = list(studio_pages)
+                if slice_studio_page1:
+                    contrib_params['contrib_media_type'] = effective_scope
             attach_spec = (
                 ('contributor', kind, key_namespace, role, include_studio_pages, True,
-                 media_type is None, slice_studio_page1),
+                 media_type is None, slice_studio_page1, allow_stale, skip_career_doc),
                 contrib_params,
             )
     context_result = await _page_context(db, session, True, False, None, True, viewer_revision, attach_spec=attach_spec)
@@ -339,8 +363,13 @@ async def contributor_page_context(
         media_type = 'game' if allowed(viewer) and prefs and not prefs.show_movies_series and prefs.show_games else 'all'
     extra_opts = {}
     if can_attach and media_type != 'game' and extra_values is not None:
-        prefetched_career, prefetched_tmdb_key = contributor_career.unpack_attached_contributor(extra_values, extra_names)
+        prefetched_career, prefetched_tmdb_key = contributor_career.unpack_attached_contributor(
+            extra_values, extra_names, db=db, kind=kind, role=role, ram_hit=ram_career_hit,
+        )
         db.info[f'tmdb_key_{viewer.id}'] = prefetched_tmdb_key
+        if ram_career_hit is not None and prefetched_career[1] is None:
+            # RAM entry failed SQL identity/show_anime validation; fall back to normal SQL read.
+            prefetched_career = None
         extra_opts = {'prefetched_career': prefetched_career, 'prefetched_tmdb_key': prefetched_tmdb_key}
     try:
         data = await read_contributor_details(db, viewer, kind, contributor_key, media_type=media_type,

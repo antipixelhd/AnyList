@@ -84,7 +84,7 @@ async def _rebuild_person(engine, person_id: int) -> None:
             if not await db.scalar(select(func.pg_try_advisory_xact_lock(724165, person_id))):
                 return
             revisions = await read_models.observe_sources(db, (
-                read_models.Source('screen_contributor', person_id), read_models.Source('entity', person_id),
+                read_models.Source('screen_contributor', person_id), read_models.Source('entity_display', person_id),
                 _WORK_KINDS,
             ))
             contributor_ids = list(await db.scalars(person_member_ids(person_id)))
@@ -195,6 +195,8 @@ async def _studio_inputs_uncached(db, entity_id, native, viewer, *, refresh):
         read_model_ram.get_document_entry(db, key.namespace, key.identity, key.variant, key.schema_version)
         if use_ram else None
     )
+    if cached_doc is not None and 'works' not in (cached_doc.get('payload') or {}):
+        cached_doc = None
     document = _studio_doc_subquery()
     # A newly bound company can already have credits without touching any
     # contributor revision the old document knew about. Check the current IDs.
@@ -213,6 +215,8 @@ async def _studio_inputs_uncached(db, entity_id, native, viewer, *, refresh):
     saved, doc_rev, doc_stale, member_ids, *profile_row = (
         await db.execute(statement, {'studio_identity': studio_identity})
     ).one()
+    if doc_stale and not use_ram:
+        saved = None
     if cached_doc is not None and doc_rev is not None:
         if int(cached_doc['revision']) == int(doc_rev):
             saved = cached_doc['payload'].get('works')
@@ -252,7 +256,7 @@ async def local_credit_facts(db, contributor_ids, *, studio=False, person_id=Non
     if person_id is not None and enabled():
         key = read_models.DocumentKey('screen_contributor', str(person_id), 'credits', 1)
         if not document_checked:
-            document = await read_models.read_document(db, key, allow_stale=True)
+            document = await read_models.read_document(db, key, allow_stale=read_model_ram.enabled())
             if document is not None:
                 if document.stale:
                     _schedule_person_rebuild(db.bind, person_id)
@@ -263,7 +267,7 @@ async def local_credit_facts(db, contributor_ids, *, studio=False, person_id=Non
             key = None
     if key:
         revisions = await read_models.observe_sources(db, (
-            read_models.Source('screen_contributor', person_id), read_models.Source('entity', person_id),
+            read_models.Source('screen_contributor', person_id), read_models.Source('entity_display', person_id),
             _WORK_KINDS,
         ))
         # A concurrent credit writer versions its direct contributor ID even
@@ -291,7 +295,7 @@ async def credit_facts(db, contributor_ids, *, studio, key, revisions):
         statement = statement.where(credit.role == 'producer')
     if key:
         statement = statement.add_columns(_REVISIONS.c.revision.label('work_revision')).outerjoin(
-            _REVISIONS, (_REVISIONS.c.scope == 'entity') & (_REVISIONS.c.source_id == work.id))
+            _REVISIONS, (_REVISIONS.c.scope == 'contributor_work_display') & (_REVISIONS.c.source_id == work.id))
 
     # One fact per work and role group keeps the document proportional to the
     # career instead of repeating work metadata for every credited character.
@@ -314,7 +318,7 @@ async def credit_facts(db, contributor_ids, *, studio, key, revisions):
         if acting and row.character_label and row.character_label not in fact['characters']:
             fact['characters'].append(row.character_label)
         if key:
-            revisions[read_models.Source('entity', row.id)] = read_models.SourceRevision(row.work_revision or 0)
+            revisions[read_models.Source('contributor_work_display', row.id)] = read_models.SourceRevision(row.work_revision or 0)
     works = list(facts.values())
     if key:
         payload = {'works': works}
@@ -358,6 +362,8 @@ async def _person_inputs_uncached(db, entity_id, native, kind, viewer, *, refres
         read_model_ram.get_document_entry(db, doc_key.namespace, doc_key.identity, doc_key.variant, doc_key.schema_version)
         if (use_ram and entity_id is not None) else None
     )
+    if cached_doc is not None and 'works' not in (cached_doc.get('payload') or {}):
+        cached_doc = None
     statement = _person_inputs_query(kind, cached_doc is not None)
     row = (await db.execute(statement, {
         'person_identity': person_ident,
@@ -368,6 +374,8 @@ async def _person_inputs_uncached(db, entity_id, native, kind, viewer, *, refres
     canonical = row['canonical']
     doc_rev = row['canonical_rev']
     doc_stale = bool(row['canonical_stale'])
+    if doc_stale and not use_ram:
+        canonical = None
     if cached_doc is not None and doc_rev is not None:
         if int(cached_doc['revision']) == int(doc_rev):
             canonical = cached_doc['payload'].get('works')

@@ -104,7 +104,8 @@ def _open_export_stream(kind: str, *, local_path: Path | None = None, export_dat
                 return
         except HTTPError as err:
             last_error = err
-            if err.code == 404:
+            # TMDB's S3 bucket returns 403 Forbidden (not 404) before today's export exists.
+            if err.code in (403, 404):
                 continue
             raise
         except URLError as err:

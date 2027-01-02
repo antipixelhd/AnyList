@@ -3,6 +3,7 @@ import { displayPreferenceCookies } from "./lib/display-preferences";
 import { defineMiddleware } from "astro:middleware";
 import { api } from "./lib/api";
 import { isSameOrigin, requiresSameOrigin } from "./lib/request-security";
+import { isAuthRejectedError, transientUnavailableResponse } from "./lib/transient-unavailable";
 import { crawlerShareResponse, shareLoginPath } from "./lib/share-preview";
 import { legalConfig } from './lib/legal';
 import { publicLegalPage } from './lib/legal-routes';
@@ -214,16 +215,16 @@ export const onRequest = defineMiddleware(async (context, next) => {
       // Only clear the session on a genuine auth rejection (bad/expired
       // token). Any other failure here - the backend restarting, a network
       // blip, a timeout - is transient and unrelated to whether this token
-      // is valid; clearing the cookie for those silently logs the user out
-      // and (now that /movies and /shows are reachable anonymously) does so
-      // without even an obvious redirect to explain why. Treat this one
-      // request as unauthenticated and let the next request re-verify.
-      const isAuthRejected = e instanceof Error && /^API 401\b/.test(e.message);
+      // is valid. Return 503 with Retry-After instead of redirecting a
+      // signed-in user to a degraded /login page.
+      const isAuthRejected = isAuthRejectedError(e);
       if (isAuthRejected) {
         context.cookies.delete(sessionCookieName("token"), { path: "/" });
-      }
-      if (!isPublicRoute && !(await isAllowedAnonymousPublicPage())) {
-        return context.redirect(shareLoginPath(pathname, context.url.search), 302);
+        if (!isPublicRoute && !(await isAllowedAnonymousPublicPage())) {
+          return context.redirect(shareLoginPath(pathname, context.url.search), 302);
+        }
+      } else if (!isPublicRoute) {
+        return transientUnavailableResponse(context.request, pathname, SECURITY_HEADERS);
       }
     }
   } else {

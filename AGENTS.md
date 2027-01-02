@@ -18,8 +18,9 @@ Pushing to `beta` automatically deploys and runs Alembic migrations (`alembic up
 
 ## Local environment and worktrees
 
-- Keep `.env` only in the main workspace root (the parent of `git rev-parse --git-common-dir`). In git worktrees, read the shared `.env` from the main workspace rather than creating a local copy.
-- Use the repository Python virtualenv (`.venv\Scripts\python.exe` on Windows or `.venv/bin/python` on Unix, resolving from the main workspace root in worktrees) instead of global `python`. Run backend `unittest` commands from `backend/`.
+- Worktree creation runs `scripts/setup_worktree.ps1` automatically on Windows, creating NTFS directory junctions to the main workspace's `.venv`, `frontend/node_modules` (when `frontend/package-lock.json` matches main, otherwise `npm ci`), and `read-sidecar/target`. Run `.venv\Scripts\python.exe` and `npm --prefix frontend ...` directly in the worktree without searching or reinstalling.
+- Keep `.env`, `.env.providers`, and `.cloud-runtime` only in the main workspace root (the parent of `git rev-parse --git-common-dir`). In git worktrees, read shared `.env` / `.env.providers` from the main workspace rather than creating local copies.
+- Use the repository Python virtualenv (`.venv\Scripts\python.exe` on Windows or `.venv/bin/python` on Unix; if `.venv` is absent in a manual worktree, run `scripts/setup_worktree.ps1` or resolve from the main workspace root) instead of global `python`. Run backend `unittest` commands from `backend/` (for PostgreSQL tests, set `DATABASE_URL=$env:STATISTICS_TEST_DATABASE_URL` when `backend/db.py` is imported).
 
 Avoid cluttering UIs with excessive micro-copy, subtitles, helper text, badges, and tiny metadata. Prefer clean layouts with strong hierarchy, spacing, and obvious controls. If text is not necessary for understanding or action, leave it out.
 For UI use subtle motion where possible that stays consistent with the rest of the design language
@@ -95,7 +96,7 @@ change or verifying a deployment. The human view is `/admin/health`.
 - **Cross-deployment compatibility:** Because `beta` and `main` read the same published feeds, any change to feed contracts, record formats, publisher output, or mirror delivery migrations can break whichever deployment has not been updated yet. Keep feed changes backward-compatible or deploy the updated consumer to **every active subscribing deployment (`beta` and `main`)** before switching the shared publisher to emit new fields/formats—and never copy or share per-deployment cursors, holds, impact ledgers, or numeric entity IDs across deployments. App deploys do not update `/opt/anylist-delivery/current` or systemd units automatically.
 
 ## VPS access
-- Can be found in the local .env variable if needed
+- Do not search `.env` or `~/.ssh/config` for VPS SSH details. From the main workspace root (the parent of `git rev-parse --git-common-dir`), use `<main>\.cloud-runtime\mapssh.py` (via `.venv\Scripts\python.exe`) or SSH config `<main>\..\oracle vps access\config` (hosts `oracle-stremio-admin` / `oracle-stremio-codex`). Keep all VPS credentials, keys, and `.cloud-runtime` out of Git and logs.
 
 ## Testing
 For signed-in beta browser checks, use `ANYLIST_BETA_TEST_EMAIL` and

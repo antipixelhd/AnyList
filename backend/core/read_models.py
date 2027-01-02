@@ -74,7 +74,7 @@ _PUBLISH = text("""
        IS DISTINCT FROM (EXCLUDED.payload, EXCLUDED.dependencies)
        OR read_model_documents.stale
        OR read_model_documents.deleted
-    RETURNING 1
+    RETURNING revision
 """).bindparams(bindparam('payload', type_=JSONB), bindparam('dependencies', type_=JSONB))
 _SYNC_DEPENDENCIES = text("""
     WITH desired AS (
@@ -178,6 +178,9 @@ async def publish(
     written = (await db.execute(_PUBLISH, {**params, 'payload': payload, 'dependencies': dependencies})).scalar_one_or_none()
     if written is not None:
         await db.execute(_SYNC_DEPENDENCIES, {**params, **_source_arrays(ordered)})
+        db.info['_last_published_revision'] = int(written)
+    else:
+        db.info.pop('_last_published_revision', None)
     from core import read_model_ram
     read_model_ram.invalidate_document(db, key.namespace, key.identity, key.variant, key.schema_version)
     return True

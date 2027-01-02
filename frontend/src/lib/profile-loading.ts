@@ -9,10 +9,12 @@ import { isProfileList, isProfileSummary } from './profile-panel.ts';
 export function profileLoadingFrame(kind: string, url: URL, nav: HTMLElement) {
   const game = kind === 'games';
   const statistics = kind.startsWith('stats');
-  const summary=isProfileSummary(kind);
-  const template = !summary&&nav.querySelector<HTMLTemplateElement>(statistics
-    ? '[data-profile-stats-loading]'
-    : `[data-profile-list-loading="${game ? 'game' : 'screen'}"]`);
+  const summary = isProfileSummary(kind);
+  const template = nav.querySelector<HTMLTemplateElement>(summary
+    ? `[data-profile-summary-loading="${kind}"]`
+    : statistics
+      ? '[data-profile-stats-loading]'
+      : `[data-profile-list-loading="${game ? 'game' : 'screen'}"]`);
   const frame = template ? template.content.firstElementChild?.cloneNode(true) as HTMLElement | undefined : undefined;
   if (!frame) {
     const fallback=document.createElement('section');
@@ -28,6 +30,38 @@ export function profileLoadingFrame(kind: string, url: URL, nav: HTMLElement) {
       fallback.append(surface);
     }
     return fallback;
+  }
+  if (summary) {
+    const preferences = mediaDomains(JSON.parse(nav.dataset.mediaDomains || '{}'));
+    if (kind === 'overview') {
+      frame.querySelectorAll<HTMLElement>('[data-loading-overview-screen]').forEach(node => {
+        node.hidden = !preferences.show_movies_series;
+      });
+      const games = frame.querySelector<HTMLElement>('[data-loading-overview-games]');
+      if (games) games.hidden = !preferences.show_games;
+      const summarySection = frame.querySelector<HTMLElement>('[data-loading-overview-summary]');
+      if (summarySection) summarySection.hidden = !preferences.show_movies_series && !preferences.show_games;
+    } else if (kind === 'favorites') {
+      const heading = frame.querySelector<HTMLElement>('[data-loading-favorites-heading]');
+      if (heading) {
+        heading.textContent = preferences.show_movies_series
+          ? (preferences.combine_lists ? 'Movies & Series' : 'Movies')
+          : preferences.show_games ? 'Games' : 'Favorites';
+      }
+    } else if (kind === 'library') {
+      const heading = frame.querySelector<HTMLElement>('[data-loading-library-heading]');
+      if (heading) heading.textContent = preferences.combine_lists ? 'Movies & Series' : 'Movies';
+    } else if (kind === 'social') {
+      const query = url.searchParams.get('q')?.trim() || '';
+      const section = url.searchParams.get('section');
+      const selected = query || section === 'search' ? 'search' : section === 'followers' ? 'followers' : 'following';
+      frame.querySelectorAll<HTMLButtonElement>('[data-profile-section-selector] [data-section]').forEach(button => {
+        const active = button.dataset.section === selected;
+        button.classList.toggle('is-selected', active);
+        button.setAttribute('aria-pressed', String(active));
+      });
+    }
+    return frame;
   }
   if (!statistics) {
     // Pending controls are inert; track the surrounding frame so an early

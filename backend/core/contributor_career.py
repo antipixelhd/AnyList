@@ -1,10 +1,11 @@
 """One shared Screen career per contributor, derived from saved public sources."""
 
+import asyncio
 import logging
 from functools import lru_cache
 from types import SimpleNamespace
 
-from sqlalchemy import BigInteger, Boolean, DateTime, String, and_, bindparam, case, cast, column, false, func, literal, literal_column, or_, select, text, true, tuple_
+from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, and_, bindparam, case, cast, column, false, func, literal, literal_column, or_, select, text, true, tuple_
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, aggregate_order_by
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -12,7 +13,7 @@ from sqlalchemy.orm import aliased
 
 from core import contributor_evidence as evidence
 from core import contributor_read_model as inputs
-from core import read_models, screen_membership
+from core import ram_warmer, read_model_ram, read_models, screen_membership
 from core.catalog_search import matches_result_filters
 from core.result_categories import AWARDS_SHOW, EXCLUDABLE_CATEGORIES, default_excluded_categories
 from core.studio_groups import GROUPS, studio_companies, studio_companies_expression, studio_entity_ids, studio_members
@@ -52,6 +53,170 @@ async def save_studio_pages(factory, key, pages):
             and page.get('retry_after', 0) > existing[slot].get('retry_after', 0))}
         if latest:
             await conn.execute(_SAVE_TIMELINE, {**vars(key), 'pages': latest})
+
+
+_CAREER_REBUILD_LIMIT = 2
+_career_rebuild_pending: set[tuple[int, str, int | None, int | None]] = set()
+_STUDIO_IDENTITY_MAP_MAX = 2048
+_studio_doc_identities: dict[tuple[str, int], str] = {}
+_PUBLIC_CAREER_FIELDS = (
+    'views', 'counts', 'profile', 'legacy', 'local_tabs',
+    'membership_unbound', 'membership_empty', 'show_anime', 'person_native',
+)
+
+
+def _career_swr_enabled() -> bool:
+    return read_model_ram.enabled()
+
+
+async def _rebuild_career(engine, kind: str, entity_id: int | None, native: int | None) -> None:
+    slot = (id(engine), kind, entity_id, native)
+    if slot in _career_rebuild_pending or len(_career_rebuild_pending) >= _CAREER_REBUILD_LIMIT:
+        return
+    _career_rebuild_pending.add(slot)
+    try:
+        key = document_key(kind, entity_id, native)
+        async with asyncio.timeout(10), async_sessionmaker(engine, expire_on_commit=False)() as db:
+            if await read_models.is_current(db, key):
+                return
+            await build(db, kind, entity_id, native)
+    except (TimeoutError, SQLAlchemyError) as error:
+        log.warning('Screen career SWR rebuild deferred for %s:%s:%s (%s)', kind, entity_id, native, type(error).__name__)
+    finally:
+        _career_rebuild_pending.discard(slot)
+
+
+def schedule(engine, kind: str, entity_id: int | None, native: int | None) -> None:
+    """Coalesce background SWR rebuilds for stale screen career documents."""
+    if engine is None:
+        return
+    from core.rebuild_coalescer import coalescer, debounce_seconds
+
+    delay = max(0.05, debounce_seconds())
+    coalescer.schedule(
+        'screen_career',
+        (id(engine), kind, entity_id, native),
+        lambda: _rebuild_career(engine, kind, entity_id, native),
+        delay=delay,
+    )
+
+
+def ram_cached_career(
+    db, kind: str, key_namespace: str, raw_id, native, *, include_studio_pages: bool = False,
+) -> tuple[str, dict, bool] | None:
+    """Return (doc_identity, cached_payload, stale) when push-fresh in RAM without DB TOAST read."""
+    if not read_model_ram.enabled():
+        return None
+    scope = read_model_ram.db_scope(db)
+    if not scope:
+        return None
+    if kind == 'studio':
+        if key_namespace != 'catalogue':
+            return None
+        doc_identity = _studio_doc_identities.get((scope, int(raw_id)))
+        if not doc_identity:
+            return None
+        namespace = 'screen_studio'
+    else:
+        namespace = 'screen_contributor'
+        if key_namespace == 'catalogue':
+            doc_identity = str(raw_id)
+        elif native is not None:
+            doc_identity = f'tmdb:{native}'
+        else:
+            return None
+    hit = read_model_ram.get_push_fresh_document(db, namespace, doc_identity, 'credits', 1)
+    if hit is None:
+        return None
+    payload, _rev, stale = hit
+    if not isinstance(payload, dict) or not isinstance(payload.get('career'), dict):
+        return None
+    if stale and not _career_swr_enabled():
+        return None
+    if include_studio_pages and payload.get('timeline'):
+        # Studios with cached provider timeline pages still use the SQL studio_slice/timeline_awards path.
+        return None
+    ram_warmer.record_touch('read_model', f'{namespace}:{doc_identity}:credits:1')
+    return doc_identity, payload, bool(stale)
+
+
+def _populate_career_ram(
+    db, kind: str, doc_identity: str | None, entity_id: int | None,
+    career: dict | None, revision: int | None, stale: bool, timeline: dict | None = None,
+) -> None:
+    if not read_model_ram.enabled() or not doc_identity or revision is None or not isinstance(career, dict):
+        return
+    if not isinstance(career.get('views'), dict):
+        return
+    namespace = 'screen_studio' if kind == 'studio' else 'screen_contributor'
+    public_career = {field: career[field] for field in _PUBLIC_CAREER_FIELDS if field in career}
+    ram_payload: dict = {'career': public_career}
+    if timeline is not None:
+        ram_payload['timeline'] = timeline
+    read_model_ram.put_document(
+        db, namespace, doc_identity, 'credits', 1,
+        payload=ram_payload, revision=int(revision), stale=bool(stale),
+    )
+    if kind == 'studio' and entity_id is not None:
+        scope = read_model_ram.db_scope(db)
+        if scope:
+            if len(_studio_doc_identities) >= _STUDIO_IDENTITY_MAP_MAX:
+                _studio_doc_identities.clear()
+            _studio_doc_identities[(scope, int(entity_id))] = doc_identity
+
+
+def extract_overlay_ids(career: dict, role: str | None) -> tuple[list[int], list[int], list[int]]:
+    """Extract distinct local/TMDB IDs from a RAM-cached career for the lightweight SQL viewer overlay."""
+    media_ids: set[int] = set()
+    movie_tmdbs: set[int] = set()
+    series_tmdbs: set[int] = set()
+    views = career.get('views') or {}
+    selected_views = (views.get(role),) if role else views.values()
+    for view_obj in selected_views:
+        if not isinstance(view_obj, dict):
+            continue
+        for work in view_obj.get('works') or ():
+            wid = work.get('id')
+            if isinstance(wid, int) and wid > 0:
+                media_ids.add(wid)
+            tid = work.get('tmdb_id')
+            if isinstance(tid, int) and tid > 0:
+                wtype = work.get('type')
+                if wtype == 'movie':
+                    movie_tmdbs.add(tid)
+                elif wtype == 'series':
+                    series_tmdbs.add(tid)
+    return sorted(media_ids), sorted(movie_tmdbs), sorted(series_tmdbs)
+
+
+def _hydrate_ram_career(
+    sql_data: dict, cached_payload: dict, cached_stale: bool, *, kind: str, role: str | None,
+) -> dict:
+    cached_career = cached_payload['career']
+    selected = role if kind == 'person' else kind
+    views = cached_career.get('views') or {}
+    if selected:
+        views = {selected: views[selected]} if selected in views else {}
+    hydrated = {
+        'views': views,
+        'counts': cached_career.get('counts') or {},
+        'profile': sql_data['profile'] if kind == 'studio' else cached_career.get('profile'),
+        'legacy': cached_career.get('legacy'),
+        'doc_stale': cached_stale,
+    }
+    if 'local_tabs' in cached_career:
+        hydrated['local_tabs'] = cached_career['local_tabs']
+    if 'membership_unbound' in cached_career:
+        hydrated['membership_unbound'] = cached_career['membership_unbound']
+    if 'membership_empty' in cached_career:
+        hydrated['membership_empty'] = cached_career['membership_empty']
+    for key in (
+        'membership_current', 'unbound_library_available', 'tabs', 'provider_tabs',
+        'game_tabs', 'viewer_overlay', 'timeline', 'timeline_awards',
+    ):
+        if key in sql_data:
+            hydrated[key] = sql_data[key]
+    return hydrated
 
 
 def document_key(kind, entity_id, native):
@@ -242,20 +407,22 @@ def game_tab_evidence(kind, entity_id, now):
     return func.jsonb_build_object('roles', roles, 'retry_after', retry_after)
 
 
-def _career_document_lateral(namespace: str, identity_sql: str, *, include_timeline: bool):
+def _career_document_lateral(namespace: str, identity_sql: str, *, include_timeline: bool, allow_stale: bool = False):
     """Read career (and optional timeline) directly via PK lookup without detoasting payload repeatedly."""
     timeline_col = ", document.payload -> 'timeline' AS timeline" if include_timeline else ""
+    stale_clause = "" if allow_stale else "\n          AND NOT document.stale"
     query = f"""
-        SELECT document.payload -> 'career' AS career{timeline_col}
+        SELECT document.payload -> 'career' AS career,
+               document.revision AS revision,
+               document.stale AS stale{timeline_col}
         FROM read_model_documents AS document
         WHERE (document.namespace, document.identity, document.schema_version)
             = (:namespace, {identity_sql}, :schema_version)
-          AND NOT document.deleted
-          AND NOT document.stale
+          AND NOT document.deleted{stale_clause}
           AND document.variant = 'credits'
         OFFSET 0
     """
-    cols = {'career': JSONB}
+    cols = {'career': JSONB, 'revision': BigInteger, 'stale': Boolean}
     if include_timeline:
         cols['timeline'] = JSONB
     return text(query).bindparams(namespace=namespace, schema_version=1).unique_params().columns(**cols).lateral('career_doc')
@@ -518,9 +685,85 @@ def _viewer_overlay_subquery(viewer_id_sql: str, *, include_timeline: bool, use_
     """).columns(column('overlay', JSONB)).scalar_subquery()
 
 
-@lru_cache(maxsize=64)
+def _viewer_overlay_from_ids_subquery(viewer_id_sql: str):
+    """Co-load viewer membership and card editor state using pre-extracted ID arrays (zero JSONB detoast)."""
+    return text(f"""
+        WITH matched_ids AS (
+            SELECT m.id
+            FROM media m
+            WHERE m.id = ANY(CAST(:overlay_media_ids AS integer[]))
+            UNION
+            SELECT m.id
+            FROM media m
+            WHERE m.media_type = 'movie'::mediatype AND m.tmdb_id = ANY(CAST(:overlay_movie_tmdbs AS integer[]))
+            UNION
+            SELECT m.id
+            FROM media m
+            WHERE m.media_type = 'series'::mediatype AND m.tmdb_id = ANY(CAST(:overlay_series_tmdbs AS integer[]))
+        ), lib AS (
+            SELECT EXISTS (
+                SELECT 1 FROM media_server_connections msc
+                WHERE msc.user_id = {viewer_id_sql} AND msc.type IN ('stremio', 'nuvio')
+            ) AS available
+        )
+        SELECT jsonb_build_object(
+            'available', (SELECT available FROM lib),
+            'rows', coalesce((
+                SELECT jsonb_agg(jsonb_build_object(
+                    'id', m.id,
+                    'media_type', m.media_type::text,
+                    'tmdb_id', m.tmdb_id,
+                    'imdb_id', m.imdb_id,
+                    'release_date', m.release_date,
+                    'poster_path', m.poster_path,
+                    'backdrop_path', m.backdrop_path,
+                    'tmdb_data', (
+                        SELECT jsonb_object_agg(kv.key, kv.value)
+                        FROM jsonb_each(CASE WHEN jsonb_typeof(m.tmdb_data) = 'object' THEN m.tmdb_data ELSE '{{}}'::jsonb END) AS kv(key, value)
+                        WHERE kv.key IN ('external_ids', 'imdb_id', '_anylist_backdrop', '_anylist_images', '_anylist_artwork_preview')
+                    ),
+                    'favorite', (mf.media_id IS NOT NULL),
+                    'desired', CASE WHEN lib.available THEN coalesce(
+                        sli.desired,
+                        EXISTS (
+                            SELECT 1 FROM collections col
+                            JOIN collection_files cf ON cf.collection_id = col.id
+                            WHERE col.user_id = {viewer_id_sql} AND col.media_id = m.id
+                              AND cf.source IN ('stremio', 'nuvio') AND cf.connection_id IS NOT NULL
+                        )
+                    ) ELSE false END,
+                    'entry', CASE WHEN te.id IS NOT NULL THEN jsonb_build_object(
+                        'status', te.status,
+                        'progress', te.progress,
+                        'manual_score', te.manual_score,
+                        'rating_mode', te.rating_mode,
+                        'season_scores', te.season_scores,
+                        'favorite', te.favorite,
+                        'start_date', te.start_date,
+                        'finish_date', te.finish_date,
+                        'rewatch_count', te.rewatch_count,
+                        'notes', te.notes
+                    ) END
+                ) ORDER BY m.id)
+                FROM matched_ids mi
+                JOIN media m ON m.id = mi.id
+                CROSS JOIN lib
+                LEFT JOIN tracked_entries te ON te.user_id = {viewer_id_sql} AND te.media_id = m.id
+                LEFT JOIN media_favorites mf ON mf.user_id = {viewer_id_sql} AND mf.media_id = m.id
+                LEFT JOIN streaming_library_intents sli ON lib.available AND sli.user_id = {viewer_id_sql} AND sli.media_id = m.id
+            ), '[]'::jsonb)
+        ) AS overlay
+    """).bindparams(
+        bindparam('overlay_media_ids', type_=ARRAY(Integer)),
+        bindparam('overlay_movie_tmdbs', type_=ARRAY(Integer)),
+        bindparam('overlay_series_tmdbs', type_=ARRAY(Integer)),
+    ).columns(column('overlay', JSONB)).scalar_subquery()
+
+
+@lru_cache(maxsize=128)
 def read_statement(kind, key_namespace, *, role, include_studio_pages, include_tab_snapshot, signed_in, include_games,
-                   check_membership=False, include_viewer_overlay=False, slice_studio_page1=False):
+                   check_membership=False, include_viewer_overlay=False, slice_studio_page1=False,
+                   allow_stale=False, skip_career_doc=False):
     from core.contributor_details import contributor_binding, contributor_binding_columns
 
     resolved = contributor_binding(kind, key_namespace,
@@ -536,14 +779,80 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
         identity = func.coalesce(cast(entity_id, String), func.concat('tmdb:', native))
     binding = select(resolved, identity.label('document_identity')).cte('career_binding')
     entity_id, native = binding.c.entity_id, binding.c.native
-    current = _career_document_lateral(namespace, 'career_binding.document_identity', include_timeline=include_studio_pages)
-    content = current.c.career
     prefs = UserProfileData
     settings = GlobalSettings
+    counts = ContributorSearch
+    selected = role if kind == 'person' else kind
+
+    if skip_career_doc:
+        fields: list = ['ram_hit', literal(True)]
+        if kind == 'studio':
+            fields.extend(('profile', ContributorEvidence.payload['company_profile']))
+        if check_membership:
+            current_membership = screen_membership.is_current(bindparam('viewer_id', type_=BigInteger),
+                settings.show_anime, bindparam('membership_revision', type_=String))
+            fields.extend(('membership_current', current_membership))
+        elif signed_in and not include_studio_pages:
+            from core.tracking_editor import editor_library_available
+
+            library_available = editor_library_available(bindparam('viewer_id', type_=BigInteger))
+            fields.extend(('unbound_library_available', case((bindparam('ram_need_lib', type_=Boolean), library_available))))
+        if include_tab_snapshot and kind in ('studio', 'person'):
+            from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT
+            schema = STUDIO_TAB_SNAPSHOT if kind == 'studio' else TAB_SNAPSHOT
+            external_id = cast(entity_id, String)
+            if kind == 'studio':
+                external_id = case((entity_id.is_not(None), func.concat('catalogue:', entity_id)),
+                                   else_=func.concat('tmdb:', native))
+            tabs = select(MetadataSnapshot.payload).where(MetadataSnapshot.provider == 'anylist',
+                MetadataSnapshot.kind == schema, MetadataSnapshot.external_id == external_id).correlate(binding).scalar_subquery()
+            now = bindparam('observed_at', type_=DateTime)
+            provider = aliased(ContributorEvidence)
+            if kind == 'studio':
+                company_filter = case((native.in_(tuple(GROUPS)), func.to_jsonb(studio_companies_expression(native))),
+                                      else_=func.to_jsonb(native))
+                summary = and_(provider.kind == 'studio', provider.native_id == native, provider.config ==
+                               func.jsonb_build_object('version', 1, 'scope', 'domain_availability', 'companies', company_filter))
+            else:
+                provider_key, _ = evidence.evidence_key('person', None, {}, True)
+                summary = and_(provider.kind == provider_key[0], provider.native_id == native, provider.variant == provider_key[2])
+            domains = select(provider.payload['domain_availability']).where(summary,
+                provider.expires_at > now, provider.attempts == 0,
+                provider.next_attempt_at.is_(None), or_(provider.lease_until.is_(None), provider.lease_until <= now)
+            ).correlate(binding).scalar_subquery()
+            fields.extend(('tabs', tabs, 'provider_tabs', domains))
+            if include_games:
+                fields.extend(('game_tabs', game_tab_evidence(kind, entity_id, now)))
+        if signed_in and include_viewer_overlay:
+            fields.extend(('viewer_overlay', _viewer_overlay_from_ids_subquery(':viewer_id')))
+        valid_cond = (
+            (binding.c.document_identity == bindparam('cached_doc_identity', type_=String))
+            & (func.coalesce(settings.show_anime, True) == bindparam('cached_show_anime', type_=Boolean))
+        )
+        if kind != 'studio':
+            valid_cond = valid_cond & cast(native, String).is_not_distinct_from(bindparam('cached_person_native', type_=String))
+        result = case((valid_cond, func.jsonb_build_object(*fields, type_=JSONB)))
+        statement = (
+            select(*contributor_binding_columns(binding), result, ContributorEvidence.expires_at, ContributorEvidence.next_attempt_at,
+                ContributorEvidence.attempts, ContributorEvidence.requested_by,
+                settings.show_anime, prefs.minimum_movie_runtime, prefs.excluded_categories,
+                counts.game_actor_count, counts.game_staff_count, ContributorEvidence.native_id.is_not(None))
+            .select_from(binding)
+            .outerjoin(CatalogueEntity, CatalogueEntity.id == entity_id)
+            .outerjoin(ContributorEvidence, observation(kind, native))
+            .outerjoin(settings, settings.id == 1)
+            .outerjoin(prefs, prefs.user_id == bindparam('viewer_id', type_=BigInteger) if signed_in else false())
+            .outerjoin(counts, counts.entity_id == entity_id if kind == 'person' or include_tab_snapshot and include_games else false())
+        )
+        return statement
+
+    current = _career_document_lateral(
+        namespace, 'career_binding.document_identity', include_timeline=include_studio_pages, allow_stale=allow_stale,
+    )
+    content = current.c.career
     use_studio_slice = bool(slice_studio_page1 and kind == 'studio' and include_studio_pages)
     studio_slice = _studio_page1_lateral(signed_in=signed_in, user_id_sql=':viewer_id') if use_studio_slice else None
     # Read the profile's soft expiry without loading the upstream payload.
-    selected = role if kind == 'person' else kind
     views = content['views']
     if selected:
         views = func.jsonb_build_object(selected, views[selected], type_=JSONB)
@@ -553,7 +862,13 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
              func.jsonb_build_object('studio', func.jsonb_build_object('works', studio_slice.c.slice['works']), type_=JSONB)),
             else_=views,
         )
-    fields = ['views', views, 'counts', content['counts'], 'profile', page_profile(kind, content), 'legacy', content['legacy']]
+    fields = [
+        'views', views, 'counts', content['counts'], 'profile', page_profile(kind, content), 'legacy', content['legacy'],
+        'doc_stale', current.c.stale, 'doc_revision', current.c.revision, 'doc_identity', binding.c.document_identity,
+        'show_anime', content['show_anime'],
+    ]
+    if kind != 'studio':
+        fields.extend(('person_native', content['person_native']))
     if studio_slice is not None:
         fields.extend(('studio_slice', studio_slice.c.slice))
     if check_membership:
@@ -615,7 +930,6 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
         overlay_sub = _viewer_overlay_subquery(':viewer_id', include_timeline=include_studio_pages, use_studio_slice=use_studio_slice)
         fields.extend(('viewer_overlay', overlay_sub))
     result = func.jsonb_build_object(*fields, type_=JSONB)
-    counts = ContributorSearch
     result = case((
         current_career(content, kind, native),
         case((content['local_tabs'].is_not(None) & (content['show_anime'].as_boolean() == func.coalesce(settings.show_anime, True)),
@@ -639,6 +953,19 @@ def read_statement(kind, key_namespace, *, role, include_studio_pages, include_t
     return statement
 
 
+def _ram_needs_lib(cached_career: dict, kind: str, role: str | None) -> bool:
+    selected = role if kind == 'person' else kind
+    empty_lists = cached_career.get('membership_empty') or {}
+    counts = cached_career.get('counts') or {}
+    if selected:
+        empty = bool(empty_lists.get(selected))
+        has_works = int(counts.get(selected) or 0) > 0
+    else:
+        empty = bool(empty_lists.get('actor') and empty_lists.get('staff'))
+        has_works = (int(counts.get('actor') or 0) + int(counts.get('staff') or 0)) > 0
+    return empty and has_works
+
+
 async def read(db, kind, route_key, viewer, *, role, studio_pages=(), include_tab_snapshot=False,
                membership_revision=None, include_viewer_overlay=False, slice_studio_page1=False,
                media_type='all'):
@@ -646,11 +973,50 @@ async def read(db, kind, route_key, viewer, *, role, studio_pages=(), include_ta
     from core.game_access import allowed
 
     namespace, raw_id, native = contributor_route_key(kind, route_key)
+    allow_stale = _career_swr_enabled()
+    use_overlay = bool(include_viewer_overlay and viewer is not None)
+    ram_hit = ram_cached_career(db, kind, namespace, raw_id, native, include_studio_pages=bool(studio_pages))
+    if ram_hit is not None:
+        doc_identity, cached_payload, cached_stale = ram_hit
+        cached_career = cached_payload['career']
+        ram_stmt = read_statement(
+            kind, namespace, role=role, include_studio_pages=bool(studio_pages),
+            include_tab_snapshot=include_tab_snapshot, signed_in=viewer is not None, include_games=allowed(viewer),
+            check_membership=membership_revision is not None,
+            include_viewer_overlay=use_overlay, slice_studio_page1=False,
+            allow_stale=allow_stale, skip_career_doc=True,
+        )
+        ram_params = {
+            'route_key': raw_id, 'route_native': native, 'observed_at': evidence.now(),
+            'viewer_id': viewer.id if viewer else None, 'membership_revision': membership_revision,
+            'cached_doc_identity': doc_identity,
+            'cached_show_anime': bool(cached_career.get('show_anime', True)),
+        }
+        if kind != 'studio':
+            pn = cached_career.get('person_native')
+            ram_params['cached_person_native'] = str(pn) if pn is not None else None
+        if viewer is not None and not studio_pages and membership_revision is None:
+            ram_params['ram_need_lib'] = _ram_needs_lib(cached_career, kind, role)
+        if use_overlay:
+            m_ids, mv_tmdbs, sr_tmdbs = extract_overlay_ids(cached_career, role if kind == 'person' else None)
+            ram_params['overlay_media_ids'] = m_ids
+            ram_params['overlay_movie_tmdbs'] = mv_tmdbs
+            ram_params['overlay_series_tmdbs'] = sr_tmdbs
+        row = (await db.execute(ram_stmt, ram_params)).one_or_none()
+        if row is None:
+            return None, None, False
+        entity, r_native, identities, *prepared, observed = row
+        if prepared[0] is not None:
+            prepared[0] = _hydrate_ram_career(prepared[0], cached_payload, cached_stale, kind=kind, role=role)
+            return ((entity, r_native, [SimpleNamespace(**identity) for identity in identities or ()]),
+                    prepared, observed)
+
     statement = read_statement(kind, namespace, role=role, include_studio_pages=bool(studio_pages),
         include_tab_snapshot=include_tab_snapshot, signed_in=viewer is not None, include_games=allowed(viewer),
         check_membership=membership_revision is not None,
-        include_viewer_overlay=bool(include_viewer_overlay and viewer is not None),
-        slice_studio_page1=bool(slice_studio_page1 and kind == 'studio' and studio_pages))
+        include_viewer_overlay=use_overlay,
+        slice_studio_page1=bool(slice_studio_page1 and kind == 'studio' and studio_pages),
+        allow_stale=allow_stale, skip_career_doc=False)
     params = {'route_key': raw_id, 'route_native': native, 'observed_at': evidence.now(),
         'timeline_slots': studio_pages, 'viewer_id': viewer.id if viewer else None,
         'membership_revision': membership_revision}
@@ -660,6 +1026,13 @@ async def read(db, kind, route_key, viewer, *, role, studio_pages=(), include_ta
     if row is None:
         return None, None, False
     entity, native, identities, *prepared, observed = row
+    if prepared[0] is not None and role is None and not prepared[0].get('studio_slice'):
+        career_data = prepared[0]
+        _populate_career_ram(
+            db, kind, career_data.get('doc_identity'), entity.id if entity else None,
+            career_data, career_data.get('doc_revision'), bool(career_data.get('doc_stale')),
+            timeline=career_data.get('timeline'),
+        )
     return ((entity, native, [SimpleNamespace(**identity) for identity in identities or ()]),
             prepared if prepared[0] is not None else None, observed)
 
@@ -667,7 +1040,8 @@ async def read(db, kind, route_key, viewer, *, role, studio_pages=(), include_ta
 def attach_contributor_read(query, kind: str, route_key: str | None, viewer_id, *, role, studio_pages,
                             include_tab_snapshot: bool, check_screen_pref: bool,
                             key_namespace: str | None = None, include_studio_pages: bool | None = None,
-                            slice_studio_page1: bool = False):
+                            slice_studio_page1: bool = False, allow_stale: bool = False,
+                            skip_career_doc: bool = False):
     """Attach a warm push-invalidated contributor career + viewer overlay onto an outer viewer-context query."""
     from core.contributor_details import contributor_binding, contributor_binding_columns, contributor_route_key
     from models import TrackingPreferences, User, UserSettings
@@ -687,7 +1061,7 @@ def attach_contributor_read(query, kind: str, route_key: str | None, viewer_id, 
         now_expr = literal(evidence.now(), type_=DateTime)
         use_studio_pages = bool(studio_pages)
         slots_expr = literal(list(studio_pages), type_=ARRAY(String))
-    use_studio_slice = bool(slice_studio_page1 and kind == 'studio' and use_studio_pages and is_parameterized)
+    use_studio_slice = bool(slice_studio_page1 and kind == 'studio' and use_studio_pages and is_parameterized and not skip_career_doc)
 
     want_screen = ~(
         (func.coalesce(User.is_admin, false()) | func.coalesce(User.games_access, false()))
@@ -706,8 +1080,86 @@ def attach_contributor_read(query, kind: str, route_key: str | None, viewer_id, 
         identity = func.coalesce(cast(entity_id, String), func.concat('tmdb:', native))
     binding = select(resolved, identity.label('document_identity')).cte('career_binding')
     entity_id, native = binding.c.entity_id, binding.c.native
+    games_allowed = func.coalesce(User.is_admin, false()) | func.coalesce(User.games_access, false())
+    counts = ContributorSearch
 
-    current = _career_document_lateral(namespace, 'career_binding.document_identity', include_timeline=use_studio_pages)
+    if skip_career_doc:
+        fields: list = ['ram_hit', literal(True)]
+        if kind == 'studio':
+            fields.extend(('profile', ContributorEvidence.payload['company_profile']))
+        if not use_studio_pages:
+            from core.tracking_editor import editor_library_available
+
+            library_available = editor_library_available(viewer_id)
+            fields.extend(('unbound_library_available', case((bindparam('ram_need_lib', type_=Boolean), library_available))))
+        if include_tab_snapshot and kind in ('studio', 'person'):
+            from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT
+
+            schema = STUDIO_TAB_SNAPSHOT if kind == 'studio' else TAB_SNAPSHOT
+            external_id = cast(entity_id, String)
+            if kind == 'studio':
+                external_id = case((entity_id.is_not(None), func.concat('catalogue:', entity_id)),
+                                   else_=func.concat('tmdb:', native))
+            tabs = select(MetadataSnapshot.payload).where(
+                MetadataSnapshot.provider == 'anylist',
+                MetadataSnapshot.kind == schema, MetadataSnapshot.external_id == external_id,
+            ).correlate(binding).scalar_subquery()
+            provider = aliased(ContributorEvidence)
+            if kind == 'studio':
+                company_filter = case((native.in_(tuple(GROUPS)), func.to_jsonb(studio_companies_expression(native))),
+                                      else_=func.to_jsonb(native))
+                summary = and_(provider.kind == 'studio', provider.native_id == native, provider.config ==
+                               func.jsonb_build_object('version', 1, 'scope', 'domain_availability', 'companies', company_filter))
+            else:
+                provider_key, _ = evidence.evidence_key('person', None, {}, True)
+                summary = and_(provider.kind == provider_key[0], provider.native_id == native, provider.variant == provider_key[2])
+            domains = select(provider.payload['domain_availability']).where(
+                summary, provider.expires_at > now_expr, provider.attempts == 0,
+                provider.next_attempt_at.is_(None), or_(provider.lease_until.is_(None), provider.lease_until <= now_expr),
+            ).correlate(binding).scalar_subquery()
+            game_tabs = case((games_allowed, game_tab_evidence(kind, entity_id, now_expr)))
+            fields.extend(('tabs', tabs, 'provider_tabs', domains, 'game_tabs', game_tabs))
+        fields.extend(('viewer_overlay', _viewer_overlay_from_ids_subquery('users.id')))
+        valid_cond = (
+            (binding.c.document_identity == bindparam('cached_doc_identity', type_=String))
+            & (func.coalesce(GlobalSettings.show_anime, True) == bindparam('cached_show_anime', type_=Boolean))
+        )
+        if kind != 'studio':
+            valid_cond = valid_cond & cast(native, String).is_not_distinct_from(bindparam('cached_person_native', type_=String))
+        result = case((valid_cond, func.jsonb_build_object(*fields, type_=JSONB)))
+        query = (
+            query.outerjoin(binding, want_screen)
+            .outerjoin(CatalogueEntity, CatalogueEntity.id == entity_id)
+            .outerjoin(ContributorEvidence, observation(kind, native))
+            .outerjoin(counts, (counts.entity_id == entity_id) & (true() if kind == 'person' else (literal(include_tab_snapshot) & games_allowed)))
+            .add_columns(
+                *contributor_binding_columns(binding),
+                result.label('contrib_career'),
+                ContributorEvidence.expires_at.label('contrib_expires_at'),
+                ContributorEvidence.next_attempt_at.label('contrib_next_attempt_at'),
+                ContributorEvidence.attempts.label('contrib_attempts'),
+                ContributorEvidence.requested_by.label('contrib_requested_by'),
+                GlobalSettings.show_anime.label('contrib_show_anime'),
+                UserProfileData.minimum_movie_runtime.label('contrib_min_runtime'),
+                UserProfileData.excluded_categories.label('contrib_excluded_categories'),
+                counts.game_actor_count.label('contrib_game_actor_count'),
+                counts.game_staff_count.label('contrib_game_staff_count'),
+                ContributorEvidence.native_id.is_not(None).label('contrib_observed'),
+                (binding.c.entity_id.is_not(None) | binding.c.native.is_not(None)).label('contrib_found'),
+                UserSettings.tmdb_api_key.label('contrib_user_tmdb_key'),
+                GlobalSettings.tmdb_api_key.label('contrib_global_tmdb_key'),
+            )
+        )
+        names = [
+            'entity', 'native', 'identities', 'career', 'expires', 'scheduled', 'attempts',
+            'requested_by', 'show_anime', 'runtime', 'categories', 'game_actor', 'game_staff',
+            'observed', 'found', 'user_tmdb_key', 'global_tmdb_key',
+        ]
+        return query, names
+
+    current = _career_document_lateral(
+        namespace, 'career_binding.document_identity', include_timeline=use_studio_pages, allow_stale=allow_stale,
+    )
     content = current.c.career
     selected = role if kind == 'person' else kind
     studio_slice = _studio_page1_lateral() if use_studio_slice else None
@@ -720,7 +1172,13 @@ def attach_contributor_read(query, kind: str, route_key: str | None, viewer_id, 
              func.jsonb_build_object('studio', func.jsonb_build_object('works', studio_slice.c.slice['works']), type_=JSONB)),
             else_=views,
         )
-    fields = ['views', views, 'counts', content['counts'], 'profile', page_profile(kind, content), 'legacy', content['legacy']]
+    fields = [
+        'views', views, 'counts', content['counts'], 'profile', page_profile(kind, content), 'legacy', content['legacy'],
+        'doc_stale', current.c.stale, 'doc_revision', current.c.revision, 'doc_identity', binding.c.document_identity,
+        'show_anime', content['show_anime'],
+    ]
+    if kind != 'studio':
+        fields.extend(('person_native', content['person_native']))
     if studio_slice is not None:
         fields.extend(('studio_slice', studio_slice.c.slice))
     if not use_studio_pages:
@@ -734,7 +1192,6 @@ def attach_contributor_read(query, kind: str, route_key: str | None, viewer_id, 
         fields.extend((
             'membership_unbound', content['membership_unbound'], 'membership_empty', empty_lists,
             'unbound_library_available', case((empty & has_works, library_available))))
-    games_allowed = func.coalesce(User.is_admin, false()) | func.coalesce(User.games_access, false())
     if include_tab_snapshot and kind in ('studio', 'person'):
         from core.contributor_availability import STUDIO_TAB_SNAPSHOT, TAB_SNAPSHOT
 
@@ -782,7 +1239,6 @@ def attach_contributor_read(query, kind: str, route_key: str | None, viewer_id, 
         case((content['local_tabs'].is_not(None) & (content['show_anime'].as_boolean() == func.coalesce(GlobalSettings.show_anime, True)),
               result)),
     ))
-    counts = ContributorSearch
     query = (
         query.outerjoin(binding, want_screen)
         .outerjoin(CatalogueEntity, CatalogueEntity.id == entity_id)
@@ -821,7 +1277,7 @@ def attach_contributor_read(query, kind: str, route_key: str | None, viewer_id, 
     return query, names
 
 
-def unpack_attached_contributor(values, names):
+def unpack_attached_contributor(values, names, *, db=None, kind: str | None = None, role: str | None = None, ram_hit=None):
     from core.config import settings
 
     mapping = dict(zip(names, values))
@@ -831,11 +1287,22 @@ def unpack_attached_contributor(values, names):
     entity = mapping['entity']
     native = mapping['native']
     identities = [SimpleNamespace(**identity) for identity in mapping.get('identities') or ()]
+    career_data = mapping.get('career')
+    if career_data is not None:
+        if ram_hit is not None and career_data.get('ram_hit'):
+            _doc_identity, cached_payload, cached_stale = ram_hit
+            career_data = _hydrate_ram_career(career_data, cached_payload, cached_stale, kind=kind or 'person', role=role)
+        elif db is not None and kind is not None and role is None and not career_data.get('studio_slice'):
+            _populate_career_ram(
+                db, kind, career_data.get('doc_identity'), entity.id if entity else None,
+                career_data, career_data.get('doc_revision'), bool(career_data.get('doc_stale')),
+                timeline=career_data.get('timeline'),
+            )
     prepared = (
-        [mapping['career'], mapping['expires'], mapping['scheduled'], mapping['attempts'],
+        [career_data, mapping['expires'], mapping['scheduled'], mapping['attempts'],
          mapping['requested_by'], mapping['show_anime'], mapping['runtime'], mapping['categories'],
          mapping['game_actor'], mapping['game_staff']]
-        if mapping.get('career') is not None else None
+        if career_data is not None else None
     )
     return ((entity, native, identities), prepared, bool(mapping.get('observed'))), tmdb_key
 
@@ -877,8 +1344,11 @@ async def build(db, kind, entity_id, native):
             member_ids = list(await conn.scalars(members(kind, entity_id, native)))
             canonical = await inputs.credit_facts(conn, member_ids, studio=studio, key=None, revisions=None) if member_ids else []
             captured = set()
+            captured_identities: set[tuple[str, int]] = set()
+            captured_links: set[int] = set()
             local = await known_works(conn, entity, native, 'studio' if studio else 'person', None,
-                                      canonical_facts=canonical, captured_media=captured)
+                                      canonical_facts=canonical, captured_media=captured,
+                                      captured_identities=captured_identities, captured_links=captured_links)
             if None in captured:
                 # Let the existing viewer-aware path resolve ambiguous legacy rows.
                 return False
@@ -901,11 +1371,7 @@ async def build(db, kind, entity_id, native):
                           for native_id in native_ids for field in fields)))
                 refs.update(await conn.execute(legacy_ids))
             ids = {work['id'] for work in canonical}
-            for namespace, identifier in await conn.execute(select(CatalogueIdentity.namespace, CatalogueIdentity.external_id)
-                    .where(CatalogueIdentity.entity_id.in_(ids), CatalogueIdentity.namespace.in_(
-                        ('tmdb.movie', 'tmdb.series', 'tvdb.movie', 'tvdb.series')))):
-                if identifier.isascii() and identifier.isdecimal() and len(identifier) <= 10:
-                    refs.add((namespace, int(identifier)))
+            refs.update(captured_identities)
             normalized_refs = sorted({
                 (namespace if '.' in namespace else f'tmdb.{namespace}', int(identifier))
                 for namespace, identifier in refs
@@ -921,9 +1387,7 @@ async def build(db, kind, entity_id, native):
                         tuple_(CatalogueIdentity.namespace, CatalogueIdentity.external_id).in_(title_pairs)
                     )
                 ))
-            link_media_ids = set(await conn.scalars(
-                select(CatalogueLegacyLink.media_id).where(CatalogueLegacyLink.entity_id.in_(ids))
-            )) if ids else set()
+            link_media_ids = captured_links
             media_predicates = []
             if known_ids := captured | link_media_ids:
                 media_predicates.append(Media.id.in_(known_ids))
@@ -940,11 +1404,12 @@ async def build(db, kind, entity_id, native):
             local_keys = {(m_type.value, m_tmdb) for _, m_type, m_tmdb in local_media
                           if m_type in SCREEN_TYPES and m_tmdb is not None}
             all_media_ids = known_ids | {m_id for m_id, _, _ in local_media}
-            all_entities = ids | set(member_ids) | extra_entities
+            work_entities = ids | extra_entities
             sources = {
                 inputs._WORK_KINDS,
                 *(read_models.Source('screen_contributor', identifier) for identifier in member_ids),
-                *(read_models.Source('entity', identifier) for identifier in all_entities),
+                *(read_models.Source('contributor_work_display', identifier) for identifier in work_entities),
+                *(read_models.Source('entity_display', identifier) for identifier in member_ids),
                 *(read_models.Source('career_entity_identities', identifier) for identifier in ids),
                 *(read_models.Source('entity_link', identifier) for identifier in ids),
                 *(read_models.Source('career_work_snapshot', identifier) for identifier in ids | extra_entities),
@@ -1009,12 +1474,19 @@ async def build(db, kind, entity_id, native):
             if not studio:
                 career['person_native'] = native
             payload = {'works': canonical, 'career': career}
+            built_timeline = None
             if studio:
                 payload['contributor_ids'] = sorted(member_ids)
-                timeline = await conn.scalar(_TIMELINE, vars(key))
-                if timeline:
-                    payload['timeline'] = timeline
-            return await read_models.publish(conn, key, dependencies, payload)
+                built_timeline = await conn.scalar(_TIMELINE, vars(key))
+                if built_timeline:
+                    payload['timeline'] = built_timeline
+            published = await read_models.publish(conn, key, dependencies, payload)
+            published_rev = conn.info.get('_last_published_revision')
+        if published and published_rev is not None:
+            _populate_career_ram(
+                db, kind, key.identity, entity_id, career, published_rev, False, timeline=built_timeline,
+            )
+        return published
     except SQLAlchemyError as error:
         if isinstance(error, DBAPIError) and getattr(error.orig, 'sqlstate', None) == '40001':
             return False

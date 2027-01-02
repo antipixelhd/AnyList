@@ -25,6 +25,54 @@ _PATH_ID_RE = re.compile(r"/[0-9a-f]{8}-[0-9a-f-]{27,}|/\d{2,}", re.IGNORECASE)
 _SENSITIVE_KEYS = re.compile(
     r"(?i)(authorization|cookie|set-cookie|password|passwd|token|secret|api[_-]?key|email|user[_-]?id|username)"
 )
+_SCANNER_PATH_RE = re.compile(
+    r"(?i)(/\.env|/\.git|/wp-login|/wp-admin|/wp-content|/xmlrpc\.php|/phpmyadmin|/pma|/cgi-bin|/actuator|/vendor/phpunit|/boaform|/HNAP1|/etc/passwd|\.(?:php|asp|aspx|jsp|cgi|sql|bak|env)$)"
+)
+_ROUTE_GROUP_ALIASES = {
+    "oidc": "auth",
+    "discover": "browse",
+    "title": "titles",
+    "season-tracking": "tracking",
+    "trakt": "sync",
+    "simkl": "sync",
+    "mdblist": "sync",
+    "steam": "sync",
+    "bingebase": "sync",
+    "netflix": "sync",
+    "yamtrack": "sync",
+}
+_KNOWN_ROUTE_GROUPS = frozenset(
+    {
+        "auth",
+        "browse",
+        "search",
+        "catalogue",
+        "titles",
+        "movies",
+        "shows",
+        "games",
+        "media",
+        "lists",
+        "history",
+        "ratings",
+        "tracking",
+        "calendar",
+        "profile",
+        "users",
+        "sync",
+        "webhooks",
+        "comments",
+        "sharing",
+        "export",
+        "push",
+        "images",
+        "people",
+        "studios",
+        "admin",
+        "health",
+        "legal",
+    }
+)
 _request_metadata: ContextVar[dict[str, Any] | None] = ContextVar("anylist_otel_request_metadata", default=None)
 
 
@@ -80,6 +128,42 @@ def _safe_path(path: str) -> str:
     return "/".join(segments)[:512]
 
 
+def _route_group(path: str) -> str:
+    """Low-cardinality route bucket for Prometheus/OTel metrics."""
+    clean = path.split("?", 1)[0].strip("/").lower()
+    if not clean:
+        return "/"
+    parts = [p for p in clean.split("/") if p]
+    if parts and parts[0] == "api":
+        parts = parts[1:]
+    if parts and parts[0] == "proxy":
+        parts = parts[1:]
+    if not parts:
+        return "/"
+    head = _ROUTE_GROUP_ALIASES.get(parts[0], parts[0])
+    if head in _KNOWN_ROUTE_GROUPS:
+        return f"/{head}"
+    return "/other"
+
+
+def _status_class(status_code: int) -> str:
+    if 100 <= status_code < 600:
+        return f"{status_code // 100}xx"
+    return "other"
+
+
+def _security_event_type(raw_path: str, status_code: int) -> str | None:
+    if status_code in (401, 403):
+        return "auth_failure"
+    if status_code == 429:
+        return "rate_limited"
+    if status_code >= 500:
+        return "server_error"
+    if status_code == 404 and _SCANNER_PATH_RE.search(raw_path.split("?", 1)[0]):
+        return "scanner_probe"
+    return None
+
+
 def _scrub_text(value: Any) -> Any:
     if not isinstance(value, str):
         return value
@@ -126,6 +210,7 @@ class ObservabilityConfig:
     batch_size: int
     schedule_delay_ms: int
     export_timeout_ms: int
+    metric_export_interval_ms: int
 
     @classmethod
     def from_env(cls) -> "ObservabilityConfig":
@@ -143,6 +228,7 @@ class ObservabilityConfig:
             batch_size=_bounded_int("ANYLIST_OTEL_MAX_EXPORT_BATCH_SIZE", 256, 16, 512),
             schedule_delay_ms=_bounded_int("ANYLIST_OTEL_SCHEDULE_DELAY_MS", 5000, 100, 30000),
             export_timeout_ms=_bounded_int("ANYLIST_OTEL_EXPORT_TIMEOUT_MS", 3000, 250, 10000),
+            metric_export_interval_ms=_bounded_int("ANYLIST_OTEL_METRIC_EXPORT_INTERVAL_MS", 30000, 1000, 120000),
         )
 
 
@@ -151,7 +237,14 @@ class ObservabilityRuntime:
     config: ObservabilityConfig
     tracer_provider: Any = None
     logger_provider: Any = None
+    meter_provider: Any = None
     log_handler: logging.Handler | None = None
+    country_resolver: Any = None
+    http_requests_counter: Any = None
+    http_duration_histogram: Any = None
+    http_country_counter: Any = None
+    http_location_counter: Any = None
+    security_events_counter: Any = None
 
     @property
     def enabled(self) -> bool:
@@ -162,6 +255,8 @@ class ObservabilityRuntime:
             self.logger_provider.force_flush()
         if self.tracer_provider is not None:
             self.tracer_provider.force_flush()
+        if self.meter_provider is not None:
+            self.meter_provider.force_flush()
 
     def shutdown(self) -> None:
         if self.log_handler is not None:
@@ -173,6 +268,12 @@ class ObservabilityRuntime:
         if self.tracer_provider is not None:
             self.tracer_provider.shutdown()
             self.tracer_provider = None
+        if self.meter_provider is not None:
+            self.meter_provider.shutdown()
+            self.meter_provider = None
+        if self.country_resolver is not None:
+            self.country_resolver.close()
+            self.country_resolver = None
 
 
 _runtime: ObservabilityRuntime | None = None
@@ -200,20 +301,26 @@ def configure(*, _exporter_factory: Callable[[str, ObservabilityConfig], Any] | 
         from opentelemetry import propagate
         from opentelemetry.sdk.logs import LoggerProvider
         from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
+        from opentelemetry.sdk.metrics import MeterProvider
+        from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
         from opentelemetry.instrumentation.logging.handler import LoggingHandler
+        from core.geoip import CountryResolver
+        from core.otel_metrics import register_operational_gauges
 
         _ = propagate  # imported here to verify the API is available
         resource = Resource.create(
             {
                 "service.name": config.service_name,
+                "service.instance.id": f"{config.service_name}-{config.environment}",
                 "deployment.environment": config.environment,
             }
         )
         if _exporter_factory is None:
             from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
+            from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
             from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
             log_exporter = OTLPLogExporter(
@@ -226,9 +333,15 @@ def configure(*, _exporter_factory: Callable[[str, ObservabilityConfig], Any] | 
                 timeout=max(1, config.export_timeout_ms // 1000),
                 headers=_headers(),
             )
+            metric_exporter = OTLPMetricExporter(
+                endpoint=_endpoint(config.endpoint or "", "metrics"),
+                timeout=max(1, config.export_timeout_ms // 1000),
+                headers=_headers(),
+            )
         else:
             log_exporter = _exporter_factory("logs", config)
             span_exporter = _exporter_factory("traces", config)
+            metric_exporter = _exporter_factory("metrics", config)
         logger_provider = LoggerProvider(resource=resource)
         logger_provider.add_log_record_processor(
             BatchLogRecordProcessor(
@@ -249,11 +362,27 @@ def configure(*, _exporter_factory: Callable[[str, ObservabilityConfig], Any] | 
                 export_timeout_millis=config.export_timeout_ms,
             )
         )
+        metric_reader = PeriodicExportingMetricReader(
+            metric_exporter,
+            export_interval_millis=config.metric_export_interval_ms,
+            export_timeout_millis=config.export_timeout_ms,
+        )
+        meter_provider = MeterProvider(resource=resource, metric_readers=[metric_reader])
+        meter = meter_provider.get_meter("anylist.backend")
+        runtime.http_requests_counter = meter.create_counter("anylist_http_requests")
+        runtime.http_duration_histogram = meter.create_histogram("anylist_http_request_duration_ms")
+        runtime.http_country_counter = meter.create_counter("anylist_http_requests_by_country")
+        runtime.http_location_counter = meter.create_counter("anylist_http_requests_by_location")
+        runtime.security_events_counter = meter.create_counter("anylist_security_events")
+        register_operational_gauges(meter)
+        runtime.country_resolver = CountryResolver.from_env()
+
         handler = LoggingHandler(level=logging.NOTSET, logger_provider=logger_provider)
         handler.addFilter(_ScrubLogFilter())
         logging.getLogger().addHandler(handler)
         runtime.tracer_provider = tracer_provider
         runtime.logger_provider = logger_provider
+        runtime.meter_provider = meter_provider
         runtime.log_handler = handler
     except Exception:
         # Optional observability must never prevent the API from booting.
@@ -292,15 +421,24 @@ class ObservabilityMiddleware:
         token = context.attach(parent)
         started = time.perf_counter()
         status_code = 500
-        path = _safe_path(scope.get("path", "/"))
+        raw_path = scope.get("path", "/")
+        method = str(scope.get("method", "GET")).upper()[:16]
+        path = _safe_path(raw_path)
+        route_group = _route_group(raw_path)
+        geo = (
+            self.runtime.country_resolver.resolve_location_scope(scope)
+            if self.runtime.country_resolver is not None
+            else None
+        )
+        country = geo.country if geo is not None else "unknown"
         metadata_token = _request_metadata.set(
-            {"http.request.method": scope.get("method", "GET"), "url.path": path}
+            {"http.request.method": method, "url.path": path}
         )
         try:
             with self.tracer.start_as_current_span(
-                f"{scope.get('method', 'GET')} {path}", kind=SpanKind.SERVER
+                f"{method} {path}", kind=SpanKind.SERVER
             ) as span:
-                span.set_attribute("http.request.method", scope.get("method", "GET"))
+                span.set_attribute("http.request.method", method)
                 span.set_attribute("url.path", path)
                 span.set_attribute("service.name", self.runtime.config.service_name)
                 span.set_attribute("deployment.environment", self.runtime.config.environment)
@@ -319,9 +457,43 @@ class ObservabilityMiddleware:
                     span.set_status(Status(StatusCode.ERROR))
                     raise
                 finally:
-                    span.set_attribute("http.server.duration_ms", round((time.perf_counter() - started) * 1000, 2))
+                    duration_ms = round((time.perf_counter() - started) * 1000, 2)
+                    span.set_attribute("http.server.duration_ms", duration_ms)
                     if status_code >= 500:
                         span.set_status(Status(StatusCode.ERROR))
+                    status_cls = _status_class(status_code)
+                    metric_attrs = {
+                        "method": method,
+                        "route_group": route_group,
+                        "status_class": status_cls,
+                    }
+                    if self.runtime.http_requests_counter is not None:
+                        self.runtime.http_requests_counter.add(1, metric_attrs)
+                    if self.runtime.http_duration_histogram is not None:
+                        self.runtime.http_duration_histogram.record(duration_ms, metric_attrs)
+                    if self.runtime.http_country_counter is not None:
+                        self.runtime.http_country_counter.add(1, {"country": country})
+                    if (
+                        self.runtime.http_location_counter is not None
+                        and geo is not None
+                        and geo.location
+                        and geo.lat is not None
+                        and geo.lon is not None
+                    ):
+                        self.runtime.http_location_counter.add(
+                            1,
+                            {
+                                "country": country,
+                                "location": geo.location,
+                                "lat": f"{geo.lat:.1f}",
+                                "lon": f"{geo.lon:.1f}",
+                            },
+                        )
+                    sec_event = _security_event_type(raw_path, status_code)
+                    if sec_event and self.runtime.security_events_counter is not None:
+                        self.runtime.security_events_counter.add(
+                            1, {"event_type": sec_event, "country": country}
+                        )
         finally:
             _request_metadata.reset(metadata_token)
             context.detach(token)

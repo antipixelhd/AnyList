@@ -156,7 +156,8 @@ def prepared_screen_tabs(career):
 
 
 async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,include_games,game_roles=(),prepared_tabs=None,
-                                   prepared_screen=None,screen_current=False,game_evidence=None,first_screen=None):
+                                   prepared_screen=None,screen_current=False,game_evidence=None,first_screen=None,
+                                   game_counts_indexed=False):
     modes=('studio',) if kind=='studio' else PERSON_ROLES
     indexed_ready = False
     if entity and prepared_tabs is None:
@@ -201,7 +202,7 @@ async def contributor_tab_snapshot(db,kind,key,entity,native,identities,*,includ
         linked=game_evidence.get('linked')
         if linked is None:
             linked=await has_game_source(db,kind,entity,identities)
-        if not linked and entity and 'studio' not in game_evidence and not indexed_ready:
+        if not linked and entity and 'studio' not in game_evidence and not indexed_ready and not game_counts_indexed:
             game_roles=set(game_roles)|await stored_game_modes(db,entity.id,[mode for mode in modes if mode not in game_roles])
         confirmed={}
         for mode in modes:
