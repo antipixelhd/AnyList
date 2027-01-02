@@ -14,6 +14,10 @@ import {entryId, type ListIndexResponse, type ListState} from './profile-list-in
 import {panelActive, profileRefreshAge} from './profile-panel';
 import {responsiveArtwork} from './responsive-artwork';
 import {scoreLabel} from './tracker';
+import {showToast} from './toasts';
+import {markFailureHandled} from './handled-failures';
+
+const mountedCompareButtons = new WeakSet<HTMLButtonElement>();
 
 export type CompareHost = {
   root: HTMLElement;
@@ -22,6 +26,7 @@ export type CompareHost = {
   domain: CompareDomain;
   scope: string;
   endpoint: string;
+  autoOpen?: boolean;
   getStatuses(): ReadonlyArray<readonly [string, string]>;
   getIndexSnapshot(): ListIndexResponse | undefined;
   publishTargetIndex(snapshot: ListIndexResponse): void;
@@ -269,8 +274,12 @@ export function mountProfileCompare(host: CompareHost) {
   const toolbar = root.querySelector<HTMLElement>('.list-toolbar');
   const emptyEl = root.querySelector<HTMLElement>('#list-empty');
   const listContent = root.querySelector<HTMLElement>('.list-content');
-  if (!button || !groups || !toolbar || !listContent || button.dataset.compareMounted) return;
-  button.dataset.compareMounted = 'yes';
+  if (!button || !groups || !toolbar || !listContent || mountedCompareButtons.has(button)) return;
+  mountedCompareButtons.add(button);
+  delete button.dataset.compareMounted;
+  toolbar.querySelectorAll('.compare-mode-switch').forEach(node => node.remove());
+  listContent.querySelectorAll('.compare-empty-state').forEach(node => node.remove());
+  groups.querySelectorAll('[data-compare-group]').forEach(node => node.remove());
 
   const username = button.dataset.compareUsername || '';
   const liveRegion = toolbar.querySelector<HTMLElement>('[aria-live]');
@@ -1131,6 +1140,8 @@ export function mountProfileCompare(host: CompareHost) {
         active = false;
         host.setCompareActive(false);
         syncControlStates();
+        markFailureHandled(err);
+        showToast({kind: 'error', message: 'Comparison unavailable. Please try again.', shortMessage: 'Comparison failed.', key: 'profile-compare-error'});
         return;
       }
       const emptyState = ensureCompareEmpty();
@@ -1227,6 +1238,7 @@ export function mountProfileCompare(host: CompareHost) {
   }, {signal});
 
   signal.addEventListener('abort', () => {
+    mountedCompareButtons.delete(button);
     fetchController?.abort();
     rowFetchController?.abort();
     rowFetchController = null;
@@ -1237,4 +1249,5 @@ export function mountProfileCompare(host: CompareHost) {
   }, {once: true});
 
   syncControlStates();
+  if (host.autoOpen) open();
 }

@@ -558,7 +558,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   panel.addEventListener('anylist:panel-revalidate',()=>void revalidate(),{signal});
   panel.addEventListener('anylist:capture-list-return',event=>{
     const capture=(event as CustomEvent<{target:HTMLElement; saved:boolean; compact?:boolean}>).detail;
-    if(refreshing||dirty||searchTimer||!error.hidden)return;
+    if(refreshing||dirty||searchTimer||!error.hidden||root.dataset.compareActive==='true')return;
     const mountedIds=[...root.querySelectorAll<HTMLElement>('[data-list-entry]')].map(row=>Number(row.dataset.listEntry));
     const visibleOffsets=[...wanted].slice(0,6);
     const savedPages=[...pages].filter(([offset])=>offset===0||visibleOffsets.includes(offset));
@@ -568,6 +568,9 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
     if(retainDisplay)for(const row of index.snapshot()?.results||[])ids.add(row[0]);
     const rows=[...ids].map(id=>states.get(id)).filter((row):row is ListState=>!!row);
     const target=capture.target;
+    target.querySelectorAll('.compare-mode-switch,.compare-empty-state,[data-compare-group]').forEach(node=>node.remove());
+    const compareBtn=target.querySelector<HTMLElement>('[data-profile-compare]');
+    if(compareBtn){delete compareBtn.dataset.compareMounted;compareBtn.removeAttribute('data-compare-loading');}
     rowLifecycle?.resetSnapshot?.(target);
     copyReturnForm(root,target.querySelector('[data-virtual-list]')!);
     const script=target.ownerDocument.createElement('script');
@@ -654,7 +657,16 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
   }
   for(const event of ['pointerover','focusin','click'])root.addEventListener(event,seedEditor,{signal});
   signal.addEventListener('abort',()=>{warming?.abort();clearTimeout(warmTimer);states.clear();stateSizes.clear();rowCache.clear();staleRows.clear();index.invalidate();requests.abort();rowSizes.disconnect();clearTimeout(searchTimer);clearTimeout(retryTimer);cancelAnimationFrame(frame);pages.clear();layouts.clear();},{once:true});
-  if(!owner&&root.querySelector('[data-profile-compare]')){
+  const compareButton = !owner ? root.querySelector<HTMLButtonElement>('[data-profile-compare]') : null;
+  if(compareButton){
+    let compareReady = false;
+    let pendingCompareOpen = false;
+    const earlyCompareClick = () => {
+      if (compareReady) return;
+      pendingCompareOpen = !pendingCompareOpen;
+      compareButton.toggleAttribute('data-compare-loading', pendingCompareOpen);
+    };
+    compareButton.addEventListener('click', earlyCompareClick, {signal});
     const applyStatusCounts=(statusCounts:Record<string,number>)=>{
       const totalCount=Object.values(statusCounts).reduce((a,b)=>a+Number(b),0);
       root.querySelectorAll<HTMLElement>('[data-list-status-count]').forEach(node=>{
@@ -662,6 +674,9 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
       });
     };
     void import('./profile-compare').then(({mountProfileCompare})=>{
+      compareReady = true;
+      compareButton.removeEventListener('click', earlyCompareClick);
+      compareButton.removeAttribute('data-compare-loading');
       if(signal.aborted)return;
       mountProfileCompare({
         root,
@@ -670,6 +685,7 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
         domain,
         scope,
         endpoint,
+        autoOpen: pendingCompareOpen,
         getStatuses:()=>adapter.statuses,
         getIndexSnapshot:()=>index.snapshot(),
         publishTargetIndex(snapshot){
@@ -708,6 +724,9 @@ export function initializeVirtualList(panel:HTMLElement,lifetime:AbortSignal,ada
         },
         refreshCoverPreview:()=>preview.refresh(),
       });
+    }).catch(()=>{
+      compareButton.removeEventListener('click', earlyCompareClick);
+      compareButton.removeAttribute('data-compare-loading');
     });
   }
   controls.sync(query.get('status')||'all',defaultSort);schedule();queueWarm();
