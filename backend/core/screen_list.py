@@ -48,37 +48,111 @@ class EpisodeHistoryRow(NamedTuple):
     watched: bool
 
 
+# Bounded in-process RAM cache for immutable public episode catalog slices,
+# keyed by (db_scope, provider, tracking_catalogue_refreshed_at, count, first, last).
+# Only active when ANYLIST_RAM_BUDGET_MB is enabled (disabled in unit tests).
+_EPISODE_CATALOG_CACHE: dict[tuple, tuple[float, tuple[EpisodeHistoryRow, ...]]] = {}
+_EPISODE_CATALOG_MAX = 512
+_EPISODE_CATALOG_TTL = 300.0
+
+
+def clear_episode_catalog_cache() -> None:
+    _EPISODE_CATALOG_CACHE.clear()
+
+
+def _episode_catalog_key(scope: str | None, data: dict) -> tuple | None:
+    if scope is None:
+        return None
+    refreshed_at = data.get('tracking_catalogue_refreshed_at')
+    ids = data.get('tracking_episode_ids') or []
+    if not refreshed_at or not ids or data.get('tracking_import_episode_media_ids'):
+        return None
+    provider = 'tvdb' if data.get('tracking_catalogue_provider') == 'tvdb' else 'tmdb'
+    return (scope, provider, str(refreshed_at), len(ids), ids[0], ids[-1])
+
+
 async def episode_history(db, user_id, metadata):
     """Read just episode identity, position, release and watch evidence once per batch."""
+    import time
+    from core import read_model_ram
+
+    use_cache = read_model_ram.enabled()
+    scope = read_model_ram.db_scope(db) if use_cache else None
+    if use_cache:
+        fn = getattr(db, 'in_nested_transaction', None)
+        try:
+            if callable(fn) and fn():
+                use_cache = False
+        except Exception:
+            pass
+
+    now_mono = time.monotonic()
+    cached_rows: list[EpisodeHistoryRow] = []
+    uncached_items: list[tuple[tuple | None, dict]] = []
     tmdb_ids, tvdb_ids, imported_ids = set(), set(), set()
+
     for data in metadata:
+        key = _episode_catalog_key(scope, data) if use_cache else None
+        hit = _EPISODE_CATALOG_CACHE.get(key) if key is not None else None
+        if hit is not None and now_mono < hit[0]:
+            cached_rows.extend(hit[1])
+            continue
+        uncached_items.append((key, data))
         ids = data.get('tracking_episode_ids') or []
         (tvdb_ids if data.get('tracking_catalogue_provider') == 'tvdb' else tmdb_ids).update(ids)
         imported_ids.update(data.get('tracking_import_episode_media_ids') or [])
+
+    fetched_rows: list[EpisodeHistoryRow] = []
     filters = [column == any_(literal(list(ids), type_=ARRAY(Integer))) for column, ids in (
         (Media.tmdb_id, tmdb_ids), (Media.tvdb_id, tvdb_ids), (Media.id, imported_ids)) if ids]
-    if not filters:
-        return episode_history_index(())
-    imported = Media.tmdb_data['tracking_import_released'].as_boolean()
-    raw_rows = (await db.execute(
-        select(Media.id, Media.tmdb_id, Media.tvdb_id, Media.season_number,
-               Media.episode_number, Media.release_date, imported.label('imported'))
-        .where(Media.media_type == MediaType.episode, Media.season_number > 0,
-               or_(Media.release_date.is_not(None), imported.is_(True)),
-               or_(*filters))
-    )).all()
-    if not raw_rows:
+    if filters:
+        imported = Media.tmdb_data['tracking_import_released'].as_boolean()
+        raw_rows = (await db.execute(
+            select(Media.id, Media.tmdb_id, Media.tvdb_id, Media.season_number,
+                   Media.episode_number, Media.release_date, imported.label('imported'))
+            .where(Media.media_type == MediaType.episode, Media.season_number > 0,
+                   or_(Media.release_date.is_not(None), imported.is_(True)),
+                   or_(*filters))
+        )).all()
+        fetched_rows = [
+            EpisodeHistoryRow(row.id, row.tmdb_id, row.tvdb_id, row.season_number,
+                              row.episode_number, row.release_date, row.imported, False)
+            for row in raw_rows
+        ]
+        if use_cache and fetched_rows:
+            by_tmdb: dict[int, list[EpisodeHistoryRow]] = {}
+            by_tvdb: dict[int, list[EpisodeHistoryRow]] = {}
+            for r in fetched_rows:
+                if r.tmdb_id is not None:
+                    by_tmdb.setdefault(r.tmdb_id, []).append(r)
+                if r.tvdb_id is not None:
+                    by_tvdb.setdefault(r.tvdb_id, []).append(r)
+            expires = now_mono + _EPISODE_CATALOG_TTL
+            for key, data in uncached_items:
+                if key is None:
+                    continue
+                lookup = by_tvdb if data.get('tracking_catalogue_provider') == 'tvdb' else by_tmdb
+                per_series = tuple(
+                    r for ident in (data.get('tracking_episode_ids') or [])
+                    for r in lookup.get(ident, ())
+                )
+                if len(_EPISODE_CATALOG_CACHE) >= _EPISODE_CATALOG_MAX:
+                    _EPISODE_CATALOG_CACHE.pop(next(iter(_EPISODE_CATALOG_CACHE)))
+                _EPISODE_CATALOG_CACHE[key] = (expires, per_series)
+
+    all_public = cached_rows + fetched_rows if (cached_rows and fetched_rows) else (cached_rows or fetched_rows)
+    if not all_public:
         return episode_history_index(())
     watched_ids = set(await db.scalars(
         select(WatchEvent.media_id)
         .where(WatchEvent.user_id == user_id, WatchEvent.completed.is_(True))
         .distinct()
     ))
+    if not watched_ids:
+        return episode_history_index(all_public)
     rows = [
-        EpisodeHistoryRow(row.id, row.tmdb_id, row.tvdb_id, row.season_number,
-                          row.episode_number, row.release_date, row.imported,
-                          row.id in watched_ids)
-        for row in raw_rows
+        row._replace(watched=True) if row.id in watched_ids else row
+        for row in all_public
     ]
     return episode_history_index(rows)
 

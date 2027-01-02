@@ -8,7 +8,7 @@ from sqlalchemy.orm import aliased, load_only
 
 from core import game_tracking, screen_list, season_releases, tracking_projection
 from dependencies import invalid_session
-from models import GlobalSettings, Media, Show, User, UserProfileData, UserSettings
+from models import GlobalSettings, Media, Show, User, UserProfileData, UserSettings, WatchEvent
 from models.base import MediaType
 from models.catalogue import CatalogueEntity
 from models.games import GameAchievement, GameAchievementUnlock, GameEntry, GameFavorite
@@ -67,7 +67,35 @@ def _panels_query(claims, *, screen, games, today, sidebar=False):
         branches.append(tagged('playing', game_entry_id=playing.c.id, total=playing.c.total))
 
     panels = union_all(*branches).subquery() if len(branches) > 1 else branches[0].subquery()
-    episode = screen_list.episode_history_query(user_id).where(Media.id == panels.c.episode_id).correlate(panels).lateral()
+    watched_cte = (
+        select(WatchEvent.media_id)
+        .where(WatchEvent.user_id == user_id, WatchEvent.completed.is_(True))
+        .distinct()
+        .cte('home_watched')
+    )
+    imported_col = Media.tmdb_data['tracking_import_released'].as_boolean()
+    episode = (
+        select(
+            Media.id,
+            Media.tmdb_id,
+            Media.tvdb_id,
+            Media.season_number,
+            Media.episode_number,
+            Media.release_date,
+            imported_col.label('imported'),
+            (watched_cte.c.media_id.is_not(None)).label('watched'),
+        )
+        .select_from(Media)
+        .outerjoin(watched_cte, watched_cte.c.media_id == Media.id)
+        .where(
+            Media.id == panels.c.episode_id,
+            Media.media_type == MediaType.episode,
+            Media.season_number > 0,
+            or_(Media.release_date.is_not(None), imported_col.is_(True)),
+        )
+        .correlate(panels)
+        .lateral()
+    )
     item = aliased(Media)
     favorite = select(MediaFavorite.media_id).where(MediaFavorite.user_id == user_id,
                                                    MediaFavorite.media_id == Media.id).exists()
