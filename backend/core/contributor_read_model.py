@@ -167,6 +167,21 @@ def _person_inputs_query(kind: str, meta_only: bool):
 
 async def studio_inputs(db, entity_id, native, viewer, *, refresh):
     """Co-load prepared public company details and canonical credit facts."""
+    if viewer is None and not refresh and enabled():
+        from core import local_search_ram
+
+        cache_key = local_search_ram.make_key(db, 'public_studio_inputs', int(entity_id or 0), int(native or 0))
+        if cache_key is not None:
+            res = await local_search_ram.get_or_build(
+                cache_key,
+                lambda: _studio_inputs_uncached(db, entity_id, native, None, refresh=False),
+                is_empty_fn=lambda _: False,
+            )
+            return res[0], res[1], res[2]
+    return await _studio_inputs_uncached(db, entity_id, native, viewer, refresh=refresh)
+
+
+async def _studio_inputs_uncached(db, entity_id, native, viewer, *, refresh):
     contributor_ids = studio_entity_ids(native, entity_id)
     if not enabled():
         return await local_credit_facts(db, contributor_ids, studio=True), None, False
@@ -316,6 +331,21 @@ async def credit_facts(db, contributor_ids, *, studio, key, revisions):
 
 async def person_inputs(db, entity_id, native, kind, viewer, *, refresh):
     """Read the selected public Screen sections and current canonical inputs together."""
+    if viewer is None and not refresh and enabled():
+        from core import local_search_ram
+
+        cache_key = local_search_ram.make_key(db, 'public_person_inputs', int(entity_id or 0), int(native or 0), kind)
+        if cache_key is not None:
+            res = await local_search_ram.get_or_build(
+                cache_key,
+                lambda: _person_inputs_uncached(db, entity_id, native, kind, None, refresh=False),
+                is_empty_fn=lambda _: False,
+            )
+            return res[0], res[1], res[2]
+    return await _person_inputs_uncached(db, entity_id, native, kind, viewer, refresh=refresh)
+
+
+async def _person_inputs_uncached(db, entity_id, native, kind, viewer, *, refresh):
     ev_key, _ = evidence.evidence_key('person', native, {}, True)
     fields = {'actor': ('cast',), 'staff': ('crew',), 'person': ('cast', 'crew')}[kind]
     roles = ('actor', 'staff') if kind == 'person' else (kind,)

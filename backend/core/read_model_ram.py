@@ -142,7 +142,10 @@ def _evict_derived_search_caches(
     scope: str | None = None,
     *,
     title_ids: set[int] | None = None,
+    game_ids: set[int] | None = None,
     clear_games: bool = False,
+    clear_people: bool = False,
+    clear_studios: bool = False,
     clear_all_derived: bool = False,
 ) -> None:
     try:
@@ -153,7 +156,13 @@ def _evict_derived_search_caches(
         local_search_ram.invalidate_matching(
             lambda key: len(key) >= 2
             and (scope is None or key[0] == scope)
-            and key[1] in ("public_title_detail", "game_browse_projected")
+            and key[1] in (
+                "public_title_detail",
+                "public_game_detail",
+                "public_person_inputs",
+                "public_studio_inputs",
+                "game_browse_projected",
+            )
         )
         return
     if title_ids:
@@ -163,11 +172,30 @@ def _evict_derived_search_caches(
             and key[1] == "public_title_detail"
             and key[2] in title_ids
         )
+    if game_ids:
+        local_search_ram.invalidate_matching(
+            lambda key: len(key) >= 3
+            and (scope is None or key[0] == scope)
+            and key[1] == "public_game_detail"
+            and key[2] in game_ids
+        )
     if clear_games:
         local_search_ram.invalidate_matching(
             lambda key: len(key) >= 2
             and (scope is None or key[0] == scope)
-            and key[1] == "game_browse_projected"
+            and key[1] in ("game_browse_projected", "public_game_detail")
+        )
+    if clear_people:
+        local_search_ram.invalidate_matching(
+            lambda key: len(key) >= 2
+            and (scope is None or key[0] == scope)
+            and key[1] == "public_person_inputs"
+        )
+    if clear_studios:
+        local_search_ram.invalidate_matching(
+            lambda key: len(key) >= 2
+            and (scope is None or key[0] == scope)
+            and key[1] == "public_studio_inputs"
         )
 
 
@@ -207,7 +235,10 @@ def apply_invalidation_payload(scope: str, payload: str | None) -> int:
         return count
     removed = 0
     title_ids: set[int] = set()
+    game_ids: set[int] = set()
     clear_games = False
+    clear_people = False
+    clear_studios = False
     for line in payload.splitlines():
         parts = line.split("|")
         if line.startswith(("grant|", "user|")):
@@ -220,13 +251,28 @@ def apply_invalidation_payload(scope: str, payload: str | None) -> int:
         ns, ident, variant, ver = parts[0], parts[1], parts[2], int(parts[3])
         if ns in ("movie_detail", "series_detail", "screen_related", "series_release", "series_season") and ident.isdigit():
             title_ids.add(int(ident))
-        elif ns in ("game_browse_feed", "game_detail"):
+        elif ns in ("game_detail", "game_related") and ident.isdigit():
+            game_ids.add(int(ident))
+            if ns == "game_detail":
+                clear_games = True
+        elif ns == "game_browse_feed":
             clear_games = True
+        elif ns == "screen_contributor":
+            clear_people = True
+        elif ns == "screen_studio":
+            clear_studios = True
         if _doc_cache.delete(_doc_key(scope, ns, ident, variant, ver)):
             removed += 1
         _listener_stats["push_invalidations"] += 1
-    if title_ids or clear_games:
-        _evict_derived_search_caches(scope, title_ids=title_ids or None, clear_games=clear_games)
+    if title_ids or game_ids or clear_games or clear_people or clear_studios:
+        _evict_derived_search_caches(
+            scope,
+            title_ids=title_ids or None,
+            game_ids=game_ids or None,
+            clear_games=clear_games,
+            clear_people=clear_people,
+            clear_studios=clear_studios,
+        )
     return removed
 
 

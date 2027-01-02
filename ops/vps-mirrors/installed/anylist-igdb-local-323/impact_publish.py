@@ -228,6 +228,216 @@ def is_definitely_unchanged(gid, snap, ent_attrs, ent_image_url, ent_sources, en
     return True
 
 
+async def apply_chunk(factory, c, chunk_items, *, allow_relation_fanout=True):
+    """Group-commit micro-batch (up to 32 games/tx) for normal scalar/cover/release updates.
+
+    Any item needing complex relationship/exclusion/review handling is returned in
+    ``fallback`` for isolated single-game ``apply_one`` execution so edge-case
+    semantics and rollback isolation remain 100% identical.
+    """
+    if not chunk_items:
+        return [], set(), []
+    natives = [str(gid) for gid, _, _ in chunk_items]
+    outcomes = []
+    affected_all = set()
+    fallback = []
+    now_ts = int(time.time())
+    try:
+        async with factory() as db, db.begin():
+            await db.execute(text("SET LOCAL lock_timeout='900ms'"))
+            await db.execute(text("SET LOCAL statement_timeout='10s'"))
+            await catalogue.write_lock(db)
+
+            ident_rows = (await db.execute(
+                select(I.external_id, I.entity_id).where(I.namespace == 'igdb.game', I.external_id.in_(natives))
+            )).all()
+            ident_map = {}
+            for ext_id, eid in ident_rows:
+                ident_map[ext_id] = None if ext_id in ident_map else eid
+
+            eids = sorted({eid for eid in ident_map.values() if eid is not None})
+            entities = {
+                e.id: e for e in (await db.scalars(
+                    select(E).where(E.id.in_(eids)).order_by(E.id).with_for_update()
+                ))
+            } if eids else {}
+
+            snaps_rows = list(await db.scalars(
+                select(S).where(
+                    S.provider == 'igdb',
+                    S.kind.in_(('game', IMPACT_KIND)),
+                    S.external_id.in_(natives),
+                ).order_by(S.id).with_for_update()
+            ))
+            live_map = {}
+            receipt_map = {}
+            for s in snaps_rows:
+                if s.kind == 'game':
+                    live_map[s.external_id] = s
+                else:
+                    receipt_map[s.external_id] = s
+
+            rels_by_src = {}
+            if eids:
+                for rel in await db.scalars(
+                    select(R).where(
+                        R.source_id.in_(eids), R.provider == 'igdb', R.relation.in_(CHILD_CLASSES)
+                    ).order_by(R.id).with_for_update()
+                ):
+                    rels_by_src.setdefault(rel.source_id, []).append(rel)
+
+            for gid, epoch, snap in chunk_items:
+                if snapshot_local(c, gid) != snap:
+                    outcomes.append((gid, snap[1], snap[2], 'superseded'))
+                    continue
+                kind, obs_epoch, rev, info = snap
+                native = str(gid)
+                eid = ident_map.get(native, False)
+                if eid is False:
+                    outcomes.append((gid, obs_epoch, rev, 'not_in_catalogue'))
+                    continue
+                if eid is None:
+                    fallback.append((gid, epoch, snap))
+                    continue
+                entity = entities.get(eid)
+                if not entity or entity.kind != 'game':
+                    outcomes.append((gid, obs_epoch, rev, 'not_in_catalogue'))
+                    continue
+                if str((entity.attributes or {}).get('igdb_id') or native) != native:
+                    fallback.append((gid, epoch, snap))
+                    continue
+                live = live_map.get(native)
+                if live and (live.lease_token or (live.entity_id and live.entity_id != entity.id)):
+                    outcomes.append((gid, obs_epoch, rev, 'active_foreground'))
+                    continue
+                live_fetched = live.fetched_at.replace(tzinfo=timezone.utc).timestamp() if live and live.fetched_at else 0
+                receipt = receipt_map.get(native)
+                if receipt and receipt.entity_id != entity.id:
+                    outcomes.append((gid, obs_epoch, rev, 'identity_review'))
+                    continue
+
+                prev_cov = dict((receipt.coverage or {}) if receipt else {})
+                prev_clocks = dict(prev_cov.get('webhook_fields') or {})
+                protected = set(entity.protected_fields or [])
+                sources = dict(entity.field_sources or {})
+                active_rels = rels_by_src.get(entity.id, [])
+                changed = False
+
+                if kind == 'cover_only':
+                    url, cstamp = info['cover_url'], info['cover_stamp']
+                    if (url and cstamp > max(prev_cov.get('cover_stamp', 0), live_fetched)
+                            and 'image_url' not in protected and sources.get('image_url') in ('igdb', None)
+                            and entity.image_url != url):
+                        catalogue.merge_fields(entity, {'image_url': url}, 'igdb')
+                        prev_cov['cover_stamp'] = cstamp
+                        changed = True
+                        affected_all.add(entity.id)
+                else:
+                    d = info['data']
+                    clocks = info['clocks']
+                    game_cls = igdb_game_class(d)
+                    attrs_check = {
+                        'game_class': game_cls,
+                        'platforms': [{'id': i} for i in d.get('platforms') or []],
+                        'themes': d.get('themes') or [],
+                    }
+                    is_excluded = bool(info['scope'] == 'excluded' or erotic_game(d) or (d.get('platforms') and mobile_only(attrs_check)))
+                    nonplayable_child = bool(game_cls in CHILD_CLASSES and not playable_child(attrs_check, d.get('name', '')))
+                    effective_cls = (entity.attributes or {}).get('game_class') or game_cls
+                    needs_rel_work = bool(
+                        (effective_cls in CHILD_CLASSES and d.get('parent_game')
+                         and min(int(clocks.get('parent_game', info['stamp'])), now_ts) > max(prev_clocks.get('parent_game', 0), live_fetched))
+                        or (effective_cls not in CHILD_CLASSES and active_rels)
+                        or (isinstance(d.get('similar_games'), list)
+                            and min(int(clocks.get('similar_games', 0)), now_ts) > max(prev_clocks.get('similar_games', 0), live_fetched))
+                        or (isinstance(d.get('collections'), list)
+                            and min(int(clocks.get('collections', 0)), now_ts) > max(prev_clocks.get('collections', 0), live_fetched))
+                    )
+                    if info['blocked'] or is_excluded or nonplayable_child or info['blocking'] or needs_rel_work:
+                        fallback.append((gid, epoch, snap))
+                        continue
+
+                    values = {'attributes': {}}
+                    for key, dest in SCALARS.items():
+                        if key not in d:
+                            continue
+                        stamp = min(int(clocks.get(key, 0)), now_ts)
+                        if stamp <= max(prev_clocks.get(key, 0), live_fetched):
+                            continue
+                        if dest in protected or sources.get(dest) not in ('igdb', None):
+                            continue
+                        val = d[key]
+                        if key in ('name', 'summary', 'slug') and (not isinstance(val, str) or not val.strip()):
+                            continue
+                        attr = dest.startswith('attributes.')
+                        col = dest.split('.')[-1]
+                        prev_val = (entity.attributes or {}).get(col) if attr else getattr(entity, col)
+                        if prev_val != val:
+                            if key == 'name' and isinstance(prev_val, str) and prev_val.strip():
+                                existing_former = list((entity.attributes or {}).get('former_names') or [])
+                                merged_former = list(dict.fromkeys([*existing_former, prev_val.strip(), *info['former']]))
+                                merged_former = [n for n in merged_former if n.casefold() != val.strip().casefold()][:20]
+                                values['attributes']['former_names'] = merged_former
+                            if attr:
+                                values['attributes'][col] = val
+                            else:
+                                values[col] = val
+                        prev_clocks[key] = stamp
+                    if info['former'] and 'former_names' not in values['attributes']:
+                        curr_title = (values.get('name') or entity.name or '').strip().casefold()
+                        existing_former = list((entity.attributes or {}).get('former_names') or [])
+                        merged_former = list(dict.fromkeys([*existing_former, *info['former']]))
+                        merged_former = [n for n in merged_former if n.casefold() != curr_title][:20]
+                        if merged_former != existing_former:
+                            values['attributes']['former_names'] = merged_former
+                    if 'first_release_date' in d:
+                        rd_stamp = min(int(clocks.get('first_release_date', 0)), now_ts)
+                        if rd_stamp > max(prev_clocks.get('first_release_date', 0), live_fetched):
+                            values['attributes'].update(release_patch(entity.attributes or {}, sources, protected, d['first_release_date']))
+                            prev_clocks['first_release_date'] = rd_stamp
+                    if info['cover_url']:
+                        cstamp = min(int(info['cover_stamp']), now_ts)
+                        if (cstamp > max(prev_cov.get('cover_stamp', 0), live_fetched)
+                                and 'image_url' not in protected and sources.get('image_url') in ('igdb', None)):
+                            if entity.image_url != info['cover_url']:
+                                values['image_url'] = info['cover_url']
+                            prev_cov['cover_stamp'] = cstamp
+                    if game_cls != 'unknown' and 'game_type' in d:
+                        gt_stamp = min(int(clocks.get('game_type', 0)), now_ts)
+                        if (gt_stamp > max(prev_clocks.get('game_type', 0), live_fetched)
+                                and 'attributes.game_class' not in protected
+                                and sources.get('attributes.game_class') in ('igdb', None)):
+                            if (entity.attributes or {}).get('game_class') != game_cls:
+                                values['attributes']['game_class'] = game_cls
+                            prev_clocks['game_type'] = gt_stamp
+                    if values['attributes'] or len(values) > 1:
+                        if not values['attributes']:
+                            values.pop('attributes')
+                        catalogue.merge_fields(entity, values, 'igdb')
+                        changed = True
+                        affected_all.add(entity.id)
+                        for rel in active_rels:
+                            if (rel.attributes or {}).get('source_active') is not False:
+                                affected_all.add(rel.target_id)
+
+                prev_cov['webhook_fields'] = prev_clocks
+                if receipt is None:
+                    receipt = S(provider='igdb', kind=IMPACT_KIND, external_id=native, entity_id=entity.id,
+                                payload={'epoch': obs_epoch, 'revision': rev}, coverage=prev_cov)
+                    db.add(receipt)
+                    receipt_map[native] = receipt
+                else:
+                    receipt.payload = {'epoch': obs_epoch, 'revision': rev}
+                    receipt.coverage = prev_cov
+                outcomes.append((gid, obs_epoch, rev, 'updated' if changed else 'unchanged'))
+
+            await db.flush()
+        return outcomes, affected_all, fallback
+    except (DBAPIError, Superseded, catalogue.IdentityConflict):
+        # Isolate any lock/timeout/conflict by falling back to per-game apply_one.
+        return [], set(), list(chunk_items)
+
+
 async def apply_one(factory,c,gid,snap,write,*,allow_relation_fanout=True):
     kind,epoch,rev,info=snap
     native=str(gid)
@@ -659,6 +869,7 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
     allow_relation_fanout = headroom_gate.allows('relation_fanout')
     now_ts = int(time.time())
 
+    to_apply = []
     for index,(gid,epoch,snap) in enumerate(candidates):
         if time.monotonic() >= deadline:
             stats['budget_exhausted']+=1
@@ -698,7 +909,46 @@ async def process_batch(factory,eng,c,limit=512,pg_limit=64,write=True,doc_budge
                             settled.append((gid,obs_epoch,rev))
                             cleared_holds.append((gid,obs_epoch))
                             continue
+        to_apply.append((gid, epoch, snap))
 
+    # Phase 3: Group-commit micro-batches (32 games/tx) for fast write path, with
+    # isolated single-game fallback for complex/conflicting rows.
+    single_items = []
+    if write and not review and to_apply:
+        chunk_size = 32
+        for pos in range(0, len(to_apply), chunk_size):
+            if time.monotonic() >= deadline:
+                stats['budget_exhausted']+=1
+                stats['deferred']+=len(to_apply)-pos
+                break
+            chunk = to_apply[pos:pos + chunk_size]
+            chunk_outcomes, chunk_affected, chunk_fallback = await apply_chunk(
+                factory, c, chunk, allow_relation_fanout=allow_relation_fanout
+            )
+            affected_all.update(chunk_affected)
+            for gid, obs_epoch, rev, outcome in chunk_outcomes:
+                stats[outcome]+=1
+                if outcome in ('updated','unchanged','not_in_catalogue','version_alias'):
+                    settled.append((gid,obs_epoch,rev))
+                    cleared_holds.append((gid,obs_epoch))
+                elif outcome in ('identity_review','parent_review'):
+                    settled.append((gid,obs_epoch,rev))
+                    held.append((gid,obs_epoch,outcome))
+            single_items.extend(chunk_fallback)
+            mode = headroom_gate.snapshot().mode
+            if mode.value == 'constrained':
+                await asyncio.sleep(.05)
+            elif mode.value == 'moderate':
+                await asyncio.sleep(.01)
+    else:
+        single_items = to_apply
+
+    for index,(gid,epoch,snap) in enumerate(single_items):
+        if time.monotonic() >= deadline:
+            stats['budget_exhausted']+=1
+            stats['deferred']+=len(single_items)-index
+            break
+        kind,obs_epoch,rev,_=snap
         pg_checked+=1
         try:
             outcome,affected,_=await apply_one(factory,c,gid,snap,write,allow_relation_fanout=allow_relation_fanout)

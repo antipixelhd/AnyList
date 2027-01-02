@@ -194,6 +194,24 @@ def store_info(work, identities, store, include_requirements):
 
 
 async def read(db, work_id, viewer=None, *, include_requirements=False, country=None):
+    if viewer is None:
+        from core import local_search_ram
+        from core.tracking_access import catalog_access
+
+        await catalog_access(db, None)
+        cache_key = local_search_ram.make_key(
+            db, 'public_game_detail', int(work_id), bool(include_requirements), (country or '').upper(),
+        )
+        if cache_key is not None:
+            return await local_search_ram.get_or_build(
+                cache_key,
+                lambda: _read_uncached(db, work_id, None, include_requirements=include_requirements, country=country),
+                is_empty_fn=lambda _: False,
+            )
+    return await _read_uncached(db, work_id, viewer, include_requirements=include_requirements, country=country)
+
+
+async def _read_uncached(db, work_id, viewer=None, *, include_requirements=False, country=None):
     can_prepare = not db.in_transaction()
     work, payload, doc_stale, identities, children, show_anime = await _inputs(db, work_id, viewer)
     if work is None and (canonical := await alias_target(db, work_id)):
@@ -225,8 +243,11 @@ async def read(db, work_id, viewer=None, *, include_requirements=False, country=
     did_prepare = False
     if payload is None:
         if can_prepare:
+            work_pk = work.id
             await db.rollback()
             await db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+            work = await db.get(CatalogueEntity, work_pk)
+            require_public_game(work)
             did_prepare = True
         payload = await _facts(db, work, prepare=can_prepare)
     elif doc_stale:
