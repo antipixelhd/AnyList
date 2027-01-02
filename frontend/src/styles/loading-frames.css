@@ -39,6 +39,11 @@ button:has(> .artwork-skeleton-pulse){position:relative}
 .detail-loading-frame[data-loading-error] .loading-announcement{position:static;width:auto;height:auto;overflow:visible;clip-path:none;white-space:normal}
 .loading-detail-feedback a{color:var(--blue);font-size:1.3rem}
 .profile-loading-frame:has([data-pending-list-shell]){min-height:100dvh}
+.profile-loading-frame:is(.profile-loading-overview,.profile-loading-poster-page,.profile-loading-social){contain:layout style}
+@media(prefers-reduced-motion:no-preference){
+  .profile-loading-frame:is(.profile-loading-overview,.profile-loading-poster-page,.profile-loading-social){animation:profile-skeleton-in 140ms cubic-bezier(0,0,.2,1) both}
+}
+@keyframes profile-skeleton-in{from{opacity:0}to{opacity:1}}
 .profile-summary-loading{min-height:45vh;padding-block:1.5rem}
 .profile-summary-loading[data-list-loading]{min-height:100dvh}
 .profile-summary-loading .pending-group-title{width:8rem;height:1.25rem;margin-bottom:1rem}

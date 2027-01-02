@@ -42,7 +42,6 @@
     .loading-facts > span
   ),
   .profile-loading-frame :is(.entry-cover.loading-surface,.pending-entry-title,.pending-group-title),
-  .profile-loading-frame:is(.profile-loading-overview,.profile-loading-poster-page,.profile-loading-social) .loading-surface,
   [data-work-credit][data-character-pending]::after,
   .steam-card-achievements[data-loading]::before {
     background-image:linear-gradient(100deg,var(--skeleton-base,var(--field)) 20%,var(--skeleton-highlight,var(--panel)) 45%,var(--skeleton-base,var(--field)) 70%);
@@ -50,6 +49,28 @@
     background-repeat:repeat-x;
     animation:skeleton-shimmer var(--skeleton-duration,1.8s) linear var(--skeleton-delay,0s) infinite;
   }
+
+  /* GPU-composited sheen for profile summary skeletons so main-thread HTML parsing
+     and panel preparation never stutter the shimmer. */
+  .profile-loading-frame:is(.profile-loading-overview,.profile-loading-poster-page,.profile-loading-social) .loading-surface {
+    position:relative;
+    overflow:hidden;
+    contain:paint;
+  }
+  .profile-loading-frame:is(.profile-loading-overview,.profile-loading-poster-page,.profile-loading-social) .loading-surface::after {
+    content:'';
+    position:absolute;
+    inset:0;
+    background:linear-gradient(100deg,transparent 20%,var(--skeleton-highlight,color-mix(in srgb,var(--text) 12%,transparent)) 50%,transparent 80%);
+    transform:translate3d(-100%,0,0);
+    will-change:transform;
+    animation:skeleton-sheen 1.5s linear var(--skeleton-delay,0s) infinite;
+  }
+}
+
+@keyframes skeleton-sheen {
+  from { transform:translate3d(-100%,0,0); }
+  to { transform:translate3d(100%,0,0); }
 }
 
 @keyframes skeleton-shimmer {
