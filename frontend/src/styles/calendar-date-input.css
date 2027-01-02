@@ -43,7 +43,13 @@
   width:4px; height:4px; border-radius:50%; background:#4cc38a;
 }
 :is(.calendar-popover,.calendar-inline) .air-datepicker-cell[data-calendar-release-day="future"]::after { background:#ef6461; }
-:is(.calendar-popover,.calendar-inline) .air-datepicker-cell.-selected-[data-calendar-release-day]::after { background:#fff; }
+:is(.calendar-popover,.calendar-inline) .air-datepicker-cell.-selected-[data-calendar-release-day]::after {
+  box-shadow:0 0 0 1px rgb(11 22 34 / 35%);
+}
+:is(.calendar-popover,.calendar-inline) .air-datepicker-cell.-current-.-selected-:not([data-calendar-release-day])::after {
+  content:''; position:absolute; bottom:4px; left:50%; transform:translateX(-50%);
+  width:4px; height:4px; border-radius:50%; background:#fff;
+}
 
 .calendar-footer {
   display:flex; align-items:center; justify-content:space-between; gap:8px;

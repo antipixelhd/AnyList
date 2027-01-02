@@ -77,6 +77,7 @@ document.addEventListener('astro:page-load', () => {
   const error = document.querySelector<HTMLElement>('#quick-rating-error')!;
   const topRow = document.querySelector<HTMLElement>('#quick-rating-top')!;
   const completion = document.querySelector<HTMLElement>('#quick-rating-completion')!;
+  const completionRow = completion.querySelector<HTMLElement>('.quick-rating-completion-row')!;
   const dateReadout = document.querySelector<HTMLElement>('#quick-rating-date-readout')!;
   const dateSwitch = completion.querySelector<HTMLElement>('.quick-rating-date-switch')!;
   const dateThumb = document.querySelector<HTMLElement>('#quick-rating-date-thumb')!;
@@ -204,7 +205,6 @@ document.addEventListener('astro:page-load', () => {
       customIso = iso;
       setDateMode('custom');
     }
-    setCalendarOpen(false);
   };
 
   const setupCompletion = (detail: QuickRateDetail) => {
@@ -418,15 +418,22 @@ document.addEventListener('astro:page-load', () => {
   remove.addEventListener('click', () => save(null));
   override.addEventListener('click', () => { if (pendingScore != null) save(pendingScore, true); });
 
-  releaseTab.addEventListener('click', () => {
+  releaseTab.addEventListener('click', event => {
+    event.stopPropagation();
     setDateMode('release');
-    if (calendarOpen) setCalendarOpen(false);
+    if (calendarOpen) sharedCalendar?.setValue(selectedCompletionDate());
   });
-  todayTab.addEventListener('click', () => {
+  todayTab.addEventListener('click', event => {
+    event.stopPropagation();
     setDateMode('today');
-    if (calendarOpen) setCalendarOpen(false);
+    if (calendarOpen) sharedCalendar?.setValue(selectedCompletionDate());
   });
-  customTab.addEventListener('click', () => {
+  customTab.addEventListener('click', event => {
+    event.stopPropagation();
+    setCalendarOpen(!calendarOpen);
+  });
+  completionRow.addEventListener('click', event => {
+    if ((event.target as Element).closest('#quick-rating-release-tab, #quick-rating-today-tab, #quick-rating-custom-tab')) return;
     setCalendarOpen(!calendarOpen);
   });
   dateSwitch.addEventListener('keydown', event => {

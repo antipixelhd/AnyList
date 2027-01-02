@@ -69,11 +69,9 @@ export function createSharedCalendar(container: HTMLElement, options: SharedCale
   container.replaceChildren(header, host, footer);
 
   const releaseBtn = footer.querySelector<HTMLButtonElement>('[data-calendar-release]')!;
-  const releaseDot = footer.querySelector<HTMLElement>('[data-release-dot]')!;
   const releaseArrow = footer.querySelector<HTMLElement>('[data-release-arrow]')!;
   const releaseText = footer.querySelector<HTMLElement>('[data-release-text]')!;
   const todayBtn = footer.querySelector<HTMLButtonElement>('[data-calendar-today]')!;
-  const todayDot = footer.querySelector<HTMLElement>('[data-today-dot]')!;
   const todayArrowLeft = footer.querySelector<HTMLElement>('[data-today-arrow-left]')!;
   const todayArrowRight = footer.querySelector<HTMLElement>('[data-today-arrow-right]')!;
 
@@ -90,7 +88,6 @@ export function createSharedCalendar(container: HTMLElement, options: SharedCale
     const todayParts = isoYearMonth(todayIso);
     const todayK = monthKey(todayParts.year, todayParts.month);
     const todayInView = picker.currentView === 'days' && viewK === todayK;
-    todayDot.hidden = !todayInView;
     todayArrowLeft.hidden = todayInView || todayK > viewK;
     todayArrowRight.hidden = todayInView || todayK < viewK;
     todayBtn.dataset.inView = String(todayInView);
@@ -104,7 +101,6 @@ export function createSharedCalendar(container: HTMLElement, options: SharedCale
       releaseBtn.dataset.releaseState = isFuture ? 'future' : 'past';
       releaseBtn.dataset.inView = String(relInView);
       releaseText.textContent = formatDate(releaseIso);
-      releaseDot.hidden = !relInView;
       releaseArrow.hidden = relInView;
     } else {
       releaseBtn.hidden = true;

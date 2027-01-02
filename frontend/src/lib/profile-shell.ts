@@ -4,7 +4,6 @@ import {isProfileList,isProfileSummary,profilePanelKey,profileRefreshAge,setPane
 import {bindPredictionIntent,predictionAllowed,predictionManifest} from './predictive-loading';
 import {profileLoadingFrame} from './profile-loading';
 import {LOADING_REVEAL_WAIT_MS,settleProfileTab,cancelLoadingReveals} from './loading-reveal';
-import {trackBrowseSkeleton} from './browse-loading';
 import {startVisibleRefresh} from './visible-refresh';
 import {editorStore} from './editor-store';
 import {returnViews,returnViewIdentity,returnViewKey,type CaptureReturnView} from './return-view-cache';
@@ -327,22 +326,19 @@ function setup(){
         document.dispatchEvent(new Event('anylist:route-progress-start'));
       }
     };
-    let finishLoading: (()=>Promise<void>)|undefined;
+    let cancelLoading: (()=>void)|undefined;
     if(!warm){
       if(shown!==source)show(source);
       const controller=new AbortController();
       const loadingSignal=AbortSignal.any([signal,controller.signal]);
-      let skeleton:ReturnType<typeof trackBrowseSkeleton>|undefined;
       const timer=setTimeout(()=>{
         if(!isCurrent())return;
         showLoading();
-        if(loading)skeleton=trackBrowseSkeleton(loading);
       },LOADING_REVEAL_WAIT_MS);
       document.addEventListener('anylist:profile-tab-changed',()=>controller.abort(),{once:true,signal:loadingSignal});
-      loadingSignal.addEventListener('abort',()=>{clearTimeout(timer);skeleton?.stop();},{once:true});
-      finishLoading=async()=>{
+      loadingSignal.addEventListener('abort',()=>{clearTimeout(timer);},{once:true});
+      cancelLoading=()=>{
         clearTimeout(timer);
-        await skeleton?.settle(loadingSignal);
         controller.abort();
       };
     }
@@ -357,7 +353,7 @@ function setup(){
           return activate(await read(key,url));
         }
       }
-      if(finishLoading)await finishLoading();
+      cancelLoading?.();
       if(!isCurrent())return;
       // A speculative read may have completed before an oversized panel was selected.
       panels.set(key,panel);
@@ -389,7 +385,7 @@ function setup(){
         location.assign(url);
         return;
       }
-      if(finishLoading)await finishLoading();
+      cancelLoading?.();
       if(!isCurrent())return;
       stopProgress();setPanelWaiting(source,false);nav.removeAttribute('aria-busy');update();
       const error=document.createElement('div');error.dataset.profileSwitchError='';error.className='page-width error-message';error.setAttribute('role','alert');
