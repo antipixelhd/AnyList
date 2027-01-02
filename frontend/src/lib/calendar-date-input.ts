@@ -56,8 +56,8 @@ export function createSharedCalendar(container: HTMLElement, options: SharedCale
   footer.innerHTML =
     '<button type="button" class="calendar-footer-action calendar-footer-release" data-calendar-release hidden>' +
       '<span class="calendar-indicator-dot" data-release-dot aria-hidden="true"></span>' +
-      '<span class="calendar-indicator-arrow" data-release-arrow aria-hidden="true" hidden></span>' +
       '<span class="calendar-footer-label">Release · <strong data-release-text></strong></span>' +
+      '<span class="calendar-indicator-arrow" data-release-arrow aria-hidden="true" hidden>→</span>' +
     '</button>' +
     '<button type="button" class="calendar-footer-action calendar-footer-today" data-calendar-today>' +
       '<span class="calendar-indicator-arrow" data-today-arrow-left aria-hidden="true" hidden>←</span>' +
@@ -106,7 +106,6 @@ export function createSharedCalendar(container: HTMLElement, options: SharedCale
       releaseText.textContent = formatDate(releaseIso);
       releaseDot.hidden = !relInView;
       releaseArrow.hidden = relInView;
-      if (!relInView) releaseArrow.textContent = relK < viewK ? '←' : '→';
     } else {
       releaseBtn.hidden = true;
     }

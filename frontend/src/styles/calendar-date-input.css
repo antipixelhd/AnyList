@@ -67,8 +67,6 @@
 .calendar-indicator-dot[hidden],.calendar-indicator-arrow[hidden] { display:none; }
 .calendar-footer-release[data-release-state="past"] .calendar-indicator-dot { background:#4cc38a; }
 .calendar-footer-release[data-release-state="future"] .calendar-indicator-dot { background:#ef6461; }
-.calendar-footer-release[data-release-state="past"] .calendar-indicator-arrow { color:#4cc38a; }
-.calendar-footer-release[data-release-state="future"] .calendar-indicator-arrow { color:#ef6461; }
 .calendar-footer-today .calendar-indicator-dot { background:var(--blue); }
-.calendar-footer-today .calendar-indicator-arrow { color:var(--muted); transition:color 140ms ease; }
-.calendar-footer-today:is(:hover,:focus-visible) .calendar-indicator-arrow { color:var(--blue); }
+.calendar-footer-action .calendar-indicator-arrow { color:var(--muted); transition:color 140ms ease; }
+.calendar-footer-action:is(:hover,:focus-visible) .calendar-indicator-arrow { color:var(--blue); }
