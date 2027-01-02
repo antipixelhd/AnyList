@@ -31,23 +31,25 @@ class AdminPipelinesTests(unittest.IsolatedAsyncioTestCase):
         now = datetime(2026, 12, 27, 12, 0)
         db = SimpleNamespace(execute=AsyncMock(side_effect=[
             _Result([{"job_type": "pull_cycle", "status": "completed", "created_at": now, "updated_at": now, "error_message": None, "job_count": 2}]),
-            _Result([{"table_name": "catalogue_credits", "n_live_tup": 10000, "n_dead_tup": 2000, "last_autovacuum": now, "last_autoanalyze": now}]),
+            _Result([{"table_name": "catalogue_credits", "n_live_tup": 20000, "n_dead_tup": 10000, "last_autovacuum": now, "last_autoanalyze": now}]),
         ]))
         result = await build_pipeline_snapshot(db)
         self.assertEqual(result["schema_version"], 1)
         self.assertTrue(any(job["id"] == "database_maintenance" for job in result["jobs"]))
         self.assertEqual(result["summary"]["database_maintenance"]["status"], "degraded")
+        self.assertEqual(result["summary"]["degraded"], 0)
         self.assertLessEqual(len(result["jobs"]), 100)
 
     async def test_queue_churn_is_visible_but_only_material_backlogs_alert(self):
         for live, dead, expected in [
-            (0, 999, 'healthy'),
-            (9000, 1000, 'healthy'),
+            (0, 9999, 'healthy'),
+            (90000, 10000, 'healthy'),
             (2352912, 286480, 'healthy'),
-            (85001, 14999, 'healthy'),
-            (8500, 1500, 'degraded'),
-            (75001, 24999, 'degraded'),
-            (3000, 1000, 'critical'),
+            (25000, 10000, 'healthy'),
+            (23334, 10000, 'healthy'),
+            (23333, 10000, 'degraded'),
+            (10001, 10000, 'degraded'),
+            (10000, 10000, 'critical'),
         ]:
             with self.subTest(live=live, dead=dead):
                 db = SimpleNamespace(execute=AsyncMock(return_value=_Result([{

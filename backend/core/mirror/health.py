@@ -8,6 +8,8 @@ from sqlalchemy import text
 from core.mirror.contracts import STREAMS
 from core.mirror.feed import manifest
 
+LAG_DEGRADED_SECONDS = 600
+
 
 async def delivery_health(db):
     streams = os.getenv("MIRROR_STREAMS", "")
@@ -40,7 +42,7 @@ async def delivery_health(db):
                 if (not path.is_file() or age > 1800 or receipt["generation"] > meta["generation"]
                         or (receipt["generation"] == meta["generation"] and receipt["sha256"] != meta["sha256"])):
                     status = "critical"
-                elif status != "critical" and (age > 900 or receipt["generation"] != meta["generation"]):
+                elif status != "critical" and (age > 900 or (receipt["generation"] != meta["generation"] and age > LAG_DEGRADED_SECONDS)):
                     status = "degraded"
                 continue
             row = (await db.execute(text("""SELECT cursor, generation, checksum,
@@ -63,7 +65,12 @@ async def delivery_health(db):
                     or (row["generation"] == meta["generation"] and row["checksum"] != meta["sha256"])
                     or (lag and (row["idle"] or 0) > 1800)):
                 status = "critical"
-            elif status != "critical" and (lag or row["held"] or row["age"] > 900 or row["generation"] != meta["generation"]):
+            elif status != "critical" and (
+                row["held"]
+                or row["age"] > 900
+                or (lag and (row["idle"] or 0) > LAG_DEGRADED_SECONDS)
+                or (row["generation"] != meta["generation"] and row["age"] > LAG_DEGRADED_SECONDS)
+            ):
                 status = "degraded"
     except Exception as exc:
         status = "critical"
