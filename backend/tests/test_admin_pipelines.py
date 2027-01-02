@@ -40,7 +40,15 @@ class AdminPipelinesTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(result["jobs"]), 100)
 
     async def test_queue_churn_is_visible_but_only_material_backlogs_alert(self):
-        for live, dead, expected in [(0, 475, 'healthy'), (9000, 1000, 'degraded'), (3000, 1000, 'critical')]:
+        for live, dead, expected in [
+            (0, 999, 'healthy'),
+            (9000, 1000, 'healthy'),
+            (2352912, 286480, 'healthy'),
+            (85001, 14999, 'healthy'),
+            (8500, 1500, 'degraded'),
+            (75001, 24999, 'degraded'),
+            (3000, 1000, 'critical'),
+        ]:
             with self.subTest(live=live, dead=dead):
                 db = SimpleNamespace(execute=AsyncMock(return_value=_Result([{
                     'table_name': 'queue', 'n_live_tup': live, 'n_dead_tup': dead,
@@ -49,7 +57,7 @@ class AdminPipelinesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(job['status'], expected)
                 self.assertEqual(summary['status'], expected)
                 self.assertEqual(summary['tables'][0]['dead_tuples'], dead)
-                self.assertEqual(summary['tables'][0]['dead_ratio'], dead / (live + dead))
+                self.assertEqual(summary['tables'][0]['dead_ratio'], round(dead / (live + dead), 4))
 
     async def test_admin_endpoint_returns_no_store_pipeline_snapshot(self):
         response = Response()
