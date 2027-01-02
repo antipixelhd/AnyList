@@ -30,14 +30,14 @@ test('profile overview favorite posters fill 6x2 on desktop and scale down to 3 
   );
 });
 
-test('Favorites page cards expand the final row on desktop and mobile', () => {
+test('Favorites page cards keep consistent poster column widths when rows are partially filled', () => {
   assert.match(
     favoritesStyles,
-    /\.favorites-page \.favorites-grid\s*\{[^}]*grid-template-columns:repeat\(auto-fit,minmax\(108px,1fr\)\)/s,
+    /\.favorites-page \.favorites-grid\s*\{[^}]*grid-template-columns:repeat\(auto-fill,minmax\(108px,1fr\)\)/s,
   );
   assert.match(
     favoritesStyles,
-    /@media \(max-width:650px\)[\s\S]*grid-template-columns:repeat\(auto-fit,minmax\(84px,1fr\)/,
+    /@media \(max-width:650px\)[\s\S]*grid-template-columns:repeat\(auto-fill,minmax\(84px,1fr\)/,
   );
 });
 

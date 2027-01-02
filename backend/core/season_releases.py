@@ -421,15 +421,18 @@ async def _ensure_observations(
             ],
         ))
     keys = list(unique)
-    rows = (await db.execute(
-        select(TrackingSeasonReleaseObservation)
-        .where(tuple_(
-            TrackingSeasonReleaseObservation.user_id,
-            TrackingSeasonReleaseObservation.media_id,
-            TrackingSeasonReleaseObservation.season_number,
-        ).in_(keys))
-        .with_for_update()
-    )).scalars().all()
+    rows: list[TrackingSeasonReleaseObservation] = []
+    for offset in range(0, len(keys), 1000):
+        chunk = keys[offset:offset + 1000]
+        rows.extend((await db.execute(
+            select(TrackingSeasonReleaseObservation)
+            .where(tuple_(
+                TrackingSeasonReleaseObservation.user_id,
+                TrackingSeasonReleaseObservation.media_id,
+                TrackingSeasonReleaseObservation.season_number,
+            ).in_(chunk))
+            .with_for_update()
+        )).scalars().all())
     return {(row.user_id, row.media_id, row.season_number): row for row in rows}
 
 
@@ -565,9 +568,12 @@ async def refresh_season_release_notifications(db: AsyncSession, today: date | N
     pairs = {(entry.user_id, media.id) for entry, media, _ in rows}
     pair_keys = list(pairs)
     if pair_keys:
-        stored = (await db.execute(select(TrackingSeasonReleaseObservation).where(
-            tuple_(TrackingSeasonReleaseObservation.user_id, TrackingSeasonReleaseObservation.media_id).in_(pair_keys)
-        ))).scalars().all()
+        stored: list[TrackingSeasonReleaseObservation] = []
+        for offset in range(0, len(pair_keys), 1000):
+            chunk = pair_keys[offset:offset + 1000]
+            stored.extend((await db.execute(select(TrackingSeasonReleaseObservation).where(
+                tuple_(TrackingSeasonReleaseObservation.user_id, TrackingSeasonReleaseObservation.media_id).in_(chunk)
+            ))).scalars().all())
         for observation in stored:
             current_season = metadata_by_pair.get((observation.user_id, observation.media_id), (None, None, None, [], {}))[4].get(observation.season_number)
             if current_season:

@@ -5,13 +5,69 @@
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
-  "links": [],
+  "links": [
+    {
+      "icon": "bolt",
+      "includeVars": true,
+      "keepTime": false,
+      "targetBlank": false,
+      "title": "Reset Window (Now)",
+      "tooltip": "Reset range counters (5xx, Security, Locations) from now",
+      "type": "link",
+      "url": "/d/anylist-operations?from=now-1m&to=now"
+    },
+    {
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": false,
+      "targetBlank": false,
+      "title": "15m",
+      "type": "link",
+      "url": "/d/anylist-operations?from=now-15m&to=now"
+    },
+    {
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": false,
+      "targetBlank": false,
+      "title": "1h",
+      "type": "link",
+      "url": "/d/anylist-operations?from=now-1h&to=now"
+    },
+    {
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": false,
+      "targetBlank": false,
+      "title": "6h",
+      "type": "link",
+      "url": "/d/anylist-operations?from=now-6h&to=now"
+    },
+    {
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": false,
+      "targetBlank": false,
+      "title": "24h",
+      "type": "link",
+      "url": "/d/anylist-operations?from=now-24h&to=now"
+    },
+    {
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": false,
+      "targetBlank": false,
+      "title": "7d",
+      "type": "link",
+      "url": "/d/anylist-operations?from=now-7d&to=now"
+    }
+  ],
   "panels": [
     {
       "collapsed": false,
       "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0},
       "id": 100,
-      "title": "Overview & Users",
+      "title": "Overview",
       "type": "row"
     },
     {
@@ -48,7 +104,7 @@
     {
       "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
       "fieldConfig": {
-        "defaults": {"color": {"mode": "fixed", "fixedColor": "light-blue"}, "unit": "short"},
+        "defaults": {"color": {"mode": "fixed", "fixedColor": "light-blue"}, "decimals": 0, "unit": "short"},
         "overrides": []
       },
       "gridPos": {"h": 4, "w": 4, "x": 8, "y": 1},
@@ -61,13 +117,13 @@
     {
       "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
       "fieldConfig": {
-        "defaults": {"color": {"mode": "fixed", "fixedColor": "green"}, "unit": "short"},
+        "defaults": {"color": {"mode": "fixed", "fixedColor": "green"}, "decimals": 0, "unit": "short"},
         "overrides": []
       },
       "gridPos": {"h": 4, "w": 3, "x": 12, "y": 1},
       "id": 104,
       "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "center", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"expr": "max(anylist_users_new_24h{deployment_environment=~\"$environment\"})", "refId": "A"}],
+      "targets": [{"expr": "max(anylist_users_new_24h{deployment_environment=~\"$environment\"}) or vector(0)", "refId": "A"}],
       "title": "New Users (24h)",
       "type": "stat"
     },
@@ -80,7 +136,7 @@
       "gridPos": {"h": 4, "w": 3, "x": 15, "y": 1},
       "id": 105,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "center", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"expr": "sum(rate(anylist_http_requests_total{deployment_environment=~\"$environment\"}[5m]))", "refId": "A"}],
+      "targets": [{"expr": "sum(rate(anylist_http_requests_total{deployment_environment=~\"$environment\"}[5m])) or vector(0)", "refId": "A"}],
       "title": "Request Rate",
       "type": "stat"
     },
@@ -88,6 +144,7 @@
       "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
       "fieldConfig": {
         "defaults": {
+          "decimals": 2,
           "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 1}, {"color": "red", "value": 5}]},
           "unit": "percent"
         },
@@ -96,7 +153,7 @@
       "gridPos": {"h": 4, "w": 3, "x": 18, "y": 1},
       "id": 106,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "center", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"expr": "100 * sum(rate(anylist_http_requests_total{deployment_environment=~\"$environment\",status_class=\"5xx\"}[5m])) / clamp_min(sum(rate(anylist_http_requests_total{deployment_environment=~\"$environment\"}[5m])), 0.001)", "refId": "A"}],
+      "targets": [{"expr": "(100 * sum(rate(anylist_http_requests_total{deployment_environment=~\"$environment\",status_class=\"5xx\"}[5m])) / clamp_min(sum(rate(anylist_http_requests_total{deployment_environment=~\"$environment\"}[5m])), 0.001)) or vector(0)", "refId": "A"}],
       "title": "5xx Error Rate",
       "type": "stat"
     },
@@ -112,25 +169,45 @@
       "gridPos": {"h": 4, "w": 3, "x": 21, "y": 1},
       "id": 107,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "center", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"expr": "histogram_quantile(0.95, sum by (le) (rate(anylist_http_request_duration_ms_bucket{deployment_environment=~\"$environment\"}[5m])))", "refId": "A"}],
+      "targets": [{"expr": "histogram_quantile(0.95, sum by (le) (rate(anylist_http_request_duration_ms_bucket{deployment_environment=~\"$environment\"}[5m]))) or vector(0)", "refId": "A"}],
       "title": "p95 Latency",
       "type": "stat"
     },
     {
       "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
-      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
-      "gridPos": {"h": 5, "w": 24, "x": 0, "y": 5},
+      "fieldConfig": {"defaults": {"color": {"mode": "fixed", "fixedColor": "super-light-blue"}, "decimals": 0, "unit": "short"}, "overrides": []},
+      "gridPos": {"h": 3, "w": 8, "x": 0, "y": 5},
       "id": 108,
-      "options": {"displayMode": "lcd", "orientation": "horizontal", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "showUnfilled": true},
-      "targets": [{"expr": "max by (window) (anylist_users_active{deployment_environment=~\"$environment\"})", "legendFormat": "Active ({{window}})", "refId": "A"}],
-      "title": "Active Accounts (Aggregate, Zero PII)",
-      "type": "bargauge"
+      "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "center", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "max(anylist_users_active{deployment_environment=~\"$environment\",window=\"24h\"}) or vector(0)", "refId": "A"}],
+      "title": "Active Accounts (24h)",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "fixed", "fixedColor": "light-blue"}, "decimals": 0, "unit": "short"}, "overrides": []},
+      "gridPos": {"h": 3, "w": 8, "x": 8, "y": 5},
+      "id": 109,
+      "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "center", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "max(anylist_users_active{deployment_environment=~\"$environment\",window=\"7d\"}) or vector(0)", "refId": "A"}],
+      "title": "Active Accounts (7d)",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "fixed", "fixedColor": "blue"}, "decimals": 0, "unit": "short"}, "overrides": []},
+      "gridPos": {"h": 3, "w": 8, "x": 16, "y": 5},
+      "id": 110,
+      "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "center", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "max(anylist_users_active{deployment_environment=~\"$environment\",window=\"30d\"}) or vector(0)", "refId": "A"}],
+      "title": "Active Accounts (30d)",
+      "type": "stat"
     },
     {
       "collapsed": false,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 10},
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 8},
       "id": 200,
-      "title": "Global Access & Traffic (Anonymous Country Aggregates)",
+      "title": "Access & Traffic",
       "type": "row"
     },
     {
@@ -138,54 +215,58 @@
       "fieldConfig": {
         "defaults": {
           "color": {"mode": "continuous-BlPu"},
+          "decimals": 0,
           "unit": "short"
         },
         "overrides": []
       },
-      "gridPos": {"h": 9, "w": 14, "x": 0, "y": 11},
+      "gridPos": {"h": 10, "w": 15, "x": 0, "y": 9},
       "id": 201,
       "options": {
-        "basemap": {"type": "default"},
-        "controls": {"mouseWheelZoom": false, "showAttribution": true, "showDebug": false, "showScale": false, "showZoom": true},
+        "basemap": {
+          "name": "OpenStreetMap",
+          "type": "osm-standard"
+        },
+        "controls": {"mouseWheelZoom": true, "showAttribution": true, "showDebug": false, "showScale": false, "showZoom": true},
         "layers": [
           {
             "config": {
               "showLegend": true,
               "style": {
-                "color": {"field": "Value", "fixed": "dark-blue"},
-                "opacity": 0.75,
-                "size": {"field": "Value", "fixed": 6, "max": 24, "min": 4}
+                "color": {"field": "Value", "fixed": "light-blue"},
+                "opacity": 0.8,
+                "size": {"field": "Value", "fixed": 7, "max": 26, "min": 5}
               }
             },
-            "location": {"lookup": "country", "mode": "lookup"},
-            "name": "Requests by Country",
+            "location": {"latitude": "lat", "longitude": "lon", "mode": "coords"},
+            "name": "Access Locations",
             "tooltip": true,
             "type": "markers"
           }
         ],
         "tooltip": {"mode": "details"},
-        "view": {"allLayers": true, "id": "zero", "lat": 25, "lon": 10, "zoom": 1.6}
+        "view": {"allLayers": true, "id": "zero", "lat": 35, "lon": 10, "zoom": 2}
       },
-      "targets": [{"expr": "sum by (country) (increase(anylist_http_requests_by_country_total{deployment_environment=~\"$environment\",country!~\"local|unknown\"}[$__range]))", "format": "table", "instant": true, "refId": "A"}],
-      "title": "Access Map by Country (IPs Discarded In-Memory)",
+      "targets": [{"expr": "sum by (location, country, lat, lon) (anylist_http_requests_by_location_total{deployment_environment=~\"$environment\"}) > 0", "format": "table", "instant": true, "refId": "A"}],
+      "title": "Access Map",
       "type": "geomap"
     },
     {
       "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
-      "fieldConfig": {"defaults": {"color": {"mode": "continuous-BlPu"}, "unit": "short"}, "overrides": []},
-      "gridPos": {"h": 9, "w": 10, "x": 14, "y": 11},
+      "fieldConfig": {"defaults": {"color": {"mode": "continuous-BlPu"}, "decimals": 0, "unit": "short"}, "overrides": []},
+      "gridPos": {"h": 10, "w": 9, "x": 15, "y": 9},
       "id": 202,
-      "options": {"displayMode": "gradient", "orientation": "horizontal", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"expr": "topk(12, sum by (country) (increase(anylist_http_requests_by_country_total{deployment_environment=~\"$environment\"}[$__range])))", "legendFormat": "{{country}}", "refId": "A"}],
-      "title": "Top Countries (Selected Range)",
+      "options": {"displayMode": "gradient", "namePlacement": "auto", "orientation": "horizontal", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "showUnfilled": true, "valueMode": "color"},
+      "targets": [{"expr": "topk(10, sum by (location) (anylist_http_requests_by_location_total{deployment_environment=~\"$environment\"})) > 0", "instant": true, "legendFormat": "{{location}}", "refId": "A"}],
+      "title": "Top Locations",
       "type": "bargauge"
     },
     {
       "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
       "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 12, "lineInterpolation": "smooth", "lineWidth": 2}, "unit": "reqps"}, "overrides": []},
-      "gridPos": {"h": 7, "w": 12, "x": 0, "y": 20},
+      "gridPos": {"h": 8, "w": 14, "x": 0, "y": 19},
       "id": 203,
-      "options": {"legend": {"displayMode": "table", "placement": "right", "calcs": ["mean", "max"]}},
+      "options": {"legend": {"calcs": ["mean", "max"], "displayMode": "table", "placement": "right"}},
       "targets": [{"expr": "sum by (route_group) (rate(anylist_http_requests_total{deployment_environment=~\"$environment\"}[5m]))", "legendFormat": "{{route_group}}", "refId": "A"}],
       "title": "Traffic by Route Group",
       "type": "timeseries"
@@ -193,7 +274,7 @@
     {
       "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
       "fieldConfig": {
-        "defaults": {"custom": {"drawStyle": "bars", "fillOpacity": 70, "stacking": {"mode": "normal"}}, "unit": "reqps"},
+        "defaults": {"custom": {"drawStyle": "bars", "fillOpacity": 75, "stacking": {"mode": "normal"}}, "unit": "reqps"},
         "overrides": [
           {"matcher": {"id": "byName", "options": "2xx"}, "properties": [{"id": "color", "value": {"fixedColor": "green", "mode": "fixed"}}]},
           {"matcher": {"id": "byName", "options": "3xx"}, "properties": [{"id": "color", "value": {"fixedColor": "blue", "mode": "fixed"}}]},
@@ -201,57 +282,57 @@
           {"matcher": {"id": "byName", "options": "5xx"}, "properties": [{"id": "color", "value": {"fixedColor": "red", "mode": "fixed"}}]}
         ]
       },
-      "gridPos": {"h": 7, "w": 12, "x": 12, "y": 20},
+      "gridPos": {"h": 8, "w": 10, "x": 14, "y": 19},
       "id": 204,
       "targets": [{"expr": "sum by (status_class) (rate(anylist_http_requests_total{deployment_environment=~\"$environment\"}[5m]))", "legendFormat": "{{status_class}}", "refId": "A"}],
-      "title": "HTTP Status Distribution",
+      "title": "HTTP Status",
       "type": "timeseries"
     },
     {
       "collapsed": false,
       "gridPos": {"h": 1, "w": 24, "x": 0, "y": 27},
       "id": 300,
-      "title": "Security & Attack Radar",
+      "title": "Security",
       "type": "row"
     },
     {
       "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
-      "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 25}, {"color": "red", "value": 100}]}, "unit": "short"}, "overrides": []},
+      "fieldConfig": {"defaults": {"decimals": 0, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 25}, {"color": "red", "value": 100}]}, "unit": "short"}, "overrides": []},
       "gridPos": {"h": 4, "w": 6, "x": 0, "y": 28},
       "id": 301,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "center", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"expr": "sum(increase(anylist_security_events_total{deployment_environment=~\"$environment\",event_type=\"auth_failure\"}[$__range])) or vector(0)", "refId": "A"}],
-      "title": "Auth Failures (401/403)",
+      "targets": [{"expr": "round(sum(increase(anylist_security_events_total{deployment_environment=~\"$environment\",event_type=\"auth_failure\"}[$__range]))) or vector(0)", "refId": "A"}],
+      "title": "Auth Failures",
       "type": "stat"
     },
     {
       "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
-      "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 10}, {"color": "red", "value": 50}]}, "unit": "short"}, "overrides": []},
+      "fieldConfig": {"defaults": {"decimals": 0, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 10}, {"color": "red", "value": 50}]}, "unit": "short"}, "overrides": []},
       "gridPos": {"h": 4, "w": 6, "x": 6, "y": 28},
       "id": 302,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "center", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"expr": "sum(increase(anylist_security_events_total{deployment_environment=~\"$environment\",event_type=\"rate_limited\"}[$__range])) or vector(0)", "refId": "A"}],
-      "title": "Rate Limit Hits (429)",
+      "targets": [{"expr": "round(sum(increase(anylist_security_events_total{deployment_environment=~\"$environment\",event_type=\"rate_limited\"}[$__range]))) or vector(0)", "refId": "A"}],
+      "title": "Rate Limit Hits",
       "type": "stat"
     },
     {
       "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
-      "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 20}, {"color": "red", "value": 100}]}, "unit": "short"}, "overrides": []},
+      "fieldConfig": {"defaults": {"decimals": 0, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 20}, {"color": "red", "value": 100}]}, "unit": "short"}, "overrides": []},
       "gridPos": {"h": 4, "w": 6, "x": 12, "y": 28},
       "id": 303,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "center", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"expr": "sum(increase(anylist_security_events_total{deployment_environment=~\"$environment\",event_type=\"scanner_probe\"}[$__range])) or vector(0)", "refId": "A"}],
-      "title": "Scanner Probes (.env / wp-login / .git)",
+      "targets": [{"expr": "round(sum(increase(anylist_security_events_total{deployment_environment=~\"$environment\",event_type=\"scanner_probe\"}[$__range]))) or vector(0)", "refId": "A"}],
+      "title": "Scanner Probes",
       "type": "stat"
     },
     {
       "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
-      "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 5}, {"color": "red", "value": 20}]}, "unit": "short"}, "overrides": []},
+      "fieldConfig": {"defaults": {"decimals": 0, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 5}, {"color": "red", "value": 20}]}, "unit": "short"}, "overrides": []},
       "gridPos": {"h": 4, "w": 6, "x": 18, "y": 28},
       "id": 304,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "center", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"expr": "sum(increase(anylist_security_events_total{deployment_environment=~\"$environment\",event_type=\"server_error\"}[$__range])) or vector(0)", "refId": "A"}],
-      "title": "5xx Server Errors",
+      "targets": [{"expr": "round(sum(increase(anylist_security_events_total{deployment_environment=~\"$environment\",event_type=\"server_error\"}[$__range]))) or vector(0)", "refId": "A"}],
+      "title": "5xx Errors",
       "type": "stat"
     },
     {
@@ -260,24 +341,24 @@
       "gridPos": {"h": 7, "w": 15, "x": 0, "y": 32},
       "id": 305,
       "targets": [{"expr": "sum by (event_type) (increase(anylist_security_events_total{deployment_environment=~\"$environment\"}[5m]))", "legendFormat": "{{event_type}}", "refId": "A"}],
-      "title": "Security & Abuse Events Over Time",
+      "title": "Security Events",
       "type": "timeseries"
     },
     {
       "datasource": {"type": "prometheus", "uid": "anylist-prometheus"},
-      "fieldConfig": {"defaults": {"color": {"mode": "continuous-RdYlGr"}, "unit": "short"}, "overrides": []},
+      "fieldConfig": {"defaults": {"color": {"mode": "continuous-RdYlGr"}, "decimals": 0, "unit": "short"}, "overrides": []},
       "gridPos": {"h": 7, "w": 9, "x": 15, "y": 32},
       "id": 306,
-      "options": {"displayMode": "gradient", "orientation": "horizontal", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"expr": "topk(8, sum by (country) (increase(anylist_security_events_total{deployment_environment=~\"$environment\",event_type!=\"server_error\"}[$__range])))", "legendFormat": "{{country}}", "refId": "A"}],
-      "title": "Top Source Countries for Abuse Events",
+      "options": {"displayMode": "gradient", "namePlacement": "auto", "orientation": "horizontal", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "topk(8, sum by (country) (round(increase(anylist_security_events_total{deployment_environment=~\"$environment\",event_type!=\"server_error\"}[$__range])))) > 0", "instant": true, "legendFormat": "{{country}}", "refId": "A"}],
+      "title": "Abuse by Country",
       "type": "bargauge"
     },
     {
       "collapsed": false,
       "gridPos": {"h": 1, "w": 24, "x": 0, "y": 39},
       "id": 400,
-      "title": "System, Database & Automatic Jobs",
+      "title": "System & Jobs",
       "type": "row"
     },
     {
@@ -285,8 +366,8 @@
       "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 18, "lineInterpolation": "smooth", "lineWidth": 2}, "max": 100, "min": 0, "unit": "percent"}, "overrides": []},
       "gridPos": {"h": 7, "w": 8, "x": 0, "y": 40},
       "id": 401,
-      "targets": [{"expr": "avg by (deployment_environment) (anylist_host_cpu_percent{deployment_environment=~\"$environment\"})", "legendFormat": "CPU ({{deployment_environment}})", "refId": "A"}],
-      "title": "Host CPU Usage",
+      "targets": [{"expr": "avg by (deployment_environment) (anylist_host_cpu_percent{deployment_environment=~\"$environment\"})", "legendFormat": "{{deployment_environment}}", "refId": "A"}],
+      "title": "Host CPU",
       "type": "timeseries"
     },
     {
@@ -294,8 +375,8 @@
       "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 18, "lineInterpolation": "smooth", "lineWidth": 2}, "max": 100, "min": 0, "unit": "percent"}, "overrides": []},
       "gridPos": {"h": 7, "w": 8, "x": 8, "y": 40},
       "id": 402,
-      "targets": [{"expr": "avg by (deployment_environment) (anylist_host_memory_percent{deployment_environment=~\"$environment\"})", "legendFormat": "RAM ({{deployment_environment}})", "refId": "A"}],
-      "title": "Host Memory Usage",
+      "targets": [{"expr": "avg by (deployment_environment) (anylist_host_memory_percent{deployment_environment=~\"$environment\"})", "legendFormat": "{{deployment_environment}}", "refId": "A"}],
+      "title": "Host Memory",
       "type": "timeseries"
     },
     {
@@ -303,8 +384,8 @@
       "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 15, "lineInterpolation": "smooth", "lineWidth": 2}, "unit": "bytes"}, "overrides": []},
       "gridPos": {"h": 7, "w": 8, "x": 16, "y": 40},
       "id": 403,
-      "targets": [{"expr": "avg by (deployment_environment) (anylist_process_rss_bytes{deployment_environment=~\"$environment\"})", "legendFormat": "API RSS ({{deployment_environment}})", "refId": "A"}],
-      "title": "API Process Memory (RSS)",
+      "targets": [{"expr": "avg by (deployment_environment) (anylist_process_rss_bytes{deployment_environment=~\"$environment\"})", "legendFormat": "{{deployment_environment}}", "refId": "A"}],
+      "title": "API Memory",
       "type": "timeseries"
     },
     {
@@ -322,7 +403,7 @@
       "id": 404,
       "options": {"colorMode": "background", "graphMode": "none", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "value_and_name"},
       "targets": [{"expr": "min by (check) (anylist_health_check_status{deployment_environment=~\"$environment\"})", "legendFormat": "{{check}}", "refId": "A"}],
-      "title": "Monitored Health Checks",
+      "title": "Health Checks",
       "type": "stat"
     },
     {
@@ -331,7 +412,7 @@
       "gridPos": {"h": 6, "w": 6, "x": 12, "y": 47},
       "id": 405,
       "targets": [{"expr": "avg by (deployment_environment) (anylist_db_latency_ms{deployment_environment=~\"$environment\"})", "legendFormat": "{{deployment_environment}}", "refId": "A"}],
-      "title": "Database Ping Latency",
+      "title": "DB Latency",
       "type": "timeseries"
     },
     {
@@ -341,14 +422,14 @@
       "id": 406,
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
       "targets": [{"expr": "max(anylist_disk_used_ratio{deployment_environment=~\"$environment\"})", "refId": "A"}],
-      "title": "Data Volume Disk Used",
+      "title": "Disk Usage",
       "type": "gauge"
     },
     {
       "collapsed": false,
       "gridPos": {"h": 1, "w": 24, "x": 0, "y": 53},
       "id": 500,
-      "title": "Logs & Trace Drill-down",
+      "title": "Logs & Traces",
       "type": "row"
     },
     {
@@ -357,7 +438,7 @@
       "id": 1,
       "options": {"prettifyLogMessage": true, "showCommonLabels": true, "showTime": true, "wrapLines": false},
       "targets": [{"expr": "{service_name=~\"anylist-.*\",deployment_environment=~\"$environment\"}", "refId": "A"}],
-      "title": "Backend & Sidecar Logs",
+      "title": "Backend Logs",
       "type": "logs"
     },
     {
@@ -366,7 +447,7 @@
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 64},
       "id": 2,
       "targets": [{"expr": "sum by (service_name, deployment_environment) (count_over_time({service_name=~\"anylist-.*\",deployment_environment=~\"$environment\"} |~ \"(?i)error|exception|failed\" [$__auto]))", "refId": "A"}],
-      "title": "Errors by Service",
+      "title": "Service Errors",
       "type": "timeseries"
     },
     {
@@ -375,7 +456,7 @@
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 64},
       "id": 3,
       "targets": [{"query": "{ .service.name = `anylist-backend` } | avg_over_time(duration[$__auto])", "queryType": "nativeSearch", "refId": "A"}],
-      "title": "HTTP Request Latency (Tempo Traces)",
+      "title": "Trace Latency",
       "type": "timeseries"
     }
   ],
@@ -385,9 +466,9 @@
   "templating": {
     "list": [
       {
+        "allValue": ".*",
         "current": {"selected": true, "text": "All", "value": "$__all"},
         "includeAll": true,
-        "allValue": ".*",
         "label": "Environment",
         "multi": false,
         "name": "environment",
@@ -404,5 +485,5 @@
   "time": {"from": "now-6h", "to": "now"},
   "title": "AnyList Operations",
   "uid": "anylist-operations",
-  "version": 2
+  "version": 4
 }

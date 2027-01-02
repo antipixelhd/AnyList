@@ -55,3 +55,92 @@ const { gamesApproved=false } = Astro.props;
     <span role="status" class="loading-announcement">Loading statistics…</span>
   </section>
 </template>
+<template data-profile-summary-loading="overview">
+  <section class="profile-loading-frame page-width profile-loading-overview" data-profile-loading data-profile-tab-content aria-busy="true" aria-label="Loading overview">
+    <div class="profile-loading-overview-left" aria-hidden="true">
+      <section class="profile-loading-overview-genres" data-loading-overview-screen>
+        <div class="section-heading"><h2>Genre overview</h2></div>
+        <div class="profile-loading-card profile-loading-genre-card">
+          <div class="profile-loading-genre-pills">
+            {Array.from({length:4},()=><div><span class="loading-surface profile-loading-genre-pill"></span><span class="loading-surface profile-loading-genre-count"></span></div>)}
+          </div>
+          <span class="loading-surface profile-loading-genre-bar"></span>
+        </div>
+      </section>
+      <section class="profile-loading-overview-summary" data-loading-overview-summary>
+        <article data-loading-overview-screen>
+          <div class="section-heading"><h2>Movies</h2></div>
+          <div class="profile-loading-card profile-loading-metrics">
+            {Array.from({length:3},()=><div><span class="loading-surface profile-loading-metric-value"></span><span class="loading-surface profile-loading-metric-label"></span></div>)}
+          </div>
+        </article>
+        <article data-loading-overview-screen>
+          <div class="section-heading"><h2>Series</h2></div>
+          <div class="profile-loading-card profile-loading-metrics">
+            {Array.from({length:3},()=><div><span class="loading-surface profile-loading-metric-value"></span><span class="loading-surface profile-loading-metric-label"></span></div>)}
+          </div>
+        </article>
+        {gamesApproved&&<article data-loading-overview-games hidden>
+          <div class="section-heading"><h2>Games</h2></div>
+          <div class="profile-loading-card profile-loading-metrics">
+            {Array.from({length:3},()=><div><span class="loading-surface profile-loading-metric-value"></span><span class="loading-surface profile-loading-metric-label"></span></div>)}
+          </div>
+        </article>}
+      </section>
+    </div>
+    <section class="profile-loading-overview-activity" aria-hidden="true">
+      <div class="section-heading"><h2>Recent activity</h2></div>
+      <div class="profile-loading-activity-list">
+        {Array.from({length:5},()=><article class="profile-loading-activity-card">
+          <span class="loading-surface profile-loading-activity-cover"></span>
+          <div class="profile-loading-activity-body">
+            <div class="profile-loading-activity-meta">
+              <span class="loading-surface profile-loading-activity-actor"></span>
+              <span class="loading-surface profile-loading-activity-time"></span>
+            </div>
+            <span class="loading-surface profile-loading-activity-line"></span>
+            <span class="loading-surface profile-loading-activity-line is-short"></span>
+          </div>
+        </article>)}
+      </div>
+    </section>
+    <span role="status" class="loading-announcement">Loading overview…</span>
+  </section>
+</template>
+<template data-profile-summary-loading="favorites">
+  <section class="profile-loading-frame page-width profile-loading-poster-page" data-profile-loading data-profile-tab-content aria-busy="true" aria-label="Loading favorites">
+    <div class="profile-loading-poster-group" aria-hidden="true">
+      <h2 class="profile-loading-group-heading" data-loading-favorites-heading>Movies &amp; Series</h2>
+      <div class="profile-loading-poster-grid">
+        {Array.from({length:12},()=><span class="loading-surface profile-loading-poster"></span>)}
+      </div>
+    </div>
+    <span role="status" class="loading-announcement">Loading favorites…</span>
+  </section>
+</template>
+<template data-profile-summary-loading="social">
+  <section class="profile-loading-frame page-width profile-loading-social" data-profile-loading data-profile-tab-content aria-busy="true" aria-label="Loading social">
+    <div class="profile-loading-social-sidebar" inert aria-hidden="true">
+      <ProfileSectionSelector heading="Social" ariaLabel="Social sections" options={[{id:'following',label:'Following'},{id:'followers',label:'Followers'},{id:'search',label:'Search'}]} active="following"/>
+    </div>
+    <div class="profile-loading-social-grid" aria-hidden="true">
+      {Array.from({length:8},()=><span class="loading-surface profile-loading-social-card"></span>)}
+    </div>
+    <span role="status" class="loading-announcement">Loading social…</span>
+  </section>
+</template>
+<template data-profile-summary-loading="library">
+  <section class="profile-loading-frame page-width profile-loading-poster-page" data-profile-loading data-profile-tab-content aria-busy="true" aria-label="Loading library">
+    <header class="profile-loading-library-intro" aria-hidden="true">
+      <h1>Streaming Library</h1>
+      <p>This list syncs to connected Stremio/Nuvio accounts.</p>
+    </header>
+    <div class="profile-loading-poster-group" aria-hidden="true">
+      <h2 class="profile-loading-group-heading" data-loading-library-heading>Movies &amp; Series</h2>
+      <div class="profile-loading-poster-grid">
+        {Array.from({length:12},()=><span class="loading-surface profile-loading-poster"></span>)}
+      </div>
+    </div>
+    <span role="status" class="loading-announcement">Loading library…</span>
+  </section>
+</template>

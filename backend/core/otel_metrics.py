@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from core.admin_health import build_health_snapshot
 from core.instance_metrics import metrics as instance_metrics
 from db import AsyncSessionLocal
+from models.events import WatchEvent
 from models.users import User
 
 logger = logging.getLogger(__name__)
@@ -102,7 +103,9 @@ class OperationalMetricsState:
         ):
             active[label] = int(
                 await db.scalar(
-                    select(func.count()).select_from(User).where(User.updated_at >= now - delta)
+                    select(func.count(func.distinct(WatchEvent.user_id))).where(
+                        WatchEvent.created_at >= now - delta
+                    )
                 )
                 or 0
             )
