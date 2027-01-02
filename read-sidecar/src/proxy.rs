@@ -198,15 +198,22 @@ pub fn should_fill_shared_auth(path: &str, bytes: &[u8]) -> bool {
         }
     }
     if path.starts_with("/api/proxy/catalogue/entities/") && path.ends_with("/details") {
-        let untracked = doc.get("entry").map(|v| v.is_null()).unwrap_or(false);
+        let untracked = doc
+            .get("entry")
+            .map(|e| e.is_null() || e.get("listed").and_then(|v| v.as_bool()) == Some(false))
+            .unwrap_or(false);
         let not_fav = doc.get("favorite").and_then(|v| v.as_bool()) == Some(false);
-        let no_banner = doc.get("game_banner").map(|v| v.is_null()).unwrap_or(true);
+        let no_pin = doc
+            .get("entry")
+            .and_then(|e| e.get("pinned_banner"))
+            .map(|v| v.is_null())
+            .unwrap_or(true);
         let meta_ready = doc
             .get("game_metadata_status")
             .and_then(|v| v.get("pending"))
             .and_then(|v| v.as_bool())
             != Some(true);
-        return untracked && not_fav && no_banner && meta_ready;
+        return untracked && not_fav && no_pin && meta_ready;
     }
     false
 }
@@ -312,6 +319,38 @@ pub fn supported_cache_key(request: &Request<Body>) -> Option<String> {
     };
     if pairs.iter().any(|(k, _)| k == "token" || k == "api_key") {
         return None;
+    }
+    if is_profile_route && path.ends_with("/list") {
+        pairs.retain(|(k, v)| {
+            !matches!(
+                (k.as_str(), v.as_str()),
+                ("sort", "title")
+                    | ("offset", "0")
+                    | ("limit", "100")
+                    | ("q", "")
+                    | ("genre", "")
+                    | ("status", "")
+                    | ("favorites", "false")
+                    | ("include_local_filters", "false")
+                    | ("include_resident_list", "false")
+            )
+        });
+    } else if is_games_user_route && path.ends_with("/list") {
+        pairs.retain(|(k, v)| {
+            !matches!(
+                (k.as_str(), v.as_str()),
+                ("sort", "title")
+                    | ("offset", "0")
+                    | ("limit", "50")
+                    | ("q", "")
+                    | ("genre", "")
+                    | ("status", "")
+                    | ("favorites", "false")
+                    | ("complete", "false")
+                    | ("grouped", "false")
+                    | ("include_resident_list", "false")
+            )
+        });
     }
     pairs.sort();
     let canonical_query = url::form_urlencoded::Serializer::new(String::new())

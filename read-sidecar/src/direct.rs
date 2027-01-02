@@ -11,6 +11,59 @@ use crate::{
 
 const GAME_STATS_CONTRACT: i32 = 6;
 
+fn default_screen_categories() -> Value {
+    json!({
+        "revision": 0,
+        "categories": [
+            {
+                "id": "watching",
+                "label": "Watching",
+                "default_label": "Watching",
+                "description": "",
+                "hidden": false,
+                "can_rename": false,
+                "can_hide": false
+            },
+            {
+                "id": "completed",
+                "label": "Completed",
+                "default_label": "Completed",
+                "description": "",
+                "hidden": false,
+                "can_rename": false,
+                "can_hide": false
+            },
+            {
+                "id": "paused",
+                "label": "Paused",
+                "default_label": "Paused",
+                "description": "",
+                "hidden": false,
+                "can_rename": false,
+                "can_hide": false
+            },
+            {
+                "id": "dropped",
+                "label": "Dropped",
+                "default_label": "Dropped",
+                "description": "",
+                "hidden": false,
+                "can_rename": false,
+                "can_hide": false
+            },
+            {
+                "id": "planning",
+                "label": "Planning",
+                "default_label": "Planning",
+                "description": "",
+                "hidden": false,
+                "can_rename": false,
+                "can_hide": false
+            }
+        ]
+    })
+}
+
 fn default_game_categories() -> Value {
     json!({
         "revision": 0,
@@ -1438,39 +1491,286 @@ pub async fn direct_people_overview_value(
     if has_cards || has_screen_act || has_game_act {
         return None;
     }
-    let docs = row.try_get::<Option<Value>, _>("docs").ok().flatten()?;
-    let summary_doc = docs.get("profile_overview:summary")?;
+    let docs = row.try_get::<Option<Value>, _>("docs").ok().flatten();
     let show_anime: bool = row.try_get("show_anime").unwrap_or(false);
-    let summaries = summary_doc
-        .get(if show_anime { "visible" } else { "filtered" })?
-        .clone();
-
     let screen_visible = show_screen || !owner;
     let games_visible = can_access_games && (show_games || !owner);
 
-    let screen_favorites = if screen_visible {
-        let fav_doc = docs.get("profile_favorites:screen")?;
-        let cards = fav_doc.get("cards")?.as_array()?;
-        let filtered: Vec<Value> = cards
-            .iter()
-            .filter_map(|c| {
-                let mut m = c.as_object()?.clone();
-                let is_anime = m.remove("anime").and_then(|v| v.as_bool()).unwrap_or(false);
-                if !show_anime && is_anime {
-                    return None;
+    let summaries = if let Some(s) = docs
+        .as_ref()
+        .and_then(|d| d.get("profile_overview:summary"))
+        .and_then(|sd| sd.get(if show_anime { "visible" } else { "filtered" }))
+    {
+        s.clone()
+    } else {
+        // Compute live summaries directly in PostgreSQL for brand-new cold accounts
+        // so they never stall Python on first visit.
+        let screen_rows = sqlx::query(
+            r#"
+            SELECT
+                m.media_type::text AS media_type,
+                COALESCE(m.is_anime, false) AS is_anime,
+                te.status AS status,
+                te.rating_mode AS rating_mode,
+                te.manual_score::double precision AS manual_score,
+                te.season_scores AS season_scores,
+                m.tmdb_data -> 'genres' AS genres
+            FROM tracked_entries te
+            JOIN media m ON m.id = te.media_id
+            WHERE te.user_id = $1 AND m.media_type IN ('movie', 'series')
+            "#,
+        )
+        .bind(target_id)
+        .fetch_all(pool)
+        .await
+        .ok()?;
+
+        let mut mv_total = 0i64;
+        let mut mv_scores: Vec<f64> = Vec::new();
+        let mut mv_genres: HashMap<String, i64> = HashMap::new();
+        let mut sr_total = 0i64;
+        let mut sr_scores: Vec<f64> = Vec::new();
+        let mut sr_genres: HashMap<String, i64> = HashMap::new();
+
+        for r in screen_rows {
+            let is_anime: bool = r.try_get("is_anime").unwrap_or(false);
+            if !show_anime && is_anime {
+                continue;
+            }
+            let st: String = r.try_get("status").unwrap_or_default();
+            if st == "planning" {
+                continue;
+            }
+            let mt: String = r.try_get("media_type").unwrap_or_default();
+            let rating_mode: String = r
+                .try_get::<Option<String>, _>("rating_mode")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "manual".into());
+            let manual_score: Option<f64> = r.try_get("manual_score").ok().flatten();
+            let season_scores: Value = r
+                .try_get::<Option<Value>, _>("season_scores")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| json!({}));
+            let eff = overlay::effective_score(&rating_mode, manual_score, &season_scores)
+                .filter(|&x| x > 0.0);
+            let gs = r.try_get::<Option<Value>, _>("genres").ok().flatten();
+            let (total_ref, scores_ref, genres_ref) = if mt == "movie" {
+                (&mut mv_total, &mut mv_scores, &mut mv_genres)
+            } else {
+                (&mut sr_total, &mut sr_scores, &mut sr_genres)
+            };
+            *total_ref += 1;
+            if let Some(sc) = eff {
+                scores_ref.push(sc);
+            }
+            if let Some(Value::Array(arr)) = gs {
+                for g in arr {
+                    if let Some(n) = g
+                        .as_str()
+                        .or_else(|| g.get("name").and_then(|v| v.as_str()))
+                    {
+                        *genres_ref.entry(n.to_string()).or_insert(0) += 1;
+                    }
                 }
-                Some(Value::Object(m))
-            })
-            .collect();
-        Value::Array(filtered)
+            }
+        }
+
+        let watch_row = sqlx::query(
+            r#"
+            SELECT
+                COALESCE(SUM(CASE WHEN m.media_type = 'movie' THEN COALESCE(m.runtime, 0) * GREATEST(COALESCE(we.play_count, 1), 1) ELSE 0 END), 0)::bigint AS mv_mins,
+                COALESCE(SUM(CASE WHEN m.media_type = 'episode' THEN COALESCE(m.runtime, 0) * GREATEST(COALESCE(we.play_count, 1), 1) ELSE 0 END), 0)::bigint AS sr_mins
+            FROM watch_events we
+            JOIN media m ON m.id = we.media_id
+            WHERE we.user_id = $1 AND we.completed IS TRUE AND we.watched_at IS NOT NULL
+              AND m.media_type IN ('movie', 'episode')
+            "#,
+        )
+        .bind(target_id)
+        .fetch_one(pool)
+        .await
+        .ok()?;
+        let mv_mins: i64 = watch_row.try_get("mv_mins").unwrap_or(0);
+        let sr_mins: i64 = watch_row.try_get("sr_mins").unwrap_or(0);
+
+        let game_rows = sqlx::query(
+            r#"
+            SELECT
+                ge.status AS status,
+                ge.score::double precision AS score,
+                COALESCE(ge.total_seconds, ge.completion_seconds, 0)::bigint AS secs,
+                ce.attributes -> 'genres' AS genres
+            FROM game_entries ge
+            JOIN catalogue_entities ce ON ce.id = ge.work_id AND ce.kind = 'game'
+            WHERE ge.user_id = $1
+            "#,
+        )
+        .bind(target_id)
+        .fetch_all(pool)
+        .await
+        .ok()?;
+        let mut gm_total = 0i64;
+        let mut gm_scores: Vec<f64> = Vec::new();
+        let mut gm_secs = 0i64;
+        let mut gm_genres: HashMap<String, i64> = HashMap::new();
+        for r in game_rows {
+            let st: String = r.try_get("status").unwrap_or_default();
+            if st == "planning" {
+                continue;
+            }
+            gm_total += 1;
+            gm_secs += r.try_get::<i64, _>("secs").unwrap_or(0);
+            if let Some(sc) = r.try_get::<Option<f64>, _>("score").ok().flatten() {
+                if sc > 0.0 {
+                    gm_scores.push(sc);
+                }
+            }
+            if let Some(Value::Array(arr)) = r.try_get::<Option<Value>, _>("genres").ok().flatten()
+            {
+                for g in arr {
+                    if let Some(n) = g
+                        .as_str()
+                        .or_else(|| g.get("name").and_then(|v| v.as_str()))
+                    {
+                        *gm_genres.entry(n.to_string()).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+
+        let fmt_summary =
+            |total: i64, scores: &[f64], mins: Value, genres: HashMap<String, i64>| {
+                let avg = if scores.is_empty() {
+                    Value::Null
+                } else {
+                    let a = scores.iter().sum::<f64>() / (scores.len() as f64);
+                    Value::from((a * 10.0).round() / 10.0)
+                };
+                let mut gl: Vec<(String, i64)> = genres.into_iter().collect();
+                gl.sort_by(|a, b| (-a.1, &a.0).cmp(&(-b.1, &b.0)));
+                let gj: Vec<Value> = gl
+                    .into_iter()
+                    .take(8)
+                    .map(|(g, c)| json!({"genre": g, "count": c}))
+                    .collect();
+                json!({
+                    "current": {"total": total},
+                    "viewing": {"estimated_watch_minutes": mins},
+                    "scores": {"average": avg},
+                    "genres": gj,
+                })
+            };
+
+        json!({
+            "movie": fmt_summary(mv_total, &mv_scores, Value::from(mv_mins), mv_genres),
+            "series": fmt_summary(sr_total, &sr_scores, Value::from(sr_mins), sr_genres),
+            "game": fmt_summary(gm_total, &gm_scores, Value::from(((gm_secs as f64) / 60.0).round()), gm_genres),
+        })
+    };
+
+    let screen_favorites = if screen_visible {
+        if let Some(cards) = docs
+            .as_ref()
+            .and_then(|d| d.get("profile_favorites:screen"))
+            .and_then(|fd| fd.get("cards"))
+            .and_then(|c| c.as_array())
+        {
+            let filtered: Vec<Value> = cards
+                .iter()
+                .filter_map(|c| {
+                    let mut m = c.as_object()?.clone();
+                    let is_anime = m.remove("anime").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if !show_anime && is_anime {
+                        return None;
+                    }
+                    Some(Value::Object(m))
+                })
+                .collect();
+            Value::Array(filtered)
+        } else {
+            let fav_rows = sqlx::query(
+                r#"
+                SELECT
+                    m.id::bigint AS id,
+                    m.media_type::text AS media_type,
+                    m.title AS title,
+                    COALESCE(
+                        CASE WHEN (m.tmdb_data -> '_anylist_images' ->> 'version')::int = 6
+                             THEN m.tmdb_data -> '_anylist_images' ->> 'primary_poster'
+                             ELSE NULL END,
+                        m.poster_path
+                    ) AS poster,
+                    COALESCE(m.is_anime, false) AS is_anime
+                FROM (
+                    SELECT media_id FROM media_favorites WHERE user_id = $1
+                    UNION
+                    SELECT media_id FROM tracked_entries WHERE user_id = $1 AND favorite IS TRUE
+                ) fav
+                JOIN media m ON m.id = fav.media_id
+                ORDER BY m.id
+                "#,
+            )
+            .bind(target_id)
+            .fetch_all(pool)
+            .await
+            .ok()?;
+            let mut out = Vec::new();
+            for r in fav_rows {
+                let is_anime: bool = r.try_get("is_anime").unwrap_or(false);
+                if !show_anime && is_anime {
+                    continue;
+                }
+                out.push(json!({
+                    "id": r.try_get::<i64, _>("id").ok()?,
+                    "type": r.try_get::<String, _>("media_type").ok()?,
+                    "title": r.try_get::<String, _>("title").ok()?,
+                    "poster": r.try_get::<Option<String>, _>("poster").ok().flatten(),
+                }));
+            }
+            Value::Array(out)
+        }
     } else {
         Value::Array(Vec::new())
     };
 
     let game_favorites = if games_visible {
-        let fav_doc = docs.get("profile_favorites:game")?;
-        let cards = fav_doc.get("cards")?.as_array()?;
-        Value::Array(cards.iter().take(8).cloned().collect())
+        if let Some(cards) = docs
+            .as_ref()
+            .and_then(|d| d.get("profile_favorites:game"))
+            .and_then(|fd| fd.get("cards"))
+            .and_then(|c| c.as_array())
+        {
+            Value::Array(cards.iter().take(8).cloned().collect())
+        } else {
+            let gf_rows = sqlx::query(
+                r#"
+                SELECT ce.id::bigint AS id, ce.name AS title, ce.image_url AS poster
+                FROM game_favorites gf
+                JOIN catalogue_entities ce ON ce.id = gf.work_id AND ce.kind = 'game'
+                WHERE gf.user_id = $1
+                ORDER BY gf.position ASC NULLS LAST, gf.work_id ASC
+                LIMIT 8
+                "#,
+            )
+            .bind(target_id)
+            .fetch_all(pool)
+            .await
+            .ok()?;
+            let out: Vec<Value> = gf_rows
+                .into_iter()
+                .filter_map(|r| {
+                    Some(json!({
+                        "id": r.try_get::<i64, _>("id").ok()?,
+                        "type": "game",
+                        "title": r.try_get::<String, _>("title").ok()?,
+                        "poster": r.try_get::<Option<String>, _>("poster").ok().flatten(),
+                    }))
+                })
+                .collect();
+            Value::Array(out)
+        }
     } else {
         Value::Array(Vec::new())
     };
@@ -2029,4 +2329,727 @@ pub async fn try_direct_page_context(
     }
 
     None
+}
+
+/// Serve default unfiltered `GET /api/proxy/tracking/profile/{username}/movie/list`
+/// directly from PostgreSQL (covering both SSR `include_resident_list=true` and client API reads).
+pub async fn try_direct_profile_movie_list(
+    pool: &PgPool,
+    path: &str,
+    query: Option<&str>,
+    viewer_id: Option<i64>,
+    has_streaming_library: bool,
+) -> Option<Vec<u8>> {
+    let rest = path.strip_prefix("/api/proxy/tracking/profile/")?;
+    let raw_username = rest.strip_suffix("/movie/list")?;
+    let username = decode_segment(raw_username)?;
+
+    let mut limit: usize = 100;
+    let mut include_resident = false;
+    let mut include_local_filters = false;
+    if let Some(q) = query {
+        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+            match k.as_ref() {
+                "sort" if v.is_empty() || v == "title" => {}
+                "offset" if v.is_empty() || v == "0" => {}
+                "limit" => {
+                    limit = v.parse::<usize>().ok()?.clamp(1, 100);
+                }
+                "q" | "genre" | "status" | "year" if v.is_empty() => {}
+                "favorites" if v == "false" || v == "0" => {}
+                "include_resident_list" => include_resident = v != "false" && v != "0",
+                "include_local_filters" => include_local_filters = v != "false" && v != "0",
+                _ => return None,
+            }
+        }
+    }
+
+    let vid = viewer_id.unwrap_or(-1);
+    let header_row = sqlx::query(
+        r#"
+        SELECT
+            u.id::bigint AS id,
+            u.username AS username,
+            (p.privacy_level = 'public') AS is_public,
+            p.bio AS bio,
+            p.profile_color AS profile_color,
+            (p.avatar_path IS NOT NULL) AS has_avatar,
+            p.background_url AS background_url,
+            p.background_crop AS background_crop,
+            COALESCE(g.enable_logged_out_navigation, false) AS guest_access,
+            COALESCE(g.show_anime, false) AS show_anime,
+            EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = $2 AND f.following_id = u.id) AS following,
+            EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = u.id AND f.following_id = $2) AS follows_you,
+            (SELECT tp.combine_lists FROM tracking_preferences tp WHERE tp.user_id = u.id LIMIT 1) AS combine_lists,
+            (us.preferences -> 'list_categories' -> 'screen') IS NOT NULL AS has_custom_cats
+        FROM users u
+        LEFT JOIN user_profiles p ON p.user_id = u.id
+        LEFT JOIN user_settings us ON us.user_id = u.id
+        LEFT JOIN global_settings g ON g.id = 1
+        WHERE u.username = $1
+        "#,
+    )
+    .bind(&username)
+    .bind(vid)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+
+    let target_id: i64 = header_row.try_get("id").ok()?;
+    let owner = viewer_id == Some(target_id);
+    let is_public: bool = header_row
+        .try_get::<Option<bool>, _>("is_public")
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+    if !owner && !is_public {
+        return None;
+    }
+    let guest_access: bool = header_row.try_get("guest_access").unwrap_or(false);
+    if viewer_id.is_none() && !guest_access {
+        return None;
+    }
+    if header_row
+        .try_get::<Option<String>, _>("background_url")
+        .ok()
+        .flatten()
+        .is_some()
+        || header_row.try_get("has_custom_cats").unwrap_or(false)
+    {
+        return None;
+    }
+    let show_anime: bool = header_row.try_get("show_anime").unwrap_or(false);
+
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            m.id::bigint AS id,
+            m.title AS title,
+            m.original_title AS original_title,
+            m.poster_path AS poster_path,
+            m.backdrop_path AS backdrop_path,
+            m.release_date AS release_date,
+            COALESCE(m.is_anime, false) AS is_anime,
+            m.tmdb_data -> 'genres' AS genres,
+            m.tmdb_data ->> 'tagline' AS tagline,
+            CASE WHEN (m.tmdb_data -> '_anylist_images' ->> 'version')::int = 6
+                 THEN m.tmdb_data -> '_anylist_images' ->> 'primary_poster'
+                 ELSE NULL END AS primary_poster,
+            CASE WHEN (m.tmdb_data -> '_anylist_images' ->> 'version')::int = 6
+                 THEN m.tmdb_data -> '_anylist_images' ->> 'primary_backdrop'
+                 ELSE NULL END AS primary_backdrop,
+            te.status AS status,
+            te.rating_mode AS rating_mode,
+            te.manual_score::double precision AS manual_score,
+            te.season_scores AS season_scores,
+            te.progress AS progress,
+            te.favorite AS te_favorite,
+            te.start_date::text AS start_date,
+            te.finish_date::text AS finish_date,
+            te.rewatch_count AS rewatch_count,
+            te.notes AS notes,
+            to_char(te.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') AS updated_at,
+            (mf.media_id IS NOT NULL) AS mf_favorite,
+            (sli.media_id IS NOT NULL AND sli.desired IS TRUE) AS desired
+        FROM tracked_entries te
+        JOIN media m ON m.id = te.media_id
+        LEFT JOIN media_favorites mf ON mf.media_id = m.id AND mf.user_id = $1
+        LEFT JOIN streaming_library_intents sli ON sli.media_id = m.id AND sli.user_id = $2
+        WHERE te.user_id = $1 AND m.media_type = 'movie'
+        "#,
+    )
+    .bind(target_id)
+    .bind(vid)
+    .fetch_all(pool)
+    .await
+    .ok()?;
+
+    let status_rank = |s: &str| match s {
+        "watching" => 0usize,
+        "completed" => 1,
+        "paused" => 2,
+        "dropped" => 3,
+        "planning" | "plan_to_watch" => 4,
+        _ => 5,
+    };
+
+    struct MovieItem {
+        id: i64,
+        title_lower: String,
+        status: String,
+        score: Option<f64>,
+        progress: i32,
+        updated_at: Option<String>,
+        year: String,
+        genres: Vec<String>,
+        favorite: bool,
+        card: Value,
+    }
+
+    let mut items: Vec<MovieItem> = Vec::with_capacity(rows.len());
+    let mut status_counts: HashMap<String, i64> = HashMap::new();
+    let mut group_counts: HashMap<String, i64> = HashMap::new();
+    let mut genres_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut years_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    for r in rows {
+        let is_anime: bool = r.try_get("is_anime").unwrap_or(false);
+        if !show_anime && is_anime {
+            continue;
+        }
+        let id: i64 = r.try_get("id").ok()?;
+        let title: String = r.try_get("title").ok()?;
+        let original_title: Option<String> = r.try_get("original_title").ok().flatten();
+        let poster_path: Option<String> = r.try_get("poster_path").ok().flatten();
+        let primary_poster: Option<String> = r.try_get("primary_poster").ok().flatten();
+        let backdrop_path: Option<String> = r.try_get("backdrop_path").ok().flatten();
+        let primary_backdrop: Option<String> = r.try_get("primary_backdrop").ok().flatten();
+        let release_date: Option<String> = r.try_get("release_date").ok().flatten();
+        let year = release_date
+            .as_deref()
+            .filter(|s| s.len() >= 4)
+            .map(|s| s[..4].to_string())
+            .unwrap_or_default();
+        if !year.is_empty() {
+            years_set.insert(year.clone());
+        }
+        let mut row_genres: Vec<String> = Vec::new();
+        if let Some(Value::Array(arr)) = r.try_get::<Option<Value>, _>("genres").ok().flatten() {
+            for g in arr {
+                if let Some(n) = g
+                    .as_str()
+                    .or_else(|| g.get("name").and_then(|v| v.as_str()))
+                {
+                    row_genres.push(n.to_string());
+                    genres_set.insert(n.to_string());
+                }
+            }
+        }
+        let status: String = r.try_get("status").ok()?;
+        let rating_mode: String = r
+            .try_get::<Option<String>, _>("rating_mode")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "manual".into());
+        let manual_score: Option<f64> = r.try_get("manual_score").ok().flatten();
+        let season_scores: Value = r
+            .try_get::<Option<Value>, _>("season_scores")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| json!({}));
+        let score = overlay::effective_score(&rating_mode, manual_score, &season_scores);
+        let progress: i32 = r.try_get("progress").unwrap_or(0);
+        let favorite = r.try_get::<bool, _>("te_favorite").unwrap_or(false)
+            || r.try_get::<bool, _>("mf_favorite").unwrap_or(false);
+        let start_date: Option<String> = r.try_get("start_date").ok().flatten();
+        let finish_date: Option<String> = r.try_get("finish_date").ok().flatten();
+        let rewatch_count: i32 = r.try_get("rewatch_count").unwrap_or(0);
+        let notes: Option<String> = if owner {
+            r.try_get("notes").ok().flatten()
+        } else {
+            None
+        };
+        let updated_at: Option<String> = r.try_get("updated_at").ok().flatten();
+        let desired: bool = r.try_get("desired").unwrap_or(false);
+        let poster = primary_poster.or(poster_path);
+        let backdrop = primary_backdrop.or(backdrop_path);
+        let bg_state = if backdrop.is_some() {
+            "ready"
+        } else {
+            "pending"
+        };
+
+        *status_counts.entry(status.clone()).or_insert(0) += 1;
+        *group_counts.entry(status.clone()).or_insert(0) += 1;
+
+        let card = json!({
+            "id": id,
+            "title": title,
+            "type": "movie",
+            "poster": poster,
+            "backdrop": backdrop,
+            "year": year,
+            "release_date": release_date,
+            "original_title": original_title,
+            "tagline": r.try_get::<Option<String>, _>("tagline").ok().flatten(),
+            "genres": row_genres,
+            "status": status,
+            "rating_mode": rating_mode,
+            "score": score.map(Value::from).unwrap_or(Value::Null),
+            "progress": progress,
+            "favorite": favorite,
+            "rewatch_count": rewatch_count,
+            "updated_at": updated_at,
+            "notes": notes,
+            "availability_dot": false,
+            "availability_reason": Value::Null,
+            "background_status": {"state": bg_state},
+            "entry": {
+                "status": status,
+                "progress": progress,
+                "manual_score": manual_score.map(Value::from).unwrap_or(Value::Null),
+                "rating_mode": rating_mode,
+                "score": score.map(Value::from).unwrap_or(Value::Null),
+                "season_scores": season_scores,
+                "favorite": favorite,
+                "start_date": start_date,
+                "finish_date": finish_date,
+                "rewatch_count": rewatch_count,
+                "notes": notes,
+            },
+            "editor_library": {
+                "available": has_streaming_library,
+                "desired": desired,
+            },
+        });
+
+        items.push(MovieItem {
+            id,
+            title_lower: title.to_lowercase(),
+            status,
+            score,
+            progress,
+            updated_at,
+            year,
+            genres: row_genres,
+            favorite,
+            card,
+        });
+    }
+
+    items.sort_by(|a, b| {
+        (status_rank(&a.status), &a.title_lower, a.id).cmp(&(
+            status_rank(&b.status),
+            &b.title_lower,
+            b.id,
+        ))
+    });
+
+    let total = items.len();
+    if include_resident && total > limit {
+        // Large paginated resident lists stay on Python's windowing builder.
+        return None;
+    }
+
+    let results: Vec<Value> = items.iter().take(limit).map(|i| i.card.clone()).collect();
+    let years: Vec<String> = years_set.into_iter().rev().collect();
+    let genres: Vec<String> = genres_set.into_iter().collect();
+    let uname: String = header_row.try_get("username").ok()?;
+
+    let mut payload = json!({
+        "offset": 0,
+        "total": total,
+        "status_counts": status_counts,
+        "group_counts": group_counts,
+        "genres": genres,
+        "years": years,
+        "results": results,
+        "profile": {
+            "id": target_id,
+            "username": uname,
+            "display_name": uname,
+            "bio": header_row.try_get::<Option<String>, _>("bio").ok().flatten(),
+            "profile_color": header_row.try_get::<Option<String>, _>("profile_color").ok().flatten().unwrap_or_else(|| "#3db4f2".into()),
+            "background_crop": header_row.try_get::<Option<Value>, _>("background_crop").ok().flatten(),
+            "background_url": Value::Null,
+            "has_avatar": header_row.try_get("has_avatar").unwrap_or(false),
+            "owner": owner,
+            "following": header_row.try_get("following").unwrap_or(false),
+            "follows_you": header_row.try_get("follows_you").unwrap_or(false),
+            "combine_lists": header_row.try_get::<Option<bool>, _>("combine_lists").ok().flatten().unwrap_or(true),
+        },
+        "category_presentation": default_screen_categories(),
+    });
+
+    if include_resident || include_local_filters {
+        let index_rows: Vec<Value> = items
+            .iter()
+            .enumerate()
+            .map(|(idx, it)| {
+                json!([
+                    it.id,
+                    it.title_lower,
+                    it.status,
+                    it.score.map(Value::from).unwrap_or(Value::Null),
+                    it.progress,
+                    it.updated_at,
+                    if it.year.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::String(it.year.clone())
+                    },
+                    it.genres,
+                    it.favorite,
+                    Value::Null,
+                    idx + 1,
+                ])
+            })
+            .collect();
+        if let Some(obj) = payload.as_object_mut() {
+            if include_resident {
+                obj.insert("resident_rows".into(), Value::Array(Vec::new()));
+            }
+            if include_local_filters || include_resident {
+                obj.insert(
+                    "local_filter_index".into(),
+                    json!({"complete": true, "results": index_rows}),
+                );
+            }
+        }
+    }
+
+    serde_json::to_vec(&payload).ok()
+}
+
+/// Serve default unfiltered `GET /api/proxy/tracking/games/users/{username}/list`
+/// directly from PostgreSQL (covering both SSR `grouped=true&include_resident_list=true` and client API reads).
+pub async fn try_direct_games_user_list(
+    pool: &PgPool,
+    path: &str,
+    query: Option<&str>,
+    viewer_id: i64,
+    can_access_games: bool,
+) -> Option<Vec<u8>> {
+    if !can_access_games {
+        return None;
+    }
+    let rest = path.strip_prefix("/api/proxy/tracking/games/users/")?;
+    let raw_username = rest.strip_suffix("/list")?;
+    let username = decode_segment(raw_username)?;
+
+    let mut limit: usize = 50;
+    let mut include_resident = false;
+    if let Some(q) = query {
+        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+            match k.as_ref() {
+                "sort" if v.is_empty() || v == "title" => {}
+                "offset" if v.is_empty() || v == "0" => {}
+                "limit" => {
+                    limit = v.parse::<usize>().ok()?.clamp(1, 200);
+                }
+                "q" | "genre" | "status" | "year" if v.is_empty() => {}
+                "favorites" | "complete" if v == "false" || v == "0" => {}
+                "grouped" => {}
+                "include_resident_list" => include_resident = v != "false" && v != "0",
+                _ => return None,
+            }
+        }
+    }
+
+    let header_row = sqlx::query(
+        r#"
+        SELECT
+            u.id::bigint AS id,
+            u.username AS username,
+            (p.privacy_level = 'public') AS is_public,
+            p.bio AS bio,
+            p.profile_color AS profile_color,
+            (p.avatar_path IS NOT NULL) AS has_avatar,
+            p.background_url AS background_url,
+            p.background_crop AS background_crop,
+            (p.game_banners IS NOT NULL AND p.game_banners <> '{}'::jsonb) AS has_banners,
+            EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = $2 AND f.following_id = u.id) AS following,
+            EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = u.id AND f.following_id = $2) AS follows_you,
+            (SELECT tp.combine_lists FROM tracking_preferences tp WHERE tp.user_id = u.id LIMIT 1) AS combine_lists,
+            (us.preferences -> 'list_categories') IS NOT NULL AS has_custom_cats,
+            EXISTS(SELECT 1 FROM game_child_states cs WHERE cs.user_id = u.id) AS has_children
+        FROM users u
+        LEFT JOIN user_profiles p ON p.user_id = u.id
+        LEFT JOIN user_settings us ON us.user_id = u.id
+        WHERE u.username = $1
+        "#,
+    )
+    .bind(&username)
+    .bind(viewer_id)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+
+    let target_id: i64 = header_row.try_get("id").ok()?;
+    let owner = viewer_id == target_id;
+    let is_public: bool = header_row
+        .try_get::<Option<bool>, _>("is_public")
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+    if !owner && !is_public {
+        return None;
+    }
+    if header_row
+        .try_get::<Option<String>, _>("background_url")
+        .ok()
+        .flatten()
+        .is_some()
+        || header_row.try_get("has_custom_cats").unwrap_or(false)
+        || header_row.try_get("has_banners").unwrap_or(false)
+        || header_row.try_get("has_children").unwrap_or(false)
+    {
+        return None;
+    }
+
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            ce.id::bigint AS work_id,
+            ce.name AS title,
+            ce.image_url AS image_url,
+            ce.attributes ->> 'release_date' AS release_date,
+            COALESCE(ce.attributes ->> 'game_class', 'game') AS game_class,
+            ce.attributes -> 'genres' AS genres,
+            ce.attributes -> 'achievement_catalogue' AS ach_cat,
+            ge.status AS status,
+            ge.score::double precision AS score,
+            ge.notes AS notes,
+            ge.start_date::text AS start_date,
+            ge.finish_date::text AS finish_date,
+            ge.total_seconds AS total_seconds,
+            ge.completion_seconds AS completion_seconds,
+            to_char(ge.completion_observed_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') AS completion_observed_at,
+            ge.completion_source AS completion_source,
+            ge.replay_count AS replay_count,
+            ge.achievement_mode AS ach_mode,
+            ge.achievement_count AS ach_count,
+            ge.achievement_percentage::double precision AS ach_pct,
+            ge.revision AS revision,
+            to_char(ge.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') AS updated_at,
+            (gf.work_id IS NOT NULL) AS is_fav,
+            (
+                SELECT count(*)::bigint
+                FROM game_achievement_unlocks gau
+                JOIN game_achievements ga ON ga.id = gau.achievement_id AND ga.active IS TRUE
+                WHERE gau.user_id = $1 AND gau.work_id = ce.id
+            ) AS exact_count
+        FROM game_entries ge
+        JOIN catalogue_entities ce ON ce.id = ge.work_id AND ce.kind = 'game'
+        LEFT JOIN game_favorites gf ON gf.user_id = $1 AND gf.work_id = ce.id
+        WHERE ge.user_id = $1
+        "#,
+    )
+    .bind(target_id)
+    .fetch_all(pool)
+    .await
+    .ok()?;
+
+    let status_rank = |s: &str| match s {
+        "playing" => 0usize,
+        "completed" => 1,
+        "played" => 2,
+        "paused" => 3,
+        "dropped" => 4,
+        "planning" => 5,
+        _ => 6,
+    };
+
+    struct GameItem {
+        id: i64,
+        title_lower: String,
+        status: String,
+        score: Option<f64>,
+        total_seconds: Option<i64>,
+        updated_at: Option<String>,
+        year: Option<String>,
+        genres: Vec<String>,
+        favorite: bool,
+        card: Value,
+    }
+
+    let mut items: Vec<GameItem> = Vec::with_capacity(rows.len());
+    let mut status_counts: HashMap<String, i64> = HashMap::new();
+    let mut group_counts: HashMap<String, i64> = HashMap::new();
+    let mut genres_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut years_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    for r in rows {
+        let work_id: i64 = r.try_get("work_id").ok()?;
+        let title: String = r.try_get("title").ok()?;
+        let image_url: Option<String> = r.try_get("image_url").ok().flatten();
+        let release_date: Option<String> = r.try_get("release_date").ok().flatten();
+        let year = release_date
+            .as_deref()
+            .filter(|s| s.len() >= 4)
+            .map(|s| s[..4].to_string());
+        if let Some(ref y) = year {
+            years_set.insert(y.clone());
+        }
+        let game_class: String = r
+            .try_get::<Option<String>, _>("game_class")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "game".into());
+        let mut row_genres: Vec<String> = Vec::new();
+        if let Some(Value::Array(arr)) = r.try_get::<Option<Value>, _>("genres").ok().flatten() {
+            for g in arr {
+                if let Some(n) = g
+                    .as_str()
+                    .or_else(|| g.get("name").and_then(|v| v.as_str()))
+                {
+                    row_genres.push(n.to_string());
+                    genres_set.insert(n.to_string());
+                }
+            }
+        }
+        let status: String = r.try_get("status").ok()?;
+        let score: Option<f64> = r.try_get("score").ok().flatten();
+        let notes: Option<String> = if owner {
+            r.try_get("notes").ok().flatten()
+        } else {
+            None
+        };
+        let total_seconds: Option<i64> = r.try_get("total_seconds").ok().flatten();
+        let completion_seconds: Option<i64> = r.try_get("completion_seconds").ok().flatten();
+        let updated_at: Option<String> = r.try_get("updated_at").ok().flatten();
+        let favorite: bool = r.try_get("is_fav").unwrap_or(false);
+        let exact_count: i64 = r.try_get("exact_count").unwrap_or(0);
+        let ach_cat: Option<Value> = r.try_get("ach_cat").ok().flatten();
+        let availability = ach_cat
+            .as_ref()
+            .and_then(|v| v.get("status"))
+            .and_then(|v| v.as_str())
+            .filter(|s| matches!(*s, "unknown" | "partial" | "complete" | "none"))
+            .unwrap_or("unknown");
+        let ach_total = ach_cat
+            .as_ref()
+            .and_then(|v| v.get("total"))
+            .and_then(|v| v.as_i64())
+            .filter(|&n| n >= 0);
+        let defs_avail = ach_cat
+            .as_ref()
+            .and_then(|v| v.get("definitions_complete"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        *status_counts.entry(status.clone()).or_insert(0) += 1;
+        *group_counts.entry(status.clone()).or_insert(0) += 1;
+
+        let card = json!({
+            "subject": {"kind": "game", "catalogue_id": work_id},
+            "title": title,
+            "year": year,
+            "genres": row_genres,
+            "image_url": image_url,
+            "backdrop": Value::Null,
+            "backdrop_mobile": Value::Null,
+            "editor_hero": Value::Null,
+            "pinned_banner": Value::Null,
+            "background_status": {"state": "pending"},
+            "game_class": game_class,
+            "base_work_id": Value::Null,
+            "listed": true,
+            "status": status,
+            "score": score.map(Value::from).unwrap_or(Value::Null),
+            "notes": notes,
+            "start_date": r.try_get::<Option<String>, _>("start_date").ok().flatten(),
+            "finish_date": r.try_get::<Option<String>, _>("finish_date").ok().flatten(),
+            "total_seconds": total_seconds,
+            "completion_seconds": completion_seconds,
+            "completion_observed_at": r.try_get::<Option<String>, _>("completion_observed_at").ok().flatten(),
+            "completion_source": r.try_get::<Option<String>, _>("completion_source").ok().flatten(),
+            "completion_comparison_eligible": false,
+            "replay_count": r.try_get::<Option<i32>, _>("replay_count").ok().flatten(),
+            "favorite": favorite,
+            "revision": r.try_get::<i32, _>("revision").unwrap_or(1),
+            "updated_at": updated_at,
+            "achievements": {
+                "availability": availability,
+                "total": ach_total,
+                "definitions_available": defs_avail,
+                "mode": r.try_get::<Option<String>, _>("ach_mode").ok().flatten(),
+                "count": r.try_get::<Option<i32>, _>("ach_count").ok().flatten(),
+                "percentage": r.try_get::<Option<f64>, _>("ach_pct").ok().flatten(),
+                "exact_count": exact_count,
+            },
+        });
+
+        items.push(GameItem {
+            id: work_id,
+            title_lower: title.to_lowercase(),
+            status,
+            score,
+            total_seconds,
+            updated_at,
+            year,
+            genres: row_genres,
+            favorite,
+            card,
+        });
+    }
+
+    items.sort_by(|a, b| {
+        (status_rank(&a.status), &a.title_lower, a.id).cmp(&(
+            status_rank(&b.status),
+            &b.title_lower,
+            b.id,
+        ))
+    });
+
+    let total = items.len();
+    if include_resident && total > limit {
+        return None;
+    }
+
+    let results: Vec<Value> = items.iter().take(limit).map(|i| i.card.clone()).collect();
+    let years: Vec<String> = years_set.into_iter().rev().collect();
+    let genres: Vec<String> = genres_set.into_iter().collect();
+    let uname: String = header_row.try_get("username").ok()?;
+
+    let mut payload = json!({
+        "category_presentation": default_game_categories(),
+        "results": results,
+        "total": total,
+        "offset": 0,
+        "limit": limit,
+        "profile": {
+            "id": target_id,
+            "username": uname,
+            "display_name": uname,
+            "bio": header_row.try_get::<Option<String>, _>("bio").ok().flatten(),
+            "profile_color": header_row.try_get::<Option<String>, _>("profile_color").ok().flatten().unwrap_or_else(|| "#3db4f2".into()),
+            "background_crop": header_row.try_get::<Option<Value>, _>("background_crop").ok().flatten(),
+            "background_url": Value::Null,
+            "has_avatar": header_row.try_get("has_avatar").unwrap_or(false),
+            "owner": owner,
+            "following": header_row.try_get("following").unwrap_or(false),
+            "follows_you": header_row.try_get("follows_you").unwrap_or(false),
+            "combine_lists": header_row.try_get::<Option<bool>, _>("combine_lists").ok().flatten().unwrap_or(true),
+        },
+        "status_counts": status_counts,
+        "group_counts": group_counts,
+        "genres": genres,
+        "years": years,
+    });
+
+    if include_resident {
+        let index_rows: Vec<Value> = items
+            .iter()
+            .enumerate()
+            .map(|(idx, it)| {
+                json!([
+                    it.id,
+                    it.title_lower,
+                    it.status,
+                    it.score.map(Value::from).unwrap_or(Value::Null),
+                    it.total_seconds,
+                    it.updated_at,
+                    it.year,
+                    it.genres,
+                    it.favorite,
+                    Value::Null,
+                    idx + 1,
+                ])
+            })
+            .collect();
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("resident_rows".into(), Value::Array(Vec::new()));
+            obj.insert(
+                "local_filter_index".into(),
+                json!({
+                    "category_presentation": {"revision": 0, "categories": []},
+                    "complete": true,
+                    "results": index_rows,
+                }),
+            );
+        }
+    }
+
+    serde_json::to_vec(&payload).ok()
 }

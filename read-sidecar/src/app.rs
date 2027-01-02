@@ -416,6 +416,32 @@ pub async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) 
                                 can_access_games,
                             )
                             .await
+                        } else if path.starts_with("/api/proxy/tracking/profile/")
+                            && path.ends_with("/movie/list")
+                        {
+                            let has_lib = session_ctx
+                                .as_ref()
+                                .map(|(_, m)| m.has_streaming_library)
+                                .unwrap_or(false);
+                            direct::try_direct_profile_movie_list(
+                                pool, &path, query_str, viewer_id, has_lib,
+                            )
+                            .await
+                        } else if path.starts_with("/api/proxy/tracking/games/users/")
+                            && path.ends_with("/list")
+                        {
+                            if let Some(uid) = viewer_id {
+                                direct::try_direct_games_user_list(
+                                    pool,
+                                    &path,
+                                    query_str,
+                                    uid,
+                                    can_access_games,
+                                )
+                                .await
+                            } else {
+                                None
+                            }
                         } else if path.starts_with("/api/proxy/tracking/games/users/")
                             && path.ends_with("/statistics")
                         {
