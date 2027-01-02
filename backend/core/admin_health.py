@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from check_migrations import migration_heads
 from core import data_health
@@ -124,12 +125,26 @@ async def _sync_jobs_check(db: AsyncSession) -> dict[str, Any]:
     try:
         active = int(await db.scalar(select(func.count()).select_from(SyncJob).where(SyncJob.status.in_((SyncStatus.pending, SyncStatus.running)))) or 0)
         stale = int(await db.scalar(select(func.count()).select_from(SyncJob).where(SyncJob.status.in_((SyncStatus.pending, SyncStatus.running)), SyncJob.updated_at < stale_cutoff)) or 0)
-        failed = int(await db.scalar(select(func.count()).select_from(SyncJob).where(SyncJob.status == SyncStatus.failed, SyncJob.updated_at >= cutoff)) or 0)
+        later = aliased(SyncJob)
+        recovered = select(later.id).where(
+            later.user_id == SyncJob.user_id,
+            later.source == SyncJob.source,
+            later.connection_id.is_not_distinct_from(SyncJob.connection_id),
+            later.job_type == SyncJob.job_type,
+            later.status == SyncStatus.completed,
+            later.errors == 0,
+            later.created_at > SyncJob.updated_at,
+        ).exists()
+        failed, unresolved = (await db.execute(
+            select(func.count(), func.count().filter(~recovered)).select_from(SyncJob).where(
+                SyncJob.status == SyncStatus.failed, SyncJob.updated_at >= cutoff)
+        )).one()
     except Exception as error:
         return _check("sync_jobs", "unknown", summary="Sync-job state could not be read", details={"error": type(error).__name__})
-    status = "critical" if stale else "degraded" if failed else "healthy"
-    summary = "No stale or recently failed sync jobs" if status == "healthy" else "Sync jobs need operator attention"
-    return _check("sync_jobs", status, summary=summary, details={"active": active, "stale": stale, "failed_last_24h": failed})
+    status = "critical" if stale else "degraded" if unresolved else "healthy"
+    summary = "No stale or unresolved sync jobs" if status == "healthy" else "Sync jobs need operator attention"
+    return _check("sync_jobs", status, summary=summary, details={
+        "active": active, "stale": stale, "failed_last_24h": failed, "unresolved_last_24h": unresolved})
 
 
 async def data_health_check(db: AsyncSession) -> dict[str, Any]:

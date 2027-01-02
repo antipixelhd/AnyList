@@ -352,6 +352,34 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(await db.scalar(select(I.id).where(I.external_id == "82")))
                 self.assertEqual((await db.get(E, 2)).name, "Local 2")
 
+    async def test_film_retries_batch_existing_and_bound_new_graphs(self):
+        session = await self.deployment(URL, 1)
+        def generate(db, emit):
+            for native in range(1, 68):
+                emit(f"tmdb.movie:{native}", {"op": "suspend"})
+        publish(self.root, "tmdb.films", 1, "test", generate)
+        with snapshot(self.root, "tmdb.films") as (meta, feed):
+            async with session.begin() as db:
+                await db.execute(text("""INSERT INTO mirror_delivery(stream,cursor,identity_cursor)
+                    VALUES ('films',67,1000)"""))
+                await db.execute(text("""INSERT INTO mirror_holds(stream,key,seq,reason,evidence,retried)
+                    SELECT 'films','tmdb.movie:'||i,i,'needs_refresh','{}',now()-interval '1 hour'
+                    FROM generate_series(1,67) i"""))
+                db.add_all([I(entity_id=2, namespace="tmdb.movie", external_id=str(i), source="tmdb")
+                            for i in range(1, 66)])
+                await db.flush()
+                totals = []
+                for _ in range(4):
+                    stats, done = await batch(db, "films", meta, feed)
+                    totals.append(stats["suspended"])
+                    if done:
+                        break
+                self.assertTrue(done)
+                self.assertEqual(sum(totals), 67)
+                self.assertGreaterEqual(len(totals), 2)
+                self.assertGreaterEqual(max(totals), 63)
+                self.assertEqual(await db.scalar(text("select count(*) from mirror_holds")), 0)
+
     async def test_verified_alias_never_replaces_primary_gallery(self):
         session = await self.deployment(URL, 1)
         async with session.begin() as db:
@@ -416,6 +444,26 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 decode("igdb.admissions", "igdb.game:80", json.dumps(dict(body, fields=body["fields"] | override)))
 
+    async def test_catalogue_review_requires_recent_retry_and_known_reason(self):
+        from core.mirror.health import delivery_health
+        session = await self.deployment(URL, 1)
+        root = self.root / SCOPE
+        publish(root, SCOPE, 1, "test", lambda db, emit: emit("igdb.game:3", fact(steam="333")))
+        with snapshot(root, SCOPE) as (meta, feed), patch.dict(
+                os.environ, {"MIRROR_ROOT": str(self.root), "MIRROR_STREAMS": "steam", "MIRROR_AUDIT": ""}):
+            async with session.begin() as db:
+                await batch(db, "steam", meta, feed)
+                self.assertEqual((await delivery_health(db))["status"], "degraded")
+                await db.execute(text("UPDATE mirror_holds SET since=now()-interval '1 hour', retried=now()-interval '40 minutes'"))
+                await batch(db, "steam", meta, feed)
+                report = await delivery_health(db)
+                self.assertEqual(report["status"], "healthy")
+                self.assertEqual(report["details"]["steam"]["catalogue_review"], 1)
+                await db.execute(text("UPDATE mirror_holds SET since=now()-interval '4 hours', retried=now()-interval '3 hours'"))
+                self.assertEqual((await delivery_health(db))["status"], "degraded")
+                await db.execute(text("UPDATE mirror_holds SET reason='wrong_kind', retried=now()"))
+                self.assertEqual((await delivery_health(db))["status"], "degraded")
+
     async def test_health_reports_holds_and_release_drift_and_is_opt_in(self):
         from core.mirror.health import delivery_health
         session = await self.deployment(URL, 1)
@@ -456,6 +504,33 @@ class DeliveryTests(Feed, unittest.IsolatedAsyncioTestCase):
                     work = await db.get(E, 2)
                     self.assertEqual((work.name, work.description), ("Local 2", "A first synopsis"))
                     self.assertEqual(work.field_sources["description"], "tmdb")
+
+    async def test_film_import_resamples_load_outside_transaction_before_resuming(self):
+        from scripts import import_mirror
+        from types import SimpleNamespace
+        from sqlalchemy import func
+
+        session = await self.deployment(URL, 1)
+        root = self.root / "tmdb.films"
+        publish(root, "tmdb.films", 1, "test", lambda db, emit: emit("tmdb.movie:1", {"op": "suspend"}))
+        async with session.begin() as db:
+            database = await db.scalar(select(func.current_database()))
+        busy = SimpleNamespace(mode=import_mirror.HeadroomMode.CONSTRAINED)
+        free = SimpleNamespace(mode=import_mirror.HeadroomMode.HIGH)
+        with (
+            patch.dict(os.environ, {"MIRROR_DATABASE": database, "MIRROR_STREAMS": "films"}),
+            patch.object(import_mirror, "AsyncSessionLocal", session),
+            patch.object(import_mirror.headroom_gate, "snapshot", side_effect=[busy, free, busy]),
+            patch.object(import_mirror.headroom_gate, "sample_pg_active", AsyncMock()),
+            patch.object(import_mirror.headroom_gate, "note_deferred"),
+            patch.object(import_mirror, "apply_batch", AsyncMock(return_value=({}, True))) as apply,
+            patch.object(import_mirror.asyncio, "sleep", AsyncMock()) as pause,
+        ):
+            await import_mirror.run("films", self.root, True, 60)
+            pause.assert_awaited_once_with(5)
+            apply.assert_awaited_once()
+            await import_mirror.run("films", self.root, True, 1)
+            apply.assert_awaited_once()
 
     async def test_lock_timeout_rolls_back_before_retry(self):
         from scripts import import_mirror

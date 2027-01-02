@@ -9,6 +9,15 @@ from core.mirror.contracts import STREAMS
 from core.mirror.feed import manifest
 
 LAG_DEGRADED_SECONDS = 600
+# These are deliberate safeguards against overwriting local catalogue data.
+# Only count them as routine review after an actual retry, and only while
+# the retry queue continues to turn over (normal retry interval is 30 min).
+REVIEW_REASONS = {
+    "films": ["needs_refresh", "occupied_identity", "unverified_existing"],
+    "steam": ["conflicting_binding"],
+    "editions": ["conflicting_parent", "missing_parent"],
+    "admissions": ["conflicting_parent", "prior_receipt"],
+}
 
 
 async def delivery_health(db):
@@ -48,11 +57,16 @@ async def delivery_health(db):
             row = (await db.execute(text("""SELECT cursor, high, generation, checksum,
                 extract(epoch FROM now()-checked)::int AS age,
                 extract(epoch FROM now()-progressed)::int AS idle,
-                (SELECT count(*) FROM mirror_holds WHERE stream=:stream AND
-                    NOT (stream='editions' AND reason='waiting_platform')) AS held,
-                (SELECT count(*) FROM mirror_holds WHERE stream=:stream AND
-                    stream='editions' AND reason='waiting_platform') AS waiting
-                FROM mirror_delivery WHERE stream=:stream"""), {"stream": stream})).mappings().one_or_none()
+                holds.*
+                FROM mirror_delivery CROSS JOIN (
+                    SELECT count(*) FILTER (WHERE NOT (stream='editions' AND reason='waiting_platform')) AS held,
+                        count(*) FILTER (WHERE stream='editions' AND reason='waiting_platform') AS waiting,
+                        count(*) FILTER (WHERE reason=ANY(CAST(:review AS text[]))
+                            AND retried>since AND retried>=now()-interval '2 hours') AS reviewing
+                    FROM mirror_holds WHERE stream=:stream
+                ) holds WHERE stream=:stream"""), {
+                    "stream": stream, "review": REVIEW_REASONS.get(stream, [])
+                })).mappings().one_or_none()
             if not row or row["age"] is None:
                 status = "critical"
                 continue
@@ -64,6 +78,9 @@ async def delivery_health(db):
             if lag > 0:
                 info["lag_idle_seconds"] = idle
             info.update(sequence_lag=lag, holds=row["held"], checked_seconds_ago=row["age"])
+            if row["held"]:
+                info["catalogue_review"] = row["reviewing"]
+                info["unconfirmed_or_overdue"] = row["held"] - row["reviewing"]
             if stream == "editions":
                 info["waiting_platform"] = row["waiting"]
             info["installed_generation"] = row["generation"]
@@ -72,7 +89,7 @@ async def delivery_health(db):
                     or (lag and (idle or 0) > 1800)):
                 status = "critical"
             elif status != "critical" and (
-                row["held"]
+                row["held"] > row["reviewing"]
                 or row["age"] > 900
                 or (lag and (idle or 0) > LAG_DEGRADED_SECONDS)
                 or (row["generation"] != meta["generation"] and row["age"] > LAG_DEGRADED_SECONDS)
@@ -81,5 +98,8 @@ async def delivery_health(db):
     except Exception as exc:
         status = "critical"
         details["error"] = type(exc).__name__
-    return dict(name="mirror_delivery", status=status, details=details,
-                summary="Mirror subscriptions are current" if status == "healthy" else "Mirror delivery needs review")
+    summary = "Mirror delivery needs review"
+    if status == "healthy":
+        reviews = sum(info.get("catalogue_review", 0) for info in details.values())
+        summary = f"Delivery operating, {reviews} records held for catalogue review" if reviews else "Mirror subscriptions are current"
+    return dict(name="mirror_delivery", status=status, details=details, summary=summary)

@@ -83,6 +83,11 @@ async def run(stream, root, apply, seconds):
                 mode = headroom_gate.snapshot().mode
                 if mode == HeadroomMode.CONSTRAINED:
                     headroom_gate.note_deferred("mirror_imports")
+                    # A short spike should not cost an entire timer interval.
+                    # Wait outside the transaction and re-sample before writing.
+                    if stream == "films" and time.monotonic() + 5 < end:
+                        await asyncio.sleep(5)
+                        continue
                     deferred_for_headroom = True
                     break
                 result, done = await apply_batch(stream, meta, feed)

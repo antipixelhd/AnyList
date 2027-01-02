@@ -36,6 +36,37 @@ class AdminHealthTests(unittest.TestCase):
 
 
 class DashboardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sync_recovery_requires_clean_later_run_for_same_account_and_job(self):
+        import os
+        from sqlalchemy import text
+        from sqlalchemy.engine import make_url
+        from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
+        from core.admin_health import _sync_jobs_check
+
+        url = os.getenv("STATISTICS_TEST_DATABASE_URL") or os.getenv("TRACKING_TEST_DATABASE_URL")
+        if not url or not make_url(url).database.startswith("anylist_test"):
+            self.skipTest("Requires disposable PostgreSQL")
+        engine = create_async_engine(url)
+        self.addAsyncCleanup(engine.dispose)
+        async with AsyncSession(engine) as db:
+            await db.execute(text("CREATE TYPE pg_temp.syncstatus AS ENUM ('pending','running','failed','completed')"))
+            await db.execute(text("""CREATE TEMP TABLE sync_jobs(id serial, user_id int, source text,
+                connection_id int, job_type text, status pg_temp.syncstatus, errors int, created_at timestamp,
+                updated_at timestamp default now() - interval '1 hour')"""))
+            await db.execute(text("""INSERT INTO sync_jobs(user_id, source, connection_id, job_type, status, errors, created_at)
+                VALUES (1,'nuvio',null,'pull','failed',1,now()-interval '2 hours'),
+                       (2,'nuvio',null,'pull','completed',0,now()),
+                       (1,'nuvio',5,'pull','completed',0,now()),
+                       (1,'nuvio',null,'push','completed',0,now()),
+                       (1,'nuvio',null,'pull','completed',1,now()),
+                       (1,'nuvio',null,'pull','completed',0,now()-interval '3 hours')"""))
+            self.assertEqual((await _sync_jobs_check(db))["status"], "degraded")
+            await db.execute(text("UPDATE sync_jobs SET errors=0 WHERE id=5"))
+            report = await _sync_jobs_check(db)
+            self.assertEqual(report["status"], "healthy")
+            self.assertEqual(report["details"]["failed_last_24h"], 1)
+            self.assertEqual(report["details"]["unresolved_last_24h"], 0)
+
     async def test_scan_is_shared_cached_and_refreshable(self):
         import asyncio
         from routers.admin_health import DashboardReport
