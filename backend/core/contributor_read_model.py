@@ -84,7 +84,7 @@ async def _rebuild_person(engine, person_id: int) -> None:
             if not await db.scalar(select(func.pg_try_advisory_xact_lock(724165, person_id))):
                 return
             revisions = await read_models.observe_sources(db, (
-                read_models.Source('screen_contributor', person_id), read_models.Source('entity', person_id),
+                read_models.Source('screen_contributor', person_id), read_models.Source('entity_display', person_id),
                 _WORK_KINDS,
             ))
             contributor_ids = list(await db.scalars(person_member_ids(person_id)))
@@ -265,7 +265,7 @@ async def local_credit_facts(db, contributor_ids, *, studio=False, person_id=Non
             key = None
     if key:
         revisions = await read_models.observe_sources(db, (
-            read_models.Source('screen_contributor', person_id), read_models.Source('entity', person_id),
+            read_models.Source('screen_contributor', person_id), read_models.Source('entity_display', person_id),
             _WORK_KINDS,
         ))
         # A concurrent credit writer versions its direct contributor ID even
@@ -293,7 +293,7 @@ async def credit_facts(db, contributor_ids, *, studio, key, revisions):
         statement = statement.where(credit.role == 'producer')
     if key:
         statement = statement.add_columns(_REVISIONS.c.revision.label('work_revision')).outerjoin(
-            _REVISIONS, (_REVISIONS.c.scope == 'entity') & (_REVISIONS.c.source_id == work.id))
+            _REVISIONS, (_REVISIONS.c.scope == 'contributor_work_display') & (_REVISIONS.c.source_id == work.id))
 
     # One fact per work and role group keeps the document proportional to the
     # career instead of repeating work metadata for every credited character.
@@ -316,7 +316,7 @@ async def credit_facts(db, contributor_ids, *, studio, key, revisions):
         if acting and row.character_label and row.character_label not in fact['characters']:
             fact['characters'].append(row.character_label)
         if key:
-            revisions[read_models.Source('entity', row.id)] = read_models.SourceRevision(row.work_revision or 0)
+            revisions[read_models.Source('contributor_work_display', row.id)] = read_models.SourceRevision(row.work_revision or 0)
     works = list(facts.values())
     if key:
         payload = {'works': works}

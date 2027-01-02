@@ -1404,11 +1404,12 @@ async def build(db, kind, entity_id, native):
             local_keys = {(m_type.value, m_tmdb) for _, m_type, m_tmdb in local_media
                           if m_type in SCREEN_TYPES and m_tmdb is not None}
             all_media_ids = known_ids | {m_id for m_id, _, _ in local_media}
-            all_entities = ids | set(member_ids) | extra_entities
+            work_entities = ids | extra_entities
             sources = {
                 inputs._WORK_KINDS,
                 *(read_models.Source('screen_contributor', identifier) for identifier in member_ids),
-                *(read_models.Source('entity', identifier) for identifier in all_entities),
+                *(read_models.Source('contributor_work_display', identifier) for identifier in work_entities),
+                *(read_models.Source('entity_display', identifier) for identifier in member_ids),
                 *(read_models.Source('career_entity_identities', identifier) for identifier in ids),
                 *(read_models.Source('entity_link', identifier) for identifier in ids),
                 *(read_models.Source('career_work_snapshot', identifier) for identifier in ids | extra_entities),
