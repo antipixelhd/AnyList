@@ -226,6 +226,8 @@ async def project(db, stream, rows, apply, feed=None):
             await db.execute(text("""INSERT INTO mirror_holds(stream,key,seq,reason,evidence)
                 VALUES(:stream,:key,:seq,:reason,CAST(:evidence AS jsonb))
                 ON CONFLICT(stream,key) DO UPDATE SET seq=excluded.seq, reason=excluded.reason,
+                since=CASE WHEN (mirror_holds.seq,mirror_holds.reason) IS DISTINCT FROM
+                    (excluded.seq,excluded.reason) THEN now() ELSE mirror_holds.since END,
                 evidence=excluded.evidence,retried=now()"""), [dict(stream=stream, **h) for h in held])
     return stats
 
@@ -235,6 +237,11 @@ def lookup(feed, keys):
         return []
     marks = ",".join("?" for _ in keys)
     return feed.execute(f"SELECT key,seq,body FROM records WHERE key IN ({marks}) ORDER BY seq", keys).fetchall()
+
+
+async def known_movies(db, rows):
+    return set(await db.scalars(select(I.external_id).where(
+        I.namespace == "tmdb.movie", I.external_id.in_([r[0].split(":")[1] for r in rows]))))
 
 
 async def batch(db, stream, meta, feed):
@@ -253,8 +260,7 @@ async def batch(db, stream, meta, feed):
                         (cursor, 16 if stream == "admissions" else SIZE)).fetchall()
     if stream == "films" and rows:
         # Keep new movie graph publication within one work per transaction.
-        known = set(await db.scalars(select(I.external_id).where(
-            I.namespace == "tmdb.movie", I.external_id.in_([r[0].split(":")[1] for r in rows]))))
+        known = await known_movies(db, rows)
         for index, row in enumerate(rows):
             if row[0].split(":")[1] not in known:
                 rows = rows[:index + 1]
@@ -286,8 +292,17 @@ async def batch(db, stream, meta, feed):
         else:
             keys = list(await db.scalars(text("""SELECT key FROM mirror_holds WHERE stream=:stream
                 AND retried < now()-interval '30 minutes' ORDER BY retried LIMIT 64"""), args))
-            rows = lookup(feed, keys[:1] if stream == "films" else keys)
+            rows = lookup(feed, keys)
             done = True
+            if stream == "films" and rows:
+                # Retry existing titles together. At most one missing title
+                # may create a new graph in this transaction.
+                await catalogue.write_lock(db)
+                known = await known_movies(db, rows)
+                existing = [r for r in rows if r[0].split(":")[1] in known]
+                missing = [r for r in rows if r[0].split(":")[1] not in known]
+                rows = existing + missing[:1]
+                done = len(keys) < 64 and len(missing) <= 1
     if rows:
         await catalogue.write_lock(db)
     stats = await project(db, stream, rows, True, feed)

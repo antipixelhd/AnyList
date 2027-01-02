@@ -86,6 +86,7 @@ class TvdbPollAndMirrorHealthTests(unittest.IsolatedAsyncioTestCase):
                 "age": 30,
                 "idle": 30,
                 "held": 0,
+                "reviewing": 0,
                 "waiting": 0,
             }
             with (

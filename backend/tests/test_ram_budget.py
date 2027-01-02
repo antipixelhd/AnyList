@@ -214,22 +214,35 @@ class TestPushInvalidationAndCoalescer(unittest.IsolatedAsyncioTestCase):
 
     async def test_rebuild_coalescer_merges_bursts_and_preserves_trailing_edge(self):
         import asyncio
+        from unittest.mock import patch
+        from core.headroom import HeadroomGate, HeadroomMode
         from core.rebuild_coalescer import RebuildCoalescer
 
+        gate = HeadroomGate()
+        gate.set_override(HeadroomMode.HIGH)
+        self.enterContext(patch("core.rebuild_coalescer.headroom_gate", gate))
         c = RebuildCoalescer()
         runs = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+        finished = asyncio.Event()
 
         async def work(tag):
             runs.append(tag)
-            await asyncio.sleep(0.03)
+            if tag == "trailing":
+                finished.set()
+            else:
+                started.set()
+                await release.wait()
 
         # 5 rapid bursts collapse into 1 execution with the latest runner.
         for i in range(5):
             c.schedule("profile_list", 42, lambda i=i: work(f"burst-{i}"), delay=0.04)
-        await asyncio.sleep(0.06)
+        await asyncio.wait_for(started.wait(), timeout=5)
         # While burst-4 is running, a new write arrives -> triggers exactly 1 trailing rerun.
         c.schedule("profile_list", 42, lambda: work("trailing"), delay=0.04)
-        await asyncio.sleep(0.12)
+        release.set()
+        await asyncio.wait_for(finished.wait(), timeout=5)
         self.assertEqual(runs, ["burst-4", "trailing"])
         stats = c.stats()
         self.assertEqual(stats["executed"], 2)
