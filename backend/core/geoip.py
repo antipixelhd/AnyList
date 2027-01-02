@@ -1,17 +1,21 @@
-"""Privacy-safe local country lookup for aggregate observability metrics.
+"""Privacy-safe local coarse location lookup for aggregate observability metrics.
 
 Resolves an incoming request to a coarse 2-letter ISO 3166-1 alpha-2 country
-code (or ``"local"`` / ``"unknown"``) strictly in memory. Client IP addresses
-are never persisted, logged, or exported.
+code and optional coarse metro/region label + 0.1-degree (~11 km) rounded
+coordinates strictly in memory. Client IP addresses are never persisted,
+logged, or exported.
 
 Supported sources (in priority order):
-1. ``CF-IPCountry`` header when behind Cloudflare (zero IP inspection).
-2. Local offline MaxMind / DB-IP Country ``.mmdb`` file pointed to by
-   ``ANYLIST_GEOIP_MMDB_PATH`` (pure-Python reader, read-only ``mmap``).
+1. Local offline MaxMind GeoLite2 / DB-IP Lite City or Country ``.mmdb`` file
+   pointed to by ``ANYLIST_GEOIP_MMDB_PATH`` (pure-Python reader, read-only
+   ``mmap``).
+2. ``CF-IPCountry`` header when behind Cloudflare (zero IP inspection) as
+   country-level fallback.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import ipaddress
 import mmap
 import os
@@ -26,6 +30,14 @@ _NON_COUNTRY_CODES = frozenset({"XX", "T1", "A1", "A2"})
 _METADATA_MARKER = b"\xab\xcd\xefMaxMind.com"
 
 
+@dataclass(frozen=True)
+class GeoLocation:
+    country: str
+    location: str | None = None
+    lat: float | None = None
+    lon: float | None = None
+
+
 def normalize_country_code(value: str | None) -> str | None:
     if not value:
         return None
@@ -33,6 +45,31 @@ def normalize_country_code(value: str | None) -> str | None:
     if not _ISO_COUNTRY_RE.fullmatch(code) or code in _NON_COUNTRY_CODES:
         return None
     return code
+
+
+def _clean_place_name(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.strip().split())
+    if not cleaned:
+        return None
+    return cleaned[:48]
+
+
+def _extract_english_name(entry: Any) -> str | None:
+    if not isinstance(entry, dict):
+        return None
+    names = entry.get("names")
+    if isinstance(names, dict):
+        for lang in ("en", "de"):
+            name = _clean_place_name(names.get(lang))
+            if name:
+                return name
+        for val in names.values():
+            name = _clean_place_name(val)
+            if name:
+                return name
+    return _clean_place_name(entry.get("name"))
 
 
 def extract_client_ip(scope: dict[str, Any]) -> str | None:
@@ -57,7 +94,7 @@ def extract_client_ip(scope: dict[str, Any]) -> str | None:
 
 
 class _MMDBReader:
-    """Minimal read-only MaxMind DB v2 reader for Country lookup."""
+    """Minimal read-only MaxMind DB v2 reader for Country/City lookup."""
 
     def __init__(self, path: Path) -> None:
         self._file = path.open("rb")
@@ -110,7 +147,7 @@ class _MMDBReader:
             return struct.unpack(">I", self._buf[start : start + 4])[0]
         raise ValueError(f"Unsupported MMDB record size: {self._record_size}")
 
-    def lookup_country(self, ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str | None:
+    def lookup_record(self, ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> dict[str, Any] | None:
         if isinstance(ip, ipaddress.IPv4Address):
             packed = ip.packed
             node = self._ipv4_start
@@ -135,15 +172,47 @@ class _MMDBReader:
         if data_offset >= len(self._buf):
             return None
         record, _ = self._decode(data_offset, self._data_base)
-        if not isinstance(record, dict):
+        return record if isinstance(record, dict) else None
+
+    def lookup_location(self, ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> GeoLocation | None:
+        record = self.lookup_record(ip)
+        if not record:
             return None
+        country: str | None = None
         for key in ("country", "registered_country"):
             entry = record.get(key)
             if isinstance(entry, dict):
-                code = normalize_country_code(entry.get("iso_code"))
-                if code:
-                    return code
-        return None
+                country = normalize_country_code(entry.get("iso_code"))
+                if country:
+                    break
+        if not country:
+            return None
+
+        city = _extract_english_name(record.get("city"))
+        region = None
+        subdivisions = record.get("subdivisions")
+        if isinstance(subdivisions, list) and subdivisions:
+            region = _extract_english_name(subdivisions[0])
+
+        place = city or region
+        label = f"{place}, {country}" if place else country
+
+        lat = None
+        lon = None
+        loc = record.get("location")
+        if isinstance(loc, dict):
+            raw_lat = loc.get("latitude")
+            raw_lon = loc.get("longitude")
+            if isinstance(raw_lat, (int, float)) and isinstance(raw_lon, (int, float)):
+                # Round to 0.1 deg (~11 km) coarse metro grid for privacy.
+                lat = round(float(raw_lat), 1)
+                lon = round(float(raw_lon), 1)
+
+        return GeoLocation(country=country, location=label, lat=lat, lon=lon)
+
+    def lookup_country(self, ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str | None:
+        loc = self.lookup_location(ip)
+        return loc.country if loc else None
 
     def _decode(self, offset: int, base: int) -> tuple[Any, int]:
         ctrl = self._buf[offset]
@@ -213,7 +282,7 @@ class _MMDBReader:
 
 
 class CountryResolver:
-    """Thread-safe coarse country resolver backed by headers + optional local MMDB."""
+    """Thread-safe coarse location resolver backed by local MMDB + CF header."""
 
     def __init__(self, mmdb_path: str | None = None) -> None:
         self._reader: _MMDBReader | None = None
@@ -234,32 +303,50 @@ class CountryResolver:
             self._reader.close()
             self._reader = None
 
+    def resolve_location_scope(self, scope: dict[str, Any]) -> GeoLocation:
+        """Resolve coarse location (country + optional metro/region & 0.1° coords)."""
+        raw_ip = extract_client_ip(scope)
+        if raw_ip:
+            loc = self.resolve_location_ip(raw_ip)
+            if loc.country not in ("unknown", "local"):
+                return loc
+            if loc.country == "local":
+                # Check if CF-IPCountry is present when behind local reverse proxy
+                cf = self._cf_country(scope)
+                if cf:
+                    return GeoLocation(country=cf, location=cf)
+                return loc
+
+        cf = self._cf_country(scope)
+        if cf:
+            return GeoLocation(country=cf, location=cf)
+        return GeoLocation(country="unknown")
+
     def resolve_scope(self, scope: dict[str, Any]) -> str:
         """Return a 2-letter ISO country code, ``'local'``, or ``'unknown'``."""
+        return self.resolve_location_scope(scope).country
+
+    def _cf_country(self, scope: dict[str, Any]) -> str | None:
         for raw_key, raw_value in scope.get("headers") or ():
             if raw_key.lower() == b"cf-ipcountry":
-                code = normalize_country_code(raw_value.decode("latin1"))
-                if code:
-                    return code
-                break
+                return normalize_country_code(raw_value.decode("latin1"))
+        return None
 
-        raw_ip = extract_client_ip(scope)
-        if not raw_ip:
-            return "unknown"
-        return self.resolve_ip(raw_ip)
-
-    def resolve_ip(self, raw_ip: str) -> str:
+    def resolve_location_ip(self, raw_ip: str) -> GeoLocation:
         try:
             ip = ipaddress.ip_address(raw_ip.strip())
         except ValueError:
-            return "unknown"
+            return GeoLocation(country="unknown")
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-            return "local"
+            return GeoLocation(country="local")
         if self._reader is None:
-            return "unknown"
+            return GeoLocation(country="unknown")
         try:
-            return self._reader.lookup_country(ip) or "unknown"
+            return self._reader.lookup_location(ip) or GeoLocation(country="unknown")
         except Exception:
-            return "unknown"
+            return GeoLocation(country="unknown")
+
+    def resolve_ip(self, raw_ip: str) -> str:
+        return self.resolve_location_ip(raw_ip).country

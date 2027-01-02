@@ -28,26 +28,49 @@ _SENSITIVE_KEYS = re.compile(
 _SCANNER_PATH_RE = re.compile(
     r"(?i)(/\.env|/\.git|/wp-login|/wp-admin|/wp-content|/xmlrpc\.php|/phpmyadmin|/pma|/cgi-bin|/actuator|/vendor/phpunit|/boaform|/HNAP1|/etc/passwd|\.(?:php|asp|aspx|jsp|cgi|sql|bak|env)$)"
 )
+_ROUTE_GROUP_ALIASES = {
+    "oidc": "auth",
+    "discover": "browse",
+    "title": "titles",
+    "season-tracking": "tracking",
+    "trakt": "sync",
+    "simkl": "sync",
+    "mdblist": "sync",
+    "steam": "sync",
+    "bingebase": "sync",
+    "netflix": "sync",
+    "yamtrack": "sync",
+}
 _KNOWN_ROUTE_GROUPS = frozenset(
     {
         "auth",
         "browse",
         "search",
+        "catalogue",
         "titles",
-        "title",
         "movies",
         "shows",
         "games",
+        "media",
         "lists",
+        "history",
+        "ratings",
+        "tracking",
+        "calendar",
         "profile",
         "users",
         "sync",
-        "admin",
+        "webhooks",
+        "comments",
+        "sharing",
+        "export",
+        "push",
         "images",
         "people",
         "studios",
-        "calendar",
+        "admin",
         "health",
+        "legal",
     }
 )
 _request_metadata: ContextVar[dict[str, Any] | None] = ContextVar("anylist_otel_request_metadata", default=None)
@@ -117,7 +140,7 @@ def _route_group(path: str) -> str:
         parts = parts[1:]
     if not parts:
         return "/"
-    head = parts[0]
+    head = _ROUTE_GROUP_ALIASES.get(parts[0], parts[0])
     if head in _KNOWN_ROUTE_GROUPS:
         return f"/{head}"
     return "/other"
@@ -220,6 +243,7 @@ class ObservabilityRuntime:
     http_requests_counter: Any = None
     http_duration_histogram: Any = None
     http_country_counter: Any = None
+    http_location_counter: Any = None
     security_events_counter: Any = None
 
     @property
@@ -347,6 +371,7 @@ def configure(*, _exporter_factory: Callable[[str, ObservabilityConfig], Any] | 
         runtime.http_requests_counter = meter.create_counter("anylist_http_requests")
         runtime.http_duration_histogram = meter.create_histogram("anylist_http_request_duration_ms")
         runtime.http_country_counter = meter.create_counter("anylist_http_requests_by_country")
+        runtime.http_location_counter = meter.create_counter("anylist_http_requests_by_location")
         runtime.security_events_counter = meter.create_counter("anylist_security_events")
         register_operational_gauges(meter)
         runtime.country_resolver = CountryResolver.from_env()
@@ -399,11 +424,12 @@ class ObservabilityMiddleware:
         method = str(scope.get("method", "GET")).upper()[:16]
         path = _safe_path(raw_path)
         route_group = _route_group(raw_path)
-        country = (
-            self.runtime.country_resolver.resolve_scope(scope)
+        geo = (
+            self.runtime.country_resolver.resolve_location_scope(scope)
             if self.runtime.country_resolver is not None
-            else "unknown"
+            else None
         )
+        country = geo.country if geo is not None else "unknown"
         metadata_token = _request_metadata.set(
             {"http.request.method": method, "url.path": path}
         )
@@ -446,6 +472,22 @@ class ObservabilityMiddleware:
                         self.runtime.http_duration_histogram.record(duration_ms, metric_attrs)
                     if self.runtime.http_country_counter is not None:
                         self.runtime.http_country_counter.add(1, {"country": country})
+                    if (
+                        self.runtime.http_location_counter is not None
+                        and geo is not None
+                        and geo.location
+                        and geo.lat is not None
+                        and geo.lon is not None
+                    ):
+                        self.runtime.http_location_counter.add(
+                            1,
+                            {
+                                "country": country,
+                                "location": geo.location,
+                                "lat": f"{geo.lat:.1f}",
+                                "lon": f"{geo.lon:.1f}",
+                            },
+                        )
                     sec_event = _security_event_type(raw_path, status_code)
                     if sec_event and self.runtime.security_events_counter is not None:
                         self.runtime.security_events_counter.add(

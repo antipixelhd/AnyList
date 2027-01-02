@@ -6,7 +6,7 @@ provider.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -26,6 +26,7 @@ MAX_SNAPSHOT_BYTES = 128 * 1024
 # A queue drained between vacuum cycles can be 100% dead with a few rows.
 # Keep small samples visible, but require a material backlog for ratio alerts.
 MIN_DEAD_TUPLES = 1000
+FAILED_SYNC_WINDOW = timedelta(hours=24)
 _MIRROR_TIMER_RE = re.compile(r"^(anylist-mirror-[a-z0-9-]+)\.timer\s+", re.IGNORECASE)
 
 
@@ -127,9 +128,15 @@ async def _sync_jobs(db: AsyncSession) -> list[dict[str, Any]]:
     for row in rows:
         job_type = str(row["job_type"] or "sync")
         latest.setdefault(job_type, row)
+    now = datetime.now(timezone.utc)
     result: list[dict[str, Any]] = []
     for job_type, row in latest.items():
         status = _sync_status(row["status"])
+        updated_at = row["updated_at"]
+        if status == "failed" and isinstance(updated_at, datetime):
+            ts = updated_at if updated_at.tzinfo is not None else updated_at.replace(tzinfo=timezone.utc)
+            if now - ts > FAILED_SYNC_WINDOW:
+                status = "idle"
         result.append(_job(
             f"sync:{job_type}",
             f"Latest {job_type.replace('_', ' ')} job across configured accounts",
