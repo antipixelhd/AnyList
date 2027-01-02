@@ -23,9 +23,13 @@ SCHEMA_VERSION = 1
 MAX_JOBS = 100
 MAX_MIRRORS = 32
 MAX_SNAPSHOT_BYTES = 128 * 1024
-# A queue drained between vacuum cycles can be 100% dead with a few rows.
-# Keep small samples visible, but require a material backlog for ratio alerts.
-MIN_DEAD_TUPLES = 1000
+# PostgreSQL's default autovacuum_vacuum_scale_factor (0.20) does not trigger
+# until dead tuples exceed 20% of live tuples (~16.7% dead ratio) plus a
+# 1-minute naptime. Keep small/active tables visible, and alert only when a
+# material backlog exceeds normal autovacuum headroom.
+MIN_DEAD_TUPLES = 10_000
+DEGRADED_DEAD_RATIO = 0.30
+CRITICAL_DEAD_RATIO = 0.50
 FAILED_SYNC_WINDOW = timedelta(hours=24)
 _MIRROR_TIMER_RE = re.compile(r"^(anylist-mirror-[a-z0-9-]+)\.timer\s+", re.IGNORECASE)
 
@@ -173,7 +177,7 @@ async def _database_maintenance(db: AsyncSession) -> tuple[dict[str, Any], dict[
             worst = max(worst, ratio)
         tables.append({"table": row["table_name"], "live_tuples": live, "dead_tuples": dead, "dead_ratio": round(ratio, 4), "last_autovacuum": _iso(row["last_autovacuum"]), "last_autoanalyze": _iso(row["last_autoanalyze"])})
     # Compare before rounding so a near-threshold estimate cannot trigger an early alert.
-    status = "critical" if worst >= 0.25 else "degraded" if worst >= 0.15 else "healthy"
+    status = "critical" if worst >= CRITICAL_DEAD_RATIO else "degraded" if worst >= DEGRADED_DEAD_RATIO else "healthy"
     details = {"tables": tables, "worst_dead_ratio": round(worst, 4), "minimum_dead_tuples": MIN_DEAD_TUPLES}
     item = _job("database_maintenance", "PostgreSQL autovacuum and autoanalyze health", "Managed by PostgreSQL", status=status, category="database", details=details)
     return item, {"status": status, **details}
@@ -200,4 +204,17 @@ async def build_pipeline_snapshot(db: AsyncSession) -> dict[str, Any]:
         jobs.append(_job(name, "External VPS mirror timer", "See installed systemd timer cadence", status=status, last_run_at=last_run, duration_ms=duration, category="vps_mirror"))
     database_job, maintenance = await _database_maintenance(db)
     jobs.append(database_job)
-    return {"schema_version": SCHEMA_VERSION, "checked_at": datetime.now(timezone.utc).isoformat(), "jobs": jobs[:MAX_JOBS], "summary": {"total": len(jobs[:MAX_JOBS]), "failed": sum(item["status"] == "failed" for item in jobs), "degraded": sum(item["status"] in {"degraded", "critical"} for item in jobs), "database_maintenance": maintenance}}
+    # database_maintenance is reported as its own top-level health check;
+    # keep it visible in jobs without double-counting it in pipelines status.
+    pipeline_jobs = [item for item in jobs if item["id"] != "database_maintenance"]
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "jobs": jobs[:MAX_JOBS],
+        "summary": {
+            "total": len(jobs[:MAX_JOBS]),
+            "failed": sum(item["status"] == "failed" for item in pipeline_jobs),
+            "degraded": sum(item["status"] in {"degraded", "critical"} for item in pipeline_jobs),
+            "database_maintenance": maintenance,
+        },
+    }

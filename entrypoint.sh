@@ -24,6 +24,18 @@ if [ "$existing_user" != "$PUID" ] || [ "$existing_user_group" != "$PGID" ]; the
     useradd -u "$PUID" -g "$PGID" -M -s /bin/false scrob 2>/dev/null || true
 fi
 
+# gosu rebuilds supplementary groups from /etc/group. The production feed
+# mount is read-only and its publisher assigns the reader GID on the host.
+if [ "${MIRROR_ROOT:-}" = /var/lib/anylist-delivery ] && [ -n "${MIRROR_STREAMS:-}" ] &&
+    [ -d "$MIRROR_ROOT/igdb.media" ] && ! gosu scrob test -x "$MIRROR_ROOT/igdb.media"; then
+    reader_gid=$(stat -c '%g' "$MIRROR_ROOT/igdb.media")
+    if [ "$reader_gid" != 0 ] && groupadd -g "$reader_gid" anylist-mirror; then
+        usermod -aG anylist-mirror scrob
+    else
+        echo "Mirror reader group unavailable, check mirror delivery health" >&2
+    fi
+fi
+
 mkdir -p /app/backend/data
 owner_marker=/app/backend/data/.anylist-owner
 wanted_owner="$PUID:$PGID"

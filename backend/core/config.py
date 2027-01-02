@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     enable_registrations: bool = False
     new_accounts_games_access: bool = False
     game_background_mapper_enabled: bool = True
+    game_background_imdb_person_enabled: bool = False
     catalogue_worker_mode: Literal["embedded", "external"] = "embedded"
     api_read_workers: int = Field(default=0, ge=0, le=8)
     # Shared soft RAM budget (MiB) across in-process compressed caches, RAM-resident

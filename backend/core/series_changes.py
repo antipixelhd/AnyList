@@ -20,6 +20,8 @@ _CURSOR = 'series_change_cursor'
 _QUEUE = 'series_change_pending'
 _LOCK = text('SELECT pg_try_advisory_xact_lock(724164, :slot)')
 _OVERLAP = 300
+_TVDB_GAP_SECONDS = 24 * 3600
+_MAX_TVDB_PAGES = 25
 
 
 def _snapshot(kind, provider, identifier):
@@ -73,7 +75,7 @@ async def poll_tvdb(db, key, now):
     previous = payload.get('since', cutoff - 3600)
     if previous >= cutoff:
         return 0
-    gap = previous < cutoff - 89 * 86400
+    gap = previous < cutoff - _TVDB_GAP_SECONDS
     # The daily native sweep already reconciles records after a provider gap.
     # Restart live polling at a small recent window and retain the evidence.
     since = (cutoff - 3600 if gap else previous) - _OVERLAP
@@ -81,8 +83,16 @@ async def poll_tvdb(db, key, now):
     events = {}
     page = 0
     received = 0
+    pages_fetched = 0
     while page is not None:
+        if pages_fetched >= _MAX_TVDB_PAGES:
+            # Window is too large for a single bounded poll; fall back to gap
+            # recovery so the cursor advances instead of timing out forever.
+            gap = True
+            events.clear()
+            break
         rows, next_page, total = await tvdb.episode_update_page(key, since, page)
+        pages_fetched += 1
         received += len(rows)
         if not rows and next_page is not None:
             raise ValueError('TVDB returned an empty intermediate update page')
@@ -282,8 +292,9 @@ async def scheduler():
             for poll, key in ((poll_tvdb, tvdb_key), (poll_tmdb, tmdb_key)):
                 if key:
                     try:
-                        async with asyncio.timeout(90), AsyncSessionLocal.begin() as db:
-                            await poll(db, key, now)
+                        async with AsyncSessionLocal.begin() as db:
+                            async with asyncio.timeout(90):
+                                await poll(db, key, now)
                     except Exception as error:
                         log.warning('Series change feed deferred (%s, %s)', poll.__name__, type(error).__name__)
             async with AsyncSessionLocal.begin() as db:

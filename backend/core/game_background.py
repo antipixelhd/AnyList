@@ -25,6 +25,20 @@ from models.games import GameChildState, GameEntry, GameFavorite
 
 log = logging.getLogger(__name__)
 CLASSES = {1:'Lists', 2:'Viewed games', 3:'Browse highlights'}
+_FORBIDDEN_CODES = ('forbidden', 'not_entitled', 'missing_credentials', 'local_authority_only')
+_FORBIDDEN_FIRST_DELAY_SECONDS = 6 * 3600
+_FORBIDDEN_BACKOFF_DELAY_SECONDS = 30 * 86400
+
+
+def _forbidden_retry_state(previous_error: str | None, code: str, retry_after: float | int = 0) -> tuple[str, int]:
+    """Escalate to a long per-entry backoff after 2 forbidden responses."""
+    if code in _FORBIDDEN_CODES:
+        already_forbidden = bool(previous_error and (previous_error == code or previous_error.startswith(f'{code}:')))
+        if already_forbidden:
+            return f'{code}:backoff', max(_FORBIDDEN_BACKOFF_DELAY_SECONDS, int(retry_after or 0))
+        return code, max(_FORBIDDEN_FIRST_DELAY_SECONDS, int(retry_after or 0))
+    min_delay = 300 if code == 'rate_limited' else 60
+    return code, max(min_delay, int(retry_after or 0))
 _wake=None
 RELEASE_SOURCE='release-week:'
 
@@ -533,6 +547,8 @@ class GameBackground:
                 return now()+timedelta(days=7)
             from core.game_company_works import JOB
             return await self.canonical_job('igdb',JOB,item.native,item.entity_id,self.companies)
+        if not settings.game_background_imdb_person_enabled:
+            return now()+timedelta(days=30)
         from core.game_imdb_person import JOB, COMPONENT
         deadline=await self.canonical_job('imdb',JOB,item.native,item.entity_id,self.people)
         from core.game_imdb_discovery import JOB as DISCOVERY
@@ -609,7 +625,10 @@ class GameBackground:
                     await feed_lock(db)
                     await db.execute(delete(GameMapperInterest).where(GameMapperInterest.game.in_(expired),GameMapperInterest.expires_at<=now()))
                     await refresh_weights(db,expired)
-                item=await db.scalar(select(GameMapperItem).where(GameMapperItem.next_at<=now(),GameMapperItem.weight>0)
+                due_filters=[GameMapperItem.next_at<=now(),GameMapperItem.weight>0]
+                if not settings.game_background_imdb_person_enabled:
+                    due_filters.append(GameMapperItem.kind!='person')
+                item=await db.scalar(select(GameMapperItem).where(*due_filters)
                     .order_by(GameMapperItem.category,GameMapperItem.checked_at.is_not(None),
                         cast(GameMapperItem.quanta,Float)/GameMapperItem.weight,
                         GameMapperItem.weight.desc(),
@@ -658,25 +677,31 @@ class GameBackground:
                 return False
             except Exception as error:
                 code = getattr(error, 'code', None) or 'retry_pending'
-                min_delay = 6 * 3600 if code in ('forbidden', 'not_entitled', 'missing_credentials', 'local_authority_only') else 300 if code == 'rate_limited' else 60
+                retry_after = getattr(error, 'retry_after', 0) or 0
+                escalated = False
                 async with self.sessions() as db:
-                    retry=now()+timedelta(seconds=max(min_delay,getattr(error,'retry_after',0) or 0))
                     if scan_stage:
+                        _, delay = _forbidden_retry_state(None, code, retry_after)
                         stored=await db.get(GameMapperState,1)
-                        stored.payload={**stored.payload,scan_stage:retry.isoformat()}
+                        stored.payload={**stored.payload,scan_stage:(now()+timedelta(seconds=delay)).isoformat()}
                     elif item:
                         stored=await db.get(GameMapperItem,item.key)
-                        stored.error=code
-                        stored.next_at=retry
+                        next_error, delay = _forbidden_retry_state(stored.error, code, retry_after)
+                        escalated = next_error.endswith(':backoff')
+                        stored.error=next_error
+                        stored.next_at=now()+timedelta(seconds=delay)
                     await db.commit()
                 self._consecutive_provider_errors = getattr(self, '_consecutive_provider_errors', 0) + 1
-                if code in ('forbidden', 'not_entitled', 'missing_credentials', 'local_authority_only'):
+                if code in _FORBIDDEN_CODES:
                     cooldown = min(3600, 300 * (2 ** min(4, self._consecutive_provider_errors - 1)))
                     self._provider_cooldown_until = time.monotonic() + cooldown
                 elif code == 'rate_limited':
-                    cooldown = max(60, getattr(error, 'retry_after', 0) or 60)
+                    cooldown = max(60, retry_after or 60)
                     self._provider_cooldown_until = time.monotonic() + cooldown
-                log.warning('Automatic game mapping will retry (%s: %s)', type(error).__name__, code)
+                if escalated:
+                    log.info('Automatic game mapping backed off entry %s (%s: %s)', item.key if item else scan_stage, type(error).__name__, code)
+                else:
+                    log.warning('Automatic game mapping will retry (%s: %s)', type(error).__name__, code)
                 return False
             finally:
                 async with self.sessions() as db:

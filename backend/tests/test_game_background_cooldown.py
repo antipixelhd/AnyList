@@ -53,6 +53,30 @@ class GameBackgroundCooldownTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(sleep_calls[0], 250.0)
         self.assertLessEqual(sleep_calls[0], 300.0)
 
+    def test_forbidden_retry_state_escalates_after_two_forbidden_responses(self):
+        error1, delay1 = game_background._forbidden_retry_state(None, "forbidden")
+        self.assertEqual(error1, "forbidden")
+        self.assertEqual(delay1, 6 * 3600)
+
+        error2, delay2 = game_background._forbidden_retry_state(error1, "forbidden")
+        self.assertEqual(error2, "forbidden:backoff")
+        self.assertEqual(delay2, 30 * 86400)
+
+        error3, delay3 = game_background._forbidden_retry_state(error2, "forbidden")
+        self.assertEqual(error3, "forbidden:backoff")
+        self.assertEqual(delay3, 30 * 86400)
+
+        rate_err, rate_delay = game_background._forbidden_retry_state("forbidden", "rate_limited", 120)
+        self.assertEqual(rate_err, "rate_limited")
+        self.assertEqual(rate_delay, 300)
+
+    async def test_contributor_defers_imdb_person_when_disabled(self):
+        service = game_background.GameBackground.__new__(game_background.GameBackground)
+        item = MagicMock(kind="person", native="nm10392100", entity_id=1)
+        with patch.object(game_background.settings, "game_background_imdb_person_enabled", False):
+            deadline = await service.contributor(item)
+        self.assertGreater((deadline - game_background.now()).total_seconds(), 29 * 86400)
+
 
 if __name__ == "__main__":
     unittest.main()
