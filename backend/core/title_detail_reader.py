@@ -131,6 +131,13 @@ def _populate_title_docs_ram(db, media_id: int, title_docs: dict | None) -> None
             )
 
 
+def _title_swr_enabled() -> bool:
+    from core import read_model_ram
+    from core.headroom import HeadroomMode, headroom_gate
+
+    return read_model_ram.enabled() and headroom_gate.snapshot().mode != HeadroomMode.HIGH
+
+
 def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool, include_docs: bool = True):
     from core import movie_read_model, related_read_model, series_release_index
 
@@ -200,12 +207,13 @@ def _attach_title_detail_joins(query, media_id, viewer_id, *, episodes: bool, in
     clauses.append("(media.media_type = 'series' AND d.namespace = :sd_ns AND d.variant = :sd_var AND d.schema_version = :sd_ver)")
     params.update(sd_ns=skey.namespace, sd_var=skey.variant, sd_ver=skey.schema_version)
     if clauses:
+        stale_clause = "" if _title_swr_enabled() else "\n              AND NOT d.stale"
         docs_sub = sql_text(f"""
             SELECT jsonb_object_agg(d.namespace, jsonb_build_object('payload', d.payload, 'revision', d.revision, 'stale', d.stale)) AS docs
             FROM read_model_documents d
             WHERE media.id IS NOT NULL
               AND d.identity = :title_doc_identity
-              AND NOT d.deleted
+              AND NOT d.deleted{stale_clause}
               AND ({' OR '.join(clauses)})
         """).bindparams(*bind_specs, **params).columns(column('docs', JSONB)).scalar_subquery()
         query = query.add_columns(docs_sub.label('title_docs'))
@@ -388,7 +396,12 @@ async def _read_title_uncached(
     sql_title_docs = getattr(row, 'title_docs', None)
     if sql_title_docs is not None:
         _populate_title_docs_ram(db, media.id, sql_title_docs)
-    title_docs = sql_title_docs if sql_title_docs is not None else (ram_docs or {})
+    raw_title_docs = sql_title_docs if sql_title_docs is not None else (ram_docs or {})
+    swr_ok = _title_swr_enabled()
+    title_docs = (
+        raw_title_docs if swr_ok
+        else {k: v for k, v in raw_title_docs.items() if not (isinstance(v, dict) and v.get('stale'))}
+    )
     model = movie_read_model if media.media_type == MediaType.movie else series_read_model
     release_rows = SeriesReleaseRows(media) if model is series_read_model and not episodes else None
     if use_release_index and release_rows is not None and (media.tmdb_data or {}).get('tracking_catalogue_refreshed_at'):

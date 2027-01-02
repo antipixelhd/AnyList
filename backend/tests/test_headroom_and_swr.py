@@ -20,6 +20,8 @@ class HeadroomGateTests(unittest.TestCase):
             moderate_pg_active=3,
             high_pg_active=8,
         )
+        gate._read_cpu_utilization = lambda: None
+        gate._read_load_per_cpu = lambda: None
         # Default / idle -> HIGH
         self.assertEqual(gate.snapshot().mode, HeadroomMode.HIGH)
         self.assertTrue(gate.allows("critical"))
@@ -85,12 +87,16 @@ class HeadroomGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             hb = Path(td) / "headroom.json"
             api_gate = HeadroomGate(moderate_inflight=5, high_inflight=15)
+            api_gate._read_cpu_utilization = lambda: None
+            api_gate._read_load_per_cpu = lambda: None
             api_gate._heartbeat_path = hb
             for _ in range(16):
                 api_gate.begin_request()
             self.assertTrue(api_gate.write_heartbeat())
 
             worker_gate = HeadroomGate(sample_ttl_s=0.05, moderate_inflight=5, high_inflight=15)
+            worker_gate._read_cpu_utilization = lambda: None
+            worker_gate._read_load_per_cpu = lambda: None
             worker_gate._heartbeat_path = hb
             snap = worker_gate.snapshot()
             self.assertEqual(snap.inflight_requests, 16)
