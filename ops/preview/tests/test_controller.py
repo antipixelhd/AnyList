@@ -1,7 +1,6 @@
 import contextlib
 import importlib.util
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -59,8 +58,8 @@ class FakePreview(c.Preview):
         return {"compatible": self.compatible, "pending": self.changed,
                 "current": ["old"], "heads": ["new"]}
 
-    def snapshot(self, permanent=False):
-        self.events.append("backup" if permanent else "snapshot")
+    def snapshot(self, migration=False):
+        self.events.append("backup" if migration else "snapshot")
 
     def migrate(self):
         self.events.append("migrate")
@@ -79,6 +78,7 @@ class ControllerTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.state = Path(self.temp.name)
+        self.enterContext(patch.object(c, 'STATE', self.state))
         self.lock = patch.object(c, "lock", lambda name: contextlib.nullcontext())
         self.lock.start()
         self.addCleanup(self.lock.stop)
@@ -229,22 +229,44 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(any(SLOTS["beta"]["database"] in args for args in commands))
         self.assertFalse(snapshot.exists())
 
-    def test_permanent_snapshot_retains_recent_backups_and_keeps_new_dump(self):
+    def test_beta_cleans_only_controller_dumps_after_healthy_retry(self):
         p = self.preview("beta")
+        p.changed = True
         folder = self.state / "backups"
         folder.mkdir()
-        for index in range(3):
-            previous = folder / f"beta-old-{index}.dump"
-            previous.write_bytes(b"old")
-            os.utime(previous, (index + 1, index + 1))
+        manual = folder / "beta-manual.dump"
+        manual.write_bytes(b"keep")
+        old = folder / "beta-20261230T130611Z-w37tn9su.dump"
+        old.write_bytes(b"old")
+        p.snapshot = c.Preview.snapshot.__get__(p)
+
         def dump(args, **kwargs):
             kwargs["stdout"].write(b"consistent snapshot")
-        with patch.object(c, "STATE", self.state), \
-             patch.object(c.subprocess, "run", dump):
-            path = c.Preview.snapshot(p, permanent=True)
-        self.assertEqual(path.read_bytes(), b"consistent snapshot")
-        self.assertEqual(len(list(folder.glob("beta-*.dump"))), 2)
-        self.assertTrue((folder / "beta-old-2.dump").exists())
+
+        with patch.object(c.subprocess, "run", dump):
+            p.fail_migration = True
+            with self.assertRaises(RuntimeError):
+                p.deploy(SHA)
+            self.assertEqual(len(list(folder.glob("*.dump"))), 3)
+            p.fail_migration = False
+            with patch.object(p, "restart", side_effect=c.Refused("unhealthy")):
+                with self.assertRaises(c.Refused):
+                    p.deploy(SHA)
+            self.assertEqual(len(list(folder.glob("*.dump"))), 4)
+            self.assertEqual(old.read_bytes(), b"old")
+            self.preview("development-1").deploy(SHA)
+            self.assertEqual(len(list(folder.glob("*.dump"))), 4)
+            p.changed = False
+            p.deploy(SHA)
+            self.assertEqual(list(folder.iterdir()), [manual])
+
+    def test_beta_cleans_new_dump_after_success(self):
+        p = self.preview("beta")
+        p.changed = True
+        p.snapshot = c.Preview.snapshot.__get__(p)
+        with patch.object(c.subprocess, "run"):
+            p.deploy(SHA)
+        self.assertEqual(list((self.state / "backups").iterdir()), [])
 
     def test_failed_restore_cleans_snapshot_and_never_runs_migrations(self):
         p = self.preview()

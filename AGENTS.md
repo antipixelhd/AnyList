@@ -91,6 +91,8 @@ change or verifying a deployment. The human view is `/admin/health`.
 
 ## VPS mirror code
 - Tracked VPS mirror implementations, systemd templates, tests, and deployment notes live in [ops/vps-mirrors/](ops/vps-mirrors/). Keep secrets, provider data, databases, and runtime artifacts on the VPS only.
+- **Shared mirror, isolated consumers:** A single VPS mirror, IGDB webhook inbox, and feed publisher (`/opt/anylist-delivery/current`, `/var/lib/anylist-delivery`) serves both `beta` and `main` read-only, while each deployment maintains its own consumer timers, PostgreSQL cursors/holds (`mirror_delivery`, `mirror_holds`), link index, and IGDB impact ledger.
+- **Cross-deployment compatibility:** Because `beta` and `main` read the same published feeds, any change to feed contracts, record formats, publisher output, or mirror delivery migrations can break whichever deployment has not been updated yet. Keep feed changes backward-compatible or deploy the updated consumer to **every active subscribing deployment (`beta` and `main`)** before switching the shared publisher to emit new fields/formats—and never copy or share per-deployment cursors, holds, impact ledgers, or numeric entity IDs across deployments. App deploys do not update `/opt/anylist-delivery/current` or systemd units automatically.
 
 ## VPS access
 - Can be found in the local .env variable if needed
@@ -101,6 +103,10 @@ For signed-in beta browser checks, use `ANYLIST_BETA_TEST_EMAIL` and
 Keep the credentials out of Git and logs.
 
 Tests and DB benchmarks use a separate disposable PostgreSQL database (`anylist_test...`).
+Remove disposable databases and their data directories after testing, including
+failed runs once diagnostics are complete. Keep results and replay inputs separately.
+You may retain a test database for repeated use across multiple runs. Remove it
+after the last planned use.
 If `STATISTICS_TEST_DATABASE_URL` is unset, spin up an ephemeral local Docker `postgres:16`
 container (and remove it afterward) rather than skipping PostgreSQL tests or benchmarks.
 Never point tests or benchmarks at preview, `beta`, or production data.

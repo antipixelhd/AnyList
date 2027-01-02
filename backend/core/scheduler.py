@@ -515,6 +515,10 @@ async def _person_identity_refresher():
     while True:
         delay = 15 * 60
         try:
+            from core.headroom import headroom_gate
+            if not headroom_gate.allows("fast_lane"):
+                await asyncio.sleep(120)
+                continue
             async with AsyncSessionLocal() as db:
                 key = await _tvdb_key(db, await settings_store.get_global_settings(db))
                 if key:
@@ -603,6 +607,10 @@ async def _show_metadata_refresher():
     delay = STARTUP_DELAY
     while True:
         await asyncio.sleep(delay)
+        from core.headroom import headroom_gate
+        if not headroom_gate.allows("fast_lane"):
+            delay = 120
+            continue
         delay = SWEEP_INTERVAL
         try:
             async with AsyncSessionLocal() as db:
@@ -959,6 +967,7 @@ async def _background_jobs():
     from core import activity_cards, ram_warmer, read_model_ram, worker_signals
     from core.catalogue_worker import run_catalogue_worker
     from core.config import settings
+    from core.headroom import headroom_gate
     from core.season_completion import scheduler as season_completion
     from core.statistics_snapshots import scheduler as statistics_scheduler
     from core.screen_highlights import scheduler as screen_highlights
@@ -970,6 +979,7 @@ async def _background_jobs():
         *catalogue,
         *activity,
         read_model_ram.listen_loop,
+        headroom_gate.heartbeat_loop,
         ram_warmer.scheduler,
         season_completion,
         statistics_scheduler,

@@ -1,0 +1,12 @@
+[Unit]
+Description=Selective beta TheTVDB extended title refresh
+After=network-online.target anylist-mirror-tvdb-capture.service anylist-mirror-tvdb-local.service
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/.local/share/anylist-mirror/3.2.1-tvdb-refresh-v3
+ExecStart=/usr/bin/python3 -B -u worker.py 96
+Nice=15
+UMask=0077
+TimeoutStartSec=390
+PrivateTmp=true

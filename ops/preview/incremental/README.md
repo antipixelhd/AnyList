@@ -1,6 +1,12 @@
 # Incremental provider worker handoff
 
-## IGDB galleries and Steam references
+The [independent delivery runbook](../../vps-mirrors/delivery/README.md)
+supersedes the patch-based installation below. Use the reviewed worker
+sources under [installed](../../vps-mirrors/installed/) for replay. Do not
+apply these historical patches to the active receiver or re-enable competing
+beta writers. The replay instructions still apply to disposable databases.
+
+## Historical IGDB galleries and Steam references
 
 After applying the original worker changes below, apply `media.patch` with
 `patch --fuzz=0 -p1 -d /` and restart the socket-backed IGDB inbox. This
@@ -36,13 +42,10 @@ public and related documents, and a drained receipt.
 
 Use the project Python environment with the backend test dependencies. Set
 `GAMES_TEST_DATABASE_URL` to a disposable PostgreSQL database named
-`anylist_test`. Add `backend`, `backend/tests` and an isolated copy of the
-following private modules to `PYTHONPATH`, then run
-`python ops/preview/incremental/replay.py` from the repository root.
-
-- Use `receive.py` and `staging.py` from `/opt/anylist-local-igdb-v1`.
-- Use `edges.py`, `projection.py`, `local.py`, `publish.py` and
-  `impact_publish.py` from `/opt/anylist-igdb-local-323`.
+`anylist_test`. Add `backend` and `backend/tests` to `PYTHONPATH` and run
+`python ../ops/preview/incremental/replay.py` from `backend/`. The replay loads
+the tracked receiver and impact modules from `ops/vps-mirrors/installed`.
+The two releases have different staging and projection modules.
 
 The replay creates its own SQLite files and schema. On Windows it skips the
 Linux-only file sync on a read-only test index descriptor. The runtime lock
@@ -68,3 +71,11 @@ then run the health and generation services. Verify active subscription
 counts, successful checkpoint reuse and declining impact backlog. Keep
 review holds separate from queued work. The generation worker needs only
 its own state directory writable. Never read a live WAL database as immutable.
+
+The current [delivery installer](../../vps-mirrors/delivery/README.md) upgrades
+the patched impact worker by verified hash. Do not reapply the historical
+patch over it. Use `impact_subscriber.py --review --database anylist_preview_beta
+--ledger /var/lib/anylist-impact-beta/subscriber.db` under the beta worker
+account with the deployed service environment to inspect held receipts. Review counts before adding
+`--apply`. The review retains decisions in `impact_review_history` and leaves
+unrelated pending receipts to the ordinary timer.

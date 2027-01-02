@@ -196,6 +196,15 @@ After startup verification, ongoing monitoring remains a host responsibility.
 
 ## Catalogue sync on the VPS
 
+**Historical patches only.** The installed copier was observed failing on
+divergent beta and production identities. Sequence repair alone cannot
+establish identity equivalence. Do not apply the historical patches or
+advance a rejected checkpoint as a recovery measure. Follow the
+[production gate](../vps-mirrors/delivery/README.md#production-gate) before
+making any changes to that writer.
+
+### Archived deployment procedure
+
 The separately installed `anylist-production-catalogue-sync.service` copies explicit
 IDs from beta. An interrupted run can commit rows before the final sequence reset.
 `catalogue-sync.patch` streams COPY in 64 KiB blocks and repairs each affected

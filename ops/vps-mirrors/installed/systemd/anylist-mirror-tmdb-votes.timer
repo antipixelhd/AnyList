@@ -1,0 +1,8 @@
+[Unit]
+Description=TMDB daily vote sweep and interrupted page recovery
+[Timer]
+OnCalendar=*-*-* *:02,08,12,16,22,26,32,38,42,46,52,56:02
+AccuracySec=2
+Persistent=true
+[Install]
+WantedBy=timers.target

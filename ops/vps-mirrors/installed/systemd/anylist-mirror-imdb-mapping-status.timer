@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily IGDB to IMDb mapping status snapshot for dashboard
+
+[Timer]
+OnCalendar=*-*-* 04:20:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

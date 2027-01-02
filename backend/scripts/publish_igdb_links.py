@@ -29,6 +29,10 @@ def build(out, capture, state, inbox):
                for key, in inbox.execute(f"SELECT native FROM {table} WHERE endpoint='games'")}
     verify = set()
     for key, reason in inbox.execute("SELECT native,reason FROM unresolved WHERE endpoint='games'"):
+        # Admission is per deployment. A queue marker must not suppress a
+        # verified standalone app after another deployment admits the work.
+        if reason == 'new_game_hold':
+            continue
         if reason in ('verify_membership', 'verify_cover'):
             verify.add(key)
         else:

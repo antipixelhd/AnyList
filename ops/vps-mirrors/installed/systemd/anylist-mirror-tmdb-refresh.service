@@ -1,0 +1,12 @@
+[Unit]
+Description=Selective TMDB change and retention refresh on beta
+After=network-online.target anylist-mirror-tmdb-window.service
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/.local/share/anylist-mirror/3.2.1-tmdb-refresh-v6
+ExecStart=/usr/bin/python3 -B -u refresh.py 64
+Nice=15
+UMask=0077
+TimeoutStartSec=440
+PrivateTmp=true

@@ -169,6 +169,10 @@ async def scheduler():
     await asyncio.sleep(30)
     while True:
         try:
+            from core.headroom import headroom_gate
+            if not headroom_gate.allows("fast_lane"):
+                await asyncio.sleep(120)
+                continue
             async with AsyncSessionLocal() as db:
                 settings = await settings_store.get_global_settings(db)
                 key = settings_store.get_server_tmdb_key(settings)

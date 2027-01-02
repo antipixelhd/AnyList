@@ -35,7 +35,12 @@ python3 "$root/scripts/stress/monitor.py" anylist-stress-example "$root/state/ho
 python3 "$root/scripts/stress/summarize.py" "$root/state/results.jsonl" --host "$root/state/host.jsonl"
 ```
 
-Use `--smoke` for authenticated route/full-sync calibration. Reuse with
+Use `--smoke` for authenticated route/full-sync calibration. After a successful
+fresh run and confirmed shutdown, the runner removes only `state/postgres`.
+It preserves results, logs, fixtures and seed dumps. Set `STRESS_KEEP_DB=1`
+on the first run to keep a cluster for multiple tests. Failed runs and reused
+clusters retain their data for inspection. Remove them after the last test or
+diagnostic. Reuse with
 `STRESS_REUSE=1` only after archiving the previous top-level output files;
 `STRESS_MIGRATE=1` explicitly upgrades that disposable database. For a paired
 comparison, stop the lab and restore the same saved database snapshot before

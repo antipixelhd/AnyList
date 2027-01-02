@@ -512,6 +512,10 @@ async def scheduler():
         if not settings.local_screen_search_enabled:
             await asyncio.sleep(3600)
             continue
+        from core.headroom import headroom_gate
+        if not headroom_gate.allows("fast_lane"):
+            await asyncio.sleep(120)
+            continue
         delay = 3600
         if not await _run_importer(import_script, "--refresh", timeout=1800):
             log.warning("TMDB daily export refresh failed; previous index retained")

@@ -1,0 +1,10 @@
+[Unit]
+Description=IGDB beta webhook socket
+Requires=docker.service
+After=docker.service
+[Socket]
+ListenStream=/var/lib/docker/volumes/public-gateway_caddy_config/_data/anylist-igdb.sock
+SocketMode=0600
+RemoveOnStop=true
+[Install]
+WantedBy=sockets.target

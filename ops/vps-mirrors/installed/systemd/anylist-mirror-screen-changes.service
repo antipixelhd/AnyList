@@ -1,0 +1,18 @@
+[Unit]
+Description=Admit local beta TMDB and TVDB change journals
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/.local/share/anylist-mirror/3.2.1-screen-v1
+ExecStart=/usr/bin/python3 -B screen.py
+PrivateNetwork=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ubuntu/.local/share/anylist-mirror/3.2.1-screen-v1
+ReadWritePaths=/home/ubuntu/.local/share/anylist-mirror/3.1.2-tmdb-inventory-v1
+UMask=0077
+Nice=15
+CPUQuota=50%
+TimeoutStartSec=90

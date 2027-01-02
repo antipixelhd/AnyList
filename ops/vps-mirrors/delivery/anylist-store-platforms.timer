@@ -1,0 +1,8 @@
+[Unit]
+Description=Recheck public store platform evidence
+[Timer]
+OnBootSec=6min
+OnUnitInactiveSec=12h
+RandomizedDelaySec=5min
+[Install]
+WantedBy=timers.target

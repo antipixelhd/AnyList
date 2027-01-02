@@ -1,0 +1,11 @@
+[Unit]
+Description=Stage completed public TMDB inventory daily
+
+[Timer]
+OnCalendar=*-*-* 00:20:00 UTC
+RandomizedDelaySec=15s
+Persistent=true
+Unit=anylist-mirror-tmdb-inventory.service
+
+[Install]
+WantedBy=timers.target

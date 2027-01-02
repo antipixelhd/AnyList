@@ -1,0 +1,12 @@
+[Unit]
+Description=Reconcile TMDB vote eligibility for beta
+After=network-online.target anylist-mirror-tmdb-window.service
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/.local/share/anylist-mirror/3.2.1-tmdb-votes-v1
+ExecStart=/usr/bin/python3 -B -u votes.py 240
+Nice=16
+UMask=0077
+TimeoutStartSec=90
+PrivateTmp=true

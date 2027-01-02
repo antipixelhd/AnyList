@@ -1,0 +1,21 @@
+[Unit]
+Description=AnyList mirror Wikidata local cache capture
+After=network.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+EnvironmentFile=/etc/anylist-preview/beta.env
+WorkingDirectory=/home/ubuntu/.local/share/anylist-mirror/3.1.2-wikidata-follower-v1
+ExecStart=/usr/bin/python3 -B /home/ubuntu/.local/share/anylist-mirror/3.1.2-wikidata-follower-v1/follow_cache.py
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ubuntu/.local/share/anylist-mirror/3.1.2-wikidata-follower-v1
+ReadWritePaths=/home/ubuntu/.local/share/anylist-mirror/progress-web-v1/worker-status
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+TimeoutStartSec=25s

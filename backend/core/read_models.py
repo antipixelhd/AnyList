@@ -194,6 +194,12 @@ async def available_document(
     return await read_document(db, key, allow_stale=allow_stale)
 
 
+async def is_current(db: AsyncSession, key: DocumentKey) -> bool:
+    """Zero-TOAST PK check for builders verifying whether a fresh document already exists."""
+    row = (await db.execute(_READ_META, asdict(key))).one_or_none()
+    return row is not None and not row.stale
+
+
 async def read_document(db: AsyncSession, key: DocumentKey, *, allow_stale: bool = True) -> Document | None:
     """Read shared data after access is checked, or from a local builder."""
     from core import read_model_ram, ram_warmer
@@ -241,6 +247,13 @@ def current_document(key: DocumentKey, *, include_dependencies: bool = False):
     document = query.bindparams(**asdict(key)).unique_params().columns(**types).subquery()
     columns = (document.c.payload, document.c.revision, document.c.dependencies) if include_dependencies else (document.c.payload, document.c.revision)
     return select(*columns).where(document.c.stale.is_(False))
+
+
+def stale_or_current_document(key: DocumentKey):
+    """Non-deleted document selectable for SWR readers that serve stale payloads while rebuilding."""
+    types = dict(payload=JSONB, revision=BigInteger, stale=Boolean)
+    document = _READ.bindparams(**asdict(key)).unique_params().columns(**types).subquery()
+    return select(document.c.payload, document.c.revision, document.c.stale)
 
 
 def current_profile_document(namespace: str, variant: str, schema_version: int, *,
@@ -317,5 +330,13 @@ def current_variants_lateral(namespace: str, identity_sql: str, schema_version: 
     """Co-load current variants using a trusted SQL expression from the outer query."""
     query = _READ_QUERY.format(identity=identity_sql, extra='')
     return text(query + ' AND NOT document.stale AND document.variant IN :variants').bindparams(
+        bindparam('variants', expanding=True, value=tuple(variants)), namespace=namespace, schema_version=schema_version,
+    ).unique_params().columns(payload=JSONB, revision=BigInteger, stale=Boolean, variant=String).lateral()
+
+
+def swr_variants_lateral(namespace: str, identity_sql: str, schema_version: int, variants: Iterable[str]):
+    """Co-load non-deleted variants (including stale) for SWR readers that rebuild in the background."""
+    query = _READ_QUERY.format(identity=identity_sql, extra='')
+    return text(query + ' AND document.variant IN :variants').bindparams(
         bindparam('variants', expanding=True, value=tuple(variants)), namespace=namespace, schema_version=schema_version,
     ).unique_params().columns(payload=JSONB, revision=BigInteger, stale=Boolean, variant=String).lateral()

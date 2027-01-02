@@ -1,5 +1,6 @@
 # ruff: noqa: F401,F403,F405,F722,F811
 from ._shared import *
+from .datasets_index import LocalIGDBMirror, LocalReferenceIndex
 
 def _build_evidence(source: str, title_id: str, native: str, base_evidence: dict) -> dict:
     dependencies = [f'imdb:{title_id}', f'igdb:{native}']

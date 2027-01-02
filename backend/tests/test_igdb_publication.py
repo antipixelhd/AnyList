@@ -25,7 +25,7 @@ class EvidenceTests(unittest.TestCase):
 
     def observe(self, endpoint, key, data):
         self.db.execute(
-            "INSERT INTO observation VALUES(?,?,0,?,?)",
+            "INSERT INTO observation(endpoint,native,blocked,scope,data) VALUES(?,?,0,?,?)",
             (endpoint, key, "eligible", json.dumps(data)),
         )
 
@@ -71,6 +71,52 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(attrs["artwork"], attrs["scene_artwork"])
         self.assertEqual(len(attrs["artwork"]), 1)
         self.assertIn("scene.jpg", attrs["artwork"][0])
+
+    def test_independent_steam_proof_needs_current_membership_and_unique_owner(self):
+        from scripts.publish_mirror import reviewed_steam
+
+        self.observe("games", 1, {"game_type": 0, "external_games": [11]})
+        self.observe("external_games", 11, {"game": 1, "external_game_source": 1, "uid": "123"})
+        self.db.executescript("""
+            ALTER TABLE observation ADD COLUMN stamp INTEGER DEFAULT 100;
+            ALTER TABLE observation ADD COLUMN checksum TEXT DEFAULT 'ok';
+            CREATE TABLE field_time(endpoint,native,field,stamp);
+            INSERT INTO field_time VALUES('games',1,'external_games',100);
+            INSERT INTO unresolved VALUES('games',1,'verify_membership'),('games',1,'verify_cover');
+        """)
+        def app():
+            return reviewed_steam(Evidence(self.db, self.db), 1)
+        self.assertEqual(app(), "123")
+        for sql in ("UPDATE field_time SET stamp=99",
+                    "UPDATE observation SET blocked=1 WHERE endpoint='external_games'",
+                    "UPDATE observation SET checksum='' WHERE endpoint='external_games'",
+                    "INSERT INTO unresolved VALUES('games',1,'ambiguous_order')",
+                    "INSERT INTO work VALUES('external_games',11)",
+                    "INSERT INTO binding VALUES(11,2,'456')",
+                    "INSERT INTO binding VALUES(22,2,'123')",
+                    "UPDATE observation SET data=json_set(data,'$.version_parent',4) WHERE endpoint='games'"):
+            with self.subTest(sql=sql):
+                self.db.execute("SAVEPOINT change")
+                self.db.execute(sql)
+                self.assertIsNone(app())
+                self.db.execute("ROLLBACK TO change")
+                self.db.execute("RELEASE change")
+        self.assertEqual(app(), "123")
+
+        other = {"game": 1, "external_game_source": 14, "uid": "abc"}
+        self.observe("external_games", 12, other)
+        self.db.execute("UPDATE observation SET data=json_set(data,'$.external_games[1]',12) WHERE endpoint='games'")
+        self.db.execute("ALTER TABLE unresolved ADD COLUMN evidence TEXT")
+        self.db.execute("INSERT INTO unresolved VALUES('external_games',12,'missing_checksum',NULL)")
+        for events, expected in (([[1, other], [2, other]], "123"), ([[4, other]], None),
+                                 ([[1, dict(other, external_game_source=1)]], None),
+                                 ([[1, dict(other, game=2)]], None), ([[2, dict(other, uid="xyz")]], None),
+                                 ([], None)):
+            self.db.execute("UPDATE unresolved SET evidence=? WHERE native=12", (json.dumps(events),))
+            self.assertEqual(app(), expected)
+        self.db.execute("UPDATE unresolved SET evidence=? WHERE native=12", (json.dumps([[2, other]]),))
+        self.db.execute("INSERT INTO work VALUES('external_games',12)")
+        self.assertIsNone(app())
 
     def test_move_requires_parent_and_no_competing_owner(self):
         self.db.execute("INSERT INTO binding VALUES(11468,6880,'286690')")

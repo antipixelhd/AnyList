@@ -4,9 +4,11 @@ Request lookups cache both present and missing values on the database session.
 Sync callers with an already-loaded UserSettings row resolve the global fallback
 afresh, preserving the lookup behavior of long-running jobs.
 """
+import asyncio
 from dataclasses import dataclass, field
 import time
 from types import SimpleNamespace
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +25,7 @@ from models.users import User, UserSettings
 # 1 full PostgreSQL transaction round-trip off every warm read-only API call.
 _GLOBAL_SETTINGS_TTL = 5.0
 _global_settings_cache: dict[str, tuple[float, SimpleNamespace | None]] = {}
+_gs_inflight_by_loop: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Future]] = WeakKeyDictionary()
 _GS_COLUMNS = tuple(col.key for col in GlobalSettings.__table__.columns)
 
 
@@ -154,6 +157,35 @@ async def get_global_settings(db: AsyncSession, *, cached: bool = True) -> Globa
         if hit:
             db.info["global_settings"] = snap
             return snap
+        from core import read_model_ram
+        if read_model_ram.enabled() and not read_model_ram._in_nested_tx(db):
+            scope = read_model_ram.db_scope(db)
+            if scope is not None:
+                loop = asyncio.get_running_loop()
+                flights = _gs_inflight_by_loop.setdefault(loop, {})
+                existing = flights.get(scope)
+                if existing is not None:
+                    snap = await asyncio.shield(existing)
+                    db.info["global_settings"] = snap
+                    return snap
+                fut = loop.create_future()
+                flights[scope] = fut
+                try:
+                    row = (await db.execute(select(GlobalSettings).where(GlobalSettings.id == 1))).scalar_one_or_none()
+                    snap = _snapshot_global_settings(row)
+                    _global_settings_cache[scope] = (time.monotonic() + _GLOBAL_SETTINGS_TTL, snap)
+                    db.info["global_settings"] = row
+                    if not fut.done():
+                        fut.set_result(snap)
+                    return row
+                except BaseException as exc:
+                    if not fut.done():
+                        fut.set_exception(exc)
+                        fut.exception()
+                    raise
+                finally:
+                    if flights.get(scope) is fut:
+                        flights.pop(scope, None)
     row = (await db.execute(select(GlobalSettings).where(GlobalSettings.id == 1))).scalar_one_or_none()
     if cached:
         db.info["global_settings"] = row

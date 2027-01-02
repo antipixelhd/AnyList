@@ -1,0 +1,17 @@
+[Unit]
+Description=Ingest local IMDb dataset principal credits for bound beta games
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=anylist-beta
+Group=anylist-beta
+WorkingDirectory=/srv/anylist-preview/beta/checkout/backend
+EnvironmentFile=/etc/anylist-preview/beta.env
+EnvironmentFile=-/etc/anylist-preview/providers.env
+Environment="DATABASE_POOL_SIZE=3"
+Environment="DATABASE_POOL_OVERFLOW=1"
+Nice=15
+CPUQuota=55%
+TimeoutStartSec=30min
+ExecStart=/srv/anylist-preview/beta/.venv/bin/python -u /srv/anylist-preview/beta/checkout/scripts/run_game_imdb_detail_worker.py --principals-only --once --batch-size 200

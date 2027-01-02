@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="dark">
+  <title>AnyList — Under Maintenance</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --surface: #121620;
+      --surface-elevated: #181e2c;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f3f5f9;
+      --text-muted: #9aa4b8;
+      --accent: #7c8cff;
+      --accent-soft: rgba(124, 140, 255, 0.16);
+      --track: rgba(255, 255, 255, 0.08);
+      --done: #4ade80;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background:
+        radial-gradient(60rem 40rem at 50% -10%, rgba(124, 140, 255, 0.12), transparent 65%),
+        var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+
+    main {
+      width: 100%;
+      max-width: 520px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 32px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--text-muted);
+      margin-bottom: 20px;
+    }
+
+    .brand-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: var(--accent);
+      box-shadow: 0 0 0 4px var(--accent-soft);
+      animation: pulse 2.4s ease-in-out infinite;
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(22px, 4vw, 28px);
+      line-height: 1.2;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+
+    .message {
+      margin: 0;
+      font-size: 15px;
+      line-height: 1.55;
+      color: var(--text-muted);
+    }
+
+    .progress-block {
+      margin-top: 28px;
+    }
+
+    .progress-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      margin-bottom: 10px;
+      font-size: 13px;
+    }
+
+    .progress-label {
+      color: var(--text);
+      font-weight: 500;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .progress-metric {
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .track {
+      position: relative;
+      height: 8px;
+      width: 100%;
+      border-radius: 999px;
+      background: var(--track);
+      overflow: hidden;
+    }
+
+    .fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #6374ff, #96a3ff);
+      transition: width 450ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .track.indeterminate .fill {
+      position: absolute;
+      width: 38%;
+      animation: slide 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+
+    .eta-row {
+      margin-top: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .eta-row[hidden] {
+      display: none;
+    }
+
+    .steps {
+      list-style: none;
+      margin: 24px 0 0;
+      padding: 20px 0 0;
+      border-top: 1px solid var(--border);
+      display: grid;
+      gap: 10px;
+    }
+
+    .steps[hidden] {
+      display: none;
+    }
+
+    .step {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .step[data-status="active"] {
+      color: var(--text);
+      font-weight: 500;
+    }
+
+    .step[data-status="done"] {
+      color: var(--text-muted);
+    }
+
+    .step-indicator {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      flex: none;
+      background: rgba(255, 255, 255, 0.2);
+    }
+
+    .step[data-status="active"] .step-indicator {
+      background: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    .step[data-status="done"] .step-indicator {
+      background: var(--done);
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    @keyframes slide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(280%); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .brand-dot,
+      .track.indeterminate .fill {
+        animation: none;
+      }
+      .fill {
+        transition: none;
+      }
+    }
+
+    @media (max-width: 480px) {
+      main {
+        padding: 24px 20px;
+      }
+      .eta-row {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span>AnyList</span>
+    </div>
+    <h1 id="title">AnyList is under maintenance</h1>
+    <p id="message" class="message">We are performing scheduled maintenance and will be back shortly.</p>
+
+    <section class="progress-block" aria-live="polite">
+      <div class="progress-header">
+        <span id="progress-label" class="progress-label">In progress</span>
+        <span id="progress-metric" class="progress-metric"></span>
+      </div>
+      <div id="track" class="track indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Maintenance progress">
+        <div id="fill" class="fill"></div>
+      </div>
+      <div id="eta-row" class="eta-row" hidden>
+        <span id="eta-target"></span>
+        <span id="eta-remaining"></span>
+      </div>
+    </section>
+
+    <ul id="steps" class="steps" hidden></ul>
+  </main>
+
+  <script>
+    (function () {
+      const STATUS_URL = "/__maintenance/status.json";
+      const POLL_MS = 10000;
+      const numberFmt = new Intl.NumberFormat();
+      const timeFmt = new Intl.DateTimeFormat(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+
+      const elTitle = document.getElementById("title");
+      const elMessage = document.getElementById("message");
+      const elLabel = document.getElementById("progress-label");
+      const elMetric = document.getElementById("progress-metric");
+      const elTrack = document.getElementById("track");
+      const elFill = document.getElementById("fill");
+      const elEtaRow = document.getElementById("eta-row");
+      const elEtaTarget = document.getElementById("eta-target");
+      const elEtaRemaining = document.getElementById("eta-remaining");
+      const elSteps = document.getElementById("steps");
+
+      let latest = null;
+
+      function clamp(value, min, max) {
+        return Math.min(max, Math.max(min, value));
+      }
+
+      function formatDuration(ms) {
+        if (ms <= 0) return "Wrapping up";
+        const totalMin = Math.ceil(ms / 60000);
+        if (totalMin < 60) return "~" + totalMin + " min remaining";
+        const hours = Math.floor(totalMin / 60);
+        const mins = totalMin % 60;
+        return mins ? "~" + hours + "h " + mins + "m remaining" : "~" + hours + "h remaining";
+      }
+
+      function setBar(percent) {
+        if (typeof percent === "number" && Number.isFinite(percent)) {
+          const pct = clamp(percent, 0, 100);
+          elTrack.classList.remove("indeterminate");
+          elTrack.setAttribute("aria-valuenow", String(Math.round(pct)));
+          elFill.style.width = pct.toFixed(1) + "%";
+        } else {
+          elTrack.classList.add("indeterminate");
+          elTrack.removeAttribute("aria-valuenow");
+          elFill.style.width = "";
+        }
+      }
+
+      function render(data) {
+        if (!data || typeof data !== "object") return;
+        if (data.active === false) {
+          window.location.reload();
+          return;
+        }
+
+        if (data.title) {
+          elTitle.textContent = data.title;
+          document.title = data.title + " — AnyList";
+        }
+        if (data.message) {
+          elMessage.textContent = data.message;
+        }
+
+        const prog = data.progress && typeof data.progress === "object" ? data.progress : null;
+        const startedMs = data.started_at ? Date.parse(data.started_at) : NaN;
+        const etaMs = data.eta ? Date.parse(data.eta) : NaN;
+        const now = Date.now();
+
+        let pct = null;
+        let label = (prog && prog.label) || "In progress";
+        let metric = "";
+
+        if (prog && typeof prog.current === "number" && typeof prog.total === "number" && prog.total > 0) {
+          pct = clamp((prog.current / prog.total) * 100, 0, 100);
+          const unit = prog.unit ? " " + prog.unit : "";
+          metric = numberFmt.format(prog.current) + " / " + numberFmt.format(prog.total) + unit + " (" + Math.round(pct) + "%)";
+        } else if (prog && typeof prog.percent === "number" && Number.isFinite(prog.percent)) {
+          pct = clamp(prog.percent, 0, 100);
+          metric = Math.round(pct) + "%";
+        } else if (Number.isFinite(startedMs) && Number.isFinite(etaMs) && etaMs > startedMs) {
+          pct = clamp(((now - startedMs) / (etaMs - startedMs)) * 100, 0, 99);
+          metric = Math.round(pct) + "%";
+        }
+
+        elLabel.textContent = label;
+        elMetric.textContent = metric;
+        setBar(pct);
+
+        if (Number.isFinite(etaMs)) {
+          elEtaRow.hidden = false;
+          elEtaTarget.textContent = "Estimated return: " + timeFmt.format(new Date(etaMs));
+          elEtaRemaining.textContent = formatDuration(etaMs - now);
+        } else {
+          elEtaRow.hidden = true;
+        }
+
+        if (Array.isArray(data.steps) && data.steps.length > 0) {
+          elSteps.hidden = false;
+          elSteps.textContent = "";
+          for (const item of data.steps) {
+            if (!item || !item.label) continue;
+            const li = document.createElement("li");
+            li.className = "step";
+            li.dataset.status = item.status || "pending";
+            const dot = document.createElement("span");
+            dot.className = "step-indicator";
+            dot.setAttribute("aria-hidden", "true");
+            const text = document.createElement("span");
+            text.textContent = item.label;
+            li.append(dot, text);
+            elSteps.append(li);
+          }
+        } else {
+          elSteps.hidden = true;
+        }
+      }
+
+      async function poll() {
+        try {
+          const res = await fetch(STATUS_URL + "?t=" + Date.now(), { cache: "no-store" });
+          if (res.status === 404) {
+            window.location.reload();
+            return;
+          }
+          if (!res.ok) return;
+          const ct = res.headers.get("content-type") || "";
+          if (!ct.includes("application/json")) return;
+          latest = await res.json();
+          render(latest);
+        } catch (_) {
+          // Keep current state visible on transient network errors.
+        }
+      }
+
+      poll();
+      setInterval(poll, POLL_MS);
+      setInterval(function () {
+        if (latest && latest.eta) render(latest);
+      }, 15000);
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+[Unit]
+Description=Read affected beta records after screen intake
+[Timer]
+OnCalendar=*-*-* *:04,19,34,49:00
+RandomizedDelaySec=15
+Persistent=true
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Publish game artwork and store changes after local staging
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=60s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

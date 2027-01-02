@@ -268,6 +268,10 @@ async def scheduler():
 
     await asyncio.sleep(180)
     while True:
+        from core.headroom import headroom_gate
+        if not headroom_gate.allows("fast_lane"):
+            await asyncio.sleep(120)
+            continue
         now = datetime.now(timezone.utc)
         try:
             async with AsyncSessionLocal() as db:

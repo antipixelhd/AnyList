@@ -3,11 +3,12 @@
 import re
 import math
 from datetime import datetime, timezone
-from urllib.parse import urlparse
+from core.igdb_bundles import igdb_steam_identities as igdb_steam_identities
+from core.igdb_assets import GAME_ARTWORK_VERSION as GAME_ARTWORK_VERSION, game_artwork, image, steam_app
 from core.countries import country_codes, game_countries, numeric_country, screen_countries
 from core.studio_names import studio_name, studio_attributes
 from core.movie_financials import movie_financials
-GAME_ARTWORK_VERSION = 7
+
 
 
 def _finite_number(value, *, integer=False):
@@ -112,27 +113,6 @@ NAMESPACE_KINDS = {
 
 def identity(namespace, value):
     return {"namespace": namespace, "external_id": str(value)}
-
-
-def image(value):
-    if not value:
-        return None
-    if isinstance(value, dict):
-        value = value.get("url")
-    if not isinstance(value, str):
-        return None
-    if value.startswith("//"):
-        value = "https:" + value
-    # Untrusted metadata URLs must never become executable browser links.
-    return value if urlparse(value).scheme == "https" else None
-
-
-def steam_app(url):
-    parsed = urlparse(url or "")
-    if parsed.scheme != "https" or parsed.hostname != "store.steampowered.com":
-        return None
-    match = re.match(r"^/app/([1-9][0-9]*)(?:/|$)", parsed.path)
-    return match.group(1) if match else None
 
 
 def isbn(value, length):
@@ -432,38 +412,6 @@ def normalize_tvdb(raw, kind="series"):
     doc["coverage"] = {"characters": "title_performer_associations_only"}
     from core.principal_credits import project_selection
     return project_selection(doc)
-
-
-def game_artwork(raw):
-    gallery, scenes = [], []
-    # IGDB still reports some standalone logos only in the legacy type field.
-    # Screenshots have no promotional/gameplay classification in the API.
-    priorities={2:0,3:1,1:2,4:3,16:4}
-    for field in ('artworks','screenshots'):
-        for position,row in enumerate(raw.get(field) or []):
-            if not isinstance(row,dict) or row.get('animated'):continue
-            kind=row.get('image_type')
-            if kind in (5,6,7,8,9,10,11,12,13,14,15):continue
-            if kind is None and row.get('artwork_type') in (5,6,7,14):continue
-            width,height=(row.get(key) for key in ('width','height'))
-            if all(type(value) is int and value>0 for value in (width,height)) and max(width,height)<256:continue
-            url=image(row)
-            if not url:continue
-            priority=priorities.get(kind,2) if field=='artworks' else 5
-            gallery.append((priority,position,url))
-            # Wide key art and Steam-shaped banners are valid hero candidates.
-            if all(type(value) is int and value>0 for value in (width,height)) and width>=640 and 1.25<=width/height<=4:
-                scenes.append((priority,-width*height,position,url))
-    ordered=list(dict.fromkeys(row[-1] for row in sorted(scenes)))
-    return {'artwork':list(dict.fromkeys(row[-1] for row in sorted(gallery))),
-            'scene_artwork':ordered,'artwork_policy_version':GAME_ARTWORK_VERSION}
-
-
-def igdb_steam_identities(raw):
-    return [identity('steam.app', x['uid']) for x in raw.get('external_games') or []
-            if isinstance(x, dict)
-            and (x.get('external_game_source') or {}).get('name') == 'Steam'
-            and steam_app(x.get('url')) == str(x.get('uid'))]
 
 
 def igdb_version_release(version):

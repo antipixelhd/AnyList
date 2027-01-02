@@ -11,7 +11,7 @@ from core.game_source_cache import session_factory
 from core.media_credits import credit_delivery
 from core.media_details import screen_work, work_details
 from core.media_images import screen_images
-from core.read_models import DocumentKey, Source, available_document, observe_sources, publish, read_document
+from core.read_models import DocumentKey, Source, available_document, is_current, observe_sources, publish
 from core.screen_primary import screen_primary, snapshot_status
 from models import Media, MediaType
 
@@ -100,7 +100,7 @@ async def build(engine, media_id, kind=MediaType.movie):
         else:
             return False
         key = screen_key(media_id, kind)
-        if await read_document(db, key, allow_stale=False):
+        if await is_current(db, key):
             return True
         media = await db.get(Media, media_id)
         if not media or media.media_type != kind:
@@ -128,6 +128,7 @@ async def build(engine, media_id, kind=MediaType.movie):
         revisions = await observe_sources(db, sources)
         # FOR SHARE on a revision changed since this repeatable-read snapshot
         # raises a serialization error. A later request can rebuild from it.
+        await db.execute(text("SET LOCAL lock_timeout = '100ms'"))
         return await publish(db, key, revisions, payload)
 
 

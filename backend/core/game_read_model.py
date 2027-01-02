@@ -16,8 +16,8 @@ from core.game_children import has_children
 from core.game_source_cache import session_factory, utcnow
 from core.media_details import game_releases, primary_details, work_details
 from core.media_related import relationship_edges
-from core.read_models import (Document, DocumentKey, Source, current_document, current_variants_lateral,
-                              observe_sources, publish, read_document)
+from core.read_models import (Document, DocumentKey, Source, current_document, is_current, observe_sources,
+                              publish, read_document, stale_or_current_document, swr_variants_lateral)
 from models.catalogue import CatalogueEntity, CatalogueIdentity, CatalogueRelationship
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,7 @@ class OverviewInputs(NamedTuple):
     imdb_dataset: str | None = None
     job_headers: dict | None = None
     has_shared_credit: bool = False
+    related_stale: bool = False
 
 
 def _job_headers_columns(doc_ready):
@@ -169,7 +170,7 @@ def overview_query(include_viewer, include_quote, include_related, local_igdb=Fa
         case((title, CatalogueIdentity.source)), case((title, proof))))).where(
         CatalogueIdentity.entity_id == CatalogueEntity.id).correlate(CatalogueEntity).scalar_subquery()
     key_ = key(0)
-    document = current_variants_lateral(key_.namespace, 'CAST(catalogue_entities.id AS text)', key_.schema_version, (key_.variant,))
+    document = swr_variants_lateral(key_.namespace, 'CAST(catalogue_entities.id AS text)', key_.schema_version, (key_.variant,))
     doc_payload_col = literal(None, type_=JSONB).label('payload') if meta_only else document.c.payload
     query = (select(CatalogueEntity, bindings, doc_payload_col, document.c.revision)
         .select_from(CatalogueEntity).outerjoin(document, CatalogueEntity.kind == 'game')
@@ -179,6 +180,7 @@ def overview_query(include_viewer, include_quote, include_related, local_igdb=Fa
         scores = game_activity.social_people_query(viewer_id, work_id, rated_following=True).subquery()
         summary = select(func.jsonb_agg(func.to_jsonb(scores.table_valued()))).scalar_subquery()
         query = query.add_columns(case((document.c.revision.is_not(None), summary)).label('overview_friends'))
+    query = query.add_columns(document.c.stale.label('doc_stale'))
     if include_quote:
         query = with_overview_quote(query, document, quote_region)
     query = with_overview_editions(query, document, local_igdb=local_igdb)
@@ -196,13 +198,14 @@ def overview_query(include_viewer, include_quote, include_related, local_igdb=Fa
         from models import GlobalSettings
 
         related_key = related_read_model.document_key(True, 0)
-        related = current_variants_lateral(related_key.namespace, 'CAST(catalogue_entities.id AS text)',
-                                           related_key.schema_version, (related_key.variant,))
+        related = swr_variants_lateral(related_key.namespace, 'CAST(catalogue_entities.id AS text)',
+                                       related_key.schema_version, (related_key.variant,))
         show_anime = select(GlobalSettings.show_anime).where(GlobalSettings.id == 1).scalar_subquery()
         rel_payload_col = literal(None, type_=JSONB).label('overview_related') if meta_only else related.c.payload.label('overview_related')
         query = query.add_columns(
             rel_payload_col,
             related.c.revision.label('overview_related_revision'),
+            related.c.stale.label('overview_related_stale'),
             case((related.c.revision.is_not(None), show_anime)).label('overview_show_anime'),
         ).outerjoin(related, document.c.revision.is_not(None))
     return query
@@ -237,7 +240,7 @@ def attach_overview_read(query, work_id, viewer_id, country, *, include_related:
         case((title, CatalogueIdentity.source)), case((title, proof))))).where(
         CatalogueIdentity.entity_id == CatalogueEntity.id).correlate(CatalogueEntity).scalar_subquery()
     key_ = key(0)
-    document = current_variants_lateral(key_.namespace, 'CAST(catalogue_entities.id AS text)', key_.schema_version, (key_.variant,))
+    document = swr_variants_lateral(key_.namespace, 'CAST(catalogue_entities.id AS text)', key_.schema_version, (key_.variant,))
     doc_payload_col = literal(None, type_=JSONB).label('game_doc_payload') if meta_only else document.c.payload.label('game_doc_payload')
     query = (
         query.outerjoin(CatalogueEntity, and_(CatalogueEntity.id == work_id, games_allowed))
@@ -247,9 +250,10 @@ def attach_overview_read(query, work_id, viewer_id, country, *, include_related:
             case((CatalogueEntity.id.is_not(None), bindings)).label('game_bindings'),
             doc_payload_col,
             document.c.revision.label('game_doc_revision'),
+            document.c.stale.label('game_doc_stale'),
         )
     )
-    names = ['work', 'bindings', 'payload', 'revision']
+    names = ['work', 'bindings', 'payload', 'revision', 'doc_stale']
     doc_ready = document.c.revision.is_not(None)
     query = game_tracking.with_overview_state(query, viewer_id, doc_ready, join_profile=False)
     names.extend(('entry', 'child', 'pin', 'artwork_id', 'favorite', 'exact_count'))
@@ -284,15 +288,16 @@ def attach_overview_read(query, work_id, viewer_id, country, *, include_related:
         from core import related_read_model
 
         related_key = related_read_model.document_key(True, 0)
-        related = current_variants_lateral(related_key.namespace, 'CAST(catalogue_entities.id AS text)',
-                                           related_key.schema_version, (related_key.variant,))
+        related = swr_variants_lateral(related_key.namespace, 'CAST(catalogue_entities.id AS text)',
+                                       related_key.schema_version, (related_key.variant,))
         rel_payload_col = literal(None, type_=JSONB).label('overview_related') if meta_only else related.c.payload.label('overview_related')
         query = query.outerjoin(related, doc_ready).add_columns(
             rel_payload_col,
             related.c.revision.label('overview_related_revision'),
+            related.c.stale.label('overview_related_stale'),
             case((related.c.revision.is_not(None), GlobalSettings.show_anime)).label('overview_show_anime'),
         )
-        names.extend(('overview_related', 'overview_related_revision', 'overview_show_anime'))
+        names.extend(('overview_related', 'overview_related_revision', 'overview_related_stale', 'overview_show_anime'))
     return query, names
 
 
@@ -309,8 +314,10 @@ async def unpack_attached_overview(
         return OverviewInputs()
     identities = [ProviderIdentity(*identity) for identity in mapping.get('bindings') or ()]
     payload, revision = mapping.get('payload'), mapping.get('revision')
+    doc_stale = bool(mapping.get('doc_stale'))
     related_payload = mapping.get('overview_related') if include_related else None
     related_rev = mapping.get('overview_related_revision') if include_related else None
+    related_stale = bool(mapping.get('overview_related_stale')) if include_related else False
 
     doc_key = key(work.id)
     rel_key = related_read_model.document_key(True, work.id) if include_related else None
@@ -319,26 +326,26 @@ async def unpack_attached_overview(
             if cached_doc is not None and int(cached_doc['revision']) == int(revision):
                 payload = cached_doc['payload']
             else:
-                fresh = await read_document(db, doc_key, allow_stale=False)
+                fresh = await read_document(db, doc_key, allow_stale=True)
                 if fresh is not None:
-                    payload, revision = fresh.payload, fresh.revision
+                    payload, revision, doc_stale = fresh.payload, fresh.revision, fresh.stale
         if include_related and related_rev is not None:
             if cached_rel is not None and int(cached_rel['revision']) == int(related_rev):
                 related_payload = cached_rel['payload']
             else:
-                fresh_rel = await read_document(db, rel_key, allow_stale=False)
+                fresh_rel = await read_document(db, rel_key, allow_stale=True)
                 if fresh_rel is not None:
-                    related_payload = fresh_rel.payload
+                    related_payload, related_stale = fresh_rel.payload, fresh_rel.stale
     elif read_model_ram.enabled():
         if payload is not None and revision is not None:
             read_model_ram.put_document(
                 db, doc_key.namespace, doc_key.identity, doc_key.variant, doc_key.schema_version,
-                payload=payload, revision=int(revision), stale=False,
+                payload=payload, revision=int(revision), stale=doc_stale,
             )
         if include_related and related_payload is not None and related_rev is not None:
             read_model_ram.put_document(
                 db, rel_key.namespace, rel_key.identity, rel_key.variant, rel_key.schema_version,
-                payload=related_payload, revision=int(related_rev), stale=False,
+                payload=related_payload, revision=int(related_rev), stale=related_stale,
             )
 
     viewer_state = None
@@ -359,13 +366,14 @@ async def unpack_attached_overview(
     if mapping.get('overview_editions') is not None and mapping.get('overview_native') == await native_id(db, work, identities):
         editions = {'editions': mapping['overview_editions'], 'status': {'state': 'ready'}}
     return OverviewInputs(
-        work, identities, (Document(payload, revision, False) if payload is not None else None),
+        work, identities, (Document(payload, revision, doc_stale) if payload is not None else None),
         viewer_state, quote, friends,
         related_payload if include_related else None,
         bool(mapping.get('overview_show_anime')) if include_related else None,
         editions, mapping.get('overview_imdb_dataset'),
         mapping.get('overview_job_headers') if payload is not None else None,
         bool(mapping.get('overview_has_shared_credit')) if payload is not None else False,
+        related_stale if include_related else False,
     )
 
 
@@ -402,34 +410,36 @@ async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include
     if row is None:
         return OverviewInputs()
     work, bindings, payload, revision = row[:4]
+    doc_stale = bool(row.doc_stale)
     related_payload = row.overview_related if include_related else None
     related_rev = row.overview_related_revision if include_related else None
+    related_stale = bool(row.overview_related_stale) if include_related else False
 
     if meta_only:
         if revision is not None:
             if cached_doc is not None and int(cached_doc['revision']) == int(revision):
                 payload = cached_doc['payload']
             else:
-                fresh = await read_document(db, doc_key, allow_stale=False)
+                fresh = await read_document(db, doc_key, allow_stale=True)
                 if fresh is not None:
-                    payload, revision = fresh.payload, fresh.revision
+                    payload, revision, doc_stale = fresh.payload, fresh.revision, fresh.stale
         if include_related and related_rev is not None:
             if cached_rel is not None and int(cached_rel['revision']) == int(related_rev):
                 related_payload = cached_rel['payload']
             else:
-                fresh_rel = await read_document(db, rel_key, allow_stale=False)
+                fresh_rel = await read_document(db, rel_key, allow_stale=True)
                 if fresh_rel is not None:
-                    related_payload = fresh_rel.payload
+                    related_payload, related_stale = fresh_rel.payload, fresh_rel.stale
     elif use_ram:
         if payload is not None and revision is not None:
             read_model_ram.put_document(
                 db, doc_key.namespace, doc_key.identity, doc_key.variant, doc_key.schema_version,
-                payload=payload, revision=revision, stale=False,
+                payload=payload, revision=revision, stale=doc_stale,
             )
         if include_related and related_payload is not None and related_rev is not None:
             read_model_ram.put_document(
                 db, rel_key.namespace, rel_key.identity, rel_key.variant, rel_key.schema_version,
-                payload=related_payload, revision=related_rev, stale=False,
+                payload=related_payload, revision=related_rev, stale=related_stale,
             )
 
     identities = [ProviderIdentity(*identity) for identity in bindings or ()]
@@ -448,17 +458,18 @@ async def read_inputs(db, work_id, viewer_id=None, quote_region=None, *, include
     if row.overview_editions is not None and row.overview_native == await native_id(db, work, identities):
         editions = {'editions': row.overview_editions, 'status': {'state': 'ready'}}
     return OverviewInputs(work, identities, (
-        Document(payload, revision, False) if payload is not None else None), viewer_state, quote, friends,
+        Document(payload, revision, doc_stale) if payload is not None else None), viewer_state, quote, friends,
         related_payload if include_related else None, bool(row.overview_show_anime) if include_related else None,
         editions, row.overview_imdb_dataset,
         row.overview_job_headers if payload is not None else None,
-        bool(row.overview_has_shared_credit) if payload is not None else False)
+        bool(row.overview_has_shared_credit) if payload is not None else False,
+        related_stale if include_related else False)
 
 
 async def check_with_related_edges(db, work_id, document):
     # Metadata admission can commit. Recheck the document against the same
     # snapshot as the live relationship read, even when there are no edges.
-    current = current_document(key(work_id)).subquery()
+    current = (stale_or_current_document(key(work_id)) if document.stale else current_document(key(work_id))).subquery()
     valid = select(select(current.c.revision == document.revision).scalar_subquery().label('valid')).subquery()
     edge = aliased(CatalogueRelationship, relationship_edges(work_id).subquery())
     rows = (await db.execute(select(edge, valid.c.valid).select_from(valid)
@@ -469,7 +480,7 @@ async def check_with_related_edges(db, work_id, document):
 async def check_with_related_cards(db, work_id, document):
     from core import related_read_model
 
-    current = current_document(key(work_id)).subquery()
+    current = (stale_or_current_document(key(work_id)) if document.stale else current_document(key(work_id))).subquery()
     valid = select(current.c.revision == document.revision).scalar_subquery()
     related = related_read_model.current(True, work_id).scalar_subquery()
     row = (await db.execute(select(valid, related))).one()
@@ -510,7 +521,7 @@ async def build(engine, work_id):
         else:
             return False
         document_key = key(work_id)
-        if await read_document(db, document_key, allow_stale=False):
+        if await is_current(db, document_key):
             return True
         work = await db.get(CatalogueEntity, work_id)
         if not work or work.kind != 'game':
@@ -522,4 +533,5 @@ async def build(engine, work_id):
         payload = {'details': details, 'primary': primary, 'has_game_children': await has_children(db, work),
                    'releases': await game_releases(db, work, projection_sources=sources)}
         revisions = await observe_sources(db, sources)
+        await db.execute(text("SET LOCAL lock_timeout = '100ms'"))
         return await publish(db, document_key, revisions, payload)

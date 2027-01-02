@@ -256,6 +256,10 @@ async def scheduler():
     failures = {category: {'attempts': 0, 'next': 0.0}
                 for category in game_browse_read_model.CATEGORY_ORDER}
     while True:
+        from core.headroom import headroom_gate
+        if not headroom_gate.allows("fast_lane"):
+            await asyncio.sleep(60)
+            continue
         now = time.time()
         any_published = False
         for category in game_browse_read_model.CATEGORY_ORDER:

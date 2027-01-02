@@ -62,6 +62,15 @@ async def _episode_rows(db, show_id, seasons):
 
 
 def _schedule_seasons(background_tasks, engine, show_id, seasons):
+    from core.rebuild_coalescer import coalescer, debounce_seconds
+
+    if debounce_seconds() > 0:
+        coalescer.schedule(
+            'series_seasons',
+            (id(engine), show_id),
+            lambda: _build_seasons(engine, show_id, seasons),
+        )
+        return
     task = (engine, show_id)
     if task in _scheduled or len(_scheduled) >= 2:
         return

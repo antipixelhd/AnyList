@@ -2,14 +2,26 @@ services:
   app:
     environment:
       ANYLIST_SLOT: blue
+      MIRROR_DATABASE: ${POSTGRES_DB}
+      MIRROR_ROOT: /var/lib/anylist-delivery
+      MIRROR_INDEX: /app/backend/data/igdb-links.sqlite3
+      MIRROR_AUDIT: /var/lib/anylist-delivery-audit/status.json
     volumes:
       - /opt/anylist/slots:/run/anylist:ro
+      - /var/lib/anylist-delivery:/var/lib/anylist-delivery:ro
+      - /var/lib/anylist-delivery-audit:/var/lib/anylist-delivery-audit:ro
   green:
     extends:
       file: compose.yaml
       service: app
     environment:
       ANYLIST_SLOT: green
+      MIRROR_DATABASE: ${POSTGRES_DB}
+      MIRROR_ROOT: /var/lib/anylist-delivery
+      MIRROR_INDEX: /app/backend/data/igdb-links.sqlite3
+      MIRROR_AUDIT: /var/lib/anylist-delivery-audit/status.json
     volumes:
       - /opt/anylist/slots:/run/anylist:ro
+      - /var/lib/anylist-delivery:/var/lib/anylist-delivery:ro
+      - /var/lib/anylist-delivery-audit:/var/lib/anylist-delivery-audit:ro
     ports: !reset []

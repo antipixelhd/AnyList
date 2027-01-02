@@ -147,12 +147,17 @@ async def run_due(factory=AsyncSessionLocal, limit=4, *, user_ids=None):
 
 
 async def scheduler():
+    from core.headroom import headroom_gate
+
     prepared = False
     while True:
         try:
             if not prepared:
                 await prepare_startup()
                 prepared = True
+            if not headroom_gate.allows("fast_lane"):
+                await asyncio.sleep(15.0)
+                continue
             completed = await run_due(limit=1)
             if completed == 1:
                 # Drain deployment backlogs gently while yielding between accounts

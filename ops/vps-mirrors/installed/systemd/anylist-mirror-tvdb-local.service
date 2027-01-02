@@ -1,0 +1,12 @@
+[Unit]
+Description=Assess local TheTVDB update evidence on beta
+After=anylist-mirror-screen-changes.service
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/.local/share/anylist-mirror/3.2.1-tvdb-local-v1
+ExecStart=/usr/bin/python3 -B local.py
+UMask=0077
+TimeoutStartSec=220
+PrivateTmp=true
+Nice=15

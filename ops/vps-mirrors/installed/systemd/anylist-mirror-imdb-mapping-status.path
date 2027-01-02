@@ -1,0 +1,8 @@
+[Unit]
+Description=Trigger on-demand IGDB to IMDb mapping status refresh from dashboard
+
+[Path]
+PathChanged=/var/lib/anylist-mirror/worker-status/refresh-imdb.trigger
+
+[Install]
+WantedBy=multi-user.target

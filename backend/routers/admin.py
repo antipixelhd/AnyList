@@ -318,6 +318,7 @@ async def get_cache_stats(
     _: User = Depends(require_admin),
 ):
     from core import ram_warmer, read_model_ram
+    from core.headroom import headroom_gate
     from core.ram_budget import budget_manager
     from core.rebuild_coalescer import coalescer
     from models.image_cache import ImageCache
@@ -332,6 +333,7 @@ async def get_cache_stats(
         "ram_warmer": ram_warmer.status(),
         "read_model_listener": read_model_ram.listener_status(),
         "rebuild_coalescer": coalescer.stats(),
+        "headroom": headroom_gate.status(),
     }
 
 
@@ -344,6 +346,7 @@ async def get_ram_budget_stats(
     import asyncio
     from core import ram_warmer, read_model_ram
     from core.fast_json import CODEC_INFO
+    from core.headroom import headroom_gate
     from core.ram_budget import budget_manager
     from core.rebuild_coalescer import coalescer
     from db import POOL_OVERFLOW, POOL_SIZE
@@ -354,6 +357,7 @@ async def get_ram_budget_stats(
         "ram_warmer": ram_warmer.status(),
         "read_model_listener": read_model_ram.listener_status(),
         "rebuild_coalescer": coalescer.stats(),
+        "headroom": headroom_gate.status(),
         "read_workers": pool.stats() if pool is not None else {
             "configured_workers": app_settings.api_read_workers,
             "active_workers": 0,
