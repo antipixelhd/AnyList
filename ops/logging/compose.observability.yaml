@@ -1,8 +1,12 @@
+name: anylist-observability
+
 services:
   grafana:
     image: grafana/grafana:11.5.2
     restart: unless-stopped
     depends_on:
+      prometheus:
+        condition: service_healthy
       loki:
         condition: service_healthy
       tempo:
@@ -13,7 +17,9 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in the private environment}
       GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_DEFAULT_THEME: dark
       GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://127.0.0.1:3000}
+      GF_SERVER_SERVE_FROM_SUB_PATH: ${GRAFANA_SERVE_FROM_SUB_PATH:-false}
     volumes:
       - grafana_data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
@@ -31,10 +37,32 @@ services:
     volumes:
       - ./otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
     depends_on:
+      prometheus:
+        condition: service_healthy
       loki:
         condition: service_healthy
       tempo:
         condition: service_healthy
+    mem_limit: 256m
+    networks: [observability]
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yaml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=30d"
+      - "--storage.tsdb.retention.size=1GB"
+      - "--web.enable-otlp-receiver"
+    volumes:
+      - prometheus_data:/prometheus
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
     mem_limit: 256m
     networks: [observability]
 
@@ -70,6 +98,7 @@ services:
 
 volumes:
   grafana_data:
+  prometheus_data:
   loki_data:
   tempo_data:
 

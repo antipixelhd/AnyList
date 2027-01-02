@@ -182,6 +182,10 @@ async def lifespan(app: FastAPI):
         flush=True,
     )
     sampler = asyncio.create_task(metrics.run()) if app.state.role == ApiRole.PRIMARY else None
+    otel_poller = None
+    if app.state.role == ApiRole.PRIMARY and getattr(getattr(app.state, "observability", None), "enabled", False):
+        from core.otel_metrics import operational_state
+        otel_poller = asyncio.create_task(operational_state.run())
     try:
         slot = os.getenv("ANYLIST_SLOT")
         if app.state.role != ApiRole.PRIMARY:
@@ -211,6 +215,9 @@ async def lifespan(app: FastAPI):
                 print(f"ANYLIST_STARTUP phase=primary_ready seconds={time.monotonic()-started:.3f}", flush=True)
                 yield
     finally:
+        if otel_poller:
+            otel_poller.cancel()
+            await asyncio.gather(otel_poller, return_exceptions=True)
         if sampler:
             sampler.cancel()
             await asyncio.gather(sampler, return_exceptions=True)
