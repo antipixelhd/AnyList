@@ -45,7 +45,7 @@ async def delivery_health(db):
                 elif status != "critical" and (age > 900 or (receipt["generation"] != meta["generation"] and age > LAG_DEGRADED_SECONDS)):
                     status = "degraded"
                 continue
-            row = (await db.execute(text("""SELECT cursor, generation, checksum,
+            row = (await db.execute(text("""SELECT cursor, high, generation, checksum,
                 extract(epoch FROM now()-checked)::int AS age,
                 extract(epoch FROM now()-progressed)::int AS idle,
                 (SELECT count(*) FROM mirror_holds WHERE stream=:stream AND
@@ -57,18 +57,24 @@ async def delivery_health(db):
                 status = "critical"
                 continue
             lag = meta["high"] - row["cursor"]
+            # Time spent caught up before a new publication isn't a stall.
+            # Once the consumer has seen a backlog, later releases must not
+            # reset its progress clock.
+            idle = row["idle"] if row["high"] > row["cursor"] else row["age"]
+            if lag > 0:
+                info["lag_idle_seconds"] = idle
             info.update(sequence_lag=lag, holds=row["held"], checked_seconds_ago=row["age"])
             if stream == "editions":
                 info["waiting_platform"] = row["waiting"]
             info["installed_generation"] = row["generation"]
             if (row["age"] > 1800 or lag < 0 or row["generation"] > meta["generation"]
                     or (row["generation"] == meta["generation"] and row["checksum"] != meta["sha256"])
-                    or (lag and (row["idle"] or 0) > 1800)):
+                    or (lag and (idle or 0) > 1800)):
                 status = "critical"
             elif status != "critical" and (
                 row["held"]
                 or row["age"] > 900
-                or (lag and (row["idle"] or 0) > LAG_DEGRADED_SECONDS)
+                or (lag and (idle or 0) > LAG_DEGRADED_SECONDS)
                 or (row["generation"] != meta["generation"] and row["age"] > LAG_DEGRADED_SECONDS)
             ):
                 status = "degraded"

@@ -82,6 +82,7 @@ class TvdbPollAndMirrorHealthTests(unittest.IsolatedAsyncioTestCase):
             meta = {"generation": 2, "bytes": 100, "high": 50, "sha256": "abc"}
             base_row = {
                 "cursor": 45,
+                "high": 50,
                 "generation": 2,
                 "checksum": "abc",
                 "age": 30,
@@ -103,6 +104,11 @@ class TvdbPollAndMirrorHealthTests(unittest.IsolatedAsyncioTestCase):
                 db_degraded = SimpleNamespace(execute=AsyncMock(return_value=_MappingsResult(stale_row)))
                 report = await delivery_health(db_degraded)
                 self.assertEqual(report["status"], "degraded")
+
+                for high, expected in ((45, "healthy"), (48, "critical")):
+                    row = {**base_row, "high": high, "idle": 7200}
+                    db = SimpleNamespace(execute=AsyncMock(return_value=_MappingsResult(row)))
+                    self.assertEqual((await delivery_health(db))["status"], expected)
 
 
 if __name__ == "__main__":
