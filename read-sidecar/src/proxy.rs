@@ -201,17 +201,12 @@ pub fn should_fill_shared_auth(path: &str, bytes: &[u8]) -> bool {
         let untracked = doc.get("entry").map(|v| v.is_null()).unwrap_or(false);
         let not_fav = doc.get("favorite").and_then(|v| v.as_bool()) == Some(false);
         let no_banner = doc.get("game_banner").map(|v| v.is_null()).unwrap_or(true);
-        let no_friends = doc
-            .get("friends")
-            .and_then(|v| v.as_array())
-            .map(|a| a.is_empty())
-            .unwrap_or(false);
         let meta_ready = doc
             .get("game_metadata_status")
             .and_then(|v| v.get("pending"))
             .and_then(|v| v.as_bool())
             != Some(true);
-        return untracked && not_fav && no_banner && no_friends && meta_ready;
+        return untracked && not_fav && no_banner && meta_ready;
     }
     false
 }
@@ -491,7 +486,13 @@ pub async fn forward(
                     if should_fill_shared_auth(&req_path, &bytes) {
                         let ttl = jittered_ttl(&skey);
                         if req_path.ends_with("/details") {
-                            let _ = state.cache.put_shared_raw_json(CacheKey(skey), &bytes, ttl);
+                            if let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) {
+                                if let Some(obj) = doc.as_object_mut() {
+                                    obj.insert("friends".into(), Value::Array(Vec::new()));
+                                    obj.insert("friends_average".into(), Value::Null);
+                                }
+                                let _ = state.cache.put_json(CacheKey(skey), &doc, ttl);
+                            }
                         } else {
                             let _ = state.cache.put_raw_json(CacheKey(skey), &bytes, ttl);
                         }

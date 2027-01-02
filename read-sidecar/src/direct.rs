@@ -134,7 +134,7 @@ pub async fn try_direct_notifications(pool: &PgPool, viewer_id: i64) -> Option<V
         )
         SELECT
             EXISTS(
-                SELECT 1 FROM sync_reviews sr, vp
+                SELECT 1 FROM tracking_reviews sr, vp
                 WHERE sr.user_id = $1
                   AND sr.dismissed_at IS NULL
                   AND sr.kind <> 'outbound_pending'
@@ -160,8 +160,8 @@ pub async fn try_direct_notifications(pool: &PgPool, viewer_id: i64) -> Option<V
             EXISTS(
                 SELECT 1 FROM sync_jobs sj
                 WHERE sj.user_id = $1
-                  AND sj.status = 'failed'
-                  AND (sj.connection_id IS NOT NULL OR sj.source IN ('trakt', 'simkl', 'mdblist'))
+                  AND sj.status = 'failed'::syncstatus
+                  AND (sj.connection_id IS NOT NULL OR sj.source::text IN ('trakt', 'simkl', 'mdblist'))
             ) AS has_failures,
             EXISTS(
                 SELECT 1 FROM netflix_import_sessions nis
@@ -873,7 +873,8 @@ pub async fn try_direct_title_social(pool: &PgPool, path: &str, viewer_id: i64) 
             ) AS has_activity,
             EXISTS(
                 SELECT 1 FROM activity_cards ac
-                WHERE ac.media_id = m.id
+                WHERE ac.subject_id = m.id
+                  AND ac.kind = m.media_type::text
                   AND (
                       ac.author_id = $2
                       OR ac.author_id IN (SELECT following_id FROM follows WHERE follower_id = $2)
@@ -1595,7 +1596,7 @@ async fn build_page_context_base(
                 WHERE msc.user_id = u.id AND msc.type IN ('stremio', 'nuvio', 'jellyfin')
             ) AS has_lib,
             EXISTS(
-                SELECT 1 FROM sync_reviews sr
+                SELECT 1 FROM tracking_reviews sr
                 WHERE sr.user_id = u.id
                   AND sr.dismissed_at IS NULL
                   AND sr.kind <> 'outbound_pending'
@@ -1621,8 +1622,8 @@ async fn build_page_context_base(
             EXISTS(
                 SELECT 1 FROM sync_jobs sj
                 WHERE sj.user_id = u.id
-                  AND sj.status = 'failed'
-                  AND (sj.connection_id IS NOT NULL OR sj.source IN ('trakt', 'simkl', 'mdblist'))
+                  AND sj.status = 'failed'::syncstatus
+                  AND (sj.connection_id IS NOT NULL OR sj.source::text IN ('trakt', 'simkl', 'mdblist'))
             ) AS has_failures,
             EXISTS(
                 SELECT 1 FROM netflix_import_sessions nis

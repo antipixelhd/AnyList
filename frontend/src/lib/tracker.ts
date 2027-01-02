@@ -26,7 +26,7 @@ function readSidecarBase(): string | null {
 
 export async function tracker(path: string, token?: string, deferCold = false) {
   const port = process.env.BACKEND_PORT ?? '7331';
-  const headers = token ? {Authorization: `Bearer ${token}`} : {};
+  const headers: Record<string, string> = token ? {Authorization: `Bearer ${token}`} : {};
   const sidecar = readSidecarBase();
   let response: Response;
   if (sidecar) {
